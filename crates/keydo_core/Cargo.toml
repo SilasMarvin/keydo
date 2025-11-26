@@ -1,0 +1,21 @@
+[package]
+name = "keydo_core"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+keydo_stdx = { path = "../keydo_stdx" } 
+
+smartstring.workspace = true
+smallvec.workspace = true
+ropey.workspace = true
+regex.workspace = true
+tree-sitter.workspace = true
+unicode-segmentation.workspace = true
+
+unicode-general-category = "1.1.0"
+unicode-width = "0.2.2"
+
+[features]
+default = ["unicode-lines"]
+unicode-lines = []

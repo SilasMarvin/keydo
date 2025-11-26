@@ -1,0 +1,7 @@
+usage = 'Usage: cargo xtask <workspace-task> [args...]'
+short = 'Workspace-level tasks for the keydo repo'
+long = '''Top-level xtasks available for all crates in the workspace.'''
+
+[subcommand.format]
+short = 'Format the entire workspace'
+long = '''Uses nightly rustfmt with repository rustfmt.toml. Accepts --check.'''

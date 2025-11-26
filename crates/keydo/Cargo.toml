@@ -1,0 +1,10 @@
+[package]
+name = "keydo"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+snafu.workspace = true
+url.workspace = true
+ropey.workspace = true
+

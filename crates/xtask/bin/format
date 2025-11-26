@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+
+script_name=${0##*/}
+
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)/xtask-utils"
+install_err_trap
+
+usage() {
+  cat <<EOF
+Usage: ${script_name} [--check] [--help] [-- <extra rustfmt args>]
+
+Formats the workspace using nightly rustfmt so nightly-only options in rustfmt.toml work.
+
+Options:
+  --check, -c     Verify formatting without writing changes (passes --check to rustfmt)
+  --help, -h      Show this help
+
+Examples:
+  ${script_name}
+  ${script_name} --check
+  ${script_name} -- --files-with-diff
+EOF
+}
+
+CHECK=0
+EXTRA_FMT_ARGS=()
+
+while ((${#})); do
+  case "${1}" in
+    --check|-c) CHECK=1; shift ;;
+    --help|-h) usage; exit 0 ;;
+    --) shift; EXTRA_FMT_ARGS+=("$@"); break ;;
+    *) EXTRA_FMT_ARGS+=("${1}"); shift ;;
+  esac
+done
+
+require_cmd rustup
+require_cmd cargo
+
+# Ensure nightly toolchain exists
+if ! rustup run nightly -- rustc -V >/dev/null 2>&1; then
+  die "nightly toolchain not found. Run setup.sh in the repo root to install prerequisites."
+fi
+
+# Ensure nightly rustfmt is available
+if ! rustup run nightly -- rustfmt -V >/dev/null 2>&1; then
+  die "nightly rustfmt not found. Run setup.sh in the repo root to install prerequisites."
+fi
+
+# Discover repository root (prefer git)
+repo_root=$(get_repo_root)
+
+if [[ ! -f "${repo_root}/Cargo.toml" ]]; then
+  die "No Cargo.toml found at repo root: ${repo_root}"
+fi
+
+if [[ ! -f "${repo_root}/rustfmt.toml" ]]; then
+  warn "rustfmt.toml not found at repo root; proceeding with rustfmt defaults"
+fi
+
+log "Using nightly rustfmt: $(rustup run nightly -- rustfmt -V)"
+log "Workspace root: ${repo_root}"
+
+cd "${repo_root}"
+
+cmd=(rustup run nightly cargo fmt --all -- --unstable-features)
+if (( CHECK )); then
+  cmd+=(--check)
+fi
+if ((${#EXTRA_FMT_ARGS[@]})); then
+  cmd+=("${EXTRA_FMT_ARGS[@]}")
+fi
+
+log "Running: ${cmd[*]}"
+"${cmd[@]}"
+
+log "Formatting complete."
+
+

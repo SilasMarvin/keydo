@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+
+# Utilities for xtask scripts. Source this file.
+
+# Colors (TTY-aware, NO_COLOR respected)
+init_colors() {
+  if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    c_reset="\033[0m"; c_bold="\033[1m"; c_dim="\033[2m";
+    c_red="\033[31m"; c_yellow="\033[33m"; c_green="\033[32m"; c_cyan="\033[36m";
+  else
+    c_reset=""; c_bold=""; c_dim=""; c_red=""; c_yellow=""; c_green=""; c_cyan="";
+  fi
+}
+
+log()  { echo -e "${c_cyan}$*${c_reset}"; }
+warn() { echo -e "${c_yellow}WARN:${c_reset} $*" >&2; }
+die()  { echo -e "${c_red}ERROR:${c_reset} $*" >&2; exit 1; }
+
+install_err_trap() {
+  on_error() {
+    exit_code=$?
+    [ "$exit_code" -eq 0 ] && return
+    line=${LINENO:-"?"}
+    cmd=${BASH_COMMAND:-"<unknown>"}
+    echo -e "${c_red}ERROR:${c_reset} command failed (exit ${exit_code})" >&2
+    echo -e "${c_dim}at line ${line}:${c_reset} ${cmd}" >&2
+    exit "$exit_code"
+  }
+  # Use ERR trap when available; fallback to EXIT with exit_code check
+  if trap -p ERR >/dev/null 2>&1; then
+    trap on_error ERR
+  else
+    trap on_error EXIT
+  fi
+}
+
+require_cmd() { command -v "$1" >/dev/null 2>&1 || die "'$1' is required but not found in PATH"; }
+
+get_repo_root() { git rev-parse --show-toplevel 2>/dev/null || pwd; }
+
+size_bytes() {
+  if stat -f%z "$1" >/dev/null 2>&1; then stat -f%z "$1"; else stat -c%s "$1"; fi
+}
+
+print_version() {
+  local cmd="$1"; local label="${2:-$1}"
+  if command -v "$cmd" >/dev/null 2>&1; then
+    "$cmd" --version 2>/dev/null | { read -r v || true; echo "${label}: ${v:-present}"; }
+  else
+    warn "${label} not found"
+  fi
+}
+
+init_colors
+

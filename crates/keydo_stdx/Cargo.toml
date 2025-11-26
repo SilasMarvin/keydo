@@ -1,0 +1,10 @@
+[package]
+name = "keydo_stdx"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+ropey.workspace = true
+unicode-segmentation.workspace = true
+
+regex-cursor = "0.1.5"
