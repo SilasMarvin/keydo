@@ -2,23 +2,26 @@
 //! defined as a selection range.
 //!
 //! All positioning is done via `char` offsets into the buffer.
-use crate::{
-    graphemes::{
-        ensure_grapheme_boundary_next, ensure_grapheme_boundary_prev, next_grapheme_boundary,
-        prev_grapheme_boundary,
-    },
-    line_ending::get_line_ending,
-    movement::Direction,
-    transaction::{Assoc, ChangeSet},
-};
-use keydo_stdx::{
-    range::is_subset,
-    rope::{self, RopeSliceExt},
-};
+use std::borrow::Cow;
+use std::iter;
+use std::slice;
+
+use keydo_stdx::range::is_subset;
+use keydo_stdx::rope::RopeSliceExt;
+use keydo_stdx::rope::{self};
 use ropey::RopeSlice;
-use smallvec::{SmallVec, smallvec};
-use std::{borrow::Cow, iter, slice};
+use smallvec::SmallVec;
+use smallvec::smallvec;
 use tree_sitter::Node;
+
+use crate::graphemes::ensure_grapheme_boundary_next;
+use crate::graphemes::ensure_grapheme_boundary_prev;
+use crate::graphemes::next_grapheme_boundary;
+use crate::graphemes::prev_grapheme_boundary;
+use crate::line_ending::get_line_ending;
+use crate::movement::Direction;
+use crate::transaction::Assoc;
+use crate::transaction::ChangeSet;
 
 /// A single selection range.
 ///
@@ -603,8 +606,7 @@ impl Selection {
 
     // Ensures the selection adheres to the following invariants:
     // 1. All ranges are grapheme aligned.
-    // 2. All ranges are at least 1 character wide, unless at the
-    //    very end of the document.
+    // 2. All ranges are at least 1 character wide, unless at the very end of the document.
     // 3. Ranges are non-overlapping.
     // 4. Ranges are sorted by their position in the text.
     pub fn ensure_invariants(self, text: RopeSlice) -> Self {

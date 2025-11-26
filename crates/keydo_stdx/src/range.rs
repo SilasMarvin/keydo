@@ -1,6 +1,7 @@
 //! Provides [Range] type expanding on [RangeBounds].
 
-use std::ops::{self, RangeBounds};
+use std::ops::RangeBounds;
+use std::ops::{self};
 
 /// A range of `char`s within the text.
 #[derive(Debug, Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]

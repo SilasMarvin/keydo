@@ -4,7 +4,9 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+keydo_core = { path = "../keydo_core" }
+
 snafu.workspace = true
 url.workspace = true
 ropey.workspace = true
-
+ahash.workspace = true

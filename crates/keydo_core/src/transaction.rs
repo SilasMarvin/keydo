@@ -1,13 +1,14 @@
-use ropey::{Rope, RopeSlice};
+use std::borrow::Cow;
+use std::iter::once;
+
+use ropey::Rope;
+use ropey::RopeSlice;
 use smallvec::SmallVec;
 
-use std::{borrow::Cow, iter::once};
-
-use crate::{
-    Tendril,
-    chars::char_is_word,
-    selection::{Range, Selection},
-};
+use crate::Tendril;
+use crate::chars::char_is_word;
+use crate::selection::Range;
+use crate::selection::Selection;
 
 /// (from, to, replacement)
 pub type Change = (usize, usize, Option<Tendril>);
@@ -179,8 +180,9 @@ impl ChangeSet {
         let mut changes = Self::with_capacity(len); // TODO: max(a, b), shrink_to_fit() afterwards
 
         loop {
-            use Operation::*;
             use std::cmp::Ordering;
+
+            use Operation::*;
             match (head_a, head_b) {
                 // we are done
                 (None, None) => {

@@ -1,13 +1,17 @@
 //! Functions and types for working with [RopeSlice]
 use std::fmt;
-use std::ops::{Bound, RangeBounds};
+use std::ops::Bound;
+use std::ops::RangeBounds;
 
-pub use regex_cursor::engines::meta::{Builder as RegexBuilder, Regex};
+use regex_cursor::Input as RegexInput;
+use regex_cursor::RopeyCursor;
+pub use regex_cursor::engines::meta::Builder as RegexBuilder;
+pub use regex_cursor::engines::meta::Regex;
 pub use regex_cursor::regex_automata::util::syntax::Config;
-use regex_cursor::{Input as RegexInput, RopeyCursor};
 use ropey::RopeSlice;
 use ropey::iter::Chunks;
-use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
+use unicode_segmentation::GraphemeCursor;
+use unicode_segmentation::GraphemeIncomplete;
 
 /// Additional utility functions for [RopeSlice]
 pub trait RopeSliceExt<'a>: Sized {

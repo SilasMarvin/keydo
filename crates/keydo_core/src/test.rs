@@ -1,9 +1,12 @@
 //! Test helpers.
-use crate::selection::{Range, Selection};
+use std::cmp::Reverse;
+
 use ropey::Rope;
 use smallvec::SmallVec;
-use std::cmp::Reverse;
 use unicode_segmentation::UnicodeSegmentation;
+
+use crate::selection::Range;
+use crate::selection::Selection;
 
 /// Convert annotated test string to test string and selection.
 ///
@@ -19,7 +22,9 @@ use unicode_segmentation::UnicodeSegmentation;
 /// # Examples
 ///
 /// ```
-/// use keydo_core::{selection::{Range, Selection}, test::print};
+/// use keydo_core::selection::Range;
+/// use keydo_core::selection::Selection;
+/// use keydo_core::test::print;
 /// use smallvec::smallvec;
 ///
 /// assert_eq!(
@@ -138,7 +143,9 @@ pub fn print(s: &str) -> (String, Selection) {
 /// # Examples
 ///
 /// ```
-/// use keydo_core::{selection::{Range, Selection}, test::plain};
+/// use keydo_core::selection::Range;
+/// use keydo_core::selection::Selection;
+/// use keydo_core::test::plain;
 /// use smallvec::smallvec;
 ///
 /// assert_eq!(

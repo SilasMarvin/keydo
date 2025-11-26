@@ -1,4 +1,5 @@
-use ropey::{Rope, RopeSlice};
+use ropey::Rope;
+use ropey::RopeSlice;
 
 #[cfg(target_os = "windows")]
 pub const NATIVE_LINE_ENDING: LineEnding = LineEnding::Crlf;

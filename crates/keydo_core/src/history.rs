@@ -1,11 +1,16 @@
-use regex::Regex;
-use ropey::Rope;
 use std::num::NonZeroUsize;
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use std::time::Instant;
 
-use crate::selection::{Range, Selection};
-use crate::transaction::{Assoc, ChangeSet, Transaction};
+use regex::Regex;
+use ropey::Rope;
+
+use crate::selection::Range;
+use crate::selection::Selection;
+use crate::transaction::Assoc;
+use crate::transaction::ChangeSet;
+use crate::transaction::Transaction;
 
 #[derive(Debug, Clone)]
 pub struct State {
@@ -41,13 +46,12 @@ pub struct State {
 /// jump the given number of revisions in the vector.
 ///
 /// Limitations:
-///  * Changes in selections currently don't commit history changes. The selection
-///    will only be updated to the state after a committed buffer change.
-///  * The vector of history revisions is currently unbounded. This might
-///    cause the memory consumption to grow significantly large during long
-///    editing sessions.
-///  * Because delete transactions currently don't store the text that they
-///    delete, we also store an inversion of the transaction.
+///  * Changes in selections currently don't commit history changes. The selection will only be
+///    updated to the state after a committed buffer change.
+///  * The vector of history revisions is currently unbounded. This might cause the memory
+///    consumption to grow significantly large during long editing sessions.
+///  * Because delete transactions currently don't store the text that they delete, we also store an
+///    inversion of the transaction.
 ///
 /// Using time to navigate the history: <https://github.com/helix-editor/helix/pull/194>
 #[derive(Debug)]

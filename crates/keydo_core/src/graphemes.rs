@@ -1,18 +1,24 @@
 //! Utility functions to traverse the unicode graphemes of a `Rope`'s text contents.
 //!
 //! Based on <https://github.com/cessen/led/blob/c4fa72405f510b7fd16052f90a598c429b3104a6/src/graphemes.rs>
-use ropey::{RopeSlice, str_utils::byte_to_char_idx};
-use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
-use unicode_width::UnicodeWidthStr;
-
 use std::borrow::Cow;
-use std::fmt::{self, Debug, Display};
+use std::fmt::Debug;
+use std::fmt::Display;
+use std::fmt::{self};
 use std::marker::PhantomData;
 use std::ops::Deref;
 use std::ptr::NonNull;
-use std::{slice, str};
+use std::slice;
+use std::str;
 
-use crate::chars::{char_is_whitespace, char_is_word};
+use ropey::RopeSlice;
+use ropey::str_utils::byte_to_char_idx;
+use unicode_segmentation::GraphemeCursor;
+use unicode_segmentation::GraphemeIncomplete;
+use unicode_width::UnicodeWidthStr;
+
+use crate::chars::char_is_whitespace;
+use crate::chars::char_is_word;
 use crate::line_ending::LineEnding;
 
 #[inline]

@@ -15,4 +15,5 @@ smallvec = "1.15.1"
 regex = "1.12.2"
 tree-sitter = "0.25.10"
 unicode-segmentation = "1.12.0"
+ahash = "0.8.12"
 
