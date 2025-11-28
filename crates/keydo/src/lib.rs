@@ -1,9 +1,10 @@
+use ahash::AHashMap;
+
 pub mod action;
 pub mod buffer;
+mod config;
 pub mod error;
 pub mod response;
-
-use ahash::AHashMap;
 
 use crate::action::Action;
 use crate::buffer::Buffer;

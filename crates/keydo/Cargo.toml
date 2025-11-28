@@ -10,3 +10,10 @@ snafu.workspace = true
 url.workspace = true
 ropey.workspace = true
 ahash.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "process", "sync", "signal"] }
+
+wasmtime = { version = "36.0.2", features = ["async"] }
+wasmtime-wasi = "36.0.2"
+reqwest = "0.12.24"
