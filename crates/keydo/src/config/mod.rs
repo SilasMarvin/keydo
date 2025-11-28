@@ -31,6 +31,7 @@ pub struct ConfigManager {
 }
 
 impl ConfigManager {
+    // TODO: Make this return proper errors
     pub async fn new(wasm: &[u8]) -> Self {
         let mut config = Config::new();
         config.async_support(true);

@@ -1,0 +1,12 @@
+[package]
+name = "keydo_example_config"
+edition = "2024"
+version = "0.0.1"
+
+[dependencies]
+# keydo_core = { path = "../crates/keydo_core" }
+
+wit-bindgen-rt = "0.44.0"
+
+[package.metadata.component.target.dependencies]
+"keydo:config" = { path = "../crates/keydo/wit" }

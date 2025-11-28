@@ -1,0 +1,8 @@
+package example-config:config@0.1.0;
+
+world config-world {
+  import keydo:config/command@0.1.0;
+  import keydo:config/logger@0.1.0;
+
+  export keydo:config/config@0.1.0; 
+}

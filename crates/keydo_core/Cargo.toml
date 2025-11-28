@@ -10,7 +10,7 @@ smartstring.workspace = true
 smallvec.workspace = true
 ropey.workspace = true
 regex.workspace = true
-tree-sitter.workspace = true
+tree-sitter = { workspace = true, features = ["wasm"] }
 unicode-segmentation.workspace = true
 
 unicode-general-category = "1.1.0"
