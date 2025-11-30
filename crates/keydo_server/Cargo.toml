@@ -1,7 +1,0 @@
-[package]
-name = "keydo_server"
-edition.workspace = true
-version.workspace = true
-
-[dependencies]
-snafu.workspace = true

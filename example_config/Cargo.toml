@@ -1,12 +1,8 @@
 [package]
-name = "keydo_example_config"
+name = "keydo_user_instance"
 edition = "2024"
 version = "0.0.1"
 
 [dependencies]
-# keydo_core = { path = "../crates/keydo_core" }
-
-wit-bindgen-rt = "0.44.0"
-
-[package.metadata.component.target.dependencies]
-"keydo:config" = { path = "../crates/keydo/wit" }
+keydo = { path = "../crates/keydo" }
+tokio = { version = "1.48.0", features = ["rt-multi-thread", "macros"] }

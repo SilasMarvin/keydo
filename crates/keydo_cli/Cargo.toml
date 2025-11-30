@@ -4,9 +4,14 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
-keydo_core = { path = "../keydo_core" }
-keydo = { path = "../keydo" }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
-snafu.workspace = true
+keydo_server_common = { path = "../keydo_server_common" }
 
-clap = { version = "4.5.53", features = ["derive"] }
+tarpc = { workspace = true, features = ["tokio1", "serde-transport", "unix"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net"] }
+tokio-util.workspace = true
+tokio-serde.workspace = true
+snafu.workspace = true
+crossterm.workspace = true
+clap.workspace = true
+rand.workspace = true
+url.workspace = true

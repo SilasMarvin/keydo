@@ -5,6 +5,7 @@ version.workspace = true
 
 [dependencies]
 keydo_core = { path = "../keydo_core" }
+keydo_server_common = { path = "../keydo_server_common" }
 
 snafu.workspace = true
 url.workspace = true
@@ -12,7 +13,12 @@ ropey.workspace = true
 ahash.workspace = true
 parking_lot.workspace = true
 tracing.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "time", "process", "sync", "signal"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "process", "sync", "signal", "fs"] }
+clap.workspace = true
+tarpc = { workspace = true, features = ["tokio1", "serde-transport", "unix"] }
+tokio-serde.workspace = true
+futures.workspace = true
+rand.workspace = true
 
 wasmtime = { version = "36.0.2", features = ["async"] }
 wasmtime-wasi = "36.0.2"
