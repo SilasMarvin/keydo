@@ -2,8 +2,6 @@ use std::path::PathBuf;
 use std::path::{self};
 
 use clap::Parser;
-use crossterm::terminal::disable_raw_mode;
-use crossterm::terminal::enable_raw_mode;
 use snafu::ResultExt;
 use snafu::Snafu;
 use url::Url;
@@ -76,9 +74,8 @@ async fn main() -> Result<(), Error> {
             None
         };
 
-        enable_raw_mode().expect("Error enabling raw_mode");
-        let res = run::run(args.server, files).await;
-        disable_raw_mode().expect("Error disabling raw_mode");
+        let terminal = ratatui::init();
+        let res = run::run(args.server, files, terminal).await;
 
         Ok(res?)
     }

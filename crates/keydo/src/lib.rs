@@ -1,35 +1,24 @@
-use std::fs;
-use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
-use ahash::AHashMap;
 use clap::Parser;
 use futures::StreamExt;
 use keydo_server_common::KeydoServer;
 use keydo_server_common::get_socket_path;
-use snafu::ResultExt;
 use tarpc::serde_transport;
 use tarpc::server::Channel;
-use tarpc::tokio_serde::formats::Json;
 use tarpc::tokio_util;
 use tokio::net::UnixListener;
-use tokio::net::UnixSocket;
-use tokio::net::UnixStream;
 use tokio::sync::Notify;
-use tokio::sync::RwLock;
 
 pub mod action;
-pub mod buffer;
 pub mod builder;
 mod server;
 
 use snafu::prelude::*;
 
-use crate::action::Action;
-use crate::buffer::Buffer;
 use crate::builder::KeydoBuilder;
 use crate::server::KeydoServerImpl;
 
@@ -92,7 +81,7 @@ impl Keydo {
     pub async fn run(&self) {
         let args = Args::parse();
 
-        let keydo_server = KeydoServerImpl { buffers: Arc::new(RwLock::new(AHashMap::new())) };
+        let keydo_server = KeydoServerImpl::new();
 
         let connection_guard_state = Arc::new(ConnectionGuardState {
             shutdown_notify: Notify::new(),
@@ -112,7 +101,9 @@ impl Keydo {
                     connection_guard_state.count.fetch_add(1, Ordering::SeqCst);
                     let state_clone = connection_guard_state.clone();
 
-                    let local_keydo_server = keydo_server.clone();
+                    // We intentionally create a new local_state instance
+                    let local_keydo_server = keydo_server.clone_with_new_local_state();
+
                     tokio::spawn(async move {
                         let _guard = ConnectionGuard { state: state_clone };
 

@@ -1,3 +1,4 @@
+use std::io::Stdout;
 use std::io::{self};
 use std::process::Command;
 use std::process::Stdio;
@@ -5,7 +6,11 @@ use std::time::Duration;
 
 use keydo_server_common::ClientEvent;
 use keydo_server_common::KeydoServerClient;
+use keydo_server_common::ServerResponse;
 use keydo_server_common::get_socket_path;
+use ratatui::CompletedFrame;
+use ratatui::Terminal;
+use ratatui::prelude::CrosstermBackend;
 use snafu::Location;
 use snafu::ResultExt;
 use snafu::Snafu;
@@ -13,6 +18,7 @@ use tarpc::client;
 use tarpc::context;
 use tarpc::serde_transport;
 use tokio::net::UnixStream;
+use tokio::time::sleep;
 use tokio_serde::formats::Json;
 use url::Url;
 
@@ -39,12 +45,30 @@ pub enum RunError {
         location: Location,
     },
 
+    #[snafu(display("Error drawing terminal: {source:?}"))]
+    DrawTerminal {
+        source: io::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
     #[snafu(whatever, display("{message}"))]
     Generic {
         message: String,
         #[snafu(source(from(Box<dyn std::error::Error>, Some)))]
         source: Option<Box<dyn std::error::Error>>,
     },
+}
+
+fn draw<'a>(
+    terminal: &'a mut Terminal<CrosstermBackend<Stdout>>,
+    buffer: ratatui::buffer::Buffer,
+) -> Result<CompletedFrame<'a>, RunError> {
+    terminal
+        .draw(|frame| {
+            frame.buffer_mut().merge(&buffer);
+        })
+        .context(DrawTerminalSnafu)
 }
 
 async fn get_client(server_id: Option<u32>) -> Result<KeydoServerClient, RunError> {
@@ -90,8 +114,17 @@ async fn get_client(server_id: Option<u32>) -> Result<KeydoServerClient, RunErro
     }
 }
 
-pub async fn run(server_id: Option<u32>, files: Option<Vec<Url>>) -> Result<(), RunError> {
+pub async fn run(
+    server_id: Option<u32>,
+    files: Option<Vec<Url>>,
+    mut terminal: Terminal<CrosstermBackend<Stdout>>,
+) -> Result<(), RunError> {
     let client = get_client(server_id).await.unwrap();
+
+    let (terminal_width, terminal_height) =
+        crossterm::terminal::size().whatever_context("Error reading terminal size")?;
+
+    client.init(context::current(), terminal_width, terminal_height).await.context(RPCSnafu)?;
 
     if let Some(file) = files {
         for f in file {
@@ -103,8 +136,16 @@ pub async fn run(server_id: Option<u32>, files: Option<Vec<Url>>) -> Result<(), 
         }
     }
 
-    let res = client.hello(context::current(), "test".to_string()).await.unwrap();
-    println!("{:?}", res);
+    let buffer = match client.render(context::current()).await.context(RPCSnafu)? {
+        ServerResponse::Ok(buffer) => buffer,
+        ServerResponse::Err(e) => {
+            panic!("{e}")
+        }
+    };
+
+    draw(&mut terminal, buffer)?;
+
+    sleep(Duration::from_secs(5)).await;
 
     // loop {
     //     // let event = read()?;

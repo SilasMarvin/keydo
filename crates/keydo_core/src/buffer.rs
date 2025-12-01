@@ -1,4 +1,3 @@
-use keydo_server_common::BufferId;
 use ropey::Rope;
 use snafu::ResultExt;
 use snafu::Snafu;
@@ -6,6 +5,8 @@ use snafu::location;
 use tokio::fs::{self};
 use tokio::io;
 use url::Url;
+
+pub type BufferId = u64;
 
 #[derive(Debug, Snafu)]
 pub enum BufferError {
@@ -23,17 +24,10 @@ pub enum BufferError {
         location: snafu::Location,
         url: Url,
     },
-
-    #[snafu(whatever, display("{message}"))]
-    Whatever {
-        message: String,
-        #[snafu(source(from(Box<dyn std::error::Error>, Some)))]
-        source: Option<Box<dyn std::error::Error>>,
-    },
 }
 
 pub struct Buffer {
-    pub id: BufferId,
+    pub id: u64,
     pub url: Url,
     pub rope: Rope,
     pub exists: bool,
@@ -47,6 +41,7 @@ impl Buffer {
             location: location!(),
             url: url.clone(),
         })?;
+        // TODO: Optimize this read?
         let (exists, rope) = match fs::read_to_string(path).await {
             Ok(res) => (true, Rope::from_str(&res)),
             Err(e) => {

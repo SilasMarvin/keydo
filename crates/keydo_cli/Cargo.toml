@@ -15,3 +15,4 @@ crossterm.workspace = true
 clap.workspace = true
 rand.workspace = true
 url.workspace = true
+ratatui.workspace = true
