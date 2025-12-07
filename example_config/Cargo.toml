@@ -5,4 +5,5 @@ version = "0.0.1"
 
 [dependencies]
 keydo = { path = "../crates/keydo" }
+keydo_simple_movement = { path = "../plugins/simple_movement" }
 tokio = { version = "1.48.0", features = ["rt-multi-thread", "macros"] }

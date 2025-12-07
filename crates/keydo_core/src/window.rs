@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
+use parking_lot::RwLock;
 use ratatui::layout::Constraint;
 use ratatui::layout::Direction;
 use ratatui::layout::Layout;
 use ratatui::layout::Rect;
 use ratatui::widgets::Paragraph;
 use ratatui::widgets::Widget;
-use tokio::sync::RwLock;
 
 use crate::tui::editor::Editor;
 use crate::tui::widget::DockPosition;
@@ -28,11 +28,13 @@ impl Window {
         Self { width, height, docked_widgets: vec![], floating_widgets: vec![], main_widget: None }
     }
 
-    pub async fn set_active_buffer(&self, buffer: Arc<RwLock<crate::buffer::Buffer>>) {
+    pub fn set_active_buffer(&mut self, buffer: Arc<RwLock<crate::buffer::Buffer>>) {
         self.main_widget = Some(Box::new(Editor::new(buffer)));
     }
 
     pub fn render(&mut self, buffer: &mut ratatui::buffer::Buffer, area: Rect) {
+        tracing::error!("RENDERING THE WINDOW");
+
         let mut remaining_area = area;
 
         // 1. Sort docked widgets by priority so outer ones render first

@@ -20,9 +20,8 @@ pub struct DockedWidget {
 pub struct FloatingWidget {
     pub widget: Box<dyn KeydoWidget + Send + Sync + 'static>,
     pub z_index: u8,
-    pub area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>, /* Logic to calculate
-                                                                       * position relative to
-                                                                       * screen */
+    // Calculate position relative to screen
+    pub area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
 }
 
 pub trait KeydoWidget {

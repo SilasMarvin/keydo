@@ -1,6 +1,5 @@
 use std::path::PathBuf;
 
-use keydo_core::buffer::BufferId;
 use serde::Deserialize;
 use serde::Serialize;
 use url::Url;
@@ -26,9 +25,9 @@ pub enum Notification {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ServerEventResponse {
-    CreatedBuffer(BufferId),
-    ClosedBuffer(BufferId),
-    Notification(Notification),
+    Nop,
+    ReDraw(ratatui::buffer::Buffer),
+    Exit,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -25,3 +25,21 @@ For each buffer the server tracks:
 2. user state (mode, location, etc...)
 
 Everything should be pluggable! Plugins are wasm components that implement some trait
+
+# Plugins
+
+Plugins have their own init functions where they can register other plugins (they take in the KeydoBuilder) and they can subscribe to events.
+
+Event is an enum including things like Opening and Closing buffers and keydo_server_common ClientEvents
+
+Plugin event handlers should be able to:
+1. Write and modify transactions
+2. Execute transactions
+3. Spawn widgets
+
+This means the context they have access to needs to include:
+1. open buffers
+2. open windows??
+3. the current transaction
+4. the list of registered plugins?
+5. the list of event handlers?

@@ -1,5 +1,6 @@
 pub mod buffer;
 pub mod chars;
+pub mod event;
 pub mod graphemes;
 pub mod history;
 pub mod line_ending;

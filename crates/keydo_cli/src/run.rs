@@ -4,8 +4,10 @@ use std::process::Command;
 use std::process::Stdio;
 use std::time::Duration;
 
+use crossterm::event::read;
 use keydo_server_common::ClientEvent;
 use keydo_server_common::KeydoServerClient;
+use keydo_server_common::ServerEventResponse;
 use keydo_server_common::ServerResponse;
 use keydo_server_common::get_socket_path;
 use ratatui::CompletedFrame;
@@ -41,6 +43,13 @@ pub enum RunError {
     #[snafu(display("Error with RPC request to keydo_user_instance: {source:?}"))]
     RPC {
         source: tarpc::client::RpcError,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Error reading terminal event: {source:?}"))]
+    CrosstermEvent {
+        source: io::Error,
         #[snafu(implicit)]
         location: Location,
     },
@@ -128,11 +137,13 @@ pub async fn run(
 
     if let Some(file) = files {
         for f in file {
-            let res = client
+            if let ServerResponse::Err(e) = client
                 .handle_event(context::current(), ClientEvent::Open(f))
                 .await
-                .context(RPCSnafu)?;
-            println!("{:?}", res);
+                .context(RPCSnafu)?
+            {
+                panic!("{e}")
+            }
         }
     }
 
@@ -142,24 +153,30 @@ pub async fn run(
             panic!("{e}")
         }
     };
-
     draw(&mut terminal, buffer)?;
 
     sleep(Duration::from_secs(5)).await;
 
-    // loop {
-    //     // let event = read()?;
-    //
-    //     // match read()? {
-    //     //     Event::FocusGained => println!("FocusGained"),
-    //     //     Event::FocusLost => println!("FocusLost"),
-    //     //     Event::Key(event) => println!("{:?}", event),
-    //     //     Event::Mouse(event) => println!("{:?}", event),
-    //     //     #[cfg(feature = "bracketed-paste")]
-    //     //     Event::Paste(data) => println!("Pasted {:?}", data),
-    //     //     Event::Resize(width, height) => println!("New size {}x{}", width, height),
-    //     // }
-    // }
+    loop {
+        let event = read().context(CrosstermEventSnafu)?;
+        let res = client
+            .handle_event(context::current(), ClientEvent::Term(event))
+            .await
+            .context(RPCSnafu)?;
+
+        match res {
+            ServerResponse::Ok(res) => match res {
+                ServerEventResponse::ReDraw(buffer) => {
+                    draw(&mut terminal, buffer)?;
+                }
+                ServerEventResponse::Nop => continue,
+                ServerEventResponse::Exit => break,
+            },
+            ServerResponse::Err(e) => {
+                panic!("{e}");
+            }
+        }
+    }
 
     Ok(())
 }

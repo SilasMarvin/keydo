@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -7,6 +8,7 @@ use clap::Parser;
 use futures::StreamExt;
 use keydo_server_common::KeydoServer;
 use keydo_server_common::get_socket_path;
+use parking_lot::Mutex;
 use tarpc::serde_transport;
 use tarpc::server::Channel;
 use tarpc::tokio_util;
@@ -15,11 +17,15 @@ use tokio::sync::Notify;
 
 pub mod action;
 pub mod builder;
+pub mod plugin;
 mod server;
 
 use snafu::prelude::*;
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::FmtSubscriber;
 
 use crate::builder::KeydoBuilder;
+use crate::plugin::RunnablePlugin;
 use crate::server::KeydoServerImpl;
 
 #[derive(Debug, Snafu)]
@@ -41,6 +47,18 @@ pub enum Error {
 }
 
 pub type KeydoResult<T> = Result<T, Error>;
+
+pub fn init_logging() {
+    let builder = FmtSubscriber::builder().with_env_filter(EnvFilter::from_env("KEYDO_LOG"));
+
+    // TODO: Get the log file
+    let file = fs::File::create("log.txt").unwrap();
+    let builder = builder.with_writer(file);
+
+    if let Err(e) = builder.try_init() {
+        eprintln!("Failed to install global tracing subscriber: {e:?}");
+    }
+}
 
 #[derive(Parser, Debug)]
 #[command(version, about)]
@@ -71,17 +89,22 @@ impl Drop for ConnectionGuard {
     }
 }
 
-pub struct Keydo {}
+pub struct Keydo {
+    plugins: Vec<Box<dyn RunnablePlugin>>,
+}
 
 impl Keydo {
     pub fn builder() -> KeydoBuilder {
         KeydoBuilder::default()
     }
 
-    pub async fn run(&self) {
+    pub async fn run(self) {
+        tracing::error!("RUNNING");
+
         let args = Args::parse();
 
-        let keydo_server = KeydoServerImpl::new();
+        let plugins = Arc::new(Mutex::new(self.plugins));
+        let keydo_server = KeydoServerImpl::new(plugins);
 
         let connection_guard_state = Arc::new(ConnectionGuardState {
             shutdown_notify: Notify::new(),

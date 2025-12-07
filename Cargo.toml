@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["example_config"]
+exclude = ["example_config", "plugins/simple_movement"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,7 +19,7 @@ unicode-segmentation = "1.12.0"
 ahash = "0.8.12"
 tokio = "1.48.0"
 parking_lot = "0.12.5"
-tracing = "0.1.41"
+tracing = "0.1.43"
 crossterm = "0.29.0"
 tarpc = "0.37.0"
 clap = { version = "4.5.53", features = ["derive"] }
@@ -29,3 +29,5 @@ futures = "0.3.31"
 serde = "1.0.228"
 rand = "0.9.2"
 ratatui = "0.29.0"
+tracing-subscriber = "0.3.22"
+async-trait = "0.1.89"

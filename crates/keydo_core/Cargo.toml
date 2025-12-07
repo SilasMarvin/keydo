@@ -17,6 +17,9 @@ tokio = { workspace = true, features = ["fs"] }
 url.workspace = true
 rand.workspace = true
 ratatui = { workspace = true, features = ["unstable-widget-ref"] }
+tracing.workspace = true
+async-trait.workspace = true
+parking_lot.workspace = true
 
 unicode-general-category = "1.1.0"
 unicode-width = "0.2.0"

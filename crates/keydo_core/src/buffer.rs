@@ -6,7 +6,15 @@ use tokio::fs::{self};
 use tokio::io;
 use url::Url;
 
+use crate::event::KeydoEvent;
+
 pub type BufferId = u64;
+
+pub struct OpenedBuffer;
+
+impl KeydoEvent for OpenedBuffer {
+    type Payload = BufferId;
+}
 
 #[derive(Debug, Snafu)]
 pub enum BufferError {
