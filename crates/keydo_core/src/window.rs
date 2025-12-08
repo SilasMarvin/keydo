@@ -8,12 +8,21 @@ use ratatui::layout::Rect;
 use ratatui::widgets::Paragraph;
 use ratatui::widgets::Widget;
 
+use crate::buffer::BufferId;
+use crate::context::ActionContext;
+use crate::event::KeydoEvent;
 use crate::tui::editor::Editor;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::DockedWidget;
 use crate::tui::widget::FloatingWidget;
 use crate::tui::widget::KeydoWidget;
 use crate::tui::widget::WidgetContext;
+
+pub struct ChangedActiveBuffer;
+
+impl KeydoEvent for ChangedActiveBuffer {
+    type Payload = BufferId;
+}
 
 pub struct Window {
     pub width: u16,
@@ -28,8 +37,15 @@ impl Window {
         Self { width, height, docked_widgets: vec![], floating_widgets: vec![], main_widget: None }
     }
 
-    pub fn set_active_buffer(&mut self, buffer: Arc<RwLock<crate::buffer::Buffer>>) {
+    pub fn set_active_buffer(
+        &mut self,
+        buffer: Arc<RwLock<crate::buffer::Buffer>>,
+        ctx: &mut ActionContext,
+    ) {
+        let buffer_id = buffer.read().id;
         self.main_widget = Some(Box::new(Editor::new(buffer)));
+
+        ctx.fire::<ChangedActiveBuffer>(buffer_id);
     }
 
     pub fn render(&mut self, buffer: &mut ratatui::buffer::Buffer, area: Rect) {

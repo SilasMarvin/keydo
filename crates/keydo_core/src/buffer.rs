@@ -1,3 +1,7 @@
+use std::sync::Arc;
+
+use ahash::AHashMap;
+use parking_lot::RwLock;
 use ropey::Rope;
 use snafu::ResultExt;
 use snafu::Snafu;
@@ -9,6 +13,9 @@ use url::Url;
 use crate::event::KeydoEvent;
 
 pub type BufferId = u64;
+
+/// A map of open buffers, keyed by their unique ID.
+pub type BufferMap = AHashMap<BufferId, Arc<RwLock<Buffer>>>;
 
 pub struct OpenedBuffer;
 

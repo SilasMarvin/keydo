@@ -1,5 +1,6 @@
 pub mod buffer;
 pub mod chars;
+pub mod context;
 pub mod event;
 pub mod graphemes;
 pub mod history;

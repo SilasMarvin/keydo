@@ -1,8 +1,10 @@
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use ahash::AHashMap;
-use keydo_core::buffer::Buffer;
-use keydo_core::buffer::BufferId;
+use keydo_core::buffer::BufferMap;
+use keydo_core::context::ActionContext;
+use keydo_core::context::Event;
 use keydo_core::window::Window;
 use keydo_server_common::ClientEvent;
 use keydo_server_common::KeydoServer;
@@ -13,6 +15,7 @@ use parking_lot::RwLock;
 use ratatui::layout::Rect;
 use tarpc::context;
 
+use crate::context::PluginContext;
 use crate::plugin::RunnablePlugin;
 use crate::server::handlers::handle_open;
 use crate::server::handlers::handle_term;
@@ -21,12 +24,12 @@ mod handlers;
 mod utils;
 
 pub struct LocalKeydoState {
-    window: Window,
+    pub window: Window,
 }
 
 #[derive(Clone)]
 pub struct KeydoServerImpl {
-    pub buffers: Arc<RwLock<AHashMap<BufferId, Arc<RwLock<Buffer>>>>>,
+    pub buffers: Arc<RwLock<BufferMap>>,
     pub local_state: Arc<RwLock<Option<LocalKeydoState>>>,
     pub plugins: Arc<Mutex<Vec<Box<dyn RunnablePlugin>>>>,
 }
@@ -46,6 +49,24 @@ impl KeydoServerImpl {
             local_state: Arc::new(RwLock::new(None)),
             plugins: self.plugins.clone(),
         }
+    }
+
+    pub fn process_event(
+        &mut self,
+        event: &Event,
+        action_ctx: &mut ActionContext,
+    ) -> Result<(), ()> {
+        let buffers = self.buffers.read();
+        let mut local_state = self.local_state.write();
+        let local_state = local_state.as_mut().unwrap();
+
+        let mut plugin_ctx = PluginContext::new(&local_state.window, &buffers, action_ctx);
+
+        for plugin in self.plugins.lock().iter_mut() {
+            plugin.handle_event(event.event_type, &*event.payload, &mut plugin_ctx);
+        }
+
+        Ok(())
     }
 }
 
@@ -76,14 +97,35 @@ impl KeydoServer for KeydoServerImpl {
         _: context::Context,
         event: ClientEvent,
     ) -> ServerResponse<ServerEventResponse> {
-        let res = match event {
-            ClientEvent::Open(url) => handle_open(&mut self, url).await,
-            ClientEvent::Term(term_event) => handle_term(&self, term_event).await,
+        let mut action_ctx = ActionContext::new();
+
+        // Perform the specific action, which will populate the action context
+        // with any initial events that need to be processed.
+        let handler_result = match event {
+            ClientEvent::Open(url) => handle_open(&mut self, url, &mut action_ctx).await,
+            ClientEvent::Term(term_event) => {
+                handle_term(&mut self, term_event, &mut action_ctx).await
+            }
         };
 
-        match res {
-            Ok(res) => ServerResponse::Ok(res),
-            Err(err) => ServerResponse::Err(err.to_string()),
+        // If the handler itself failed, report that immediately.
+        if let Err(err) = handler_result {
+            return ServerResponse::Err(err.to_string());
         }
+
+        // Now, run the event loop to process all resulting events.
+        let mut event_queue = VecDeque::new();
+        event_queue.extend(action_ctx.drain_events());
+
+        while let Some(event) = event_queue.pop_front() {
+            let mut subsequent_context = ActionContext::new();
+            if self.process_event(&event, &mut subsequent_context).is_err() {
+                return ServerResponse::Err("Failed to process event".to_string());
+            }
+
+            event_queue.extend(subsequent_context.drain_events());
+        }
+
+        ServerResponse::Ok(ServerEventResponse::Nop)
     }
 }

@@ -39,7 +39,6 @@ Plugin event handlers should be able to:
 
 This means the context they have access to needs to include:
 1. open buffers
-2. open windows??
-3. the current transaction
-4. the list of registered plugins?
-5. the list of event handlers?
+2. the current transaction
+3. the list of registered plugins?
+4. the list of event handlers?

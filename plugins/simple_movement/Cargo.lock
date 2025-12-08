@@ -1674,6 +1674,7 @@ dependencies = [
 name = "keydo_core"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "async-trait",
  "keydo_stdx",
  "parking_lot",

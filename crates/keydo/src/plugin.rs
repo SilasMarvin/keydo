@@ -5,8 +5,7 @@ use std::marker::PhantomData;
 use ahash::HashMap;
 use keydo_core::event::KeydoEvent;
 
-/// Provides access to buffers, etc...
-pub struct EventContext {}
+use crate::context::PluginContext;
 
 /// The core trait that all Plugins must implement.
 pub trait Plugin: Sized + Send + Sync + 'static {
@@ -25,12 +24,15 @@ pub struct EventBinder<'a, P, E> {
 impl<'a, P: Plugin, E: KeydoEvent> EventBinder<'a, P, E> {
     /// Registers the specific handler for this event.
     ///
-    /// The handler can be:
-    /// 1. A method on Self: `fn(&mut self, payload: &E::Payload)`
-    /// 2. A stateless closure: `|payload: &E::Payload| { ... }`
+    /// The handler can be a closure or function with one of four signatures:
+    /// 1. `fn(payload: &E::Payload)`
+    /// 2. `fn(plugin: &mut P, payload: &E::Payload)`
+    /// 3. `fn(payload: &E::Payload, ctx: &mut PluginContext)`
+    /// 4. `fn(plugin: &mut P, payload: &E::Payload, ctx: &mut PluginContext)`
     pub fn call<H, M>(self, handler: H)
     where
         H: EventHandler<P, E, M> + 'static,
+        E::Payload: Send + Sync + 'static,
     {
         self.registrar.register_handler::<E, H, M>(handler);
     }
@@ -39,8 +41,10 @@ impl<'a, P: Plugin, E: KeydoEvent> EventBinder<'a, P, E> {
 /// Manages event subscriptions for a specific Plugin type `P`.
 pub struct PluginRegistrar<P> {
     /// Internal map of Event TypeId -> List of Type-Erased Trampolines.
-    pub(crate) listeners:
-        HashMap<TypeId, Vec<Box<dyn Fn(&mut P, &(dyn Any + Send + Sync)) + Send + Sync>>>,
+    pub(crate) listeners: HashMap<
+        TypeId,
+        Vec<Box<dyn Fn(&mut P, &(dyn Any + Send + Sync), &mut PluginContext) + Send + Sync>>,
+    >,
 }
 
 impl<P: Plugin> PluginRegistrar<P> {
@@ -52,7 +56,7 @@ impl<P: Plugin> PluginRegistrar<P> {
     ///
     /// # Example
     /// ```ignore
-    /// registrar.on::<OpenedBuffer>().with(Self::on_buffer_opened);
+    /// registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
     /// ```
     pub fn on<'a, E: KeydoEvent>(&'a mut self) -> EventBinder<'a, P, E> {
         EventBinder { registrar: self, _marker: PhantomData }
@@ -62,6 +66,7 @@ impl<P: Plugin> PluginRegistrar<P> {
     fn register_handler<E, H, M>(&mut self, handler: H)
     where
         E: KeydoEvent,
+        E::Payload: Send + Sync + 'static,
         H: EventHandler<P, E, M> + 'static,
     {
         let event_type = TypeId::of::<E>();
@@ -69,50 +74,78 @@ impl<P: Plugin> PluginRegistrar<P> {
         // The "Trampoline":
         // 1. Accepts generic `dyn Any` from the engine.
         // 2. Downcasts it to the concrete `E::Payload`.
-        // 3. Calls the user's strongly-typed handler.
-        let trampoline = Box::new(move |plugin: &mut P, any_payload: &(dyn Any + Send + Sync)| {
-            if let Some(payload) = any_payload.downcast_ref::<E::Payload>() {
-                handler.call(plugin, payload);
-            } else {
-                tracing::error!("Payload type mismatch for event {:?}", event_type);
-            }
-        });
+        // 3. Passes it along with the `PluginContext` to the user's strongly-typed handler.
+        let trampoline = Box::new(
+            move |plugin: &mut P,
+                  any_payload: &(dyn Any + Send + Sync),
+                  ctx: &mut PluginContext| {
+                if let Some(payload) = any_payload.downcast_ref::<E::Payload>() {
+                    handler.call(plugin, payload, ctx);
+                } else {
+                    tracing::error!("Payload type mismatch for event {:?}", event_type);
+                }
+            },
+        );
 
         self.listeners.entry(event_type).or_default().push(trampoline);
     }
 }
 
-// --- Handler Traits ---
-// These traits exist solely to normalize different function signatures
-// (stateless vs stateful) into a single call signature.
+// --- Handler Traits & Markers ---
+// These traits and markers normalize different function signatures
+// (stateless/stateful, with/without context) into a single `call` signature.
 
 pub trait EventHandler<P, E: KeydoEvent, M>: Send + Sync {
-    fn call(&self, plugin: &mut P, payload: &E::Payload);
+    fn call(&self, plugin: &mut P, payload: &E::Payload, ctx: &mut PluginContext);
 }
 
-// Markers to disambiguate trait implementations
-pub struct StatelessMarker;
-pub struct StatefulMarker;
+// Marker types to disambiguate trait implementations.
+pub struct Stateless;
+pub struct Stateful;
+pub struct StatelessWithContext;
+pub struct StatefulWithContext;
 
-// Implementation for stateless closures: fn(&Payload)
-impl<P, E, F> EventHandler<P, E, StatelessMarker> for F
+// Impl for: fn(&Payload)
+impl<P, E, F> EventHandler<P, E, Stateless> for F
 where
     E: KeydoEvent,
     F: Fn(&E::Payload) + Send + Sync,
 {
-    fn call(&self, _plugin: &mut P, payload: &E::Payload) {
+    fn call(&self, _plugin: &mut P, payload: &E::Payload, _ctx: &mut PluginContext) {
         (self)(payload);
     }
 }
 
-// Implementation for stateful methods: fn(&mut P, &Payload)
-impl<P, E, F> EventHandler<P, E, StatefulMarker> for F
+// Impl for: fn(&mut P, &Payload)
+impl<P, E, F> EventHandler<P, E, Stateful> for F
 where
     E: KeydoEvent,
     F: Fn(&mut P, &E::Payload) + Send + Sync,
 {
-    fn call(&self, plugin: &mut P, payload: &E::Payload) {
+    fn call(&self, plugin: &mut P, payload: &E::Payload, _ctx: &mut PluginContext) {
         (self)(plugin, payload);
+    }
+}
+
+// Impl for: fn(&Payload, &mut PluginContext)
+impl<P, E, F> EventHandler<P, E, StatelessWithContext> for F
+where
+    E: KeydoEvent,
+    F: Fn(&E::Payload, &mut PluginContext) + Send + Sync,
+{
+    fn call(&self, _plugin: &mut P, payload: &E::Payload, ctx: &mut PluginContext) {
+        (self)(payload, ctx);
+    }
+}
+
+// Impl for: fn(&mut P, &Payload, &mut PluginContext)
+impl<P, E, F> EventHandler<P, E, StatefulWithContext> for F
+where
+    E: KeydoEvent,
+    F: Fn(&mut P, &E::Payload, &mut PluginContext) + Send + Sync,
+{
+    fn call(&self, plugin: &mut P, payload: &E::Payload, ctx: &mut PluginContext) {
+        (self)(plugin, payload, ctx);
     }
 }
 
@@ -120,22 +153,34 @@ where
 
 /// A trait object safe interface for the engine to hold plugins.
 pub trait RunnablePlugin: Send + Sync + 'static {
-    fn handle_event(&mut self, event_type: TypeId, payload: &(dyn Any + Send + Sync));
+    fn handle_event(
+        &mut self,
+        event_type: TypeId,
+        payload: &(dyn Any + Send + Sync),
+        ctx: &mut PluginContext,
+    );
 }
 
 /// Wraps a concrete plugin instance and its listeners.
 /// This bridges the typed world (P) and the type-erased world (Keydo Engine).
 pub struct PluginWrapper<P: Plugin> {
     pub instance: P,
-    pub listeners:
-        HashMap<TypeId, Vec<Box<dyn Fn(&mut P, &(dyn Any + Send + Sync)) + Send + Sync>>>,
+    pub listeners: HashMap<
+        TypeId,
+        Vec<Box<dyn Fn(&mut P, &(dyn Any + Send + Sync), &mut PluginContext) + Send + Sync>>,
+    >,
 }
 
 impl<P: Plugin> RunnablePlugin for PluginWrapper<P> {
-    fn handle_event(&mut self, event_type: TypeId, payload: &(dyn Any + Send + Sync)) {
+    fn handle_event(
+        &mut self,
+        event_type: TypeId,
+        payload: &(dyn Any + Send + Sync),
+        ctx: &mut PluginContext,
+    ) {
         if let Some(listeners) = self.listeners.get(&event_type) {
             for listener in listeners {
-                (listener)(&mut self.instance, payload);
+                (listener)(&mut self.instance, payload, ctx);
             }
         }
     }
