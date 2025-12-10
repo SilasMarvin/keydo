@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["example_config", "plugins/simple_movement"]
+exclude = ["example_config", "plugins/simple_movement", "plugins/status_bar"]
 
 [workspace.package]
 version = "0.1.0"

@@ -7,7 +7,7 @@ version.workspace = true
 keydo_core = { path = "../keydo_core" }
 keydo_server_common = { path = "../keydo_server_common" }
 
-snafu.workspace = true
+snafu = { workspace = true, features = ["backtrace"] }
 url.workspace = true
 ropey.workspace = true
 ahash.workspace = true
@@ -22,7 +22,5 @@ futures.workspace = true
 rand.workspace = true
 ratatui = { workspace = true, features = ["unstable-widget-ref"] }
 crossterm.workspace = true
-
-wasmtime = { version = "36.0.2", features = ["async"] }
-wasmtime-wasi = "36.0.2"
 reqwest = "0.12.24"
+anyhow = "1.0.100"

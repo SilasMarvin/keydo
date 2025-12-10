@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::widgets::Paragraph;
 use ratatui::widgets::Widget;
 
-use crate::buffer::BufferId;
+use crate::buffer::ChangedActiveBuffer;
 use crate::context::ActionContext;
 use crate::event::KeydoEvent;
 use crate::tui::editor::Editor;
@@ -18,13 +18,15 @@ use crate::tui::widget::FloatingWidget;
 use crate::tui::widget::KeydoWidget;
 use crate::tui::widget::WidgetContext;
 
-pub struct ChangedActiveBuffer;
+pub type WindowId = u64;
 
-impl KeydoEvent for ChangedActiveBuffer {
-    type Payload = BufferId;
+pub struct WindowOpened;
+impl KeydoEvent for WindowOpened {
+    type Payload = WindowId;
 }
 
 pub struct Window {
+    pub id: WindowId,
     pub width: u16,
     pub height: u16,
     pub docked_widgets: Vec<DockedWidget>,
@@ -34,8 +36,25 @@ pub struct Window {
 
 impl Window {
     pub fn new(width: u16, height: u16) -> Self {
-        Self { width, height, docked_widgets: vec![], floating_widgets: vec![], main_widget: None }
+        Self {
+            id: rand::random(),
+            width,
+            height,
+            docked_widgets: vec![],
+            floating_widgets: vec![],
+            main_widget: None,
+        }
     }
+
+    pub fn add_docked_widget(&mut self, widget: DockedWidget) {
+        self.docked_widgets.push(widget);
+    }
+
+    // pub fn handle_term_event(&mut self, event: &crossterm::event::Event, ctx: &mut ActionContext)
+    // {     // TODO: Dispatch to the active widget.
+    //     // For now, just log it.
+    //     tracing::info!("Window received terminal event: {:?}", event);
+    // }
 
     pub fn set_active_buffer(
         &mut self,

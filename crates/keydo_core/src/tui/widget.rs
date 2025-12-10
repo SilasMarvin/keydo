@@ -17,6 +17,17 @@ pub struct DockedWidget {
     pub priority: u8, // Determines order (e.g., outer bar vs inner bar)
 }
 
+impl DockedWidget {
+    pub fn new(
+        widget: Box<dyn KeydoWidget + Send + Sync + 'static>,
+        position: DockPosition,
+        size: u16,
+        priority: u8,
+    ) -> Self {
+        Self { widget, position, size, priority }
+    }
+}
+
 pub struct FloatingWidget {
     pub widget: Box<dyn KeydoWidget + Send + Sync + 'static>,
     pub z_index: u8,

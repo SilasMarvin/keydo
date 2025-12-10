@@ -17,7 +17,6 @@ use tokio::sync::Notify;
 
 pub mod action;
 pub mod builder;
-pub mod context;
 pub mod plugin;
 mod server;
 

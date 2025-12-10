@@ -1,3 +1,3 @@
 pub trait KeydoEvent: 'static {
-    type Payload: 'static;
+    type Payload: Send + Sync + 'static;
 }
