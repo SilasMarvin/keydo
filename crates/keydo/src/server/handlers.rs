@@ -5,6 +5,7 @@ use keydo_core::buffer::Buffer;
 use keydo_core::buffer::BufferError;
 use keydo_core::buffer::OpenedBuffer;
 use keydo_core::context::ActionContext;
+use keydo_core::term::TerminalEvent;
 use parking_lot::RwLock;
 use snafu::Snafu;
 use url::Url;
@@ -56,14 +57,10 @@ pub async fn handle_open(
 /// Handles a terminal event, dispatching it to the active window/widget,
 /// which in turn will fire appropriate events into the context.
 pub async fn handle_term(
-    ks: &mut KeydoServerImpl,
+    _: &mut KeydoServerImpl,
     term_event: Event,
     ctx: &mut ActionContext,
 ) -> Result<(), HandlerError> {
-    let mut local_state_lock = ks.local_state.write();
-    let local_state = local_state_lock.as_mut().ok_or(HandlerError::NotInitialized)?;
-
-    todo!();
-
+    ctx.fire::<TerminalEvent>(term_event);
     Ok(())
 }

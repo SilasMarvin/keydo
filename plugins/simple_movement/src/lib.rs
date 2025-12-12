@@ -1,12 +1,19 @@
-use keydo::plugin::context::PluginContext;
-use keydo::plugin::{Plugin, PluginRegistrar, PluginResult};
+use crossterm::event::Event;
 use keydo_core::buffer::OpenedBuffer;
+use keydo_core::plugin::context::PluginContext;
+use keydo_core::plugin::{Plugin, PluginRegistrar, PluginResult};
+use keydo_core::term::TerminalEvent;
 
 pub struct SimpleMovementPlugin {}
 
 impl SimpleMovementPlugin {
     pub fn new() -> Self {
         Self {}
+    }
+
+    pub fn on_terminal_event(&mut self, event: &Event) -> PluginResult {
+        tracing::error!("TERM EVENT: {:?}", event);
+        Ok(())
     }
 
     pub fn on_opened_buffer(&mut self, buffer_id: &u64) -> PluginResult {
@@ -41,6 +48,8 @@ impl Plugin for SimpleMovementPlugin {
 
         // 3. Stateful listener with context
         registrar.on::<OpenedBuffer>().call(Self::on_opened_buffer_with_context);
+
+        registrar.on::<TerminalEvent>().call(Self::on_terminal_event);
 
         Ok(())
     }

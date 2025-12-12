@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use parking_lot::RwLock;
 use ratatui::layout::Rect;
 use unicode_width::UnicodeWidthChar;
@@ -23,7 +22,7 @@ impl Editor {
 }
 
 impl KeydoWidget for Editor {
-    fn render(&self, area: Rect, buf: &mut ratatui::buffer::Buffer, _ctx: &WidgetContext) {
+    fn render(&self, area: Rect, buf: &mut ratatui::buffer::Buffer, _ctx: &mut WidgetContext) {
         // 1. Acquire Lock
         let buffer_guard = self.buffer.read();
         let rope = &buffer_guard.rope;

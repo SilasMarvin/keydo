@@ -1,8 +1,9 @@
+use keydo_core::plugin::Plugin;
+use keydo_core::plugin::PluginRegistrar;
+use keydo_core::plugin::PluginWrapper;
+use keydo_core::plugin::RunnablePlugin;
+
 use crate::Keydo;
-use crate::plugin::Plugin;
-use crate::plugin::PluginRegistrar;
-use crate::plugin::PluginWrapper;
-use crate::plugin::RunnablePlugin;
 
 #[derive(Default)]
 pub struct KeydoBuilder {

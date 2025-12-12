@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 
 use clap::Parser;
 use futures::StreamExt;
+use keydo_core::plugin::RunnablePlugin;
 use keydo_server_common::KeydoServer;
 use keydo_server_common::get_socket_path;
 use parking_lot::Mutex;
@@ -17,7 +18,6 @@ use tokio::sync::Notify;
 
 pub mod action;
 pub mod builder;
-pub mod plugin;
 mod server;
 
 use snafu::prelude::*;
@@ -25,7 +25,6 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::FmtSubscriber;
 
 use crate::builder::KeydoBuilder;
-use crate::plugin::RunnablePlugin;
 use crate::server::KeydoServerImpl;
 
 #[derive(Debug, Snafu)]

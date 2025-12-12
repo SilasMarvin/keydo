@@ -22,5 +22,6 @@ futures.workspace = true
 rand.workspace = true
 ratatui = { workspace = true, features = ["unstable-widget-ref"] }
 crossterm.workspace = true
+anyhow.workspace = true
+
 reqwest = "0.12.24"
-anyhow = "1.0.100"

@@ -5,6 +5,8 @@ use ahash::AHashMap;
 use keydo_core::buffer::BufferMap;
 use keydo_core::context::ActionContext;
 use keydo_core::context::Event;
+use keydo_core::plugin::RunnablePlugin;
+use keydo_core::plugin::context::PluginContext;
 use keydo_core::window::Window;
 use keydo_core::window::WindowOpened;
 use keydo_server_common::ClientEvent;
@@ -16,8 +18,6 @@ use parking_lot::RwLock;
 use ratatui::layout::Rect;
 use tarpc::context;
 
-use crate::plugin::RunnablePlugin;
-use crate::plugin::context::PluginContext;
 use crate::server::handlers::handle_open;
 use crate::server::handlers::handle_term;
 
@@ -52,21 +52,22 @@ impl KeydoServerImpl {
         }
     }
 
-    /// Processes a single event, running all plugin handlers for it.
+    /// Processes a single event, running all plugin and window handlers for it.
     pub fn process_event(
         &mut self,
         event: &Event,
         action_ctx: &mut ActionContext,
-    ) -> Result<(), ()> {
+    ) -> anyhow::Result<()> {
         let mut buffers = self.buffers.write();
         let mut local_state = self.local_state.write();
         let local_state = local_state.as_mut().unwrap();
 
         let mut plugin_ctx = PluginContext::new(&mut local_state.window, &mut buffers, action_ctx);
-
         for plugin in self.plugins.lock().iter_mut() {
-            plugin.handle_event(event.event_type, &*event.payload, &mut plugin_ctx);
+            plugin.handle_event(event.event_type, &*event.payload, &mut plugin_ctx)?;
         }
+
+        local_state.window.process_event(event, &mut buffers)?;
 
         Ok(())
     }
@@ -87,6 +88,21 @@ impl KeydoServerImpl {
         }
         Ok(())
     }
+
+    fn do_render(&mut self) -> Result<ratatui::buffer::Buffer, String> {
+        let Some(local_state) = &mut *self.local_state.write() else {
+            return Err("Not initialized. Call init before making other requests.".to_string());
+        };
+
+        let area =
+            Rect { x: 0, y: 0, width: local_state.window.width, height: local_state.window.height };
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+
+        let mut buffers = self.buffers.write();
+        local_state.window.render(&mut buffer, area, &mut buffers);
+
+        Ok(buffer)
+    }
 }
 
 impl KeydoServer for KeydoServerImpl {
@@ -106,19 +122,11 @@ impl KeydoServer for KeydoServerImpl {
         }
     }
 
-    async fn render(self, _: context::Context) -> ServerResponse<ratatui::buffer::Buffer> {
-        let Some(local_state) = &mut *self.local_state.write() else {
-            return ServerResponse::Err(
-                "Not initialized. Call init before making other requests.".to_string(),
-            );
-        };
-
-        let area =
-            Rect { x: 0, y: 0, width: local_state.window.width, height: local_state.window.height };
-        let mut buffer = ratatui::buffer::Buffer::empty(area);
-        local_state.window.render(&mut buffer, area);
-
-        ServerResponse::Ok(buffer)
+    async fn render(mut self, _: context::Context) -> ServerResponse<ratatui::buffer::Buffer> {
+        match self.do_render() {
+            Ok(buffer) => ServerResponse::Ok(buffer),
+            Err(err) => ServerResponse::Err(err),
+        }
     }
 
     async fn handle_event(
@@ -147,6 +155,9 @@ impl KeydoServer for KeydoServerImpl {
             return ServerResponse::Err(e);
         }
 
-        ServerResponse::Ok(ServerEventResponse::Nop)
+        match self.do_render() {
+            Ok(buffer) => ServerResponse::Ok(ServerEventResponse::ReDraw(buffer)),
+            Err(err) => ServerResponse::Err(err),
+        }
     }
 }

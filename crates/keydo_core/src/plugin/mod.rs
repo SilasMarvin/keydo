@@ -6,8 +6,8 @@ use std::any::TypeId;
 use std::marker::PhantomData;
 
 use ahash::HashMap;
-use keydo_core::event::KeydoEvent;
 
+use crate::event::KeydoEvent;
 use crate::plugin::context::PluginContext;
 
 pub type PluginResult = anyhow::Result<()>;
@@ -22,7 +22,7 @@ pub trait Plugin: Sized + Send + Sync + 'static {
 /// Helper struct used to chain event registration.
 /// Created via `registrar.on::<Event>()`.
 pub struct EventBinder<'a, P, E> {
-    registrar: &'a mut PluginRegistrar<P>,
+    pub registrar: &'a mut PluginRegistrar<P>,
     _marker: PhantomData<E>,
 }
 
@@ -45,8 +45,7 @@ impl<'a, P: Plugin, E: KeydoEvent> EventBinder<'a, P, E> {
 
 /// Manages event subscriptions for a specific Plugin type `P`.
 pub struct PluginRegistrar<P> {
-    /// Internal map of Event TypeId -> List of Type-Erased Trampolines.
-    pub(crate) listeners: HashMap<
+    pub listeners: HashMap<
         TypeId,
         Vec<
             Box<
@@ -66,7 +65,6 @@ impl<P: Plugin> PluginRegistrar<P> {
     /// Selects an event type to listen for.
     ///
     /// # Example
-    /// ```ignore
     /// registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
     /// ```
     pub fn on<'a, E: KeydoEvent>(&'a mut self) -> EventBinder<'a, P, E> {

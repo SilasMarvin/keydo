@@ -1,7 +1,7 @@
-use keydo_core::buffer::BufferMap;
-use keydo_core::context::ActionContext;
-use keydo_core::event::KeydoEvent;
-use keydo_core::window::Window;
+use crate::buffer::BufferMap;
+use crate::context::ActionContext;
+use crate::event::KeydoEvent;
+use crate::window::Window;
 
 /// A context passed to plugin event handlers.
 /// Provides read-only access to state and allows firing new events.

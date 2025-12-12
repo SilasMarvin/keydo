@@ -21,7 +21,10 @@ tracing.workspace = true
 async-trait.workspace = true
 parking_lot.workspace = true
 ahash.workspace = true
+anyhow.workspace = true
+crossterm.workspace = true
 
+indexmap = "2.12.1"
 unicode-general-category = "1.1.0"
 unicode-width = "0.2.0"
 

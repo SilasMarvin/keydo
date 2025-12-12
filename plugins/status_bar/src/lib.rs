@@ -1,87 +1,76 @@
-use std::sync::Arc;
-
-use keydo::plugin::context::PluginContext;
-use keydo::plugin::{Plugin, PluginRegistrar, PluginResult};
 use keydo_core::buffer::{BufferId, ChangedActiveBuffer};
-use keydo_core::tui::widget::{DockPosition, DockedWidget, KeydoWidget, WidgetContext};
+use keydo_core::plugin::context::PluginContext;
+use keydo_core::plugin::{Plugin, PluginRegistrar, PluginResult};
+use keydo_core::tui::widget::{DockPosition, KeydoWidget, WidgetContext};
 use keydo_core::window::{WindowId, WindowOpened};
-use parking_lot::RwLock;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::widgets::Paragraph;
 use ratatui::widgets::Widget;
 
-/// The shared state for the status bar.
-#[derive(Default)]
-struct StatusBarState {
-    active_buffer_name: String,
-}
-
 /// The UI widget that renders the status bar.
+#[derive(Default)]
 struct StatusBarWidget {
-    state: Arc<RwLock<StatusBarState>>,
+    active_buffer_name: Option<String>,
 }
 
-impl KeydoWidget for StatusBarWidget {
-    fn render(&self, area: Rect, buf: &mut Buffer, _ctx: &WidgetContext) {
-        let state = self.state.read();
-        let text = if state.active_buffer_name.is_empty() {
-            "No active buffer".to_string()
-        } else {
-            format!("Active Buffer: {}", state.active_buffer_name)
-        };
-
-        let p = Paragraph::new(text);
-        p.render(area, buf);
+impl StatusBarWidget {
+    fn update_active_buffer_name(
+        &mut self,
+        buffer_id: &BufferId,
+        ctx: &mut WidgetContext,
+    ) -> PluginResult {
+        tracing::error!("HANDLING ACTIVE BUFFER UPDATE IN WIDGET");
+        if let Some(buffer_arc) = ctx.buffers.get(buffer_id) {
+            let buffer = buffer_arc.read();
+            self.active_buffer_name = Some(buffer.url.to_string());
+        }
+        Ok(())
     }
 }
 
-pub struct StatusBarPlugin {
-    state: Arc<RwLock<StatusBarState>>,
+impl KeydoWidget for StatusBarWidget {
+    fn render(&self, area: Rect, buf: &mut Buffer, _ctx: &mut WidgetContext) {
+        let Some(text) = &self.active_buffer_name else { return };
+        let p = Paragraph::new(text.to_string());
+        p.render(area, buf);
+    }
+
+    // THOUGHTS:
+    // We are going to want other methods here like:
 }
+
+pub struct StatusBarPlugin;
 
 impl StatusBarPlugin {
     pub fn new() -> Self {
-        Self { state: Arc::new(RwLock::new(StatusBarState::default())) }
+        Self
     }
 
     /// Handles the `WindowOpened` event to add the status bar widget to the new window.
     fn on_window_opened(&mut self, window_id: &WindowId, ctx: &mut PluginContext) -> PluginResult {
-        tracing::info!("StatusBarPlugin: WindowOpened event for window_id: {}", window_id);
+        tracing::error!("StatusBarPlugin: WindowOpened event for window_id: {}", window_id);
 
-        let widget = Box::new(StatusBarWidget { state: Arc::clone(&self.state) });
-        let docked_widget = DockedWidget::new(widget, DockPosition::Bottom, 1, 100); // priority 100 to be outer
-        ctx.window.add_docked_widget(docked_widget);
+        // THOUGHTS:
+        // widget_id could instead be like a WidgetHandle which holds the id and TypeId?
+        // We could then verify against the TypeId when we do target.call... when adding event
+        // handlers
+        let widget = StatusBarWidget::default();
+        let widget_id = ctx.window.add_docked_widget(widget, DockPosition::Bottom, 1, 100);
+
+        ctx.window
+            .on::<ChangedActiveBuffer>()
+            .target::<StatusBarWidget>(widget_id)
+            .call(StatusBarWidget::update_active_buffer_name);
 
         Ok(())
-    }
-
-    /// Handles the `ChangedActiveBuffer` event to update the status bar's displayed buffer name.
-    fn on_changed_active_buffer(
-        &mut self,
-        buffer_id: &BufferId,
-        ctx: &mut PluginContext,
-    ) -> PluginResult {
-        self.update_active_buffer_name(buffer_id, ctx);
-        Ok(())
-    }
-
-    /// Helper to update the internal state with the active buffer's name/URL.
-    fn update_active_buffer_name(&self, buffer_id: &BufferId, ctx: &PluginContext) {
-        let mut state = self.state.write();
-        if let Some(buffer_arc) = ctx.buffers.get(buffer_id) {
-            let buffer = buffer_arc.read();
-            state.active_buffer_name = buffer.url.to_string();
-        } else {
-            state.active_buffer_name = format!("Unknown Buffer ({})", buffer_id);
-        }
     }
 }
 
 impl Plugin for StatusBarPlugin {
     fn setup(&mut self, registrar: &mut PluginRegistrar<Self>) -> PluginResult {
+        tracing::error!("SETTING UP STATUS BAR");
         registrar.on::<WindowOpened>().call(Self::on_window_opened);
-        registrar.on::<ChangedActiveBuffer>().call(Self::on_changed_active_buffer);
         Ok(())
     }
 }

@@ -1,0 +1,39 @@
+# Repository Guidelines
+
+## Project Structure & Module Organization
+- `crates/` holds workspace members: `keydo_core`, `keydo_server_common`, `keydo_stdx`, `keydo`, `keydo_cli`, and `xtask` scripts. Keep shared types in common crates.
+- `plugins/` contains optional crates (e.g., `simple_movement`, `status_bar`) built outside the workspace; invoke with `--manifest-path`.
+- `example_config/` provides config samples and is excluded from the workspace.
+- Ignore `target/` in commits.
+
+## Build, Test, and Development Commands
+- `cargo build` builds all workspace crates; use `-p <crate>` for faster scoped builds.
+- `cargo run -p keydo_cli -- <args>` runs the CLI; `--help` shows runtime flags.
+- `cargo test` runs the suite; add `-p keydo_core` or similar to focus.
+- `cargo fmt` and `cargo clippy --all-targets --all-features` keep formatting and linting consistent; run before sending changes.
+- `cargo xtask help` lists helper scripts in `crates/xtask/bin` and per-crate `.xtask/`; prefer these for repeatable chores.
+
+## Coding Style & Naming Conventions
+- Rust 2024 edition with 4-space indentation; prefer `tracing` over `println!`.
+- Follow `rustfmt.toml` (100-column width, wrapped comments, item-level import grouping).
+- Types and traits use `CamelCase`; modules/files use `snake_case`; constants use `SCREAMING_SNAKE_CASE`.
+- Keep module boundaries small; consolidate shared helpers in `keydo_stdx` or `keydo_server_common`.
+
+## Testing Guidelines
+- Co-locate unit tests with the module using `#[cfg(test)] mod tests;`; for async code, use `#[tokio::test]`.
+- Favor deterministic tests with seeded RNGs (`rand`) and avoid wall-clock sleeps.
+- When adding features, include focused tests in the affected crate and run `cargo test -p <crate>` plus relevant `cargo xtask` checks.
+
+## Commit & Pull Request Guidelines
+- Use short, imperative summaries (`Add CLI subcommand`, `Fix server timeout`). Add bodies for rationale when non-trivial.
+- Pull requests should describe scope, user impact, and testing performed. Link issues when applicable and attach CLI/terminal snippets if behavior changed.
+- Keep diffs small and organized by crate; mention any `plugins/` changes explicitly since they sit outside workspace defaults.
+
+## Best Practices
+- Do not leave TODOs unless they were explicitly agreed and tracked; otherwise finish the work or open an issue.
+- Avoid half-baked or placeholder implementations; ship complete slices or keep changes behind flags.
+- Remove refactor-only comments or notes that will confuse readers; keep comments actionable and current.
+
+## Configuration & Security Notes
+- Keep secrets out of the repo; load them via environment or local config files under `example_config/` copies that are gitignored.
+- Review `SPEC.md` before changing protocols or server interactions to keep client/server expectations aligned.
