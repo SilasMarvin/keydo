@@ -36,6 +36,7 @@ pub struct KeydoServerImpl {
     pub local_state: Arc<RwLock<Option<LocalKeydoState>>>,
     pub plugins: Arc<Mutex<Vec<Box<dyn RunnablePlugin>>>>,
     pub settings: Arc<GlobalSettings>,
+    // TODO: Actions should be some arc here that gets set from keydo
 }
 
 impl KeydoServerImpl {
