@@ -19,6 +19,8 @@ use crate::tui::widget::FloatingWidget;
 use crate::tui::widget::KeydoWidget;
 use crate::tui::widget::WidgetId;
 use crate::tui::widget::WidgetRenderContext;
+use crate::tui::widget::cursor::Cursor;
+use crate::tui::widget::cursor::CursorStyle;
 use crate::tui::widget::editor::Editor;
 
 pub type WindowId = u64;
@@ -35,6 +37,8 @@ pub struct Window {
     pub docked_widgets: IndexMap<WidgetId, DockedWidget, RandomState>,
     pub floating_widgets: IndexMap<WidgetId, FloatingWidget, RandomState>,
     pub main_widget: Option<(WidgetId, Box<dyn KeydoWidget>)>,
+    pub focus_stack: Vec<WidgetId>,
+    pub widget_rects: IndexMap<WidgetId, Rect, RandomState>,
 }
 
 impl Window {
@@ -46,6 +50,8 @@ impl Window {
             docked_widgets: IndexMap::default(),
             floating_widgets: IndexMap::default(),
             main_widget: None,
+            focus_stack: Vec::new(),
+            widget_rects: IndexMap::default(),
         }
     }
 
@@ -110,6 +116,20 @@ impl Window {
         }
     }
 
+    pub fn get_keydo_widget<'a>(&'a self, widget_id: WidgetId) -> Option<&'a Box<dyn KeydoWidget>> {
+        if let Some(docked_widget) = self.docked_widgets.get(&widget_id) {
+            Some(&docked_widget.widget)
+        } else if let Some(floating_widget) = self.floating_widgets.get(&widget_id) {
+            Some(&floating_widget.widget)
+        } else if let Some((main_widget_id, main_widget)) = &self.main_widget
+            && *main_widget_id == widget_id
+        {
+            Some(main_widget)
+        } else {
+            None
+        }
+    }
+
     pub fn set_active_buffer(
         &mut self,
         buffer: Arc<RwLock<crate::buffer::Buffer>>,
@@ -118,6 +138,7 @@ impl Window {
         let buffer_id = buffer.read().id;
         let widget_id = rand::random();
         self.main_widget = Some((widget_id, Box::new(Editor::new(buffer))));
+        self.set_focus(widget_id);
 
         // TODO: This event should probably take the WidgetId as well
         //
@@ -128,6 +149,43 @@ impl Window {
 
     pub fn set_main_widget(&mut self, widget_id: WidgetId, widget: Box<dyn KeydoWidget>) {
         self.main_widget = Some((widget_id, widget));
+        self.set_focus(widget_id);
+    }
+
+    pub fn set_focus(&mut self, widget_id: WidgetId) {
+        if self.focus_stack.last().copied() == Some(widget_id) {
+            return;
+        }
+
+        if let Some(prev_id) = self.focus_stack.last().copied() {
+            if let Some(widget) = self.get_keydo_widget_mut(prev_id) {
+                widget.on_blur();
+            }
+        }
+
+        let focusable = if let Some(widget) = self.get_keydo_widget_mut(widget_id) {
+            widget.is_focusable()
+        } else {
+            false
+        };
+        if !focusable {
+            return;
+        }
+
+        if let Some(widget) = self.get_keydo_widget_mut(widget_id) {
+            widget.on_focus();
+        }
+
+        self.focus_stack.retain(|id| *id != widget_id);
+        self.focus_stack.push(widget_id);
+    }
+
+    pub fn clear_focus(&mut self) {
+        if let Some(prev_id) = self.focus_stack.pop() {
+            if let Some(widget) = self.get_keydo_widget_mut(prev_id) {
+                widget.on_blur();
+            }
+        }
     }
 
     pub fn render(
@@ -139,11 +197,12 @@ impl Window {
         tracing::error!("RENDERING THE WINDOW");
 
         let mut remaining_area = area;
+        self.widget_rects.clear();
 
         // We temporarily store pairs of (Widget, Rect) to render later
-        let mut render_queue: Vec<(&Box<dyn KeydoWidget>, Rect)> = vec![];
+        let mut render_queue: Vec<(&Box<dyn KeydoWidget>, Rect, WidgetId)> = vec![];
 
-        for item in self.docked_widgets.values() {
+        for (id, item) in self.docked_widgets.iter() {
             let (target_area, new_remaining) = match item.position {
                 DockPosition::Top => {
                     let chunks = Layout::default()
@@ -176,26 +235,56 @@ impl Window {
             };
 
             remaining_area = new_remaining;
-            render_queue.push((&item.widget, target_area));
+            render_queue.push((&item.widget, target_area, *id));
         }
 
         // Render Docked Widgets (Status bars, etc.)
-        for (widget, rect) in render_queue {
+        for (widget, rect, id) in render_queue {
             widget.render(rect, buffer, &mut ctx);
+            self.widget_rects.insert(id, rect);
         }
 
         // Render Main Buffer (takes whatever is left)
-        if let Some((_, main_widget)) = &self.main_widget {
+        if let Some((id, main_widget)) = &self.main_widget {
             main_widget.render(remaining_area, buffer, &mut ctx);
+            self.widget_rects.insert(*id, remaining_area);
         } else {
             Paragraph::new("TEST").centered().render(remaining_area, buffer);
         }
 
         // Render Floating Widgets (Z-Index logic)
-        for fw in self.floating_widgets.values() {
+        for (id, fw) in self.floating_widgets.iter() {
             // Floating widgets decide their own rect based on the full screen
             let rect = (fw.area_calc)(area);
             fw.widget.render(rect, buffer, &mut ctx);
+            self.widget_rects.insert(*id, rect);
+        }
+
+        if let Some(cursor) = self.compute_cursor() {
+            let symbol = match cursor.style {
+                CursorStyle::Block => "█",
+                CursorStyle::Underline => "▁",
+                CursorStyle::Bar => "▏",
+            };
+            if let Some(cell) = buffer.cell_mut((cursor.primary.x, cursor.primary.y)) {
+                cell.set_symbol(symbol);
+            }
+            for extra in cursor.extras {
+                if let Some(cell) = buffer.cell_mut((extra.x, extra.y)) {
+                    cell.set_symbol(symbol);
+                }
+            }
+        }
+    }
+
+    fn compute_cursor(&self) -> Option<Cursor> {
+        let focused_id = self.focus_stack.last()?;
+        let rect = self.widget_rects.get(focused_id)?;
+
+        if let Some(widget) = self.get_keydo_widget(*focused_id) {
+            widget.cursor(*rect)
+        } else {
+            None
         }
     }
 }

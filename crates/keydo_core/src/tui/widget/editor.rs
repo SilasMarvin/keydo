@@ -6,6 +6,9 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::tui::widget::KeydoWidget;
 use crate::tui::widget::WidgetRenderContext;
+use crate::tui::widget::cursor::Cursor;
+use crate::tui::widget::cursor::CursorPos;
+use crate::tui::widget::cursor::CursorStyle;
 
 // Constants
 const TAB_SIZE: u16 = 4;
@@ -127,5 +130,13 @@ impl KeydoWidget for Editor {
                 virtual_x += width;
             }
         }
+    }
+
+    fn is_focusable(&self) -> bool {
+        true
+    }
+
+    fn cursor(&self, _area: Rect) -> Option<Cursor> {
+        Some(Cursor::new(CursorPos { x: 0, y: 0 }).style(CursorStyle::Block).blink(true))
     }
 }

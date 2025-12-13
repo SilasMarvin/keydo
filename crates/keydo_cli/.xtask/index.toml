@@ -1,0 +1,3 @@
+usage = 'Usage: cargo xtask keydo_cli run-local <config> [-- <args...>]'
+short = 'Install config then run keydo_cli (release) with forwarded args'
+long = '''Runs `keydo_cli` twice: first to install with the provided config, then in release mode with forwarded args (e.g., target file).'''

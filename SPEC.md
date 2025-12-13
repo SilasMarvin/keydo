@@ -37,11 +37,10 @@ Keydo is a client/server text editor: the server owns buffers, widgets, and plug
 - Handlers may be stateless/stateful and may take `&mut PluginContext` to access buffers, enqueue UI commands, or fire events.
 - To add UI, enqueue commands: e.g. `let id = ctx.ui.add_docked_widget(widget, DockPosition::Bottom, 1, 100); ctx.ui.on::<ChangedActiveBuffer>().target::<MyWidget>(id).call(MyWidget::handler);`
 
-## Events (built-in examples)
-- `WindowOpened(WindowId)` fired on init.
-- `ChangedActiveBuffer(BufferId)` fired when the main buffer changes.
-- Terminal input events from `ClientEvent::Term` (see `TerminalEvent`).
-Add new events by implementing `KeydoEvent` and firing via `ActionContext::fire` or `PluginContext::fire`.
+## Events
+- Events implement `KeydoEvent` and carry a payload. Examples: `WindowOpened(WindowId)`, `ChangedActiveBuffer(BufferId)`, terminal-derived input (`TerminalEvent`).
+- Discover existing events by searching for `KeydoEvent` implementations in `crates/keydo_core`.
+- Add new events by implementing `KeydoEvent` and firing via `ActionContext::fire` or `PluginContext::fire`; plugins/widgets subscribe with `on::<Event>()...`.
 
 ## End-to-end example (happy path)
 1. Client sends `ClientEvent::Open(url)`.

@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: cargo xtask keydo_cli run-local <config> [-- <args...>]
+
+Runs keydo_cli twice:
+  1) cargo run --package keydo_cli -- --install --config <config>
+  2) cargo run --package keydo_cli --release -- <args...>
+
+Examples:
+  cargo xtask keydo_cli run-local example_config
+  cargo xtask keydo_cli run-local example_config -- Cargo.toml
+EOF
+}
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  usage
+  exit 0
+fi
+
+if [[ $# -lt 1 ]]; then
+  usage
+  exit 1
+fi
+
+CONFIG="$1"
+shift
+
+ARGS=()
+if [[ "${1:-}" == "--" ]]; then
+  shift
+fi
+if [[ $# -gt 0 ]]; then
+  ARGS=("$@")
+fi
+
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+cd "$REPO_ROOT"
+
+set -x
+cargo run --package keydo_cli -- --install --config "$CONFIG"
+cargo run --package keydo_cli --release -- "${ARGS[@]}"

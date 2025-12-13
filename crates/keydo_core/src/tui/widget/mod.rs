@@ -1,11 +1,15 @@
 use std::any::Any;
 
+use cursor::Cursor;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use crate::buffer::BufferMap;
 use crate::tui::runtime::UiCommander;
 use crate::window::WindowId;
+
+pub mod cursor;
+pub mod editor;
 
 // TODO: add an events mod with Closed, Opened (or better names if possible)
 // These will be broadcasted from the window automatically
@@ -63,6 +67,16 @@ pub struct FloatingWidget {
 
 pub trait KeydoWidget: Any + Send + Sync + 'static {
     fn render(&self, area: Rect, buf: &mut Buffer, ctx: &mut WidgetRenderContext);
-}
 
-pub mod editor;
+    fn is_focusable(&self) -> bool {
+        false
+    }
+
+    fn on_focus(&mut self) {}
+
+    fn on_blur(&mut self) {}
+
+    fn cursor(&self, _area: Rect) -> Option<Cursor> {
+        None
+    }
+}

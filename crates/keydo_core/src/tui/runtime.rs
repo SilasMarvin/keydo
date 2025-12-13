@@ -40,6 +40,10 @@ pub enum UiCommand {
     RemoveWidget {
         widget_id: WidgetId,
     },
+    SetFocus {
+        widget_id: WidgetId,
+    },
+    ClearFocus,
     RegisterListener {
         event_type: TypeId,
         widget_id: WidgetId,
@@ -118,6 +122,14 @@ impl<'a> UiCommander<'a> {
 
     pub fn set_active_buffer(&mut self, buffer_id: BufferId) {
         self.commands.push(UiCommand::SetActiveBuffer { buffer_id });
+    }
+
+    pub fn set_focus(&mut self, widget_id: WidgetId) {
+        self.commands.push(UiCommand::SetFocus { widget_id });
+    }
+
+    pub fn clear_focus(&mut self) {
+        self.commands.push(UiCommand::ClearFocus);
     }
 
     pub fn on<E: KeydoEvent>(&mut self) -> UiEventBinder<'_, 'a, E> {
@@ -252,6 +264,12 @@ impl UiRuntime {
                 }
                 UiCommand::RemoveWidget { widget_id } => {
                     window.remove_widget(widget_id);
+                }
+                UiCommand::SetFocus { widget_id } => {
+                    window.set_focus(widget_id);
+                }
+                UiCommand::ClearFocus => {
+                    window.clear_focus();
                 }
                 UiCommand::RegisterListener { event_type, widget_id, listener } => {
                     self.listeners.entry(event_type).or_default().push((widget_id, listener));
