@@ -12,6 +12,8 @@ use crate::context::ActionContext;
 use crate::context::Event;
 use crate::event::KeydoEvent;
 use crate::plugin::PluginResult;
+use crate::term::TerminalEvent;
+use crate::term::TerminalInput;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::KeydoWidget;
 use crate::tui::widget::WidgetEventContext;
@@ -228,6 +230,14 @@ impl UiRuntime {
     ) -> PluginResult {
         let mut ctx = WidgetEventContext::new(buffers, commander.reborrow());
 
+        if event.event_type == TypeId::of::<TerminalEvent>() {
+            if let Some(term_event) = event.payload.downcast_ref::<crossterm::event::Event>() {
+                if let Some(input) = map_terminal_input(term_event) {
+                    let _ = window.handle_input(&input, &mut ctx);
+                }
+            }
+        }
+
         if let Some(window_listeners) = listeners.get(&event.event_type) {
             for (widget_id, listener) in window_listeners {
                 if let Some(widget) = window.get_keydo_widget_mut(*widget_id) {
@@ -288,6 +298,15 @@ impl UiRuntime {
         }
 
         Ok(())
+    }
+}
+
+fn map_terminal_input(event: &crossterm::event::Event) -> Option<TerminalInput> {
+    match event {
+        crossterm::event::Event::Key(k) => Some(TerminalInput::Key(*k)),
+        crossterm::event::Event::Mouse(m) => Some(TerminalInput::Mouse(*m)),
+        crossterm::event::Event::Paste(data) => Some(TerminalInput::Paste(data.clone())),
+        _ => None,
     }
 }
 

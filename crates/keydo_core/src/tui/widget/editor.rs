@@ -1,13 +1,16 @@
 use std::sync::Arc;
 
 use parking_lot::RwLock;
+use ratatui::layout::Position;
 use ratatui::layout::Rect;
 use unicode_width::UnicodeWidthChar;
 
+use crate::term::InputResult;
+use crate::term::TerminalInput;
 use crate::tui::widget::KeydoWidget;
+use crate::tui::widget::WidgetEventContext;
 use crate::tui::widget::WidgetRenderContext;
 use crate::tui::widget::cursor::Cursor;
-use crate::tui::widget::cursor::CursorPos;
 use crate::tui::widget::cursor::CursorStyle;
 
 // Constants
@@ -15,12 +18,13 @@ const TAB_SIZE: u16 = 4;
 
 pub struct Editor {
     buffer: Arc<RwLock<crate::buffer::Buffer>>,
-    scroll: (u16, u16), // (col_offset, row_offset)
+    scroll: Position, // (col_offset, row_offset)
+    cursor_position: Position,
 }
 
 impl Editor {
     pub fn new(buffer: Arc<RwLock<crate::buffer::Buffer>>) -> Self {
-        Self { buffer, scroll: (0, 0) }
+        Self { buffer, scroll: Position::default(), cursor_position: Position::default() }
     }
 }
 
@@ -36,7 +40,7 @@ impl KeydoWidget for Editor {
         let rope = &buffer_guard.rope;
 
         // 2. Determine Viewport Bounds
-        let (scroll_x, scroll_y) = self.scroll;
+        let Position { x: scroll_x, y: scroll_y } = self.scroll;
         let area_height = area.height as usize;
         let area_width = area.width as usize;
         let top_line = scroll_y as usize;
@@ -137,6 +141,17 @@ impl KeydoWidget for Editor {
     }
 
     fn cursor(&self, _area: Rect) -> Option<Cursor> {
-        Some(Cursor::new(CursorPos { x: 0, y: 0 }).style(CursorStyle::Block).blink(true))
+        Some(Cursor::new(self.cursor_position).style(CursorStyle::Block).blink(true))
+    }
+
+    fn handle_input(
+        &mut self,
+        _input: &TerminalInput,
+        _ctx: &mut WidgetEventContext,
+    ) -> InputResult {
+        self.cursor_position.x += 1;
+        self.cursor_position.y += 1;
+
+        InputResult::Handled
     }
 }

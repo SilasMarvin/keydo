@@ -6,6 +6,7 @@ use parking_lot::RwLock;
 use ratatui::layout::Constraint;
 use ratatui::layout::Direction;
 use ratatui::layout::Layout;
+use ratatui::layout::Position;
 use ratatui::layout::Rect;
 use ratatui::widgets::Paragraph;
 use ratatui::widgets::Widget;
@@ -13,6 +14,8 @@ use ratatui::widgets::Widget;
 use crate::buffer::ChangedActiveBuffer;
 use crate::context::ActionContext;
 use crate::event::KeydoEvent;
+use crate::term::InputResult;
+use crate::term::TerminalInput;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::DockedWidget;
 use crate::tui::widget::FloatingWidget;
@@ -188,6 +191,46 @@ impl Window {
         }
     }
 
+    pub fn handle_input(
+        &mut self,
+        input: &TerminalInput,
+        ctx: &mut crate::tui::widget::WidgetEventContext,
+    ) -> InputResult {
+        match input {
+            TerminalInput::Key(_) | TerminalInput::Paste(_) => {
+                if let Some(focused_id) = self.focus_stack.last().copied() {
+                    if let Some(widget) = self.get_keydo_widget_mut(focused_id) {
+                        if widget.is_focusable() {
+                            return widget.handle_input(input, ctx);
+                        }
+                    }
+                }
+                InputResult::NotHandled
+            }
+            TerminalInput::Mouse(mouse) => {
+                let target = self.widget_under_point(mouse.column, mouse.row);
+                if let Some(target_id) = target {
+                    if matches!(mouse.kind, crossterm::event::MouseEventKind::Down(_)) {
+                        self.set_focus(target_id);
+                    }
+                    if let Some(widget) = self.get_keydo_widget_mut(target_id) {
+                        return widget.handle_input(input, ctx);
+                    }
+                }
+                InputResult::NotHandled
+            }
+        }
+    }
+
+    fn widget_under_point(&self, x: u16, y: u16) -> Option<WidgetId> {
+        for (id, rect) in self.widget_rects.iter().rev() {
+            if rect.contains(Position { x, y }) {
+                return Some(*id);
+            }
+        }
+        None
+    }
+
     pub fn render(
         &mut self,
         buffer: &mut ratatui::buffer::Buffer,
@@ -281,10 +324,6 @@ impl Window {
         let focused_id = self.focus_stack.last()?;
         let rect = self.widget_rects.get(focused_id)?;
 
-        if let Some(widget) = self.get_keydo_widget(*focused_id) {
-            widget.cursor(*rect)
-        } else {
-            None
-        }
+        self.get_keydo_widget(*focused_id).and_then(|w| w.cursor(*rect))
     }
 }

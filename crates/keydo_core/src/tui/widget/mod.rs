@@ -5,6 +5,8 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use crate::buffer::BufferMap;
+use crate::term::InputResult;
+use crate::term::TerminalInput;
 use crate::tui::runtime::UiCommander;
 use crate::window::WindowId;
 
@@ -78,5 +80,13 @@ pub trait KeydoWidget: Any + Send + Sync + 'static {
 
     fn cursor(&self, _area: Rect) -> Option<Cursor> {
         None
+    }
+
+    fn handle_input(
+        &mut self,
+        _input: &TerminalInput,
+        _ctx: &mut WidgetEventContext,
+    ) -> InputResult {
+        InputResult::NotHandled
     }
 }

@@ -1,3 +1,5 @@
+use ratatui::layout::Position;
+
 #[derive(Clone, Copy)]
 pub enum CursorStyle {
     Block,
@@ -5,22 +7,16 @@ pub enum CursorStyle {
     Bar,
 }
 
-#[derive(Clone, Copy)]
-pub struct CursorPos {
-    pub x: u16,
-    pub y: u16,
-}
-
 #[derive(Clone)]
 pub struct Cursor {
-    pub primary: CursorPos,
-    pub extras: Vec<CursorPos>,
+    pub primary: Position,
+    pub extras: Vec<Position>,
     pub style: CursorStyle,
     pub blink: bool,
 }
 
 impl Cursor {
-    pub fn new(primary: CursorPos) -> Self {
+    pub fn new(primary: Position) -> Self {
         Self { primary, extras: Vec::new(), style: CursorStyle::Block, blink: true }
     }
 
@@ -34,7 +30,7 @@ impl Cursor {
         self
     }
 
-    pub fn add_extra(mut self, pos: CursorPos) -> Self {
+    pub fn add_extra(mut self, pos: Position) -> Self {
         self.extras.push(pos);
         self
     }
