@@ -3,10 +3,11 @@ use std::sync::Arc;
 
 use ahash::AHashMap;
 use keydo_core::buffer::BufferMap;
-use keydo_core::context::ActionContext;
-use keydo_core::context::Event;
+use keydo_core::event::ActionContext;
+use keydo_core::event::Event;
 use keydo_core::plugin::RunnablePlugin;
 use keydo_core::plugin::context::PluginContext;
+use keydo_core::settings::GlobalSettings;
 use keydo_core::tui::runtime::UiRuntime;
 use keydo_core::tui::widget::WidgetRenderContext;
 use keydo_core::window::Window;
@@ -36,14 +37,19 @@ pub struct KeydoServerImpl {
     pub buffers: Arc<RwLock<BufferMap>>,
     pub local_state: Arc<RwLock<Option<LocalKeydoState>>>,
     pub plugins: Arc<Mutex<Vec<Box<dyn RunnablePlugin>>>>,
+    pub settings: Arc<GlobalSettings>,
 }
 
 impl KeydoServerImpl {
-    pub fn new(plugins: Arc<Mutex<Vec<Box<dyn RunnablePlugin>>>>) -> Self {
+    pub fn new(
+        plugins: Arc<Mutex<Vec<Box<dyn RunnablePlugin>>>>,
+        settings: Arc<GlobalSettings>,
+    ) -> Self {
         Self {
             buffers: Arc::new(RwLock::new(AHashMap::new())),
             local_state: Arc::new(RwLock::new(None)),
             plugins,
+            settings,
         }
     }
 
@@ -52,6 +58,7 @@ impl KeydoServerImpl {
             buffers: self.buffers.clone(),
             local_state: Arc::new(RwLock::new(None)),
             plugins: self.plugins.clone(),
+            settings: self.settings.clone(),
         }
     }
 
@@ -69,7 +76,12 @@ impl KeydoServerImpl {
         {
             let mut commander =
                 local_state.ui_runtime.commander(local_state.window.id, &mut commands);
-            let mut plugin_ctx = PluginContext::new(commander.reborrow(), &mut buffers, action_ctx);
+            let mut plugin_ctx = PluginContext::new(
+                commander.reborrow(),
+                &mut buffers,
+                self.settings.as_ref(),
+                action_ctx,
+            );
             for plugin in self.plugins.lock().iter_mut() {
                 plugin.handle_event(event.event_type, &*event.payload, &mut plugin_ctx)?;
             }
@@ -84,6 +96,7 @@ impl KeydoServerImpl {
                 event,
                 &mut local_state.window,
                 &mut buffers,
+                self.settings.as_ref(),
                 commander.reborrow(),
             )?;
         }
@@ -92,6 +105,7 @@ impl KeydoServerImpl {
             &mut commands,
             &mut local_state.window,
             &mut buffers,
+            self.settings.as_ref(),
             action_ctx,
         )?;
 
@@ -129,6 +143,7 @@ impl KeydoServerImpl {
             buffers: &*buffers,
             window_id: local_state.window.id,
             window_size: (local_state.window.width, local_state.window.height),
+            settings: self.settings.as_ref(),
         };
         local_state.window.render(&mut buffer, area, widget_ctx);
 
@@ -137,7 +152,7 @@ impl KeydoServerImpl {
 }
 
 impl KeydoServer for KeydoServerImpl {
-    async fn init(mut self, _: context::Context, width: u16, height: u16) {
+    async fn init(mut self, _: context::Context, width: u16, height: u16) -> ServerResponse<()> {
         let window = Window::new(width, height);
         let window_id = window.id;
         let ui_runtime = UiRuntime::new();
@@ -150,7 +165,9 @@ impl KeydoServer for KeydoServerImpl {
 
         // Process the event and any resulting plugin actions.
         if let Err(e) = self.process_event_queue(action_ctx) {
-            tracing::error!("Error during init event processing: {}", e);
+            ServerResponse::Err(e)
+        } else {
+            ServerResponse::Ok(())
         }
     }
 

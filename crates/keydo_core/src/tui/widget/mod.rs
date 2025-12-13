@@ -5,6 +5,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use crate::buffer::BufferMap;
+use crate::settings::GlobalSettings;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
 use crate::tui::runtime::UiCommander;
@@ -21,11 +22,16 @@ pub type WidgetId = u64;
 pub struct WidgetEventContext<'a> {
     pub buffers: &'a mut BufferMap,
     pub ui: UiCommander<'a>,
+    pub settings: &'a GlobalSettings,
 }
 
 impl<'a> WidgetEventContext<'a> {
-    pub fn new(buffers: &'a mut BufferMap, ui: UiCommander<'a>) -> Self {
-        Self { buffers, ui }
+    pub fn new(
+        buffers: &'a mut BufferMap,
+        ui: UiCommander<'a>,
+        settings: &'a GlobalSettings,
+    ) -> Self {
+        Self { buffers, ui, settings }
     }
 }
 
@@ -33,6 +39,7 @@ pub struct WidgetRenderContext<'a> {
     pub buffers: &'a BufferMap,
     pub window_id: WindowId,
     pub window_size: (u16, u16),
+    pub settings: &'a GlobalSettings,
 }
 
 pub enum DockPosition {

@@ -1,55 +1,62 @@
-use crossterm::event::Event;
-use keydo_core::buffer::OpenedBuffer;
-use keydo_core::plugin::context::PluginContext;
-use keydo_core::plugin::{Plugin, PluginRegistrar, PluginResult};
-use keydo_core::term::TerminalEvent;
+use crossterm::event::KeyCode;
+use ropey::RopeSlice;
 
-pub struct SimpleMovementPlugin {}
+use keydo_core::line_ending;
+use keydo_core::term::TerminalInput;
+use keydo_core::tui::widget::editor::movement::EditorMovement;
+use keydo_core::tui::widget::editor::movement::EditorMovementFactory;
+use keydo_core::tui::widget::editor::movement::EditorView;
+use keydo_core::transaction::Transaction;
+use keydo_core::{graphemes, selection::Selection};
 
-impl SimpleMovementPlugin {
-    pub fn new() -> Self {
-        Self {}
-    }
+pub struct SimpleMovementFactory;
 
-    pub fn on_terminal_event(&mut self, event: &Event) -> PluginResult {
-        tracing::error!("TERM EVENT: {:?}", event);
-        Ok(())
-    }
-
-    pub fn on_opened_buffer(&mut self, buffer_id: &u64) -> PluginResult {
-        tracing::error!("[Stateful] Opened buffer: {buffer_id}");
-        Ok(())
-    }
-
-    pub fn on_opened_buffer_with_context(
-        &mut self,
-        buffer_id: &u64,
-        ctx: &mut PluginContext,
-    ) -> PluginResult {
-        tracing::error!(
-            "[Stateful w/ Context] Opened buffer: {buffer_id}. Window id is {}",
-            ctx.ui.window_id()
-        );
-        Ok(())
+impl EditorMovementFactory for SimpleMovementFactory {
+    fn create(&self) -> Box<dyn EditorMovement> {
+        Box::new(SimpleMovement)
     }
 }
 
-impl Plugin for SimpleMovementPlugin {
-    fn setup(&mut self, registrar: &mut PluginRegistrar<Self>) -> PluginResult {
-        // 1. Stateful listener (method)
-        registrar.on::<OpenedBuffer>().call(Self::on_opened_buffer);
+pub struct SimpleMovement;
 
-        // 2. Stateless listener (closure)
-        registrar.on::<OpenedBuffer>().call(|buffer_id: &u64| {
-            tracing::error!("[Stateless] Opened buffer: {buffer_id}");
-            Ok(())
-        });
+impl EditorMovement for SimpleMovement {
+    fn handle_input(&mut self, input: &TerminalInput, view: EditorView<'_>) -> Option<Transaction> {
+        let TerminalInput::Key(key) = input else {
+            return None;
+        };
 
-        // 3. Stateful listener with context
-        registrar.on::<OpenedBuffer>().call(Self::on_opened_buffer_with_context);
+        let cursor = view.selection.primary().cursor(view.doc);
+        let new_selection = match key.code {
+            KeyCode::Left => Selection::point(graphemes::prev_grapheme_boundary(view.doc, cursor)),
+            KeyCode::Right => Selection::point(graphemes::next_grapheme_boundary(view.doc, cursor)),
+            KeyCode::Up => move_vert(view.doc, cursor, -1),
+            KeyCode::Down => move_vert(view.doc, cursor, 1),
+            _ => return None,
+        };
 
-        registrar.on::<TerminalEvent>().call(Self::on_terminal_event);
-
-        Ok(())
+        Some(Transaction::new_from_slice(view.doc).with_selection(new_selection))
     }
+}
+
+fn move_vert(doc: RopeSlice<'_>, cursor: usize, delta: isize) -> Selection {
+    let line = doc.char_to_line(cursor);
+
+    let target_line = if delta < 0 {
+        if line == 0 {
+            return Selection::point(cursor);
+        }
+        line - 1
+    } else {
+        let last_line = doc.len_lines().saturating_sub(1);
+        if line >= last_line {
+            return Selection::point(cursor);
+        }
+        line + 1
+    };
+
+    let col = cursor - doc.line_to_char(line);
+    let target_start = doc.line_to_char(target_line);
+    let target_end = line_ending::line_end_char_index(&doc, target_line);
+    let target_len = target_end.saturating_sub(target_start);
+    Selection::point(target_start + col.min(target_len))
 }

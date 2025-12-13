@@ -12,8 +12,9 @@ use ratatui::widgets::Paragraph;
 use ratatui::widgets::Widget;
 
 use crate::buffer::ChangedActiveBuffer;
-use crate::context::ActionContext;
+use crate::event::ActionContext;
 use crate::event::KeydoEvent;
+use crate::settings::GlobalSettings;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
 use crate::tui::widget::DockPosition;
@@ -137,10 +138,12 @@ impl Window {
         &mut self,
         buffer: Arc<RwLock<crate::buffer::Buffer>>,
         ctx: &mut ActionContext,
+        settings: &GlobalSettings,
     ) {
         let buffer_id = buffer.read().id;
         let widget_id = rand::random();
-        self.main_widget = Some((widget_id, Box::new(Editor::new(buffer))));
+        let movement = settings.editor_movement.create();
+        self.main_widget = Some((widget_id, Box::new(Editor::new(buffer, movement))));
         self.set_focus(widget_id);
 
         // TODO: This event should probably take the WidgetId as well

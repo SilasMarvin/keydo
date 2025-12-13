@@ -38,7 +38,7 @@ pub enum ServerResponse<T> {
 
 #[tarpc::service]
 pub trait KeydoServer {
-    async fn init(width: u16, height: u16);
+    async fn init(width: u16, height: u16) -> ServerResponse<()>;
     async fn handle_event(event: ClientEvent) -> ServerResponse<ServerEventResponse>;
     async fn render() -> ServerResponse<ratatui::buffer::Buffer>;
 }

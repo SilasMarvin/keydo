@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use clap::Parser;
 use futures::StreamExt;
 use keydo_core::plugin::RunnablePlugin;
+use keydo_core::settings::GlobalSettings;
 use keydo_server_common::KeydoServer;
 use keydo_server_common::get_socket_path;
 use parking_lot::Mutex;
@@ -35,6 +36,15 @@ pub enum Error {
         location: snafu::Location,
         source: std::io::Error,
         path: PathBuf,
+    },
+
+    #[snafu(display("Error setting up plugin: {plugin_name}"))]
+    PluginSetup {
+        #[snafu(implicit)]
+        location: snafu::Location,
+        #[snafu(source(from(anyhow::Error, anyhow::Error::into_boxed_dyn_error)))]
+        source: Box<dyn std::error::Error>,
+        plugin_name: String,
     },
 
     #[snafu(whatever, display("{message}"))]
@@ -90,20 +100,21 @@ impl Drop for ConnectionGuard {
 
 pub struct Keydo {
     plugins: Vec<Box<dyn RunnablePlugin>>,
+    settings: Arc<GlobalSettings>,
 }
 
 impl Keydo {
-    pub fn builder() -> KeydoBuilder {
-        KeydoBuilder::default()
+    pub fn builder(settings: GlobalSettings) -> KeydoBuilder {
+        KeydoBuilder::new(settings)
     }
 
-    pub async fn run(self) {
+    pub async fn run(self) -> Result<(), Error> {
         tracing::error!("RUNNING");
 
         let args = Args::parse();
 
         let plugins = Arc::new(Mutex::new(self.plugins));
-        let keydo_server = KeydoServerImpl::new(plugins);
+        let keydo_server = KeydoServerImpl::new(plugins, self.settings);
 
         let connection_guard_state = Arc::new(ConnectionGuardState {
             shutdown_notify: Notify::new(),
@@ -123,7 +134,7 @@ impl Keydo {
                     connection_guard_state.count.fetch_add(1, Ordering::SeqCst);
                     let state_clone = connection_guard_state.clone();
 
-                    // We intentionally create a new local_state instance
+
                     let local_keydo_server = keydo_server.clone_with_new_local_state();
 
                     tokio::spawn(async move {
@@ -149,5 +160,7 @@ impl Keydo {
                 }
             }
         }
+
+        Ok(())
     }
 }

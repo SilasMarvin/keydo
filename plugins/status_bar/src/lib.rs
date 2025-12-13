@@ -64,7 +64,7 @@ impl StatusBarPlugin {
 }
 
 impl Plugin for StatusBarPlugin {
-    fn setup(&mut self, registrar: &mut PluginRegistrar<Self>) -> PluginResult {
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
         tracing::error!("SETTING UP STATUS BAR");
         registrar.on::<WindowOpened>().call(Self::on_window_opened);
         Ok(())

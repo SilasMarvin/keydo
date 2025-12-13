@@ -9,6 +9,7 @@ use ahash::HashMap;
 
 use crate::event::KeydoEvent;
 use crate::plugin::context::PluginContext;
+use crate::settings::GlobalSettings;
 
 pub type PluginResult = anyhow::Result<()>;
 
@@ -16,17 +17,17 @@ pub type PluginResult = anyhow::Result<()>;
 pub trait Plugin: Sized + Send + Sync + 'static {
     /// Called when the plugin is being initialized.
     /// Use the registrar to subscribe to events, etc...
-    fn setup(&mut self, registrar: &mut PluginRegistrar<Self>) -> PluginResult;
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult;
 }
 
 /// Helper struct used to chain event registration.
 /// Created via `registrar.on::<Event>()`.
-pub struct EventBinder<'a, P, E> {
-    pub registrar: &'a mut PluginRegistrar<P>,
+pub struct EventBinder<'r, 's, P, E> {
+    pub registrar: &'r mut PluginRegistrar<'s, P>,
     _marker: PhantomData<E>,
 }
 
-impl<'a, P: Plugin, E: KeydoEvent> EventBinder<'a, P, E> {
+impl<'r, 's, P: Plugin, E: KeydoEvent> EventBinder<'r, 's, P, E> {
     /// Registers the specific handler for this event.
     ///
     /// The handler can be a closure or function with one of four signatures:
@@ -44,7 +45,8 @@ impl<'a, P: Plugin, E: KeydoEvent> EventBinder<'a, P, E> {
 }
 
 /// Manages event subscriptions for a specific Plugin type `P`.
-pub struct PluginRegistrar<P> {
+pub struct PluginRegistrar<'a, P> {
+    settings: &'a GlobalSettings,
     pub listeners: HashMap<
         TypeId,
         Vec<
@@ -57,9 +59,13 @@ pub struct PluginRegistrar<P> {
     >,
 }
 
-impl<P: Plugin> PluginRegistrar<P> {
-    pub fn new() -> Self {
-        Self { listeners: HashMap::default() }
+impl<'a, P: Plugin> PluginRegistrar<'a, P> {
+    pub fn new(settings: &'a GlobalSettings) -> Self {
+        Self { settings, listeners: HashMap::default() }
+    }
+
+    pub fn settings(&self) -> &'a GlobalSettings {
+        self.settings
     }
 
     /// Selects an event type to listen for.
@@ -67,7 +73,7 @@ impl<P: Plugin> PluginRegistrar<P> {
     /// # Example
     /// registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
     /// ```
-    pub fn on<'a, E: KeydoEvent>(&'a mut self) -> EventBinder<'a, P, E> {
+    pub fn on<'r, E: KeydoEvent>(&'r mut self) -> EventBinder<'r, 'a, P, E> {
         EventBinder { registrar: self, _marker: PhantomData }
     }
 

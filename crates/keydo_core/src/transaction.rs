@@ -531,6 +531,11 @@ impl Transaction {
         Self { changes: ChangeSet::new(doc.slice(..)), selection: None }
     }
 
+    /// Create a new, empty transaction from a [`RopeSlice`].
+    pub fn new_from_slice(doc: RopeSlice<'_>) -> Self {
+        Self { changes: ChangeSet::new(doc), selection: None }
+    }
+
     /// Changes made to the buffer.
     pub fn changes(&self) -> &ChangeSet {
         &self.changes

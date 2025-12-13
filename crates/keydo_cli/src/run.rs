@@ -132,7 +132,11 @@ pub async fn run(
     let (terminal_width, terminal_height) =
         crossterm::terminal::size().whatever_context("Error reading terminal size")?;
 
-    client.init(context::current(), terminal_width, terminal_height).await.context(RPCSnafu)?;
+    if let ServerResponse::Err(e) =
+        client.init(context::current(), terminal_width, terminal_height).await.context(RPCSnafu)?
+    {
+        panic!("{e}")
+    }
 
     if let Some(file) = files {
         for f in file {

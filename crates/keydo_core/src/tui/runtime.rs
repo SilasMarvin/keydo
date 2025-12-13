@@ -8,10 +8,11 @@ use ratatui::layout::Rect;
 
 use crate::buffer::BufferId;
 use crate::buffer::BufferMap;
-use crate::context::ActionContext;
-use crate::context::Event;
+use crate::event::ActionContext;
+use crate::event::Event;
 use crate::event::KeydoEvent;
 use crate::plugin::PluginResult;
+use crate::settings::GlobalSettings;
 use crate::term::TerminalEvent;
 use crate::term::TerminalInput;
 use crate::tui::widget::DockPosition;
@@ -226,9 +227,10 @@ impl UiRuntime {
         event: &Event,
         window: &mut Window,
         buffers: &mut BufferMap,
+        settings: &GlobalSettings,
         mut commander: UiCommander<'_>,
     ) -> PluginResult {
-        let mut ctx = WidgetEventContext::new(buffers, commander.reborrow());
+        let mut ctx = WidgetEventContext::new(buffers, commander.reborrow(), settings);
 
         if event.event_type == TypeId::of::<TerminalEvent>() {
             if let Some(term_event) = event.payload.downcast_ref::<crossterm::event::Event>() {
@@ -259,6 +261,7 @@ impl UiRuntime {
         commands: &mut Vec<UiCommand>,
         window: &mut Window,
         buffers: &mut BufferMap,
+        settings: &GlobalSettings,
         actions: &mut ActionContext,
     ) -> PluginResult {
         for command in commands.drain(..) {
@@ -291,7 +294,7 @@ impl UiRuntime {
                 }
                 UiCommand::SetActiveBuffer { buffer_id } => {
                     if let Some(buffer) = buffers.get(&buffer_id).cloned() {
-                        window.set_active_buffer(buffer, actions);
+                        window.set_active_buffer(buffer, actions, settings);
                     }
                 }
             }

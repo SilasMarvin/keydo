@@ -1,32 +1,45 @@
+use std::sync::Arc;
+
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginWrapper;
 use keydo_core::plugin::RunnablePlugin;
+use keydo_core::settings::GlobalSettings;
+use snafu::ResultExt;
 
+use crate::Error;
 use crate::Keydo;
+use crate::PluginSetupSnafu;
 
-#[derive(Default)]
 pub struct KeydoBuilder {
     plugins: Vec<Box<dyn RunnablePlugin>>,
+    settings: Arc<GlobalSettings>,
 }
 
 impl KeydoBuilder {
-    pub fn build(self) -> Keydo {
-        Keydo { plugins: self.plugins }
+    pub fn new(settings: GlobalSettings) -> Self {
+        Self { plugins: Vec::new(), settings: Arc::new(settings) }
     }
 
-    pub fn add_plugin<P: Plugin>(&mut self, mut plugin: P) -> &mut Self {
+    pub fn build(self) -> Keydo {
+        Keydo { plugins: self.plugins, settings: self.settings }
+    }
+
+    pub fn add_plugin<P: Plugin>(&mut self, mut plugin: P) -> Result<&mut Self, Error> {
         // 1. Create a registrar for this specific plugin type
-        let mut registrar = PluginRegistrar::<P>::new();
+        let mut registrar = PluginRegistrar::<P>::new(self.settings.as_ref());
 
         // 2. Let the plugin register its hooks
-        plugin.setup(&mut registrar);
+        plugin.setup(&mut registrar).with_context(|_| {
+            let plugin_name = std::any::type_name::<P>();
+            PluginSetupSnafu { plugin_name }
+        })?;
 
         // 3. Wrap the plugin + listeners together
         let wrapper = PluginWrapper { instance: plugin, listeners: registrar.listeners };
 
         // 4. Store type-erased version
         self.plugins.push(Box::new(wrapper));
-        self
+        Ok(self)
     }
 }

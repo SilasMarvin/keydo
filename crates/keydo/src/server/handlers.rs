@@ -4,7 +4,7 @@ use crossterm::event::Event;
 use keydo_core::buffer::Buffer;
 use keydo_core::buffer::BufferError;
 use keydo_core::buffer::OpenedBuffer;
-use keydo_core::context::ActionContext;
+use keydo_core::event::ActionContext;
 use keydo_core::term::TerminalEvent;
 use parking_lot::RwLock;
 use snafu::Snafu;
@@ -49,7 +49,7 @@ pub async fn handle_open(
 
     let mut local_state_lock = ks.local_state.write();
     let local_state = local_state_lock.as_mut().ok_or(HandlerError::NotInitialized)?;
-    local_state.window.set_active_buffer(buffer, ctx);
+    local_state.window.set_active_buffer(buffer, ctx, ks.settings.as_ref());
 
     Ok(())
 }
