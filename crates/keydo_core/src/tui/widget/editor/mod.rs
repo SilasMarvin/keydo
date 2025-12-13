@@ -44,8 +44,16 @@ impl EditorMovement for NoopEditorMovement {
 pub struct Editor {
     buffer: Arc<RwLock<crate::buffer::Buffer>>,
     movement: Box<dyn EditorMovement>,
-    scroll: Position, // (col_offset, row_offset)
+    state: RwLock<EditorState>,
     selection: Selection,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct EditorState {
+    scroll: Position, // (col_offset, row_offset)
+    last_area: Option<Rect>,
+    tab_size: u16,
+    scrolloff: u16,
 }
 
 impl Editor {
@@ -53,22 +61,130 @@ impl Editor {
         buffer: Arc<RwLock<crate::buffer::Buffer>>,
         movement: Box<dyn EditorMovement>,
     ) -> Self {
-        Self { buffer, movement, scroll: Position::default(), selection: Selection::point(0) }
+        Self {
+            buffer,
+            movement,
+            state: RwLock::new(EditorState {
+                scroll: Position::default(),
+                last_area: None,
+                tab_size: 4,
+                scrolloff: 3,
+            }),
+            selection: Selection::point(0),
+        }
     }
 
     fn cursor_char(&self, doc: RopeSlice<'_>) -> usize {
         self.selection.primary().cursor(doc)
     }
+
+    fn cursor_metrics(&self, doc: RopeSlice<'_>, tab_size: usize) -> (usize, usize) {
+        let cursor = self.cursor_char(doc);
+        let line = doc.char_to_line(cursor);
+        let line_start = doc.line_to_char(line);
+
+        let mut virtual_col: usize = 0;
+        for ch in doc.slice(line_start..cursor).chars() {
+            if ch == '\n' || ch == '\r' {
+                break;
+            }
+
+            let width = if ch == '\t' {
+                tab_size - (virtual_col % tab_size)
+            } else {
+                ch.width().unwrap_or(0)
+            };
+
+            if width == 0 {
+                continue;
+            }
+
+            virtual_col += width;
+        }
+
+        (line, virtual_col)
+    }
+
+    fn enforce_scroll(
+        scroll: &mut Position,
+        area: Rect,
+        doc_lines: usize,
+        cursor_line: usize,
+        cursor_col: usize,
+        scrolloff: usize,
+    ) {
+        let view_height = area.height as usize;
+        let view_width = area.width as usize;
+
+        if view_height == 0 || view_width == 0 || doc_lines == 0 {
+            *scroll = Position::default();
+            return;
+        }
+
+        let effective_scrolloff = scrolloff.min(view_height.saturating_sub(1) / 2);
+
+        let mut scroll_y = scroll.y as usize;
+        let view_bottom = scroll_y + view_height.saturating_sub(1);
+
+        let cursor_min = cursor_line.saturating_sub(effective_scrolloff);
+        let cursor_max = cursor_line.saturating_add(effective_scrolloff);
+
+        if cursor_min < scroll_y {
+            scroll_y = cursor_min;
+        } else if cursor_max > view_bottom {
+            scroll_y = cursor_max.saturating_add(1).saturating_sub(view_height);
+        }
+
+        let max_top_line = doc_lines.saturating_sub(view_height);
+        scroll_y = scroll_y.min(max_top_line);
+
+        let mut scroll_x = scroll.x as usize;
+        if cursor_col < scroll_x {
+            scroll_x = cursor_col;
+        } else {
+            let view_right = scroll_x + view_width.saturating_sub(1);
+            if cursor_col > view_right {
+                scroll_x = cursor_col.saturating_add(1).saturating_sub(view_width);
+            }
+        }
+
+        scroll.x = scroll_x.min(u16::MAX as usize) as u16;
+        scroll.y = scroll_y.min(u16::MAX as usize) as u16;
+    }
 }
 
 impl KeydoWidget for Editor {
     fn render(&self, area: Rect, buf: &mut ratatui::buffer::Buffer, ctx: &mut WidgetRenderContext) {
+        // TODO: Can we use the more established primatives in keydo_core from graphemes or
+        // line_endings
+
         let buffer_guard = self.buffer.read();
         let rope = &buffer_guard.rope;
 
-        let tab_size = ctx.settings.tab_size.max(1) as usize;
+        let tab_size = ctx.settings.editor.tab_size.max(1) as usize;
+        let scrolloff = ctx.settings.editor.scrolloff as usize;
 
-        let Position { x: scroll_x, y: scroll_y } = self.scroll;
+        let doc = rope.slice(..);
+        let (cursor_line, cursor_col) = self.cursor_metrics(doc, tab_size);
+        let doc_lines = doc.len_lines();
+
+        let scroll = {
+            let mut state = self.state.write();
+            state.last_area = Some(area);
+            state.tab_size = ctx.settings.editor.tab_size.max(1);
+            state.scrolloff = ctx.settings.editor.scrolloff;
+            Self::enforce_scroll(
+                &mut state.scroll,
+                area,
+                doc_lines,
+                cursor_line,
+                cursor_col,
+                scrolloff,
+            );
+            state.scroll
+        };
+
+        let Position { x: scroll_x, y: scroll_y } = scroll;
         let area_height = area.height as usize;
         let area_width = area.width as usize;
         let top_line = scroll_y as usize;
@@ -147,12 +263,21 @@ impl KeydoWidget for Editor {
         let rope = &buffer_guard.rope;
         let doc = rope.slice(..);
 
-        let cursor = self.cursor_char(doc);
-        let line = doc.char_to_line(cursor);
-        let col = cursor - doc.line_to_char(line);
+        let (tab_size, scrolloff) = {
+            let state = self.state.read();
+            (state.tab_size.max(1) as usize, state.scrolloff as usize)
+        };
 
-        let screen_x = area.x + (col.saturating_sub(self.scroll.x as usize) as u16);
-        let screen_y = area.y + (line.saturating_sub(self.scroll.y as usize) as u16);
+        let (line, col) = self.cursor_metrics(doc, tab_size);
+        let scroll = {
+            let mut state = self.state.write();
+            state.last_area = Some(area);
+            Self::enforce_scroll(&mut state.scroll, area, doc.len_lines(), line, col, scrolloff);
+            state.scroll
+        };
+
+        let screen_x = area.x + (col.saturating_sub(scroll.x as usize) as u16);
+        let screen_y = area.y + (line.saturating_sub(scroll.y as usize) as u16);
 
         Some(
             Cursor::new(Position { x: screen_x, y: screen_y })
@@ -161,11 +286,7 @@ impl KeydoWidget for Editor {
         )
     }
 
-    fn handle_input(
-        &mut self,
-        input: &TerminalInput,
-        _ctx: &mut WidgetEventContext,
-    ) -> InputResult {
+    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut WidgetEventContext) -> InputResult {
         let mut buffer_guard = self.buffer.write();
         let txn = {
             let doc = buffer_guard.rope.slice(..);
@@ -174,6 +295,26 @@ impl KeydoWidget for Editor {
         };
         let Some(txn) = txn else { return InputResult::Handled };
         apply_transaction(&mut buffer_guard.rope, &mut self.selection, txn);
+
+        let tab_size = ctx.settings.editor.tab_size.max(1) as usize;
+        let scrolloff = ctx.settings.editor.scrolloff as usize;
+
+        let doc = buffer_guard.rope.slice(..);
+        let doc_lines = doc.len_lines();
+        let (cursor_line, cursor_col) = self.cursor_metrics(doc, tab_size);
+
+        let last_area = self.state.read().last_area;
+        if let Some(area) = last_area {
+            let mut state = self.state.write();
+            Self::enforce_scroll(
+                &mut state.scroll,
+                area,
+                doc_lines,
+                cursor_line,
+                cursor_col,
+                scrolloff,
+            );
+        }
 
         InputResult::Handled
     }

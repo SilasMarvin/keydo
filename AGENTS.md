@@ -37,7 +37,7 @@
 - Avoid `pub use` re-exports; prefer explicit imports to keep APIs obvious.
 - Prefer local `use` imports instead of long fully-qualified paths; if a naming collision exists, use the full path for the conflicting item to keep code readable.
 - When dealing with events or runtime flow, skim `SPEC.md` for the lifecycle and event patterns; search `impl KeydoEvent` to discover current events before adding new ones.
-- For local runs, use `cargo xtask keydo_cli run-local <config> -- <args>` (e.g., `example_config -- Cargo.toml`) to install config then run the CLI.
+- For local runs, use `cargo xtask keydo_cli run-local <config> [--server <id>] -- <args>` (e.g., `example_config -- Cargo.toml`) to install config then run the CLI.
 
 ## Configuration & Security Notes
 - Keep secrets out of the repo; load them via environment or local config files under `example_config/` copies that are gitignored.
