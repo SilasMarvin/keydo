@@ -11,6 +11,7 @@ use ratatui::layout::Rect;
 use ratatui::widgets::Paragraph;
 use ratatui::widgets::Widget;
 
+use crate::buffer::BufferId;
 use crate::buffer::ChangedActiveBuffer;
 use crate::event::ActionContext;
 use crate::event::KeydoEvent;
@@ -21,6 +22,7 @@ use crate::tui::widget::DockPosition;
 use crate::tui::widget::DockedWidget;
 use crate::tui::widget::FloatingWidget;
 use crate::tui::widget::KeydoWidget;
+use crate::tui::widget::WidgetEventContext;
 use crate::tui::widget::WidgetId;
 use crate::tui::widget::WidgetRenderContext;
 use crate::tui::widget::cursor::Cursor;
@@ -38,6 +40,7 @@ pub struct Window {
     pub id: WindowId,
     pub width: u16,
     pub height: u16,
+    pub active_buffer_id: Option<BufferId>,
     pub docked_widgets: IndexMap<WidgetId, DockedWidget, RandomState>,
     pub floating_widgets: IndexMap<WidgetId, FloatingWidget, RandomState>,
     pub main_widget: Option<(WidgetId, Box<dyn KeydoWidget>)>,
@@ -51,6 +54,7 @@ impl Window {
             id: rand::random(),
             width,
             height,
+            active_buffer_id: None,
             docked_widgets: IndexMap::default(),
             floating_widgets: IndexMap::default(),
             main_widget: None,
@@ -88,6 +92,7 @@ impl Window {
             || self.floating_widgets.shift_remove(&widget_id).is_some()
             || self.main_widget.as_ref().is_some_and(|(id, _)| id == &widget_id) && {
                 self.main_widget = None;
+                self.active_buffer_id = None;
                 true
             }
     }
@@ -141,19 +146,18 @@ impl Window {
         settings: &GlobalSettings,
     ) {
         let buffer_id = buffer.read().id;
+        self.active_buffer_id = Some(buffer_id);
+
         let widget_id = rand::random();
         let movement = settings.editor_movement.create();
         self.main_widget = Some((widget_id, Box::new(Editor::new(buffer, movement))));
         self.set_focus(widget_id);
 
-        // TODO: This event should probably take the WidgetId as well
-        //
-        // Other thoughts:
-        // Do we want it to be ChangedActiveBuffer?? Should it be ChnagedMainWidget? Or something?
         ctx.fire::<ChangedActiveBuffer>(buffer_id);
     }
 
     pub fn set_main_widget(&mut self, widget_id: WidgetId, widget: Box<dyn KeydoWidget>) {
+        self.active_buffer_id = None;
         self.main_widget = Some((widget_id, widget));
         self.set_focus(widget_id);
     }
@@ -197,7 +201,7 @@ impl Window {
     pub fn handle_input(
         &mut self,
         input: &TerminalInput,
-        ctx: &mut crate::tui::widget::WidgetEventContext,
+        ctx: &mut WidgetEventContext,
     ) -> InputResult {
         match input {
             TerminalInput::Key(_) | TerminalInput::Paste(_) => {
@@ -245,7 +249,6 @@ impl Window {
         let mut remaining_area = area;
         self.widget_rects.clear();
 
-        // We temporarily store pairs of (Widget, Rect) to render later
         let mut render_queue: Vec<(&Box<dyn KeydoWidget>, Rect, WidgetId)> = vec![];
 
         for (id, item) in self.docked_widgets.iter() {
@@ -262,7 +265,7 @@ impl Window {
                         .direction(Direction::Vertical)
                         .constraints([Constraint::Min(0), Constraint::Length(item.size)])
                         .split(remaining_area);
-                    (chunks[1], chunks[0]) // Note: chunks[1] is the bottom
+                    (chunks[1], chunks[0])
                 }
                 DockPosition::Left => {
                     let chunks = Layout::default()
@@ -284,13 +287,11 @@ impl Window {
             render_queue.push((&item.widget, target_area, *id));
         }
 
-        // Render Docked Widgets (Status bars, etc.)
         for (widget, rect, id) in render_queue {
             widget.render(rect, buffer, &mut ctx);
             self.widget_rects.insert(id, rect);
         }
 
-        // Render Main Buffer (takes whatever is left)
         if let Some((id, main_widget)) = &self.main_widget {
             main_widget.render(remaining_area, buffer, &mut ctx);
             self.widget_rects.insert(*id, remaining_area);
@@ -298,9 +299,7 @@ impl Window {
             Paragraph::new("TEST").centered().render(remaining_area, buffer);
         }
 
-        // Render Floating Widgets (Z-Index logic)
         for (id, fw) in self.floating_widgets.iter() {
-            // Floating widgets decide their own rect based on the full screen
             let rect = (fw.area_calc)(area);
             fw.widget.render(rect, buffer, &mut ctx);
             self.widget_rects.insert(*id, rect);

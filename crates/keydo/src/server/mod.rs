@@ -8,10 +8,11 @@ use keydo_core::event::Event;
 use keydo_core::plugin::RunnablePlugin;
 use keydo_core::plugin::context::PluginContext;
 use keydo_core::settings::GlobalSettings;
-use keydo_core::tui::runtime::UiRuntime;
 use keydo_core::tui::widget::WidgetRenderContext;
 use keydo_core::window::Window;
+use keydo_core::window::WindowCommand;
 use keydo_core::window::WindowOpened;
+use keydo_core::window::WindowRuntime;
 use keydo_server_common::ClientEvent;
 use keydo_server_common::KeydoServer;
 use keydo_server_common::ServerEventResponse;
@@ -29,7 +30,7 @@ mod utils;
 
 pub struct LocalKeydoState {
     pub window: Window,
-    pub ui_runtime: UiRuntime,
+    pub window_runtime: WindowRuntime,
 }
 
 #[derive(Clone)]
@@ -71,13 +72,12 @@ impl KeydoServerImpl {
         let mut buffers = self.buffers.write();
         let mut local_state = self.local_state.write();
         let local_state = local_state.as_mut().unwrap();
-        let mut commands = Vec::new();
+        let mut commands: Vec<WindowCommand> = Vec::new();
 
         {
-            let mut commander =
-                local_state.ui_runtime.commander(local_state.window.id, &mut commands);
             let mut plugin_ctx = PluginContext::new(
-                commander.reborrow(),
+                &mut local_state.window,
+                &mut commands,
                 &mut buffers,
                 self.settings.as_ref(),
                 action_ctx,
@@ -88,20 +88,18 @@ impl KeydoServerImpl {
         }
 
         {
-            let listeners = local_state.ui_runtime.listeners();
-            let mut commander =
-                local_state.ui_runtime.commander(local_state.window.id, &mut commands);
-            UiRuntime::dispatch_widget_event(
+            let listeners = local_state.window_runtime.listeners();
+            WindowRuntime::dispatch_widget_event(
                 listeners,
                 event,
                 &mut local_state.window,
                 &mut buffers,
                 self.settings.as_ref(),
-                commander.reborrow(),
+                &mut commands,
             )?;
         }
 
-        local_state.ui_runtime.apply_commands(
+        local_state.window_runtime.apply_commands(
             &mut commands,
             &mut local_state.window,
             &mut buffers,
@@ -155,9 +153,9 @@ impl KeydoServer for KeydoServerImpl {
     async fn init(mut self, _: context::Context, width: u16, height: u16) -> ServerResponse<()> {
         let window = Window::new(width, height);
         let window_id = window.id;
-        let ui_runtime = UiRuntime::new();
+        let window_runtime = WindowRuntime::new();
 
-        *self.local_state.write() = Some(LocalKeydoState { window, ui_runtime });
+        *self.local_state.write() = Some(LocalKeydoState { window, window_runtime });
 
         // Fire the initial `WindowOpened` event.
         let mut action_ctx = ActionContext::new();

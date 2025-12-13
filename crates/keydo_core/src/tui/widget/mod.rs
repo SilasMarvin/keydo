@@ -8,8 +8,10 @@ use crate::buffer::BufferMap;
 use crate::settings::GlobalSettings;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
-use crate::tui::runtime::UiCommander;
+use crate::window::StagedWindowOps;
+use crate::window::WindowCommand;
 use crate::window::WindowId;
+use crate::window::WindowSnapshot;
 
 pub mod cursor;
 pub mod editor;
@@ -21,17 +23,23 @@ pub type WidgetId = u64;
 
 pub struct WidgetEventContext<'a> {
     pub buffers: &'a mut BufferMap,
-    pub ui: UiCommander<'a>,
+    pub(crate) snapshot: WindowSnapshot,
+    pub(crate) commands: &'a mut Vec<WindowCommand>,
     pub settings: &'a GlobalSettings,
 }
 
 impl<'a> WidgetEventContext<'a> {
     pub fn new(
         buffers: &'a mut BufferMap,
-        ui: UiCommander<'a>,
+        snapshot: WindowSnapshot,
+        commands: &'a mut Vec<WindowCommand>,
         settings: &'a GlobalSettings,
     ) -> Self {
-        Self { buffers, ui, settings }
+        Self { buffers, snapshot, commands, settings }
+    }
+
+    pub fn window(&mut self) -> StagedWindowOps<'_> {
+        StagedWindowOps::new(&mut self.snapshot, self.commands)
     }
 }
 

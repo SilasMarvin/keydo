@@ -1,0 +1,277 @@
+use std::any::TypeId;
+use std::marker::PhantomData;
+
+use ratatui::layout::Rect;
+
+use crate::buffer::BufferId;
+use crate::buffer::BufferMap;
+use crate::event::ActionContext;
+use crate::event::KeydoEvent;
+use crate::settings::GlobalSettings;
+use crate::tui::widget::DockPosition;
+use crate::tui::widget::KeydoWidget;
+use crate::tui::widget::WidgetId;
+use crate::window::Window;
+use crate::window::commands::WindowCommand;
+use crate::window::listener::EventHandler;
+use crate::window::listener::EventListenerWrapper;
+use crate::window::snapshot::WindowSnapshot;
+
+pub trait WindowOps: Sized {
+    fn snapshot(&self) -> WindowSnapshot;
+
+    fn add_docked_widget<T: KeydoWidget>(
+        &mut self,
+        widget: T,
+        position: DockPosition,
+        size: u16,
+        priority: u8,
+    ) -> WidgetId;
+
+    fn add_floating_widget<T: KeydoWidget>(
+        &mut self,
+        widget: T,
+        z_index: u8,
+        area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
+    ) -> WidgetId;
+
+    fn set_main_widget<T: KeydoWidget>(&mut self, widget: T) -> WidgetId;
+    fn remove_widget(&mut self, widget_id: WidgetId);
+    fn set_focus(&mut self, widget_id: WidgetId);
+    fn clear_focus(&mut self);
+    fn set_active_buffer(&mut self, buffer_id: BufferId);
+
+    fn on<E: KeydoEvent>(&mut self) -> WindowEventBinder<'_, Self, E> {
+        WindowEventBinder { ops: self, _marker: PhantomData }
+    }
+
+    fn off<E: KeydoEvent>(&mut self, widget_id: WidgetId);
+
+    fn push_command(&mut self, command: WindowCommand);
+}
+
+pub struct ImmediateWindowOps<'a> {
+    window: &'a mut Window,
+    buffers: &'a mut BufferMap,
+    settings: &'a GlobalSettings,
+    actions: &'a mut ActionContext,
+    commands: &'a mut Vec<WindowCommand>,
+}
+
+impl<'a> ImmediateWindowOps<'a> {
+    pub fn new(
+        window: &'a mut Window,
+        buffers: &'a mut BufferMap,
+        settings: &'a GlobalSettings,
+        actions: &'a mut ActionContext,
+        commands: &'a mut Vec<WindowCommand>,
+    ) -> Self {
+        Self { window, buffers, settings, actions, commands }
+    }
+}
+
+impl WindowOps for ImmediateWindowOps<'_> {
+    fn snapshot(&self) -> WindowSnapshot {
+        WindowSnapshot::new(self.window)
+    }
+
+    fn add_docked_widget<T: KeydoWidget>(
+        &mut self,
+        widget: T,
+        position: DockPosition,
+        size: u16,
+        priority: u8,
+    ) -> WidgetId {
+        let widget_id = rand::random();
+        self.window.add_docked_widget_with_id(
+            widget_id,
+            Box::new(widget),
+            position,
+            size,
+            priority,
+        );
+        widget_id
+    }
+
+    fn add_floating_widget<T: KeydoWidget>(
+        &mut self,
+        widget: T,
+        z_index: u8,
+        area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
+    ) -> WidgetId {
+        let widget_id = rand::random();
+        self.window.add_floating_widget_with_id(widget_id, Box::new(widget), z_index, area_calc);
+        widget_id
+    }
+
+    fn set_main_widget<T: KeydoWidget>(&mut self, widget: T) -> WidgetId {
+        let widget_id = rand::random();
+        self.window.set_main_widget(widget_id, Box::new(widget));
+        widget_id
+    }
+
+    fn remove_widget(&mut self, widget_id: WidgetId) {
+        self.window.remove_widget(widget_id);
+    }
+
+    fn set_focus(&mut self, widget_id: WidgetId) {
+        self.window.set_focus(widget_id);
+    }
+
+    fn clear_focus(&mut self) {
+        self.window.clear_focus();
+    }
+
+    fn set_active_buffer(&mut self, buffer_id: BufferId) {
+        if let Some(buffer) = self.buffers.get(&buffer_id).cloned() {
+            self.window.set_active_buffer(buffer, self.actions, self.settings);
+        }
+    }
+
+    fn off<E: KeydoEvent>(&mut self, widget_id: WidgetId) {
+        let event_type = TypeId::of::<E>();
+        self.commands.push(WindowCommand::UnregisterListener { event_type, widget_id });
+    }
+
+    fn push_command(&mut self, command: WindowCommand) {
+        self.commands.push(command);
+    }
+}
+
+pub struct StagedWindowOps<'a> {
+    snapshot: &'a mut WindowSnapshot,
+    commands: &'a mut Vec<WindowCommand>,
+}
+
+impl<'a> StagedWindowOps<'a> {
+    pub fn new(snapshot: &'a mut WindowSnapshot, commands: &'a mut Vec<WindowCommand>) -> Self {
+        Self { snapshot, commands }
+    }
+
+    fn stage_with_id(&mut self, widget_id: WidgetId, command: WindowCommand) -> WidgetId {
+        self.commands.push(command);
+        widget_id
+    }
+}
+
+impl WindowOps for StagedWindowOps<'_> {
+    fn snapshot(&self) -> WindowSnapshot {
+        self.snapshot.clone()
+    }
+
+    fn add_docked_widget<T: KeydoWidget>(
+        &mut self,
+        widget: T,
+        position: DockPosition,
+        size: u16,
+        priority: u8,
+    ) -> WidgetId {
+        let widget_id = rand::random();
+        self.stage_with_id(
+            widget_id,
+            WindowCommand::AddDocked {
+                widget_id,
+                widget: Box::new(widget),
+                position,
+                size,
+                priority,
+            },
+        )
+    }
+
+    fn add_floating_widget<T: KeydoWidget>(
+        &mut self,
+        widget: T,
+        z_index: u8,
+        area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
+    ) -> WidgetId {
+        let widget_id = rand::random();
+        self.stage_with_id(
+            widget_id,
+            WindowCommand::AddFloating { widget_id, widget: Box::new(widget), z_index, area_calc },
+        )
+    }
+
+    fn set_main_widget<T: KeydoWidget>(&mut self, widget: T) -> WidgetId {
+        let widget_id = rand::random();
+        self.snapshot.main_widget_id = Some(widget_id);
+        self.stage_with_id(
+            widget_id,
+            WindowCommand::SetMain { widget_id, widget: Box::new(widget) },
+        )
+    }
+
+    fn remove_widget(&mut self, widget_id: WidgetId) {
+        if self.snapshot.main_widget_id == Some(widget_id) {
+            self.snapshot.main_widget_id = None;
+        }
+        if self.snapshot.focused_widget_id == Some(widget_id) {
+            self.snapshot.focused_widget_id = None;
+        }
+        self.commands.push(WindowCommand::RemoveWidget { widget_id });
+    }
+
+    fn set_focus(&mut self, widget_id: WidgetId) {
+        self.snapshot.focused_widget_id = Some(widget_id);
+        self.commands.push(WindowCommand::SetFocus { widget_id });
+    }
+
+    fn clear_focus(&mut self) {
+        self.snapshot.focused_widget_id = None;
+        self.commands.push(WindowCommand::ClearFocus);
+    }
+
+    fn set_active_buffer(&mut self, buffer_id: BufferId) {
+        self.snapshot.active_buffer_id = Some(buffer_id);
+        self.commands.push(WindowCommand::SetActiveBuffer { buffer_id });
+    }
+
+    fn off<E: KeydoEvent>(&mut self, widget_id: WidgetId) {
+        let event_type = TypeId::of::<E>();
+        self.commands.push(WindowCommand::UnregisterListener { event_type, widget_id });
+    }
+
+    fn push_command(&mut self, command: WindowCommand) {
+        self.commands.push(command);
+    }
+}
+
+pub struct WindowEventBinder<'ops, O: WindowOps, E: KeydoEvent> {
+    ops: &'ops mut O,
+    _marker: PhantomData<E>,
+}
+
+impl<'ops, O: WindowOps, E: KeydoEvent> WindowEventBinder<'ops, O, E> {
+    pub fn target<W: KeydoWidget>(
+        self,
+        widget_id: WidgetId,
+    ) -> WindowEventBinderWithTarget<'ops, O, E, W> {
+        WindowEventBinderWithTarget { ops: self.ops, widget_id, _marker: PhantomData }
+    }
+}
+
+pub struct WindowEventBinderWithTarget<'ops, O: WindowOps, E: KeydoEvent, W: KeydoWidget> {
+    ops: &'ops mut O,
+    widget_id: WidgetId,
+    _marker: PhantomData<(E, W)>,
+}
+
+impl<'ops, O: WindowOps, E: KeydoEvent, W: KeydoWidget> WindowEventBinderWithTarget<'ops, O, E, W> {
+    pub fn call<H, M>(self, handler: H)
+    where
+        M: Send + Sync + 'static,
+        H: EventHandler<E, W, M>,
+    {
+        let event_type = TypeId::of::<E>();
+        let wrapper: EventListenerWrapper<E, W, M> = EventListenerWrapper {
+            _widget_type: PhantomData,
+            _event_type: PhantomData,
+            listener: Box::new(handler),
+        };
+        self.ops.push_command(WindowCommand::RegisterListener {
+            event_type,
+            widget_id: self.widget_id,
+            listener: Box::new(wrapper),
+        });
+    }
+}

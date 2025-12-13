@@ -12,6 +12,8 @@ pub trait EditorMovementFactory: Send + Sync + 'static {
     fn create(&self) -> Box<dyn EditorMovement>;
 }
 
+// TODO: Implement EditorMovementFactory for fn
+
 pub struct EditorView<'a> {
     pub doc: RopeSlice<'a>,
     pub selection: &'a Selection,

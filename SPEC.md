@@ -5,26 +5,26 @@ Keydo is a client/server text editor: the server owns buffers, widgets, and plug
 ## Components
 - **Server (`keydo`)**: owns buffers and a single `Window` (widget graph), runs the event loop, and returns `ratatui::Buffer` frames to clients.
 - **Client**: sends `ClientEvent` (open URL, terminal input, resize, etc.) and receives frames to render.
-- **Plugins**: user-provided crates implementing `Plugin`; register for events and enqueue UI commands; no direct access to `Window`.
+- **Plugins**: user-provided crates implementing `Plugin`; register for events and mutate window via `WindowOps` (no direct `&mut Window` access).
 
 ## Event & Render Flow
 1. Client sends a `ClientEvent`.
 2. Server handler populates an `ActionContext` with initial events.
 3. Event queue drains:
-   - Plugins run first with `PluginContext` (buffers + `UiCommander` + `ActionContext`), enqueueing `UiCommand`s.
-   - Widget event listeners run via `UiRuntime::dispatch_widget_event` with `WidgetEventContext` (buffers + `UiCommander`).
-   - After each dispatch pass, `UiRuntime::apply_commands` mutates the `Window` and buffers, possibly firing events (through `ActionContext`).
+   - Plugins run first with `PluginContext` (buffers + `WindowOps` + `ActionContext`), mutating the window immediately and/or staging `WindowCommand`s.
+   - Widget event listeners run via `WindowRuntime::dispatch_widget_event` with `WidgetEventContext` (buffers + staged `WindowOps`).
+   - After each dispatch pass, `WindowRuntime::apply_commands` mutates the `Window` and buffers, possibly firing events (through `ActionContext`).
 4. When the queue is empty, server renders:
    - Build `WidgetRenderContext` (read-only buffers, window id/size).
    - `Window::render` renders docked/main/floating widgets; render is side-effect free (no commands applied here).
 
 ## Contexts
-- **UiCommander**: enqueue UI mutations for the current tick (`add_docked_widget`, `add_floating_widget`, `set_main_widget`, `remove_widget`, `set_active_buffer`, `on/off` for listeners). Scoped to one dispatch cycle.
-- **PluginContext**: `ui: UiCommander`, `buffers: &mut BufferMap`, `actions: &mut ActionContext`. Use `fire::<E>(payload)` to emit events.
-- **WidgetEventContext**: `ui: UiCommander`, `buffers: &mut BufferMap`. Used by widget event handlers.
+- **WindowOps**: window mutation API for the current tick. In plugins it's immediate; in widgets it's staged. Supports widget add/remove, focus, active buffer, and listener registration (`on/off`).
+- **PluginContext**: `window(): WindowOps`, `buffers: &mut BufferMap`, `actions: &mut ActionContext`. Use `fire::<E>(payload)` to emit events.
+- **WidgetEventContext**: `window(): WindowOps`, `buffers: &mut BufferMap`. Used by widget event handlers.
 - **WidgetRenderContext**: `buffers: &BufferMap`, `window_id`, `window_size`. Used by widget render; no mutations.
 
-## UI Commands (at a glance)
+## Window Commands (at a glance)
 - Add docked widget (position, size, priority) and get back an id.
 - Add floating widget (z-index, area calculator) and get back an id.
 - Set the main widget (returns id).
@@ -34,8 +34,8 @@ Keydo is a client/server text editor: the server owns buffers, widgets, and plug
 
 ## Plugins
 - Register handlers in `setup` via `PluginRegistrar::on::<Event>().call(...)`.
-- Handlers may be stateless/stateful and may take `&mut PluginContext` to access buffers, enqueue UI commands, or fire events.
-- To add UI, enqueue commands: e.g. `let id = ctx.ui.add_docked_widget(widget, DockPosition::Bottom, 1, 100); ctx.ui.on::<ChangedActiveBuffer>().target::<MyWidget>(id).call(MyWidget::handler);`
+- Handlers may be stateless/stateful and may take `&mut PluginContext` to access buffers, mutate the window, or fire events.
+- To add UI: e.g. `let id = ctx.window().add_docked_widget(widget, DockPosition::Bottom, 1, 100); ctx.window().on::<ChangedActiveBuffer>().target::<MyWidget>(id).call(MyWidget::handler);`
 
 ## Events
 - Events implement `KeydoEvent` and carry a payload. Examples: `WindowOpened(WindowId)`, `ChangedActiveBuffer(BufferId)`, terminal-derived input (`TerminalEvent`).
@@ -46,10 +46,10 @@ Keydo is a client/server text editor: the server owns buffers, widgets, and plug
 1. Client sends `ClientEvent::Open(url)`.
 2. Server handler opens buffer, fires `OpenedBuffer(buffer_id)` into `ActionContext`.
 3. Plugin sees `OpenedBuffer`, enqueues `add_docked_widget(StatusBar, Bottom, …)` and registers a listener for `ChangedActiveBuffer`.
-4. `UiRuntime::apply_commands` mutates `Window` to add the docked widget.
+4. `WindowRuntime::apply_commands` mutates `Window` to add the docked widget.
 5. Event queue empties; server builds `WidgetRenderContext` and calls `Window::render`, producing a frame for the client.
 
 ## Invariants
-- UI mutations happen only through `UiCommander` during event dispatch; render is pure.
+- UI mutations happen only through `WindowOps` during event dispatch; render is pure.
 - Command queues are per-tick and applied before responding to the client.
-- Widgets live in `Window` (docked, floating, main); buffer state lives in `BufferMap`. Avoid direct mutation outside `UiRuntime::apply_commands`.
+- Widgets live in `Window` (docked, floating, main); buffer state lives in `BufferMap`. Avoid direct mutation outside `WindowRuntime::apply_commands`.

@@ -1,0 +1,88 @@
+use std::any::Any;
+use std::any::TypeId;
+use std::marker::PhantomData;
+
+use anyhow::bail;
+
+use crate::event::KeydoEvent;
+use crate::plugin::PluginResult;
+use crate::tui::widget::KeydoWidget;
+use crate::tui::widget::WidgetEventContext;
+
+pub struct EventHandlerWithContext;
+pub struct EventHandlerWithoutContext;
+
+pub trait EventHandler<E: KeydoEvent, W: KeydoWidget, M>: Send + Sync + 'static {
+    fn call(
+        &self,
+        widget: &mut W,
+        payload: &E::Payload,
+        ctx: &mut WidgetEventContext,
+    ) -> PluginResult;
+}
+
+impl<E: KeydoEvent, W: KeydoWidget, F> EventHandler<E, W, EventHandlerWithoutContext> for F
+where
+    F: Fn(&mut W, &E::Payload) -> PluginResult + Send + Sync + 'static,
+{
+    fn call(
+        &self,
+        widget: &mut W,
+        payload: &E::Payload,
+        _ctx: &mut WidgetEventContext,
+    ) -> PluginResult {
+        (self)(widget, payload)
+    }
+}
+
+impl<E: KeydoEvent, W: KeydoWidget, F> EventHandler<E, W, EventHandlerWithContext> for F
+where
+    F: Fn(&mut W, &E::Payload, &mut WidgetEventContext) -> PluginResult + Send + Sync + 'static,
+{
+    fn call(
+        &self,
+        widget: &mut W,
+        payload: &E::Payload,
+        ctx: &mut WidgetEventContext,
+    ) -> PluginResult {
+        (self)(widget, payload, ctx)
+    }
+}
+
+pub trait RunnableEventListener: Send + Sync + 'static {
+    fn handle_event(
+        &self,
+        widget: &mut dyn Any,
+        event_type: TypeId,
+        payload: &(dyn Any + Send + Sync),
+        ctx: &mut WidgetEventContext,
+    ) -> PluginResult;
+}
+
+pub(crate) struct EventListenerWrapper<E: KeydoEvent, W: KeydoWidget, M> {
+    pub(crate) _widget_type: PhantomData<W>,
+    pub(crate) _event_type: PhantomData<E>,
+    pub(crate) listener: Box<dyn EventHandler<E, W, M>>,
+}
+
+impl<E: KeydoEvent, W: KeydoWidget, M: Send + Sync + 'static> RunnableEventListener
+    for EventListenerWrapper<E, W, M>
+{
+    fn handle_event(
+        &self,
+        widget: &mut dyn Any,
+        event_type: TypeId,
+        payload: &(dyn Any + Send + Sync),
+        ctx: &mut WidgetEventContext,
+    ) -> PluginResult {
+        let Some(widget) = widget.downcast_mut::<W>() else {
+            bail!("Type mismatch for widget downcast")
+        };
+
+        if let Some(payload) = payload.downcast_ref::<E::Payload>() {
+            self.listener.call(widget, payload, ctx)
+        } else {
+            bail!("Payload type mismatch for event {:?}", event_type);
+        }
+    }
+}
