@@ -20,7 +20,6 @@ use tarpc::client;
 use tarpc::context;
 use tarpc::serde_transport;
 use tokio::net::UnixStream;
-use tokio::time::sleep;
 use tokio_serde::formats::Json;
 use url::Url;
 
@@ -154,8 +153,6 @@ pub async fn run(
         }
     };
     draw(&mut terminal, buffer)?;
-
-    sleep(Duration::from_secs(5)).await;
 
     loop {
         let event = read().context(CrosstermEventSnafu)?;
