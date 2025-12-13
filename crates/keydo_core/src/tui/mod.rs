@@ -1,2 +1,2 @@
-pub mod editor;
+pub mod runtime;
 pub mod widget;

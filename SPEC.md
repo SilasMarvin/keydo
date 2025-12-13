@@ -1,44 +1,56 @@
-# Some Thoughts
+# Keydo Overview, Architecture & Lifecycle
 
-There are 3 components:
-1. A keydo instance which holds onto buffers, takes in an action and produces a new state
-2. A keydo server which spawns the instance, reads from the client, and updates the client with new state
-3. A client which attaches to a server, reads actions from the user, sends it to the server and outputs the new state
+Keydo is a client/server text editor: the server owns buffers, widgets, and plugins; clients send events (open, input, resize) and receive rendered frames to display.
 
-The instance takes a command for a buffer - ONE BUFFER -- it does not support multi-buffer commands? Maybe there is an all option?
+## Components
+- **Server (`keydo`)**: owns buffers and a single `Window` (widget graph), runs the event loop, and returns `ratatui::Buffer` frames to clients.
+- **Client**: sends `ClientEvent` (open URL, terminal input, resize, etc.) and receives frames to render.
+- **Plugins**: user-provided crates implementing `Plugin`; register for events and enqueue UI commands; no direct access to `Window`.
 
-The end goal is that a keydo instance can run on the web, in a gui, wherever! Basically it is a state machine:
+## Event & Render Flow
+1. Client sends a `ClientEvent`.
+2. Server handler populates an `ActionContext` with initial events.
+3. Event queue drains:
+   - Plugins run first with `PluginContext` (buffers + `UiCommander` + `ActionContext`), enqueueing `UiCommand`s.
+   - Widget event listeners run via `UiRuntime::dispatch_widget_event` with `WidgetEventContext` (buffers + `UiCommander`).
+   - After each dispatch pass, `UiRuntime::apply_commands` mutates the `Window` and buffers, possibly firing events (through `ActionContext`).
+4. When the queue is empty, server renders:
+   - Build `WidgetRenderContext` (read-only buffers, window id/size).
+   - `Window::render` renders docked/main/floating widgets; render is side-effect free (no commands applied here).
 
-f(action, current_state) -> new_state
+## Contexts
+- **UiCommander**: enqueue UI mutations for the current tick (`add_docked_widget`, `add_floating_widget`, `set_main_widget`, `remove_widget`, `set_active_buffer`, `on/off` for listeners). Scoped to one dispatch cycle.
+- **PluginContext**: `ui: UiCommander`, `buffers: &mut BufferMap`, `actions: &mut ActionContext`. Use `fire::<E>(payload)` to emit events.
+- **WidgetEventContext**: `ui: UiCommander`, `buffers: &mut BufferMap`. Used by widget event handlers.
+- **WidgetRenderContext**: `buffers: &BufferMap`, `window_id`, `window_size`. Used by widget render; no mutations.
 
-action can be one of:
-1. Open File
-2. Close File
-3. Write File
-3. Shutdown
-4. User Input (Key + Modifiers / Keys? + Modifiers?, MouseEvents, ResizeEvents)
+## UI Commands (at a glance)
+- Add docked widget (position, size, priority) and get back an id.
+- Add floating widget (z-index, area calculator) and get back an id.
+- Set the main widget (returns id).
+- Remove a widget by id.
+- Set the active buffer by id.
+- Register/unregister widget listeners via fluent `on().target(id).call(...)` / `off()` helpers.
 
-The server is just a bridge to the instance that starts a background running process
+## Plugins
+- Register handlers in `setup` via `PluginRegistrar::on::<Event>().call(...)`.
+- Handlers may be stateless/stateful and may take `&mut PluginContext` to access buffers, enqueue UI commands, or fire events.
+- To add UI, enqueue commands: e.g. `let id = ctx.ui.add_docked_widget(widget, DockPosition::Bottom, 1, 100); ctx.ui.on::<ChangedActiveBuffer>().target::<MyWidget>(id).call(MyWidget::handler);`
 
-For each buffer the server tracks:
-1. buffer state
-2. user state (mode, location, etc...)
+## Events (built-in examples)
+- `WindowOpened(WindowId)` fired on init.
+- `ChangedActiveBuffer(BufferId)` fired when the main buffer changes.
+- Terminal input events from `ClientEvent::Term` (see `TerminalEvent`).
+Add new events by implementing `KeydoEvent` and firing via `ActionContext::fire` or `PluginContext::fire`.
 
-Everything should be pluggable! Plugins are wasm components that implement some trait
+## End-to-end example (happy path)
+1. Client sends `ClientEvent::Open(url)`.
+2. Server handler opens buffer, fires `OpenedBuffer(buffer_id)` into `ActionContext`.
+3. Plugin sees `OpenedBuffer`, enqueues `add_docked_widget(StatusBar, Bottom, …)` and registers a listener for `ChangedActiveBuffer`.
+4. `UiRuntime::apply_commands` mutates `Window` to add the docked widget.
+5. Event queue empties; server builds `WidgetRenderContext` and calls `Window::render`, producing a frame for the client.
 
-# Plugins
-
-Plugins have their own init functions where they can register other plugins (they take in the KeydoBuilder) and they can subscribe to events.
-
-Event is an enum including things like Opening and Closing buffers and keydo_server_common ClientEvents
-
-Plugin event handlers should be able to:
-1. Write and modify transactions
-2. Execute transactions
-3. Spawn widgets
-
-This means the context they have access to needs to include:
-1. open buffers
-2. the current transaction
-3. the list of registered plugins?
-4. the list of event handlers?
+## Invariants
+- UI mutations happen only through `UiCommander` during event dispatch; render is pure.
+- Command queues are per-tick and applied before responding to the client.
+- Widgets live in `Window` (docked, floating, main); buffer state lives in `BufferMap`. Avoid direct mutation outside `UiRuntime::apply_commands`.

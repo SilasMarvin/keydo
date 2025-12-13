@@ -1,7 +1,7 @@
 use keydo_core::buffer::{BufferId, ChangedActiveBuffer};
 use keydo_core::plugin::context::PluginContext;
 use keydo_core::plugin::{Plugin, PluginRegistrar, PluginResult};
-use keydo_core::tui::widget::{DockPosition, KeydoWidget, WidgetContext};
+use keydo_core::tui::widget::{DockPosition, KeydoWidget, WidgetEventContext, WidgetRenderContext};
 use keydo_core::window::{WindowId, WindowOpened};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -18,7 +18,7 @@ impl StatusBarWidget {
     fn update_active_buffer_name(
         &mut self,
         buffer_id: &BufferId,
-        ctx: &mut WidgetContext,
+        ctx: &mut WidgetEventContext,
     ) -> PluginResult {
         tracing::error!("HANDLING ACTIVE BUFFER UPDATE IN WIDGET");
         if let Some(buffer_arc) = ctx.buffers.get(buffer_id) {
@@ -30,7 +30,7 @@ impl StatusBarWidget {
 }
 
 impl KeydoWidget for StatusBarWidget {
-    fn render(&self, area: Rect, buf: &mut Buffer, _ctx: &mut WidgetContext) {
+    fn render(&self, area: Rect, buf: &mut Buffer, _ctx: &mut WidgetRenderContext) {
         let Some(text) = &self.active_buffer_name else { return };
         let p = Paragraph::new(text.to_string());
         p.render(area, buf);
@@ -51,14 +51,10 @@ impl StatusBarPlugin {
     fn on_window_opened(&mut self, window_id: &WindowId, ctx: &mut PluginContext) -> PluginResult {
         tracing::error!("StatusBarPlugin: WindowOpened event for window_id: {}", window_id);
 
-        // THOUGHTS:
-        // widget_id could instead be like a WidgetHandle which holds the id and TypeId?
-        // We could then verify against the TypeId when we do target.call... when adding event
-        // handlers
         let widget = StatusBarWidget::default();
-        let widget_id = ctx.window.add_docked_widget(widget, DockPosition::Bottom, 1, 100);
+        let widget_id = ctx.ui.add_docked_widget(widget, DockPosition::Bottom, 1, 100);
 
-        ctx.window
+        ctx.ui
             .on::<ChangedActiveBuffer>()
             .target::<StatusBarWidget>(widget_id)
             .call(StatusBarWidget::update_active_buffer_name);

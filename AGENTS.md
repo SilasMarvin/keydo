@@ -33,6 +33,7 @@
 - Do not leave TODOs unless they were explicitly agreed and tracked; otherwise finish the work or open an issue.
 - Avoid half-baked or placeholder implementations; ship complete slices or keep changes behind flags.
 - Remove refactor-only comments or notes that will confuse readers; keep comments actionable and current.
+- Review `SPEC.md` when changing protocols, events, or UI/runtime behavior to stay aligned with documented flow.
 
 ## Configuration & Security Notes
 - Keep secrets out of the repo; load them via environment or local config files under `example_config/` copies that are gitignored.

@@ -5,7 +5,7 @@ use ratatui::layout::Rect;
 use unicode_width::UnicodeWidthChar;
 
 use crate::tui::widget::KeydoWidget;
-use crate::tui::widget::WidgetContext;
+use crate::tui::widget::WidgetRenderContext;
 
 // Constants
 const TAB_SIZE: u16 = 4;
@@ -22,7 +22,12 @@ impl Editor {
 }
 
 impl KeydoWidget for Editor {
-    fn render(&self, area: Rect, buf: &mut ratatui::buffer::Buffer, _ctx: &mut WidgetContext) {
+    fn render(
+        &self,
+        area: Rect,
+        buf: &mut ratatui::buffer::Buffer,
+        _ctx: &mut WidgetRenderContext,
+    ) {
         // 1. Acquire Lock
         let buffer_guard = self.buffer.read();
         let rope = &buffer_guard.rope;

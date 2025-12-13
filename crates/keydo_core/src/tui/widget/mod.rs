@@ -4,20 +4,29 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use crate::buffer::BufferMap;
+use crate::tui::runtime::UiCommander;
+use crate::window::WindowId;
 
 // TODO: add an events mod with Closed, Opened (or better names if possible)
 // These will be broadcasted from the window automatically
 
 pub type WidgetId = u64;
 
-pub struct WidgetContext<'a> {
+pub struct WidgetEventContext<'a> {
     pub buffers: &'a mut BufferMap,
+    pub ui: UiCommander<'a>,
 }
 
-impl<'a> WidgetContext<'a> {
-    pub fn new(buffers: &'a mut BufferMap) -> Self {
-        Self { buffers }
+impl<'a> WidgetEventContext<'a> {
+    pub fn new(buffers: &'a mut BufferMap, ui: UiCommander<'a>) -> Self {
+        Self { buffers, ui }
     }
+}
+
+pub struct WidgetRenderContext<'a> {
+    pub buffers: &'a BufferMap,
+    pub window_id: WindowId,
+    pub window_size: (u16, u16),
 }
 
 pub enum DockPosition {
@@ -53,5 +62,7 @@ pub struct FloatingWidget {
 }
 
 pub trait KeydoWidget: Any + Send + Sync + 'static {
-    fn render(&self, area: Rect, buf: &mut Buffer, ctx: &mut WidgetContext);
+    fn render(&self, area: Rect, buf: &mut Buffer, ctx: &mut WidgetRenderContext);
 }
+
+pub mod editor;
