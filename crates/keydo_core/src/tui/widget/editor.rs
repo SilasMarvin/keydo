@@ -1,34 +1,46 @@
 use std::sync::Arc;
 
 use parking_lot::RwLock;
+use ratatui::layout::Position;
 use ratatui::layout::Rect;
 use unicode_width::UnicodeWidthChar;
 
+use crate::term::InputResult;
+use crate::term::TerminalInput;
 use crate::tui::widget::KeydoWidget;
-use crate::tui::widget::WidgetContext;
+use crate::tui::widget::WidgetEventContext;
+use crate::tui::widget::WidgetRenderContext;
+use crate::tui::widget::cursor::Cursor;
+use crate::tui::widget::cursor::CursorStyle;
 
 // Constants
 const TAB_SIZE: u16 = 4;
 
 pub struct Editor {
     buffer: Arc<RwLock<crate::buffer::Buffer>>,
-    scroll: (u16, u16), // (col_offset, row_offset)
+    scroll: Position, // (col_offset, row_offset)
+    cursor_position: Position,
 }
 
 impl Editor {
     pub fn new(buffer: Arc<RwLock<crate::buffer::Buffer>>) -> Self {
-        Self { buffer, scroll: (0, 0) }
+        Self { buffer, scroll: Position::default(), cursor_position: Position::default() }
     }
 }
 
 impl KeydoWidget for Editor {
-    fn render(&self, area: Rect, buf: &mut ratatui::buffer::Buffer, _ctx: &mut WidgetContext) {
+    fn render(
+        &self,
+        area: Rect,
+        buf: &mut ratatui::buffer::Buffer,
+        _ctx: &mut WidgetRenderContext,
+    ) {
         // 1. Acquire Lock
         let buffer_guard = self.buffer.read();
         let rope = &buffer_guard.rope;
 
         // 2. Determine Viewport Bounds
-        let (scroll_x, scroll_y) = self.scroll;
+        let Position { x: scroll_x, y: scroll_y } = self.scroll;
         let area_height = area.height as usize;
         let area_width = area.width as usize;
         let top_line = scroll_y as usize;
@@ -122,5 +134,24 @@ impl KeydoWidget for Editor {
                 virtual_x += width;
             }
         }
+    }
+
+    fn is_focusable(&self) -> bool {
+        true
+    }
+
+    fn cursor(&self, _area: Rect) -> Option<Cursor> {
+        Some(Cursor::new(self.cursor_position).style(CursorStyle::Block).blink(true))
+    }
+
+    fn handle_input(
+        &mut self,
+        _input: &TerminalInput,
+        _ctx: &mut WidgetEventContext,
+    ) -> InputResult {
+        self.cursor_position.x += 1;
+        self.cursor_position.y += 1;
+
+        InputResult::Handled
     }
 }

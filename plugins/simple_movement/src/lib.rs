@@ -27,9 +27,8 @@ impl SimpleMovementPlugin {
         ctx: &mut PluginContext,
     ) -> PluginResult {
         tracing::error!(
-            "[Stateful w/ Context] Opened buffer: {buffer_id}. Window size is {}x{}",
-            ctx.window.width,
-            ctx.window.height
+            "[Stateful w/ Context] Opened buffer: {buffer_id}. Window id is {}",
+            ctx.ui.window_id()
         );
         Ok(())
     }
