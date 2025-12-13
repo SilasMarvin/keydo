@@ -2,7 +2,7 @@ use keydo_core::buffer::{BufferId, ChangedActiveBuffer};
 use keydo_core::plugin::context::PluginContext;
 use keydo_core::plugin::{Plugin, PluginRegistrar, PluginResult};
 use keydo_core::tui::widget::{DockPosition, KeydoWidget, WidgetEventContext, WidgetRenderContext};
-use keydo_core::window::{WindowId, WindowOpened};
+use keydo_core::window::{WindowId, WindowOpened, WindowOps};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::widgets::Paragraph;

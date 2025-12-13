@@ -15,6 +15,7 @@ use crate::window::Window;
 use crate::window::commands::WindowCommand;
 use crate::window::listener::EventHandler;
 use crate::window::listener::EventListenerWrapper;
+use crate::window::listener::RunnableEventListener;
 use crate::window::snapshot::WindowSnapshot;
 
 pub trait WindowOps: Sized {
@@ -45,9 +46,18 @@ pub trait WindowOps: Sized {
         WindowEventBinder { ops: self, _marker: PhantomData }
     }
 
-    fn off<E: KeydoEvent>(&mut self, widget_id: WidgetId);
+    fn register_listener(
+        &mut self,
+        event_type: TypeId,
+        widget_id: WidgetId,
+        listener: Box<dyn RunnableEventListener>,
+    );
 
-    fn push_command(&mut self, command: WindowCommand);
+    fn unregister_listener(&mut self, event_type: TypeId, widget_id: WidgetId);
+
+    fn off<E: KeydoEvent>(&mut self, widget_id: WidgetId) {
+        self.unregister_listener(TypeId::of::<E>(), widget_id);
+    }
 }
 
 pub struct ImmediateWindowOps<'a> {
@@ -55,7 +65,6 @@ pub struct ImmediateWindowOps<'a> {
     buffers: &'a mut BufferMap,
     settings: &'a GlobalSettings,
     actions: &'a mut ActionContext,
-    commands: &'a mut Vec<WindowCommand>,
 }
 
 impl<'a> ImmediateWindowOps<'a> {
@@ -64,9 +73,8 @@ impl<'a> ImmediateWindowOps<'a> {
         buffers: &'a mut BufferMap,
         settings: &'a GlobalSettings,
         actions: &'a mut ActionContext,
-        commands: &'a mut Vec<WindowCommand>,
     ) -> Self {
-        Self { window, buffers, settings, actions, commands }
+        Self { window, buffers, settings, actions }
     }
 }
 
@@ -128,13 +136,17 @@ impl WindowOps for ImmediateWindowOps<'_> {
         }
     }
 
-    fn off<E: KeydoEvent>(&mut self, widget_id: WidgetId) {
-        let event_type = TypeId::of::<E>();
-        self.commands.push(WindowCommand::UnregisterListener { event_type, widget_id });
+    fn register_listener(
+        &mut self,
+        event_type: TypeId,
+        widget_id: WidgetId,
+        listener: Box<dyn RunnableEventListener>,
+    ) {
+        self.window.register_listener(event_type, widget_id, listener);
     }
 
-    fn push_command(&mut self, command: WindowCommand) {
-        self.commands.push(command);
+    fn unregister_listener(&mut self, event_type: TypeId, widget_id: WidgetId) {
+        self.window.unregister_listener(event_type, widget_id);
     }
 }
 
@@ -226,13 +238,17 @@ impl WindowOps for StagedWindowOps<'_> {
         self.commands.push(WindowCommand::SetActiveBuffer { buffer_id });
     }
 
-    fn off<E: KeydoEvent>(&mut self, widget_id: WidgetId) {
-        let event_type = TypeId::of::<E>();
-        self.commands.push(WindowCommand::UnregisterListener { event_type, widget_id });
+    fn register_listener(
+        &mut self,
+        event_type: TypeId,
+        widget_id: WidgetId,
+        listener: Box<dyn RunnableEventListener>,
+    ) {
+        self.commands.push(WindowCommand::RegisterListener { event_type, widget_id, listener });
     }
 
-    fn push_command(&mut self, command: WindowCommand) {
-        self.commands.push(command);
+    fn unregister_listener(&mut self, event_type: TypeId, widget_id: WidgetId) {
+        self.commands.push(WindowCommand::UnregisterListener { event_type, widget_id });
     }
 }
 
@@ -268,10 +284,6 @@ impl<'ops, O: WindowOps, E: KeydoEvent, W: KeydoWidget> WindowEventBinderWithTar
             _event_type: PhantomData,
             listener: Box::new(handler),
         };
-        self.ops.push_command(WindowCommand::RegisterListener {
-            event_type,
-            widget_id: self.widget_id,
-            listener: Box::new(wrapper),
-        });
+        self.ops.register_listener(event_type, self.widget_id, Box::new(wrapper));
     }
 }

@@ -12,8 +12,8 @@ Keydo is a client/server text editor: the server owns buffers, widgets, and plug
 2. Server handler populates an `ActionContext` with initial events.
 3. Event queue drains:
    - Plugins run first with `PluginContext` (buffers + `WindowOps` + `ActionContext`), mutating the window immediately and/or staging `WindowCommand`s.
-   - Widget event listeners run via `WindowRuntime::dispatch_widget_event` with `WidgetEventContext` (buffers + staged `WindowOps`).
-   - After each dispatch pass, `WindowRuntime::apply_commands` mutates the `Window` and buffers, possibly firing events (through `ActionContext`).
+   - Widget event listeners run via `Window::dispatch_widget_event` with `WidgetEventContext` (buffers + staged `WindowOps`).
+   - After each dispatch pass, `Window::apply_commands` mutates the `Window` and buffers, possibly firing events (through `ActionContext`).
 4. When the queue is empty, server renders:
    - Build `WidgetRenderContext` (read-only buffers, window id/size).
    - `Window::render` renders docked/main/floating widgets; render is side-effect free (no commands applied here).
@@ -46,10 +46,10 @@ Keydo is a client/server text editor: the server owns buffers, widgets, and plug
 1. Client sends `ClientEvent::Open(url)`.
 2. Server handler opens buffer, fires `OpenedBuffer(buffer_id)` into `ActionContext`.
 3. Plugin sees `OpenedBuffer`, enqueues `add_docked_widget(StatusBar, Bottom, …)` and registers a listener for `ChangedActiveBuffer`.
-4. `WindowRuntime::apply_commands` mutates `Window` to add the docked widget.
+4. `Window::apply_commands` mutates `Window` to add the docked widget.
 5. Event queue empties; server builds `WidgetRenderContext` and calls `Window::render`, producing a frame for the client.
 
 ## Invariants
 - UI mutations happen only through `WindowOps` during event dispatch; render is pure.
 - Command queues are per-tick and applied before responding to the client.
-- Widgets live in `Window` (docked, floating, main); buffer state lives in `BufferMap`. Avoid direct mutation outside `WindowRuntime::apply_commands`.
+- Widgets live in `Window` (docked, floating, main); buffer state lives in `BufferMap`. Avoid direct mutation outside `Window::apply_commands`.

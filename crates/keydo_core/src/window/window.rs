@@ -1,5 +1,7 @@
+use std::any::TypeId;
 use std::sync::Arc;
 
+use ahash::AHashMap;
 use ahash::RandomState;
 use indexmap::IndexMap;
 use parking_lot::RwLock;
@@ -12,11 +14,15 @@ use ratatui::widgets::Paragraph;
 use ratatui::widgets::Widget;
 
 use crate::buffer::BufferId;
+use crate::buffer::BufferMap;
 use crate::buffer::ChangedActiveBuffer;
 use crate::event::ActionContext;
+use crate::event::Event;
 use crate::event::KeydoEvent;
+use crate::plugin::PluginResult;
 use crate::settings::GlobalSettings;
 use crate::term::InputResult;
+use crate::term::TerminalEvent;
 use crate::term::TerminalInput;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::DockedWidget;
@@ -28,6 +34,9 @@ use crate::tui::widget::WidgetRenderContext;
 use crate::tui::widget::cursor::Cursor;
 use crate::tui::widget::cursor::CursorStyle;
 use crate::tui::widget::editor::Editor;
+use crate::window::WindowCommand;
+use crate::window::WindowSnapshot;
+use crate::window::listener::RunnableEventListener;
 
 pub type WindowId = u64;
 
@@ -41,6 +50,7 @@ pub struct Window {
     pub width: u16,
     pub height: u16,
     pub active_buffer_id: Option<BufferId>,
+    pub listeners: AHashMap<TypeId, Vec<(WidgetId, Box<dyn RunnableEventListener>)>>,
     pub docked_widgets: IndexMap<WidgetId, DockedWidget, RandomState>,
     pub floating_widgets: IndexMap<WidgetId, FloatingWidget, RandomState>,
     pub main_widget: Option<(WidgetId, Box<dyn KeydoWidget>)>,
@@ -55,12 +65,121 @@ impl Window {
             width,
             height,
             active_buffer_id: None,
+            listeners: AHashMap::default(),
             docked_widgets: IndexMap::default(),
             floating_widgets: IndexMap::default(),
             main_widget: None,
             focus_stack: Vec::new(),
             widget_rects: IndexMap::default(),
         }
+    }
+
+    pub fn register_listener(
+        &mut self,
+        event_type: TypeId,
+        widget_id: WidgetId,
+        listener: Box<dyn RunnableEventListener>,
+    ) {
+        self.listeners.entry(event_type).or_default().push((widget_id, listener));
+    }
+
+    pub fn unregister_listener(&mut self, event_type: TypeId, widget_id: WidgetId) {
+        if let Some(listeners) = self.listeners.get_mut(&event_type) {
+            listeners.retain(|(id, _)| *id != widget_id);
+        }
+    }
+
+    pub fn dispatch_widget_event(
+        &mut self,
+        event: &Event,
+        buffers: &mut BufferMap,
+        settings: &GlobalSettings,
+        actions: &mut ActionContext,
+    ) -> PluginResult {
+        let snapshot = WindowSnapshot::new(self);
+        let mut commands = Vec::new();
+        let mut ctx = WidgetEventContext::new(buffers, snapshot, &mut commands, settings, actions);
+
+        if event.event_type == TypeId::of::<TerminalEvent>() {
+            if let Some(term_event) = event.payload.downcast_ref::<crossterm::event::Event>() {
+                if let Some(input) = map_terminal_input(term_event) {
+                    let _ = self.handle_input(&input, &mut ctx);
+                }
+            }
+        }
+
+        if let Some(window_listeners) = self.listeners.get(&event.event_type) {
+            for (widget_id, listener) in window_listeners {
+                // The rust borrow checker forces use to duplicate code here as it wont' allow us
+                // to use self.get_keydo_widget_mut
+                let widget = if let Some(docked_widget) = self.docked_widgets.get_mut(widget_id) {
+                    Some(&mut docked_widget.widget)
+                } else if let Some(floating_widget) = self.floating_widgets.get_mut(widget_id) {
+                    Some(&mut floating_widget.widget)
+                } else if let Some((main_widget_id, main_widget)) = &mut self.main_widget
+                    && main_widget_id == widget_id
+                {
+                    Some(main_widget)
+                } else {
+                    None
+                };
+
+                if let Some(widget) = widget {
+                    listener.handle_event(
+                        &mut **widget,
+                        event.event_type,
+                        &*event.payload,
+                        &mut ctx,
+                    )?;
+                }
+            }
+        }
+
+        self.apply_commands(&mut commands, buffers, settings, actions)
+    }
+
+    pub fn apply_commands(
+        &mut self,
+        commands: &mut Vec<WindowCommand>,
+        buffers: &mut BufferMap,
+        settings: &GlobalSettings,
+        actions: &mut ActionContext,
+    ) -> PluginResult {
+        for command in commands.drain(..) {
+            match command {
+                WindowCommand::AddDocked { widget_id, widget, position, size, priority } => {
+                    self.add_docked_widget_with_id(widget_id, widget, position, size, priority);
+                }
+                WindowCommand::AddFloating { widget_id, widget, z_index, area_calc } => {
+                    self.add_floating_widget_with_id(widget_id, widget, z_index, area_calc);
+                }
+                WindowCommand::SetMain { widget_id, widget } => {
+                    self.set_main_widget(widget_id, widget);
+                }
+                WindowCommand::RemoveWidget { widget_id } => {
+                    self.remove_widget(widget_id);
+                }
+                WindowCommand::SetFocus { widget_id } => {
+                    self.set_focus(widget_id);
+                }
+                WindowCommand::ClearFocus => {
+                    self.clear_focus();
+                }
+                WindowCommand::RegisterListener { event_type, widget_id, listener } => {
+                    self.register_listener(event_type, widget_id, listener);
+                }
+                WindowCommand::UnregisterListener { event_type, widget_id } => {
+                    self.unregister_listener(event_type, widget_id);
+                }
+                WindowCommand::SetActiveBuffer { buffer_id } => {
+                    if let Some(buffer) = buffers.get(&buffer_id).cloned() {
+                        self.set_active_buffer(buffer, actions, settings);
+                    }
+                }
+            }
+        }
+
+        Ok(())
     }
 
     pub fn add_docked_widget_with_id(
@@ -327,5 +446,14 @@ impl Window {
         let rect = self.widget_rects.get(focused_id)?;
 
         self.get_keydo_widget(*focused_id).and_then(|w| w.cursor(*rect))
+    }
+}
+
+fn map_terminal_input(event: &crossterm::event::Event) -> Option<TerminalInput> {
+    match event {
+        crossterm::event::Event::Key(k) => Some(TerminalInput::Key(*k)),
+        crossterm::event::Event::Mouse(m) => Some(TerminalInput::Mouse(*m)),
+        crossterm::event::Event::Paste(data) => Some(TerminalInput::Paste(data.clone())),
+        _ => None,
     }
 }
