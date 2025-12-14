@@ -100,6 +100,9 @@ impl Drop for ConnectionGuard {
 pub struct Keydo {
     plugins: Vec<Box<dyn RunnablePlugin>>,
     settings: Arc<GlobalSettings>,
+    actions: Arc<keydo_core::action::ActionRegistry>,
+    keymaps: Arc<keydo_core::keymap::KeymapRegistry>,
+    default_mode: keydo_core::mode::ModeId,
 }
 
 impl Keydo {
@@ -113,7 +116,13 @@ impl Keydo {
         let args = Args::parse();
 
         let plugins = Arc::new(Mutex::new(self.plugins));
-        let keydo_server = KeydoServerImpl::new(plugins, self.settings);
+        let keydo_server = KeydoServerImpl::new(
+            plugins,
+            self.settings,
+            self.actions,
+            self.keymaps,
+            self.default_mode,
+        );
 
         let connection_guard_state = Arc::new(ConnectionGuardState {
             shutdown_notify: Notify::new(),

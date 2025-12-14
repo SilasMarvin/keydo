@@ -60,18 +60,30 @@ pub struct ActiveMode {
     pub scope: ActiveModeScope,
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct ModeStack {
+    default_global_mode: ModeId,
     stack: Vec<ActiveMode>,
 }
 
 impl ModeStack {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(default_global_mode: ModeId) -> Self {
+        Self { default_global_mode, stack: Vec::new() }
     }
 
-    pub fn current(&self) -> Option<&ActiveMode> {
-        self.stack.last()
+    pub fn current(&mut self) -> &ActiveMode {
+        if self.stack.is_empty() {
+            self.stack.push(ActiveMode {
+                id: self.default_global_mode.clone(),
+                scope: ActiveModeScope::Global,
+            });
+        }
+
+        self.stack.last().expect("just ensured non-empty")
+    }
+
+    pub fn current_id(&mut self) -> &ModeId {
+        &self.current().id
     }
 
     pub fn push_global(&mut self, id: ModeId) {

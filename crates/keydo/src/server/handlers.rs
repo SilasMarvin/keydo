@@ -5,6 +5,8 @@ use keydo_core::buffer::Buffer;
 use keydo_core::buffer::BufferError;
 use keydo_core::buffer::OpenedBuffer;
 use keydo_core::event::EventContext;
+use keydo_core::keymap::KeyChord;
+use keydo_core::keymap::KeymapMatch;
 use keydo_core::term::TerminalEvent;
 use parking_lot::RwLock;
 use snafu::Snafu;
@@ -57,10 +59,40 @@ pub async fn handle_open(
 /// Handles a terminal event, dispatching it to the active window/widget,
 /// which in turn will fire appropriate events into the context.
 pub async fn handle_term(
-    _: &mut KeydoServerImpl,
+    ks: &mut KeydoServerImpl,
     term_event: Event,
     ctx: &mut EventContext,
 ) -> Result<(), HandlerError> {
+    let chord = match term_event {
+        Event::Key(k) => KeyChord::from_key_event(k),
+        _ => None,
+    };
+
+    if let Some(chord) = chord {
+        let mut local_state_lock = ks.local_state.write();
+        let local_state = local_state_lock.as_mut().ok_or(HandlerError::NotInitialized)?;
+
+        let mode_id = local_state.modes.current_id().clone();
+        let trie = ks.keymaps.build_trie_for_mode(&mode_id);
+
+        local_state.pending_keys.push(chord);
+        match trie.r#match(&local_state.pending_keys) {
+            KeymapMatch::NoMatch => {
+                local_state.pending_keys.clear();
+                ctx.fire::<TerminalEvent>(term_event);
+            }
+            KeymapMatch::Prefix => {}
+            KeymapMatch::Exact { action } | KeymapMatch::ExactAndPrefix { action } => {
+                local_state.pending_keys.clear();
+                if !ks.actions.invoke(action, ctx) {
+                    tracing::error!("Keybinding action not found: {:?}", action);
+                }
+            }
+        }
+
+        return Ok(());
+    }
+
     ctx.fire::<TerminalEvent>(term_event);
     Ok(())
 }

@@ -1,6 +1,7 @@
 use ahash::AHashMap;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
+use crossterm::event::KeyEventKind;
 use crossterm::event::KeyModifiers;
 use std::cmp::Ordering;
 
@@ -21,6 +22,15 @@ impl LayerId {
 pub struct KeyChord {
     pub code: KeyCode,
     pub modifiers: KeyModifiers,
+}
+
+impl KeyChord {
+    pub fn from_key_event(event: KeyEvent) -> Option<Self> {
+        match event.kind {
+            KeyEventKind::Press | KeyEventKind::Repeat => Some(Self::from(event)),
+            KeyEventKind::Release => None,
+        }
+    }
 }
 
 impl From<KeyEvent> for KeyChord {

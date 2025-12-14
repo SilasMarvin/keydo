@@ -2,9 +2,14 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use ahash::AHashMap;
+use keydo_core::action::ActionRegistry;
 use keydo_core::buffer::BufferMap;
 use keydo_core::event::Event;
 use keydo_core::event::EventContext;
+use keydo_core::keymap::KeyChord;
+use keydo_core::keymap::KeymapRegistry;
+use keydo_core::mode::ModeId;
+use keydo_core::mode::ModeStack;
 use keydo_core::plugin::RunnablePlugin;
 use keydo_core::plugin::context::PluginContext;
 use keydo_core::settings::GlobalSettings;
@@ -28,6 +33,8 @@ mod utils;
 
 pub struct LocalKeydoState {
     pub window: Window,
+    pub modes: ModeStack,
+    pub pending_keys: Vec<KeyChord>,
 }
 
 #[derive(Clone)]
@@ -36,19 +43,27 @@ pub struct KeydoServerImpl {
     pub local_state: Arc<RwLock<Option<LocalKeydoState>>>,
     pub plugins: Arc<Mutex<Vec<Box<dyn RunnablePlugin>>>>,
     pub settings: Arc<GlobalSettings>,
-    // TODO: Actions should be some arc here that gets set from keydo
+    pub actions: Arc<ActionRegistry>,
+    pub keymaps: Arc<KeymapRegistry>,
+    pub default_mode: ModeId,
 }
 
 impl KeydoServerImpl {
     pub fn new(
         plugins: Arc<Mutex<Vec<Box<dyn RunnablePlugin>>>>,
         settings: Arc<GlobalSettings>,
+        actions: Arc<ActionRegistry>,
+        keymaps: Arc<KeymapRegistry>,
+        default_mode: ModeId,
     ) -> Self {
         Self {
             buffers: Arc::new(RwLock::new(AHashMap::new())),
             local_state: Arc::new(RwLock::new(None)),
             plugins,
             settings,
+            actions,
+            keymaps,
+            default_mode,
         }
     }
 
@@ -58,6 +73,9 @@ impl KeydoServerImpl {
             local_state: Arc::new(RwLock::new(None)),
             plugins: self.plugins.clone(),
             settings: self.settings.clone(),
+            actions: self.actions.clone(),
+            keymaps: self.keymaps.clone(),
+            default_mode: self.default_mode.clone(),
         }
     }
 
@@ -137,7 +155,9 @@ impl KeydoServer for KeydoServerImpl {
         let window = Window::new(width, height);
         let window_id = window.id;
 
-        *self.local_state.write() = Some(LocalKeydoState { window });
+        let modes = ModeStack::new(self.default_mode.clone());
+
+        *self.local_state.write() = Some(LocalKeydoState { window, modes, pending_keys: Vec::new() });
 
         // Fire the initial `WindowOpened` event.
         let mut event_ctx = EventContext::new();
