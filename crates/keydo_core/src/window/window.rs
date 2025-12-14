@@ -10,6 +10,7 @@ use ratatui::layout::Direction;
 use ratatui::layout::Layout;
 use ratatui::layout::Position;
 use ratatui::layout::Rect;
+use ratatui::widgets::Clear;
 use ratatui::widgets::Paragraph;
 use ratatui::widgets::Widget;
 
@@ -418,10 +419,16 @@ impl Window {
             Paragraph::new("TEST").centered().render(remaining_area, buffer);
         }
 
-        for (id, fw) in self.floating_widgets.iter() {
+        let mut floating_ids: Vec<(WidgetId, u8)> =
+            self.floating_widgets.iter().map(|(id, fw)| (*id, fw.z_index)).collect();
+        floating_ids.sort_by_key(|(_, z_index)| *z_index);
+
+        for (id, _) in floating_ids {
+            let fw = self.floating_widgets.get(&id).expect("id came from map");
             let rect = (fw.area_calc)(area);
+            Clear.render(rect, buffer);
             fw.widget.render(rect, buffer, &mut ctx);
-            self.widget_rects.insert(*id, rect);
+            self.widget_rects.insert(id, rect);
         }
 
         if let Some(cursor) = self.compute_cursor() {

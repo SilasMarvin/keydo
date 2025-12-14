@@ -1212,6 +1212,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "keydo_command_palette"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "crossterm 0.29.0",
+ "keydo_core",
+ "ratatui",
+ "tracing",
+]
+
+[[package]]
 name = "keydo_core"
 version = "0.1.0"
 dependencies = [
@@ -1285,6 +1296,7 @@ version = "0.0.1"
 dependencies = [
  "crossterm 0.29.0",
  "keydo",
+ "keydo_command_palette",
  "keydo_core",
  "keydo_finder",
  "keydo_simple_movement",

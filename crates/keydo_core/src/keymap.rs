@@ -131,6 +131,7 @@ fn parse_key_chord(token: &str) -> Result<KeyChord, ParseKeySequenceError> {
     Ok(KeyChord { code, modifiers })
 }
 
+// TODO: Review, finalize and add testing for this
 fn parse_key_code(token: &str) -> Result<KeyCode, ParseKeySequenceError> {
     let normalized = token.trim();
     let lower = normalized.to_ascii_lowercase();
@@ -197,6 +198,12 @@ pub enum PayloadSource {
                 + Sync,
         >,
     ),
+}
+
+impl PayloadSource {
+    pub fn static_value<T: Send + Sync + 'static>(value: T) -> Self {
+        Self::Static(Arc::new(value))
+    }
 }
 
 impl std::fmt::Debug for PayloadSource {

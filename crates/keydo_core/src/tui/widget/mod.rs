@@ -7,6 +7,7 @@ use ratatui::layout::Rect;
 use crate::buffer::BufferMap;
 use crate::event::EventContext;
 use crate::event::KeydoEvent;
+use crate::keymap::PayloadSource;
 use crate::settings::GlobalSettings;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
@@ -44,6 +45,34 @@ impl<'a> WidgetEventContext<'a> {
 
     pub fn window(&mut self) -> StagedWindowOps<'_> {
         StagedWindowOps::new(&mut self.snapshot, self.commands)
+    }
+
+    pub fn invoke<A: crate::action::KeydoAction<Payload = ()>>(&mut self)
+    where
+        A::Target: Send + Sync + 'static,
+    {
+        self.events.fire::<crate::action::InvokeAction>(crate::keymap::ActionInvocation {
+            action: crate::action::ActionId::new(A::ID),
+            payload: PayloadSource::Unit,
+        });
+    }
+
+    pub fn invoke_with<A: crate::action::KeydoAction>(&mut self, payload: A::Payload)
+    where
+        A::Payload: Send + Sync + 'static,
+    {
+        self.events.fire::<crate::action::InvokeAction>(crate::keymap::ActionInvocation {
+            action: crate::action::ActionId::new(A::ID),
+            payload: PayloadSource::Static(std::sync::Arc::new(payload)),
+        });
+    }
+
+    pub fn invoke_by_name(&mut self, action_id: impl Into<String>) {
+        self.events.fire::<crate::action::InvokeActionByName>(action_id.into());
+    }
+
+    pub fn invoke_command_line(&mut self, command_line: impl Into<String>) {
+        self.events.fire::<crate::action::InvokeCommandLine>(command_line.into());
     }
 
     /// Fires a new event that will be processed in the current event loop.

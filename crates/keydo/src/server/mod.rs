@@ -89,6 +89,51 @@ impl KeydoServerImpl {
         event: &Event,
         event_ctx: &mut EventContext,
     ) -> anyhow::Result<()> {
+        if event.event_type == std::any::TypeId::of::<keydo_core::action::InvokeAction>() {
+            let Some(invocation) = event.payload.downcast_ref::<ActionInvocation>() else {
+                tracing::error!("InvokeAction payload type mismatch");
+                return Ok(());
+            };
+            let _ = self.dispatch_invocation(invocation, event_ctx)?;
+            return Ok(());
+        }
+
+        if event.event_type == std::any::TypeId::of::<keydo_core::action::InvokeActionByName>() {
+            let Some(name) = event.payload.downcast_ref::<String>() else {
+                tracing::error!("InvokeActionByName payload type mismatch");
+                return Ok(());
+            };
+            let Some(action_id) = self.actions.find_id(name.as_str()) else {
+                tracing::error!("Unknown action id: {name}");
+                return Ok(());
+            };
+            let invocation = ActionInvocation {
+                action: action_id,
+                payload: keydo_core::keymap::PayloadSource::Unit,
+            };
+            let _ = self.dispatch_invocation(&invocation, event_ctx)?;
+            return Ok(());
+        }
+
+        if event.event_type == std::any::TypeId::of::<keydo_core::action::InvokeCommandLine>() {
+            let Some(command_line) = event.payload.downcast_ref::<String>() else {
+                tracing::error!("InvokeCommandLine payload type mismatch");
+                return Ok(());
+            };
+
+            match self.actions.parse_command_line(command_line) {
+                Ok(Some(invocation)) => {
+                    let _ = self.dispatch_invocation(&invocation, event_ctx)?;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    tracing::error!("Failed to parse command line {command_line:?}: {err:#}");
+                }
+            }
+
+            return Ok(());
+        }
+
         let mut buffers = self.buffers.write();
         let mut local_state = self.local_state.write();
         let local_state = local_state.as_mut().unwrap();

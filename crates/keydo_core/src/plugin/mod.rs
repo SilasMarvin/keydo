@@ -120,7 +120,7 @@ where
             &mut WidgetEventContext<'_>,
         ) -> anyhow::Result<()>,
     ) -> PluginResult {
-        let trampoline = std::sync::Arc::new(
+        let trampoline = crate::action::WidgetActionHandler(std::sync::Arc::new(
             move |widget: &mut dyn crate::tui::widget::KeydoWidget,
                   widget_id: WidgetId,
                   payload: &(dyn Any + Send + Sync),
@@ -136,7 +136,7 @@ where
                 };
                 handler(widget, widget_id, payload, ctx)
             },
-        );
+        ));
 
         self.registrar.actions.register_widget_action::<A>(self.metadata, trampoline)?;
         Ok(())
