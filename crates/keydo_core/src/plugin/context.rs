@@ -1,6 +1,7 @@
 use crate::buffer::BufferMap;
 use crate::event::EventContext;
 use crate::event::KeydoEvent;
+use crate::mode::ModeStack;
 use crate::settings::GlobalSettings;
 use crate::window::ImmediateWindowOps;
 use crate::window::Window;
@@ -11,6 +12,7 @@ pub struct PluginContext<'a> {
     pub buffers: &'a mut BufferMap,
     pub settings: &'a GlobalSettings,
     pub(crate) events: &'a mut EventContext,
+    pub(crate) modes: &'a mut ModeStack,
     pub(crate) window: &'a mut Window,
 }
 
@@ -20,12 +22,17 @@ impl<'a> PluginContext<'a> {
         buffers: &'a mut BufferMap,
         settings: &'a GlobalSettings,
         events: &'a mut EventContext,
+        modes: &'a mut ModeStack,
     ) -> Self {
-        Self { buffers, settings, events, window }
+        Self { buffers, settings, events, modes, window }
     }
 
     pub fn window(&mut self) -> ImmediateWindowOps<'_> {
         ImmediateWindowOps::new(self.window, self.buffers, self.settings, self.events)
+    }
+
+    pub fn modes(&mut self) -> &mut ModeStack {
+        self.modes
     }
 
     /// Fires a new event that will be processed in the current event loop.

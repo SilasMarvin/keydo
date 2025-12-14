@@ -6,6 +6,7 @@ version = "0.0.1"
 [dependencies]
 keydo = { path = "../crates/keydo" }
 keydo_core = { path = "../crates/keydo_core" }
+keydo_finder = { path = "../plugins/keydo_finder" }
 keydo_simple_movement = { path = "../plugins/simple_movement" }
 status-bar = { path = "../plugins/status_bar" }
 

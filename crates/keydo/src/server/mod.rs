@@ -6,16 +6,20 @@ use keydo_core::action::ActionRegistry;
 use keydo_core::buffer::BufferMap;
 use keydo_core::event::Event;
 use keydo_core::event::EventContext;
+use keydo_core::keymap::ActionInvocation;
 use keydo_core::keymap::KeyChord;
+use keydo_core::keymap::KeybindContext;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::mode::ModeId;
 use keydo_core::mode::ModeStack;
 use keydo_core::plugin::RunnablePlugin;
 use keydo_core::plugin::context::PluginContext;
 use keydo_core::settings::GlobalSettings;
+use keydo_core::tui::widget::WidgetEventContext;
 use keydo_core::tui::widget::WidgetRenderContext;
 use keydo_core::window::Window;
 use keydo_core::window::WindowOpened;
+use keydo_core::window::WindowSnapshot;
 use keydo_server_common::ClientEvent;
 use keydo_server_common::KeydoServer;
 use keydo_server_common::ServerEventResponse;
@@ -95,6 +99,7 @@ impl KeydoServerImpl {
                 &mut buffers,
                 self.settings.as_ref(),
                 event_ctx,
+                &mut local_state.modes,
             );
             for plugin in self.plugins.lock().iter_mut() {
                 plugin.handle_event(event.event_type, &*event.payload, &mut plugin_ctx)?;
@@ -109,6 +114,115 @@ impl KeydoServerImpl {
         )?;
 
         Ok(())
+    }
+
+    pub fn dispatch_invocation(
+        &mut self,
+        invocation: &ActionInvocation,
+        event_ctx: &mut EventContext,
+    ) -> anyhow::Result<bool> {
+        let Some(registered) = self.actions.get(&invocation.action) else {
+            return Ok(false);
+        };
+
+        let mut buffers = self.buffers.write();
+        let mut local_state = self.local_state.write();
+        let local_state = local_state.as_mut().ok_or_else(|| {
+            anyhow::anyhow!("Not initialized. Call init before making other requests.")
+        })?;
+
+        let payload = {
+            let mut keybind_ctx = KeybindContext::new(
+                &mut local_state.window,
+                &mut buffers,
+                self.settings.as_ref(),
+                event_ctx,
+            );
+            invocation.payload.evaluate(&mut keybind_ctx)
+        };
+
+        if payload.as_ref().type_id() != registered.payload_type {
+            return Err(anyhow::anyhow!(
+                "Payload type mismatch for action {:?}",
+                invocation.action
+            ));
+        }
+
+        match &registered.kind {
+            keydo_core::action::ActionKind::Plugin => {
+                let mut plugin_ctx = PluginContext::new(
+                    &mut local_state.window,
+                    &mut buffers,
+                    self.settings.as_ref(),
+                    event_ctx,
+                    &mut local_state.modes,
+                );
+
+                for plugin in self.plugins.lock().iter_mut() {
+                    if plugin.handle_action(
+                        &invocation.action,
+                        payload.as_ref(),
+                        &mut plugin_ctx,
+                    )? {
+                        return Ok(true);
+                    }
+                }
+
+                Ok(false)
+            }
+            keydo_core::action::ActionKind::Widget { handler, .. } => {
+                let active_mode = local_state.modes.current().clone();
+                let widget_id = match active_mode.scope {
+                    keydo_core::mode::ActiveModeScope::WidgetScoped { widget_id } => widget_id,
+                    keydo_core::mode::ActiveModeScope::Global => {
+                        tracing::error!(
+                            "Widget action invoked outside widget-scoped mode: {:?}",
+                            invocation.action
+                        );
+                        return Ok(true);
+                    }
+                };
+
+                let snapshot = WindowSnapshot::new(&local_state.window);
+                let mut commands = Vec::new();
+                let mut widget_ctx = WidgetEventContext::new(
+                    &mut buffers,
+                    snapshot,
+                    &mut commands,
+                    self.settings.as_ref(),
+                    event_ctx,
+                );
+
+                let Some(widget) = local_state.window.get_keydo_widget_mut(widget_id) else {
+                    tracing::error!(
+                        "Widget action target widget not found; dropping invocation {:?}",
+                        invocation.action
+                    );
+                    local_state.modes.pop();
+                    return Ok(true);
+                };
+
+                (handler)(&mut **widget, widget_id, payload.as_ref(), &mut widget_ctx)?;
+                local_state.window.apply_commands(
+                    &mut commands,
+                    &mut buffers,
+                    self.settings.as_ref(),
+                    event_ctx,
+                )?;
+
+                if local_state.window.get_keydo_widget(widget_id).is_none() {
+                    let current = local_state.modes.current().clone();
+                    if matches!(
+                        current.scope,
+                        keydo_core::mode::ActiveModeScope::WidgetScoped { widget_id: id } if id == widget_id
+                    ) {
+                        let _ = local_state.modes.pop();
+                    }
+                }
+
+                Ok(true)
+            }
+        }
     }
 
     /// Takes an action context containing initial events and processes them
@@ -157,7 +271,8 @@ impl KeydoServer for KeydoServerImpl {
 
         let modes = ModeStack::new(self.default_mode.clone());
 
-        *self.local_state.write() = Some(LocalKeydoState { window, modes, pending_keys: Vec::new() });
+        *self.local_state.write() =
+            Some(LocalKeydoState { window, modes, pending_keys: Vec::new() });
 
         // Fire the initial `WindowOpened` event.
         let mut event_ctx = EventContext::new();

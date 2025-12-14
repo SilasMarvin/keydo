@@ -1239,6 +1239,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "keydo_finder"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "crossterm 0.29.0",
+ "keydo_core",
+ "ratatui",
+ "tracing",
+]
+
+[[package]]
 name = "keydo_server_common"
 version = "0.1.0"
 dependencies = [
@@ -1275,6 +1286,7 @@ dependencies = [
  "crossterm 0.29.0",
  "keydo",
  "keydo_core",
+ "keydo_finder",
  "keydo_simple_movement",
  "status-bar",
  "tokio",

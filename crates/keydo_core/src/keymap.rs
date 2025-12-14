@@ -1,12 +1,18 @@
+use std::cmp::Ordering;
+use std::sync::Arc;
+
 use ahash::AHashMap;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
 use crossterm::event::KeyModifiers;
-use std::cmp::Ordering;
+use snafu::Snafu;
 
 use crate::Tendril;
 use crate::action::ActionId;
+use crate::action::PluginTarget;
+use crate::action::WidgetActionIn;
+use crate::action::WidgetTarget;
 use crate::mode::ModeId;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -46,13 +52,201 @@ impl KeySequence {
     pub fn new(chords: impl Into<Vec<KeyChord>>) -> Self {
         Self(chords.into())
     }
+
+    pub fn parse(input: &str) -> Result<Self, ParseKeySequenceError> {
+        let mut chords = Vec::new();
+        for token in input.split_whitespace() {
+            chords.push(parse_key_chord(token)?);
+        }
+        Ok(Self(chords))
+    }
+}
+
+impl From<KeyChord> for KeySequence {
+    fn from(value: KeyChord) -> Self {
+        Self(vec![value])
+    }
+}
+
+impl From<Vec<KeyChord>> for KeySequence {
+    fn from(value: Vec<KeyChord>) -> Self {
+        Self(value)
+    }
+}
+
+impl From<&[KeyChord]> for KeySequence {
+    fn from(value: &[KeyChord]) -> Self {
+        Self(value.to_vec())
+    }
+}
+
+impl<const N: usize> From<[KeyChord; N]> for KeySequence {
+    fn from(value: [KeyChord; N]) -> Self {
+        Self(value.to_vec())
+    }
+}
+
+impl From<&str> for KeySequence {
+    fn from(value: &str) -> Self {
+        Self::parse(value).unwrap_or_else(|e| panic!("Invalid key sequence {value:?}: {e}"))
+    }
+}
+
+#[derive(Debug, Snafu)]
+pub enum ParseKeySequenceError {
+    #[snafu(display("Invalid key chord: {token}"))]
+    InvalidChord { token: String },
+
+    #[snafu(display("Invalid key: {token}"))]
+    InvalidKey { token: String },
+
+    #[snafu(display("Invalid function key: {token}"))]
+    InvalidFunctionKey { token: String },
+}
+
+fn parse_key_chord(token: &str) -> Result<KeyChord, ParseKeySequenceError> {
+    let mut modifiers = KeyModifiers::empty();
+    let mut parts = token.split('+').peekable();
+
+    let mut key_part: Option<&str> = None;
+    while let Some(part) = parts.next() {
+        if parts.peek().is_none() {
+            key_part = Some(part);
+            break;
+        }
+
+        match part.to_ascii_lowercase().as_str() {
+            "c" | "ctrl" | "control" => modifiers |= KeyModifiers::CONTROL,
+            "a" | "alt" => modifiers |= KeyModifiers::ALT,
+            "s" | "shift" => modifiers |= KeyModifiers::SHIFT,
+            _ => return Err(ParseKeySequenceError::InvalidChord { token: token.to_string() }),
+        }
+    }
+
+    let Some(key_part) = key_part else {
+        return Err(ParseKeySequenceError::InvalidChord { token: token.to_string() });
+    };
+
+    let code = parse_key_code(key_part)?;
+    Ok(KeyChord { code, modifiers })
+}
+
+fn parse_key_code(token: &str) -> Result<KeyCode, ParseKeySequenceError> {
+    let normalized = token.trim();
+    let lower = normalized.to_ascii_lowercase();
+
+    let code = match lower.as_str() {
+        "enter" | "return" => KeyCode::Enter,
+        "esc" | "escape" => KeyCode::Esc,
+        "tab" => KeyCode::Tab,
+        "backtab" => KeyCode::BackTab,
+        "backspace" | "bs" => KeyCode::Backspace,
+        "delete" | "del" => KeyCode::Delete,
+        "insert" | "ins" => KeyCode::Insert,
+        "home" => KeyCode::Home,
+        "end" => KeyCode::End,
+        "pageup" | "pgup" => KeyCode::PageUp,
+        "pagedown" | "pgdown" | "pgdn" => KeyCode::PageDown,
+        "left" => KeyCode::Left,
+        "right" => KeyCode::Right,
+        "up" => KeyCode::Up,
+        "down" => KeyCode::Down,
+        "space" => KeyCode::Char(' '),
+        _ if lower.starts_with('f') && lower.len() > 1 => {
+            let n = lower[1..].parse::<u8>().map_err(|_| {
+                ParseKeySequenceError::InvalidFunctionKey { token: token.to_string() }
+            })?;
+            KeyCode::F(n)
+        }
+        _ => {
+            let mut chars = normalized.chars();
+            let Some(ch) = chars.next() else {
+                return Err(ParseKeySequenceError::InvalidKey { token: token.to_string() });
+            };
+            if chars.next().is_some() {
+                return Err(ParseKeySequenceError::InvalidKey { token: token.to_string() });
+            }
+            KeyCode::Char(ch)
+        }
+    };
+
+    Ok(code)
 }
 
 #[derive(Debug, Clone)]
 pub struct Binding {
     pub mode: ModeId,
     pub sequence: KeySequence,
+    pub invocation: ActionInvocation,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActionInvocation {
     pub action: ActionId,
+    pub payload: PayloadSource,
+}
+
+#[derive(Clone)]
+pub enum PayloadSource {
+    Unit,
+    Static(Arc<dyn std::any::Any + Send + Sync>),
+    Dynamic(
+        Arc<
+            dyn for<'a> Fn(&mut KeybindContext<'a>) -> Arc<dyn std::any::Any + Send + Sync>
+                + Send
+                + Sync,
+        >,
+    ),
+}
+
+impl std::fmt::Debug for PayloadSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unit => f.write_str("PayloadSource::Unit"),
+            Self::Static(_) => f.write_str("PayloadSource::Static(..)"),
+            Self::Dynamic(_) => f.write_str("PayloadSource::Dynamic(..)"),
+        }
+    }
+}
+
+impl PayloadSource {
+    pub fn evaluate<'a>(
+        &self,
+        ctx: &mut KeybindContext<'a>,
+    ) -> Arc<dyn std::any::Any + Send + Sync> {
+        match self {
+            Self::Unit => Arc::new(()),
+            Self::Static(payload) => Arc::clone(payload),
+            Self::Dynamic(f) => f(ctx),
+        }
+    }
+}
+
+pub struct KeybindContext<'a> {
+    pub buffers: &'a mut crate::buffer::BufferMap,
+    pub settings: &'a crate::settings::GlobalSettings,
+    pub(crate) events: &'a mut crate::event::EventContext,
+    pub(crate) window: &'a mut crate::window::Window,
+}
+
+impl<'a> KeybindContext<'a> {
+    pub fn new(
+        window: &'a mut crate::window::Window,
+        buffers: &'a mut crate::buffer::BufferMap,
+        settings: &'a crate::settings::GlobalSettings,
+        events: &'a mut crate::event::EventContext,
+    ) -> Self {
+        Self { buffers, settings, events, window }
+    }
+
+    pub fn window(&mut self) -> crate::window::ImmediateWindowOps<'_> {
+        crate::window::ImmediateWindowOps::new(
+            self.window,
+            self.buffers,
+            self.settings,
+            self.events,
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -60,15 +254,16 @@ pub struct KeymapLayer {
     pub id: LayerId,
     pub priority: i32,
     pub(crate) ordinal: u64,
+    pub default_mode: Option<ModeId>,
     pub bindings: Vec<Binding>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub enum KeymapMatch<'a> {
     NoMatch,
     Prefix,
-    Exact { action: &'a ActionId },
-    ExactAndPrefix { action: &'a ActionId },
+    Exact { invocation: &'a ActionInvocation },
+    ExactAndPrefix { invocation: &'a ActionInvocation },
 }
 
 #[derive(Default)]
@@ -85,7 +280,13 @@ impl KeymapRegistry {
     pub fn push_layer(&mut self, id: LayerId, priority: i32) -> &mut KeymapLayer {
         let ordinal = self.next_ordinal;
         self.next_ordinal = self.next_ordinal.wrapping_add(1);
-        self.layers.push(KeymapLayer { id, priority, ordinal, bindings: Vec::new() });
+        self.layers.push(KeymapLayer {
+            id,
+            priority,
+            ordinal,
+            default_mode: None,
+            bindings: Vec::new(),
+        });
         self.layers.last_mut().expect("just pushed")
     }
 
@@ -107,10 +308,85 @@ impl KeymapRegistry {
                 if &binding.mode != mode {
                     continue;
                 }
-                trie.insert(&binding.sequence.0, binding.action.clone());
+                trie.insert(&binding.sequence.0, binding.invocation.clone());
             }
         }
         trie
+    }
+}
+
+pub trait ActionTargetForMode<M: crate::mode::Mode> {}
+
+impl<M: crate::mode::Mode> ActionTargetForMode<M> for PluginTarget {}
+
+impl<M: crate::mode::ScopedMode, W: crate::tui::widget::KeydoWidget> ActionTargetForMode<M>
+    for WidgetTarget<W>
+{
+}
+
+pub trait BindableTarget<M: crate::mode::Mode, A: crate::action::KeydoAction> {}
+
+impl<M, A> BindableTarget<M, A> for PluginTarget
+where
+    M: crate::mode::Mode,
+    A: crate::action::KeydoAction<Target = PluginTarget>,
+{
+}
+
+impl<M, A, W> BindableTarget<M, A> for WidgetTarget<W>
+where
+    M: crate::mode::ScopedMode,
+    A: crate::action::KeydoAction<Target = WidgetTarget<W>> + WidgetActionIn<M>,
+    W: crate::tui::widget::KeydoWidget,
+{
+}
+
+pub struct ModeKeymapLayer<'a, M: crate::mode::Mode> {
+    layer: &'a mut KeymapLayer,
+    _marker: std::marker::PhantomData<M>,
+}
+
+impl<'a, M: crate::mode::Mode> ModeKeymapLayer<'a, M> {
+    pub fn bind<A>(self, sequence: impl Into<KeySequence>) -> &'a mut KeymapLayer
+    where
+        A: crate::action::KeydoAction<Payload = ()>,
+        A::Target: ActionTargetForMode<M>,
+        A::Target: BindableTarget<M, A>,
+    {
+        self.layer.bindings.push(Binding {
+            mode: ModeId::new(M::ID),
+            sequence: sequence.into(),
+            invocation: ActionInvocation {
+                action: ActionId::new(A::ID),
+                payload: PayloadSource::Unit,
+            },
+        });
+        self.layer
+    }
+}
+
+impl KeymapLayer {
+    pub fn mode<M: crate::mode::Mode>(&mut self) -> ModeKeymapLayer<'_, M> {
+        self.default_mode = Some(ModeId::new(M::ID));
+        ModeKeymapLayer { layer: self, _marker: std::marker::PhantomData }
+    }
+
+    pub fn bind_in<M, A>(&mut self, sequence: impl Into<KeySequence>) -> &mut Self
+    where
+        M: crate::mode::Mode,
+        A: crate::action::KeydoAction<Payload = ()>,
+        A::Target: ActionTargetForMode<M>,
+        A::Target: BindableTarget<M, A>,
+    {
+        self.bindings.push(Binding {
+            mode: ModeId::new(M::ID),
+            sequence: sequence.into(),
+            invocation: ActionInvocation {
+                action: ActionId::new(A::ID),
+                payload: PayloadSource::Unit,
+            },
+        });
+        self
     }
 }
 
@@ -127,12 +403,12 @@ pub struct KeymapTrie {
 }
 
 impl KeymapTrie {
-    pub fn insert(&mut self, chords: &[KeyChord], action: ActionId) {
+    pub fn insert(&mut self, chords: &[KeyChord], invocation: ActionInvocation) {
         let mut node = &mut self.root;
         for chord in chords {
             node = node.children.entry(chord.clone()).or_default();
         }
-        node.action = Some(action);
+        node.invocation = Some(invocation);
     }
 
     pub fn r#match<'a>(&'a self, prefix: &[KeyChord]) -> KeymapMatch<'a> {
@@ -145,17 +421,17 @@ impl KeymapTrie {
         }
 
         let has_children = !node.children.is_empty();
-        match node.action.as_ref() {
+        match node.invocation.as_ref() {
             None if has_children => KeymapMatch::Prefix,
             None => KeymapMatch::NoMatch,
-            Some(action) if has_children => KeymapMatch::ExactAndPrefix { action },
-            Some(action) => KeymapMatch::Exact { action },
+            Some(invocation) if has_children => KeymapMatch::ExactAndPrefix { invocation },
+            Some(invocation) => KeymapMatch::Exact { invocation },
         }
     }
 }
 
 #[derive(Default)]
 struct TrieNode {
-    action: Option<ActionId>,
+    invocation: Option<ActionInvocation>,
     children: AHashMap<KeyChord, TrieNode>,
 }

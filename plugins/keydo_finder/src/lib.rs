@@ -1,0 +1,118 @@
+use keydo_core::action::KeydoAction;
+use keydo_core::action::PluginTarget;
+use keydo_core::action::WidgetActionIn;
+use keydo_core::action::WidgetTarget;
+use keydo_core::keymap::LayerId;
+use keydo_core::mode::Mode;
+use keydo_core::mode::ModeScope;
+use keydo_core::mode::ScopedMode;
+use keydo_core::plugin::Plugin;
+use keydo_core::plugin::PluginRegistrar;
+use keydo_core::plugin::PluginResult;
+use keydo_core::plugin::context::PluginContext;
+use keydo_core::tui::widget::KeydoWidget;
+use keydo_core::tui::widget::WidgetEventContext;
+use keydo_core::tui::widget::WidgetId;
+use keydo_core::tui::widget::WidgetRenderContext;
+use keydo_core::window::WindowOps;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::widgets::Paragraph;
+use ratatui::widgets::Widget;
+
+const FINDER_MODE: &str = "keydo_finder.finder";
+
+pub struct FinderMode;
+
+impl Mode for FinderMode {
+    const ID: &'static str = FINDER_MODE;
+    const SCOPE: ModeScope = ModeScope::WidgetScoped;
+}
+
+impl ScopedMode for FinderMode {}
+
+pub struct OpenFinder;
+
+impl KeydoAction for OpenFinder {
+    const ID: &'static str = "keydo_finder.open";
+    type Payload = ();
+    type Target = PluginTarget;
+}
+
+pub struct AcceptFinder;
+
+impl KeydoAction for AcceptFinder {
+    const ID: &'static str = "keydo_finder.accept";
+    type Payload = ();
+    type Target = WidgetTarget<FinderWidget>;
+}
+
+impl WidgetActionIn<FinderMode> for AcceptFinder {}
+
+#[derive(Default)]
+pub struct FinderWidget;
+
+impl KeydoWidget for FinderWidget {
+    fn render(&self, area: Rect, buf: &mut Buffer, _ctx: &mut WidgetRenderContext) {
+        Paragraph::new("Finder (stub) — press Enter to close").render(area, buf);
+    }
+
+    fn is_focusable(&self) -> bool {
+        true
+    }
+}
+
+impl FinderWidget {
+    fn accept(
+        &mut self,
+        widget_id: WidgetId,
+        _payload: &(),
+        ctx: &mut WidgetEventContext<'_>,
+    ) -> anyhow::Result<()> {
+        ctx.window().remove_widget(widget_id);
+        Ok(())
+    }
+}
+
+pub struct FinderPlugin;
+
+impl FinderPlugin {
+    pub fn new() -> Self {
+        Self
+    }
+
+    fn open(&mut self, _payload: &(), ctx: &mut PluginContext) -> PluginResult {
+        let widget_id: WidgetId = ctx.window().add_floating_widget(
+            FinderWidget::default(),
+            50,
+            Box::new(|area| {
+                let width = area.width.saturating_mul(3) / 4;
+                let height = 3;
+                let x = area.x + (area.width.saturating_sub(width)) / 2;
+                let y = area.y + (area.height.saturating_sub(height)) / 3;
+                Rect { x, y, width, height }
+            }),
+        );
+
+        ctx.window().set_focus(widget_id);
+        ctx.modes().push_widget_scoped_typed::<FinderMode>(widget_id);
+
+        tracing::error!("opened finder widget {widget_id}");
+        Ok(())
+    }
+}
+
+impl Plugin for FinderPlugin {
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+        registrar.action::<OpenFinder>().title("Open Finder").call(Self::open)?;
+        registrar
+            .widget_action::<AcceptFinder>()
+            .title("Accept Finder")
+            .call(FinderWidget::accept)?;
+
+        let layer = registrar.keymaps_mut().push_layer(LayerId::new("keydo_finder.defaults"), 10);
+        layer.mode::<FinderMode>().bind::<AcceptFinder>("Enter");
+
+        Ok(())
+    }
+}

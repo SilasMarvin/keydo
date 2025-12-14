@@ -1,16 +1,15 @@
-use crate::Tendril;
 use crate::tui::widget::WidgetId;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ModeId(Tendril);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ModeId(pub &'static str);
 
 impl ModeId {
-    pub fn new(id: impl Into<Tendril>) -> Self {
-        Self(id.into())
+    pub const fn new(id: &'static str) -> Self {
+        Self(id)
     }
 
-    pub fn as_str(&self) -> &str {
-        self.0.as_str()
+    pub const fn as_str(self) -> &'static str {
+        self.0
     }
 }
 
@@ -20,31 +19,29 @@ pub enum ModeScope {
     WidgetScoped,
 }
 
+pub trait Mode: Send + Sync + 'static {
+    const ID: &'static str;
+    const SCOPE: ModeScope;
+}
+
+pub trait GlobalMode: Mode {}
+pub trait ScopedMode: Mode {}
+
 #[derive(Debug, Clone)]
 pub struct ModeDefinition {
     pub id: ModeId,
-    pub title: Option<Tendril>,
-    pub description: Option<Tendril>,
+    pub title: Option<crate::Tendril>,
+    pub description: Option<crate::Tendril>,
     pub scope: ModeScope,
 }
 
 impl ModeDefinition {
-    pub fn global(id: impl Into<Tendril>) -> Self {
-        Self {
-            id: ModeId::new(id),
-            title: None,
-            description: None,
-            scope: ModeScope::Global,
-        }
+    pub fn global(id: &'static str) -> Self {
+        Self { id: ModeId::new(id), title: None, description: None, scope: ModeScope::Global }
     }
 
-    pub fn widget_scoped(id: impl Into<Tendril>) -> Self {
-        Self {
-            id: ModeId::new(id),
-            title: None,
-            description: None,
-            scope: ModeScope::WidgetScoped,
-        }
+    pub fn widget_scoped(id: &'static str) -> Self {
+        Self { id: ModeId::new(id), title: None, description: None, scope: ModeScope::WidgetScoped }
     }
 }
 
@@ -94,7 +91,24 @@ impl ModeStack {
         self.stack.push(ActiveMode { id, scope: ActiveModeScope::WidgetScoped { widget_id } });
     }
 
+    pub fn push_global_typed<M: GlobalMode>(&mut self) {
+        self.push_global(ModeId::new(M::ID));
+    }
+
+    pub fn push_widget_scoped_typed<M: ScopedMode>(&mut self, widget_id: WidgetId) {
+        self.push_widget_scoped(ModeId::new(M::ID), widget_id);
+    }
+
     pub fn pop(&mut self) -> Option<ActiveMode> {
         self.stack.pop()
     }
 }
+
+pub struct CoreNormal;
+
+impl Mode for CoreNormal {
+    const ID: &'static str = "core.normal";
+    const SCOPE: ModeScope = ModeScope::Global;
+}
+
+impl GlobalMode for CoreNormal {}

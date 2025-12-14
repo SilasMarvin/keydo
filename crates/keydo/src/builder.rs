@@ -2,6 +2,8 @@ use std::sync::Arc;
 
 use keydo_core::action::ActionRegistry;
 use keydo_core::keymap::KeymapRegistry;
+use keydo_core::mode::CoreNormal;
+use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
@@ -29,7 +31,7 @@ impl KeydoBuilder {
             settings: Arc::new(settings),
             actions: ActionRegistry::new(),
             keymaps: KeymapRegistry::new(),
-            default_mode: ModeId::new("core.normal"),
+            default_mode: ModeId::new(CoreNormal::ID),
         }
     }
 
@@ -58,7 +60,8 @@ impl KeydoBuilder {
 
     pub fn add_plugin<P: Plugin>(&mut self, mut plugin: P) -> Result<&mut Self, Error> {
         // 1. Create a registrar for this specific plugin type
-        let mut registrar = PluginRegistrar::<P>::new(self.settings.as_ref());
+        let mut registrar =
+            PluginRegistrar::<P>::new(self.settings.as_ref(), &mut self.actions, &mut self.keymaps);
 
         // 2. Let the plugin register its hooks
         plugin.setup(&mut registrar).with_context(|_| {
@@ -67,7 +70,11 @@ impl KeydoBuilder {
         })?;
 
         // 3. Wrap the plugin + listeners together
-        let wrapper = PluginWrapper { instance: plugin, listeners: registrar.listeners };
+        let wrapper = PluginWrapper {
+            instance: plugin,
+            listeners: registrar.listeners,
+            action_handlers: registrar.action_handlers,
+        };
 
         // 4. Store type-erased version
         self.plugins.push(Box::new(wrapper));

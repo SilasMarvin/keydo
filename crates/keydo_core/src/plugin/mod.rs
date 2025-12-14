@@ -7,9 +7,18 @@ use std::marker::PhantomData;
 
 use ahash::HashMap;
 
+use crate::action::ActionId;
+use crate::action::ActionMetadata;
+use crate::action::ActionRegistry;
+use crate::action::KeydoAction;
+use crate::action::PluginAction;
+use crate::action::WidgetTargetOf;
 use crate::event::KeydoEvent;
+use crate::keymap::KeymapRegistry;
 use crate::plugin::context::PluginContext;
 use crate::settings::GlobalSettings;
+use crate::tui::widget::WidgetEventContext;
+use crate::tui::widget::WidgetId;
 
 pub type PluginResult = anyhow::Result<()>;
 
@@ -44,9 +53,101 @@ impl<'r, 's, P: Plugin, E: KeydoEvent> EventBinder<'r, 's, P, E> {
     }
 }
 
+pub struct TypedActionBinder<'r, 's, P, A: PluginAction> {
+    registrar: &'r mut PluginRegistrar<'s, P>,
+    metadata: ActionMetadata,
+    _marker: PhantomData<A>,
+}
+
+impl<'r, 's, P: Plugin, A: PluginAction> TypedActionBinder<'r, 's, P, A> {
+    pub fn title(mut self, title: impl Into<crate::Tendril>) -> Self {
+        self.metadata.title = Some(title.into());
+        self
+    }
+
+    pub fn description(mut self, description: impl Into<crate::Tendril>) -> Self {
+        self.metadata.description = Some(description.into());
+        self
+    }
+
+    pub fn category(mut self, category: impl Into<crate::Tendril>) -> Self {
+        self.metadata.category = Some(category.into());
+        self
+    }
+
+    pub fn call<H, M>(self, handler: H) -> PluginResult
+    where
+        H: ActionHandler<P, A, M> + 'static,
+    {
+        self.registrar.register_typed_action::<A, H, M>(handler, self.metadata)
+    }
+}
+
+pub struct WidgetActionBinder<'r, 's, P, A: KeydoAction>
+where
+    A::Target: WidgetTargetOf,
+{
+    registrar: &'r mut PluginRegistrar<'s, P>,
+    metadata: ActionMetadata,
+    _marker: PhantomData<A>,
+}
+
+impl<'r, 's, P: Plugin, A: KeydoAction> WidgetActionBinder<'r, 's, P, A>
+where
+    A::Target: WidgetTargetOf,
+{
+    pub fn title(mut self, title: impl Into<crate::Tendril>) -> Self {
+        self.metadata.title = Some(title.into());
+        self
+    }
+
+    pub fn description(mut self, description: impl Into<crate::Tendril>) -> Self {
+        self.metadata.description = Some(description.into());
+        self
+    }
+
+    pub fn category(mut self, category: impl Into<crate::Tendril>) -> Self {
+        self.metadata.category = Some(category.into());
+        self
+    }
+
+    pub fn call(
+        self,
+        handler: fn(
+            &mut <A::Target as WidgetTargetOf>::Widget,
+            WidgetId,
+            &A::Payload,
+            &mut WidgetEventContext<'_>,
+        ) -> anyhow::Result<()>,
+    ) -> PluginResult {
+        let trampoline = std::sync::Arc::new(
+            move |widget: &mut dyn crate::tui::widget::KeydoWidget,
+                  widget_id: WidgetId,
+                  payload: &(dyn Any + Send + Sync),
+                  ctx: &mut WidgetEventContext<'_>| {
+                let Some(payload) = payload.downcast_ref::<A::Payload>() else {
+                    return Err(anyhow::anyhow!("Action payload type mismatch for {}", A::ID));
+                };
+                let widget_any = widget as &mut dyn Any;
+                let Some(widget) =
+                    widget_any.downcast_mut::<<A::Target as WidgetTargetOf>::Widget>()
+                else {
+                    return Err(anyhow::anyhow!("Widget type mismatch for {}", A::ID));
+                };
+                handler(widget, widget_id, payload, ctx)
+            },
+        );
+
+        self.registrar.actions.register_widget_action::<A>(self.metadata, trampoline)?;
+        Ok(())
+    }
+}
+
 /// Manages event subscriptions for a specific Plugin type `P`.
 pub struct PluginRegistrar<'a, P> {
     settings: &'a GlobalSettings,
+    pub(crate) actions: &'a mut ActionRegistry,
+    keymaps: &'a mut KeymapRegistry,
     pub listeners: HashMap<
         TypeId,
         Vec<
@@ -57,15 +158,60 @@ pub struct PluginRegistrar<'a, P> {
             >,
         >,
     >,
+    pub action_handlers: HashMap<
+        ActionId,
+        (
+            std::any::TypeId,
+            Box<
+                dyn Fn(&mut P, &(dyn Any + Send + Sync), &mut PluginContext) -> PluginResult
+                    + Send
+                    + Sync,
+            >,
+        ),
+    >,
 }
 
 impl<'a, P: Plugin> PluginRegistrar<'a, P> {
-    pub fn new(settings: &'a GlobalSettings) -> Self {
-        Self { settings, listeners: HashMap::default() }
+    pub fn new(
+        settings: &'a GlobalSettings,
+        actions: &'a mut ActionRegistry,
+        keymaps: &'a mut KeymapRegistry,
+    ) -> Self {
+        Self {
+            settings,
+            actions,
+            keymaps,
+            listeners: HashMap::default(),
+            action_handlers: HashMap::default(),
+        }
     }
 
     pub fn settings(&self) -> &'a GlobalSettings {
         self.settings
+    }
+
+    pub fn keymaps_mut(&mut self) -> &mut KeymapRegistry {
+        self.keymaps
+    }
+
+    pub fn action<'r, A: PluginAction>(&'r mut self) -> TypedActionBinder<'r, 'a, P, A> {
+        TypedActionBinder {
+            registrar: self,
+            metadata: ActionMetadata::default(),
+            _marker: PhantomData,
+        }
+    }
+
+    pub fn widget_action<'r, A>(&'r mut self) -> WidgetActionBinder<'r, 'a, P, A>
+    where
+        A: KeydoAction,
+        A::Target: WidgetTargetOf,
+    {
+        WidgetActionBinder {
+            registrar: self,
+            metadata: ActionMetadata::default(),
+            _marker: PhantomData,
+        }
     }
 
     /// Selects an event type to listen for.
@@ -104,6 +250,34 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         );
 
         self.listeners.entry(event_type).or_default().push(trampoline);
+    }
+
+    fn register_typed_action<A, H, M>(
+        &mut self,
+        handler: H,
+        metadata: ActionMetadata,
+    ) -> PluginResult
+    where
+        A: PluginAction,
+        H: ActionHandler<P, A, M> + 'static,
+    {
+        self.actions.register_plugin_action::<A>(metadata.clone())?;
+
+        let payload_type = std::any::TypeId::of::<A::Payload>();
+        let trampoline = Box::new(
+            move |plugin: &mut P, payload: &(dyn Any + Send + Sync), ctx: &mut PluginContext| {
+                let Some(payload) = payload.downcast_ref::<A::Payload>() else {
+                    return Err(anyhow::anyhow!("Action payload type mismatch for {}", A::ID));
+                };
+                handler.call(plugin, payload, ctx)
+            },
+        );
+
+        let prev = self.action_handlers.insert(ActionId::new(A::ID), (payload_type, trampoline));
+        if prev.is_some() {
+            return Err(anyhow::anyhow!("Duplicate action handler for {}", A::ID));
+        }
+        Ok(())
     }
 }
 
@@ -170,6 +344,60 @@ where
     }
 }
 
+pub trait ActionHandler<P, A: KeydoAction, M>: Send + Sync {
+    fn call(&self, plugin: &mut P, payload: &A::Payload, ctx: &mut PluginContext) -> PluginResult;
+}
+
+pub struct StatelessAction;
+pub struct StatefulAction;
+pub struct StatelessActionWithContext;
+pub struct StatefulActionWithContext;
+
+impl<P, A, F> ActionHandler<P, A, StatelessAction> for F
+where
+    A: KeydoAction,
+    F: Fn(&A::Payload) -> PluginResult + Send + Sync,
+{
+    fn call(
+        &self,
+        _plugin: &mut P,
+        payload: &A::Payload,
+        _ctx: &mut PluginContext,
+    ) -> PluginResult {
+        (self)(payload)
+    }
+}
+
+impl<P, A, F> ActionHandler<P, A, StatefulAction> for F
+where
+    A: KeydoAction,
+    F: Fn(&mut P, &A::Payload) -> PluginResult + Send + Sync,
+{
+    fn call(&self, plugin: &mut P, payload: &A::Payload, _ctx: &mut PluginContext) -> PluginResult {
+        (self)(plugin, payload)
+    }
+}
+
+impl<P, A, F> ActionHandler<P, A, StatelessActionWithContext> for F
+where
+    A: KeydoAction,
+    F: Fn(&A::Payload, &mut PluginContext) -> PluginResult + Send + Sync,
+{
+    fn call(&self, _plugin: &mut P, payload: &A::Payload, ctx: &mut PluginContext) -> PluginResult {
+        (self)(payload, ctx)
+    }
+}
+
+impl<P, A, F> ActionHandler<P, A, StatefulActionWithContext> for F
+where
+    A: KeydoAction,
+    F: Fn(&mut P, &A::Payload, &mut PluginContext) -> PluginResult + Send + Sync,
+{
+    fn call(&self, plugin: &mut P, payload: &A::Payload, ctx: &mut PluginContext) -> PluginResult {
+        (self)(plugin, payload, ctx)
+    }
+}
+
 // --- Type Erasure ---
 
 /// A trait object safe interface for the engine to hold plugins.
@@ -180,6 +408,13 @@ pub trait RunnablePlugin: Send + Sync + 'static {
         payload: &(dyn Any + Send + Sync),
         ctx: &mut PluginContext,
     ) -> PluginResult;
+
+    fn handle_action(
+        &mut self,
+        action_id: &ActionId,
+        payload: &(dyn Any + Send + Sync),
+        ctx: &mut PluginContext,
+    ) -> anyhow::Result<bool>;
 }
 
 /// Wraps a concrete plugin instance and its listeners.
@@ -196,6 +431,17 @@ pub struct PluginWrapper<P: Plugin> {
             >,
         >,
     >,
+    pub action_handlers: HashMap<
+        ActionId,
+        (
+            std::any::TypeId,
+            Box<
+                dyn Fn(&mut P, &(dyn Any + Send + Sync), &mut PluginContext) -> PluginResult
+                    + Send
+                    + Sync,
+            >,
+        ),
+    >,
 }
 
 impl<P: Plugin> RunnablePlugin for PluginWrapper<P> {
@@ -211,5 +457,18 @@ impl<P: Plugin> RunnablePlugin for PluginWrapper<P> {
             }
         }
         Ok(())
+    }
+
+    fn handle_action(
+        &mut self,
+        action_id: &ActionId,
+        payload: &(dyn Any + Send + Sync),
+        ctx: &mut PluginContext,
+    ) -> anyhow::Result<bool> {
+        let Some((_payload_type, handler)) = self.action_handlers.get(action_id) else {
+            return Ok(false);
+        };
+        (handler)(&mut self.instance, payload, ctx)?;
+        Ok(true)
     }
 }

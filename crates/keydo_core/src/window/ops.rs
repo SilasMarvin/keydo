@@ -217,10 +217,10 @@ impl WindowOps for StagedWindowOps<'_> {
         if self.snapshot.main_widget_id == Some(widget_id) {
             self.snapshot.main_widget_id = None;
         }
-        if self.snapshot.focused_widget_id == Some(widget_id) {
-            self.snapshot.focused_widget_id = None;
-        }
         self.commands.push(WindowCommand::RemoveWidget { widget_id });
+        if self.snapshot.focused_widget_id == Some(widget_id) {
+            self.clear_focus();
+        }
     }
 
     fn set_focus(&mut self, widget_id: WidgetId) {

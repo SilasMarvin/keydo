@@ -82,10 +82,21 @@ pub async fn handle_term(
                 ctx.fire::<TerminalEvent>(term_event);
             }
             KeymapMatch::Prefix => {}
-            KeymapMatch::Exact { action } | KeymapMatch::ExactAndPrefix { action } => {
+            KeymapMatch::Exact { invocation } | KeymapMatch::ExactAndPrefix { invocation } => {
                 local_state.pending_keys.clear();
-                if !ks.actions.invoke(action, ctx) {
-                    tracing::error!("Keybinding action not found: {:?}", action);
+                drop(local_state_lock);
+
+                let handled = ks.dispatch_invocation(invocation, ctx).map_err(|source| {
+                    HandlerError::Whatever {
+                        message: "Failed to dispatch action".to_string(),
+                        source: Some(source.into()),
+                    }
+                })?;
+                if !handled {
+                    tracing::error!(
+                        "Keybinding action not handled by any plugin: {:?}",
+                        invocation.action
+                    );
                 }
             }
         }
