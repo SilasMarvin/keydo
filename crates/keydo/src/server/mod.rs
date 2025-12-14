@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use ahash::AHashMap;
 use keydo_core::buffer::BufferMap;
-use keydo_core::event::ActionContext;
 use keydo_core::event::Event;
+use keydo_core::event::EventContext;
 use keydo_core::plugin::RunnablePlugin;
 use keydo_core::plugin::context::PluginContext;
 use keydo_core::settings::GlobalSettings;
@@ -65,7 +65,7 @@ impl KeydoServerImpl {
     pub fn process_event(
         &mut self,
         event: &Event,
-        action_ctx: &mut ActionContext,
+        event_ctx: &mut EventContext,
     ) -> anyhow::Result<()> {
         let mut buffers = self.buffers.write();
         let mut local_state = self.local_state.write();
@@ -76,7 +76,7 @@ impl KeydoServerImpl {
                 &mut local_state.window,
                 &mut buffers,
                 self.settings.as_ref(),
-                action_ctx,
+                event_ctx,
             );
             for plugin in self.plugins.lock().iter_mut() {
                 plugin.handle_event(event.event_type, &*event.payload, &mut plugin_ctx)?;
@@ -87,7 +87,7 @@ impl KeydoServerImpl {
             event,
             &mut buffers,
             self.settings.as_ref(),
-            action_ctx,
+            event_ctx,
         )?;
 
         Ok(())
@@ -95,12 +95,12 @@ impl KeydoServerImpl {
 
     /// Takes an action context containing initial events and processes them
     /// and any subsequent, cascading events until the queue is empty.
-    fn process_event_queue(&mut self, mut initial_ctx: ActionContext) -> Result<(), String> {
+    fn process_event_queue(&mut self, mut initial_ctx: EventContext) -> Result<(), String> {
         let mut event_queue = VecDeque::new();
         event_queue.extend(initial_ctx.drain_events());
 
         while let Some(event) = event_queue.pop_front() {
-            let mut subsequent_context = ActionContext::new();
+            let mut subsequent_context = EventContext::new();
             if self.process_event(&event, &mut subsequent_context).is_err() {
                 return Err("Failed to process event".to_string());
             }
@@ -140,11 +140,11 @@ impl KeydoServer for KeydoServerImpl {
         *self.local_state.write() = Some(LocalKeydoState { window });
 
         // Fire the initial `WindowOpened` event.
-        let mut action_ctx = ActionContext::new();
-        action_ctx.fire::<WindowOpened>(window_id);
+        let mut event_ctx = EventContext::new();
+        event_ctx.fire::<WindowOpened>(window_id);
 
         // Process the event and any resulting plugin actions.
-        if let Err(e) = self.process_event_queue(action_ctx) {
+        if let Err(e) = self.process_event_queue(event_ctx) {
             ServerResponse::Err(e)
         } else {
             ServerResponse::Ok(())
@@ -163,14 +163,14 @@ impl KeydoServer for KeydoServerImpl {
         _: context::Context,
         event: ClientEvent,
     ) -> ServerResponse<ServerEventResponse> {
-        let mut action_ctx = ActionContext::new();
+        let mut event_ctx = EventContext::new();
 
         // Perform the specific action, which will populate the action context
         // with any initial events that need to be processed.
         let handler_result = match event {
-            ClientEvent::Open(url) => handle_open(&mut self, url, &mut action_ctx).await,
+            ClientEvent::Open(url) => handle_open(&mut self, url, &mut event_ctx).await,
             ClientEvent::Term(term_event) => {
-                handle_term(&mut self, term_event, &mut action_ctx).await
+                handle_term(&mut self, term_event, &mut event_ctx).await
             }
         };
 
@@ -180,7 +180,7 @@ impl KeydoServer for KeydoServerImpl {
         }
 
         // Now, run the event loop to process all resulting events.
-        if let Err(e) = self.process_event_queue(action_ctx) {
+        if let Err(e) = self.process_event_queue(event_ctx) {
             return ServerResponse::Err(e);
         }
 

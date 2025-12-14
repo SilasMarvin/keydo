@@ -14,11 +14,11 @@ pub struct Event {
 /// A context for collecting events generated during an action.
 /// This is passed to state-mutating functions.
 #[derive(Default)]
-pub struct ActionContext {
+pub struct EventContext {
     events: Vec<Event>,
 }
 
-impl ActionContext {
+impl EventContext {
     pub fn new() -> Self {
         Self::default()
     }

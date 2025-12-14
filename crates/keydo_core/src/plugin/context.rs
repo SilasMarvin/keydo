@@ -1,5 +1,5 @@
 use crate::buffer::BufferMap;
-use crate::event::ActionContext;
+use crate::event::EventContext;
 use crate::event::KeydoEvent;
 use crate::settings::GlobalSettings;
 use crate::window::ImmediateWindowOps;
@@ -10,7 +10,7 @@ use crate::window::Window;
 pub struct PluginContext<'a> {
     pub buffers: &'a mut BufferMap,
     pub settings: &'a GlobalSettings,
-    pub(crate) actions: &'a mut ActionContext,
+    pub(crate) events: &'a mut EventContext,
     pub(crate) window: &'a mut Window,
 }
 
@@ -19,13 +19,13 @@ impl<'a> PluginContext<'a> {
         window: &'a mut Window,
         buffers: &'a mut BufferMap,
         settings: &'a GlobalSettings,
-        actions: &'a mut ActionContext,
+        events: &'a mut EventContext,
     ) -> Self {
-        Self { buffers, settings, actions, window }
+        Self { buffers, settings, events, window }
     }
 
     pub fn window(&mut self) -> ImmediateWindowOps<'_> {
-        ImmediateWindowOps::new(self.window, self.buffers, self.settings, self.actions)
+        ImmediateWindowOps::new(self.window, self.buffers, self.settings, self.events)
     }
 
     /// Fires a new event that will be processed in the current event loop.
@@ -33,6 +33,6 @@ impl<'a> PluginContext<'a> {
     where
         E::Payload: Send + Sync + 'static,
     {
-        self.actions.fire::<E>(payload);
+        self.events.fire::<E>(payload);
     }
 }

@@ -5,7 +5,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use crate::buffer::BufferMap;
-use crate::event::ActionContext;
+use crate::event::EventContext;
 use crate::event::KeydoEvent;
 use crate::settings::GlobalSettings;
 use crate::term::InputResult;
@@ -27,7 +27,7 @@ pub struct WidgetEventContext<'a> {
     pub buffers: &'a mut BufferMap,
     pub(crate) snapshot: WindowSnapshot,
     pub(crate) commands: &'a mut Vec<WindowCommand>,
-    pub(crate) actions: &'a mut ActionContext,
+    pub(crate) events: &'a mut EventContext,
     pub settings: &'a GlobalSettings,
 }
 
@@ -37,9 +37,9 @@ impl<'a> WidgetEventContext<'a> {
         snapshot: WindowSnapshot,
         commands: &'a mut Vec<WindowCommand>,
         settings: &'a GlobalSettings,
-        actions: &'a mut ActionContext,
+        events: &'a mut EventContext,
     ) -> Self {
-        Self { buffers, snapshot, commands, settings, actions }
+        Self { buffers, snapshot, commands, settings, events }
     }
 
     pub fn window(&mut self) -> StagedWindowOps<'_> {
@@ -51,7 +51,7 @@ impl<'a> WidgetEventContext<'a> {
     where
         E::Payload: Send + Sync + 'static,
     {
-        self.actions.fire::<E>(payload);
+        self.events.fire::<E>(payload);
     }
 }
 

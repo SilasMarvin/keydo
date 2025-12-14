@@ -4,7 +4,7 @@ use crossterm::event::Event;
 use keydo_core::buffer::Buffer;
 use keydo_core::buffer::BufferError;
 use keydo_core::buffer::OpenedBuffer;
-use keydo_core::event::ActionContext;
+use keydo_core::event::EventContext;
 use keydo_core::term::TerminalEvent;
 use parking_lot::RwLock;
 use snafu::Snafu;
@@ -34,7 +34,7 @@ pub enum HandlerError {
 pub async fn handle_open(
     ks: &mut KeydoServerImpl,
     url: Url,
-    ctx: &mut ActionContext,
+    ctx: &mut EventContext,
 ) -> Result<(), HandlerError> {
     let (buffer, buffer_id) = {
         let buffer = Buffer::new_from_url(url).await?;
@@ -59,7 +59,7 @@ pub async fn handle_open(
 pub async fn handle_term(
     _: &mut KeydoServerImpl,
     term_event: Event,
-    ctx: &mut ActionContext,
+    ctx: &mut EventContext,
 ) -> Result<(), HandlerError> {
     ctx.fire::<TerminalEvent>(term_event);
     Ok(())

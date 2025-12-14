@@ -17,7 +17,6 @@ use tarpc::tokio_util;
 use tokio::net::UnixListener;
 use tokio::sync::Notify;
 
-pub mod action;
 pub mod builder;
 mod server;
 

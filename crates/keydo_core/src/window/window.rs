@@ -16,8 +16,8 @@ use ratatui::widgets::Widget;
 use crate::buffer::BufferId;
 use crate::buffer::BufferMap;
 use crate::buffer::ChangedActiveBuffer;
-use crate::event::ActionContext;
 use crate::event::Event;
+use crate::event::EventContext;
 use crate::event::KeydoEvent;
 use crate::plugin::PluginResult;
 use crate::settings::GlobalSettings;
@@ -94,11 +94,11 @@ impl Window {
         event: &Event,
         buffers: &mut BufferMap,
         settings: &GlobalSettings,
-        actions: &mut ActionContext,
+        events: &mut EventContext,
     ) -> PluginResult {
         let snapshot = WindowSnapshot::new(self);
         let mut commands = Vec::new();
-        let mut ctx = WidgetEventContext::new(buffers, snapshot, &mut commands, settings, actions);
+        let mut ctx = WidgetEventContext::new(buffers, snapshot, &mut commands, settings, events);
 
         if event.event_type == TypeId::of::<TerminalEvent>() {
             if let Some(term_event) = event.payload.downcast_ref::<crossterm::event::Event>() {
@@ -135,7 +135,7 @@ impl Window {
             }
         }
 
-        self.apply_commands(&mut commands, buffers, settings, actions)
+        self.apply_commands(&mut commands, buffers, settings, events)
     }
 
     pub fn apply_commands(
@@ -143,7 +143,7 @@ impl Window {
         commands: &mut Vec<WindowCommand>,
         buffers: &mut BufferMap,
         settings: &GlobalSettings,
-        actions: &mut ActionContext,
+        events: &mut EventContext,
     ) -> PluginResult {
         for command in commands.drain(..) {
             match command {
@@ -173,7 +173,7 @@ impl Window {
                 }
                 WindowCommand::SetActiveBuffer { buffer_id } => {
                     if let Some(buffer) = buffers.get(&buffer_id).cloned() {
-                        self.set_active_buffer(buffer, actions, settings);
+                        self.set_active_buffer(buffer, events, settings);
                     }
                 }
             }
@@ -261,7 +261,7 @@ impl Window {
     pub fn set_active_buffer(
         &mut self,
         buffer: Arc<RwLock<crate::buffer::Buffer>>,
-        ctx: &mut ActionContext,
+        ctx: &mut EventContext,
         settings: &GlobalSettings,
     ) {
         let buffer_id = buffer.read().id;

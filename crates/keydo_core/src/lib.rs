@@ -1,9 +1,12 @@
 pub mod buffer;
 pub mod chars;
+pub mod action;
 pub mod event;
 pub mod graphemes;
 pub mod history;
+pub mod keymap;
 pub mod line_ending;
+pub mod mode;
 pub mod movement;
 pub mod plugin;
 pub mod selection;
