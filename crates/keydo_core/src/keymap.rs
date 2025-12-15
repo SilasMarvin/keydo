@@ -12,7 +12,7 @@ use crate::Tendril;
 use crate::action::ActionId;
 use crate::action::PluginTarget;
 use crate::action::WidgetActionIn;
-use crate::action::WidgetTarget;
+use crate::mode::Mode;
 use crate::mode::ModeId;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -177,6 +177,7 @@ fn parse_key_code(token: &str) -> Result<KeyCode, ParseKeySequenceError> {
 #[derive(Debug, Clone)]
 pub struct Binding {
     pub mode: ModeId,
+    pub widget_type: std::any::TypeId,
     pub sequence: KeySequence,
     pub invocation: ActionInvocation,
 }
@@ -261,7 +262,6 @@ pub struct KeymapLayer {
     pub id: LayerId,
     pub priority: i32,
     pub(crate) ordinal: u64,
-    pub default_mode: Option<ModeId>,
     pub bindings: Vec<Binding>,
 }
 
@@ -287,13 +287,7 @@ impl KeymapRegistry {
     pub fn push_layer(&mut self, id: LayerId, priority: i32) -> &mut KeymapLayer {
         let ordinal = self.next_ordinal;
         self.next_ordinal = self.next_ordinal.wrapping_add(1);
-        self.layers.push(KeymapLayer {
-            id,
-            priority,
-            ordinal,
-            default_mode: None,
-            bindings: Vec::new(),
-        });
+        self.layers.push(KeymapLayer { id, priority, ordinal, bindings: Vec::new() });
         self.layers.last_mut().expect("just pushed")
     }
 
@@ -301,18 +295,20 @@ impl KeymapRegistry {
         &self.layers
     }
 
-    pub fn build_trie_for_mode(&self, mode: &ModeId) -> KeymapTrie {
+    pub fn build_trie_for_mode(&self, widget_type: std::any::TypeId, mode: &ModeId) -> KeymapTrie {
         let mut layers: Vec<&KeymapLayer> = self
             .layers
             .iter()
-            .filter(|layer| layer.bindings.iter().any(|b| &b.mode == mode))
+            .filter(|layer| {
+                layer.bindings.iter().any(|b| &b.mode == mode && b.widget_type == widget_type)
+            })
             .collect();
         layers.sort_by(|a, b| binding_precedence_cmp(a, b));
 
         let mut trie = KeymapTrie::default();
         for layer in layers {
             for binding in &layer.bindings {
-                if &binding.mode != mode {
+                if &binding.mode != mode || binding.widget_type != widget_type {
                     continue;
                 }
                 trie.insert(&binding.sequence.0, binding.invocation.clone());
@@ -322,81 +318,84 @@ impl KeymapRegistry {
     }
 }
 
-pub trait ActionTargetForMode<M: crate::mode::Mode> {}
-
-impl<M: crate::mode::Mode> ActionTargetForMode<M> for PluginTarget {}
-
-impl<M: crate::mode::ScopedMode, W: crate::tui::widget::KeydoWidget> ActionTargetForMode<M>
-    for WidgetTarget<W>
-{
-}
-
-pub trait BindableTarget<M: crate::mode::Mode, A: crate::action::KeydoAction> {}
-
-impl<M, A> BindableTarget<M, A> for PluginTarget
-where
-    M: crate::mode::Mode,
-    A: crate::action::KeydoAction<Target = PluginTarget>,
-{
-}
-
-impl<M, A, W> BindableTarget<M, A> for WidgetTarget<W>
-where
-    M: crate::mode::ScopedMode,
-    A: crate::action::KeydoAction<Target = WidgetTarget<W>> + WidgetActionIn<M>,
-    W: crate::tui::widget::KeydoWidget,
-{
-}
-
-pub struct ModeKeymapLayer<'a, M: crate::mode::Mode> {
+pub struct KeyBindingBuilder<'a, M: Mode> {
     layer: &'a mut KeymapLayer,
     _marker: std::marker::PhantomData<M>,
 }
 
-impl<'a, M: crate::mode::Mode> ModeKeymapLayer<'a, M> {
-    pub fn bind<A>(self, sequence: impl Into<KeySequence>) -> &'a mut KeymapLayer
+impl<'a, M: Mode> KeyBindingBuilder<'a, M> {
+    pub fn action<A>(self) -> KeyBindingActionBuilder<'a, M, A>
     where
+        A::Target: PushBinding<M, A>,
         A: crate::action::KeydoAction<Payload = ()>,
-        A::Target: ActionTargetForMode<M>,
-        A::Target: BindableTarget<M, A>,
     {
-        self.layer.bindings.push(Binding {
-            mode: ModeId::new(M::ID),
-            sequence: sequence.into(),
-            invocation: ActionInvocation {
-                action: ActionId::new(A::ID),
-                payload: PayloadSource::Unit,
-            },
-        });
+        KeyBindingActionBuilder { layer: self.layer, _marker: std::marker::PhantomData }
+    }
+}
+
+pub struct KeyBindingActionBuilder<'a, M: Mode, A: crate::action::KeydoAction<Payload = ()>> {
+    layer: &'a mut KeymapLayer,
+    _marker: std::marker::PhantomData<(M, A)>,
+}
+
+impl<'a, M, A> KeyBindingActionBuilder<'a, M, A>
+where
+    M: Mode,
+    A::Target: PushBinding<M, A>,
+    A: crate::action::KeydoAction<Payload = ()>,
+{
+    pub fn keys(self, sequence: impl Into<KeySequence>) -> &'a mut KeymapLayer {
+        <A::Target as PushBinding<M, A>>::push(self.layer, sequence.into());
         self.layer
     }
 }
 
-impl KeymapLayer {
-    pub fn mode<M: crate::mode::Mode>(&mut self) -> ModeKeymapLayer<'_, M> {
-        self.default_mode = Some(ModeId::new(M::ID));
-        ModeKeymapLayer { layer: self, _marker: std::marker::PhantomData }
-    }
+pub trait PushBinding<M: Mode, A: crate::action::KeydoAction<Payload = ()>> {
+    fn push(layer: &mut KeymapLayer, sequence: KeySequence);
+}
 
-    pub fn bind_in<M, A>(&mut self, sequence: impl Into<KeySequence>) -> &mut Self
-    where
-        M: crate::mode::Mode,
-        A: crate::action::KeydoAction<Payload = ()>,
-        A::Target: ActionTargetForMode<M>,
-        A::Target: BindableTarget<M, A>,
-    {
-        self.bindings.push(Binding {
+impl<M, A> PushBinding<M, A> for PluginTarget
+where
+    M: Mode,
+    A: crate::action::KeydoAction<Payload = (), Target = PluginTarget>,
+{
+    fn push(layer: &mut KeymapLayer, sequence: KeySequence) {
+        layer.bindings.push(Binding {
             mode: ModeId::new(M::ID),
-            sequence: sequence.into(),
+            widget_type: std::any::TypeId::of::<M::Widget>(),
+            sequence,
             invocation: ActionInvocation {
                 action: ActionId::new(A::ID),
                 payload: PayloadSource::Unit,
             },
         });
-        self
     }
 }
 
+impl<M, A> PushBinding<M, A> for crate::action::WidgetTarget<M::Widget>
+where
+    M: Mode,
+    A: crate::action::KeydoAction<Payload = (), Target = crate::action::WidgetTarget<M::Widget>>
+        + WidgetActionIn<M>,
+{
+    fn push(layer: &mut KeymapLayer, sequence: KeySequence) {
+        layer.bindings.push(Binding {
+            mode: ModeId::new(M::ID),
+            widget_type: std::any::TypeId::of::<M::Widget>(),
+            sequence,
+            invocation: ActionInvocation {
+                action: ActionId::new(A::ID),
+                payload: PayloadSource::Unit,
+            },
+        });
+    }
+}
+
+impl KeymapLayer {
+    pub fn bind<M: Mode>(&mut self) -> KeyBindingBuilder<'_, M> {
+        KeyBindingBuilder { layer: self, _marker: std::marker::PhantomData }
+    }
+}
 fn binding_precedence_cmp(a: &KeymapLayer, b: &KeymapLayer) -> Ordering {
     match a.priority.cmp(&b.priority) {
         Ordering::Equal => a.ordinal.cmp(&b.ordinal),

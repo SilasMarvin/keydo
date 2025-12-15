@@ -4,8 +4,6 @@ use keydo_core::action::WidgetActionIn;
 use keydo_core::action::WidgetTarget;
 use keydo_core::keymap::LayerId;
 use keydo_core::mode::Mode;
-use keydo_core::mode::ModeScope;
-use keydo_core::mode::ScopedMode;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
@@ -26,10 +24,9 @@ pub struct FinderMode;
 
 impl Mode for FinderMode {
     const ID: &'static str = FINDER_MODE;
-    const SCOPE: ModeScope = ModeScope::WidgetScoped;
+    type Widget = FinderWidget;
+    const TITLE: Option<&'static str> = Some("Finder");
 }
-
-impl ScopedMode for FinderMode {}
 
 pub struct OpenFinder;
 
@@ -94,9 +91,7 @@ impl FinderPlugin {
             }),
         );
 
-        ctx.window().set_focus(widget_id);
-        // TODO: Better API for setting mode
-        ctx.modes().push_widget_scoped_typed::<FinderMode>(widget_id);
+        ctx.window().set_focus::<FinderMode>(widget_id);
 
         tracing::error!("opened finder widget {widget_id}");
         Ok(())
@@ -109,10 +104,10 @@ impl Plugin for FinderPlugin {
         registrar
             .widget_action::<AcceptFinder>()
             .title("Accept Finder")
-            .call(FinderWidget::accept)?;
+            .call::<FinderMode>(FinderWidget::accept)?;
 
         let layer = registrar.keymaps_mut().push_layer(LayerId::new("keydo_finder.defaults"), 10);
-        layer.mode::<FinderMode>().bind::<AcceptFinder>("Enter");
+        layer.bind::<FinderMode>().action::<AcceptFinder>().keys("Enter");
 
         Ok(())
     }

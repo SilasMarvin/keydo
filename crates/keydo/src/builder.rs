@@ -2,9 +2,6 @@ use std::sync::Arc;
 
 use keydo_core::action::ActionRegistry;
 use keydo_core::keymap::KeymapRegistry;
-use keydo_core::mode::CoreNormal;
-use keydo_core::mode::Mode;
-use keydo_core::mode::ModeId;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginWrapper;
@@ -21,7 +18,6 @@ pub struct KeydoBuilder {
     settings: Arc<GlobalSettings>,
     actions: ActionRegistry,
     keymaps: KeymapRegistry,
-    default_mode: ModeId,
 }
 
 impl KeydoBuilder {
@@ -31,7 +27,6 @@ impl KeydoBuilder {
             settings: Arc::new(settings),
             actions: ActionRegistry::new(),
             keymaps: KeymapRegistry::new(),
-            default_mode: ModeId::new(CoreNormal::ID),
         }
     }
 
@@ -41,7 +36,6 @@ impl KeydoBuilder {
             settings: self.settings,
             actions: Arc::new(self.actions),
             keymaps: Arc::new(self.keymaps),
-            default_mode: self.default_mode,
         }
     }
 
@@ -51,11 +45,6 @@ impl KeydoBuilder {
 
     pub fn keymaps_mut(&mut self) -> &mut KeymapRegistry {
         &mut self.keymaps
-    }
-
-    pub fn set_default_mode(&mut self, mode: ModeId) -> &mut Self {
-        self.default_mode = mode;
-        self
     }
 
     pub fn add_plugin<P: Plugin>(&mut self, mut plugin: P) -> Result<&mut Self, Error> {

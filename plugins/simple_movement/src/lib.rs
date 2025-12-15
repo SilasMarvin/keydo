@@ -1,19 +1,34 @@
 use crossterm::event::KeyCode;
+use keydo_core::mode::Mode;
+use keydo_core::mode::ModeId;
 use ropey::RopeSlice;
 
 use keydo_core::line_ending;
 use keydo_core::term::TerminalInput;
+use keydo_core::transaction::Transaction;
+use keydo_core::tui::widget::editor::Editor;
 use keydo_core::tui::widget::editor::movement::EditorMovement;
 use keydo_core::tui::widget::editor::movement::EditorMovementFactory;
 use keydo_core::tui::widget::editor::movement::EditorView;
-use keydo_core::transaction::Transaction;
 use keydo_core::{graphemes, selection::Selection};
+
+pub struct EditorNormal;
+
+impl Mode for EditorNormal {
+    const ID: &'static str = "simple_movement.editor.normal";
+    type Widget = Editor;
+    const TITLE: Option<&'static str> = Some("Editor Normal");
+}
 
 pub struct SimpleMovementFactory;
 
 impl EditorMovementFactory for SimpleMovementFactory {
     fn create(&self) -> Box<dyn EditorMovement> {
         Box::new(SimpleMovement)
+    }
+
+    fn default_mode(&self) -> ModeId {
+        EditorNormal::ID.into()
     }
 }
 

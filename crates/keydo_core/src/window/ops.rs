@@ -38,7 +38,7 @@ pub trait WindowOps: Sized {
 
     fn set_main_widget<T: KeydoWidget>(&mut self, widget: T) -> WidgetId;
     fn remove_widget(&mut self, widget_id: WidgetId);
-    fn set_focus(&mut self, widget_id: WidgetId);
+    fn set_focus<M: crate::mode::Mode>(&mut self, widget_id: WidgetId);
     fn clear_focus(&mut self);
     fn set_active_buffer(&mut self, buffer_id: BufferId);
 
@@ -122,8 +122,8 @@ impl WindowOps for ImmediateWindowOps<'_> {
         self.window.remove_widget(widget_id);
     }
 
-    fn set_focus(&mut self, widget_id: WidgetId) {
-        self.window.set_focus(widget_id);
+    fn set_focus<M: crate::mode::Mode>(&mut self, widget_id: WidgetId) {
+        let _ = self.window.set_focus::<M>(widget_id);
     }
 
     fn clear_focus(&mut self) {
@@ -132,7 +132,7 @@ impl WindowOps for ImmediateWindowOps<'_> {
 
     fn set_active_buffer(&mut self, buffer_id: BufferId) {
         if let Some(buffer) = self.buffers.get(&buffer_id).cloned() {
-            self.window.set_active_buffer(buffer, self.events, self.settings);
+            let _ = self.window.set_active_buffer(buffer, self.events, self.settings);
         }
     }
 
@@ -223,9 +223,10 @@ impl WindowOps for StagedWindowOps<'_> {
         }
     }
 
-    fn set_focus(&mut self, widget_id: WidgetId) {
+    fn set_focus<M: crate::mode::Mode>(&mut self, widget_id: WidgetId) {
         self.snapshot.focused_widget_id = Some(widget_id);
-        self.commands.push(WindowCommand::SetFocus { widget_id });
+        self.commands
+            .push(WindowCommand::SetFocus { widget_id, mode: crate::mode::ModeId::new(M::ID) });
     }
 
     fn clear_focus(&mut self) {

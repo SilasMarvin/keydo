@@ -8,6 +8,8 @@ use snafu::ensure;
 use crate::Tendril;
 use crate::event::KeydoEvent;
 use crate::keymap::PayloadSource;
+use crate::mode::Mode;
+use crate::mode::ModeId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ActionId(pub &'static str);
@@ -139,7 +141,7 @@ impl<W: crate::tui::widget::KeydoWidget> WidgetTargetOf for WidgetTarget<W> {
     type Widget = W;
 }
 
-pub trait WidgetActionIn<M: crate::mode::ScopedMode>: KeydoAction {}
+pub trait WidgetActionIn<M: Mode>: KeydoAction {}
 
 pub struct InvokeAction;
 
@@ -209,7 +211,7 @@ impl std::ops::Deref for WidgetActionHandler {
 #[derive(Debug)]
 pub enum ActionKind {
     Plugin,
-    Widget { widget_type: TypeId, handler: WidgetActionHandler },
+    Widget { widget_type: TypeId, mode: ModeId, handler: WidgetActionHandler },
 }
 
 #[derive(Debug)]
@@ -251,17 +253,20 @@ impl ActionRegistry {
         Ok(())
     }
 
-    pub fn register_widget_action<A>(
+    pub fn register_widget_action<A, M>(
         &mut self,
         metadata: ActionMetadata,
         handler: WidgetActionHandler,
     ) -> Result<(), RegisterActionError>
     where
         A: KeydoAction,
+        A: WidgetActionIn<M>,
         A::Target: WidgetTargetOf,
+        M: Mode,
     {
         let id = ActionId::new(A::ID);
         ensure!(!self.actions.contains_key(&id), DuplicateActionIdSnafu { action_id: id });
+        let mode_id = ModeId::new(M::ID);
 
         let action = RegisteredAction {
             id,
@@ -271,6 +276,7 @@ impl ActionRegistry {
             args_help: <A::Payload as ActionArgs>::help(),
             kind: ActionKind::Widget {
                 widget_type: TypeId::of::<<A::Target as WidgetTargetOf>::Widget>(),
+                mode: mode_id,
                 handler,
             },
         };

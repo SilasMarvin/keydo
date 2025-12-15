@@ -31,6 +31,7 @@ pub enum WindowCommand {
     },
     SetFocus {
         widget_id: WidgetId,
+        mode: crate::mode::ModeId,
     },
     ClearFocus,
     RegisterListener {

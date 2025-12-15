@@ -6,6 +6,7 @@ use ratatui::layout::Rect;
 use ropey::RopeSlice;
 use unicode_width::UnicodeWidthChar;
 
+use crate::mode::ModeId;
 use crate::selection::Selection;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
@@ -26,6 +27,10 @@ pub struct NoopEditorMovementFactory;
 impl EditorMovementFactory for NoopEditorMovementFactory {
     fn create(&self) -> Box<dyn EditorMovement> {
         Box::new(NoopEditorMovement)
+    }
+
+    fn default_mode(&self) -> ModeId {
+        ModeId::new("core.editor.normal")
     }
 }
 

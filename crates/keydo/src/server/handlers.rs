@@ -51,7 +51,12 @@ pub async fn handle_open(
 
     let mut local_state_lock = ks.local_state.write();
     let local_state = local_state_lock.as_mut().ok_or(HandlerError::NotInitialized)?;
-    local_state.window.set_active_buffer(buffer, ctx, ks.settings.as_ref());
+    local_state.window.set_active_buffer(buffer, ctx, ks.settings.as_ref()).map_err(|source| {
+        HandlerError::Whatever {
+            message: "Failed to set active buffer".to_string(),
+            source: Some(source.into()),
+        }
+    })?;
 
     Ok(())
 }
@@ -72,8 +77,17 @@ pub async fn handle_term(
         let mut local_state_lock = ks.local_state.write();
         let local_state = local_state_lock.as_mut().ok_or(HandlerError::NotInitialized)?;
 
-        let mode_id = local_state.modes.current_id().clone();
-        let trie = ks.keymaps.build_trie_for_mode(&mode_id);
+        let Some((focused_id, widget_type)) = local_state.window.focused_widget() else {
+            ctx.fire::<TerminalEvent>(term_event);
+            return Ok(());
+        };
+
+        let Some(mode_id) = local_state.window.current_mode_id(focused_id) else {
+            tracing::error!("Focused widget {focused_id} has no active mode");
+            ctx.fire::<TerminalEvent>(term_event);
+            return Ok(());
+        };
+        let trie = ks.keymaps.build_trie_for_mode(widget_type, &mode_id);
 
         local_state.pending_keys.push(chord);
         match trie.r#match(&local_state.pending_keys) {

@@ -111,7 +111,7 @@ where
         self
     }
 
-    pub fn call(
+    pub fn call<M>(
         self,
         handler: fn(
             &mut <A::Target as WidgetTargetOf>::Widget,
@@ -119,7 +119,11 @@ where
             &A::Payload,
             &mut WidgetEventContext<'_>,
         ) -> anyhow::Result<()>,
-    ) -> PluginResult {
+    ) -> PluginResult
+    where
+        M: crate::mode::Mode<Widget = <A::Target as WidgetTargetOf>::Widget>,
+        A: crate::action::WidgetActionIn<M>,
+    {
         let trampoline = crate::action::WidgetActionHandler(std::sync::Arc::new(
             move |widget: &mut dyn crate::tui::widget::KeydoWidget,
                   widget_id: WidgetId,
@@ -138,7 +142,7 @@ where
             },
         ));
 
-        self.registrar.actions.register_widget_action::<A>(self.metadata, trampoline)?;
+        self.registrar.actions.register_widget_action::<A, M>(self.metadata, trampoline)?;
         Ok(())
     }
 }

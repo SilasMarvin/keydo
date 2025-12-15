@@ -10,8 +10,6 @@ use keydo_core::keymap::ActionInvocation;
 use keydo_core::keymap::KeyChord;
 use keydo_core::keymap::KeybindContext;
 use keydo_core::keymap::KeymapRegistry;
-use keydo_core::mode::ModeId;
-use keydo_core::mode::ModeStack;
 use keydo_core::plugin::RunnablePlugin;
 use keydo_core::plugin::context::PluginContext;
 use keydo_core::settings::GlobalSettings;
@@ -37,7 +35,6 @@ mod utils;
 
 pub struct LocalKeydoState {
     pub window: Window,
-    pub modes: ModeStack,
     pub pending_keys: Vec<KeyChord>,
 }
 
@@ -49,7 +46,6 @@ pub struct KeydoServerImpl {
     pub settings: Arc<GlobalSettings>,
     pub actions: Arc<ActionRegistry>,
     pub keymaps: Arc<KeymapRegistry>,
-    pub default_mode: ModeId,
 }
 
 impl KeydoServerImpl {
@@ -58,7 +54,6 @@ impl KeydoServerImpl {
         settings: Arc<GlobalSettings>,
         actions: Arc<ActionRegistry>,
         keymaps: Arc<KeymapRegistry>,
-        default_mode: ModeId,
     ) -> Self {
         Self {
             buffers: Arc::new(RwLock::new(AHashMap::new())),
@@ -67,7 +62,6 @@ impl KeydoServerImpl {
             settings,
             actions,
             keymaps,
-            default_mode,
         }
     }
 
@@ -79,7 +73,6 @@ impl KeydoServerImpl {
             settings: self.settings.clone(),
             actions: self.actions.clone(),
             keymaps: self.keymaps.clone(),
-            default_mode: self.default_mode.clone(),
         }
     }
 
@@ -144,7 +137,6 @@ impl KeydoServerImpl {
                 &mut buffers,
                 self.settings.as_ref(),
                 event_ctx,
-                &mut local_state.modes,
             );
             for plugin in self.plugins.lock().iter_mut() {
                 plugin.handle_event(event.event_type, &*event.payload, &mut plugin_ctx)?;
@@ -161,6 +153,7 @@ impl KeydoServerImpl {
         Ok(())
     }
 
+    // TODO: Update this to just return anyhow::Result<()> and bail instead of tracing::error!
     pub fn dispatch_invocation(
         &mut self,
         invocation: &ActionInvocation,
@@ -200,7 +193,6 @@ impl KeydoServerImpl {
                     &mut buffers,
                     self.settings.as_ref(),
                     event_ctx,
-                    &mut local_state.modes,
                 );
 
                 for plugin in self.plugins.lock().iter_mut() {
@@ -215,18 +207,33 @@ impl KeydoServerImpl {
 
                 Ok(false)
             }
-            keydo_core::action::ActionKind::Widget { handler, .. } => {
-                let active_mode = local_state.modes.current().clone();
-                let widget_id = match active_mode.scope {
-                    keydo_core::mode::ActiveModeScope::WidgetScoped { widget_id } => widget_id,
-                    keydo_core::mode::ActiveModeScope::Global => {
-                        tracing::error!(
-                            "Widget action invoked outside widget-scoped mode: {:?}",
-                            invocation.action
-                        );
-                        return Ok(true);
-                    }
+            keydo_core::action::ActionKind::Widget {
+                handler,
+                widget_type: expected_widget,
+                mode: expected_mode,
+            } => {
+                let Some((widget_id, widget_type)) = local_state.window.focused_widget() else {
+                    tracing::error!(
+                        "Widget action invoked with no focused widget: {:?}",
+                        invocation.action
+                    );
+                    return Ok(true);
                 };
+
+                let Some(current_mode) = local_state.window.current_mode_id(widget_id) else {
+                    tracing::error!("Widget action with no active mode for widget {widget_id}");
+                    return Ok(true);
+                };
+
+                if *expected_widget != widget_type || *expected_mode != current_mode {
+                    tracing::error!(
+                        "Widget action {:?} invoked in wrong context (mode {:?}, widget {:?})",
+                        invocation.action,
+                        current_mode,
+                        widget_type
+                    );
+                    return Ok(true);
+                }
 
                 let snapshot = WindowSnapshot::new(&local_state.window);
                 let mut commands = Vec::new();
@@ -243,7 +250,7 @@ impl KeydoServerImpl {
                         "Widget action target widget not found; dropping invocation {:?}",
                         invocation.action
                     );
-                    local_state.modes.pop();
+                    local_state.window.modes.remove_widget(widget_id);
                     return Ok(true);
                 };
 
@@ -256,13 +263,7 @@ impl KeydoServerImpl {
                 )?;
 
                 if local_state.window.get_keydo_widget(widget_id).is_none() {
-                    let current = local_state.modes.current().clone();
-                    if matches!(
-                        current.scope,
-                        keydo_core::mode::ActiveModeScope::WidgetScoped { widget_id: id } if id == widget_id
-                    ) {
-                        let _ = local_state.modes.pop();
-                    }
+                    local_state.window.modes.remove_widget(widget_id);
                 }
 
                 Ok(true)
@@ -314,10 +315,7 @@ impl KeydoServer for KeydoServerImpl {
         let window = Window::new(width, height);
         let window_id = window.id;
 
-        let modes = ModeStack::new(self.default_mode.clone());
-
-        *self.local_state.write() =
-            Some(LocalKeydoState { window, modes, pending_keys: Vec::new() });
+        *self.local_state.write() = Some(LocalKeydoState { window, pending_keys: Vec::new() });
 
         // Fire the initial `WindowOpened` event.
         let mut event_ctx = EventContext::new();

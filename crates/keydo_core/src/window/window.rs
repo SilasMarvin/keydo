@@ -20,6 +20,8 @@ use crate::buffer::ChangedActiveBuffer;
 use crate::event::Event;
 use crate::event::EventContext;
 use crate::event::KeydoEvent;
+use crate::mode::ModeId;
+use crate::mode::ModeStacks;
 use crate::plugin::PluginResult;
 use crate::settings::GlobalSettings;
 use crate::term::InputResult;
@@ -57,6 +59,7 @@ pub struct Window {
     pub main_widget: Option<(WidgetId, Box<dyn KeydoWidget>)>,
     pub focus_stack: Vec<WidgetId>,
     pub widget_rects: IndexMap<WidgetId, Rect, RandomState>,
+    pub modes: ModeStacks,
 }
 
 impl Window {
@@ -72,6 +75,7 @@ impl Window {
             main_widget: None,
             focus_stack: Vec::new(),
             widget_rects: IndexMap::default(),
+            modes: ModeStacks::new(),
         }
     }
 
@@ -160,8 +164,8 @@ impl Window {
                 WindowCommand::RemoveWidget { widget_id } => {
                     self.remove_widget(widget_id);
                 }
-                WindowCommand::SetFocus { widget_id } => {
-                    self.set_focus(widget_id);
+                WindowCommand::SetFocus { widget_id, mode } => {
+                    let _ = self.set_focus_with_mode_id(widget_id, mode);
                 }
                 WindowCommand::ClearFocus => {
                     self.clear_focus();
@@ -174,7 +178,9 @@ impl Window {
                 }
                 WindowCommand::SetActiveBuffer { buffer_id } => {
                     if let Some(buffer) = buffers.get(&buffer_id).cloned() {
-                        self.set_active_buffer(buffer, events, settings);
+                        if let Err(err) = self.set_active_buffer(buffer, events, settings) {
+                            tracing::error!("Failed to set active buffer: {err:#}");
+                        }
                     }
                 }
             }
@@ -204,17 +210,22 @@ impl Window {
         area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
     ) -> WidgetId {
         self.floating_widgets.insert(widget_id, FloatingWidget { widget, z_index, area_calc });
+        self.floating_widgets.sort_by_key(|_, v| v.z_index);
         widget_id
     }
 
     pub fn remove_widget(&mut self, widget_id: WidgetId) -> bool {
-        self.docked_widgets.shift_remove(&widget_id).is_some()
+        let removed = self.docked_widgets.shift_remove(&widget_id).is_some()
             || self.floating_widgets.shift_remove(&widget_id).is_some()
             || self.main_widget.as_ref().is_some_and(|(id, _)| id == &widget_id) && {
                 self.main_widget = None;
                 self.active_buffer_id = None;
                 true
-            }
+            };
+        if removed {
+            self.modes.remove_widget(widget_id);
+        }
+        removed
     }
 
     pub fn get_docket_widget_mut<'a>(
@@ -259,32 +270,51 @@ impl Window {
         }
     }
 
+    pub fn main_widget_id(&self) -> Option<WidgetId> {
+        self.main_widget.as_ref().map(|(id, _)| *id)
+    }
+
+    pub fn widget_type(&self, widget_id: WidgetId) -> Option<std::any::TypeId> {
+        self.get_keydo_widget(widget_id).map(|w| w.as_ref().type_id())
+    }
+
+    pub fn focused_widget(&self) -> Option<(WidgetId, std::any::TypeId)> {
+        let widget_id = *self.focus_stack.last()?;
+        let widget_type = self.widget_type(widget_id)?;
+        Some((widget_id, widget_type))
+    }
+
+    pub fn current_mode_id(&self, widget_id: WidgetId) -> Option<ModeId> {
+        self.modes.current_for_widget(widget_id).map(|m| m.id)
+    }
+
     pub fn set_active_buffer(
         &mut self,
         buffer: Arc<RwLock<crate::buffer::Buffer>>,
         ctx: &mut EventContext,
         settings: &GlobalSettings,
-    ) {
+    ) -> anyhow::Result<()> {
         let buffer_id = buffer.read().id;
         self.active_buffer_id = Some(buffer_id);
 
         let widget_id = rand::random();
         let movement = settings.editor_movement.create();
         self.main_widget = Some((widget_id, Box::new(Editor::new(buffer, movement))));
-        self.set_focus(widget_id);
+        let editor_mode = settings.editor_movement.default_mode();
+        self.set_focus_with_mode_id(widget_id, editor_mode)?;
 
         ctx.fire::<ChangedActiveBuffer>(buffer_id);
+        Ok(())
     }
 
     pub fn set_main_widget(&mut self, widget_id: WidgetId, widget: Box<dyn KeydoWidget>) {
         self.active_buffer_id = None;
         self.main_widget = Some((widget_id, widget));
-        self.set_focus(widget_id);
     }
 
-    pub fn set_focus(&mut self, widget_id: WidgetId) {
+    pub fn set_focus<M: crate::mode::Mode>(&mut self, widget_id: WidgetId) -> anyhow::Result<()> {
         if self.focus_stack.last().copied() == Some(widget_id) {
-            return;
+            return Ok(());
         }
 
         if let Some(prev_id) = self.focus_stack.last().copied() {
@@ -293,14 +323,23 @@ impl Window {
             }
         }
 
-        let focusable = if let Some(widget) = self.get_keydo_widget_mut(widget_id) {
-            widget.is_focusable()
-        } else {
-            false
+        let Some(widget_type) = self.widget_type(widget_id) else {
+            anyhow::bail!("Cannot focus missing widget {widget_id}");
         };
-        if !focusable {
-            return;
+        if widget_type != std::any::TypeId::of::<M::Widget>() {
+            anyhow::bail!(
+                "Focusing widget {widget_id} with wrong mode type {}; widget type was {:?}",
+                M::ID,
+                widget_type
+            );
         }
+        if let Some(widget) = self.get_keydo_widget_mut(widget_id) {
+            if !widget.is_focusable() {
+                return Ok(());
+            }
+        }
+
+        self.modes.set_mode(widget_id, widget_type, ModeId::new(M::ID))?;
 
         if let Some(widget) = self.get_keydo_widget_mut(widget_id) {
             widget.on_focus();
@@ -308,6 +347,45 @@ impl Window {
 
         self.focus_stack.retain(|id| *id != widget_id);
         self.focus_stack.push(widget_id);
+        Ok(())
+    }
+
+    fn set_focus_with_mode_id(&mut self, widget_id: WidgetId, mode: ModeId) -> anyhow::Result<()> {
+        if self.focus_stack.last().copied() == Some(widget_id) {
+            return Ok(());
+        }
+
+        if let Some(prev_id) = self.focus_stack.last().copied() {
+            if let Some(widget) = self.get_keydo_widget_mut(prev_id) {
+                widget.on_blur();
+            }
+        }
+
+        let Some(widget_type) = self.widget_type(widget_id) else {
+            anyhow::bail!("Cannot focus missing widget {widget_id}");
+        };
+        if let Some(widget) = self.get_keydo_widget_mut(widget_id) {
+            if !widget.is_focusable() {
+                return Ok(());
+            }
+        }
+
+        self.modes.set_mode(widget_id, widget_type, mode)?;
+
+        if let Some(widget) = self.get_keydo_widget_mut(widget_id) {
+            widget.on_focus();
+        }
+
+        self.focus_stack.retain(|id| *id != widget_id);
+        self.focus_stack.push(widget_id);
+        Ok(())
+    }
+
+    pub fn push_mode<M: crate::mode::Mode>(&mut self, widget_id: WidgetId) -> anyhow::Result<()> {
+        let Some(widget_type) = self.widget_type(widget_id) else {
+            anyhow::bail!("Widget {widget_id:?} not found for pushing mode {}", M::ID);
+        };
+        self.modes.push::<M>(widget_id, widget_type)
     }
 
     pub fn clear_focus(&mut self) {
@@ -338,7 +416,9 @@ impl Window {
                 let target = self.widget_under_point(mouse.column, mouse.row);
                 if let Some(target_id) = target {
                     if matches!(mouse.kind, crossterm::event::MouseEventKind::Down(_)) {
-                        self.set_focus(target_id);
+                        if let Some(mode) = self.current_mode_id(target_id) {
+                            let _ = self.set_focus_with_mode_id(target_id, mode);
+                        }
                     }
                     if let Some(widget) = self.get_keydo_widget_mut(target_id) {
                         return widget.handle_input(input, ctx);

@@ -2,7 +2,8 @@ use crate::buffer::BufferMap;
 use crate::event::EventContext;
 use crate::event::KeydoEvent;
 use crate::keymap::PayloadSource;
-use crate::mode::ModeStack;
+use crate::mode::Mode;
+use crate::mode::ModeId;
 use crate::settings::GlobalSettings;
 use crate::window::ImmediateWindowOps;
 use crate::window::Window;
@@ -13,7 +14,6 @@ pub struct PluginContext<'a> {
     pub buffers: &'a mut BufferMap,
     pub settings: &'a GlobalSettings,
     pub(crate) events: &'a mut EventContext,
-    pub(crate) modes: &'a mut ModeStack,
     pub(crate) window: &'a mut Window,
 }
 
@@ -23,17 +23,12 @@ impl<'a> PluginContext<'a> {
         buffers: &'a mut BufferMap,
         settings: &'a GlobalSettings,
         events: &'a mut EventContext,
-        modes: &'a mut ModeStack,
     ) -> Self {
-        Self { buffers, settings, events, modes, window }
+        Self { buffers, settings, events, window }
     }
 
     pub fn window(&mut self) -> ImmediateWindowOps<'_> {
         ImmediateWindowOps::new(self.window, self.buffers, self.settings, self.events)
-    }
-
-    pub fn modes(&mut self) -> &mut ModeStack {
-        self.modes
     }
 
     pub fn invoke<A: crate::action::KeydoAction<Payload = ()>>(&mut self)
@@ -62,6 +57,24 @@ impl<'a> PluginContext<'a> {
 
     pub fn invoke_command_line(&mut self, command_line: impl Into<String>) {
         self.events.fire::<crate::action::InvokeCommandLine>(command_line.into());
+    }
+
+    pub fn push_mode<M: Mode>(
+        &mut self,
+        widget_id: crate::tui::widget::WidgetId,
+    ) -> anyhow::Result<()> {
+        self.window.push_mode::<M>(widget_id)
+    }
+
+    pub fn current_mode_for(
+        &mut self,
+        widget_id: crate::tui::widget::WidgetId,
+    ) -> anyhow::Result<ModeId> {
+        self.window
+            .modes
+            .current_for_widget(widget_id)
+            .map(|m| m.id)
+            .ok_or_else(|| anyhow::anyhow!("Widget {widget_id:?} has no active mode"))
     }
 
     /// Fires a new event that will be processed in the current event loop.

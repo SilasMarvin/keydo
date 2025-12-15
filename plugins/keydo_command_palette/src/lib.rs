@@ -4,8 +4,6 @@ use keydo_core::action::WidgetActionIn;
 use keydo_core::action::WidgetTarget;
 use keydo_core::keymap::LayerId;
 use keydo_core::mode::Mode;
-use keydo_core::mode::ModeScope;
-use keydo_core::mode::ScopedMode;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
@@ -30,10 +28,9 @@ struct CommandPaletteMode;
 
 impl Mode for CommandPaletteMode {
     const ID: &'static str = COMMAND_PALETTE_MODE;
-    const SCOPE: ModeScope = ModeScope::WidgetScoped;
+    type Widget = CommandPaletteWidget;
+    const TITLE: Option<&'static str> = Some("Command Palette");
 }
-
-impl ScopedMode for CommandPaletteMode {}
 
 pub struct OpenCommandPalette;
 
@@ -151,8 +148,7 @@ impl CommandPalettePlugin {
             }),
         );
 
-        ctx.window().set_focus(widget_id);
-        ctx.modes().push_widget_scoped_typed::<CommandPaletteMode>(widget_id);
+        ctx.window().set_focus::<CommandPaletteMode>(widget_id);
 
         tracing::error!("opened command palette widget {widget_id}");
         Ok(())
@@ -166,11 +162,11 @@ impl Plugin for CommandPalettePlugin {
         registrar
             .widget_action::<AcceptCommandPalette>()
             .title("Accept Command Palette")
-            .call(CommandPaletteWidget::accept)?;
+            .call::<CommandPaletteMode>(CommandPaletteWidget::accept)?;
 
         let layer =
             registrar.keymaps_mut().push_layer(LayerId::new("keydo_command_palette.defaults"), 10);
-        layer.mode::<CommandPaletteMode>().bind::<AcceptCommandPalette>("Enter");
+        layer.bind::<CommandPaletteMode>().action::<AcceptCommandPalette>().keys("Enter");
 
         Ok(())
     }
