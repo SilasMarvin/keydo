@@ -36,6 +36,7 @@ pub struct OpenCommandPalette;
 
 impl KeydoAction for OpenCommandPalette {
     const ID: &'static str = "keydo_command_palette.open";
+    const TITLE: Option<&'static str> = Some("Open Command Palette");
     type Payload = ();
     type Target = PluginTarget;
 }
@@ -44,6 +45,7 @@ struct AcceptCommandPalette;
 
 impl KeydoAction for AcceptCommandPalette {
     const ID: &'static str = "keydo_command_palette.accept";
+    const TITLE: Option<&'static str> = Some("Accept Command Palette");
     type Payload = ();
     type Target = WidgetTarget<CommandPaletteWidget>;
 }
@@ -157,12 +159,12 @@ impl CommandPalettePlugin {
 
 impl Plugin for CommandPalettePlugin {
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
-        registrar.action::<OpenCommandPalette>().title("Open Command Palette").call(Self::open)?;
+        registrar.action::<OpenCommandPalette>().call(Self::open)?;
 
         registrar
             .widget_action::<AcceptCommandPalette>()
-            .title("Accept Command Palette")
-            .call::<CommandPaletteMode>(CommandPaletteWidget::accept)?;
+            .in_mode::<CommandPaletteMode>()
+            .call(CommandPaletteWidget::accept)?;
 
         let layer =
             registrar.keymaps_mut().push_layer(LayerId::new("keydo_command_palette.defaults"), 10);

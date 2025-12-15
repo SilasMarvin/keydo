@@ -32,6 +32,7 @@ pub struct OpenFinder;
 
 impl KeydoAction for OpenFinder {
     const ID: &'static str = "keydo_finder.open";
+    const TITLE: Option<&'static str> = Some("Open Finder");
     type Payload = ();
     type Target = PluginTarget;
 }
@@ -40,6 +41,7 @@ pub struct AcceptFinder;
 
 impl KeydoAction for AcceptFinder {
     const ID: &'static str = "keydo_finder.accept";
+    const TITLE: Option<&'static str> = Some("Accept Finder");
     type Payload = ();
     type Target = WidgetTarget<FinderWidget>;
 }
@@ -100,11 +102,8 @@ impl FinderPlugin {
 
 impl Plugin for FinderPlugin {
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
-        registrar.action::<OpenFinder>().title("Open Finder").call(Self::open)?;
-        registrar
-            .widget_action::<AcceptFinder>()
-            .title("Accept Finder")
-            .call::<FinderMode>(FinderWidget::accept)?;
+        registrar.action::<OpenFinder>().call(Self::open)?;
+        registrar.widget_action::<AcceptFinder>().in_mode::<FinderMode>().call(FinderWidget::accept)?;
 
         let layer = registrar.keymaps_mut().push_layer(LayerId::new("keydo_finder.defaults"), 10);
         layer.bind::<FinderMode>().action::<AcceptFinder>().keys("Enter");

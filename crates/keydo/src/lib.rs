@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 
 use clap::Parser;
 use futures::StreamExt;
+use keydo_core::action::KeymapValidationError;
 use keydo_core::plugin::RunnablePlugin;
 use keydo_core::settings::GlobalSettings;
 use keydo_server_common::KeydoServer;
@@ -45,6 +46,9 @@ pub enum Error {
         source: Box<dyn std::error::Error>,
         plugin_name: String,
     },
+
+    #[snafu(transparent)]
+    KeymapValidation { source: KeymapValidationError },
 
     #[snafu(whatever, display("{message}"))]
     Whatever {
@@ -113,6 +117,8 @@ impl Keydo {
         tracing::error!("RUNNING");
 
         let args = Args::parse();
+
+        self.actions.validate_keymaps(&self.keymaps)?;
 
         let plugins = Arc::new(Mutex::new(self.plugins));
         let keydo_server = KeydoServerImpl::new(plugins, self.settings, self.actions, self.keymaps);

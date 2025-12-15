@@ -1,12 +1,16 @@
 use std::any::TypeId;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use snafu::Location;
 use snafu::Snafu;
 use snafu::ensure;
+use snafu::location;
 
 use crate::Tendril;
 use crate::event::KeydoEvent;
+use crate::keymap::KeymapLayer;
+use crate::keymap::KeymapRegistry;
 use crate::keymap::PayloadSource;
 use crate::mode::Mode;
 use crate::mode::ModeId;
@@ -37,6 +41,16 @@ pub struct ActionMetadata {
     pub category: Option<Tendril>,
 }
 
+impl ActionMetadata {
+    pub fn from_action<A: KeydoAction>() -> Self {
+        Self {
+            title: A::TITLE.map(Into::into),
+            description: A::DESCRIPTION.map(Into::into),
+            category: A::CATEGORY.map(Into::into),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ActionArgsHelp {
     pub usage: Tendril,
@@ -62,6 +76,7 @@ impl ActionArgs for () {
     }
 }
 
+// TODO: We need to finalize this clap interface.
 pub fn parse_clap_args<T>(argv: &[String]) -> anyhow::Result<T>
 where
     T: clap::Parser,
@@ -108,9 +123,12 @@ fn parse_payload_for_action<A: KeydoAction>(argv: &[String]) -> anyhow::Result<P
     Ok(PayloadSource::Static(Arc::new(payload)))
 }
 
-// TODO: Should title and category be static constants as well?
+// Metadata for actions is provided via associated constants to keep registration boilerplate small.
 pub trait KeydoAction: Send + Sync + 'static {
     const ID: &'static str;
+    const TITLE: Option<&'static str> = None;
+    const DESCRIPTION: Option<&'static str> = None;
+    const CATEGORY: Option<&'static str> = None;
     type Payload: ActionArgs + Send + Sync + 'static;
     type Target: Send + Sync + 'static;
 
@@ -169,6 +187,48 @@ pub enum RegisterActionError {
         location: Location,
         action_id: ActionId,
     },
+    #[snafu(display("Widget action registered without any contexts: {action_id:?}"))]
+    MissingWidgetContexts {
+        #[snafu(implicit)]
+        location: Location,
+        action_id: ActionId,
+    },
+    #[snafu(display("Widget action has contexts with conflicting widget types: {action_id:?}"))]
+    ConflictingWidgetType {
+        #[snafu(implicit)]
+        location: Location,
+        action_id: ActionId,
+    },
+    #[snafu(display("Duplicate widget context for {action_id:?} in mode {mode:?}"))]
+    DuplicateWidgetContext {
+        #[snafu(implicit)]
+        location: Location,
+        action_id: ActionId,
+        mode: ModeId,
+    },
+}
+
+#[derive(Snafu, Debug)]
+pub enum KeymapValidationError {
+    #[snafu(display("Keybinding references unknown action: {action_id:?}"))]
+    UnknownAction {
+        #[snafu(implicit)]
+        location: Location,
+        action_id: ActionId,
+    },
+    #[snafu(display(
+        "Widget action {:?} bound for mode {:?} and widget {:?} but not registered for that context",
+        action_id,
+        mode,
+        widget_type,
+    ))]
+    UnregisteredWidgetContext {
+        #[snafu(implicit)]
+        location: Location,
+        action_id: ActionId,
+        mode: ModeId,
+        widget_type: TypeId,
+    },
 }
 
 #[derive(Clone)]
@@ -211,7 +271,13 @@ impl std::ops::Deref for WidgetActionHandler {
 #[derive(Debug)]
 pub enum ActionKind {
     Plugin,
-    Widget { widget_type: TypeId, mode: ModeId, handler: WidgetActionHandler },
+    Widget { handler: WidgetActionHandler, contexts: Vec<WidgetActionContext> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct WidgetActionContext {
+    pub widget_type: TypeId,
+    pub mode: ModeId,
 }
 
 #[derive(Debug)]
@@ -234,16 +300,13 @@ impl ActionRegistry {
         Self::default()
     }
 
-    pub fn register_plugin_action<A: PluginAction>(
-        &mut self,
-        metadata: ActionMetadata,
-    ) -> Result<(), RegisterActionError> {
+    pub fn register_plugin_action<A: PluginAction>(&mut self) -> Result<(), RegisterActionError> {
         let id = ActionId::new(A::ID);
         ensure!(!self.actions.contains_key(&id), DuplicateActionIdSnafu { action_id: id });
 
         let action = RegisteredAction {
             id,
-            metadata,
+            metadata: ActionMetadata::from_action::<A>(),
             payload_type: TypeId::of::<A::Payload>(),
             parse_payload: parse_payload_for_action::<A>,
             args_help: <A::Payload as ActionArgs>::help(),
@@ -253,32 +316,39 @@ impl ActionRegistry {
         Ok(())
     }
 
-    pub fn register_widget_action<A, M>(
+    pub fn register_widget_action<A>(
         &mut self,
-        metadata: ActionMetadata,
         handler: WidgetActionHandler,
+        contexts: Vec<WidgetActionContext>,
     ) -> Result<(), RegisterActionError>
     where
         A: KeydoAction,
-        A: WidgetActionIn<M>,
         A::Target: WidgetTargetOf,
-        M: Mode,
     {
         let id = ActionId::new(A::ID);
         ensure!(!self.actions.contains_key(&id), DuplicateActionIdSnafu { action_id: id });
-        let mode_id = ModeId::new(M::ID);
+        ensure!(!contexts.is_empty(), MissingWidgetContextsSnafu { action_id: id });
+
+        let widget_type = contexts[0].widget_type;
+        for ctx in &contexts {
+            ensure!(ctx.widget_type == widget_type, ConflictingWidgetTypeSnafu { action_id: id });
+        }
+
+        let mut seen = HashSet::new();
+        for ctx in &contexts {
+            ensure!(
+                seen.insert((ctx.mode, ctx.widget_type)),
+                DuplicateWidgetContextSnafu { action_id: id, mode: ctx.mode }
+            );
+        }
 
         let action = RegisteredAction {
             id,
-            metadata,
+            metadata: ActionMetadata::from_action::<A>(),
             payload_type: TypeId::of::<A::Payload>(),
             parse_payload: parse_payload_for_action::<A>,
             args_help: <A::Payload as ActionArgs>::help(),
-            kind: ActionKind::Widget {
-                widget_type: TypeId::of::<<A::Target as WidgetTargetOf>::Widget>(),
-                mode: mode_id,
-                handler,
-            },
+            kind: ActionKind::Widget { handler, contexts },
         };
 
         self.actions.insert(id, action);
@@ -326,5 +396,47 @@ impl ActionRegistry {
 
     pub fn args_help(&self, id: &ActionId) -> Option<&ActionArgsHelp> {
         self.get(id).map(|a| &a.args_help)
+    }
+
+    pub fn validate_keymaps(&self, keymaps: &KeymapRegistry) -> Result<(), KeymapValidationError> {
+        // Validation surfaces two common mistakes:
+        // 1) A keybinding references an action ID that was never registered.
+        // 2) A widget action is bound for a (mode, widget) pair that was never registered via
+        //    `.in_mode`, even if `WidgetActionIn<Mode>` is implemented. Rust can't list trait impls
+        //    at runtime, so we need this check to catch “implemented the trait but forgot to call
+        //    `.in_mode::<Mode>()` during registration”.
+        // Plugin actions are unaffected because they have no mode/widget scope.
+        for layer in keymaps.layers() {
+            self.validate_layer(layer)?;
+        }
+        Ok(())
+    }
+
+    fn validate_layer(&self, layer: &KeymapLayer) -> Result<(), KeymapValidationError> {
+        for binding in &layer.bindings {
+            let Some(registered) = self.get(&binding.invocation.action) else {
+                return Err(KeymapValidationError::UnknownAction {
+                    action_id: binding.invocation.action,
+                    location: location!(),
+                });
+            };
+
+            let ActionKind::Widget { contexts, .. } = &registered.kind else {
+                continue;
+            };
+
+            let found = contexts
+                .iter()
+                .any(|ctx| ctx.mode == binding.mode && ctx.widget_type == binding.widget_type);
+            if !found {
+                return Err(KeymapValidationError::UnregisteredWidgetContext {
+                    action_id: binding.invocation.action,
+                    mode: binding.mode,
+                    widget_type: binding.widget_type,
+                    location: location!(),
+                });
+            }
+        }
+        Ok(())
     }
 }

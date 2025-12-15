@@ -87,6 +87,10 @@ pub async fn handle_term(
             ctx.fire::<TerminalEvent>(term_event);
             return Ok(());
         };
+
+        // TODO: We should cache this and only update it when widget_type and mode id combo changes
+        // If keys can't be bound dynamically, we can just build a hashmap of trie's over the
+        // lifetime of the program / server
         let trie = ks.keymaps.build_trie_for_mode(widget_type, &mode_id);
 
         local_state.pending_keys.push(chord);
@@ -100,6 +104,8 @@ pub async fn handle_term(
                 local_state.pending_keys.clear();
                 drop(local_state_lock);
 
+                // TODO: See TODO on the method of how ks.dispatch_invocation return type should
+                // change
                 let handled = ks.dispatch_invocation(invocation, ctx).map_err(|source| {
                     HandlerError::Whatever {
                         message: "Failed to dispatch action".to_string(),

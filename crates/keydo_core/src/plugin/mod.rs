@@ -8,13 +8,15 @@ use std::marker::PhantomData;
 use ahash::HashMap;
 
 use crate::action::ActionId;
-use crate::action::ActionMetadata;
 use crate::action::ActionRegistry;
 use crate::action::KeydoAction;
 use crate::action::PluginAction;
+use crate::action::WidgetActionContext;
 use crate::action::WidgetTargetOf;
 use crate::event::KeydoEvent;
 use crate::keymap::KeymapRegistry;
+use crate::mode::Mode;
+use crate::mode::ModeId;
 use crate::plugin::context::PluginContext;
 use crate::settings::GlobalSettings;
 use crate::tui::widget::WidgetEventContext;
@@ -55,31 +57,15 @@ impl<'r, 's, P: Plugin, E: KeydoEvent> EventBinder<'r, 's, P, E> {
 
 pub struct TypedActionBinder<'r, 's, P, A: PluginAction> {
     registrar: &'r mut PluginRegistrar<'s, P>,
-    metadata: ActionMetadata,
     _marker: PhantomData<A>,
 }
 
 impl<'r, 's, P: Plugin, A: PluginAction> TypedActionBinder<'r, 's, P, A> {
-    pub fn title(mut self, title: impl Into<crate::Tendril>) -> Self {
-        self.metadata.title = Some(title.into());
-        self
-    }
-
-    pub fn description(mut self, description: impl Into<crate::Tendril>) -> Self {
-        self.metadata.description = Some(description.into());
-        self
-    }
-
-    pub fn category(mut self, category: impl Into<crate::Tendril>) -> Self {
-        self.metadata.category = Some(category.into());
-        self
-    }
-
     pub fn call<H, M>(self, handler: H) -> PluginResult
     where
         H: ActionHandler<P, A, M> + 'static,
     {
-        self.registrar.register_typed_action::<A, H, M>(handler, self.metadata)
+        self.registrar.register_typed_action::<A, H, M>(handler)
     }
 }
 
@@ -88,7 +74,7 @@ where
     A::Target: WidgetTargetOf,
 {
     registrar: &'r mut PluginRegistrar<'s, P>,
-    metadata: ActionMetadata,
+    contexts: Vec<WidgetActionContext>,
     _marker: PhantomData<A>,
 }
 
@@ -96,22 +82,19 @@ impl<'r, 's, P: Plugin, A: KeydoAction> WidgetActionBinder<'r, 's, P, A>
 where
     A::Target: WidgetTargetOf,
 {
-    pub fn title(mut self, title: impl Into<crate::Tendril>) -> Self {
-        self.metadata.title = Some(title.into());
+    pub fn in_mode<M>(mut self) -> Self
+    where
+        M: Mode<Widget = <A::Target as WidgetTargetOf>::Widget>,
+        A: crate::action::WidgetActionIn<M>,
+    {
+        self.contexts.push(WidgetActionContext {
+            mode: ModeId::new(M::ID),
+            widget_type: std::any::TypeId::of::<M::Widget>(),
+        });
         self
     }
 
-    pub fn description(mut self, description: impl Into<crate::Tendril>) -> Self {
-        self.metadata.description = Some(description.into());
-        self
-    }
-
-    pub fn category(mut self, category: impl Into<crate::Tendril>) -> Self {
-        self.metadata.category = Some(category.into());
-        self
-    }
-
-    pub fn call<M>(
+    pub fn call(
         self,
         handler: fn(
             &mut <A::Target as WidgetTargetOf>::Widget,
@@ -119,11 +102,11 @@ where
             &A::Payload,
             &mut WidgetEventContext<'_>,
         ) -> anyhow::Result<()>,
-    ) -> PluginResult
-    where
-        M: crate::mode::Mode<Widget = <A::Target as WidgetTargetOf>::Widget>,
-        A: crate::action::WidgetActionIn<M>,
-    {
+    ) -> PluginResult {
+        if self.contexts.is_empty() {
+            anyhow::bail!("Widget action {} must be registered for at least one mode", A::ID);
+        }
+
         let trampoline = crate::action::WidgetActionHandler(std::sync::Arc::new(
             move |widget: &mut dyn crate::tui::widget::KeydoWidget,
                   widget_id: WidgetId,
@@ -142,7 +125,7 @@ where
             },
         ));
 
-        self.registrar.actions.register_widget_action::<A, M>(self.metadata, trampoline)?;
+        self.registrar.actions.register_widget_action::<A>(trampoline, self.contexts)?;
         Ok(())
     }
 }
@@ -199,11 +182,7 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
     }
 
     pub fn action<'r, A: PluginAction>(&'r mut self) -> TypedActionBinder<'r, 'a, P, A> {
-        TypedActionBinder {
-            registrar: self,
-            metadata: ActionMetadata::default(),
-            _marker: PhantomData,
-        }
+        TypedActionBinder { registrar: self, _marker: PhantomData }
     }
 
     pub fn widget_action<'r, A>(&'r mut self) -> WidgetActionBinder<'r, 'a, P, A>
@@ -211,11 +190,7 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         A: KeydoAction,
         A::Target: WidgetTargetOf,
     {
-        WidgetActionBinder {
-            registrar: self,
-            metadata: ActionMetadata::default(),
-            _marker: PhantomData,
-        }
+        WidgetActionBinder { registrar: self, contexts: Vec::new(), _marker: PhantomData }
     }
 
     /// Selects an event type to listen for.
@@ -256,16 +231,12 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         self.listeners.entry(event_type).or_default().push(trampoline);
     }
 
-    fn register_typed_action<A, H, M>(
-        &mut self,
-        handler: H,
-        metadata: ActionMetadata,
-    ) -> PluginResult
+    fn register_typed_action<A, H, M>(&mut self, handler: H) -> PluginResult
     where
         A: PluginAction,
         H: ActionHandler<P, A, M> + 'static,
     {
-        self.actions.register_plugin_action::<A>(metadata.clone())?;
+        self.actions.register_plugin_action::<A>()?;
 
         let payload_type = std::any::TypeId::of::<A::Payload>();
         let trampoline = Box::new(

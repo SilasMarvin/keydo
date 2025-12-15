@@ -207,11 +207,11 @@ impl KeydoServerImpl {
 
                 Ok(false)
             }
-            keydo_core::action::ActionKind::Widget {
-                handler,
-                widget_type: expected_widget,
-                mode: expected_mode,
-            } => {
+            keydo_core::action::ActionKind::Widget { handler, contexts } => {
+                // TODO: When evaluating the TODO in the window.rs for the public interface this is
+                // a prime place to look. This is awkward and we can improve the window api to
+                // reduce the error possibilities here and the general noise
+
                 let Some((widget_id, widget_type)) = local_state.window.focused_widget() else {
                     tracing::error!(
                         "Widget action invoked with no focused widget: {:?}",
@@ -225,7 +225,10 @@ impl KeydoServerImpl {
                     return Ok(true);
                 };
 
-                if *expected_widget != widget_type || *expected_mode != current_mode {
+                if !contexts
+                    .iter()
+                    .any(|ctx| ctx.widget_type == widget_type && ctx.mode == current_mode)
+                {
                     tracing::error!(
                         "Widget action {:?} invoked in wrong context (mode {:?}, widget {:?})",
                         invocation.action,
