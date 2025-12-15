@@ -35,63 +35,85 @@ pub struct ActionMetadata {
     pub category: Option<Tendril>,
 }
 
-pub trait FromCommandArgs: Sized {
-    fn from_command_args(args: &[&str]) -> anyhow::Result<Self>;
+#[derive(Debug, Clone)]
+pub struct ActionArgsHelp {
+    pub usage: Tendril,
+    pub full: Option<Tendril>,
 }
 
-impl FromCommandArgs for () {
-    fn from_command_args(args: &[&str]) -> anyhow::Result<Self> {
-        if args.is_empty() {
+pub trait ActionArgs: Sized + Send + Sync + 'static {
+    fn parse(argv: &[String]) -> anyhow::Result<Self>;
+    fn help() -> ActionArgsHelp;
+}
+
+impl ActionArgs for () {
+    fn parse(argv: &[String]) -> anyhow::Result<Self> {
+        if argv.is_empty() {
             Ok(())
         } else {
             Err(anyhow::anyhow!("This action takes no arguments"))
         }
     }
-}
 
-impl FromCommandArgs for String {
-    fn from_command_args(args: &[&str]) -> anyhow::Result<Self> {
-        Ok(args.join(" "))
+    fn help() -> ActionArgsHelp {
+        ActionArgsHelp { usage: "()".into(), full: None }
     }
 }
 
-macro_rules! impl_from_command_args_for_int {
-    ($($t:ty),* $(,)?) => {
-        $(
-            impl FromCommandArgs for $t {
-                fn from_command_args(args: &[&str]) -> anyhow::Result<Self> {
-                    let [value] = args else {
-                        return Err(anyhow::anyhow!("Expected exactly one argument"));
-                    };
-                    value.parse::<Self>().map_err(|e| anyhow::anyhow!("{e}"))
-                }
+pub fn parse_clap_args<T>(argv: &[String]) -> anyhow::Result<T>
+where
+    T: clap::Parser,
+{
+    // Payload types should generally set `#[command(no_binary_name = true)]` so argv doesn't
+    // need a fake binary name.
+    T::try_parse_from(argv.iter()).map_err(|e| anyhow::anyhow!(e.to_string()))
+}
+
+pub fn clap_args_help<T>() -> ActionArgsHelp
+where
+    T: clap::CommandFactory,
+{
+    let mut command = T::command();
+    command = command.disable_help_subcommand(true);
+    let full = command.render_help().to_string();
+    ActionArgsHelp { usage: "<args>".into(), full: Some(full.into()) }
+}
+
+#[macro_export]
+macro_rules! impl_action_args_clap {
+    ($t:ty) => {
+        impl $crate::action::ActionArgs for $t {
+            fn parse(argv: &[String]) -> anyhow::Result<Self> {
+                $crate::action::parse_clap_args::<Self>(argv)
             }
-        )*
+
+            fn help() -> $crate::action::ActionArgsHelp {
+                $crate::action::clap_args_help::<Self>()
+            }
+        }
     };
 }
 
-impl_from_command_args_for_int!(u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize);
+pub type ActionPayloadParser = fn(&[String]) -> anyhow::Result<PayloadSource>;
 
-pub type ActionPayloadParser = fn(&[&str]) -> anyhow::Result<PayloadSource>;
-
-fn parse_payload_for_action<A: KeydoAction>(args: &[&str]) -> anyhow::Result<PayloadSource> {
+fn parse_payload_for_action<A: KeydoAction>(argv: &[String]) -> anyhow::Result<PayloadSource> {
     if TypeId::of::<A::Payload>() == TypeId::of::<()>() {
-        let _ = A::parse_args(args)?;
+        let _ = A::parse_args(&argv)?;
         return Ok(PayloadSource::Unit);
     }
 
-    let payload = A::parse_args(args)?;
+    let payload = A::parse_args(&argv)?;
     Ok(PayloadSource::Static(Arc::new(payload)))
 }
 
 // TODO: Should title and category be static constants as well?
 pub trait KeydoAction: Send + Sync + 'static {
     const ID: &'static str;
-    type Payload: FromCommandArgs + Send + Sync + 'static;
+    type Payload: ActionArgs + Send + Sync + 'static;
     type Target: Send + Sync + 'static;
 
-    fn parse_args(args: &[&str]) -> anyhow::Result<Self::Payload> {
-        Self::Payload::from_command_args(args)
+    fn parse_args(argv: &[String]) -> anyhow::Result<Self::Payload> {
+        Self::Payload::parse(argv)
     }
 }
 
@@ -196,6 +218,7 @@ pub struct RegisteredAction {
     pub metadata: ActionMetadata,
     pub payload_type: TypeId,
     pub parse_payload: ActionPayloadParser,
+    pub args_help: ActionArgsHelp,
     pub kind: ActionKind,
 }
 
@@ -221,6 +244,7 @@ impl ActionRegistry {
             metadata,
             payload_type: TypeId::of::<A::Payload>(),
             parse_payload: parse_payload_for_action::<A>,
+            args_help: <A::Payload as ActionArgs>::help(),
             kind: ActionKind::Plugin,
         };
         self.actions.insert(id, action);
@@ -244,6 +268,7 @@ impl ActionRegistry {
             metadata,
             payload_type: TypeId::of::<A::Payload>(),
             parse_payload: parse_payload_for_action::<A>,
+            args_help: <A::Payload as ActionArgs>::help(),
             kind: ActionKind::Widget {
                 widget_type: TypeId::of::<<A::Target as WidgetTargetOf>::Widget>(),
                 handler,
@@ -277,20 +302,23 @@ impl ActionRegistry {
             return Ok(None);
         }
 
-        let mut parts = trimmed.split_whitespace();
-        let Some(action_id) = parts.next() else {
+        let argv = shlex::split(trimmed).ok_or_else(|| anyhow::anyhow!("Invalid command line"))?;
+        let Some((action_id, argv)) = argv.split_first() else {
             return Ok(None);
         };
-        let args: Vec<&str> = parts.collect();
 
-        let Some(action_id) = self.find_id(action_id) else {
+        let Some(action_id) = self.find_id(action_id.as_str()) else {
             return Err(anyhow::anyhow!("Unknown action: {action_id}"));
         };
         let Some(registered) = self.get(&action_id) else {
             return Err(anyhow::anyhow!("Action resolved to missing registration: {action_id:?}"));
         };
 
-        let payload = (registered.parse_payload)(&args)?;
+        let payload = (registered.parse_payload)(argv)?;
         Ok(Some(crate::keymap::ActionInvocation { action: action_id, payload }))
+    }
+
+    pub fn args_help(&self, id: &ActionId) -> Option<&ActionArgsHelp> {
+        self.get(id).map(|a| &a.args_help)
     }
 }

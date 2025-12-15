@@ -127,6 +127,8 @@ impl KeydoWidget for CommandPaletteWidget {
             _ => InputResult::NotHandled,
         }
     }
+
+    // TODO: Add cursor method
 }
 
 pub struct CommandPalettePlugin;

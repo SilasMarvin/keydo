@@ -95,6 +95,7 @@ impl FinderPlugin {
         );
 
         ctx.window().set_focus(widget_id);
+        // TODO: Better API for setting mode
         ctx.modes().push_widget_scoped_typed::<FinderMode>(widget_id);
 
         tracing::error!("opened finder widget {widget_id}");
