@@ -331,6 +331,47 @@ impl<'a, M: Mode> KeyBindingBuilder<'a, M> {
     {
         KeyBindingActionBuilder { layer: self.layer, _marker: std::marker::PhantomData }
     }
+
+    pub fn action_with_payload<A, P>(
+        self,
+        payload: P,
+    ) -> KeyBindingActionBuilderWithPayload<'a, M, A>
+    where
+        M: Mode,
+        A: crate::action::KeydoAction,
+        A::Payload: Send + Sync + 'static,
+        A::Target: PushBindingWithPayload<M, A>,
+        P: Into<A::Payload>,
+    {
+        KeyBindingActionBuilderWithPayload {
+            layer: self.layer,
+            payload: PayloadSource::Static(Arc::new(payload.into())),
+            _marker: std::marker::PhantomData,
+        }
+    }
+
+    pub fn action_with_dynamic_payload<A, F, P>(
+        self,
+        f: F,
+    ) -> KeyBindingActionBuilderWithPayload<'a, M, A>
+    where
+        M: Mode,
+        A: crate::action::KeydoAction,
+        A::Payload: Send + Sync + 'static,
+        A::Target: PushBindingWithPayload<M, A>,
+        F: for<'ctx> Fn(&mut KeybindContext<'ctx>) -> P + Send + Sync + 'static,
+        P: Into<A::Payload>,
+    {
+        let payload = PayloadSource::Dynamic(Arc::new(move |ctx| {
+            Arc::new(f(ctx).into()) as Arc<dyn std::any::Any + Send + Sync>
+        }));
+
+        KeyBindingActionBuilderWithPayload {
+            layer: self.layer,
+            payload,
+            _marker: std::marker::PhantomData,
+        }
+    }
 }
 
 pub struct KeyBindingActionBuilder<'a, M: Mode, A: crate::action::KeydoAction<Payload = ()>> {
@@ -350,8 +391,35 @@ where
     }
 }
 
+pub struct KeyBindingActionBuilderWithPayload<'a, M: Mode, A: crate::action::KeydoAction> {
+    layer: &'a mut KeymapLayer,
+    payload: PayloadSource,
+    _marker: std::marker::PhantomData<(M, A)>,
+}
+
+impl<'a, M, A> KeyBindingActionBuilderWithPayload<'a, M, A>
+where
+    M: Mode,
+    A: crate::action::KeydoAction,
+    A::Payload: Send + Sync + 'static,
+    A::Target: PushBindingWithPayload<M, A>,
+{
+    pub fn keys(self, sequence: impl Into<KeySequence>) -> &'a mut KeymapLayer {
+        <A::Target as PushBindingWithPayload<M, A>>::push(
+            self.layer,
+            sequence.into(),
+            self.payload,
+        );
+        self.layer
+    }
+}
+
 pub trait PushBinding<M: Mode, A: crate::action::KeydoAction<Payload = ()>> {
     fn push(layer: &mut KeymapLayer, sequence: KeySequence);
+}
+
+pub trait PushBindingWithPayload<M: Mode, A: crate::action::KeydoAction> {
+    fn push(layer: &mut KeymapLayer, sequence: KeySequence, payload: PayloadSource);
 }
 
 impl<M, A> PushBinding<M, A> for PluginTarget
@@ -360,14 +428,21 @@ where
     A: crate::action::KeydoAction<Payload = (), Target = PluginTarget>,
 {
     fn push(layer: &mut KeymapLayer, sequence: KeySequence) {
+        <Self as PushBindingWithPayload<M, A>>::push(layer, sequence, PayloadSource::Unit);
+    }
+}
+
+impl<M, A> PushBindingWithPayload<M, A> for PluginTarget
+where
+    M: Mode,
+    A: crate::action::KeydoAction<Target = PluginTarget>,
+{
+    fn push(layer: &mut KeymapLayer, sequence: KeySequence, payload: PayloadSource) {
         layer.bindings.push(Binding {
             mode: ModeId::new(M::ID),
             widget_type: std::any::TypeId::of::<M::Widget>(),
             sequence,
-            invocation: ActionInvocation {
-                action: ActionId::new(A::ID),
-                payload: PayloadSource::Unit,
-            },
+            invocation: ActionInvocation { action: ActionId::new(A::ID), payload },
         });
     }
 }
@@ -379,14 +454,22 @@ where
         + WidgetActionIn<M>,
 {
     fn push(layer: &mut KeymapLayer, sequence: KeySequence) {
+        <Self as PushBindingWithPayload<M, A>>::push(layer, sequence, PayloadSource::Unit);
+    }
+}
+
+impl<M, A> PushBindingWithPayload<M, A> for crate::action::WidgetTarget<M::Widget>
+where
+    M: Mode,
+    A: crate::action::KeydoAction<Target = crate::action::WidgetTarget<M::Widget>>
+        + WidgetActionIn<M>,
+{
+    fn push(layer: &mut KeymapLayer, sequence: KeySequence, payload: PayloadSource) {
         layer.bindings.push(Binding {
             mode: ModeId::new(M::ID),
             widget_type: std::any::TypeId::of::<M::Widget>(),
             sequence,
-            invocation: ActionInvocation {
-                action: ActionId::new(A::ID),
-                payload: PayloadSource::Unit,
-            },
+            invocation: ActionInvocation { action: ActionId::new(A::ID), payload },
         });
     }
 }

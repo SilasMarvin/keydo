@@ -1,0 +1,322 @@
+use ahash::AHashMap;
+use tantivy::Index;
+use tantivy::ReloadPolicy;
+use tantivy::Term;
+use tantivy::collector::TopDocs;
+use tantivy::doc;
+use tantivy::query::BoostQuery;
+use tantivy::query::DisjunctionMaxQuery;
+use tantivy::query::FuzzyTermQuery;
+use tantivy::query::Query;
+use tantivy::schema::FAST;
+use tantivy::schema::Field;
+use tantivy::schema::IndexRecordOption;
+use tantivy::schema::STORED;
+use tantivy::schema::Schema;
+use tantivy::schema::TextFieldIndexing;
+use tantivy::schema::TextOptions;
+use tantivy::schema::Value;
+use tantivy::tokenizer::LowerCaser;
+use tantivy::tokenizer::RawTokenizer;
+use tantivy::tokenizer::TextAnalyzer;
+
+use crate::action::registry::RegisteredAction;
+
+const ID_LEN_FIELD_NAME: &str = "id_len";
+const BOOST_ID_RAW_PREFIX: f32 = 25.0;
+const BOOST_ID_RAW_FUZZY: f32 = 8.0;
+const BOOST_ID_TOKEN_PREFIX: f32 = 12.0;
+const BOOST_CONTENT: f32 = 1.0;
+
+pub struct ActionSearchResult<'a> {
+    pub action: &'a RegisteredAction,
+    pub score: f32,
+}
+
+pub struct ActionSearch {
+    pub(crate) reader: tantivy::IndexReader,
+    pub(crate) query_parser: tantivy::query::QueryParser,
+    pub(crate) id_text_field: Field,
+    pub(crate) id_raw_field: Field,
+}
+
+impl ActionSearch {
+    /// Build the in-memory action index and configure scoring.
+    ///
+    /// Fields:
+    /// - `id` / `id_raw` (stored): raw action id (tokenized + raw lowercase).
+    /// - `title`, `description`, `category`, `usage`, `full_help` (stored, indexed).
+    /// - `id_len` (fast + stored): length of the id for a small length bonus.
+    ///
+    /// Scoring priority (handled by dis-max + boosts + tweak_score):
+    /// 1) raw-id prefix (exact prefix) — highest boost.
+    /// 2) raw-id fuzzy — typo tolerance.
+    /// 3) token prefix on tokenized id — catches prefixes like "fi" -> "finder".
+    /// 4) parsed content across text fields.
+    /// Plus: shorter ids get a tiny bonus via `id_len` fast field.
+    pub fn build(
+        actions: &AHashMap<crate::action::ActionId, RegisteredAction>,
+    ) -> anyhow::Result<Self> {
+        let mut schema_builder = Schema::builder();
+        let text_opts = TextOptions::default().set_indexing_options(
+            TextFieldIndexing::default().set_index_option(IndexRecordOption::WithFreqsAndPositions),
+        );
+
+        let id_text_field = schema_builder.add_text_field("id", text_opts.clone().set_stored());
+        let id_raw_field = schema_builder.add_text_field(
+            "id_raw",
+            TextOptions::default()
+                .set_indexing_options(
+                    TextFieldIndexing::default()
+                        .set_tokenizer("id_raw_lower")
+                        .set_index_option(IndexRecordOption::WithFreqsAndPositions),
+                )
+                .set_stored(),
+        );
+        let title_field = schema_builder.add_text_field("title", text_opts.clone().set_stored());
+        let desc_field =
+            schema_builder.add_text_field("description", text_opts.clone().set_stored());
+        let category_field =
+            schema_builder.add_text_field("category", text_opts.clone().set_stored());
+        let usage_field = schema_builder.add_text_field("usage", text_opts.clone().set_stored());
+        let full_help_field =
+            schema_builder.add_text_field("full_help", text_opts.clone().set_stored());
+        let id_len_field = schema_builder.add_u64_field(ID_LEN_FIELD_NAME, FAST | STORED);
+
+        let schema = schema_builder.build();
+        let index = Index::create_in_ram(schema.clone());
+        // Keep action IDs as a single token but normalize to lowercase for case-insensitive prefix
+        // matching and fuzzy queries.
+        index.tokenizers().register(
+            "id_raw_lower",
+            TextAnalyzer::builder(RawTokenizer::default()).filter(LowerCaser).build(),
+        );
+        let mut writer = index.writer(15_000_000)?;
+
+        for action in actions.values() {
+            let title = action.metadata.title.as_deref().unwrap_or("");
+            let description = action.metadata.description.as_deref().unwrap_or("");
+            let category = action.metadata.category.as_deref().unwrap_or("");
+            let usage: &str = action.args_help.usage.as_ref();
+            let full_help: &str = action.args_help.full.as_deref().unwrap_or("");
+
+            writer.add_document(doc!(
+                id_text_field => action.id.0,
+                id_raw_field => action.id.0,
+                id_len_field => action.id.0.len() as u64,
+                title_field => title,
+                desc_field => description,
+                category_field => category,
+                usage_field => usage,
+                full_help_field => full_help,
+            ))?;
+        }
+
+        writer.commit()?;
+
+        let reader = index.reader_builder().reload_policy(ReloadPolicy::Manual).try_into()?;
+        reader.reload()?;
+
+        let mut query_parser = tantivy::query::QueryParser::for_index(
+            &index,
+            vec![
+                title_field,
+                desc_field,
+                category_field,
+                usage_field,
+                full_help_field,
+                id_text_field,
+            ],
+        );
+        query_parser.set_conjunction_by_default();
+        query_parser.set_field_boost(title_field, 2.0);
+        query_parser.set_field_boost(id_text_field, 2.5);
+        query_parser.set_field_boost(category_field, 1.5);
+        // Allow prefix fuzzy matching on ID/text tokens to surface in-token prefixes like "pal".
+        query_parser.set_field_fuzzy(id_text_field, true, 1, true);
+        query_parser.set_field_fuzzy(title_field, true, 1, true);
+        query_parser.set_field_fuzzy(desc_field, false, 2, true);
+        query_parser.set_field_fuzzy(category_field, false, 1, true);
+
+        Ok(ActionSearch { reader, query_parser, id_text_field, id_raw_field })
+    }
+
+    fn build_query(&self, query_l: &str) -> DisjunctionMaxQuery {
+        // Priority encoded in scoring:
+        // 1) Prefix on id_raw (any length), high boost.
+        // 2) Fuzzy on id_raw to allow small typos.
+        // 3) Token-level prefix on id_text to catch tokenized ids (keydo finder).
+        // 4) General parsed content query across title/desc/etc.
+        let mut clauses: Vec<Box<dyn Query>> = Vec::with_capacity(4);
+
+        let id_raw_term = Term::from_field_text(self.id_raw_field, query_l);
+        clauses.push(Box::new(BoostQuery::new(
+            Box::new(FuzzyTermQuery::new_prefix(id_raw_term.clone(), 0, true)),
+            BOOST_ID_RAW_PREFIX,
+        )));
+        clauses.push(Box::new(BoostQuery::new(
+            Box::new(FuzzyTermQuery::new(id_raw_term, 2, true)),
+            BOOST_ID_RAW_FUZZY,
+        )));
+        clauses.push(Box::new(BoostQuery::new(
+            Box::new(FuzzyTermQuery::new_prefix(
+                Term::from_field_text(self.id_text_field, query_l),
+                0,
+                true,
+            )),
+            BOOST_ID_TOKEN_PREFIX,
+        )));
+
+        if let Ok(parsed_content) = self.query_parser.parse_query(query_l) {
+            clauses.push(Box::new(BoostQuery::new(parsed_content, BOOST_CONTENT)));
+        }
+
+        DisjunctionMaxQuery::new(clauses)
+    }
+
+    pub fn search_actions<'a>(
+        &'a self,
+        actions: &'a AHashMap<crate::action::ActionId, RegisteredAction>,
+        query: &str,
+        limit: usize,
+    ) -> anyhow::Result<Vec<ActionSearchResult<'a>>> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let searcher = self.reader.searcher();
+        let limit = limit.max(1);
+        let query_l = query.to_lowercase();
+        let query_dismax = self.build_query(&query_l);
+
+        let top_docs = searcher.search(
+            &query_dismax,
+            &TopDocs::with_limit(limit.max(10)).tweak_score(
+                move |segment: &tantivy::SegmentReader| {
+                    let len_reader = segment
+                        .fast_fields()
+                        .u64(ID_LEN_FIELD_NAME)
+                        .expect("id_len fast field must exist")
+                        .first_or_default_col(0);
+                    move |doc: tantivy::DocId, score: f32| {
+                        // Shorter ids get a tiny bonus to break near-ties deterministically.
+                        let len = len_reader.get_val(doc);
+                        score + 1.0 / (1.0 + len as f32)
+                    }
+                },
+            ),
+        )?;
+
+        let mut results = Vec::with_capacity(top_docs.len());
+
+        for (score, addr) in top_docs {
+            let doc: tantivy::TantivyDocument = searcher.doc(addr)?;
+            let Some(id_value) = doc.get_first(self.id_raw_field) else { continue };
+            let Some(id_text) = id_value.as_str() else { continue };
+
+            if let Some(action) = actions.values().find(|a| a.id.0 == id_text) {
+                results.push(ActionSearchResult { action, score });
+            }
+        }
+
+        results.truncate(limit);
+
+        Ok(results)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::action::ActionRegistry;
+    use crate::action::ActionRegistryBuilder;
+    use crate::action::KeydoAction;
+    use crate::action::PluginTarget;
+
+    struct ActFinder;
+    impl KeydoAction for ActFinder {
+        const ID: &'static str = "keydo_finder.open";
+        const TITLE: &'static str = "Open Finder";
+        const DESCRIPTION: &'static str = "Open the finder panel";
+        const CATEGORY: &'static str = "navigation";
+        type Payload = ();
+        type Target = PluginTarget;
+    }
+    struct ActCommand;
+    impl KeydoAction for ActCommand {
+        const ID: &'static str = "keydo_command_palette.open";
+        const TITLE: &'static str = "Open Command Palette";
+        const DESCRIPTION: &'static str = "Open the command palette";
+        const CATEGORY: &'static str = "navigation";
+        type Payload = ();
+        type Target = PluginTarget;
+    }
+    struct ActMove;
+    impl KeydoAction for ActMove {
+        const ID: &'static str = "simple_movement.move_line_down";
+        const TITLE: &'static str = "Move Line Down";
+        const DESCRIPTION: &'static str = "Move the cursor down one line";
+        const CATEGORY: &'static str = "navigation";
+        type Payload = ();
+        type Target = PluginTarget;
+    }
+    fn registry() -> ActionRegistry {
+        let mut builder = ActionRegistryBuilder::new();
+        builder.register_plugin_action::<ActFinder>().unwrap();
+        builder.register_plugin_action::<ActCommand>().unwrap();
+        builder.register_plugin_action::<ActMove>().unwrap();
+        builder.finish().unwrap()
+    }
+
+    fn top_id<'a>(registry: &'a crate::action::ActionRegistry, query: &str) -> Option<&'a str> {
+        match registry.search_actions(query, 1) {
+            Ok(mut r) => r.pop().map(|r| r.action.id.0),
+            Err(e) => {
+                eprintln!("search error for '{query}': {e}");
+                None
+            }
+        }
+    }
+
+    #[test]
+    fn prefix_matches_raw_id() {
+        let reg = registry();
+        let res_fi = reg.search_actions("keydo_fi", 3).unwrap();
+        println!(
+            "keydo_fi results: {:?}",
+            res_fi.iter().map(|r| (r.action.id.0, r.score)).collect::<Vec<_>>()
+        );
+        assert_eq!(res_fi.first().map(|r| r.action.id.0), Some("keydo_finder.open"));
+        assert_eq!(top_id(&reg, "keydo_"), Some("keydo_finder.open"));
+        assert_eq!(top_id(&reg, "k"), Some("keydo_finder.open"));
+    }
+
+    #[test]
+    fn fuzzy_matches_raw_id() {
+        let reg = registry();
+        assert_eq!(top_id(&reg, "keydo_finde"), Some("keydo_finder.open"));
+    }
+
+    #[test]
+    fn content_matches_still_work() {
+        let reg = registry();
+        assert_eq!(top_id(&reg, "find"), Some("keydo_finder.open"));
+    }
+
+    #[test]
+    fn short_prefix_prefers_finder() {
+        let reg = registry();
+        let results = reg.search_actions("fi", 3).unwrap();
+        println!(
+            "fi results: {:?}",
+            results.iter().map(|r| (r.action.id.0, r.score)).collect::<Vec<_>>()
+        );
+        assert_eq!(results.first().map(|r| r.action.id.0), Some("keydo_finder.open"));
+    }
+
+    #[test]
+    fn empty_query_returns_none() {
+        let reg = registry();
+        assert!(reg.search_actions("", 5).unwrap().is_empty());
+        assert!(reg.search_actions("   ", 5).unwrap().is_empty());
+    }
+}

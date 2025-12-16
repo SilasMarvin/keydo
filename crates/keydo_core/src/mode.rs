@@ -28,8 +28,8 @@ impl From<&'static str> for ModeId {
 pub trait Mode: Send + Sync + 'static {
     const ID: &'static str;
     type Widget: KeydoWidget;
-    const TITLE: Option<&'static str> = None;
-    const DESCRIPTION: Option<&'static str> = None;
+    const TITLE: &'static str;
+    const DESCRIPTION: &'static str;
 }
 
 #[derive(Debug, Clone)]

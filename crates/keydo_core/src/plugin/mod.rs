@@ -8,7 +8,7 @@ use std::marker::PhantomData;
 use ahash::HashMap;
 
 use crate::action::ActionId;
-use crate::action::ActionRegistry;
+use crate::action::ActionRegistryBuilder;
 use crate::action::KeydoAction;
 use crate::action::PluginAction;
 use crate::action::WidgetActionContext;
@@ -133,7 +133,7 @@ where
 /// Manages event subscriptions for a specific Plugin type `P`.
 pub struct PluginRegistrar<'a, P> {
     settings: &'a GlobalSettings,
-    pub(crate) actions: &'a mut ActionRegistry,
+    pub(crate) actions: &'a mut ActionRegistryBuilder,
     keymaps: &'a mut KeymapRegistry,
     pub listeners: HashMap<
         TypeId,
@@ -161,7 +161,7 @@ pub struct PluginRegistrar<'a, P> {
 impl<'a, P: Plugin> PluginRegistrar<'a, P> {
     pub fn new(
         settings: &'a GlobalSettings,
-        actions: &'a mut ActionRegistry,
+        actions: &'a mut ActionRegistryBuilder,
         keymaps: &'a mut KeymapRegistry,
     ) -> Self {
         Self {

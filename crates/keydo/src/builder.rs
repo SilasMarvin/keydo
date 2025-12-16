@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use keydo_core::action::ActionRegistry;
+use keydo_core::action::ActionRegistryBuilder;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
@@ -16,7 +16,7 @@ use crate::PluginSetupSnafu;
 pub struct KeydoBuilder {
     plugins: Vec<Box<dyn RunnablePlugin>>,
     settings: Arc<GlobalSettings>,
-    actions: ActionRegistry,
+    actions: ActionRegistryBuilder,
     keymaps: KeymapRegistry,
 }
 
@@ -25,21 +25,23 @@ impl KeydoBuilder {
         Self {
             plugins: Vec::new(),
             settings: Arc::new(settings),
-            actions: ActionRegistry::new(),
+            actions: ActionRegistryBuilder::new(),
             keymaps: KeymapRegistry::new(),
         }
     }
 
     pub fn build(self) -> Keydo {
+        let actions = self.actions.finish().expect("failed to build action search index");
+
         Keydo {
             plugins: self.plugins,
             settings: self.settings,
-            actions: Arc::new(self.actions),
+            actions: Arc::new(actions),
             keymaps: Arc::new(self.keymaps),
         }
     }
 
-    pub fn actions_mut(&mut self) -> &mut ActionRegistry {
+    pub fn actions_mut(&mut self) -> &mut ActionRegistryBuilder {
         &mut self.actions
     }
 

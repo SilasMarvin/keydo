@@ -47,18 +47,18 @@ impl EditorMovement for NoopEditorMovement {
 }
 
 pub struct Editor {
-    buffer: Arc<RwLock<crate::buffer::Buffer>>,
-    movement: Box<dyn EditorMovement>,
-    state: RwLock<EditorState>,
-    selection: Selection,
+    pub buffer: Arc<RwLock<crate::buffer::Buffer>>,
+    pub movement: Box<dyn EditorMovement>,
+    pub state: RwLock<EditorState>,
+    pub selection: Selection,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct EditorState {
-    scroll: Position, // (col_offset, row_offset)
-    last_area: Option<Rect>,
-    tab_size: u16,
-    scrolloff: u16,
+pub struct EditorState {
+    pub scroll: Position, // (col_offset, row_offset)
+    pub last_area: Option<Rect>,
+    pub tab_size: u16,
+    pub scrolloff: u16,
 }
 
 impl Editor {
@@ -159,7 +159,12 @@ impl Editor {
 }
 
 impl KeydoWidget for Editor {
-    fn render(&self, area: Rect, buf: &mut ratatui::buffer::Buffer, ctx: &mut WidgetRenderContext) {
+    fn render(
+        &mut self,
+        area: Rect,
+        buf: &mut ratatui::buffer::Buffer,
+        ctx: &mut WidgetRenderContext,
+    ) {
         // TODO: Can we use the more established primatives in keydo_core from graphemes or
         // line_endings
 
@@ -325,7 +330,7 @@ impl KeydoWidget for Editor {
     }
 }
 
-fn apply_transaction(doc: &mut ropey::Rope, selection: &mut Selection, txn: Transaction) {
+pub fn apply_transaction(doc: &mut ropey::Rope, selection: &mut Selection, txn: Transaction) {
     let _ = txn.apply(doc);
     if let Some(new_selection) = txn.selection() {
         *selection = new_selection.clone();

@@ -4,6 +4,7 @@ use cursor::Cursor;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
+use crate::action::ActionRegistry;
 use crate::buffer::BufferMap;
 use crate::event::EventContext;
 use crate::event::KeydoEvent;
@@ -30,6 +31,7 @@ pub struct WidgetEventContext<'a> {
     pub(crate) commands: &'a mut Vec<WindowCommand>,
     pub(crate) events: &'a mut EventContext,
     pub settings: &'a GlobalSettings,
+    pub actions: &'a ActionRegistry,
 }
 
 impl<'a> WidgetEventContext<'a> {
@@ -39,8 +41,9 @@ impl<'a> WidgetEventContext<'a> {
         commands: &'a mut Vec<WindowCommand>,
         settings: &'a GlobalSettings,
         events: &'a mut EventContext,
+        actions: &'a ActionRegistry,
     ) -> Self {
-        Self { buffers, snapshot, commands, settings, events }
+        Self { buffers, snapshot, commands, settings, events, actions }
     }
 
     pub fn window(&mut self) -> StagedWindowOps<'_> {
@@ -124,7 +127,7 @@ pub struct FloatingWidget {
 }
 
 pub trait KeydoWidget: Any + Send + Sync + 'static {
-    fn render(&self, area: Rect, buf: &mut Buffer, ctx: &mut WidgetRenderContext);
+    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut WidgetRenderContext);
 
     fn is_focusable(&self) -> bool {
         false

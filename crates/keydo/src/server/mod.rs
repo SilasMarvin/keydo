@@ -137,6 +137,7 @@ impl KeydoServerImpl {
                 &mut buffers,
                 self.settings.as_ref(),
                 event_ctx,
+                self.actions.as_ref(),
             );
             for plugin in self.plugins.lock().iter_mut() {
                 plugin.handle_event(event.event_type, &*event.payload, &mut plugin_ctx)?;
@@ -148,6 +149,7 @@ impl KeydoServerImpl {
             &mut buffers,
             self.settings.as_ref(),
             event_ctx,
+            self.actions.as_ref(),
         )?;
 
         Ok(())
@@ -193,6 +195,7 @@ impl KeydoServerImpl {
                     &mut buffers,
                     self.settings.as_ref(),
                     event_ctx,
+                    self.actions.as_ref(),
                 );
 
                 for plugin in self.plugins.lock().iter_mut() {
@@ -244,6 +247,7 @@ impl KeydoServerImpl {
                     &mut commands,
                     self.settings.as_ref(),
                     event_ctx,
+                    self.actions.as_ref(),
                 );
 
                 let Some(widget) = local_state.window.get_keydo_widget_mut(active.id) else {

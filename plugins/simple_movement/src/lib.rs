@@ -1,9 +1,7 @@
 use crossterm::event::KeyCode;
 use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
-use ropey::RopeSlice;
-
-use keydo_core::line_ending;
+use keydo_core::plugin::Plugin;
 use keydo_core::term::TerminalInput;
 use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::editor::Editor;
@@ -12,12 +10,20 @@ use keydo_core::tui::widget::editor::movement::EditorMovementFactory;
 use keydo_core::tui::widget::editor::movement::EditorView;
 use keydo_core::{graphemes, selection::Selection};
 
+use crate::actions::MoveLineDown;
+use crate::actions::move_line_down;
+use crate::utils::move_vert;
+
+pub mod actions;
+mod utils;
+
 pub struct EditorNormal;
 
 impl Mode for EditorNormal {
     const ID: &'static str = "simple_movement.editor.normal";
     type Widget = Editor;
-    const TITLE: Option<&'static str> = Some("Editor Normal");
+    const TITLE: &'static str = "Editor Normal";
+    const DESCRIPTION: &'static str = "Default editing mode with simple cursor movement.";
 }
 
 pub struct SimpleMovementFactory;
@@ -53,25 +59,15 @@ impl EditorMovement for SimpleMovement {
     }
 }
 
-fn move_vert(doc: RopeSlice<'_>, cursor: usize, delta: isize) -> Selection {
-    let line = doc.char_to_line(cursor);
+pub struct SimpleMovementPlugin;
 
-    let target_line = if delta < 0 {
-        if line == 0 {
-            return Selection::point(cursor);
-        }
-        line - 1
-    } else {
-        let last_line = doc.len_lines().saturating_sub(1);
-        if line >= last_line {
-            return Selection::point(cursor);
-        }
-        line + 1
-    };
+impl Plugin for SimpleMovementPlugin {
+    fn setup(
+        &mut self,
+        registrar: &mut keydo_core::plugin::PluginRegistrar<'_, Self>,
+    ) -> keydo_core::plugin::PluginResult {
+        registrar.widget_action::<MoveLineDown>().in_mode::<EditorNormal>().call(move_line_down)?;
 
-    let col = cursor - doc.line_to_char(line);
-    let target_start = doc.line_to_char(target_line);
-    let target_end = line_ending::line_end_char_index(&doc, target_line);
-    let target_len = target_end.saturating_sub(target_start);
-    Selection::point(target_start + col.min(target_len))
+        Ok(())
+    }
 }

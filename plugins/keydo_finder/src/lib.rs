@@ -25,14 +25,17 @@ pub struct FinderMode;
 impl Mode for FinderMode {
     const ID: &'static str = FINDER_MODE;
     type Widget = FinderWidget;
-    const TITLE: Option<&'static str> = Some("Finder");
+    const TITLE: &'static str = "Finder";
+    const DESCRIPTION: &'static str = "Modal context for the finder widget.";
 }
 
 pub struct OpenFinder;
 
 impl KeydoAction for OpenFinder {
     const ID: &'static str = "keydo_finder.open";
-    const TITLE: Option<&'static str> = Some("Open Finder");
+    const TITLE: &'static str = "Open Finder";
+    const DESCRIPTION: &'static str = "Open the finder widget.";
+    const CATEGORY: &'static str = "Finder";
     type Payload = ();
     type Target = PluginTarget;
 }
@@ -41,7 +44,9 @@ pub struct AcceptFinder;
 
 impl KeydoAction for AcceptFinder {
     const ID: &'static str = "keydo_finder.accept";
-    const TITLE: Option<&'static str> = Some("Accept Finder");
+    const TITLE: &'static str = "Accept Finder";
+    const DESCRIPTION: &'static str = "Accept the current finder selection and close.";
+    const CATEGORY: &'static str = "Finder";
     type Payload = ();
     type Target = WidgetTarget<FinderWidget>;
 }
@@ -52,7 +57,7 @@ impl WidgetActionIn<FinderMode> for AcceptFinder {}
 pub struct FinderWidget;
 
 impl KeydoWidget for FinderWidget {
-    fn render(&self, area: Rect, buf: &mut Buffer, _ctx: &mut WidgetRenderContext) {
+    fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &mut WidgetRenderContext) {
         Paragraph::new("Finder (stub) — press Enter to close").render(area, buf);
     }
 
@@ -103,7 +108,10 @@ impl FinderPlugin {
 impl Plugin for FinderPlugin {
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
         registrar.action::<OpenFinder>().call(Self::open)?;
-        registrar.widget_action::<AcceptFinder>().in_mode::<FinderMode>().call(FinderWidget::accept)?;
+        registrar
+            .widget_action::<AcceptFinder>()
+            .in_mode::<FinderMode>()
+            .call(FinderWidget::accept)?;
 
         let layer = registrar.keymaps_mut().push_layer(LayerId::new("keydo_finder.defaults"), 10);
         layer.bind::<FinderMode>().action::<AcceptFinder>().keys("Enter");

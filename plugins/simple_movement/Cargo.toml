@@ -8,3 +8,4 @@ keydo_core = { path = "../../crates/keydo_core" }
 
 crossterm = "0.29.0"
 ropey = "1.6.1"
+clap = "4.5.53"

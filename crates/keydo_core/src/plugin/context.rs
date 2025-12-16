@@ -1,3 +1,4 @@
+use crate::action::ActionRegistry;
 use crate::buffer::BufferMap;
 use crate::event::EventContext;
 use crate::event::KeydoEvent;
@@ -16,6 +17,7 @@ pub struct PluginContext<'a> {
     pub settings: &'a GlobalSettings,
     pub(crate) events: &'a mut EventContext,
     pub(crate) window: &'a mut Window,
+    pub actions: &'a ActionRegistry,
 }
 
 impl<'a> PluginContext<'a> {
@@ -24,8 +26,9 @@ impl<'a> PluginContext<'a> {
         buffers: &'a mut BufferMap,
         settings: &'a GlobalSettings,
         events: &'a mut EventContext,
+        actions: &'a ActionRegistry,
     ) -> Self {
-        Self { buffers, settings, events, window }
+        Self { buffers, settings, events, window, actions }
     }
 
     pub fn window(&mut self) -> ImmediateWindowOps<'_> {

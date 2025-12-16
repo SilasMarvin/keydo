@@ -144,10 +144,12 @@ impl Window {
         buffers: &mut BufferMap,
         settings: &GlobalSettings,
         events: &mut EventContext,
+        actions: &crate::action::ActionRegistry,
     ) -> PluginResult {
         let snapshot = WindowSnapshot::new(self);
         let mut commands = Vec::new();
-        let mut ctx = WidgetEventContext::new(buffers, snapshot, &mut commands, settings, events);
+        let mut ctx =
+            WidgetEventContext::new(buffers, snapshot, &mut commands, settings, events, actions);
 
         if event.event_type == TypeId::of::<TerminalEvent>() {
             if let Some(term_event) = event.payload.downcast_ref::<crossterm::event::Event>() {
@@ -533,9 +535,9 @@ impl Window {
         let mut remaining_area = area;
         self.widget_rects.clear();
 
-        let mut render_queue: Vec<(&Box<dyn KeydoWidget>, Rect, WidgetId)> = vec![];
+        let mut render_queue: Vec<(&mut Box<dyn KeydoWidget>, Rect, WidgetId)> = vec![];
 
-        for (id, item) in self.docked_widgets.iter() {
+        for (id, item) in self.docked_widgets.iter_mut() {
             let (target_area, new_remaining) = match item.position {
                 DockPosition::Top => {
                     let chunks = Layout::default()
@@ -568,7 +570,7 @@ impl Window {
             };
 
             remaining_area = new_remaining;
-            render_queue.push((&item.widget, target_area, *id));
+            render_queue.push((&mut item.widget, target_area, *id));
         }
 
         for (widget, rect, id) in render_queue {
@@ -576,7 +578,7 @@ impl Window {
             self.widget_rects.insert(id, rect);
         }
 
-        if let Some((id, main_widget)) = &self.main_widget {
+        if let Some((id, main_widget)) = &mut self.main_widget {
             main_widget.render(remaining_area, buffer, &mut ctx);
             self.widget_rects.insert(*id, remaining_area);
         } else {
@@ -588,7 +590,7 @@ impl Window {
         floating_ids.sort_by_key(|(_, z_index)| *z_index);
 
         for (id, _) in floating_ids {
-            let fw = self.floating_widgets.get(&id).expect("id came from map");
+            let fw = self.floating_widgets.get_mut(&id).expect("id came from map");
             let rect = (fw.area_calc)(area);
             Clear.render(rect, buffer);
             fw.widget.render(rect, buffer, &mut ctx);
