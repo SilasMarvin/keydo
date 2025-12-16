@@ -12,7 +12,7 @@ use crate::term::InputResult;
 use crate::term::TerminalInput;
 use crate::transaction::Transaction;
 use crate::tui::widget::KeydoWidget;
-use crate::tui::widget::WidgetEventContext;
+use crate::tui::widget::WidgetInputContext;
 use crate::tui::widget::WidgetRenderContext;
 use crate::tui::widget::cursor::Cursor;
 use crate::tui::widget::cursor::CursorStyle;
@@ -296,7 +296,7 @@ impl KeydoWidget for Editor {
         )
     }
 
-    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut WidgetEventContext) -> InputResult {
+    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut WidgetInputContext) -> InputResult {
         let mut buffer_guard = self.buffer.write();
         let txn = {
             let doc = buffer_guard.rope.slice(..);

@@ -185,42 +185,42 @@ pub struct Binding {
 #[derive(Debug, Clone)]
 pub struct ActionInvocation {
     pub action: ActionId,
-    pub payload: PayloadSource,
+    pub params: ParamsSource,
 }
 
 #[derive(Clone)]
-pub enum PayloadSource {
+pub enum ParamsSource {
     Unit,
     Static(Arc<dyn std::any::Any + Send + Sync>),
     Dynamic(
         Arc<
-            dyn for<'a> Fn(&mut KeybindContext<'a>) -> Arc<dyn std::any::Any + Send + Sync>
+            dyn for<'a> Fn(&mut KeybindExecutionContext<'a>) -> Arc<dyn std::any::Any + Send + Sync>
                 + Send
                 + Sync,
         >,
     ),
 }
 
-impl PayloadSource {
+impl ParamsSource {
     pub fn static_value<T: Send + Sync + 'static>(value: T) -> Self {
         Self::Static(Arc::new(value))
     }
 }
 
-impl std::fmt::Debug for PayloadSource {
+impl std::fmt::Debug for ParamsSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unit => f.write_str("PayloadSource::Unit"),
-            Self::Static(_) => f.write_str("PayloadSource::Static(..)"),
-            Self::Dynamic(_) => f.write_str("PayloadSource::Dynamic(..)"),
+            Self::Unit => f.write_str("ParamsSource::Unit"),
+            Self::Static(_) => f.write_str("ParamsSource::Static(..)"),
+            Self::Dynamic(_) => f.write_str("ParamsSource::Dynamic(..)"),
         }
     }
 }
 
-impl PayloadSource {
+impl ParamsSource {
     pub fn evaluate<'a>(
         &self,
-        ctx: &mut KeybindContext<'a>,
+        ctx: &mut KeybindExecutionContext<'a>,
     ) -> Arc<dyn std::any::Any + Send + Sync> {
         match self {
             Self::Unit => Arc::new(()),
@@ -230,14 +230,14 @@ impl PayloadSource {
     }
 }
 
-pub struct KeybindContext<'a> {
+pub struct KeybindExecutionContext<'a> {
     pub buffers: &'a mut crate::buffer::BufferMap,
     pub settings: &'a crate::settings::GlobalSettings,
     pub(crate) events: &'a mut crate::event::EventContext,
     pub(crate) window: &'a mut crate::window::Window,
 }
 
-impl<'a> KeybindContext<'a> {
+impl<'a> KeybindExecutionContext<'a> {
     pub fn new(
         window: &'a mut crate::window::Window,
         buffers: &'a mut crate::buffer::BufferMap,
@@ -327,7 +327,7 @@ impl<'a, M: Mode> KeyBindingBuilder<'a, M> {
     pub fn action<A>(self) -> KeyBindingActionBuilder<'a, M, A>
     where
         A::Target: PushBinding<M, A>,
-        A: crate::action::KeydoAction<Payload = ()>,
+        A: crate::action::KeydoAction<Params = ()>,
     {
         KeyBindingActionBuilder { layer: self.layer, _marker: std::marker::PhantomData }
     }
@@ -339,13 +339,13 @@ impl<'a, M: Mode> KeyBindingBuilder<'a, M> {
     where
         M: Mode,
         A: crate::action::KeydoAction,
-        A::Payload: Send + Sync + 'static,
+        A::Params: Send + Sync + 'static,
         A::Target: PushBindingWithPayload<M, A>,
-        P: Into<A::Payload>,
+        P: Into<A::Params>,
     {
         KeyBindingActionBuilderWithPayload {
             layer: self.layer,
-            payload: PayloadSource::Static(Arc::new(payload.into())),
+            payload: ParamsSource::Static(Arc::new(payload.into())),
             _marker: std::marker::PhantomData,
         }
     }
@@ -357,12 +357,12 @@ impl<'a, M: Mode> KeyBindingBuilder<'a, M> {
     where
         M: Mode,
         A: crate::action::KeydoAction,
-        A::Payload: Send + Sync + 'static,
+        A::Params: Send + Sync + 'static,
         A::Target: PushBindingWithPayload<M, A>,
-        F: for<'ctx> Fn(&mut KeybindContext<'ctx>) -> P + Send + Sync + 'static,
-        P: Into<A::Payload>,
+        F: for<'ctx> Fn(&mut KeybindExecutionContext<'ctx>) -> P + Send + Sync + 'static,
+        P: Into<A::Params>,
     {
-        let payload = PayloadSource::Dynamic(Arc::new(move |ctx| {
+        let payload = ParamsSource::Dynamic(Arc::new(move |ctx| {
             Arc::new(f(ctx).into()) as Arc<dyn std::any::Any + Send + Sync>
         }));
 
@@ -374,7 +374,7 @@ impl<'a, M: Mode> KeyBindingBuilder<'a, M> {
     }
 }
 
-pub struct KeyBindingActionBuilder<'a, M: Mode, A: crate::action::KeydoAction<Payload = ()>> {
+pub struct KeyBindingActionBuilder<'a, M: Mode, A: crate::action::KeydoAction<Params = ()>> {
     layer: &'a mut KeymapLayer,
     _marker: std::marker::PhantomData<(M, A)>,
 }
@@ -383,7 +383,7 @@ impl<'a, M, A> KeyBindingActionBuilder<'a, M, A>
 where
     M: Mode,
     A::Target: PushBinding<M, A>,
-    A: crate::action::KeydoAction<Payload = ()>,
+    A: crate::action::KeydoAction<Params = ()>,
 {
     pub fn keys(self, sequence: impl Into<KeySequence>) -> &'a mut KeymapLayer {
         <A::Target as PushBinding<M, A>>::push(self.layer, sequence.into());
@@ -393,7 +393,7 @@ where
 
 pub struct KeyBindingActionBuilderWithPayload<'a, M: Mode, A: crate::action::KeydoAction> {
     layer: &'a mut KeymapLayer,
-    payload: PayloadSource,
+    payload: ParamsSource,
     _marker: std::marker::PhantomData<(M, A)>,
 }
 
@@ -401,7 +401,7 @@ impl<'a, M, A> KeyBindingActionBuilderWithPayload<'a, M, A>
 where
     M: Mode,
     A: crate::action::KeydoAction,
-    A::Payload: Send + Sync + 'static,
+    A::Params: Send + Sync + 'static,
     A::Target: PushBindingWithPayload<M, A>,
 {
     pub fn keys(self, sequence: impl Into<KeySequence>) -> &'a mut KeymapLayer {
@@ -414,21 +414,21 @@ where
     }
 }
 
-pub trait PushBinding<M: Mode, A: crate::action::KeydoAction<Payload = ()>> {
+pub trait PushBinding<M: Mode, A: crate::action::KeydoAction<Params = ()>> {
     fn push(layer: &mut KeymapLayer, sequence: KeySequence);
 }
 
 pub trait PushBindingWithPayload<M: Mode, A: crate::action::KeydoAction> {
-    fn push(layer: &mut KeymapLayer, sequence: KeySequence, payload: PayloadSource);
+    fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource);
 }
 
 impl<M, A> PushBinding<M, A> for PluginTarget
 where
     M: Mode,
-    A: crate::action::KeydoAction<Payload = (), Target = PluginTarget>,
+    A: crate::action::KeydoAction<Params = (), Target = PluginTarget>,
 {
     fn push(layer: &mut KeymapLayer, sequence: KeySequence) {
-        <Self as PushBindingWithPayload<M, A>>::push(layer, sequence, PayloadSource::Unit);
+        <Self as PushBindingWithPayload<M, A>>::push(layer, sequence, ParamsSource::Unit);
     }
 }
 
@@ -437,12 +437,12 @@ where
     M: Mode,
     A: crate::action::KeydoAction<Target = PluginTarget>,
 {
-    fn push(layer: &mut KeymapLayer, sequence: KeySequence, payload: PayloadSource) {
+    fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource) {
         layer.bindings.push(Binding {
             mode: ModeId::new(M::ID),
             widget_type: std::any::TypeId::of::<M::Widget>(),
             sequence,
-            invocation: ActionInvocation { action: ActionId::new(A::ID), payload },
+            invocation: ActionInvocation { action: ActionId::new(A::ID), params },
         });
     }
 }
@@ -450,11 +450,11 @@ where
 impl<M, A> PushBinding<M, A> for crate::action::WidgetTarget<M::Widget>
 where
     M: Mode,
-    A: crate::action::KeydoAction<Payload = (), Target = crate::action::WidgetTarget<M::Widget>>
+    A: crate::action::KeydoAction<Params = (), Target = crate::action::WidgetTarget<M::Widget>>
         + WidgetActionIn<M>,
 {
     fn push(layer: &mut KeymapLayer, sequence: KeySequence) {
-        <Self as PushBindingWithPayload<M, A>>::push(layer, sequence, PayloadSource::Unit);
+        <Self as PushBindingWithPayload<M, A>>::push(layer, sequence, ParamsSource::Unit);
     }
 }
 
@@ -464,12 +464,12 @@ where
     A: crate::action::KeydoAction<Target = crate::action::WidgetTarget<M::Widget>>
         + WidgetActionIn<M>,
 {
-    fn push(layer: &mut KeymapLayer, sequence: KeySequence, payload: PayloadSource) {
+    fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource) {
         layer.bindings.push(Binding {
             mode: ModeId::new(M::ID),
             widget_type: std::any::TypeId::of::<M::Widget>(),
             sequence,
-            invocation: ActionInvocation { action: ActionId::new(A::ID), payload },
+            invocation: ActionInvocation { action: ActionId::new(A::ID), params },
         });
     }
 }

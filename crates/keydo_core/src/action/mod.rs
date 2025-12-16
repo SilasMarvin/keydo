@@ -3,18 +3,18 @@ pub use errors::KeymapValidationError;
 pub use errors::RegisterActionError;
 pub use metadata::ActionId;
 pub use metadata::ActionMetadata;
-pub use metadata::parse_payload_for_action;
+pub use metadata::parse_params_for_action;
 pub use registry::ActionKind;
 pub use registry::ActionRegistry;
 pub use registry::ActionRegistryBuilder;
 pub use registry::RegisteredAction;
-pub use registry::WidgetActionContext;
+pub use registry::WidgetActionBinding;
 pub use registry::WidgetActionHandler;
 pub use search::ActionSearchResult;
 
 use crate::Tendril;
 use crate::event::KeydoEvent;
-use crate::keymap::PayloadSource;
+use crate::keymap::ParamsSource;
 use crate::mode::Mode;
 
 mod errors;
@@ -23,17 +23,17 @@ mod registry;
 mod search;
 
 #[derive(Debug, Clone)]
-pub struct ActionArgsHelp {
+pub struct ActionParamsHelp {
     pub usage: Tendril,
     pub full: Option<Tendril>,
 }
 
-pub trait ActionArgsTrait: Sized + Send + Sync + 'static {
+pub trait ActionParams: Sized + Send + Sync + 'static {
     fn parse(argv: &[String]) -> anyhow::Result<Self>;
-    fn help() -> ActionArgsHelp;
+    fn help() -> ActionParamsHelp;
 }
 
-impl ActionArgsTrait for () {
+impl ActionParams for () {
     fn parse(argv: &[String]) -> anyhow::Result<Self> {
         if argv.is_empty() {
             Ok(())
@@ -42,35 +42,36 @@ impl ActionArgsTrait for () {
         }
     }
 
-    fn help() -> ActionArgsHelp {
-        ActionArgsHelp { usage: "()".into(), full: None }
+    fn help() -> ActionParamsHelp {
+        ActionParamsHelp { usage: "()".into(), full: None }
     }
 }
 
-pub struct ActionArgs<T: Parser + Send + Sync + 'static> {
-    pub args: T,
+/// Parsed, strongly-typed parameters for an action (typically from clap).
+pub struct ParsedActionParams<T: Parser + Send + Sync + 'static> {
+    pub params: T,
 }
 
-impl<T: Parser + Send + Sync + 'static> ActionArgs<T> {
-    pub fn new(args: T) -> Self {
-        Self { args }
+impl<T: Parser + Send + Sync + 'static> ParsedActionParams<T> {
+    pub fn new(params: T) -> Self {
+        Self { params }
     }
 }
 
-impl<T: Parser + Send + Sync + 'static> From<T> for ActionArgs<T> {
-    fn from(args: T) -> Self {
-        Self { args }
+impl<T: Parser + Send + Sync + 'static> From<T> for ParsedActionParams<T> {
+    fn from(params: T) -> Self {
+        Self { params }
     }
 }
 
-impl<T: Parser + Send + Sync + 'static> ActionArgsTrait for ActionArgs<T> {
+impl<T: Parser + Send + Sync + 'static> ActionParams for ParsedActionParams<T> {
     fn parse(argv: &[String]) -> anyhow::Result<Self> {
         T::try_parse_from(argv.iter())
-            .map(ActionArgs::new)
+            .map(ParsedActionParams::new)
             .map_err(|e| anyhow::anyhow!(e.to_string()))
     }
 
-    fn help() -> ActionArgsHelp {
+    fn help() -> ActionParamsHelp {
         let mut command = T::command();
         command = command.disable_help_subcommand(true);
         let raw_usage = command.render_usage().to_string();
@@ -81,26 +82,11 @@ impl<T: Parser + Send + Sync + 'static> ActionArgsTrait for ActionArgs<T> {
             .unwrap_or_else(|| raw_usage.as_str().trim())
             .to_string();
         let full = command.render_help().to_string();
-        ActionArgsHelp { usage: usage.into(), full: Some(full.into()) }
+        ActionParamsHelp { usage: usage.into(), full: Some(full.into()) }
     }
 }
 
-#[macro_export]
-macro_rules! impl_action_args_clap {
-    ($t:ty) => {
-        impl $crate::action::ActionArgs for $t {
-            fn parse(argv: &[String]) -> anyhow::Result<Self> {
-                $crate::action::parse_clap_args::<Self>(argv)
-            }
-
-            fn help() -> $crate::action::ActionArgsHelp {
-                $crate::action::clap_args_help::<Self>()
-            }
-        }
-    };
-}
-
-pub type ActionPayloadParser = fn(&[String]) -> anyhow::Result<PayloadSource>;
+pub type ActionParamsParser = fn(&[String]) -> anyhow::Result<ParamsSource>;
 
 // Metadata for actions is provided via associated constants to keep registration boilerplate small.
 //
@@ -110,11 +96,11 @@ pub trait KeydoAction: Send + Sync + 'static {
     const TITLE: &'static str;
     const DESCRIPTION: &'static str;
     const CATEGORY: &'static str;
-    type Payload: ActionArgsTrait + Send + Sync + 'static;
+    type Params: ActionParams + Send + Sync + 'static;
     type Target: Send + Sync + 'static;
 
-    fn parse_args(argv: &[String]) -> anyhow::Result<Self::Payload> {
-        Self::Payload::parse(argv)
+    fn parse_args(argv: &[String]) -> anyhow::Result<Self::Params> {
+        Self::Params::parse(argv)
     }
 }
 

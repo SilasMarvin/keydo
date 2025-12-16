@@ -238,7 +238,7 @@ mod tests {
         const TITLE: &'static str = "Open Finder";
         const DESCRIPTION: &'static str = "Open the finder panel";
         const CATEGORY: &'static str = "navigation";
-        type Payload = ();
+        type Params = ();
         type Target = PluginTarget;
     }
     struct ActCommand;
@@ -247,7 +247,7 @@ mod tests {
         const TITLE: &'static str = "Open Command Palette";
         const DESCRIPTION: &'static str = "Open the command palette";
         const CATEGORY: &'static str = "navigation";
-        type Payload = ();
+        type Params = ();
         type Target = PluginTarget;
     }
     struct ActMove;
@@ -256,7 +256,7 @@ mod tests {
         const TITLE: &'static str = "Move Line Down";
         const DESCRIPTION: &'static str = "Move the cursor down one line";
         const CATEGORY: &'static str = "navigation";
-        type Payload = ();
+        type Params = ();
         type Target = PluginTarget;
     }
     fn registry() -> ActionRegistry {

@@ -7,7 +7,7 @@ use anyhow::bail;
 use crate::event::KeydoEvent;
 use crate::plugin::PluginResult;
 use crate::tui::widget::KeydoWidget;
-use crate::tui::widget::WidgetEventContext;
+use crate::tui::widget::WidgetInputContext;
 
 pub struct EventHandlerWithContext;
 pub struct EventHandlerWithoutContext;
@@ -17,7 +17,7 @@ pub trait EventHandler<E: KeydoEvent, W: KeydoWidget, M>: Send + Sync + 'static 
         &self,
         widget: &mut W,
         payload: &E::Payload,
-        ctx: &mut WidgetEventContext,
+        ctx: &mut WidgetInputContext,
     ) -> PluginResult;
 }
 
@@ -29,7 +29,7 @@ where
         &self,
         widget: &mut W,
         payload: &E::Payload,
-        _ctx: &mut WidgetEventContext,
+        _ctx: &mut WidgetInputContext,
     ) -> PluginResult {
         (self)(widget, payload)
     }
@@ -37,13 +37,13 @@ where
 
 impl<E: KeydoEvent, W: KeydoWidget, F> EventHandler<E, W, EventHandlerWithContext> for F
 where
-    F: Fn(&mut W, &E::Payload, &mut WidgetEventContext) -> PluginResult + Send + Sync + 'static,
+    F: Fn(&mut W, &E::Payload, &mut WidgetInputContext) -> PluginResult + Send + Sync + 'static,
 {
     fn call(
         &self,
         widget: &mut W,
         payload: &E::Payload,
-        ctx: &mut WidgetEventContext,
+        ctx: &mut WidgetInputContext,
     ) -> PluginResult {
         (self)(widget, payload, ctx)
     }
@@ -56,7 +56,7 @@ pub trait RunnableEventListener: Send + Sync + 'static {
         widget_type: TypeId,
         event_type: TypeId,
         payload: &(dyn Any + Send + Sync),
-        ctx: &mut WidgetEventContext,
+        ctx: &mut WidgetInputContext,
     ) -> PluginResult;
 }
 
@@ -75,7 +75,7 @@ impl<E: KeydoEvent, W: KeydoWidget, M: Send + Sync + 'static> RunnableEventListe
         widget_type: TypeId,
         event_type: TypeId,
         payload: &(dyn Any + Send + Sync),
-        ctx: &mut WidgetEventContext,
+        ctx: &mut WidgetInputContext,
     ) -> PluginResult {
         if widget_type != TypeId::of::<W>() {
             bail!(

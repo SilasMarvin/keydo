@@ -8,7 +8,7 @@ use crate::action::ActionRegistry;
 use crate::buffer::BufferMap;
 use crate::event::EventContext;
 use crate::event::KeydoEvent;
-use crate::keymap::PayloadSource;
+use crate::keymap::ParamsSource;
 use crate::settings::GlobalSettings;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
@@ -25,7 +25,7 @@ pub mod editor;
 
 pub type WidgetId = u64;
 
-pub struct WidgetEventContext<'a> {
+pub struct WidgetInputContext<'a> {
     pub buffers: &'a mut BufferMap,
     pub(crate) snapshot: WindowSnapshot,
     pub(crate) commands: &'a mut Vec<WindowCommand>,
@@ -34,7 +34,7 @@ pub struct WidgetEventContext<'a> {
     pub actions: &'a ActionRegistry,
 }
 
-impl<'a> WidgetEventContext<'a> {
+impl<'a> WidgetInputContext<'a> {
     pub fn new(
         buffers: &'a mut BufferMap,
         snapshot: WindowSnapshot,
@@ -50,23 +50,23 @@ impl<'a> WidgetEventContext<'a> {
         StagedWindowOps::new(&mut self.snapshot, self.commands)
     }
 
-    pub fn invoke<A: crate::action::KeydoAction<Payload = ()>>(&mut self)
+    pub fn invoke<A: crate::action::KeydoAction<Params = ()>>(&mut self)
     where
         A::Target: Send + Sync + 'static,
     {
         self.events.fire::<crate::action::InvokeAction>(crate::keymap::ActionInvocation {
             action: crate::action::ActionId::new(A::ID),
-            payload: PayloadSource::Unit,
+            params: ParamsSource::Unit,
         });
     }
 
-    pub fn invoke_with<A: crate::action::KeydoAction>(&mut self, payload: A::Payload)
+    pub fn invoke_with<A: crate::action::KeydoAction>(&mut self, params: A::Params)
     where
-        A::Payload: Send + Sync + 'static,
+        A::Params: Send + Sync + 'static,
     {
         self.events.fire::<crate::action::InvokeAction>(crate::keymap::ActionInvocation {
             action: crate::action::ActionId::new(A::ID),
-            payload: PayloadSource::Static(std::sync::Arc::new(payload)),
+            params: ParamsSource::Static(std::sync::Arc::new(params)),
         });
     }
 
@@ -144,7 +144,7 @@ pub trait KeydoWidget: Any + Send + Sync + 'static {
     fn handle_input(
         &mut self,
         _input: &TerminalInput,
-        _ctx: &mut WidgetEventContext,
+        _ctx: &mut WidgetInputContext,
     ) -> InputResult {
         InputResult::NotHandled
     }

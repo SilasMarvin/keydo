@@ -8,12 +8,12 @@ use keydo_core::event::Event;
 use keydo_core::event::EventContext;
 use keydo_core::keymap::ActionInvocation;
 use keydo_core::keymap::KeyChord;
-use keydo_core::keymap::KeybindContext;
+use keydo_core::keymap::KeybindExecutionContext;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::plugin::RunnablePlugin;
-use keydo_core::plugin::context::PluginContext;
+use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::settings::GlobalSettings;
-use keydo_core::tui::widget::WidgetEventContext;
+use keydo_core::tui::widget::WidgetInputContext;
 use keydo_core::tui::widget::WidgetRenderContext;
 use keydo_core::window::Window;
 use keydo_core::window::WindowOpened;
@@ -102,7 +102,7 @@ impl KeydoServerImpl {
             };
             let invocation = ActionInvocation {
                 action: action_id,
-                payload: keydo_core::keymap::PayloadSource::Unit,
+                params: keydo_core::keymap::ParamsSource::Unit,
             };
             let _ = self.dispatch_invocation(&invocation, event_ctx)?;
             return Ok(());
@@ -132,7 +132,7 @@ impl KeydoServerImpl {
         let local_state = local_state.as_mut().unwrap();
 
         {
-            let mut plugin_ctx = PluginContext::new(
+            let mut plugin_ctx = PluginExecutionContext::new(
                 &mut local_state.window,
                 &mut buffers,
                 self.settings.as_ref(),
@@ -172,16 +172,16 @@ impl KeydoServerImpl {
         })?;
 
         let payload = {
-            let mut keybind_ctx = KeybindContext::new(
+            let mut keybind_ctx = KeybindExecutionContext::new(
                 &mut local_state.window,
                 &mut buffers,
                 self.settings.as_ref(),
                 event_ctx,
             );
-            invocation.payload.evaluate(&mut keybind_ctx)
+            invocation.params.evaluate(&mut keybind_ctx)
         };
 
-        if payload.as_ref().type_id() != registered.payload_type {
+        if payload.as_ref().type_id() != registered.params_type {
             return Err(anyhow::anyhow!(
                 "Payload type mismatch for action {:?}",
                 invocation.action
@@ -190,7 +190,7 @@ impl KeydoServerImpl {
 
         match &registered.kind {
             keydo_core::action::ActionKind::Plugin => {
-                let mut plugin_ctx = PluginContext::new(
+                let mut plugin_ctx = PluginExecutionContext::new(
                     &mut local_state.window,
                     &mut buffers,
                     self.settings.as_ref(),
@@ -210,7 +210,7 @@ impl KeydoServerImpl {
 
                 Ok(false)
             }
-            keydo_core::action::ActionKind::Widget { handler, contexts } => {
+            keydo_core::action::ActionKind::Widget { handler, bindings } => {
                 // TODO: When evaluating the TODO in the window.rs for the public interface this is
                 // a prime place to look. This is awkward and we can improve the window api to
                 // reduce the error possibilities here and the general noise
@@ -226,7 +226,7 @@ impl KeydoServerImpl {
                     }
                 };
 
-                if !contexts
+                if !bindings
                     .iter()
                     .any(|ctx| ctx.widget_type == active.widget_type && ctx.mode == active.mode)
                 {
@@ -241,7 +241,7 @@ impl KeydoServerImpl {
 
                 let snapshot = WindowSnapshot::new(&local_state.window);
                 let mut commands = Vec::new();
-                let mut widget_ctx = WidgetEventContext::new(
+                let mut widget_ctx = WidgetInputContext::new(
                     &mut buffers,
                     snapshot,
                     &mut commands,

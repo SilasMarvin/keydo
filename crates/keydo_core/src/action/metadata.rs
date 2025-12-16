@@ -42,14 +42,14 @@ impl ActionMetadata {
     }
 }
 
-pub fn parse_payload_for_action<A: crate::action::KeydoAction>(
+pub fn parse_params_for_action<A: crate::action::KeydoAction>(
     argv: &[String],
-) -> anyhow::Result<crate::keymap::PayloadSource> {
-    if TypeId::of::<A::Payload>() == TypeId::of::<()>() {
+) -> anyhow::Result<crate::keymap::ParamsSource> {
+    if TypeId::of::<A::Params>() == TypeId::of::<()>() {
         let _ = A::parse_args(&argv)?;
-        return Ok(crate::keymap::PayloadSource::Unit);
+        return Ok(crate::keymap::ParamsSource::Unit);
     }
 
-    let payload = A::parse_args(&argv)?;
-    Ok(crate::keymap::PayloadSource::Static(std::sync::Arc::new(payload)))
+    let params = A::parse_args(&argv)?;
+    Ok(crate::keymap::ParamsSource::Static(std::sync::Arc::new(params)))
 }

@@ -8,11 +8,11 @@ use keydo_core::mode::Mode;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
-use keydo_core::plugin::context::PluginContext;
+use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::term::InputResult;
 use keydo_core::term::TerminalInput;
 use keydo_core::tui::widget::KeydoWidget;
-use keydo_core::tui::widget::WidgetEventContext;
+use keydo_core::tui::widget::WidgetInputContext;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::WidgetRenderContext;
 use keydo_core::window::WindowOps;
@@ -41,7 +41,7 @@ impl KeydoAction for OpenCommandPalette {
     const TITLE: &'static str = "Open Command Palette";
     const DESCRIPTION: &'static str = "Open the command palette widget.";
     const CATEGORY: &'static str = "Command Palette";
-    type Payload = ();
+    type Params = ();
     type Target = PluginTarget;
 }
 
@@ -52,7 +52,7 @@ impl KeydoAction for AcceptCommandPalette {
     const TITLE: &'static str = "Accept Command Palette";
     const DESCRIPTION: &'static str = "Execute the current command and close the palette.";
     const CATEGORY: &'static str = "Command Palette";
-    type Payload = ();
+    type Params = ();
     type Target = WidgetTarget<CommandPaletteWidget>;
 }
 
@@ -84,7 +84,7 @@ impl CommandPaletteWidget {
         &mut self,
         widget_id: WidgetId,
         _payload: &(),
-        ctx: &mut WidgetEventContext<'_>,
+        ctx: &mut WidgetInputContext<'_>,
     ) -> anyhow::Result<()> {
         let command_line = self.input.trim();
         if !command_line.is_empty() {
@@ -166,7 +166,7 @@ impl KeydoWidget for CommandPaletteWidget {
         true
     }
 
-    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut WidgetEventContext) -> InputResult {
+    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut WidgetInputContext) -> InputResult {
         let TerminalInput::Key(key) = input else {
             return InputResult::NotHandled;
         };
@@ -200,7 +200,7 @@ impl CommandPalettePlugin {
         Self
     }
 
-    fn open(&mut self, _payload: &(), ctx: &mut PluginContext) -> PluginResult {
+    fn open(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
         let widget = ctx.window().add_floating_widget(
             CommandPaletteWidget::default(),
             50,

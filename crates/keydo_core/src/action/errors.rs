@@ -15,20 +15,20 @@ pub enum RegisterActionError {
         location: Location,
         action_id: ActionId,
     },
-    #[snafu(display("Widget action registered without any contexts: {action_id:?}"))]
-    MissingWidgetContexts {
+    #[snafu(display("Widget action registered without any bindings: {action_id:?}"))]
+    MissingWidgetBindings {
         #[snafu(implicit)]
         location: Location,
         action_id: ActionId,
     },
-    #[snafu(display("Widget action has contexts with conflicting widget types: {action_id:?}"))]
+    #[snafu(display("Widget action has bindings with conflicting widget types: {action_id:?}"))]
     ConflictingWidgetType {
         #[snafu(implicit)]
         location: Location,
         action_id: ActionId,
     },
-    #[snafu(display("Duplicate widget context for {action_id:?} in mode {mode:?}"))]
-    DuplicateWidgetContext {
+    #[snafu(display("Duplicate widget binding for {action_id:?} in mode {mode:?}"))]
+    DuplicateWidgetBinding {
         #[snafu(implicit)]
         location: Location,
         action_id: ActionId,
@@ -46,12 +46,12 @@ pub enum KeymapValidationError {
         action_id: ActionId,
     },
     #[snafu(display(
-        "Widget action {:?} bound for mode {:?} and widget {:?} but not registered for that context",
+        "Widget action {:?} bound for mode {:?} and widget {:?} but not registered for that binding",
         action_id,
         mode,
         widget_type,
     ))]
-    UnregisteredWidgetContext {
+    UnregisteredWidgetBinding {
         #[snafu(implicit)]
         location: Location,
         action_id: ActionId,

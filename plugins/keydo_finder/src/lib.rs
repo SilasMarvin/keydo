@@ -7,9 +7,9 @@ use keydo_core::mode::Mode;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
-use keydo_core::plugin::context::PluginContext;
+use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::tui::widget::KeydoWidget;
-use keydo_core::tui::widget::WidgetEventContext;
+use keydo_core::tui::widget::WidgetInputContext;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::WidgetRenderContext;
 use keydo_core::window::WindowOps;
@@ -36,7 +36,7 @@ impl KeydoAction for OpenFinder {
     const TITLE: &'static str = "Open Finder";
     const DESCRIPTION: &'static str = "Open the finder widget.";
     const CATEGORY: &'static str = "Finder";
-    type Payload = ();
+    type Params = ();
     type Target = PluginTarget;
 }
 
@@ -47,7 +47,7 @@ impl KeydoAction for AcceptFinder {
     const TITLE: &'static str = "Accept Finder";
     const DESCRIPTION: &'static str = "Accept the current finder selection and close.";
     const CATEGORY: &'static str = "Finder";
-    type Payload = ();
+    type Params = ();
     type Target = WidgetTarget<FinderWidget>;
 }
 
@@ -71,7 +71,7 @@ impl FinderWidget {
         &mut self,
         widget_id: WidgetId,
         _payload: &(),
-        ctx: &mut WidgetEventContext<'_>,
+        ctx: &mut WidgetInputContext<'_>,
     ) -> anyhow::Result<()> {
         ctx.window().remove_widget(widget_id);
         Ok(())
@@ -85,7 +85,7 @@ impl FinderPlugin {
         Self
     }
 
-    fn open(&mut self, _payload: &(), ctx: &mut PluginContext) -> PluginResult {
+    fn open(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
         let widget = ctx.window().add_floating_widget(
             FinderWidget::default(),
             50,

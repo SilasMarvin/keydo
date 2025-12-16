@@ -32,8 +32,8 @@ use crate::tui::widget::DockPosition;
 use crate::tui::widget::DockedWidget;
 use crate::tui::widget::FloatingWidget;
 use crate::tui::widget::KeydoWidget;
-use crate::tui::widget::WidgetEventContext;
 use crate::tui::widget::WidgetId;
+use crate::tui::widget::WidgetInputContext;
 use crate::tui::widget::WidgetRenderContext;
 use crate::tui::widget::cursor::Cursor;
 use crate::tui::widget::cursor::CursorStyle;
@@ -149,7 +149,7 @@ impl Window {
         let snapshot = WindowSnapshot::new(self);
         let mut commands = Vec::new();
         let mut ctx =
-            WidgetEventContext::new(buffers, snapshot, &mut commands, settings, events, actions);
+            WidgetInputContext::new(buffers, snapshot, &mut commands, settings, events, actions);
 
         if event.event_type == TypeId::of::<TerminalEvent>() {
             if let Some(term_event) = event.payload.downcast_ref::<crossterm::event::Event>() {
@@ -472,7 +472,7 @@ impl Window {
     pub fn handle_input(
         &mut self,
         input: &TerminalInput,
-        ctx: &mut WidgetEventContext,
+        ctx: &mut WidgetInputContext,
     ) -> InputResult {
         match input {
             TerminalInput::Key(_) | TerminalInput::Paste(_) => {

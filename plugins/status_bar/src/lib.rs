@@ -1,7 +1,7 @@
 use keydo_core::buffer::{BufferId, ChangedActiveBuffer};
-use keydo_core::plugin::context::PluginContext;
+use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::plugin::{Plugin, PluginRegistrar, PluginResult};
-use keydo_core::tui::widget::{DockPosition, KeydoWidget, WidgetEventContext, WidgetRenderContext};
+use keydo_core::tui::widget::{DockPosition, KeydoWidget, WidgetInputContext, WidgetRenderContext};
 use keydo_core::window::{WindowId, WindowOpened, WindowOps};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -18,7 +18,7 @@ impl StatusBarWidget {
     fn update_active_buffer_name(
         &mut self,
         buffer_id: &BufferId,
-        ctx: &mut WidgetEventContext,
+        ctx: &mut WidgetInputContext,
     ) -> PluginResult {
         tracing::error!("HANDLING ACTIVE BUFFER UPDATE IN WIDGET");
         if let Some(buffer_arc) = ctx.buffers.get(buffer_id) {
@@ -48,7 +48,11 @@ impl StatusBarPlugin {
     }
 
     /// Handles the `WindowOpened` event to add the status bar widget to the new window.
-    fn on_window_opened(&mut self, window_id: &WindowId, ctx: &mut PluginContext) -> PluginResult {
+    fn on_window_opened(
+        &mut self,
+        window_id: &WindowId,
+        ctx: &mut PluginExecutionContext,
+    ) -> PluginResult {
         tracing::error!("StatusBarPlugin: WindowOpened event for window_id: {}", window_id);
 
         let widget = StatusBarWidget::default();

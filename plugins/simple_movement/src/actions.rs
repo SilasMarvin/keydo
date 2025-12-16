@@ -1,10 +1,10 @@
 use clap::Parser;
 use keydo_core::{
-    action::{ActionArgs, KeydoAction, WidgetActionIn, WidgetTarget},
+    action::{KeydoAction, ParsedActionParams, WidgetActionIn, WidgetTarget},
     plugin::PluginResult,
     transaction::Transaction,
     tui::widget::{
-        WidgetEventContext, WidgetId,
+        WidgetInputContext, WidgetId,
         editor::{Editor, apply_transaction},
     },
 };
@@ -31,7 +31,7 @@ impl KeydoAction for MoveLineDown {
     const TITLE: &'static str = "Move Line Down";
     const DESCRIPTION: &'static str = "Move the cursor down by the given line count.";
     const CATEGORY: &'static str = "Movement";
-    type Payload = ActionArgs<MoveLineDownPayload>;
+    type Params = ParsedActionParams<MoveLineDownPayload>;
     type Target = WidgetTarget<Editor>;
 }
 
@@ -40,15 +40,15 @@ impl WidgetActionIn<EditorNormal> for MoveLineDown {}
 pub fn move_line_down(
     editor: &mut Editor,
     _widget_id: WidgetId,
-    payload: &ActionArgs<MoveLineDownPayload>,
-    _ctx: &mut WidgetEventContext<'_>,
+    payload: &ParsedActionParams<MoveLineDownPayload>,
+    _ctx: &mut WidgetInputContext<'_>,
 ) -> PluginResult {
     let mut buffer_guard = editor.buffer.write();
     let rope = &buffer_guard.rope;
     let doc = rope.slice(..);
 
     let cursor = editor.selection.primary().cursor(doc);
-    let delta = payload.args.count.max(1) as isize;
+    let delta = payload.params.count.max(1) as isize;
     let selection = move_vert(doc, cursor, delta);
     let transaction = Transaction::new_from_slice(doc).with_selection(selection);
 

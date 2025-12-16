@@ -2,7 +2,7 @@ use crate::action::ActionRegistry;
 use crate::buffer::BufferMap;
 use crate::event::EventContext;
 use crate::event::KeydoEvent;
-use crate::keymap::PayloadSource;
+use crate::keymap::ParamsSource;
 use crate::mode::Mode;
 use crate::mode::ModeId;
 use crate::settings::GlobalSettings;
@@ -12,7 +12,7 @@ use crate::window::Window;
 
 /// A context passed to plugin event handlers.
 /// Provides read-only access to state and allows firing new events.
-pub struct PluginContext<'a> {
+pub struct PluginExecutionContext<'a> {
     pub buffers: &'a mut BufferMap,
     pub settings: &'a GlobalSettings,
     pub(crate) events: &'a mut EventContext,
@@ -20,7 +20,7 @@ pub struct PluginContext<'a> {
     pub actions: &'a ActionRegistry,
 }
 
-impl<'a> PluginContext<'a> {
+impl<'a> PluginExecutionContext<'a> {
     pub fn new(
         window: &'a mut Window,
         buffers: &'a mut BufferMap,
@@ -35,23 +35,23 @@ impl<'a> PluginContext<'a> {
         ImmediateWindowOps::new(self.window, self.buffers, self.settings, self.events)
     }
 
-    pub fn invoke<A: crate::action::KeydoAction<Payload = ()>>(&mut self)
+    pub fn invoke<A: crate::action::KeydoAction<Params = ()>>(&mut self)
     where
         A::Target: Send + Sync + 'static,
     {
         self.events.fire::<crate::action::InvokeAction>(crate::keymap::ActionInvocation {
             action: crate::action::ActionId::new(A::ID),
-            payload: PayloadSource::Unit,
+            params: ParamsSource::Unit,
         });
     }
 
-    pub fn invoke_with<A: crate::action::KeydoAction>(&mut self, payload: A::Payload)
+    pub fn invoke_with<A: crate::action::KeydoAction>(&mut self, params: A::Params)
     where
-        A::Payload: Send + Sync + 'static,
+        A::Params: Send + Sync + 'static,
     {
         self.events.fire::<crate::action::InvokeAction>(crate::keymap::ActionInvocation {
             action: crate::action::ActionId::new(A::ID),
-            payload: PayloadSource::Static(std::sync::Arc::new(payload)),
+            params: ParamsSource::Static(std::sync::Arc::new(params)),
         });
     }
 

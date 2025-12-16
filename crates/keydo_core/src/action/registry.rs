@@ -6,22 +6,22 @@ use ahash::AHashMap;
 use shlex;
 use snafu::ensure;
 
-use crate::action::ActionArgsHelp;
-use crate::action::ActionArgsTrait;
-use crate::action::ActionPayloadParser;
+use crate::action::ActionParams;
+use crate::action::ActionParamsHelp;
+use crate::action::ActionParamsParser;
 use crate::action::KeydoAction;
 use crate::action::WidgetTargetOf;
 use crate::action::errors::ConflictingWidgetTypeSnafu;
 use crate::action::errors::DuplicateActionIdSnafu;
-use crate::action::errors::DuplicateWidgetContextSnafu;
+use crate::action::errors::DuplicateWidgetBindingSnafu;
 use crate::action::errors::KeymapValidationError;
-use crate::action::errors::MissingWidgetContextsSnafu;
+use crate::action::errors::MissingWidgetBindingsSnafu;
 use crate::action::errors::RegisterActionError;
 use crate::action::errors::UnknownActionSnafu;
-use crate::action::errors::UnregisteredWidgetContextSnafu;
+use crate::action::errors::UnregisteredWidgetBindingSnafu;
 use crate::action::metadata::ActionId;
 use crate::action::metadata::ActionMetadata;
-use crate::action::metadata::parse_payload_for_action;
+use crate::action::metadata::parse_params_for_action;
 use crate::action::search::ActionSearch;
 use crate::action::search::ActionSearchResult;
 use crate::keymap::KeymapRegistry;
@@ -34,7 +34,7 @@ pub struct WidgetActionHandler(
                 &mut dyn crate::tui::widget::KeydoWidget,
                 crate::tui::widget::WidgetId,
                 &(dyn std::any::Any + Send + Sync),
-                &mut crate::tui::widget::WidgetEventContext<'_>,
+                &mut crate::tui::widget::WidgetInputContext<'_>,
             ) -> anyhow::Result<()>
             + Send
             + Sync,
@@ -53,7 +53,7 @@ impl std::ops::Deref for WidgetActionHandler {
                 &mut dyn crate::tui::widget::KeydoWidget,
                 crate::tui::widget::WidgetId,
                 &(dyn std::any::Any + Send + Sync),
-                &mut crate::tui::widget::WidgetEventContext<'_>,
+                &mut crate::tui::widget::WidgetInputContext<'_>,
             ) -> anyhow::Result<()>
             + Send
             + Sync,
@@ -67,11 +67,11 @@ impl std::ops::Deref for WidgetActionHandler {
 #[derive(Debug)]
 pub enum ActionKind {
     Plugin,
-    Widget { handler: WidgetActionHandler, contexts: Vec<WidgetActionContext> },
+    Widget { handler: WidgetActionHandler, bindings: Vec<WidgetActionBinding> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct WidgetActionContext {
+pub struct WidgetActionBinding {
     pub widget_type: TypeId,
     pub mode: ModeId,
 }
@@ -80,9 +80,9 @@ pub struct WidgetActionContext {
 pub struct RegisteredAction {
     pub id: ActionId,
     pub metadata: ActionMetadata,
-    pub payload_type: TypeId,
-    pub parse_payload: ActionPayloadParser,
-    pub args_help: ActionArgsHelp,
+    pub params_type: TypeId,
+    pub parse_params: ActionParamsParser,
+    pub args_help: ActionParamsHelp,
     pub kind: ActionKind,
 }
 
@@ -104,9 +104,9 @@ impl ActionRegistryBuilder {
         let action = RegisteredAction {
             id,
             metadata: ActionMetadata::from_action::<A>(),
-            payload_type: TypeId::of::<A::Payload>(),
-            parse_payload: parse_payload_for_action::<A>,
-            args_help: <A::Payload as ActionArgsTrait>::help(),
+            params_type: TypeId::of::<A::Params>(),
+            parse_params: parse_params_for_action::<A>,
+            args_help: <A::Params as ActionParams>::help(),
             kind: ActionKind::Plugin,
         };
         self.actions.insert(id, action);
@@ -116,7 +116,7 @@ impl ActionRegistryBuilder {
     pub fn register_widget_action<A>(
         &mut self,
         handler: WidgetActionHandler,
-        contexts: Vec<WidgetActionContext>,
+        bindings: Vec<WidgetActionBinding>,
     ) -> Result<(), RegisterActionError>
     where
         A: KeydoAction,
@@ -124,28 +124,28 @@ impl ActionRegistryBuilder {
     {
         let id = ActionId::new(A::ID);
         ensure!(!self.actions.contains_key(&id), DuplicateActionIdSnafu { action_id: id });
-        ensure!(!contexts.is_empty(), MissingWidgetContextsSnafu { action_id: id });
+        ensure!(!bindings.is_empty(), MissingWidgetBindingsSnafu { action_id: id });
 
-        let widget_type = contexts[0].widget_type;
-        for ctx in &contexts {
+        let widget_type = bindings[0].widget_type;
+        for ctx in &bindings {
             ensure!(ctx.widget_type == widget_type, ConflictingWidgetTypeSnafu { action_id: id });
         }
 
         let mut seen = HashSet::new();
-        for ctx in &contexts {
+        for ctx in &bindings {
             ensure!(
                 seen.insert((ctx.mode, ctx.widget_type)),
-                DuplicateWidgetContextSnafu { action_id: id, mode: ctx.mode }
+                DuplicateWidgetBindingSnafu { action_id: id, mode: ctx.mode }
             );
         }
 
         let action = RegisteredAction {
             id,
             metadata: ActionMetadata::from_action::<A>(),
-            payload_type: TypeId::of::<A::Payload>(),
-            parse_payload: parse_payload_for_action::<A>,
-            args_help: <A::Payload as ActionArgsTrait>::help(),
-            kind: ActionKind::Widget { handler, contexts },
+            params_type: TypeId::of::<A::Params>(),
+            parse_params: parse_params_for_action::<A>,
+            args_help: <A::Params as ActionParams>::help(),
+            kind: ActionKind::Widget { handler, bindings },
         };
 
         self.actions.insert(id, action);
@@ -207,11 +207,11 @@ impl ActionRegistry {
             return Err(anyhow::anyhow!("Action resolved to missing registration: {action_id:?}"));
         };
 
-        let payload = (registered.parse_payload)(argv)?;
-        Ok(Some(crate::keymap::ActionInvocation { action: action_id, payload }))
+        let params = (registered.parse_params)(argv)?;
+        Ok(Some(crate::keymap::ActionInvocation { action: action_id, params }))
     }
 
-    pub fn args_help(&self, id: &ActionId) -> Option<&ActionArgsHelp> {
+    pub fn args_help(&self, id: &ActionId) -> Option<&ActionParamsHelp> {
         self.get(id).map(|a| &a.args_help)
     }
 
@@ -229,14 +229,14 @@ impl ActionRegistry {
                 }
 
                 if let Some(registered) = self.actions.get(action_id) {
-                    if let ActionKind::Widget { contexts, .. } = &registered.kind {
+                    if let ActionKind::Widget { bindings, .. } = &registered.kind {
                         let widget_type = binding.widget_type;
                         let mode = binding.mode;
-                        let found = contexts
+                        let found = bindings
                             .iter()
                             .any(|ctx| ctx.widget_type == widget_type && ctx.mode == mode);
                         if !found {
-                            return UnregisteredWidgetContextSnafu {
+                            return UnregisteredWidgetBindingSnafu {
                                 action_id: *action_id,
                                 mode,
                                 widget_type,
