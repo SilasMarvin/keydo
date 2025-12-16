@@ -53,6 +53,7 @@ pub trait RunnableEventListener: Send + Sync + 'static {
     fn handle_event(
         &self,
         widget: &mut dyn Any,
+        widget_type: TypeId,
         event_type: TypeId,
         payload: &(dyn Any + Send + Sync),
         ctx: &mut WidgetEventContext,
@@ -71,10 +72,20 @@ impl<E: KeydoEvent, W: KeydoWidget, M: Send + Sync + 'static> RunnableEventListe
     fn handle_event(
         &self,
         widget: &mut dyn Any,
+        widget_type: TypeId,
         event_type: TypeId,
         payload: &(dyn Any + Send + Sync),
         ctx: &mut WidgetEventContext,
     ) -> PluginResult {
+        if widget_type != TypeId::of::<W>() {
+            bail!(
+                "Widget type mismatch for event {:?}: expected {:?}, got {:?}",
+                event_type,
+                TypeId::of::<W>(),
+                widget_type
+            );
+        }
+
         let Some(widget) = widget.downcast_mut::<W>() else {
             bail!("Type mismatch for widget downcast")
         };

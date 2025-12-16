@@ -1,4 +1,5 @@
 use std::any::TypeId;
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 use ahash::AHashMap;
@@ -48,12 +49,54 @@ impl KeydoEvent for WindowOpened {
     type Payload = WindowId;
 }
 
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub struct WidgetHandle<T: KeydoWidget> {
+    id: WidgetId,
+    _marker: PhantomData<T>,
+}
+
+// See: https://users.rust-lang.org/t/how-to-copy-phantomdata-of-un-clone-able-types/82229
+impl<T: KeydoWidget> Clone for WidgetHandle<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: KeydoWidget> Copy for WidgetHandle<T> {}
+
+impl<T: KeydoWidget> WidgetHandle<T> {
+    pub fn new(id: WidgetId) -> Self {
+        Self { id, _marker: PhantomData }
+    }
+
+    pub fn id(&self) -> WidgetId {
+        self.id
+    }
+
+    pub fn widget_type_id(&self) -> TypeId {
+        TypeId::of::<T>()
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ActiveWidget {
+    pub id: WidgetId,
+    pub widget_type: TypeId,
+    pub mode: ModeId,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ActiveHandle<T: KeydoWidget> {
+    pub handle: WidgetHandle<T>,
+    pub mode: ModeId,
+}
+
 pub struct Window {
     pub id: WindowId,
     pub width: u16,
     pub height: u16,
     pub active_buffer_id: Option<BufferId>,
-    pub listeners: AHashMap<TypeId, Vec<(WidgetId, Box<dyn RunnableEventListener>)>>,
+    pub listeners: AHashMap<TypeId, Vec<(WidgetId, TypeId, Box<dyn RunnableEventListener>)>>,
     pub docked_widgets: IndexMap<WidgetId, DockedWidget, RandomState>,
     pub floating_widgets: IndexMap<WidgetId, FloatingWidget, RandomState>,
     pub main_widget: Option<(WidgetId, Box<dyn KeydoWidget>)>,
@@ -83,14 +126,15 @@ impl Window {
         &mut self,
         event_type: TypeId,
         widget_id: WidgetId,
+        widget_type: TypeId,
         listener: Box<dyn RunnableEventListener>,
     ) {
-        self.listeners.entry(event_type).or_default().push((widget_id, listener));
+        self.listeners.entry(event_type).or_default().push((widget_id, widget_type, listener));
     }
 
     pub fn unregister_listener(&mut self, event_type: TypeId, widget_id: WidgetId) {
         if let Some(listeners) = self.listeners.get_mut(&event_type) {
-            listeners.retain(|(id, _)| *id != widget_id);
+            listeners.retain(|(id, _, _)| *id != widget_id);
         }
     }
 
@@ -114,7 +158,7 @@ impl Window {
         }
 
         if let Some(window_listeners) = self.listeners.get(&event.event_type) {
-            for (widget_id, listener) in window_listeners {
+            for (widget_id, expected_type, listener) in window_listeners {
                 // The rust borrow checker forces use to duplicate code here as it wont' allow us
                 // to use self.get_keydo_widget_mut
                 let widget = if let Some(docked_widget) = self.docked_widgets.get_mut(widget_id) {
@@ -132,6 +176,7 @@ impl Window {
                 if let Some(widget) = widget {
                     listener.handle_event(
                         &mut **widget,
+                        *expected_type,
                         event.event_type,
                         &*event.payload,
                         &mut ctx,
@@ -170,8 +215,13 @@ impl Window {
                 WindowCommand::ClearFocus => {
                     self.clear_focus();
                 }
-                WindowCommand::RegisterListener { event_type, widget_id, listener } => {
-                    self.register_listener(event_type, widget_id, listener);
+                WindowCommand::RegisterListener {
+                    event_type,
+                    widget_id,
+                    widget_type,
+                    listener,
+                } => {
+                    self.register_listener(event_type, widget_id, widget_type, listener);
                 }
                 WindowCommand::UnregisterListener { event_type, widget_id } => {
                     self.unregister_listener(event_type, widget_id);
@@ -283,14 +333,22 @@ impl Window {
         self.get_keydo_widget(widget_id).map(|w| w.as_ref().type_id())
     }
 
-    pub fn focused_widget(&self) -> Option<(WidgetId, std::any::TypeId)> {
-        let widget_id = *self.focus_stack.last()?;
-        let widget_type = self.widget_type(widget_id)?;
-        Some((widget_id, widget_type))
+    pub fn focused_widget(&self) -> anyhow::Result<ActiveWidget> {
+        let widget_id =
+            *self.focus_stack.last().ok_or_else(|| anyhow::anyhow!("No focused widget"))?;
+        self.active_widget(widget_id)
     }
 
-    pub fn current_mode_id(&self, widget_id: WidgetId) -> Option<ModeId> {
-        self.modes.current_for_widget(widget_id).map(|m| m.id)
+    pub fn active_widget(&self, widget_id: WidgetId) -> anyhow::Result<ActiveWidget> {
+        let widget_type = self
+            .widget_type(widget_id)
+            .ok_or_else(|| anyhow::anyhow!("Widget {widget_id:?} not found"))?;
+        let mode = self
+            .modes
+            .current_for_widget(widget_id)
+            .map(|m| m.id)
+            .ok_or_else(|| anyhow::anyhow!("Widget {widget_id:?} has no active mode"))?;
+        Ok(ActiveWidget { id: widget_id, widget_type, mode })
     }
 
     pub fn set_active_buffer(
@@ -317,7 +375,11 @@ impl Window {
         self.main_widget = Some((widget_id, widget));
     }
 
-    pub fn set_focus<M: crate::mode::Mode>(&mut self, widget_id: WidgetId) -> anyhow::Result<()> {
+    pub fn set_focus<M: crate::mode::Mode>(
+        &mut self,
+        handle: WidgetHandle<M::Widget>,
+    ) -> anyhow::Result<()> {
+        let widget_id = handle.id();
         if self.focus_stack.last().copied() == Some(widget_id) {
             return Ok(());
         }
@@ -331,7 +393,7 @@ impl Window {
         let Some(widget_type) = self.widget_type(widget_id) else {
             anyhow::bail!("Cannot focus missing widget {widget_id}");
         };
-        if widget_type != std::any::TypeId::of::<M::Widget>() {
+        if widget_type != handle.widget_type_id() {
             anyhow::bail!(
                 "Focusing widget {widget_id} with wrong mode type {}; widget type was {:?}",
                 M::ID,
@@ -386,7 +448,11 @@ impl Window {
         Ok(())
     }
 
-    pub fn push_mode<M: crate::mode::Mode>(&mut self, widget_id: WidgetId) -> anyhow::Result<()> {
+    pub fn push_mode<M: crate::mode::Mode>(
+        &mut self,
+        handle: WidgetHandle<M::Widget>,
+    ) -> anyhow::Result<()> {
+        let widget_id = handle.id();
         let Some(widget_type) = self.widget_type(widget_id) else {
             anyhow::bail!("Widget {widget_id:?} not found for pushing mode {}", M::ID);
         };
@@ -418,18 +484,23 @@ impl Window {
                 InputResult::NotHandled
             }
             TerminalInput::Mouse(mouse) => {
-                let target = self.widget_under_point(mouse.column, mouse.row);
-                if let Some(target_id) = target {
-                    if matches!(mouse.kind, crossterm::event::MouseEventKind::Down(_)) {
-                        if let Some(mode) = self.current_mode_id(target_id) {
-                            let _ = self.set_focus_with_mode_id(target_id, mode);
+                let target = self.widget_at(mouse.column, mouse.row);
+                match target {
+                    Ok(Some(active)) => {
+                        if matches!(mouse.kind, crossterm::event::MouseEventKind::Down(_)) {
+                            let _ = self.set_focus_with_mode_id(active.id, active.mode);
                         }
+                        if let Some(widget) = self.get_keydo_widget_mut(active.id) {
+                            return widget.handle_input(input, ctx);
+                        }
+                        InputResult::NotHandled
                     }
-                    if let Some(widget) = self.get_keydo_widget_mut(target_id) {
-                        return widget.handle_input(input, ctx);
+                    Ok(None) => InputResult::NotHandled,
+                    Err(err) => {
+                        tracing::error!("Failed to resolve widget at pointer: {err:#}");
+                        InputResult::NotHandled
                     }
                 }
-                InputResult::NotHandled
             }
         }
     }
@@ -441,6 +512,14 @@ impl Window {
             }
         }
         None
+    }
+
+    pub fn widget_at(&self, x: u16, y: u16) -> anyhow::Result<Option<ActiveWidget>> {
+        let Some(widget_id) = self.widget_under_point(x, y) else {
+            return Ok(None);
+        };
+        let active = self.active_widget(widget_id)?;
+        Ok(Some(active))
     }
 
     pub fn render(

@@ -52,11 +52,11 @@ impl StatusBarPlugin {
         tracing::error!("StatusBarPlugin: WindowOpened event for window_id: {}", window_id);
 
         let widget = StatusBarWidget::default();
-        let widget_id = ctx.window().add_docked_widget(widget, DockPosition::Bottom, 1, 100);
+        let widget_handle = ctx.window().add_docked_widget(widget, DockPosition::Bottom, 1, 100);
 
         ctx.window()
             .on::<ChangedActiveBuffer>()
-            .target::<StatusBarWidget>(widget_id)
+            .target(widget_handle)
             .call(StatusBarWidget::update_active_buffer_name);
 
         Ok(())

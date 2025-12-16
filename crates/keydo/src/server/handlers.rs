@@ -77,21 +77,19 @@ pub async fn handle_term(
         let mut local_state_lock = ks.local_state.write();
         let local_state = local_state_lock.as_mut().ok_or(HandlerError::NotInitialized)?;
 
-        let Some((focused_id, widget_type)) = local_state.window.focused_widget() else {
-            ctx.fire::<TerminalEvent>(term_event);
-            return Ok(());
-        };
-
-        let Some(mode_id) = local_state.window.current_mode_id(focused_id) else {
-            tracing::error!("Focused widget {focused_id} has no active mode");
-            ctx.fire::<TerminalEvent>(term_event);
-            return Ok(());
+        let active = match local_state.window.focused_widget() {
+            Ok(active) => active,
+            Err(err) => {
+                tracing::error!("No focused widget while handling term event: {err:#}");
+                ctx.fire::<TerminalEvent>(term_event);
+                return Ok(());
+            }
         };
 
         // TODO: We should cache this and only update it when widget_type and mode id combo changes
         // If keys can't be bound dynamically, we can just build a hashmap of trie's over the
         // lifetime of the program / server
-        let trie = ks.keymaps.build_trie_for_mode(widget_type, &mode_id);
+        let trie = ks.keymaps.build_trie_for_mode(active.widget_type, &active.mode);
 
         local_state.pending_keys.push(chord);
         match trie.r#match(&local_state.pending_keys) {

@@ -138,7 +138,7 @@ impl CommandPalettePlugin {
     }
 
     fn open(&mut self, _payload: &(), ctx: &mut PluginContext) -> PluginResult {
-        let widget_id = ctx.window().add_floating_widget(
+        let widget = ctx.window().add_floating_widget(
             CommandPaletteWidget::default(),
             50,
             Box::new(|area| {
@@ -150,9 +150,9 @@ impl CommandPalettePlugin {
             }),
         );
 
-        ctx.window().set_focus::<CommandPaletteMode>(widget_id);
+        ctx.window().set_focus::<CommandPaletteMode>(widget)?;
 
-        tracing::error!("opened command palette widget {widget_id}");
+        tracing::error!("opened command palette widget {}", widget.id());
         Ok(())
     }
 }

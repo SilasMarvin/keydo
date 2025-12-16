@@ -6,6 +6,7 @@ use crate::mode::Mode;
 use crate::mode::ModeId;
 use crate::settings::GlobalSettings;
 use crate::window::ImmediateWindowOps;
+use crate::window::WidgetHandle;
 use crate::window::Window;
 
 /// A context passed to plugin event handlers.
@@ -59,11 +60,8 @@ impl<'a> PluginContext<'a> {
         self.events.fire::<crate::action::InvokeCommandLine>(command_line.into());
     }
 
-    pub fn push_mode<M: Mode>(
-        &mut self,
-        widget_id: crate::tui::widget::WidgetId,
-    ) -> anyhow::Result<()> {
-        self.window.push_mode::<M>(widget_id)
+    pub fn push_mode<M: Mode>(&mut self, handle: WidgetHandle<M::Widget>) -> anyhow::Result<()> {
+        self.window.push_mode::<M>(handle)
     }
 
     pub fn current_mode_for(

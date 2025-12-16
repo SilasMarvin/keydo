@@ -11,6 +11,7 @@ use crate::settings::GlobalSettings;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::KeydoWidget;
 use crate::tui::widget::WidgetId;
+use crate::window::WidgetHandle;
 use crate::window::Window;
 use crate::window::commands::WindowCommand;
 use crate::window::listener::EventHandler;
@@ -27,18 +28,21 @@ pub trait WindowOps: Sized {
         position: DockPosition,
         size: u16,
         priority: u8,
-    ) -> WidgetId;
+    ) -> WidgetHandle<T>;
 
     fn add_floating_widget<T: KeydoWidget>(
         &mut self,
         widget: T,
         z_index: u8,
         area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
-    ) -> WidgetId;
+    ) -> WidgetHandle<T>;
 
-    fn set_main_widget<T: KeydoWidget>(&mut self, widget: T) -> WidgetId;
+    fn set_main_widget<T: KeydoWidget>(&mut self, widget: T) -> WidgetHandle<T>;
     fn remove_widget(&mut self, widget_id: WidgetId);
-    fn set_focus<M: crate::mode::Mode>(&mut self, widget_id: WidgetId);
+    fn set_focus<M: crate::mode::Mode>(
+        &mut self,
+        handle: WidgetHandle<M::Widget>,
+    ) -> anyhow::Result<()>;
     fn clear_focus(&mut self);
     fn set_active_buffer(&mut self, buffer_id: BufferId);
 
@@ -50,6 +54,7 @@ pub trait WindowOps: Sized {
         &mut self,
         event_type: TypeId,
         widget_id: WidgetId,
+        widget_type: TypeId,
         listener: Box<dyn RunnableEventListener>,
     );
 
@@ -89,7 +94,7 @@ impl WindowOps for ImmediateWindowOps<'_> {
         position: DockPosition,
         size: u16,
         priority: u8,
-    ) -> WidgetId {
+    ) -> WidgetHandle<T> {
         let widget_id = rand::random();
         self.window.add_docked_widget_with_id(
             widget_id,
@@ -98,7 +103,7 @@ impl WindowOps for ImmediateWindowOps<'_> {
             size,
             priority,
         );
-        widget_id
+        WidgetHandle::new(widget_id)
     }
 
     fn add_floating_widget<T: KeydoWidget>(
@@ -106,24 +111,27 @@ impl WindowOps for ImmediateWindowOps<'_> {
         widget: T,
         z_index: u8,
         area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
-    ) -> WidgetId {
+    ) -> WidgetHandle<T> {
         let widget_id = rand::random();
         self.window.add_floating_widget_with_id(widget_id, Box::new(widget), z_index, area_calc);
-        widget_id
+        WidgetHandle::new(widget_id)
     }
 
-    fn set_main_widget<T: KeydoWidget>(&mut self, widget: T) -> WidgetId {
+    fn set_main_widget<T: KeydoWidget>(&mut self, widget: T) -> WidgetHandle<T> {
         let widget_id = rand::random();
         self.window.set_main_widget(widget_id, Box::new(widget));
-        widget_id
+        WidgetHandle::new(widget_id)
     }
 
     fn remove_widget(&mut self, widget_id: WidgetId) {
         self.window.remove_widget(widget_id);
     }
 
-    fn set_focus<M: crate::mode::Mode>(&mut self, widget_id: WidgetId) {
-        let _ = self.window.set_focus::<M>(widget_id);
+    fn set_focus<M: crate::mode::Mode>(
+        &mut self,
+        handle: WidgetHandle<M::Widget>,
+    ) -> anyhow::Result<()> {
+        self.window.set_focus::<M>(handle)
     }
 
     fn clear_focus(&mut self) {
@@ -140,9 +148,10 @@ impl WindowOps for ImmediateWindowOps<'_> {
         &mut self,
         event_type: TypeId,
         widget_id: WidgetId,
+        widget_type: TypeId,
         listener: Box<dyn RunnableEventListener>,
     ) {
-        self.window.register_listener(event_type, widget_id, listener);
+        self.window.register_listener(event_type, widget_id, widget_type, listener);
     }
 
     fn unregister_listener(&mut self, event_type: TypeId, widget_id: WidgetId) {
@@ -177,9 +186,9 @@ impl WindowOps for StagedWindowOps<'_> {
         position: DockPosition,
         size: u16,
         priority: u8,
-    ) -> WidgetId {
+    ) -> WidgetHandle<T> {
         let widget_id = rand::random();
-        self.stage_with_id(
+        WidgetHandle::new(self.stage_with_id(
             widget_id,
             WindowCommand::AddDocked {
                 widget_id,
@@ -188,7 +197,7 @@ impl WindowOps for StagedWindowOps<'_> {
                 size,
                 priority,
             },
-        )
+        ))
     }
 
     fn add_floating_widget<T: KeydoWidget>(
@@ -196,21 +205,21 @@ impl WindowOps for StagedWindowOps<'_> {
         widget: T,
         z_index: u8,
         area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
-    ) -> WidgetId {
+    ) -> WidgetHandle<T> {
         let widget_id = rand::random();
-        self.stage_with_id(
+        WidgetHandle::new(self.stage_with_id(
             widget_id,
             WindowCommand::AddFloating { widget_id, widget: Box::new(widget), z_index, area_calc },
-        )
+        ))
     }
 
-    fn set_main_widget<T: KeydoWidget>(&mut self, widget: T) -> WidgetId {
+    fn set_main_widget<T: KeydoWidget>(&mut self, widget: T) -> WidgetHandle<T> {
         let widget_id = rand::random();
         self.snapshot.main_widget_id = Some(widget_id);
-        self.stage_with_id(
+        WidgetHandle::new(self.stage_with_id(
             widget_id,
             WindowCommand::SetMain { widget_id, widget: Box::new(widget) },
-        )
+        ))
     }
 
     fn remove_widget(&mut self, widget_id: WidgetId) {
@@ -223,10 +232,16 @@ impl WindowOps for StagedWindowOps<'_> {
         }
     }
 
-    fn set_focus<M: crate::mode::Mode>(&mut self, widget_id: WidgetId) {
-        self.snapshot.focused_widget_id = Some(widget_id);
-        self.commands
-            .push(WindowCommand::SetFocus { widget_id, mode: crate::mode::ModeId::new(M::ID) });
+    fn set_focus<M: crate::mode::Mode>(
+        &mut self,
+        handle: WidgetHandle<M::Widget>,
+    ) -> anyhow::Result<()> {
+        self.snapshot.focused_widget_id = Some(handle.id());
+        self.commands.push(WindowCommand::SetFocus {
+            widget_id: handle.id(),
+            mode: crate::mode::ModeId::new(M::ID),
+        });
+        Ok(())
     }
 
     fn clear_focus(&mut self) {
@@ -243,9 +258,15 @@ impl WindowOps for StagedWindowOps<'_> {
         &mut self,
         event_type: TypeId,
         widget_id: WidgetId,
+        widget_type: TypeId,
         listener: Box<dyn RunnableEventListener>,
     ) {
-        self.commands.push(WindowCommand::RegisterListener { event_type, widget_id, listener });
+        self.commands.push(WindowCommand::RegisterListener {
+            event_type,
+            widget_id,
+            widget_type,
+            listener,
+        });
     }
 
     fn unregister_listener(&mut self, event_type: TypeId, widget_id: WidgetId) {
@@ -261,15 +282,21 @@ pub struct WindowEventBinder<'ops, O: WindowOps, E: KeydoEvent> {
 impl<'ops, O: WindowOps, E: KeydoEvent> WindowEventBinder<'ops, O, E> {
     pub fn target<W: KeydoWidget>(
         self,
-        widget_id: WidgetId,
+        handle: WidgetHandle<W>,
     ) -> WindowEventBinderWithTarget<'ops, O, E, W> {
-        WindowEventBinderWithTarget { ops: self.ops, widget_id, _marker: PhantomData }
+        WindowEventBinderWithTarget {
+            ops: self.ops,
+            widget_id: handle.id(),
+            widget_type: handle.widget_type_id(),
+            _marker: PhantomData,
+        }
     }
 }
 
 pub struct WindowEventBinderWithTarget<'ops, O: WindowOps, E: KeydoEvent, W: KeydoWidget> {
     ops: &'ops mut O,
     widget_id: WidgetId,
+    widget_type: TypeId,
     _marker: PhantomData<(E, W)>,
 }
 
@@ -285,6 +312,6 @@ impl<'ops, O: WindowOps, E: KeydoEvent, W: KeydoWidget> WindowEventBinderWithTar
             _event_type: PhantomData,
             listener: Box::new(handler),
         };
-        self.ops.register_listener(event_type, self.widget_id, Box::new(wrapper));
+        self.ops.register_listener(event_type, self.widget_id, self.widget_type, Box::new(wrapper));
     }
 }

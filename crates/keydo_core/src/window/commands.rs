@@ -37,6 +37,7 @@ pub enum WindowCommand {
     RegisterListener {
         event_type: TypeId,
         widget_id: WidgetId,
+        widget_type: TypeId,
         listener: Box<dyn RunnableEventListener>,
     },
     UnregisterListener {

@@ -81,7 +81,7 @@ impl FinderPlugin {
     }
 
     fn open(&mut self, _payload: &(), ctx: &mut PluginContext) -> PluginResult {
-        let widget_id: WidgetId = ctx.window().add_floating_widget(
+        let widget = ctx.window().add_floating_widget(
             FinderWidget::default(),
             50,
             Box::new(|area| {
@@ -93,9 +93,9 @@ impl FinderPlugin {
             }),
         );
 
-        ctx.window().set_focus::<FinderMode>(widget_id);
+        ctx.window().set_focus::<FinderMode>(widget)?;
 
-        tracing::error!("opened finder widget {widget_id}");
+        tracing::error!("opened finder widget {}", widget.id());
         Ok(())
     }
 }

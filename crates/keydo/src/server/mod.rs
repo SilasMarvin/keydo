@@ -212,28 +212,26 @@ impl KeydoServerImpl {
                 // a prime place to look. This is awkward and we can improve the window api to
                 // reduce the error possibilities here and the general noise
 
-                let Some((widget_id, widget_type)) = local_state.window.focused_widget() else {
-                    tracing::error!(
-                        "Widget action invoked with no focused widget: {:?}",
-                        invocation.action
-                    );
-                    return Ok(true);
-                };
-
-                let Some(current_mode) = local_state.window.current_mode_id(widget_id) else {
-                    tracing::error!("Widget action with no active mode for widget {widget_id}");
-                    return Ok(true);
+                let active = match local_state.window.focused_widget() {
+                    Ok(active) => active,
+                    Err(err) => {
+                        tracing::error!(
+                            "Widget action invoked with no focused widget: {:?}: {err:#}",
+                            invocation.action
+                        );
+                        return Ok(true);
+                    }
                 };
 
                 if !contexts
                     .iter()
-                    .any(|ctx| ctx.widget_type == widget_type && ctx.mode == current_mode)
+                    .any(|ctx| ctx.widget_type == active.widget_type && ctx.mode == active.mode)
                 {
                     tracing::error!(
                         "Widget action {:?} invoked in wrong context (mode {:?}, widget {:?})",
                         invocation.action,
-                        current_mode,
-                        widget_type
+                        active.mode,
+                        active.widget_type
                     );
                     return Ok(true);
                 }
@@ -248,16 +246,16 @@ impl KeydoServerImpl {
                     event_ctx,
                 );
 
-                let Some(widget) = local_state.window.get_keydo_widget_mut(widget_id) else {
+                let Some(widget) = local_state.window.get_keydo_widget_mut(active.id) else {
                     tracing::error!(
                         "Widget action target widget not found; dropping invocation {:?}",
                         invocation.action
                     );
-                    local_state.window.modes.remove_widget(widget_id);
+                    local_state.window.modes.remove_widget(active.id);
                     return Ok(true);
                 };
 
-                (handler)(&mut **widget, widget_id, payload.as_ref(), &mut widget_ctx)?;
+                (handler)(&mut **widget, active.id, payload.as_ref(), &mut widget_ctx)?;
                 local_state.window.apply_commands(
                     &mut commands,
                     &mut buffers,
@@ -265,8 +263,8 @@ impl KeydoServerImpl {
                     event_ctx,
                 )?;
 
-                if local_state.window.get_keydo_widget(widget_id).is_none() {
-                    local_state.window.modes.remove_widget(widget_id);
+                if local_state.window.get_keydo_widget(active.id).is_none() {
+                    local_state.window.modes.remove_widget(active.id);
                 }
 
                 Ok(true)
