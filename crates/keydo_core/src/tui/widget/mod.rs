@@ -30,8 +30,9 @@ pub struct WidgetInputContext<'a> {
     pub(crate) snapshot: WindowSnapshot,
     pub(crate) commands: &'a mut Vec<WindowCommand>,
     pub(crate) events: &'a mut EventContext,
+    pub(crate) action_queue: &'a mut crate::action::ActionQueue,
     pub settings: &'a GlobalSettings,
-    pub actions: &'a ActionRegistry,
+    pub action_registry: &'a ActionRegistry,
 }
 
 impl<'a> WidgetInputContext<'a> {
@@ -41,41 +42,60 @@ impl<'a> WidgetInputContext<'a> {
         commands: &'a mut Vec<WindowCommand>,
         settings: &'a GlobalSettings,
         events: &'a mut EventContext,
-        actions: &'a ActionRegistry,
+        action_queue: &'a mut crate::action::ActionQueue,
+        action_registry: &'a ActionRegistry,
     ) -> Self {
-        Self { buffers, snapshot, commands, settings, events, actions }
+        Self { buffers, snapshot, commands, settings, events, action_queue, action_registry }
     }
 
     pub fn window(&mut self) -> StagedWindowOps<'_> {
         StagedWindowOps::new(&mut self.snapshot, self.commands)
     }
 
-    pub fn invoke<A: crate::action::KeydoAction<Params = ()>>(&mut self)
+    pub fn dispatch<A: crate::action::KeydoAction<Params = ()>>(&mut self)
     where
         A::Target: Send + Sync + 'static,
     {
-        self.events.fire::<crate::action::InvokeAction>(crate::keymap::ActionInvocation {
+        self.action_queue.push(crate::keymap::ActionInvocation {
             action: crate::action::ActionId::new(A::ID),
             params: ParamsSource::Unit,
+            dispatch: crate::action::ActionDispatch::Focused,
         });
     }
 
-    pub fn invoke_with<A: crate::action::KeydoAction>(&mut self, params: A::Params)
+    pub fn dispatch_with<A: crate::action::KeydoAction>(&mut self, params: A::Params)
     where
         A::Params: Send + Sync + 'static,
     {
-        self.events.fire::<crate::action::InvokeAction>(crate::keymap::ActionInvocation {
+        self.action_queue.push(crate::keymap::ActionInvocation {
             action: crate::action::ActionId::new(A::ID),
             params: ParamsSource::Static(std::sync::Arc::new(params)),
+            dispatch: crate::action::ActionDispatch::Focused,
         });
     }
 
-    pub fn invoke_by_name(&mut self, action_id: impl Into<String>) {
-        self.events.fire::<crate::action::InvokeActionByName>(action_id.into());
+    pub fn dispatch_by_name(&mut self, action_id: impl Into<String>) -> anyhow::Result<()> {
+        let id_str = action_id.into();
+        let id = self
+            .action_registry
+            .find_id(id_str.as_str())
+            .ok_or_else(|| anyhow::anyhow!("Unknown action id: {id_str}"))?;
+
+        self.action_queue.push(crate::keymap::ActionInvocation {
+            action: id,
+            params: ParamsSource::Unit,
+            dispatch: crate::action::ActionDispatch::Focused,
+        });
+        Ok(())
     }
 
-    pub fn invoke_command_line(&mut self, command_line: impl Into<String>) {
-        self.events.fire::<crate::action::InvokeCommandLine>(command_line.into());
+    pub fn dispatch_command_line(&mut self, command_line: impl Into<String>) -> anyhow::Result<()> {
+        let cmd = command_line.into();
+        let Some(inv) = self.action_registry.parse_command_line(&cmd)? else {
+            anyhow::bail!("No action matched command line: {cmd}");
+        };
+        self.action_queue.push(inv);
+        Ok(())
     }
 
     /// Fires a new event that will be processed in the current event loop.

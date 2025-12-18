@@ -186,6 +186,7 @@ pub struct Binding {
 pub struct ActionInvocation {
     pub action: ActionId,
     pub params: ParamsSource,
+    pub dispatch: crate::action::ActionDispatch,
 }
 
 #[derive(Clone)]
@@ -442,7 +443,11 @@ where
             mode: ModeId::new(M::ID),
             widget_type: std::any::TypeId::of::<M::Widget>(),
             sequence,
-            invocation: ActionInvocation { action: ActionId::new(A::ID), params },
+            invocation: ActionInvocation {
+                action: ActionId::new(A::ID),
+                params,
+                dispatch: crate::action::ActionDispatch::Focused, // keybindings always target focus
+            },
         });
     }
 }
@@ -469,7 +474,11 @@ where
             mode: ModeId::new(M::ID),
             widget_type: std::any::TypeId::of::<M::Widget>(),
             sequence,
-            invocation: ActionInvocation { action: ActionId::new(A::ID), params },
+            invocation: ActionInvocation {
+                action: ActionId::new(A::ID),
+                params,
+                dispatch: crate::action::ActionDispatch::Focused, // keybindings always target focus
+            },
         });
     }
 }

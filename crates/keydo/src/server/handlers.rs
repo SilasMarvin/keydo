@@ -37,6 +37,7 @@ pub async fn handle_open(
     ks: &mut KeydoServerImpl,
     url: Url,
     ctx: &mut EventContext,
+    _actions: &mut keydo_core::action::ActionQueue,
 ) -> Result<(), HandlerError> {
     let (buffer, buffer_id) = {
         let buffer = Buffer::new_from_url(url).await?;
@@ -67,6 +68,7 @@ pub async fn handle_term(
     ks: &mut KeydoServerImpl,
     term_event: Event,
     ctx: &mut EventContext,
+    actions: &mut keydo_core::action::ActionQueue,
 ) -> Result<(), HandlerError> {
     let chord = match term_event {
         Event::Key(k) => KeyChord::from_key_event(k),
@@ -102,20 +104,12 @@ pub async fn handle_term(
                 local_state.pending_keys.clear();
                 drop(local_state_lock);
 
-                // TODO: See TODO on the method of how ks.dispatch_invocation return type should
-                // change
-                let handled = ks.dispatch_invocation(invocation, ctx).map_err(|source| {
-                    HandlerError::Whatever {
-                        message: "Failed to dispatch action".to_string(),
-                        source: Some(source.into()),
-                    }
-                })?;
-                if !handled {
-                    tracing::error!(
-                        "Keybinding action not handled by any plugin: {:?}",
-                        invocation.action
-                    );
-                }
+                tracing::error!(
+                    "keymap: enqueue action {:?} (dispatch {:?})",
+                    invocation.action,
+                    invocation.dispatch
+                );
+                actions.push(invocation.clone());
             }
         }
 

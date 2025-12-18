@@ -35,4 +35,12 @@ impl EventContext {
     pub fn drain_events(&mut self) -> impl Iterator<Item = Event> {
         self.events.drain(..)
     }
+
+    pub fn drain_iter(&mut self) -> impl Iterator<Item = Event> + '_ {
+        self.events.drain(..)
+    }
+
+    pub fn into_queue(self) -> std::collections::VecDeque<Event> {
+        self.events.into()
+    }
 }

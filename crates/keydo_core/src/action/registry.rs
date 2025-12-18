@@ -70,6 +70,19 @@ pub enum ActionKind {
     Widget { handler: WidgetActionHandler, bindings: Vec<WidgetActionBinding> },
 }
 
+/// How a widget action selects its target widget.
+#[derive(Debug, Clone, Copy)]
+pub enum ActionDispatch {
+    /// Use the currently focused widget (default). Errors if none or context mismatch.
+    Focused,
+    /// Use the main/root widget.
+    Main,
+    /// Walk the focus stack from most-recent to oldest; pick the first that matches
+    /// the registered widget type/mode. Errors if none match.
+    FocusStackMostRecent,
+    Plugin,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WidgetActionBinding {
     pub widget_type: TypeId,
@@ -84,15 +97,18 @@ pub struct RegisteredAction {
     pub parse_params: ActionParamsParser,
     pub args_help: ActionParamsHelp,
     pub kind: ActionKind,
+    /// Preferred dispatch strategy for widget actions.
+    pub dispatch: ActionDispatch,
 }
 
 pub struct ActionRegistryBuilder {
     actions: AHashMap<ActionId, RegisteredAction>,
+    pub default_widget_dispatch: ActionDispatch,
 }
 
 impl ActionRegistryBuilder {
     pub fn new() -> Self {
-        Self { actions: AHashMap::new() }
+        Self { actions: AHashMap::new(), default_widget_dispatch: ActionDispatch::Focused }
     }
 
     pub fn register_plugin_action<A: crate::action::PluginAction>(
@@ -108,6 +124,7 @@ impl ActionRegistryBuilder {
             parse_params: parse_params_for_action::<A>,
             args_help: <A::Params as ActionParams>::help(),
             kind: ActionKind::Plugin,
+            dispatch: ActionDispatch::Plugin,
         };
         self.actions.insert(id, action);
         Ok(())
@@ -146,6 +163,7 @@ impl ActionRegistryBuilder {
             parse_params: parse_params_for_action::<A>,
             args_help: <A::Params as ActionParams>::help(),
             kind: ActionKind::Widget { handler, bindings },
+            dispatch: self.default_widget_dispatch,
         };
 
         self.actions.insert(id, action);
@@ -177,6 +195,9 @@ impl ActionRegistry {
         query: &str,
         limit: usize,
     ) -> anyhow::Result<Vec<ActionSearchResult<'a>>> {
+        // TODO: add search options for dispatch relevance (focused-first, main-first,
+        // focus-stack-most-recent) so discovery can surface the most likely-targetable
+        // actions without hiding others.
         self.search.search_actions(&self.actions, query, limit)
     }
 
@@ -208,7 +229,11 @@ impl ActionRegistry {
         };
 
         let params = (registered.parse_params)(argv)?;
-        Ok(Some(crate::keymap::ActionInvocation { action: action_id, params }))
+        Ok(Some(crate::keymap::ActionInvocation {
+            action: action_id,
+            params,
+            dispatch: registered.dispatch,
+        }))
     }
 
     pub fn args_help(&self, id: &ActionId) -> Option<&ActionParamsHelp> {

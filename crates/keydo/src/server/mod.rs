@@ -81,52 +81,8 @@ impl KeydoServerImpl {
         &mut self,
         event: &Event,
         event_ctx: &mut EventContext,
+        action_queue: &mut keydo_core::action::ActionQueue,
     ) -> anyhow::Result<()> {
-        if event.event_type == std::any::TypeId::of::<keydo_core::action::InvokeAction>() {
-            let Some(invocation) = event.payload.downcast_ref::<ActionInvocation>() else {
-                tracing::error!("InvokeAction payload type mismatch");
-                return Ok(());
-            };
-            let _ = self.dispatch_invocation(invocation, event_ctx)?;
-            return Ok(());
-        }
-
-        if event.event_type == std::any::TypeId::of::<keydo_core::action::InvokeActionByName>() {
-            let Some(name) = event.payload.downcast_ref::<String>() else {
-                tracing::error!("InvokeActionByName payload type mismatch");
-                return Ok(());
-            };
-            let Some(action_id) = self.actions.find_id(name.as_str()) else {
-                tracing::error!("Unknown action id: {name}");
-                return Ok(());
-            };
-            let invocation = ActionInvocation {
-                action: action_id,
-                params: keydo_core::keymap::ParamsSource::Unit,
-            };
-            let _ = self.dispatch_invocation(&invocation, event_ctx)?;
-            return Ok(());
-        }
-
-        if event.event_type == std::any::TypeId::of::<keydo_core::action::InvokeCommandLine>() {
-            let Some(command_line) = event.payload.downcast_ref::<String>() else {
-                tracing::error!("InvokeCommandLine payload type mismatch");
-                return Ok(());
-            };
-
-            match self.actions.parse_command_line(command_line) {
-                Ok(Some(invocation)) => {
-                    let _ = self.dispatch_invocation(&invocation, event_ctx)?;
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    tracing::error!("Failed to parse command line {command_line:?}: {err:#}");
-                }
-            }
-
-            return Ok(());
-        }
-
         let mut buffers = self.buffers.write();
         let mut local_state = self.local_state.write();
         let local_state = local_state.as_mut().unwrap();
@@ -137,6 +93,7 @@ impl KeydoServerImpl {
                 &mut buffers,
                 self.settings.as_ref(),
                 event_ctx,
+                action_queue,
                 self.actions.as_ref(),
             );
             for plugin in self.plugins.lock().iter_mut() {
@@ -149,21 +106,29 @@ impl KeydoServerImpl {
             &mut buffers,
             self.settings.as_ref(),
             event_ctx,
+            action_queue,
             self.actions.as_ref(),
         )?;
 
         Ok(())
     }
 
-    // TODO: Update this to just return anyhow::Result<()> and bail instead of tracing::error!
     pub fn dispatch_invocation(
         &mut self,
         invocation: &ActionInvocation,
         event_ctx: &mut EventContext,
-    ) -> anyhow::Result<bool> {
-        let Some(registered) = self.actions.get(&invocation.action) else {
-            return Ok(false);
-        };
+        action_queue: &mut keydo_core::action::ActionQueue,
+    ) -> anyhow::Result<()> {
+        let registered = self
+            .actions
+            .get(&invocation.action)
+            .ok_or_else(|| anyhow::anyhow!("Unknown action {:?}", invocation.action))?;
+
+        tracing::error!(
+            "dispatch: action {:?} dispatch={:?}",
+            invocation.action,
+            invocation.dispatch
+        );
 
         let mut buffers = self.buffers.write();
         let mut local_state = self.local_state.write();
@@ -195,6 +160,7 @@ impl KeydoServerImpl {
                     &mut buffers,
                     self.settings.as_ref(),
                     event_ctx,
+                    action_queue,
                     self.actions.as_ref(),
                 );
 
@@ -204,39 +170,49 @@ impl KeydoServerImpl {
                         payload.as_ref(),
                         &mut plugin_ctx,
                     )? {
-                        return Ok(true);
+                        return Ok(());
                     }
                 }
 
-                Ok(false)
+                Ok(())
             }
             keydo_core::action::ActionKind::Widget { handler, bindings } => {
                 // TODO: When evaluating the TODO in the window.rs for the public interface this is
                 // a prime place to look. This is awkward and we can improve the window api to
                 // reduce the error possibilities here and the general noise
 
-                let active = match local_state.window.focused_widget() {
-                    Ok(active) => active,
-                    Err(err) => {
-                        tracing::error!(
-                            "Widget action invoked with no focused widget: {:?}: {err:#}",
+                let target = match invocation.dispatch {
+                    keydo_core::action::ActionDispatch::Focused => {
+                        local_state.window.focused_widget()?
+                    }
+                    keydo_core::action::ActionDispatch::Main => {
+                        let id = local_state
+                            .window
+                            .main_widget_id()
+                            .ok_or_else(|| anyhow::anyhow!("Main widget not set"))?;
+                        local_state.window.active_widget(id)?
+                    }
+                    keydo_core::action::ActionDispatch::FocusStackMostRecent => {
+                        local_state.window.focus_stack_most_recent()?
+                    }
+                    keydo_core::action::ActionDispatch::Plugin => {
+                        anyhow::bail!(
+                            "Dispatch strategy Plugin is invalid for widget action {:?}",
                             invocation.action
                         );
-                        return Ok(true);
                     }
                 };
 
                 if !bindings
                     .iter()
-                    .any(|ctx| ctx.widget_type == active.widget_type && ctx.mode == active.mode)
+                    .any(|ctx| ctx.widget_type == target.widget_type && ctx.mode == target.mode)
                 {
-                    tracing::error!(
+                    anyhow::bail!(
                         "Widget action {:?} invoked in wrong context (mode {:?}, widget {:?})",
                         invocation.action,
-                        active.mode,
-                        active.widget_type
+                        target.mode,
+                        target.widget_type
                     );
-                    return Ok(true);
                 }
 
                 let snapshot = WindowSnapshot::new(&local_state.window);
@@ -247,19 +223,20 @@ impl KeydoServerImpl {
                     &mut commands,
                     self.settings.as_ref(),
                     event_ctx,
+                    action_queue,
                     self.actions.as_ref(),
                 );
 
-                let Some(widget) = local_state.window.get_keydo_widget_mut(active.id) else {
-                    tracing::error!(
-                        "Widget action target widget not found; dropping invocation {:?}",
+                let Some(widget) = local_state.window.get_keydo_widget_mut(target.id) else {
+                    local_state.window.modes.remove_widget(target.id);
+                    anyhow::bail!(
+                        "Widget action target widget {:?} not found for invocation {:?}",
+                        target.id,
                         invocation.action
                     );
-                    local_state.window.modes.remove_widget(active.id);
-                    return Ok(true);
                 };
 
-                (handler)(&mut **widget, active.id, payload.as_ref(), &mut widget_ctx)?;
+                (handler)(&mut **widget, target.id, payload.as_ref(), &mut widget_ctx)?;
                 local_state.window.apply_commands(
                     &mut commands,
                     &mut buffers,
@@ -267,28 +244,57 @@ impl KeydoServerImpl {
                     event_ctx,
                 )?;
 
-                if local_state.window.get_keydo_widget(active.id).is_none() {
-                    local_state.window.modes.remove_widget(active.id);
+                if local_state.window.get_keydo_widget(target.id).is_none() {
+                    local_state.window.modes.remove_widget(target.id);
                 }
 
-                Ok(true)
+                Ok(())
             }
         }
     }
 
-    /// Takes an action context containing initial events and processes them
-    /// and any subsequent, cascading events until the queue is empty.
-    fn process_event_queue(&mut self, mut initial_ctx: EventContext) -> Result<(), String> {
-        let mut event_queue = VecDeque::new();
-        event_queue.extend(initial_ctx.drain_events());
+    fn process_queues(
+        &mut self,
+        initial_events: EventContext,
+        initial_actions: keydo_core::action::ActionQueue,
+    ) -> Result<(), String> {
+        let mut action_queue = initial_actions.into_queue();
+        let mut event_queue = initial_events.into_queue();
 
-        while let Some(event) = event_queue.pop_front() {
-            let mut subsequent_context = EventContext::new();
-            if self.process_event(&event, &mut subsequent_context).is_err() {
-                return Err("Failed to process event".to_string());
+        while !event_queue.is_empty() || !action_queue.is_empty() {
+            if let Some(event) = event_queue.pop_front() {
+                let mut subsequent_context = EventContext::new();
+                let mut subsequent_actions = keydo_core::action::ActionQueue::new();
+                if self
+                    .process_event(&event, &mut subsequent_context, &mut subsequent_actions)
+                    .is_err()
+                {
+                    return Err("Failed to process event".to_string());
+                }
+
+                // Enqueue any new events produced.
+                event_queue.extend(subsequent_context.drain_events());
+                // Enqueue actions produced while handling this event.
+                action_queue.extend(subsequent_actions.drain());
+            } else if let Some(action) = action_queue.pop_front() {
+                let mut action_ctx = EventContext::new();
+                let mut nested_actions = keydo_core::action::ActionQueue::new();
+                if let Err(err) =
+                    self.dispatch_invocation(&action, &mut action_ctx, &mut nested_actions)
+                {
+                    return Err(format!("Failed to dispatch action {:?}: {err:#}", action.action));
+                }
+                let produced_events: Vec<_> = action_ctx.drain_events().collect();
+                let produced_actions: Vec<_> = nested_actions.drain().into_iter().collect();
+                tracing::error!(
+                    "dispatch: action {:?} completed; queued {} events, {} actions",
+                    action.action,
+                    produced_events.len(),
+                    produced_actions.len()
+                );
+                event_queue.extend(produced_events);
+                action_queue.extend(produced_actions);
             }
-
-            event_queue.extend(subsequent_context.drain_events());
         }
         Ok(())
     }
@@ -324,10 +330,11 @@ impl KeydoServer for KeydoServerImpl {
 
         // Fire the initial `WindowOpened` event.
         let mut event_ctx = EventContext::new();
+        let mut action_queue = keydo_core::action::ActionQueue::new();
         event_ctx.fire::<WindowOpened>(window_id);
 
         // Process the event and any resulting plugin actions.
-        if let Err(e) = self.process_event_queue(event_ctx) {
+        if let Err(e) = self.process_queues(event_ctx, action_queue) {
             ServerResponse::Err(e)
         } else {
             ServerResponse::Ok(())
@@ -347,13 +354,16 @@ impl KeydoServer for KeydoServerImpl {
         event: ClientEvent,
     ) -> ServerResponse<ServerEventResponse> {
         let mut event_ctx = EventContext::new();
+        let mut action_queue = keydo_core::action::ActionQueue::new();
 
         // Perform the specific action, which will populate the action context
         // with any initial events that need to be processed.
         let handler_result = match event {
-            ClientEvent::Open(url) => handle_open(&mut self, url, &mut event_ctx).await,
+            ClientEvent::Open(url) => {
+                handle_open(&mut self, url, &mut event_ctx, &mut action_queue).await
+            }
             ClientEvent::Term(term_event) => {
-                handle_term(&mut self, term_event, &mut event_ctx).await
+                handle_term(&mut self, term_event, &mut event_ctx, &mut action_queue).await
             }
         };
 
@@ -362,8 +372,8 @@ impl KeydoServer for KeydoServerImpl {
             return ServerResponse::Err(err.to_string());
         }
 
-        // Now, run the event loop to process all resulting events.
-        if let Err(e) = self.process_event_queue(event_ctx) {
+        // Now, run the event loop to process all resulting events and actions.
+        if let Err(e) = self.process_queues(event_ctx, action_queue) {
             return ServerResponse::Err(e);
         }
 

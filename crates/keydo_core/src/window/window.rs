@@ -144,12 +144,20 @@ impl Window {
         buffers: &mut BufferMap,
         settings: &GlobalSettings,
         events: &mut EventContext,
+        action_queue: &mut crate::action::ActionQueue,
         actions: &crate::action::ActionRegistry,
     ) -> PluginResult {
         let snapshot = WindowSnapshot::new(self);
         let mut commands = Vec::new();
-        let mut ctx =
-            WidgetInputContext::new(buffers, snapshot, &mut commands, settings, events, actions);
+        let mut ctx = WidgetInputContext::new(
+            buffers,
+            snapshot,
+            &mut commands,
+            settings,
+            events,
+            action_queue,
+            actions,
+        );
 
         if event.event_type == TypeId::of::<TerminalEvent>() {
             if let Some(term_event) = event.payload.downcast_ref::<crossterm::event::Event>() {
@@ -339,6 +347,15 @@ impl Window {
         let widget_id =
             *self.focus_stack.last().ok_or_else(|| anyhow::anyhow!("No focused widget"))?;
         self.active_widget(widget_id)
+    }
+
+    pub fn focus_stack_most_recent(&self) -> anyhow::Result<ActiveWidget> {
+        for id in self.focus_stack.iter().rev() {
+            if let Ok(info) = self.active_widget(*id) {
+                return Ok(info);
+            }
+        }
+        anyhow::bail!("Focus stack empty");
     }
 
     pub fn active_widget(&self, widget_id: WidgetId) -> anyhow::Result<ActiveWidget> {

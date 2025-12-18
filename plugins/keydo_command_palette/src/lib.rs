@@ -12,8 +12,8 @@ use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::term::InputResult;
 use keydo_core::term::TerminalInput;
 use keydo_core::tui::widget::KeydoWidget;
-use keydo_core::tui::widget::WidgetInputContext;
 use keydo_core::tui::widget::WidgetId;
+use keydo_core::tui::widget::WidgetInputContext;
 use keydo_core::tui::widget::WidgetRenderContext;
 use keydo_core::window::WindowOps;
 use ratatui::buffer::Buffer;
@@ -88,7 +88,7 @@ impl CommandPaletteWidget {
     ) -> anyhow::Result<()> {
         let command_line = self.input.trim();
         if !command_line.is_empty() {
-            ctx.invoke_command_line(command_line.to_string());
+            ctx.dispatch_command_line(command_line.to_string())?;
         }
 
         ctx.window().remove_widget(widget_id);
@@ -178,12 +178,12 @@ impl KeydoWidget for CommandPaletteWidget {
         match key.code {
             crossterm::event::KeyCode::Char(ch) => {
                 self.push_char(ch);
-                self.update_match(ctx.actions);
+                self.update_match(ctx.action_registry);
                 InputResult::Handled
             }
             crossterm::event::KeyCode::Backspace => {
                 self.backspace();
-                self.update_match(ctx.actions);
+                self.update_match(ctx.action_registry);
                 InputResult::Handled
             }
             _ => InputResult::NotHandled,

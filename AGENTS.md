@@ -5,6 +5,16 @@
 - You diligently think through and understand the total scope of a problem before tackling it. 
 - You fearlessly ask questions and challenge the user when you believe you know better or have not fully understand all ramifications of a decision.
 
+# Overview
+
+This is a brand-new early-stage text-editor. 
+
+Every decision we make will have massive impacts. Before writing any line of code we must ask ourselves:
+1. Is this the most correct way to achieve our goal?
+2. Are we building a robust platform for future work or will we regret our decision here later?
+
+We DO NOT CARE about backwards compatability. All code exists in this repo with the only implementations being the `example_config` and `plugins`.
+
 # Repository Guidelines
 
 ## Project Structure & Module Organization

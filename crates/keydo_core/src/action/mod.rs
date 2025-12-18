@@ -4,6 +4,8 @@ pub use errors::RegisterActionError;
 pub use metadata::ActionId;
 pub use metadata::ActionMetadata;
 pub use metadata::parse_params_for_action;
+pub use queue::ActionQueue;
+pub use registry::ActionDispatch;
 pub use registry::ActionKind;
 pub use registry::ActionRegistry;
 pub use registry::ActionRegistryBuilder;
@@ -13,12 +15,12 @@ pub use registry::WidgetActionHandler;
 pub use search::ActionSearchResult;
 
 use crate::Tendril;
-use crate::event::KeydoEvent;
 use crate::keymap::ParamsSource;
 use crate::mode::Mode;
 
 mod errors;
 mod metadata;
+mod queue;
 mod registry;
 mod search;
 
@@ -128,20 +130,4 @@ impl<W: crate::tui::widget::KeydoWidget> WidgetTargetOf for WidgetTarget<W> {
 
 pub trait WidgetActionIn<M: Mode>: KeydoAction {}
 
-pub struct InvokeAction;
-
-impl KeydoEvent for InvokeAction {
-    type Payload = crate::keymap::ActionInvocation;
-}
-
-pub struct InvokeActionByName;
-
-impl KeydoEvent for InvokeActionByName {
-    type Payload = String;
-}
-
-pub struct InvokeCommandLine;
-
-impl KeydoEvent for InvokeCommandLine {
-    type Payload = String;
-}
+// Action requests are now queued directly via EventContext::queue_action; no event indirection.
