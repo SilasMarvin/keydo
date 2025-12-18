@@ -2,6 +2,7 @@ use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionIn;
 use keydo_core::action::WidgetTarget;
+use keydo_core::context::ExecutionContext;
 use keydo_core::keymap::LayerId;
 use keydo_core::mode::Mode;
 use keydo_core::plugin::Plugin;
@@ -73,7 +74,7 @@ impl FinderWidget {
         _payload: &(),
         ctx: &mut WidgetInputContext<'_>,
     ) -> anyhow::Result<()> {
-        ctx.window().remove_widget(widget_id);
+        ctx.window_ops().remove_widget(widget_id);
         Ok(())
     }
 }
@@ -86,7 +87,7 @@ impl FinderPlugin {
     }
 
     fn open(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
-        let widget = ctx.window().add_floating_widget(
+        let widget = ctx.window_ops().add_floating_widget(
             FinderWidget::default(),
             50,
             Box::new(|area| {
@@ -98,7 +99,7 @@ impl FinderPlugin {
             }),
         );
 
-        ctx.window().set_focus::<FinderMode>(widget)?;
+        ctx.window_ops().set_focus::<FinderMode>(widget)?;
 
         tracing::error!("opened finder widget {}", widget.id());
         Ok(())

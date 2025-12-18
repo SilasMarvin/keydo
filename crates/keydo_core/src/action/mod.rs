@@ -1,6 +1,7 @@
 use clap::Parser;
 pub use errors::KeymapValidationError;
 pub use errors::RegisterActionError;
+pub use invocation::ActionInvocation;
 pub use metadata::ActionId;
 pub use metadata::ActionMetadata;
 pub use metadata::parse_params_for_action;
@@ -19,6 +20,7 @@ use crate::keymap::ParamsSource;
 use crate::mode::Mode;
 
 mod errors;
+mod invocation;
 mod metadata;
 mod queue;
 mod registry;
@@ -130,4 +132,4 @@ impl<W: crate::tui::widget::KeydoWidget> WidgetTargetOf for WidgetTarget<W> {
 
 pub trait WidgetActionIn<M: Mode>: KeydoAction {}
 
-// Action requests are now queued directly via EventContext::queue_action; no event indirection.
+// Action requests are now queued directly via EventQueue; no event indirection.

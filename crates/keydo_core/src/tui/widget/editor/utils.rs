@@ -1,6 +1,17 @@
-use keydo_core::line_ending;
-use keydo_core::selection::Selection;
 use ropey::RopeSlice;
+
+use crate::line_ending;
+use crate::selection::Selection;
+use crate::transaction::Transaction;
+
+pub fn apply_transaction(doc: &mut ropey::Rope, selection: &mut Selection, txn: Transaction) {
+    let _ = txn.apply(doc);
+    if let Some(new_selection) = txn.selection() {
+        *selection = new_selection.clone();
+    } else {
+        *selection = selection.clone().map(txn.changes());
+    }
+}
 
 pub fn move_vert(doc: RopeSlice<'_>, cursor: usize, delta: isize) -> Selection {
     if delta == 0 {

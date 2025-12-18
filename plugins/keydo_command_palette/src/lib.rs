@@ -3,6 +3,7 @@ use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionIn;
 use keydo_core::action::WidgetTarget;
+use keydo_core::context::ExecutionContext;
 use keydo_core::keymap::LayerId;
 use keydo_core::mode::Mode;
 use keydo_core::plugin::Plugin;
@@ -91,7 +92,7 @@ impl CommandPaletteWidget {
             ctx.dispatch_command_line(command_line.to_string())?;
         }
 
-        ctx.window().remove_widget(widget_id);
+        ctx.window_ops().remove_widget(widget_id);
         Ok(())
     }
 
@@ -178,12 +179,12 @@ impl KeydoWidget for CommandPaletteWidget {
         match key.code {
             crossterm::event::KeyCode::Char(ch) => {
                 self.push_char(ch);
-                self.update_match(ctx.action_registry);
+                self.update_match(ctx.action_registry());
                 InputResult::Handled
             }
             crossterm::event::KeyCode::Backspace => {
                 self.backspace();
-                self.update_match(ctx.action_registry);
+                self.update_match(ctx.action_registry());
                 InputResult::Handled
             }
             _ => InputResult::NotHandled,
@@ -201,7 +202,7 @@ impl CommandPalettePlugin {
     }
 
     fn open(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
-        let widget = ctx.window().add_floating_widget(
+        let widget = ctx.window_ops().add_floating_widget(
             CommandPaletteWidget::default(),
             50,
             Box::new(|area| {
@@ -213,7 +214,7 @@ impl CommandPalettePlugin {
             }),
         );
 
-        ctx.window().set_focus::<CommandPaletteMode>(widget)?;
+        ctx.window_ops().set_focus::<CommandPaletteMode>(widget)?;
 
         tracing::error!("opened command palette widget {}", widget.id());
         Ok(())

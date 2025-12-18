@@ -19,7 +19,7 @@ use crate::buffer::BufferId;
 use crate::buffer::BufferMap;
 use crate::buffer::ChangedActiveBuffer;
 use crate::event::Event;
-use crate::event::EventContext;
+use crate::event::EventQueue;
 use crate::event::KeydoEvent;
 use crate::mode::ModeId;
 use crate::mode::ModeStacks;
@@ -143,7 +143,7 @@ impl Window {
         event: &Event,
         buffers: &mut BufferMap,
         settings: &GlobalSettings,
-        events: &mut EventContext,
+        events: &mut EventQueue,
         action_queue: &mut crate::action::ActionQueue,
         actions: &crate::action::ActionRegistry,
     ) -> PluginResult {
@@ -203,7 +203,7 @@ impl Window {
         commands: &mut Vec<WindowCommand>,
         buffers: &mut BufferMap,
         settings: &GlobalSettings,
-        events: &mut EventContext,
+        events: &mut EventQueue,
     ) -> PluginResult {
         for command in commands.drain(..) {
             match command {
@@ -373,7 +373,7 @@ impl Window {
     pub fn set_active_buffer(
         &mut self,
         buffer: Arc<RwLock<crate::buffer::Buffer>>,
-        ctx: &mut EventContext,
+        ctx: &mut EventQueue,
         settings: &GlobalSettings,
     ) -> anyhow::Result<()> {
         let buffer_id = buffer.read().id;

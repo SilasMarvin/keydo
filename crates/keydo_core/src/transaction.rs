@@ -93,8 +93,6 @@ impl ChangeSet {
         Self { changes: Vec::new(), len, len_after: len }
     }
 
-    // TODO: from iter
-
     #[doc(hidden)] // used by lsp to convert to LSP changes
     pub fn changes(&self) -> &[Operation] {
         &self.changes

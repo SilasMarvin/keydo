@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use crate::keymap::ActionInvocation;
+use crate::action::ActionInvocation;
 
 #[derive(Default)]
 pub struct ActionQueue {
@@ -16,16 +16,20 @@ impl ActionQueue {
         self.queue.push_back(invocation);
     }
 
+    pub fn len(&self) -> usize {
+        self.queue.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+
     pub fn pop(&mut self) -> Option<ActionInvocation> {
         self.queue.pop_front()
     }
 
     pub fn extend<I: IntoIterator<Item = ActionInvocation>>(&mut self, iter: I) {
         self.queue.extend(iter);
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.queue.is_empty()
     }
 
     pub fn drain(self) -> VecDeque<ActionInvocation> {

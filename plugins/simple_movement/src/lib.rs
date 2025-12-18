@@ -10,13 +10,12 @@ use keydo_core::tui::widget::editor::Editor;
 use keydo_core::tui::widget::editor::movement::EditorMovement;
 use keydo_core::tui::widget::editor::movement::EditorMovementFactory;
 use keydo_core::tui::widget::editor::movement::EditorView;
+use keydo_core::tui::widget::editor::utils::move_vert;
+
+pub mod actions;
 
 use crate::actions::MoveLineDown;
 use crate::actions::move_line_down;
-use crate::utils::move_vert;
-
-pub mod actions;
-mod utils;
 
 pub struct EditorNormal;
 

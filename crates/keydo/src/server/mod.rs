@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use ahash::AHashMap;
+use keydo_core::action::ActionInvocation;
 use keydo_core::action::ActionRegistry;
 use keydo_core::buffer::BufferMap;
 use keydo_core::event::Event;
-use keydo_core::event::EventContext;
-use keydo_core::keymap::ActionInvocation;
+use keydo_core::event::EventQueue;
 use keydo_core::keymap::KeyChord;
 use keydo_core::keymap::KeybindExecutionContext;
 use keydo_core::keymap::KeymapRegistry;
@@ -79,7 +79,7 @@ impl KeydoServerImpl {
     pub fn process_event(
         &mut self,
         event: &Event,
-        event_ctx: &mut EventContext,
+        event_ctx: &mut EventQueue,
         action_queue: &mut keydo_core::action::ActionQueue,
     ) -> anyhow::Result<()> {
         let mut buffers = self.buffers.write();
@@ -115,7 +115,7 @@ impl KeydoServerImpl {
     pub fn dispatch_invocation(
         &mut self,
         invocation: &ActionInvocation,
-        event_ctx: &mut EventContext,
+        event_ctx: &mut EventQueue,
         action_queue: &mut keydo_core::action::ActionQueue,
     ) -> anyhow::Result<()> {
         let registered = self
@@ -141,6 +141,8 @@ impl KeydoServerImpl {
                 &mut buffers,
                 self.settings.as_ref(),
                 event_ctx,
+                action_queue,
+                self.actions.as_ref(),
             );
             invocation.params.evaluate(&mut keybind_ctx)
         };
@@ -254,7 +256,7 @@ impl KeydoServerImpl {
 
     fn process_queues(
         &mut self,
-        initial_events: EventContext,
+        initial_events: EventQueue,
         initial_actions: keydo_core::action::ActionQueue,
     ) -> Result<(), String> {
         let mut action_queue = initial_actions.into_queue();
@@ -262,7 +264,7 @@ impl KeydoServerImpl {
 
         while !event_queue.is_empty() || !action_queue.is_empty() {
             if let Some(event) = event_queue.pop_front() {
-                let mut subsequent_context = EventContext::new();
+                let mut subsequent_context = EventQueue::new();
                 let mut subsequent_actions = keydo_core::action::ActionQueue::new();
                 if self
                     .process_event(&event, &mut subsequent_context, &mut subsequent_actions)
@@ -272,18 +274,18 @@ impl KeydoServerImpl {
                 }
 
                 // Enqueue any new events produced.
-                event_queue.extend(subsequent_context.drain_events());
+                event_queue.extend(subsequent_context.drain_iter());
                 // Enqueue actions produced while handling this event.
                 action_queue.extend(subsequent_actions.drain());
             } else if let Some(action) = action_queue.pop_front() {
-                let mut action_ctx = EventContext::new();
+                let mut action_ctx = EventQueue::new();
                 let mut nested_actions = keydo_core::action::ActionQueue::new();
                 if let Err(err) =
                     self.dispatch_invocation(&action, &mut action_ctx, &mut nested_actions)
                 {
                     return Err(format!("Failed to dispatch action {:?}: {err:#}", action.action));
                 }
-                let produced_events: Vec<_> = action_ctx.drain_events().collect();
+                let produced_events: Vec<_> = action_ctx.drain_iter().collect();
                 let produced_actions: Vec<_> = nested_actions.drain().into_iter().collect();
                 tracing::error!(
                     "dispatch: action {:?} completed; queued {} events, {} actions",
@@ -310,8 +312,7 @@ impl KeydoServerImpl {
         let buffers = self.buffers.read();
         let widget_ctx = WidgetRenderContext {
             buffers: &*buffers,
-            window_id: local_state.window.id,
-            window_size: (local_state.window.width, local_state.window.height),
+            snapshot: keydo_core::window::WindowSnapshot::new(&local_state.window),
             settings: self.settings.as_ref(),
         };
         local_state.window.render(&mut buffer, area, widget_ctx);
@@ -328,7 +329,7 @@ impl KeydoServer for KeydoServerImpl {
         *self.local_state.write() = Some(LocalKeydoState { window, pending_keys: Vec::new() });
 
         // Fire the initial `WindowOpened` event.
-        let mut event_ctx = EventContext::new();
+        let mut event_ctx = EventQueue::new();
         let action_queue = keydo_core::action::ActionQueue::new();
         event_ctx.fire::<WindowOpened>(window_id);
 
@@ -352,7 +353,7 @@ impl KeydoServer for KeydoServerImpl {
         _: context::Context,
         event: ClientEvent,
     ) -> ServerResponse<ServerEventResponse> {
-        let mut event_ctx = EventContext::new();
+        let mut event_ctx = EventQueue::new();
         let mut action_queue = keydo_core::action::ActionQueue::new();
 
         // Perform the specific action, which will populate the action context

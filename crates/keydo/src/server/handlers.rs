@@ -4,7 +4,7 @@ use crossterm::event::Event;
 use keydo_core::buffer::Buffer;
 use keydo_core::buffer::BufferError;
 use keydo_core::buffer::OpenedBuffer;
-use keydo_core::event::EventContext;
+use keydo_core::event::EventQueue;
 use keydo_core::keymap::KeyChord;
 use keydo_core::keymap::KeymapMatch;
 use keydo_core::term::TerminalEvent;
@@ -36,7 +36,7 @@ pub enum HandlerError {
 pub async fn handle_open(
     ks: &mut KeydoServerImpl,
     url: Url,
-    ctx: &mut EventContext,
+    ctx: &mut EventQueue,
     _actions: &mut keydo_core::action::ActionQueue,
 ) -> Result<(), HandlerError> {
     let (buffer, buffer_id) = {
@@ -67,7 +67,7 @@ pub async fn handle_open(
 pub async fn handle_term(
     ks: &mut KeydoServerImpl,
     term_event: Event,
-    ctx: &mut EventContext,
+    ctx: &mut EventQueue,
     actions: &mut keydo_core::action::ActionQueue,
 ) -> Result<(), HandlerError> {
     let chord = match term_event {

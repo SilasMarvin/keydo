@@ -9,20 +9,20 @@ Keydo is a client/server text editor: the server owns buffers, widgets, and plug
 
 ## Event & Render Flow
 1. Client sends a `ClientEvent`.
-2. Server handler populates an `ActionContext` with initial events.
+2. Server handler populates an `EventQueue` with initial events.
 3. Event queue drains:
-   - Plugins run first with `PluginContext` (buffers + `WindowOps` + `ActionContext`), mutating the window immediately and/or staging `WindowCommand`s.
-   - Widget event listeners run via `Window::dispatch_widget_event` with `WidgetEventContext` (buffers + staged `WindowOps`).
-   - After each dispatch pass, `Window::apply_commands` mutates the `Window` and buffers, possibly firing events (through `ActionContext`).
+   - Plugins run first with `PluginExecutionContext` (buffers + window snapshot + `WindowOps` + `EventQueue`/`ActionQueue`), mutating the window immediately and/or staging `WindowCommand`s.
+   - Widget event listeners run via `Window::dispatch_widget_event` with `WidgetInputContext` (buffers + window snapshot + staged `WindowOps`).
+   - After each dispatch pass, `Window::apply_commands` mutates the `Window` and buffers, possibly firing events (through `EventQueue`).
 4. When the queue is empty, server renders:
-   - Build `WidgetRenderContext` (read-only buffers, window id/size).
+   - Build `WidgetRenderContext` (read-only buffers, window snapshot).
    - `Window::render` renders docked/main/floating widgets; render is side-effect free (no commands applied here).
 
 ## Contexts
 - **WindowOps**: window mutation API for the current tick. In plugins it's immediate; in widgets it's staged. Supports widget add/remove, focus, active buffer, and listener registration (`on/off`).
-- **PluginContext**: `window(): WindowOps`, `buffers: &mut BufferMap`, `actions: &mut ActionContext`. Use `fire::<E>(payload)` to emit events.
-- **WidgetEventContext**: `window(): WindowOps`, `buffers: &mut BufferMap`. Used by widget event handlers.
-- **WidgetRenderContext**: `buffers: &BufferMap`, `window_id`, `window_size`. Used by widget render; no mutations.
+- **PluginExecutionContext**: holds `buffers`, `settings`, a `WindowSnapshot`, mutable window ops, `EventQueue`, and `ActionQueue`/registry helpers (`dispatch_*`, `fire`).
+- **WidgetInputContext**: holds `buffers`, `settings`, a `WindowSnapshot`, staged `WindowOps`, `EventQueue`, and `ActionQueue`/registry helpers.
+- **WidgetRenderContext**: read-only `buffers`, `settings`, and a `WindowSnapshot`. Used by widget render; no mutations.
 
 ## Window Commands (at a glance)
 - Add docked widget (position, size, priority) and get back an id.

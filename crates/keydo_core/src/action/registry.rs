@@ -101,6 +101,12 @@ pub struct RegisteredAction {
     pub dispatch: ActionDispatch,
 }
 
+impl RegisteredAction {
+    pub fn kind(&self) -> &ActionKind {
+        &self.kind
+    }
+}
+
 pub struct ActionRegistryBuilder {
     actions: AHashMap<ActionId, RegisteredAction>,
     pub default_widget_dispatch: ActionDispatch,
@@ -204,7 +210,7 @@ impl ActionRegistry {
     pub fn parse_command_line(
         &self,
         input: &str,
-    ) -> anyhow::Result<Option<crate::keymap::ActionInvocation>> {
+    ) -> anyhow::Result<Option<crate::action::ActionInvocation>> {
         let mut trimmed = input.trim();
         if trimmed.is_empty() {
             return Ok(None);
@@ -229,7 +235,7 @@ impl ActionRegistry {
         };
 
         let params = (registered.parse_params)(argv)?;
-        Ok(Some(crate::keymap::ActionInvocation {
+        Ok(Some(crate::action::ActionInvocation {
             action: action_id,
             params,
             dispatch: registered.dispatch,

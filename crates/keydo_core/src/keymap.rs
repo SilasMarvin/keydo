@@ -10,10 +10,15 @@ use snafu::Snafu;
 
 use crate::Tendril;
 use crate::action::ActionId;
+use crate::action::ActionInvocation;
+use crate::action::ActionRegistry;
 use crate::action::PluginTarget;
 use crate::action::WidgetActionIn;
+use crate::context::ExecutionContext;
+use crate::event::EventQueue;
 use crate::mode::Mode;
 use crate::mode::ModeId;
+use crate::window::WindowSnapshot;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LayerId(Tendril);
@@ -182,13 +187,6 @@ pub struct Binding {
     pub invocation: ActionInvocation,
 }
 
-#[derive(Debug, Clone)]
-pub struct ActionInvocation {
-    pub action: ActionId,
-    pub params: ParamsSource,
-    pub dispatch: crate::action::ActionDispatch,
-}
-
 #[derive(Clone)]
 pub enum ParamsSource {
     Unit,
@@ -232,10 +230,13 @@ impl ParamsSource {
 }
 
 pub struct KeybindExecutionContext<'a> {
-    pub buffers: &'a mut crate::buffer::BufferMap,
-    pub settings: &'a crate::settings::GlobalSettings,
-    pub(crate) events: &'a mut crate::event::EventContext,
-    pub(crate) window: &'a mut crate::window::Window,
+    buffers: &'a mut crate::buffer::BufferMap,
+    settings: &'a crate::settings::GlobalSettings,
+    snapshot: WindowSnapshot,
+    events: &'a mut EventQueue,
+    action_queue: &'a mut crate::action::ActionQueue,
+    action_registry: &'a ActionRegistry,
+    window: &'a mut crate::window::Window,
 }
 
 impl<'a> KeybindExecutionContext<'a> {
@@ -243,18 +244,57 @@ impl<'a> KeybindExecutionContext<'a> {
         window: &'a mut crate::window::Window,
         buffers: &'a mut crate::buffer::BufferMap,
         settings: &'a crate::settings::GlobalSettings,
-        events: &'a mut crate::event::EventContext,
+        events: &'a mut EventQueue,
+        action_queue: &'a mut crate::action::ActionQueue,
+        action_registry: &'a ActionRegistry,
     ) -> Self {
-        Self { buffers, settings, events, window }
+        let snapshot = WindowSnapshot::new(window);
+        Self { buffers, settings, snapshot, events, action_queue, action_registry, window }
+    }
+}
+
+impl ExecutionContext for KeybindExecutionContext<'_> {
+    type Ops<'a>
+        = crate::window::ImmediateWindowOps<'a>
+    where
+        Self: 'a;
+
+    fn buffers_mut(&mut self) -> &mut crate::buffer::BufferMap {
+        self.buffers
     }
 
-    pub fn window(&mut self) -> crate::window::ImmediateWindowOps<'_> {
+    fn settings(&self) -> &crate::settings::GlobalSettings {
+        self.settings
+    }
+
+    fn snapshot(&self) -> &WindowSnapshot {
+        &self.snapshot
+    }
+
+    fn refresh_snapshot(&mut self) {
+        self.snapshot = WindowSnapshot::new(self.window);
+    }
+
+    fn window_ops(&mut self) -> Self::Ops<'_> {
+        self.refresh_snapshot();
         crate::window::ImmediateWindowOps::new(
             self.window,
             self.buffers,
             self.settings,
             self.events,
         )
+    }
+
+    fn event_queue(&mut self) -> &mut EventQueue {
+        self.events
+    }
+
+    fn action_queue(&mut self) -> &mut crate::action::ActionQueue {
+        self.action_queue
+    }
+
+    fn action_registry(&self) -> &ActionRegistry {
+        self.action_registry
     }
 }
 

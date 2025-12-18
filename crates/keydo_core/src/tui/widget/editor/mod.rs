@@ -6,6 +6,7 @@ use ratatui::layout::Rect;
 use ropey::RopeSlice;
 use unicode_width::UnicodeWidthChar;
 
+use crate::context::ExecutionContext;
 use crate::mode::ModeId;
 use crate::selection::Selection;
 use crate::term::InputResult;
@@ -19,8 +20,11 @@ use crate::tui::widget::cursor::CursorStyle;
 use crate::tui::widget::editor::movement::EditorMovement;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
 use crate::tui::widget::editor::movement::EditorView;
+use crate::tui::widget::editor::utils::apply_transaction;
 
+pub mod builtin_movements;
 pub mod movement;
+pub mod utils;
 
 pub struct NoopEditorMovementFactory;
 
@@ -171,8 +175,8 @@ impl KeydoWidget for Editor {
         let buffer_guard = self.buffer.read();
         let rope = &buffer_guard.rope;
 
-        let tab_size = ctx.settings.editor.tab_size.max(1) as usize;
-        let scrolloff = ctx.settings.editor.scrolloff as usize;
+        let tab_size = ctx.settings().editor.tab_size.max(1) as usize;
+        let scrolloff = ctx.settings().editor.scrolloff as usize;
 
         let doc = rope.slice(..);
         let (cursor_line, cursor_col) = self.cursor_metrics(doc, tab_size);
@@ -181,8 +185,8 @@ impl KeydoWidget for Editor {
         let scroll = {
             let mut state = self.state.write();
             state.last_area = Some(area);
-            state.tab_size = ctx.settings.editor.tab_size.max(1);
-            state.scrolloff = ctx.settings.editor.scrolloff;
+            state.tab_size = ctx.settings().editor.tab_size.max(1);
+            state.scrolloff = ctx.settings().editor.scrolloff;
             Self::enforce_scroll(
                 &mut state.scroll,
                 area,
@@ -306,8 +310,8 @@ impl KeydoWidget for Editor {
         let Some(txn) = txn else { return InputResult::Handled };
         apply_transaction(&mut buffer_guard.rope, &mut self.selection, txn);
 
-        let tab_size = ctx.settings.editor.tab_size.max(1) as usize;
-        let scrolloff = ctx.settings.editor.scrolloff as usize;
+        let tab_size = ctx.settings().editor.tab_size.max(1) as usize;
+        let scrolloff = ctx.settings().editor.scrolloff as usize;
 
         let doc = buffer_guard.rope.slice(..);
         let doc_lines = doc.len_lines();
@@ -327,14 +331,5 @@ impl KeydoWidget for Editor {
         }
 
         InputResult::Handled
-    }
-}
-
-pub fn apply_transaction(doc: &mut ropey::Rope, selection: &mut Selection, txn: Transaction) {
-    let _ = txn.apply(doc);
-    if let Some(new_selection) = txn.selection() {
-        *selection = new_selection.clone();
-    } else {
-        *selection = selection.clone().map(txn.changes());
     }
 }

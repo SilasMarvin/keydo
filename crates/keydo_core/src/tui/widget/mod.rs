@@ -6,15 +6,13 @@ use ratatui::layout::Rect;
 
 use crate::action::ActionRegistry;
 use crate::buffer::BufferMap;
-use crate::event::EventContext;
-use crate::event::KeydoEvent;
-use crate::keymap::ParamsSource;
+use crate::context::ExecutionContext;
+use crate::event::EventQueue;
 use crate::settings::GlobalSettings;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
 use crate::window::StagedWindowOps;
 use crate::window::WindowCommand;
-use crate::window::WindowId;
 use crate::window::WindowSnapshot;
 
 pub mod cursor;
@@ -26,13 +24,13 @@ pub mod editor;
 pub type WidgetId = u64;
 
 pub struct WidgetInputContext<'a> {
-    pub buffers: &'a mut BufferMap,
-    pub(crate) snapshot: WindowSnapshot,
-    pub(crate) commands: &'a mut Vec<WindowCommand>,
-    pub(crate) events: &'a mut EventContext,
-    pub(crate) action_queue: &'a mut crate::action::ActionQueue,
-    pub settings: &'a GlobalSettings,
-    pub action_registry: &'a ActionRegistry,
+    buffers: &'a mut BufferMap,
+    snapshot: WindowSnapshot,
+    commands: &'a mut Vec<WindowCommand>,
+    events: &'a mut EventQueue,
+    action_queue: &'a mut crate::action::ActionQueue,
+    settings: &'a GlobalSettings,
+    action_registry: &'a ActionRegistry,
 }
 
 impl<'a> WidgetInputContext<'a> {
@@ -41,77 +39,71 @@ impl<'a> WidgetInputContext<'a> {
         snapshot: WindowSnapshot,
         commands: &'a mut Vec<WindowCommand>,
         settings: &'a GlobalSettings,
-        events: &'a mut EventContext,
+        events: &'a mut EventQueue,
         action_queue: &'a mut crate::action::ActionQueue,
         action_registry: &'a ActionRegistry,
     ) -> Self {
         Self { buffers, snapshot, commands, settings, events, action_queue, action_registry }
     }
+}
 
-    pub fn window(&mut self) -> StagedWindowOps<'_> {
+impl ExecutionContext for WidgetInputContext<'_> {
+    type Ops<'a>
+        = StagedWindowOps<'a>
+    where
+        Self: 'a;
+
+    fn buffers_mut(&mut self) -> &mut BufferMap {
+        self.buffers
+    }
+
+    fn settings(&self) -> &GlobalSettings {
+        self.settings
+    }
+
+    fn snapshot(&self) -> &WindowSnapshot {
+        &self.snapshot
+    }
+
+    fn refresh_snapshot(&mut self) {
+        // staged ops already mutate the local snapshot; nothing to refresh.
+    }
+
+    fn window_ops(&mut self) -> Self::Ops<'_> {
         StagedWindowOps::new(&mut self.snapshot, self.commands)
     }
 
-    pub fn dispatch<A: crate::action::KeydoAction<Params = ()>>(&mut self)
-    where
-        A::Target: Send + Sync + 'static,
-    {
-        self.action_queue.push(crate::keymap::ActionInvocation {
-            action: crate::action::ActionId::new(A::ID),
-            params: ParamsSource::Unit,
-            dispatch: crate::action::ActionDispatch::Focused,
-        });
+    fn event_queue(&mut self) -> &mut EventQueue {
+        self.events
     }
 
-    pub fn dispatch_with<A: crate::action::KeydoAction>(&mut self, params: A::Params)
-    where
-        A::Params: Send + Sync + 'static,
-    {
-        self.action_queue.push(crate::keymap::ActionInvocation {
-            action: crate::action::ActionId::new(A::ID),
-            params: ParamsSource::Static(std::sync::Arc::new(params)),
-            dispatch: crate::action::ActionDispatch::Focused,
-        });
+    fn action_queue(&mut self) -> &mut crate::action::ActionQueue {
+        self.action_queue
     }
 
-    pub fn dispatch_by_name(&mut self, action_id: impl Into<String>) -> anyhow::Result<()> {
-        let id_str = action_id.into();
-        let id = self
-            .action_registry
-            .find_id(id_str.as_str())
-            .ok_or_else(|| anyhow::anyhow!("Unknown action id: {id_str}"))?;
-
-        self.action_queue.push(crate::keymap::ActionInvocation {
-            action: id,
-            params: ParamsSource::Unit,
-            dispatch: crate::action::ActionDispatch::Focused,
-        });
-        Ok(())
-    }
-
-    pub fn dispatch_command_line(&mut self, command_line: impl Into<String>) -> anyhow::Result<()> {
-        let cmd = command_line.into();
-        let Some(inv) = self.action_registry.parse_command_line(&cmd)? else {
-            anyhow::bail!("No action matched command line: {cmd}");
-        };
-        self.action_queue.push(inv);
-        Ok(())
-    }
-
-    /// Fires a new event that will be processed in the current event loop.
-    pub fn fire<E: KeydoEvent>(&mut self, payload: E::Payload)
-    where
-        E::Payload: Send + Sync + 'static,
-    {
-        self.events.fire::<E>(payload);
+    fn action_registry(&self) -> &ActionRegistry {
+        self.action_registry
     }
 }
 
 pub struct WidgetRenderContext<'a> {
     pub buffers: &'a BufferMap,
-    pub window_id: WindowId,
-    pub window_size: (u16, u16),
+    pub snapshot: WindowSnapshot,
     pub settings: &'a GlobalSettings,
+}
+
+impl<'a> WidgetRenderContext<'a> {
+    pub fn buffers(&self) -> &BufferMap {
+        self.buffers
+    }
+
+    pub fn snapshot(&self) -> &WindowSnapshot {
+        &self.snapshot
+    }
+
+    pub fn settings(&self) -> &GlobalSettings {
+        self.settings
+    }
 }
 
 pub enum DockPosition {

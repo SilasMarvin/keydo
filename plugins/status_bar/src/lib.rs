@@ -1,5 +1,6 @@
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::ChangedActiveBuffer;
+use keydo_core::context::ExecutionContext;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
@@ -29,7 +30,7 @@ impl StatusBarWidget {
         ctx: &mut WidgetInputContext,
     ) -> PluginResult {
         tracing::error!("HANDLING ACTIVE BUFFER UPDATE IN WIDGET");
-        if let Some(buffer_arc) = ctx.buffers.get(buffer_id) {
+        if let Some(buffer_arc) = ctx.buffers_mut().get(buffer_id) {
             let buffer = buffer_arc.read();
             self.active_buffer_name = Some(buffer.url.to_string());
         }
@@ -64,9 +65,10 @@ impl StatusBarPlugin {
         tracing::error!("StatusBarPlugin: WindowOpened event for window_id: {}", window_id);
 
         let widget = StatusBarWidget::default();
-        let widget_handle = ctx.window().add_docked_widget(widget, DockPosition::Bottom, 1, 100);
+        let widget_handle =
+            ctx.window_ops().add_docked_widget(widget, DockPosition::Bottom, 1, 100);
 
-        ctx.window()
+        ctx.window_ops()
             .on::<ChangedActiveBuffer>()
             .target(widget_handle)
             .call(StatusBarWidget::update_active_buffer_name);

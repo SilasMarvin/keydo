@@ -4,14 +4,11 @@ use keydo_core::action::ParsedActionParams;
 use keydo_core::action::WidgetActionIn;
 use keydo_core::action::WidgetTarget;
 use keydo_core::plugin::PluginResult;
-use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::WidgetInputContext;
 use keydo_core::tui::widget::editor::Editor;
-use keydo_core::tui::widget::editor::apply_transaction;
 
 use crate::EditorNormal;
-use crate::utils::move_vert;
 
 pub struct MoveLineDown;
 
@@ -45,16 +42,6 @@ pub fn move_line_down(
     payload: &ParsedActionParams<MoveLineDownPayload>,
     _ctx: &mut WidgetInputContext<'_>,
 ) -> PluginResult {
-    let mut buffer_guard = editor.buffer.write();
-    let rope = &buffer_guard.rope;
-    let doc = rope.slice(..);
-
-    let cursor = editor.selection.primary().cursor(doc);
-    let delta = payload.params.count.max(1) as isize;
-    let selection = move_vert(doc, cursor, delta);
-    let transaction = Transaction::new_from_slice(doc).with_selection(selection);
-
-    apply_transaction(&mut buffer_guard.rope, &mut editor.selection, transaction);
-
+    editor.move_line_down(payload.params.count);
     Ok(())
 }
