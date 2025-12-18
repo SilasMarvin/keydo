@@ -5,8 +5,22 @@ use crate::selection::Selection;
 use crate::term::TerminalInput;
 use crate::transaction::Transaction;
 
+pub enum MovementOutcome {
+    Edit(Transaction),
+    Move(Selection),
+}
+
 pub trait EditorMovement: Send + Sync + 'static {
-    fn handle_input(&mut self, input: &TerminalInput, view: EditorView<'_>) -> Option<Transaction>;
+    fn handle_input(
+        &mut self,
+        input: &TerminalInput,
+        view: EditorView<'_>,
+    ) -> Option<MovementOutcome>;
+
+    /// Cursor style to render for the current mode. Defaults to block.
+    fn cursor_style(&self, _mode: &ModeId) -> crate::tui::widget::cursor::CursorStyle {
+        crate::tui::widget::cursor::CursorStyle::Block
+    }
 }
 
 pub trait EditorMovementFactory: Send + Sync + 'static {

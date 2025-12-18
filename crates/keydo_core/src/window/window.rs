@@ -552,9 +552,9 @@ impl Window {
         let mut remaining_area = area;
         self.widget_rects.clear();
 
-        let mut render_queue: Vec<(&mut Box<dyn KeydoWidget>, Rect, WidgetId)> = vec![];
+        let mut render_queue: Vec<(WidgetId, Rect)> = vec![];
 
-        for (id, item) in self.docked_widgets.iter_mut() {
+        for (id, item) in self.docked_widgets.iter() {
             let (target_area, new_remaining) = match item.position {
                 DockPosition::Top => {
                     let chunks = Layout::default()
@@ -587,17 +587,35 @@ impl Window {
             };
 
             remaining_area = new_remaining;
-            render_queue.push((&mut item.widget, target_area, *id));
+            render_queue.push((*id, target_area));
         }
 
-        for (widget, rect, id) in render_queue {
+        for (id, rect) in render_queue {
+            let Ok(active) = self.active_widget(id) else {
+                tracing::error!("Skipping render for widget {id:?}: missing mode/type info");
+                continue;
+            };
+            let Some(widget) = self.get_keydo_widget_mut(id) else {
+                tracing::error!("Skipping render for widget {id:?}: widget not found");
+                continue;
+            };
+            ctx.set_current_widget(active);
             widget.render(rect, buffer, &mut ctx);
             self.widget_rects.insert(id, rect);
         }
 
-        if let Some((id, main_widget)) = &mut self.main_widget {
-            main_widget.render(remaining_area, buffer, &mut ctx);
-            self.widget_rects.insert(*id, remaining_area);
+        if let Some(main_id) = self.main_widget.as_ref().map(|(id, _)| *id) {
+            let Ok(active) = self.active_widget(main_id) else {
+                tracing::error!(
+                    "Skipping render for main widget {main_id:?}: missing mode/type info"
+                );
+                return;
+            };
+            if let Some((id, main_widget)) = &mut self.main_widget {
+                ctx.set_current_widget(active);
+                main_widget.render(remaining_area, buffer, &mut ctx);
+                self.widget_rects.insert(*id, remaining_area);
+            }
         } else {
             Paragraph::new("TEST").centered().render(remaining_area, buffer);
         }
@@ -607,14 +625,26 @@ impl Window {
         floating_ids.sort_by_key(|(_, z_index)| *z_index);
 
         for (id, _) in floating_ids {
-            let fw = self.floating_widgets.get_mut(&id).expect("id came from map");
+            let Ok(active) = self.active_widget(id) else {
+                tracing::error!(
+                    "Skipping render for floating widget {id:?}: missing mode/type info"
+                );
+                continue;
+            };
+            let Some(fw) = self.floating_widgets.get_mut(&id) else {
+                tracing::error!("Skipping render for floating widget {id:?}: widget not found");
+                continue;
+            };
             let rect = (fw.area_calc)(area);
             Clear.render(rect, buffer);
+            ctx.set_current_widget(active);
             fw.widget.render(rect, buffer, &mut ctx);
             self.widget_rects.insert(id, rect);
         }
 
-        if let Some(cursor) = self.compute_cursor() {
+        // TODO: This is just wrong lol. I think we have to set the cursor using crossterm but I
+        // don't think that will work very nicely with our server -> client system.
+        if let Some(cursor) = self.compute_cursor(&ctx) {
             let symbol = match cursor.style {
                 CursorStyle::Block => "█",
                 CursorStyle::Underline => "▁",
@@ -631,11 +661,11 @@ impl Window {
         }
     }
 
-    fn compute_cursor(&self) -> Option<Cursor> {
+    fn compute_cursor(&self, ctx: &WidgetRenderContext) -> Option<Cursor> {
         let focused_id = self.focus_stack.last()?;
         let rect = self.widget_rects.get(focused_id)?;
 
-        self.get_keydo_widget(*focused_id).and_then(|w| w.cursor(*rect))
+        self.get_keydo_widget(*focused_id).and_then(|w| w.cursor(*rect, ctx))
     }
 }
 

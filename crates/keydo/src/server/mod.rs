@@ -9,11 +9,13 @@ use keydo_core::event::EventQueue;
 use keydo_core::keymap::KeyChord;
 use keydo_core::keymap::KeybindExecutionContext;
 use keydo_core::keymap::KeymapRegistry;
+use keydo_core::mode::ModeId;
 use keydo_core::plugin::RunnablePlugin;
 use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::settings::GlobalSettings;
 use keydo_core::tui::widget::WidgetInputContext;
 use keydo_core::tui::widget::WidgetRenderContext;
+use keydo_core::window::ActiveWidget;
 use keydo_core::window::Window;
 use keydo_core::window::WindowOpened;
 use keydo_core::window::WindowSnapshot;
@@ -310,11 +312,25 @@ impl KeydoServerImpl {
         let mut buffer = ratatui::buffer::Buffer::empty(area);
 
         let buffers = self.buffers.read();
-        let widget_ctx = WidgetRenderContext {
-            buffers: &*buffers,
-            snapshot: keydo_core::window::WindowSnapshot::new(&local_state.window),
-            settings: self.settings.as_ref(),
-        };
+        let snapshot = keydo_core::window::WindowSnapshot::new(&local_state.window);
+        let initial_widget = snapshot
+            .focused_widget
+            .or(snapshot.main_widget)
+            .or_else(|| {
+                local_state
+                    .window
+                    .focus_stack
+                    .last()
+                    .copied()
+                    .and_then(|id| local_state.window.active_widget(id).ok())
+            })
+            .unwrap_or_else(|| ActiveWidget {
+                id: 0,
+                widget_type: std::any::TypeId::of::<()>(),
+                mode: ModeId::new("core.unknown"),
+            });
+        let widget_ctx =
+            WidgetRenderContext::new(&*buffers, snapshot, self.settings.as_ref(), initial_widget);
         local_state.window.render(&mut buffer, area, widget_ctx);
 
         Ok(buffer)

@@ -11,6 +11,7 @@ use crate::event::EventQueue;
 use crate::settings::GlobalSettings;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
+use crate::window::ActiveWidget;
 use crate::window::StagedWindowOps;
 use crate::window::WindowCommand;
 use crate::window::WindowSnapshot;
@@ -90,9 +91,19 @@ pub struct WidgetRenderContext<'a> {
     pub buffers: &'a BufferMap,
     pub snapshot: WindowSnapshot,
     pub settings: &'a GlobalSettings,
+    current_widget: ActiveWidget,
 }
 
 impl<'a> WidgetRenderContext<'a> {
+    pub fn new(
+        buffers: &'a BufferMap,
+        snapshot: WindowSnapshot,
+        settings: &'a GlobalSettings,
+        current_widget: ActiveWidget,
+    ) -> Self {
+        Self { buffers, snapshot, settings, current_widget }
+    }
+
     pub fn buffers(&self) -> &BufferMap {
         self.buffers
     }
@@ -103,6 +114,14 @@ impl<'a> WidgetRenderContext<'a> {
 
     pub fn settings(&self) -> &GlobalSettings {
         self.settings
+    }
+
+    pub fn current_widget(&self) -> ActiveWidget {
+        self.current_widget
+    }
+
+    pub(crate) fn set_current_widget(&mut self, widget: ActiveWidget) {
+        self.current_widget = widget;
     }
 }
 
@@ -149,7 +168,7 @@ pub trait KeydoWidget: Any + Send + Sync + 'static {
 
     fn on_blur(&mut self) {}
 
-    fn cursor(&self, _area: Rect) -> Option<Cursor> {
+    fn cursor(&self, _area: Rect, _ctx: &WidgetRenderContext) -> Option<Cursor> {
         None
     }
 

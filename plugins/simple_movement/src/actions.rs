@@ -42,6 +42,6 @@ pub fn move_line_down(
     payload: &ParsedActionParams<MoveLineDownPayload>,
     _ctx: &mut WidgetInputContext<'_>,
 ) -> PluginResult {
-    editor.move_line_down(payload.params.count);
+    editor.move_line_down(payload.params.count, false);
     Ok(())
 }

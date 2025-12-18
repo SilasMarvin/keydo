@@ -1,6 +1,7 @@
 use ropey::RopeSlice;
 
 use crate::line_ending;
+use crate::selection::Range;
 use crate::selection::Selection;
 use crate::transaction::Transaction;
 
@@ -13,11 +14,21 @@ pub fn apply_transaction(doc: &mut ropey::Rope, selection: &mut Selection, txn: 
     }
 }
 
-pub fn move_vert(doc: RopeSlice<'_>, cursor: usize, delta: isize) -> Selection {
+pub fn move_vert(
+    doc: RopeSlice<'_>,
+    selection: Selection,
+    delta: isize,
+    extend: bool,
+) -> Selection {
     if delta == 0 {
-        return Selection::point(cursor);
+        return selection;
     }
 
+    selection.transform(|range| move_range_vert(doc, range, delta, extend))
+}
+
+fn move_range_vert(doc: RopeSlice<'_>, range: Range, delta: isize, extend: bool) -> Range {
+    let cursor = range.cursor(doc);
     let line = doc.char_to_line(cursor);
     let last_line = doc.len_lines().saturating_sub(1);
 
@@ -33,5 +44,7 @@ pub fn move_vert(doc: RopeSlice<'_>, cursor: usize, delta: isize) -> Selection {
     let target_start = doc.line_to_char(target_line);
     let target_end = line_ending::line_end_char_index(&doc, target_line);
     let target_len = target_end.saturating_sub(target_start);
-    Selection::point(target_start + col.min(target_len))
+    let target_cursor = target_start + col.min(target_len);
+
+    range.put_cursor(doc, target_cursor, extend)
 }

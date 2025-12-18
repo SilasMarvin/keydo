@@ -1,25 +1,25 @@
 use std::sync::Arc;
 
+use keydo_stdx::rope::RopeSliceExt;
 use parking_lot::RwLock;
 use ratatui::layout::Position;
 use ratatui::layout::Rect;
 use ropey::RopeSlice;
 use unicode_width::UnicodeWidthChar;
 
-use crate::context::ExecutionContext;
+use crate::graphemes::Grapheme;
 use crate::mode::ModeId;
 use crate::selection::Selection;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
-use crate::transaction::Transaction;
 use crate::tui::widget::KeydoWidget;
 use crate::tui::widget::WidgetInputContext;
 use crate::tui::widget::WidgetRenderContext;
 use crate::tui::widget::cursor::Cursor;
-use crate::tui::widget::cursor::CursorStyle;
 use crate::tui::widget::editor::movement::EditorMovement;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
 use crate::tui::widget::editor::movement::EditorView;
+use crate::tui::widget::editor::movement::MovementOutcome;
 use crate::tui::widget::editor::utils::apply_transaction;
 
 pub mod builtin_movements;
@@ -45,7 +45,7 @@ impl EditorMovement for NoopEditorMovement {
         &mut self,
         _input: &TerminalInput,
         _view: EditorView<'_>,
-    ) -> Option<Transaction> {
+    ) -> Option<MovementOutcome> {
         None
     }
 }
@@ -53,7 +53,7 @@ impl EditorMovement for NoopEditorMovement {
 pub struct Editor {
     pub buffer: Arc<RwLock<crate::buffer::Buffer>>,
     pub movement: Box<dyn EditorMovement>,
-    pub state: RwLock<EditorState>,
+    pub state: EditorState,
     pub selection: Selection,
 }
 
@@ -73,12 +73,12 @@ impl Editor {
         Self {
             buffer,
             movement,
-            state: RwLock::new(EditorState {
+            state: EditorState {
                 scroll: Position::default(),
                 last_area: None,
                 tab_size: 4,
                 scrolloff: 3,
-            }),
+            },
             selection: Selection::point(0),
         }
     }
@@ -93,22 +93,9 @@ impl Editor {
         let line_start = doc.line_to_char(line);
 
         let mut virtual_col: usize = 0;
-        for ch in doc.slice(line_start..cursor).chars() {
-            if ch == '\n' || ch == '\r' {
-                break;
-            }
-
-            let width = if ch == '\t' {
-                tab_size - (virtual_col % tab_size)
-            } else {
-                ch.width().unwrap_or(0)
-            };
-
-            if width == 0 {
-                continue;
-            }
-
-            virtual_col += width;
+        for g in doc.slice(line_start..cursor).graphemes() {
+            let grapheme = Grapheme::new(g.to_string().into(), virtual_col, tab_size as u16);
+            virtual_col += grapheme.width();
         }
 
         (line, virtual_col)
@@ -183,7 +170,7 @@ impl KeydoWidget for Editor {
         let doc_lines = doc.len_lines();
 
         let scroll = {
-            let mut state = self.state.write();
+            let state = &mut self.state;
             state.last_area = Some(area);
             state.tab_size = ctx.settings().editor.tab_size.max(1);
             state.scrolloff = ctx.settings().editor.scrolloff;
@@ -209,16 +196,15 @@ impl KeydoWidget for Editor {
 
         let lines_iter = rope.lines_at(top_line).take(area_height);
 
-        for (i, line) in lines_iter.enumerate() {
+        for (i, _line_slice) in lines_iter.enumerate() {
             let term_y = area.y + i as u16;
             let mut virtual_x: usize = 0;
 
+            let line_idx = top_line + i;
+            let line = crate::line_ending::line_without_line_ending(&doc, line_idx);
+
             for ch in line.chars() {
                 if virtual_x >= (scroll_x as usize + area_width) {
-                    break;
-                }
-
-                if ch == '\n' || ch == '\r' {
                     break;
                 }
 
@@ -272,62 +258,47 @@ impl KeydoWidget for Editor {
         true
     }
 
-    fn cursor(&self, area: Rect) -> Option<Cursor> {
+    fn cursor(&self, area: Rect, ctx: &WidgetRenderContext) -> Option<Cursor> {
         let buffer_guard = self.buffer.read();
         let rope = &buffer_guard.rope;
         let doc = rope.slice(..);
 
         let (tab_size, scrolloff) = {
-            let state = self.state.read();
+            let state = &self.state;
             (state.tab_size.max(1) as usize, state.scrolloff as usize)
         };
 
         let (line, col) = self.cursor_metrics(doc, tab_size);
-        let scroll = {
-            let mut state = self.state.write();
-            state.last_area = Some(area);
-            Self::enforce_scroll(&mut state.scroll, area, doc.len_lines(), line, col, scrolloff);
-            state.scroll
-        };
+        // Recompute scroll locally using stored state; do not mutate state here because `cursor`
+        // takes `&self`.
+        let mut scroll = self.state.scroll;
+        Self::enforce_scroll(&mut scroll, area, doc.len_lines(), line, col, scrolloff);
 
         let screen_x = area.x + (col.saturating_sub(scroll.x as usize) as u16);
         let screen_y = area.y + (line.saturating_sub(scroll.y as usize) as u16);
 
-        Some(
-            Cursor::new(Position { x: screen_x, y: screen_y })
-                .style(CursorStyle::Block)
-                .blink(true),
-        )
+        let active = ctx.current_widget();
+        let style = self.movement.cursor_style(&active.mode);
+
+        Some(Cursor::new(Position { x: screen_x, y: screen_y }).style(style))
     }
 
-    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut WidgetInputContext) -> InputResult {
+    fn handle_input(&mut self, input: &TerminalInput, _: &mut WidgetInputContext) -> InputResult {
         let mut buffer_guard = self.buffer.write();
-        let txn = {
+        let outcome = {
             let doc = buffer_guard.rope.slice(..);
             let view = EditorView { doc, selection: &self.selection };
             self.movement.handle_input(input, view)
         };
-        let Some(txn) = txn else { return InputResult::Handled };
-        apply_transaction(&mut buffer_guard.rope, &mut self.selection, txn);
+        let Some(outcome) = outcome else { return InputResult::Handled };
 
-        let tab_size = ctx.settings().editor.tab_size.max(1) as usize;
-        let scrolloff = ctx.settings().editor.scrolloff as usize;
-
-        let doc = buffer_guard.rope.slice(..);
-        let doc_lines = doc.len_lines();
-        let (cursor_line, cursor_col) = self.cursor_metrics(doc, tab_size);
-
-        let last_area = self.state.read().last_area;
-        if let Some(area) = last_area {
-            let mut state = self.state.write();
-            Self::enforce_scroll(
-                &mut state.scroll,
-                area,
-                doc_lines,
-                cursor_line,
-                cursor_col,
-                scrolloff,
-            );
+        match outcome {
+            MovementOutcome::Edit(txn) => {
+                apply_transaction(&mut buffer_guard.rope, &mut self.selection, txn);
+            }
+            MovementOutcome::Move(selection) => {
+                self.selection = selection;
+            }
         }
 
         InputResult::Handled

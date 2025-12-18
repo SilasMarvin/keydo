@@ -11,6 +11,7 @@ use crate::settings::GlobalSettings;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::KeydoWidget;
 use crate::tui::widget::WidgetId;
+use crate::window::ActiveWidget;
 use crate::window::WidgetHandle;
 use crate::window::Window;
 use crate::window::commands::WindowCommand;
@@ -215,7 +216,7 @@ impl WindowOps for StagedWindowOps<'_> {
 
     fn set_main_widget<T: KeydoWidget>(&mut self, widget: T) -> WidgetHandle<T> {
         let widget_id = rand::random();
-        self.snapshot.main_widget_id = Some(widget_id);
+        self.snapshot.main_widget = None;
         WidgetHandle::new(self.stage_with_id(
             widget_id,
             WindowCommand::SetMain { widget_id, widget: Box::new(widget) },
@@ -223,11 +224,11 @@ impl WindowOps for StagedWindowOps<'_> {
     }
 
     fn remove_widget(&mut self, widget_id: WidgetId) {
-        if self.snapshot.main_widget_id == Some(widget_id) {
-            self.snapshot.main_widget_id = None;
+        if self.snapshot.main_widget.as_ref().is_some_and(|widget| widget.id == widget_id) {
+            self.snapshot.main_widget = None;
         }
         self.commands.push(WindowCommand::RemoveWidget { widget_id });
-        if self.snapshot.focused_widget_id == Some(widget_id) {
+        if self.snapshot.focused_widget.as_ref().is_some_and(|widget| widget.id == widget_id) {
             self.clear_focus();
         }
     }
@@ -236,7 +237,11 @@ impl WindowOps for StagedWindowOps<'_> {
         &mut self,
         handle: WidgetHandle<M::Widget>,
     ) -> anyhow::Result<()> {
-        self.snapshot.focused_widget_id = Some(handle.id());
+        self.snapshot.focused_widget = Some(ActiveWidget {
+            id: handle.id(),
+            widget_type: TypeId::of::<M::Widget>(),
+            mode: crate::mode::ModeId::new(M::ID),
+        });
         self.commands.push(WindowCommand::SetFocus {
             widget_id: handle.id(),
             mode: crate::mode::ModeId::new(M::ID),
@@ -245,7 +250,7 @@ impl WindowOps for StagedWindowOps<'_> {
     }
 
     fn clear_focus(&mut self) {
-        self.snapshot.focused_widget_id = None;
+        self.snapshot.focused_widget = None;
         self.commands.push(WindowCommand::ClearFocus);
     }
 

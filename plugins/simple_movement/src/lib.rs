@@ -5,11 +5,11 @@ use keydo_core::mode::ModeId;
 use keydo_core::plugin::Plugin;
 use keydo_core::selection::Selection;
 use keydo_core::term::TerminalInput;
-use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::tui::widget::editor::movement::EditorMovement;
 use keydo_core::tui::widget::editor::movement::EditorMovementFactory;
 use keydo_core::tui::widget::editor::movement::EditorView;
+use keydo_core::tui::widget::editor::movement::MovementOutcome;
 use keydo_core::tui::widget::editor::utils::move_vert;
 
 pub mod actions;
@@ -41,7 +41,11 @@ impl EditorMovementFactory for SimpleMovementFactory {
 pub struct SimpleMovement;
 
 impl EditorMovement for SimpleMovement {
-    fn handle_input(&mut self, input: &TerminalInput, view: EditorView<'_>) -> Option<Transaction> {
+    fn handle_input(
+        &mut self,
+        input: &TerminalInput,
+        view: EditorView<'_>,
+    ) -> Option<MovementOutcome> {
         let TerminalInput::Key(key) = input else {
             return None;
         };
@@ -50,12 +54,16 @@ impl EditorMovement for SimpleMovement {
         let new_selection = match key.code {
             KeyCode::Left => Selection::point(graphemes::prev_grapheme_boundary(view.doc, cursor)),
             KeyCode::Right => Selection::point(graphemes::next_grapheme_boundary(view.doc, cursor)),
-            KeyCode::Up => move_vert(view.doc, cursor, -1),
-            KeyCode::Down => move_vert(view.doc, cursor, 1),
+            KeyCode::Up => move_vert(view.doc, view.selection.clone(), -1, false),
+            KeyCode::Down => move_vert(view.doc, view.selection.clone(), 1, false),
             _ => return None,
         };
 
-        Some(Transaction::new_from_slice(view.doc).with_selection(new_selection))
+        Some(MovementOutcome::Move(new_selection))
+    }
+
+    fn cursor_style(&self, _mode: &ModeId) -> keydo_core::tui::widget::cursor::CursorStyle {
+        keydo_core::tui::widget::cursor::CursorStyle::Bar
     }
 }
 
