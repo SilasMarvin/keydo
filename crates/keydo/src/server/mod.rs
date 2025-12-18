@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::sync::Arc;
 
 use ahash::AHashMap;
@@ -330,7 +329,7 @@ impl KeydoServer for KeydoServerImpl {
 
         // Fire the initial `WindowOpened` event.
         let mut event_ctx = EventContext::new();
-        let mut action_queue = keydo_core::action::ActionQueue::new();
+        let action_queue = keydo_core::action::ActionQueue::new();
         event_ctx.fire::<WindowOpened>(window_id);
 
         // Process the event and any resulting plugin actions.
