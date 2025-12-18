@@ -18,7 +18,7 @@ We DO NOT CARE about backwards compatability. All code exists in this repo with 
 # Repository Guidelines
 
 ## Project Structure & Module Organization
-- `crates/` holds workspace members: `keydo_core`, `keydo_server_common`, `keydo_stdx`, `keydo`, `keydo_cli`, and `xtask` scripts. Keep shared types in common crates.
+- `crates/` holds workspace members: `keydo_core`, `keydo_server_common`, `keydo_stdx`, `keydo`, and `keydo_cli`. Keep shared types in common crates.
 - `plugins/` contains optional crates (e.g., `simple_movement`, `status_bar`) built outside the workspace; invoke with `--manifest-path`.
 - `example_config/` provides config samples and is excluded from the workspace.
 - Ignore `target/` in commits.
@@ -28,7 +28,8 @@ We DO NOT CARE about backwards compatability. All code exists in this repo with 
 - `cargo run -p keydo_cli -- <args>` runs the CLI; `--help` shows runtime flags.
 - `cargo test` runs the suite; add `-p keydo_core` or similar to focus.
 - `cargo fmt` and `cargo clippy --all-targets --all-features` keep formatting and linting consistent; run before sending changes.
-- `cargo xtask help` lists helper scripts in `crates/xtask/bin` and per-crate `.xtask/`; prefer these for repeatable chores.
+- `mise tasks --all` lists available mise tasks across the repo (monorepo mode enabled).
+- `mise run //:check` runs `cargo check` for the workspace, example_config, and all plugins.
 
 ## Coding Style & Naming Conventions
 - Rust 2024 edition with 4-space indentation; prefer `tracing` over `println!`.
@@ -39,7 +40,7 @@ We DO NOT CARE about backwards compatability. All code exists in this repo with 
 ## Testing Guidelines
 - Co-locate unit tests with the module using `#[cfg(test)] mod tests;`; for async code, use `#[tokio::test]`.
 - Favor deterministic tests with seeded RNGs (`rand`) and avoid wall-clock sleeps.
-- When adding features, include focused tests in the affected crate and run `cargo test -p <crate>` plus relevant `cargo xtask` checks.
+- When adding features, include focused tests in the affected crate and run `cargo test -p <crate>` plus relevant `mise run` tasks (e.g., `mise run //:format -- --check`).
 
 ## Commit & Pull Request Guidelines
 - Use short, imperative summaries (`Add CLI subcommand`, `Fix server timeout`). Add bodies for rationale when non-trivial.
@@ -54,7 +55,7 @@ We DO NOT CARE about backwards compatability. All code exists in this repo with 
 - Avoid `pub use` re-exports; prefer explicit imports to keep APIs obvious.
 - Prefer local `use` imports instead of long fully-qualified paths; if a naming collision exists, use the full path for the conflicting item to keep code readable.
 - When dealing with events or runtime flow, skim `SPEC.md` for the lifecycle and event patterns; search `impl KeydoEvent` to discover current events before adding new ones.
-- For local runs, use `cargo xtask keydo_cli run-local <config> [--server <id>] -- <args>` (e.g., `example_config -- Cargo.toml`) to install config then run the CLI.
+- For local runs, use `MISE_EXPERIMENTAL=1 mise run //:run-local <config> [--server <id>] -- <args>` (e.g., `example_config -- Cargo.toml`) to install config then run the CLI.
 
 ## Configuration & Security Notes
 - Keep secrets out of the repo; load them via environment or local config files under `example_config/` copies that are gitignored.

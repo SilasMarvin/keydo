@@ -1,3 +1,0 @@
-usage = 'Usage: cargo xtask keydo_cli run-local <config> [--server <id>] [-- <args...>]'
-short = 'Install config then run keydo_cli (release), optionally on a server id'
-long = '''Runs `keydo_cli` twice: first to install with the provided config, then in release mode with forwarded args (e.g., target file). If `--server <id>` is provided, it will start `keydo_user_instance --server <id>` (if needed) and attach `keydo_cli` to that server.'''

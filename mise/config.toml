@@ -1,0 +1,9 @@
+experimental_monorepo_root = true
+
+[tools]
+rust = "stable"
+
+[settings]
+experimental = true
+[settings.task]
+monorepo_depth = 5

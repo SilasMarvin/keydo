@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+#MISE description="Install config then run keydo_cli locally (release), optionally attaching to a server id"
+
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+run-local <config> [--server <id>] [-- <args...>]
+
+Behavior:
+  1) cargo run -p keydo_cli -- --install --config <config>
+  2) cargo run -p keydo_cli --release -- [--server <id>] <args...>
+     If --server is provided, start keydo_user_instance --server <id> when needed
+     and attach keydo_cli to that server.
+
+Examples:
+  run-local example_config
+  run-local example_config -- Cargo.toml
+  run-local example_config --server 1234 -- Cargo.toml
+EOF
+}
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  usage
+  exit 0
+fi
+
+if [[ $# -lt 1 ]]; then
+  usage
+  exit 1
+fi
+
+CONFIG="$1"
+shift
+
+SERVER_ID=""
+ARGS=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -s|--server)
+      if [[ $# -lt 2 ]]; then
+        echo "error: --server requires an id" >&2
+        exit 1
+      fi
+      if ! [[ "$2" =~ ^[0-9]+$ ]]; then
+        echo "error: --server id must be a u32, got: $2" >&2
+        exit 1
+      fi
+      SERVER_ID="$2"
+      shift 2
+      ;;
+    --)
+      shift
+      ARGS=("$@")
+      break
+      ;;
+    *)
+      echo "error: unexpected argument: $1" >&2
+      exit 1
+      ;;
+  esac
+done
+
+for arg in "${ARGS[@]}"; do
+  if [[ "$arg" == "--server" || "$arg" == "-s" ]]; then
+    echo "error: pass --server before --" >&2
+    exit 1
+  fi
+done
+
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
+cd "${REPO_ROOT}"
+
+set -x
+cargo run --package keydo_cli -- --install --config "${CONFIG}"
+
+if [[ -n "${SERVER_ID}" ]]; then
+  SOCKET_DIR="${TMPDIR:-/tmp}"
+  SOCKET_PATH="${SOCKET_DIR%/}/keydo-${SERVER_ID}.sock"
+
+  if [[ -S "${SOCKET_PATH}" ]]; then
+    if ! python3 - "${SOCKET_PATH}" >/dev/null 2>&1 <<'PY'
+import socket
+import sys
+
+path = sys.argv[1]
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(0.1)
+s.connect(path)
+PY
+    then
+      rm -f "${SOCKET_PATH}"
+    fi
+  fi
+
+  if [[ ! -S "${SOCKET_PATH}" ]]; then
+    keydo_user_instance --server "${SERVER_ID}" >/dev/null 2>&1 &
+    for ((i=1; i<=40; i++)); do
+      if [[ -S "${SOCKET_PATH}" ]]; then
+        break
+      fi
+      sleep 0.05
+    done
+  fi
+
+  cargo run --package keydo_cli --release -- --server "${SERVER_ID}" "${ARGS[@]}"
+else
+  cargo run --package keydo_cli --release -- "${ARGS[@]}"
+fi

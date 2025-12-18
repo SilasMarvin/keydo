@@ -1,4 +1,5 @@
-use keydo_core::{line_ending, selection::Selection};
+use keydo_core::line_ending;
+use keydo_core::selection::Selection;
 use ropey::RopeSlice;
 
 pub fn move_vert(doc: RopeSlice<'_>, cursor: usize, delta: isize) -> Selection {
@@ -9,11 +10,7 @@ pub fn move_vert(doc: RopeSlice<'_>, cursor: usize, delta: isize) -> Selection {
     let line = doc.char_to_line(cursor);
     let last_line = doc.len_lines().saturating_sub(1);
 
-    let magnitude = if delta == isize::MIN {
-        usize::MAX
-    } else {
-        delta.unsigned_abs() as usize
-    };
+    let magnitude = if delta == isize::MIN { usize::MAX } else { delta.unsigned_abs() as usize };
 
     let target_line = if delta < 0 {
         line.saturating_sub(magnitude)

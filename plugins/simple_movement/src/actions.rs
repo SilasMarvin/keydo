@@ -1,15 +1,17 @@
 use clap::Parser;
-use keydo_core::{
-    action::{KeydoAction, ParsedActionParams, WidgetActionIn, WidgetTarget},
-    plugin::PluginResult,
-    transaction::Transaction,
-    tui::widget::{
-        WidgetInputContext, WidgetId,
-        editor::{Editor, apply_transaction},
-    },
-};
+use keydo_core::action::KeydoAction;
+use keydo_core::action::ParsedActionParams;
+use keydo_core::action::WidgetActionIn;
+use keydo_core::action::WidgetTarget;
+use keydo_core::plugin::PluginResult;
+use keydo_core::transaction::Transaction;
+use keydo_core::tui::widget::WidgetId;
+use keydo_core::tui::widget::WidgetInputContext;
+use keydo_core::tui::widget::editor::Editor;
+use keydo_core::tui::widget::editor::apply_transaction;
 
-use crate::{EditorNormal, utils::move_vert};
+use crate::EditorNormal;
+use crate::utils::move_vert;
 
 pub struct MoveLineDown;
 

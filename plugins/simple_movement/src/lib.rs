@@ -1,14 +1,15 @@
 use crossterm::event::KeyCode;
+use keydo_core::graphemes;
 use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
 use keydo_core::plugin::Plugin;
+use keydo_core::selection::Selection;
 use keydo_core::term::TerminalInput;
 use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::tui::widget::editor::movement::EditorMovement;
 use keydo_core::tui::widget::editor::movement::EditorMovementFactory;
 use keydo_core::tui::widget::editor::movement::EditorView;
-use keydo_core::{graphemes, selection::Selection};
 
 use crate::actions::MoveLineDown;
 use crate::actions::move_line_down;

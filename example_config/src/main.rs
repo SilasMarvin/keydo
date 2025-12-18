@@ -1,13 +1,16 @@
 use std::sync::Arc;
 
-use keydo::{Error, Keydo, init_logging};
+use keydo::Error;
+use keydo::Keydo;
+use keydo::init_logging;
 use keydo_command_palette::CommandPalettePlugin;
 use keydo_core::keymap::LayerId;
 use keydo_core::settings::GlobalSettings;
 use keydo_finder::FinderPlugin;
+use keydo_simple_movement::EditorNormal;
 use keydo_simple_movement::SimpleMovementFactory;
+use keydo_simple_movement::SimpleMovementPlugin;
 use keydo_simple_movement::actions::MoveLineDownPayload;
-use keydo_simple_movement::{EditorNormal, SimpleMovementPlugin};
 use status_bar::StatusBarPlugin;
 
 #[tokio::main]
