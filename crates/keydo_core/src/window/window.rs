@@ -35,9 +35,9 @@ use crate::tui::widget::KeydoWidget;
 use crate::tui::widget::WidgetId;
 use crate::tui::widget::WidgetInputContext;
 use crate::tui::widget::WidgetRenderContext;
-use crate::tui::widget::cursor::Cursor;
-use crate::tui::widget::cursor::CursorStyle;
 use crate::tui::widget::editor::Editor;
+use crate::window::CursorRenderInfo;
+use crate::window::PrimaryCursor;
 use crate::window::WindowCommand;
 use crate::window::WindowSnapshot;
 use crate::window::listener::RunnableEventListener;
@@ -545,8 +545,8 @@ impl Window {
         &mut self,
         buffer: &mut ratatui::buffer::Buffer,
         area: Rect,
-        mut ctx: WidgetRenderContext,
-    ) {
+        ctx: &mut WidgetRenderContext,
+    ) -> Option<CursorRenderInfo> {
         tracing::error!("RENDERING THE WINDOW");
 
         let mut remaining_area = area;
@@ -600,7 +600,7 @@ impl Window {
                 continue;
             };
             ctx.set_current_widget(active);
-            widget.render(rect, buffer, &mut ctx);
+            widget.render(rect, buffer, ctx);
             self.widget_rects.insert(id, rect);
         }
 
@@ -609,11 +609,11 @@ impl Window {
                 tracing::error!(
                     "Skipping render for main widget {main_id:?}: missing mode/type info"
                 );
-                return;
+                return None;
             };
             if let Some((id, main_widget)) = &mut self.main_widget {
                 ctx.set_current_widget(active);
-                main_widget.render(remaining_area, buffer, &mut ctx);
+                main_widget.render(remaining_area, buffer, ctx);
                 self.widget_rects.insert(*id, remaining_area);
             }
         } else {
@@ -638,34 +638,24 @@ impl Window {
             let rect = (fw.area_calc)(area);
             Clear.render(rect, buffer);
             ctx.set_current_widget(active);
-            fw.widget.render(rect, buffer, &mut ctx);
+            fw.widget.render(rect, buffer, ctx);
             self.widget_rects.insert(id, rect);
         }
-
-        // TODO: This is just wrong lol. I think we have to set the cursor using crossterm but I
-        // don't think that will work very nicely with our server -> client system.
-        if let Some(cursor) = self.compute_cursor(&ctx) {
-            let symbol = match cursor.style {
-                CursorStyle::Block => "█",
-                CursorStyle::Underline => "▁",
-                CursorStyle::Bar => "▏",
-            };
-            if let Some(cell) = buffer.cell_mut((cursor.primary.x, cursor.primary.y)) {
-                cell.set_symbol(symbol);
-            }
-            for extra in cursor.extras {
-                if let Some(cell) = buffer.cell_mut((extra.x, extra.y)) {
-                    cell.set_symbol(symbol);
-                }
-            }
-        }
+        self.compute_cursor(ctx)
     }
 
-    fn compute_cursor(&self, ctx: &WidgetRenderContext) -> Option<Cursor> {
+    pub fn compute_cursor(&self, ctx: &WidgetRenderContext) -> Option<CursorRenderInfo> {
         let focused_id = self.focus_stack.last()?;
         let rect = self.widget_rects.get(focused_id)?;
 
-        self.get_keydo_widget(*focused_id).and_then(|w| w.cursor(*rect, ctx))
+        let cursor = self.get_keydo_widget(*focused_id).and_then(|w| w.cursor(*rect, ctx))?;
+        Some(CursorRenderInfo {
+            primary: PrimaryCursor {
+                position: (cursor.primary.x, cursor.primary.y),
+                style: cursor.style,
+                blink: cursor.blink,
+            },
+        })
     }
 }
 

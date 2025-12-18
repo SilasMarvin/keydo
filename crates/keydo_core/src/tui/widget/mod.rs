@@ -158,7 +158,7 @@ pub struct FloatingWidget {
 }
 
 pub trait KeydoWidget: Any + Send + Sync + 'static {
-    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut WidgetRenderContext);
+    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &WidgetRenderContext);
 
     fn is_focusable(&self) -> bool {
         false

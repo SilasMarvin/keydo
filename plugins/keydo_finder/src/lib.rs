@@ -58,7 +58,7 @@ impl WidgetActionIn<FinderMode> for AcceptFinder {}
 pub struct FinderWidget;
 
 impl KeydoWidget for FinderWidget {
-    fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &mut WidgetRenderContext) {
+    fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &WidgetRenderContext) {
         Paragraph::new("Finder (stub) — press Enter to close").render(area, buf);
     }
 

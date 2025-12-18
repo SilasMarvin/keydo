@@ -150,12 +150,7 @@ impl Editor {
 }
 
 impl KeydoWidget for Editor {
-    fn render(
-        &mut self,
-        area: Rect,
-        buf: &mut ratatui::buffer::Buffer,
-        ctx: &mut WidgetRenderContext,
-    ) {
+    fn render(&mut self, area: Rect, buf: &mut ratatui::buffer::Buffer, ctx: &WidgetRenderContext) {
         // TODO: Can we use the more established primatives in keydo_core from graphemes or
         // line_endings
 

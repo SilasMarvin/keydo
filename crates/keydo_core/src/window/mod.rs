@@ -1,10 +1,13 @@
 mod commands;
+mod cursor;
 mod listener;
 mod ops;
 mod snapshot;
 mod window;
 
 pub use commands::WindowCommand;
+pub use cursor::CursorRenderInfo;
+pub use cursor::PrimaryCursor;
 pub use ops::ImmediateWindowOps;
 pub use ops::StagedWindowOps;
 pub use ops::WindowEventBinder;

@@ -23,6 +23,7 @@ parking_lot.workspace = true
 ahash.workspace = true
 anyhow.workspace = true
 crossterm.workspace = true
+serde = { workspace = true, features = ["derive"] }
 
 indexmap = "2.12.1"
 unicode-general-category = "1.1.0"

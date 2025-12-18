@@ -5,6 +5,7 @@ version.workspace = true
 
 [dependencies]
 keydo_server_common = { path = "../keydo_server_common" }
+keydo_core = { path = "../keydo_core" }
 
 tarpc = { workspace = true, features = ["tokio1", "serde-transport", "unix"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net"] }

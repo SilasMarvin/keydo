@@ -133,7 +133,7 @@ impl CommandPaletteWidget {
 }
 
 impl KeydoWidget for CommandPaletteWidget {
-    fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &mut WidgetRenderContext) {
+    fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &WidgetRenderContext) {
         let block = Block::default().borders(Borders::ALL).title("Command Palette");
         let inner = block.inner(area);
         block.render(area, buf);

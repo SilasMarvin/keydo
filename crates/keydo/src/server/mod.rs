@@ -302,7 +302,10 @@ impl KeydoServerImpl {
         Ok(())
     }
 
-    fn do_render(&mut self) -> Result<ratatui::buffer::Buffer, String> {
+    fn do_render(
+        &mut self,
+    ) -> Result<(ratatui::buffer::Buffer, Option<keydo_core::window::CursorRenderInfo>), String>
+    {
         let Some(local_state) = &mut *self.local_state.write() else {
             return Err("Not initialized. Call init before making other requests.".to_string());
         };
@@ -329,11 +332,11 @@ impl KeydoServerImpl {
                 widget_type: std::any::TypeId::of::<()>(),
                 mode: ModeId::new("core.unknown"),
             });
-        let widget_ctx =
+        let mut widget_ctx =
             WidgetRenderContext::new(&*buffers, snapshot, self.settings.as_ref(), initial_widget);
-        local_state.window.render(&mut buffer, area, widget_ctx);
+        let cursor = local_state.window.render(&mut buffer, area, &mut widget_ctx);
 
-        Ok(buffer)
+        Ok((buffer, cursor))
     }
 }
 
@@ -357,9 +360,14 @@ impl KeydoServer for KeydoServerImpl {
         }
     }
 
-    async fn render(mut self, _: context::Context) -> ServerResponse<ratatui::buffer::Buffer> {
+    async fn render(
+        mut self,
+        _: context::Context,
+    ) -> ServerResponse<keydo_server_common::RenderResult> {
         match self.do_render() {
-            Ok(buffer) => ServerResponse::Ok(buffer),
+            Ok((buffer, cursor)) => {
+                ServerResponse::Ok(keydo_server_common::RenderResult { buffer, cursor })
+            }
             Err(err) => ServerResponse::Err(err),
         }
     }
@@ -394,7 +402,12 @@ impl KeydoServer for KeydoServerImpl {
         }
 
         match self.do_render() {
-            Ok(buffer) => ServerResponse::Ok(ServerEventResponse::ReDraw(buffer)),
+            Ok((buffer, cursor)) => {
+                ServerResponse::Ok(ServerEventResponse::ReDraw(keydo_server_common::RenderResult {
+                    buffer,
+                    cursor,
+                }))
+            }
             Err(err) => ServerResponse::Err(err),
         }
     }

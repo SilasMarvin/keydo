@@ -39,7 +39,7 @@ impl StatusBarWidget {
 }
 
 impl KeydoWidget for StatusBarWidget {
-    fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &mut WidgetRenderContext) {
+    fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &WidgetRenderContext) {
         let Some(text) = &self.active_buffer_name else { return };
         let p = Paragraph::new(text.to_string());
         p.render(area, buf);

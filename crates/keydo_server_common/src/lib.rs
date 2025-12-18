@@ -26,7 +26,7 @@ pub enum Notification {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ServerEventResponse {
     Nop,
-    ReDraw(ratatui::buffer::Buffer),
+    ReDraw(RenderResult),
     Exit,
 }
 
@@ -36,9 +36,15 @@ pub enum ServerResponse<T> {
     Err(String),
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RenderResult {
+    pub buffer: ratatui::buffer::Buffer,
+    pub cursor: Option<keydo_core::window::CursorRenderInfo>,
+}
+
 #[tarpc::service]
 pub trait KeydoServer {
     async fn init(width: u16, height: u16) -> ServerResponse<()>;
     async fn handle_event(event: ClientEvent) -> ServerResponse<ServerEventResponse>;
-    async fn render() -> ServerResponse<ratatui::buffer::Buffer>;
+    async fn render() -> ServerResponse<RenderResult>;
 }

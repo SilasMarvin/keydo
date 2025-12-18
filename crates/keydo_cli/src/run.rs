@@ -4,9 +4,15 @@ use std::process::Command;
 use std::process::Stdio;
 use std::time::Duration;
 
+use crossterm::cursor::MoveTo;
+use crossterm::cursor::SetCursorStyle;
+use crossterm::cursor::Show;
 use crossterm::event::read;
+use crossterm::execute;
+use keydo_core::tui::widget::cursor::CursorStyle as CoreCursorStyle;
 use keydo_server_common::ClientEvent;
 use keydo_server_common::KeydoServerClient;
+use keydo_server_common::RenderResult;
 use keydo_server_common::ServerEventResponse;
 use keydo_server_common::ServerResponse;
 use keydo_server_common::get_socket_path;
@@ -70,13 +76,43 @@ pub enum RunError {
 
 fn draw<'a>(
     terminal: &'a mut Terminal<CrosstermBackend<Stdout>>,
-    buffer: ratatui::buffer::Buffer,
+    render: RenderResult,
 ) -> Result<CompletedFrame<'a>, RunError> {
-    terminal
+    let frame = terminal
         .draw(|frame| {
-            frame.buffer_mut().merge(&buffer);
+            frame.buffer_mut().merge(&render.buffer);
         })
-        .context(DrawTerminalSnafu)
+        .context(DrawTerminalSnafu)?;
+
+    apply_cursor(&render)?;
+
+    Ok(frame)
+}
+
+// TODO: Hide cursor if its not provided on RenderResult?
+fn apply_cursor(render: &RenderResult) -> Result<(), RunError> {
+    let Some(cursor) = &render.cursor else {
+        return Ok(());
+    };
+
+    let style = match (cursor.primary.style, cursor.primary.blink) {
+        (CoreCursorStyle::Block, true) => SetCursorStyle::BlinkingBlock,
+        (CoreCursorStyle::Block, false) => SetCursorStyle::SteadyBlock,
+        (CoreCursorStyle::Underline, true) => SetCursorStyle::BlinkingUnderScore,
+        (CoreCursorStyle::Underline, false) => SetCursorStyle::SteadyUnderScore,
+        (CoreCursorStyle::Bar, true) => SetCursorStyle::BlinkingBar,
+        (CoreCursorStyle::Bar, false) => SetCursorStyle::SteadyBar,
+    };
+
+    execute!(
+        std::io::stdout(),
+        Show,
+        style,
+        MoveTo(cursor.primary.position.0, cursor.primary.position.1),
+    )
+    .context(DrawTerminalSnafu)?;
+
+    Ok(())
 }
 
 async fn get_client(server_id: Option<u32>) -> Result<KeydoServerClient, RunError> {
@@ -150,13 +186,13 @@ pub async fn run(
         }
     }
 
-    let buffer = match client.render(context::current()).await.context(RPCSnafu)? {
-        ServerResponse::Ok(buffer) => buffer,
+    let render = match client.render(context::current()).await.context(RPCSnafu)? {
+        ServerResponse::Ok(render) => render,
         ServerResponse::Err(e) => {
             panic!("{e}")
         }
     };
-    draw(&mut terminal, buffer)?;
+    draw(&mut terminal, render)?;
 
     loop {
         let event = read().context(CrosstermEventSnafu)?;
@@ -167,8 +203,8 @@ pub async fn run(
 
         match res {
             ServerResponse::Ok(res) => match res {
-                ServerEventResponse::ReDraw(buffer) => {
-                    draw(&mut terminal, buffer)?;
+                ServerEventResponse::ReDraw(render) => {
+                    draw(&mut terminal, render)?;
                 }
                 ServerEventResponse::Nop => continue,
                 ServerEventResponse::Exit => break,
