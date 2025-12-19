@@ -44,9 +44,6 @@ impl KeydoWidget for StatusBarWidget {
         let p = Paragraph::new(text.to_string());
         p.render(area, buf);
     }
-
-    // THOUGHTS:
-    // We are going to want other methods here like:
 }
 
 pub struct StatusBarPlugin;
@@ -56,7 +53,6 @@ impl StatusBarPlugin {
         Self
     }
 
-    /// Handles the `WindowOpened` event to add the status bar widget to the new window.
     fn on_window_opened(
         &mut self,
         window_id: &WindowId,
@@ -79,7 +75,6 @@ impl StatusBarPlugin {
 
 impl Plugin for StatusBarPlugin {
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
-        tracing::error!("SETTING UP STATUS BAR");
         registrar.on::<WindowOpened>().call(Self::on_window_opened);
         Ok(())
     }

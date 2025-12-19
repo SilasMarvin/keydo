@@ -1,6 +1,5 @@
 use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginTarget;
-use keydo_core::action::WidgetActionIn;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::ExecutionContext;
 use keydo_core::keymap::LayerId;
@@ -9,6 +8,8 @@ use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::context::PluginExecutionContext;
+use keydo_core::register_action;
+use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::KeydoWidget;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::WidgetInputContext;
@@ -25,9 +26,9 @@ pub struct FinderMode;
 
 impl Mode for FinderMode {
     const ID: &'static str = FINDER_MODE;
-    type Widget = FinderWidget;
     const TITLE: &'static str = "Finder";
     const DESCRIPTION: &'static str = "Modal context for the finder widget.";
+    type Widget = FinderWidget;
 }
 
 pub struct OpenFinder;
@@ -41,6 +42,8 @@ impl KeydoAction for OpenFinder {
     type Target = PluginTarget;
 }
 
+register_action!(FinderPlugin, OpenFinder, FinderPlugin::open);
+
 pub struct AcceptFinder;
 
 impl KeydoAction for AcceptFinder {
@@ -52,7 +55,7 @@ impl KeydoAction for AcceptFinder {
     type Target = WidgetTarget<FinderWidget>;
 }
 
-impl WidgetActionIn<FinderMode> for AcceptFinder {}
+register_widget_action_in!(AcceptFinder, FinderMode, FinderWidget::accept);
 
 #[derive(Default)]
 pub struct FinderWidget;
@@ -108,12 +111,8 @@ impl FinderPlugin {
 
 impl Plugin for FinderPlugin {
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
-        registrar.action::<OpenFinder>().call(Self::open)?;
-        registrar
-            .widget_action::<AcceptFinder>()
-            .in_mode::<FinderMode>()
-            .call(FinderWidget::accept)?;
-
+        // TODO: Figure out a consisten system for having default key bindings and allowing users
+        // to disable default key bindings.
         let layer = registrar.keymaps_mut().push_layer(LayerId::new("keydo_finder.defaults"), 10);
         layer.bind::<FinderMode>().action::<AcceptFinder>().keys("Enter");
 

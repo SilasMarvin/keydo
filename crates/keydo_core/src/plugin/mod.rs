@@ -11,16 +11,18 @@ use crate::action::ActionId;
 use crate::action::ActionRegistryBuilder;
 use crate::action::KeydoAction;
 use crate::action::PluginAction;
-use crate::action::WidgetActionBinding;
-use crate::action::WidgetTargetOf;
 use crate::event::KeydoEvent;
 use crate::keymap::KeymapRegistry;
-use crate::mode::Mode;
-use crate::mode::ModeId;
 use crate::plugin::context::PluginExecutionContext;
 use crate::settings::GlobalSettings;
-use crate::tui::widget::WidgetId;
-use crate::tui::widget::WidgetInputContext;
+
+pub struct PluginActionRegistration {
+    pub plugin: TypeId,
+    pub register: fn(*mut ()) -> PluginResult,
+}
+
+inventory::collect!(PluginActionRegistration);
+pub use inventory as __inventory;
 
 pub type PluginResult = anyhow::Result<()>;
 
@@ -28,7 +30,9 @@ pub type PluginResult = anyhow::Result<()>;
 pub trait Plugin: Sized + Send + Sync + 'static {
     /// Called when the plugin is being initialized.
     /// Use the registrar to subscribe to events, etc...
-    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult;
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+        Ok(())
+    }
 }
 
 /// Helper struct used to chain event registration.
@@ -52,81 +56,6 @@ impl<'r, 's, P: Plugin, E: KeydoEvent> EventBinder<'r, 's, P, E> {
         E::Payload: Send + Sync + 'static,
     {
         self.registrar.register_handler::<E, H, M>(handler);
-    }
-}
-
-pub struct TypedActionBinder<'r, 's, P, A: PluginAction> {
-    registrar: &'r mut PluginRegistrar<'s, P>,
-    _marker: PhantomData<A>,
-}
-
-impl<'r, 's, P: Plugin, A: PluginAction> TypedActionBinder<'r, 's, P, A> {
-    pub fn call<H, M>(self, handler: H) -> PluginResult
-    where
-        H: ActionHandler<P, A, M> + 'static,
-    {
-        self.registrar.register_typed_action::<A, H, M>(handler)
-    }
-}
-
-pub struct WidgetActionBinder<'r, 's, P, A: KeydoAction>
-where
-    A::Target: WidgetTargetOf,
-{
-    registrar: &'r mut PluginRegistrar<'s, P>,
-    bindings: Vec<WidgetActionBinding>,
-    _marker: PhantomData<A>,
-}
-
-impl<'r, 's, P: Plugin, A: KeydoAction> WidgetActionBinder<'r, 's, P, A>
-where
-    A::Target: WidgetTargetOf,
-{
-    pub fn in_mode<M>(mut self) -> Self
-    where
-        M: Mode<Widget = <A::Target as WidgetTargetOf>::Widget>,
-        A: crate::action::WidgetActionIn<M>,
-    {
-        self.bindings.push(WidgetActionBinding {
-            mode: ModeId::new(M::ID),
-            widget_type: std::any::TypeId::of::<M::Widget>(),
-        });
-        self
-    }
-
-    pub fn call(
-        self,
-        handler: fn(
-            &mut <A::Target as WidgetTargetOf>::Widget,
-            WidgetId,
-            &A::Params,
-            &mut WidgetInputContext<'_>,
-        ) -> anyhow::Result<()>,
-    ) -> PluginResult {
-        if self.bindings.is_empty() {
-            anyhow::bail!("Widget action {} must be registered for at least one mode", A::ID);
-        }
-
-        let trampoline = crate::action::WidgetActionHandler(std::sync::Arc::new(
-            move |widget: &mut dyn crate::tui::widget::KeydoWidget,
-                  widget_id: WidgetId,
-                  payload: &(dyn Any + Send + Sync),
-                  ctx: &mut WidgetInputContext<'_>| {
-                let Some(payload) = payload.downcast_ref::<A::Params>() else {
-                    return Err(anyhow::anyhow!("Action payload type mismatch for {}", A::ID));
-                };
-                let widget_any = widget as &mut dyn Any;
-                let Some(widget) =
-                    widget_any.downcast_mut::<<A::Target as WidgetTargetOf>::Widget>()
-                else {
-                    return Err(anyhow::anyhow!("Widget type mismatch for {}", A::ID));
-                };
-                handler(widget, widget_id, payload, ctx)
-            },
-        ));
-
-        self.registrar.actions.register_widget_action::<A>(trampoline, self.bindings)?;
-        Ok(())
     }
 }
 
@@ -189,16 +118,25 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         self.keymaps
     }
 
-    pub fn action<'r, A: PluginAction>(&'r mut self) -> TypedActionBinder<'r, 'a, P, A> {
-        TypedActionBinder { registrar: self, _marker: PhantomData }
+    pub fn register_inventory_actions(&mut self) -> PluginResult
+    where
+        P: 'static,
+    {
+        let ptr = self as *mut PluginRegistrar<'a, P> as *mut ();
+        for registration in crate::plugin::__inventory::iter::<PluginActionRegistration>() {
+            if registration.plugin == TypeId::of::<P>() {
+                (registration.register)(ptr)?;
+            }
+        }
+        Ok(())
     }
 
-    pub fn widget_action<'r, A>(&'r mut self) -> WidgetActionBinder<'r, 'a, P, A>
+    pub fn register_action<A, H, M>(&mut self, handler: H) -> PluginResult
     where
-        A: KeydoAction,
-        A::Target: WidgetTargetOf,
+        A: PluginAction,
+        H: ActionHandler<P, A, M> + 'static,
     {
-        WidgetActionBinder { registrar: self, bindings: Vec::new(), _marker: PhantomData }
+        self.register_typed_action::<A, H, M>(handler)
     }
 
     /// Selects an event type to listen for.
@@ -240,7 +178,7 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         self.listeners.entry(event_type).or_default().push(trampoline);
     }
 
-    fn register_typed_action<A, H, M>(&mut self, handler: H) -> PluginResult
+    pub fn register_typed_action<A, H, M>(&mut self, handler: H) -> PluginResult
     where
         A: PluginAction,
         H: ActionHandler<P, A, M> + 'static,

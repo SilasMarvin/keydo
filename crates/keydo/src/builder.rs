@@ -13,6 +13,9 @@ use crate::Error;
 use crate::Keydo;
 use crate::PluginSetupSnafu;
 
+// TODO ADD BUILDER ERROR TYPE HERRE AND REMOVE expect calls
+// Or just put it in the main error type?
+
 pub struct KeydoBuilder {
     plugins: Vec<Box<dyn RunnablePlugin>>,
     settings: Arc<GlobalSettings>,
@@ -50,15 +53,26 @@ impl KeydoBuilder {
     }
 
     pub fn add_plugin<P: Plugin>(&mut self, mut plugin: P) -> Result<&mut Self, Error> {
+        // Ensure inventory-driven widget actions are registered once before any plugins configure
+        // keymaps.
+        self.actions
+            .register_inventory_widget_actions()
+            .expect("failed to register inventory widget actions");
+
+        let plugin_name = std::any::type_name::<P>();
+
         // 1. Create a registrar for this specific plugin type
         let mut registrar =
             PluginRegistrar::<P>::new(self.settings.as_ref(), &mut self.actions, &mut self.keymaps);
 
+        // 1a. Register plugin actions collected via inventory before plugin setup so keymaps can
+        // bind them.
+        registrar
+            .register_inventory_actions()
+            .with_context(|_| PluginSetupSnafu { plugin_name })?;
+
         // 2. Let the plugin register its hooks
-        plugin.setup(&mut registrar).with_context(|_| {
-            let plugin_name = std::any::type_name::<P>();
-            PluginSetupSnafu { plugin_name }
-        })?;
+        plugin.setup(&mut registrar).with_context(|_| PluginSetupSnafu { plugin_name })?;
 
         // 3. Wrap the plugin + listeners together
         let wrapper = PluginWrapper {

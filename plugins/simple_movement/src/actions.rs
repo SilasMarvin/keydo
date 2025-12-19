@@ -1,9 +1,9 @@
 use clap::Parser;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
-use keydo_core::action::WidgetActionIn;
 use keydo_core::action::WidgetTarget;
 use keydo_core::plugin::PluginResult;
+use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::WidgetInputContext;
 use keydo_core::tui::widget::editor::Editor;
@@ -34,7 +34,7 @@ impl KeydoAction for MoveLineDown {
     type Target = WidgetTarget<Editor>;
 }
 
-impl WidgetActionIn<EditorNormal> for MoveLineDown {}
+register_widget_action_in!(MoveLineDown, EditorNormal, move_line_down);
 
 pub fn move_line_down(
     editor: &mut Editor,
@@ -70,7 +70,7 @@ impl KeydoAction for MoveLineUp {
     type Target = WidgetTarget<Editor>;
 }
 
-impl WidgetActionIn<EditorNormal> for MoveLineUp {}
+register_widget_action_in!(MoveLineUp, EditorNormal, move_line_up);
 
 pub fn move_line_up(
     editor: &mut Editor,
@@ -106,7 +106,7 @@ impl KeydoAction for MoveCharLeft {
     type Target = WidgetTarget<Editor>;
 }
 
-impl WidgetActionIn<EditorNormal> for MoveCharLeft {}
+register_widget_action_in!(MoveCharLeft, EditorNormal, move_char_left);
 
 pub fn move_char_left(
     editor: &mut Editor,
@@ -129,7 +129,7 @@ impl KeydoAction for MoveCharRight {
     type Target = WidgetTarget<Editor>;
 }
 
-impl WidgetActionIn<EditorNormal> for MoveCharRight {}
+register_widget_action_in!(MoveCharRight, EditorNormal, move_char_right);
 
 pub fn move_char_right(
     editor: &mut Editor,

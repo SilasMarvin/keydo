@@ -1,7 +1,6 @@
 use keydo_core::action::ActionRegistry;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginTarget;
-use keydo_core::action::WidgetActionIn;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::ExecutionContext;
 use keydo_core::input::TextInputConfig;
@@ -12,6 +11,8 @@ use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::context::PluginExecutionContext;
+use keydo_core::register_action;
+use keydo_core::register_widget_action_in;
 use keydo_core::term::InputResult;
 use keydo_core::term::TerminalInput;
 use keydo_core::tui::widget::KeydoWidget;
@@ -50,6 +51,8 @@ impl Mode for CommandPaletteMode {
     type Widget = CommandPaletteWidget;
 }
 
+register_action!(CommandPalettePlugin, OpenCommandPalette, CommandPalettePlugin::open);
+
 pub struct OpenCommandPalette;
 
 impl KeydoAction for OpenCommandPalette {
@@ -72,7 +75,7 @@ impl KeydoAction for AcceptCommandPalette {
     type Target = WidgetTarget<CommandPaletteWidget>;
 }
 
-impl WidgetActionIn<CommandPaletteMode> for AcceptCommandPalette {}
+register_widget_action_in!(AcceptCommandPalette, CommandPaletteMode, CommandPaletteWidget::accept);
 
 struct CommandPaletteWidget {
     container: Block<'static>,
@@ -242,13 +245,6 @@ impl CommandPalettePlugin {
 
 impl Plugin for CommandPalettePlugin {
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
-        registrar.action::<OpenCommandPalette>().call(Self::open)?;
-
-        registrar
-            .widget_action::<AcceptCommandPalette>()
-            .in_mode::<CommandPaletteMode>()
-            .call(CommandPaletteWidget::accept)?;
-
         let layer =
             registrar.keymaps_mut().push_layer(LayerId::new("keydo_command_palette.defaults"), 10);
         layer.bind::<CommandPaletteMode>().action::<AcceptCommandPalette>().keys("Enter");

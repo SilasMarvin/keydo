@@ -27,6 +27,12 @@ use crate::action::search::ActionSearchResult;
 use crate::keymap::KeymapRegistry;
 use crate::mode::ModeId;
 
+pub struct WidgetActionRegistration {
+    pub register: fn(&mut ActionRegistryBuilder) -> anyhow::Result<()>,
+}
+
+inventory::collect!(WidgetActionRegistration);
+
 #[derive(Clone)]
 pub struct WidgetActionHandler(
     pub  Arc<
@@ -109,12 +115,18 @@ impl RegisteredAction {
 
 pub struct ActionRegistryBuilder {
     actions: AHashMap<ActionId, RegisteredAction>,
+    // TODO: figure out per-action dispatch configuration; shared mutable default is brittle.
     pub default_widget_dispatch: ActionDispatch,
+    inventory_registered: bool,
 }
 
 impl ActionRegistryBuilder {
     pub fn new() -> Self {
-        Self { actions: AHashMap::new(), default_widget_dispatch: ActionDispatch::Focused }
+        Self {
+            actions: AHashMap::new(),
+            default_widget_dispatch: ActionDispatch::Focused,
+            inventory_registered: false,
+        }
     }
 
     pub fn register_plugin_action<A: crate::action::PluginAction>(
@@ -173,6 +185,18 @@ impl ActionRegistryBuilder {
         };
 
         self.actions.insert(id, action);
+        Ok(())
+    }
+
+    /// Registers all widget actions submitted via inventory. Safe to call multiple times.
+    pub fn register_inventory_widget_actions(&mut self) -> anyhow::Result<()> {
+        if self.inventory_registered {
+            return Ok(());
+        }
+        for registration in crate::action::__inventory::iter::<WidgetActionRegistration> {
+            (registration.register)(self)?;
+        }
+        self.inventory_registered = true;
         Ok(())
     }
 
@@ -249,9 +273,8 @@ impl ActionRegistry {
     pub fn validate_keymaps(&self, keymaps: &KeymapRegistry) -> Result<(), KeymapValidationError> {
         // Validation surfaces two common mistakes:
         // 1) A keybinding references an action ID that was never registered.
-        // 2) A widget action is bound for a (mode, widget) pair that was never registered via
-        //    `.in_mode`, even if `WidgetActionIn<Mode>` is implemented. Rust can't list trait impls
-        //    so we have to validate ourselves.
+        // 2) A widget action is bound for a (mode, widget) pair that was never registered via the
+        //    inventory-driven registration macro, even if `WidgetActionIn<Mode>` is implemented.
         for layer in keymaps.layers() {
             for binding in &layer.bindings {
                 let action_id = &binding.invocation.action;

@@ -11,22 +11,13 @@ use keydo_core::tui::widget::editor::movement::MovementOutcome;
 
 pub mod actions;
 
-use crate::actions::MoveCharLeft;
-use crate::actions::MoveCharRight;
-use crate::actions::MoveLineDown;
-use crate::actions::MoveLineUp;
-use crate::actions::move_char_left;
-use crate::actions::move_char_right;
-use crate::actions::move_line_down;
-use crate::actions::move_line_up;
-
 pub struct EditorNormal;
 
 impl Mode for EditorNormal {
     const ID: &'static str = "simple_movement.editor.normal";
-    type Widget = Editor;
     const TITLE: &'static str = "Editor Normal";
     const DESCRIPTION: &'static str = "Default editing mode with simple cursor movement.";
+    type Widget = Editor;
 }
 
 pub struct SimpleMovementFactory;
@@ -73,19 +64,4 @@ impl EditorMovement for SimpleMovement {
 
 pub struct SimpleMovementPlugin;
 
-impl Plugin for SimpleMovementPlugin {
-    fn setup(
-        &mut self,
-        registrar: &mut keydo_core::plugin::PluginRegistrar<'_, Self>,
-    ) -> keydo_core::plugin::PluginResult {
-        registrar.widget_action::<MoveLineDown>().in_mode::<EditorNormal>().call(move_line_down)?;
-        registrar.widget_action::<MoveLineUp>().in_mode::<EditorNormal>().call(move_line_up)?;
-        registrar.widget_action::<MoveCharLeft>().in_mode::<EditorNormal>().call(move_char_left)?;
-        registrar
-            .widget_action::<MoveCharRight>()
-            .in_mode::<EditorNormal>()
-            .call(move_char_right)?;
-
-        Ok(())
-    }
-}
+impl Plugin for SimpleMovementPlugin {}
