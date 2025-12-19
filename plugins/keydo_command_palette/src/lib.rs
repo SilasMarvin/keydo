@@ -242,7 +242,6 @@ impl CommandPalettePlugin {
 
         ctx.window_ops().set_focus::<CommandPaletteMode>(widget)?;
 
-        tracing::error!("opened command palette widget {}", widget.id());
         Ok(())
     }
 }

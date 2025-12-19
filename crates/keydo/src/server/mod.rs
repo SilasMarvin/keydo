@@ -127,12 +127,6 @@ impl KeydoServerImpl {
             .get(&invocation.action)
             .ok_or_else(|| anyhow::anyhow!("Unknown action {:?}", invocation.action))?;
 
-        tracing::error!(
-            "dispatch: action {:?} dispatch={:?}",
-            invocation.action,
-            invocation.dispatch
-        );
-
         let mut buffers = self.buffers.write();
         let mut local_state = self.local_state.write();
         let local_state = local_state.as_mut().ok_or_else(|| {
@@ -232,8 +226,7 @@ impl KeydoServerImpl {
                     self.actions.as_ref(),
                 );
 
-                let Some(widget) = local_state.window.get_widget_node_mut(target.id) else {
-                    local_state.window.modes.remove_widget(target.id);
+                let Some(entry) = local_state.window.get_focus_entry_mut(target.id) else {
                     anyhow::bail!(
                         "Widget action target widget {:?} not found for invocation {:?}",
                         target.id,
@@ -241,26 +234,13 @@ impl KeydoServerImpl {
                     );
                 };
 
-                let Some(widget) = widget.as_focus_mut() else {
-                    local_state.window.modes.remove_widget(target.id);
-                    anyhow::bail!(
-                        "Widget action target widget {:?} is not focusable for invocation {:?}",
-                        target.id,
-                        invocation.action
-                    );
-                };
-
-                (handler)(widget, target.id, payload.as_ref(), &mut widget_ctx)?;
+                (handler)(&mut *entry.widget, target.id, payload.as_ref(), &mut widget_ctx)?;
                 local_state.window.apply_commands(
                     &mut commands,
                     &mut buffers,
                     self.settings.as_ref(),
                     event_ctx,
                 )?;
-
-                if local_state.window.get_widget_node(target.id).is_none() {
-                    local_state.window.modes.remove_widget(target.id);
-                }
 
                 Ok(())
             }
@@ -299,12 +279,6 @@ impl KeydoServerImpl {
                 }
                 let produced_events: Vec<_> = action_ctx.drain_iter().collect();
                 let produced_actions: Vec<_> = nested_actions.drain().into_iter().collect();
-                tracing::error!(
-                    "dispatch: action {:?} completed; queued {} events, {} actions",
-                    action.action,
-                    produced_events.len(),
-                    produced_actions.len()
-                );
                 event_queue.extend(produced_events);
                 action_queue.extend(produced_actions);
             }

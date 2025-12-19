@@ -9,6 +9,8 @@ use crate::action::ActionRegistry;
 use crate::buffer::BufferMap;
 use crate::context::ExecutionContext;
 use crate::event::EventQueue;
+use crate::mode::ModeId;
+use crate::mode::NonEmptyModeStack;
 use crate::settings::GlobalSettings;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
@@ -179,74 +181,95 @@ pub enum DockPosition {
 }
 
 pub struct DockedWidget {
-    pub widget: WidgetNode,
+    pub widget: WidgetEntry,
     pub position: DockPosition,
     pub size: u16,    // Determines width / height following DockerPosition
     pub priority: u8, // Determines order (e.g., outer bar vs inner bar)
 }
 
 impl DockedWidget {
-    pub fn new(widget: WidgetNode, position: DockPosition, size: u16, priority: u8) -> Self {
+    pub fn new(widget: WidgetEntry, position: DockPosition, size: u16, priority: u8) -> Self {
         Self { widget, position, size, priority }
     }
 }
 
 pub struct FloatingWidget {
-    pub widget: WidgetNode,
+    pub widget: WidgetEntry,
     pub z_index: u8,
     // Calculate position relative to screen
     pub area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
 }
 
-pub enum WidgetNode {
-    Render(Box<dyn RenderWidget>),
-    Focus(Box<dyn FocusWidget>),
+pub struct RenderEntry {
+    pub widget: Box<dyn RenderWidget>,
+    pub widget_type: TypeId,
 }
 
-impl WidgetNode {
-    pub fn is_focusable(&self) -> bool {
-        matches!(self, WidgetNode::Focus(_))
+impl RenderEntry {
+    pub fn new(widget: Box<dyn RenderWidget>) -> Self {
+        let widget_type = widget.as_any().type_id();
+        Self { widget, widget_type }
     }
+}
 
+pub struct FocusEntry {
+    pub widget: Box<dyn FocusWidget>,
+    pub widget_type: TypeId,
+    pub modes: NonEmptyModeStack,
+}
+
+impl FocusEntry {
+    pub fn new(widget: Box<dyn FocusWidget>, mode: ModeId) -> Self {
+        let widget_type = widget.as_any().type_id();
+        Self { widget, widget_type, modes: NonEmptyModeStack::new(mode) }
+    }
+}
+
+pub enum WidgetEntry {
+    Render(RenderEntry),
+    Focus(FocusEntry),
+}
+
+impl WidgetEntry {
     pub fn widget_type_id(&self) -> TypeId {
         match self {
-            WidgetNode::Render(widget) => widget.as_any().type_id(),
-            WidgetNode::Focus(widget) => widget.as_any().type_id(),
+            WidgetEntry::Render(entry) => entry.widget_type,
+            WidgetEntry::Focus(entry) => entry.widget_type,
         }
     }
 
     pub fn as_any(&self) -> &dyn Any {
         match self {
-            WidgetNode::Render(widget) => widget.as_any(),
-            WidgetNode::Focus(widget) => widget.as_any(),
+            WidgetEntry::Render(entry) => entry.widget.as_any(),
+            WidgetEntry::Focus(entry) => entry.widget.as_any(),
         }
     }
 
     pub fn as_any_mut(&mut self) -> &mut dyn Any {
         match self {
-            WidgetNode::Render(widget) => widget.as_any_mut(),
-            WidgetNode::Focus(widget) => widget.as_any_mut(),
+            WidgetEntry::Render(entry) => entry.widget.as_any_mut(),
+            WidgetEntry::Focus(entry) => entry.widget.as_any_mut(),
         }
     }
 
     pub fn as_render_mut(&mut self) -> Option<&mut dyn RenderWidget> {
         match self {
-            WidgetNode::Render(widget) => Some(&mut **widget),
-            WidgetNode::Focus(_) => None,
+            WidgetEntry::Render(entry) => Some(&mut *entry.widget),
+            WidgetEntry::Focus(_) => None,
         }
     }
 
-    pub fn as_focus_mut(&mut self) -> Option<&mut dyn FocusWidget> {
+    pub fn as_focus_mut(&mut self) -> Option<&mut FocusEntry> {
         match self {
-            WidgetNode::Focus(widget) => Some(&mut **widget),
-            WidgetNode::Render(_) => None,
+            WidgetEntry::Focus(entry) => Some(entry),
+            WidgetEntry::Render(_) => None,
         }
     }
 
-    pub fn as_focus(&self) -> Option<&dyn FocusWidget> {
+    pub fn as_focus(&self) -> Option<&FocusEntry> {
         match self {
-            WidgetNode::Focus(widget) => Some(&**widget),
-            WidgetNode::Render(_) => None,
+            WidgetEntry::Focus(entry) => Some(entry),
+            WidgetEntry::Render(_) => None,
         }
     }
 }

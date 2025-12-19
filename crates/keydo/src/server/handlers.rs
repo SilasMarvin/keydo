@@ -88,9 +88,6 @@ pub async fn handle_term(
             }
         };
 
-        // TODO: We should cache this and only update it when widget_type and mode id combo changes
-        // If keys can't be bound dynamically, we can just build a hashmap of trie's over the
-        // lifetime of the program / server
         let trie = ks.keymaps.build_trie_for_mode(active.widget_type, &active.mode);
 
         local_state.pending_keys.push(chord);
@@ -104,11 +101,6 @@ pub async fn handle_term(
                 local_state.pending_keys.clear();
                 drop(local_state_lock);
 
-                tracing::error!(
-                    "keymap: enqueue action {:?} (dispatch {:?})",
-                    invocation.action,
-                    invocation.dispatch
-                );
                 actions.push(invocation.clone());
             }
         }

@@ -9,10 +9,11 @@ use crate::event::EventQueue;
 use crate::event::KeydoEvent;
 use crate::settings::GlobalSettings;
 use crate::tui::widget::DockPosition;
+use crate::tui::widget::FocusEntry;
 use crate::tui::widget::FocusWidget;
+use crate::tui::widget::RenderEntry;
 use crate::tui::widget::RenderWidget;
 use crate::tui::widget::WidgetId;
-use crate::tui::widget::WidgetNode;
 use crate::window::ActiveWidget;
 use crate::window::FocusHandle;
 use crate::window::RenderHandle;
@@ -116,13 +117,13 @@ impl WindowOps for ImmediateWindowOps<'_> {
         priority: u8,
     ) -> RenderHandle<T> {
         let widget_id = rand::random();
+        let entry = RenderEntry::new(Box::new(widget));
         self.window.add_docked_widget_with_id(
             widget_id,
-            WidgetNode::Render(Box::new(widget)),
+            crate::tui::widget::WidgetEntry::Render(entry),
             position,
             size,
             priority,
-            None,
         );
         RenderHandle::new(widget_id)
     }
@@ -135,13 +136,14 @@ impl WindowOps for ImmediateWindowOps<'_> {
         priority: u8,
     ) -> FocusHandle<M::Widget> {
         let widget_id = rand::random();
+        let mode = crate::mode::ModeId::new(M::ID);
+        let entry = FocusEntry::new(Box::new(widget), mode);
         self.window.add_docked_widget_with_id(
             widget_id,
-            WidgetNode::Focus(Box::new(widget)),
+            crate::tui::widget::WidgetEntry::Focus(entry),
             position,
             size,
             priority,
-            Some(crate::mode::ModeId::new(M::ID)),
         );
         FocusHandle::new(widget_id)
     }
@@ -153,12 +155,12 @@ impl WindowOps for ImmediateWindowOps<'_> {
         area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
     ) -> RenderHandle<T> {
         let widget_id = rand::random();
+        let entry = RenderEntry::new(Box::new(widget));
         self.window.add_floating_widget_with_id(
             widget_id,
-            WidgetNode::Render(Box::new(widget)),
+            crate::tui::widget::WidgetEntry::Render(entry),
             z_index,
             area_calc,
-            None,
         );
         RenderHandle::new(widget_id)
     }
@@ -170,12 +172,13 @@ impl WindowOps for ImmediateWindowOps<'_> {
         area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
     ) -> FocusHandle<M::Widget> {
         let widget_id = rand::random();
+        let mode = crate::mode::ModeId::new(M::ID);
+        let entry = FocusEntry::new(Box::new(widget), mode);
         self.window.add_floating_widget_with_id(
             widget_id,
-            WidgetNode::Focus(Box::new(widget)),
+            crate::tui::widget::WidgetEntry::Focus(entry),
             z_index,
             area_calc,
-            Some(crate::mode::ModeId::new(M::ID)),
         );
         FocusHandle::new(widget_id)
     }
@@ -185,11 +188,9 @@ impl WindowOps for ImmediateWindowOps<'_> {
         widget: M::Widget,
     ) -> FocusHandle<M::Widget> {
         let widget_id = rand::random();
-        self.window.set_main_widget(
-            widget_id,
-            WidgetNode::Focus(Box::new(widget)),
-            Some(crate::mode::ModeId::new(M::ID)),
-        );
+        let mode = crate::mode::ModeId::new(M::ID);
+        let entry = FocusEntry::new(Box::new(widget), mode);
+        self.window.set_main_widget(widget_id, crate::tui::widget::WidgetEntry::Focus(entry));
         FocusHandle::new(widget_id)
     }
 
@@ -258,16 +259,10 @@ impl WindowOps for StagedWindowOps<'_> {
         priority: u8,
     ) -> RenderHandle<T> {
         let widget_id = rand::random();
+        let entry = RenderEntry::new(Box::new(widget));
         RenderHandle::new(self.stage_with_id(
             widget_id,
-            WindowCommand::AddDocked {
-                widget_id,
-                widget: WidgetNode::Render(Box::new(widget)),
-                position,
-                size,
-                priority,
-                mode: None,
-            },
+            WindowCommand::AddDockedRender { widget_id, widget: entry, position, size, priority },
         ))
     }
 
@@ -280,16 +275,10 @@ impl WindowOps for StagedWindowOps<'_> {
     ) -> FocusHandle<M::Widget> {
         let widget_id = rand::random();
         let mode = crate::mode::ModeId::new(M::ID);
+        let entry = FocusEntry::new(Box::new(widget), mode);
         FocusHandle::new(self.stage_with_id(
             widget_id,
-            WindowCommand::AddDocked {
-                widget_id,
-                widget: WidgetNode::Focus(Box::new(widget)),
-                position,
-                size,
-                priority,
-                mode: Some(mode),
-            },
+            WindowCommand::AddDockedFocus { widget_id, widget: entry, position, size, priority },
         ))
     }
 
@@ -300,15 +289,10 @@ impl WindowOps for StagedWindowOps<'_> {
         area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
     ) -> RenderHandle<T> {
         let widget_id = rand::random();
+        let entry = RenderEntry::new(Box::new(widget));
         RenderHandle::new(self.stage_with_id(
             widget_id,
-            WindowCommand::AddFloating {
-                widget_id,
-                widget: WidgetNode::Render(Box::new(widget)),
-                z_index,
-                area_calc,
-                mode: None,
-            },
+            WindowCommand::AddFloatingRender { widget_id, widget: entry, z_index, area_calc },
         ))
     }
 
@@ -320,15 +304,10 @@ impl WindowOps for StagedWindowOps<'_> {
     ) -> FocusHandle<M::Widget> {
         let widget_id = rand::random();
         let mode = crate::mode::ModeId::new(M::ID);
+        let entry = FocusEntry::new(Box::new(widget), mode);
         FocusHandle::new(self.stage_with_id(
             widget_id,
-            WindowCommand::AddFloating {
-                widget_id,
-                widget: WidgetNode::Focus(Box::new(widget)),
-                z_index,
-                area_calc,
-                mode: Some(mode),
-            },
+            WindowCommand::AddFloatingFocus { widget_id, widget: entry, z_index, area_calc },
         ))
     }
 
@@ -339,14 +318,10 @@ impl WindowOps for StagedWindowOps<'_> {
         let widget_id = rand::random();
         self.snapshot.main_widget = None;
         let mode = crate::mode::ModeId::new(M::ID);
-        FocusHandle::new(self.stage_with_id(
-            widget_id,
-            WindowCommand::SetMain {
-                widget_id,
-                widget: WidgetNode::Focus(Box::new(widget)),
-                mode: Some(mode),
-            },
-        ))
+        let entry = FocusEntry::new(Box::new(widget), mode);
+        FocusHandle::new(
+            self.stage_with_id(widget_id, WindowCommand::SetMainFocus { widget_id, widget: entry }),
+        )
     }
 
     fn remove_widget(&mut self, widget_id: WidgetId) {
@@ -355,7 +330,8 @@ impl WindowOps for StagedWindowOps<'_> {
         }
         self.commands.push(WindowCommand::RemoveWidget { widget_id });
         if self.snapshot.focused_widget.as_ref().is_some_and(|widget| widget.id == widget_id) {
-            self.clear_focus();
+            // Let Window::remove_widget restore focus from the stack; don't clear it here.
+            self.snapshot.focused_widget = None;
         }
     }
 
@@ -368,10 +344,7 @@ impl WindowOps for StagedWindowOps<'_> {
             widget_type: TypeId::of::<M::Widget>(),
             mode: crate::mode::ModeId::new(M::ID),
         });
-        self.commands.push(WindowCommand::SetFocus {
-            widget_id: handle.id(),
-            mode: crate::mode::ModeId::new(M::ID),
-        });
+        self.commands.push(WindowCommand::SetFocus { widget_id: handle.id() });
         Ok(())
     }
 

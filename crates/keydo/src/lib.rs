@@ -24,6 +24,7 @@ mod server;
 use snafu::prelude::*;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::FmtSubscriber;
+use tracing_subscriber::filter::Directive;
 
 use crate::builder::KeydoBuilder;
 use crate::server::KeydoServerImpl;
@@ -61,7 +62,11 @@ pub enum Error {
 pub type KeydoResult<T> = Result<T, Error>;
 
 pub fn init_logging() {
-    let builder = FmtSubscriber::builder().with_env_filter(EnvFilter::from_env("KEYDO_LOG"));
+    let mut filter = EnvFilter::from_env("KEYDO_LOG");
+    let tarpc_directive: Directive = "tarpc=warn".parse().expect("valid tarpc directive");
+    let tantivy_directive: Directive = "tantivy=warn".parse().expect("valid tantivy directive");
+    filter = filter.add_directive(tarpc_directive).add_directive(tantivy_directive);
+    let builder = FmtSubscriber::builder().with_env_filter(filter);
 
     // TODO: Get the log file
     let file = fs::File::create("log.txt").unwrap();
@@ -114,8 +119,6 @@ impl Keydo {
     }
 
     pub async fn run(self) -> Result<(), Error> {
-        tracing::error!("RUNNING");
-
         let args = Args::parse();
 
         self.actions.validate_keymaps(&self.keymaps)?;

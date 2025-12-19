@@ -108,7 +108,6 @@ impl FinderPlugin {
 
         ctx.window_ops().set_focus::<FinderMode>(widget)?;
 
-        tracing::error!("opened finder widget {}", widget.id());
         Ok(())
     }
 }

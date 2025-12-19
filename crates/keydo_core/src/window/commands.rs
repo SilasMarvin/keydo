@@ -4,37 +4,51 @@ use ratatui::layout::Rect;
 
 use crate::buffer::BufferId;
 use crate::tui::widget::DockPosition;
+use crate::tui::widget::FocusEntry;
+use crate::tui::widget::RenderEntry;
 use crate::tui::widget::WidgetId;
-use crate::tui::widget::WidgetNode;
 use crate::window::listener::RunnableEventListener;
 
 pub enum WindowCommand {
-    AddDocked {
+    AddDockedRender {
         widget_id: WidgetId,
-        widget: WidgetNode,
+        widget: RenderEntry,
         position: DockPosition,
         size: u16,
         priority: u8,
-        mode: Option<crate::mode::ModeId>,
     },
-    AddFloating {
+    AddDockedFocus {
         widget_id: WidgetId,
-        widget: WidgetNode,
+        widget: FocusEntry,
+        position: DockPosition,
+        size: u16,
+        priority: u8,
+    },
+    AddFloatingRender {
+        widget_id: WidgetId,
+        widget: RenderEntry,
         z_index: u8,
         area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
-        mode: Option<crate::mode::ModeId>,
     },
-    SetMain {
+    AddFloatingFocus {
         widget_id: WidgetId,
-        widget: WidgetNode,
-        mode: Option<crate::mode::ModeId>,
+        widget: FocusEntry,
+        z_index: u8,
+        area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
+    },
+    SetMainRender {
+        widget_id: WidgetId,
+        widget: RenderEntry,
+    },
+    SetMainFocus {
+        widget_id: WidgetId,
+        widget: FocusEntry,
     },
     RemoveWidget {
         widget_id: WidgetId,
     },
     SetFocus {
         widget_id: WidgetId,
-        mode: crate::mode::ModeId,
     },
     ClearFocus,
     RegisterListener {

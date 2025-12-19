@@ -29,7 +29,6 @@ impl StatusBarWidget {
         buffer_id: &BufferId,
         ctx: &mut InputContext,
     ) -> PluginResult {
-        tracing::error!("HANDLING ACTIVE BUFFER UPDATE IN WIDGET");
         if let Some(buffer_arc) = ctx.buffers_mut().get(buffer_id) {
             let buffer = buffer_arc.read();
             self.active_buffer_name = Some(buffer.url.to_string());
@@ -66,8 +65,6 @@ impl StatusBarPlugin {
         window_id: &WindowId,
         ctx: &mut PluginExecutionContext,
     ) -> PluginResult {
-        tracing::error!("StatusBarPlugin: WindowOpened event for window_id: {}", window_id);
-
         let widget = StatusBarWidget::default();
         let widget_handle =
             ctx.window_ops().add_docked_render(widget, DockPosition::Bottom, 1, 100);
