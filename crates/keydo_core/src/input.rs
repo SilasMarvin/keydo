@@ -1,0 +1,249 @@
+//! Input helpers for turning terminal events into edit operations.
+//!
+//! Goals:
+//! - One path from `TerminalInput` → `TextIntent` → `Transaction` for any widget.
+//! - Keep grapheme correctness by working on Rope + Selection (same model as the editor).
+//! - Offer a lightweight owned text container (`TextState`) for widgets that just need a line of
+//!   text.
+//! - Avoid byte-index pitfalls for widget authors; they interact with intents and selections.
+
+use std::sync::Arc;
+
+use crossterm::event::KeyCode;
+use crossterm::event::KeyEvent;
+use crossterm::event::KeyEventKind;
+use crossterm::event::KeyModifiers;
+use ropey::Rope;
+
+use crate::Tendril;
+use crate::graphemes::next_grapheme_boundary;
+use crate::graphemes::prev_grapheme_boundary;
+use crate::selection::Selection;
+use crate::term::TerminalInput;
+use crate::transaction::Transaction;
+
+/// Apply a transaction and update the selection accordingly.
+pub fn apply_transaction(doc: &mut ropey::Rope, selection: &mut Selection, txn: Transaction) {
+    let _ = txn.apply(doc);
+    if let Some(new_selection) = txn.selection() {
+        *selection = new_selection.clone();
+    } else {
+        *selection = selection.clone().map(txn.changes());
+    }
+}
+
+/// Describes the user's high-level intent for text input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TextIntent {
+    Insert(Tendril),
+    Paste(Tendril),
+    Backspace,
+    Delete,
+    Enter,
+    Tab,
+}
+
+impl TextIntent {
+    /// Translate this intent into a document `Transaction`, or `None` if it would be a no-op.
+    pub fn to_transaction(&self, doc: &Rope, selection: &Selection) -> Option<Transaction> {
+        match self {
+            TextIntent::Insert(text) | TextIntent::Paste(text) => {
+                Some(Transaction::insert(doc, selection, text.clone()))
+            }
+            TextIntent::Tab => Some(Transaction::insert(doc, selection, Tendril::from("\t"))),
+            TextIntent::Enter => Some(Transaction::insert(doc, selection, Tendril::from("\n"))),
+            TextIntent::Backspace => plan_backspace(doc, selection),
+            TextIntent::Delete => plan_delete(doc, selection),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct TextInputConfig {
+    /// Whether Tab should be translated into a text intent. Widgets like the
+    /// command palette may want to reserve Tab for focus traversal.
+    pub allow_tab: bool,
+    /// Whether Enter should produce a newline intent. Some widgets are
+    /// single-line and should ignore it.
+    pub allow_enter: bool,
+    /// Predicate to decide if a character is allowed. Defaults to accepting
+    /// everything printable.
+    pub allow_char: Arc<dyn Fn(char) -> bool + Send + Sync>,
+}
+
+impl Default for TextInputConfig {
+    fn default() -> Self {
+        Self { allow_tab: true, allow_enter: true, allow_char: Arc::new(|_| true) }
+    }
+}
+
+/// Maps terminal events into text intents.
+#[derive(Clone, Default)]
+pub struct TextInputMapper {
+    pub config: TextInputConfig,
+}
+
+impl TextInputMapper {
+    pub fn new(config: TextInputConfig) -> Self {
+        Self { config }
+    }
+
+    pub fn map(&self, input: &TerminalInput) -> Option<TextIntent> {
+        match input {
+            TerminalInput::Key(key) => self.map_key(key),
+            TerminalInput::Paste(data) => Some(TextIntent::Paste(Tendril::from(data.as_str()))),
+            TerminalInput::Mouse(_) => None,
+        }
+    }
+
+    fn map_key(&self, key: &KeyEvent) -> Option<TextIntent> {
+        if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
+            return None;
+        }
+
+        // Reject control/alt combinations for now; Shift is allowed for
+        // uppercase characters but modifiers do not affect non-char keys.
+        let modifiers = key.modifiers - KeyModifiers::SHIFT;
+        if !modifiers.is_empty() {
+            return None;
+        }
+
+        match key.code {
+            KeyCode::Char(ch) if (self.config.allow_char)(ch) => {
+                Some(TextIntent::Insert(Tendril::from(ch.to_string())))
+            }
+            KeyCode::Backspace => Some(TextIntent::Backspace),
+            KeyCode::Delete => Some(TextIntent::Delete),
+            KeyCode::Enter if self.config.allow_enter => Some(TextIntent::Enter),
+            KeyCode::Tab if self.config.allow_tab => Some(TextIntent::Tab),
+            _ => None,
+        }
+    }
+}
+
+/// Owned text + selection for lightweight widgets. Uses the same Rope/Selection
+/// model as the editor so intent handling is consistent everywhere.
+#[derive(Debug, Clone)]
+pub struct TextState {
+    pub rope: Rope,
+    pub selection: Selection,
+}
+
+impl TextState {
+    pub fn new() -> Self {
+        Self { rope: Rope::new(), selection: Selection::point(0) }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        let rope = Rope::from_str(s);
+        let selection = Selection::point(rope.len_chars());
+        Self { rope, selection }
+    }
+
+    pub fn as_str(&self) -> String {
+        self.rope.to_string()
+    }
+
+    /// Apply an intent; returns true if it changed the buffer or selection.
+    pub fn apply_intent(&mut self, intent: &TextIntent) -> bool {
+        let Some(txn) = intent.to_transaction(&self.rope, &self.selection) else { return false };
+        apply_transaction(&mut self.rope, &mut self.selection, txn);
+        true
+    }
+}
+
+fn plan_backspace(doc: &Rope, selection: &Selection) -> Option<Transaction> {
+    let slice = doc.slice(..);
+    let deletions = selection
+        .iter()
+        .filter_map(|range| {
+            let cursor = range.cursor(slice);
+            if cursor == 0 {
+                return None;
+            }
+            let from = prev_grapheme_boundary(slice, cursor);
+            Some((from, cursor))
+        })
+        .collect::<Vec<_>>();
+
+    if deletions.is_empty() {
+        return None;
+    }
+
+    Some(Transaction::delete(doc, deletions.into_iter()))
+}
+
+fn plan_delete(doc: &Rope, selection: &Selection) -> Option<Transaction> {
+    let slice = doc.slice(..);
+    let len_chars = slice.len_chars();
+    let deletions = selection
+        .iter()
+        .filter_map(|range| {
+            let cursor = range.cursor(slice);
+            if cursor >= len_chars {
+                return None;
+            }
+            let to = next_grapheme_boundary(slice, cursor);
+            Some((cursor, to))
+        })
+        .collect::<Vec<_>>();
+
+    if deletions.is_empty() {
+        return None;
+    }
+
+    Some(Transaction::delete(doc, deletions.into_iter()))
+}
+
+#[cfg(test)]
+mod tests {
+    use crossterm::event::KeyEvent;
+    use crossterm::event::KeyEventKind;
+    use crossterm::event::KeyEventState;
+
+    use super::*;
+
+    fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+        KeyEvent { code, modifiers, kind: KeyEventKind::Press, state: KeyEventState::NONE }
+    }
+
+    #[test]
+    fn mapper_rejects_ctrl() {
+        let mapper = TextInputMapper::default();
+        let input = TerminalInput::Key(key(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert_eq!(mapper.map(&input), None);
+    }
+
+    #[test]
+    fn mapper_char_ok() {
+        let mapper = TextInputMapper::default();
+        let input = TerminalInput::Key(key(KeyCode::Char('a'), KeyModifiers::NONE));
+        assert_eq!(mapper.map(&input), Some(TextIntent::Insert(Tendril::from("a"))));
+    }
+
+    #[test]
+    fn intent_backspace_respects_grapheme() {
+        let rope = Rope::from("a👍"); // '👍' is one grapheme, two chars
+        let selection = Selection::point(rope.len_chars()); // cursor at end
+        let txn = TextIntent::Backspace.to_transaction(&rope, &selection).unwrap();
+
+        let mut doc = rope.clone();
+        assert!(txn.apply(&mut doc));
+        assert_eq!(doc.to_string(), "a");
+    }
+
+    #[test]
+    fn intent_delete_noop_at_eof() {
+        let rope = Rope::from("abc");
+        let selection = Selection::point(rope.len_chars());
+        assert!(TextIntent::Delete.to_transaction(&rope, &selection).is_none());
+    }
+
+    #[test]
+    fn text_state_apply() {
+        let mut state = TextState::from_str("a👍");
+        assert!(state.apply_intent(&TextIntent::Backspace));
+        assert_eq!(state.as_str(), "a");
+        assert_eq!(state.selection.primary().cursor(state.rope.slice(..)), 1);
+    }
+}

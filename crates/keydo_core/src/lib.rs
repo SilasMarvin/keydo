@@ -5,6 +5,7 @@ pub mod context;
 pub mod event;
 pub mod graphemes;
 pub mod history;
+pub mod input;
 pub mod keymap;
 pub mod line_ending;
 pub mod mode;

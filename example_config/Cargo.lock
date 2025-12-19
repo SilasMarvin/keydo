@@ -1415,6 +1415,7 @@ dependencies = [
  "keydo_core",
  "ratatui",
  "tracing",
+ "unicode-width 0.1.14",
 ]
 
 [[package]]

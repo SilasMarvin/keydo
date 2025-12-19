@@ -8,6 +8,7 @@ use ropey::RopeSlice;
 use unicode_width::UnicodeWidthChar;
 
 use crate::graphemes::Grapheme;
+use crate::input::apply_transaction;
 use crate::mode::ModeId;
 use crate::selection::Selection;
 use crate::term::InputResult;
@@ -20,7 +21,6 @@ use crate::tui::widget::editor::movement::EditorMovement;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
 use crate::tui::widget::editor::movement::EditorView;
 use crate::tui::widget::editor::movement::MovementOutcome;
-use crate::tui::widget::editor::utils::apply_transaction;
 
 pub mod builtin_movements;
 pub mod movement;
@@ -281,8 +281,7 @@ impl KeydoWidget for Editor {
     fn handle_input(&mut self, input: &TerminalInput, _: &mut WidgetInputContext) -> InputResult {
         let mut buffer_guard = self.buffer.write();
         let outcome = {
-            let doc = buffer_guard.rope.slice(..);
-            let view = EditorView { doc, selection: &self.selection };
+            let view = EditorView { rope: &buffer_guard.rope, selection: &self.selection };
             self.movement.handle_input(input, view)
         };
         let Some(outcome) = outcome else { return InputResult::Handled };

@@ -25,11 +25,9 @@ We DO NOT CARE about backwards compatability. All code exists in this repo with 
 
 ## Build, Test, and Development Commands
 - Always use `mise run //:check` for compile validation. It runs `cargo check` across the workspace, `example_config`, and every plugin; treat it as the single source of truth for “does it compile?”.
-- `cargo run -p keydo_cli -- <args>` runs the CLI; `--help` shows runtime flags.
-- `cargo test` runs the suite; add `-p keydo_core` or similar to focus.
-- `cargo fmt` and `cargo clippy --all-targets --all-features` keep formatting and linting consistent; run before sending changes.
-- `mise tasks --all` lists available mise tasks across the repo (monorepo mode enabled).
+- `mise format` and `cargo clippy --all-targets --all-features` keep formatting and linting consistent; run before sending changes.
 - `mise run //:clean` cleans targets for the workspace, example_config, and all plugins.
+- `mise tasks --all` lists available mise tasks across the repo.
 
 ## Coding Style & Naming Conventions
 - Rust 2024 edition with 4-space indentation; prefer `tracing` over `println!`.

@@ -1,21 +1,24 @@
-use crossterm::event::KeyCode;
-use keydo_core::graphemes;
+use keydo_core::input::TextInputMapper;
 use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
 use keydo_core::plugin::Plugin;
-use keydo_core::selection::Selection;
 use keydo_core::term::TerminalInput;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::tui::widget::editor::movement::EditorMovement;
 use keydo_core::tui::widget::editor::movement::EditorMovementFactory;
 use keydo_core::tui::widget::editor::movement::EditorView;
 use keydo_core::tui::widget::editor::movement::MovementOutcome;
-use keydo_core::tui::widget::editor::utils::move_vert;
 
 pub mod actions;
 
+use crate::actions::MoveCharLeft;
+use crate::actions::MoveCharRight;
 use crate::actions::MoveLineDown;
+use crate::actions::MoveLineUp;
+use crate::actions::move_char_left;
+use crate::actions::move_char_right;
 use crate::actions::move_line_down;
+use crate::actions::move_line_up;
 
 pub struct EditorNormal;
 
@@ -30,7 +33,7 @@ pub struct SimpleMovementFactory;
 
 impl EditorMovementFactory for SimpleMovementFactory {
     fn create(&self) -> Box<dyn EditorMovement> {
-        Box::new(SimpleMovement)
+        Box::new(SimpleMovement::default())
     }
 
     fn default_mode(&self) -> ModeId {
@@ -38,7 +41,15 @@ impl EditorMovementFactory for SimpleMovementFactory {
     }
 }
 
-pub struct SimpleMovement;
+pub struct SimpleMovement {
+    mapper: TextInputMapper,
+}
+
+impl Default for SimpleMovement {
+    fn default() -> Self {
+        Self { mapper: TextInputMapper::default() }
+    }
+}
 
 impl EditorMovement for SimpleMovement {
     fn handle_input(
@@ -46,20 +57,13 @@ impl EditorMovement for SimpleMovement {
         input: &TerminalInput,
         view: EditorView<'_>,
     ) -> Option<MovementOutcome> {
-        let TerminalInput::Key(key) = input else {
-            return None;
-        };
-
-        let cursor = view.selection.primary().cursor(view.doc);
-        let new_selection = match key.code {
-            KeyCode::Left => Selection::point(graphemes::prev_grapheme_boundary(view.doc, cursor)),
-            KeyCode::Right => Selection::point(graphemes::next_grapheme_boundary(view.doc, cursor)),
-            KeyCode::Up => move_vert(view.doc, view.selection.clone(), -1, false),
-            KeyCode::Down => move_vert(view.doc, view.selection.clone(), 1, false),
-            _ => return None,
-        };
-
-        Some(MovementOutcome::Move(new_selection))
+        // Cursor movement is handled via bound actions; this only processes text input.
+        if let Some(intent) = self.mapper.map(input) {
+            if let Some(txn) = intent.to_transaction(view.rope, view.selection) {
+                return Some(MovementOutcome::Edit(txn));
+            }
+        }
+        None
     }
 
     fn cursor_style(&self, _mode: &ModeId) -> keydo_core::tui::widget::cursor::CursorStyle {
@@ -75,6 +79,12 @@ impl Plugin for SimpleMovementPlugin {
         registrar: &mut keydo_core::plugin::PluginRegistrar<'_, Self>,
     ) -> keydo_core::plugin::PluginResult {
         registrar.widget_action::<MoveLineDown>().in_mode::<EditorNormal>().call(move_line_down)?;
+        registrar.widget_action::<MoveLineUp>().in_mode::<EditorNormal>().call(move_line_up)?;
+        registrar.widget_action::<MoveCharLeft>().in_mode::<EditorNormal>().call(move_char_left)?;
+        registrar
+            .widget_action::<MoveCharRight>()
+            .in_mode::<EditorNormal>()
+            .call(move_char_right)?;
 
         Ok(())
     }

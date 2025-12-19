@@ -18,6 +18,7 @@ use crate::window::WindowSnapshot;
 
 pub mod cursor;
 pub mod editor;
+pub mod input_line;
 
 // TODO: add an events mod with Closed, Opened (or better names if possible)
 // These will be broadcasted from the window automatically

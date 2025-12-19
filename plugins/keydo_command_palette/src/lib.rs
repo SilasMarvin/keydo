@@ -4,6 +4,8 @@ use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionIn;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::ExecutionContext;
+use keydo_core::input::TextInputConfig;
+use keydo_core::input::TextInputMapper;
 use keydo_core::keymap::LayerId;
 use keydo_core::mode::Mode;
 use keydo_core::plugin::Plugin;
@@ -16,6 +18,8 @@ use keydo_core::tui::widget::KeydoWidget;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::WidgetInputContext;
 use keydo_core::tui::widget::WidgetRenderContext;
+use keydo_core::tui::widget::cursor::Cursor;
+use keydo_core::tui::widget::input_line::InputLine;
 use keydo_core::window::WindowOps;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -26,13 +30,24 @@ use ratatui::widgets::Widget;
 
 const COMMAND_PALETTE_MODE: &str = "keydo_command_palette.palette";
 
+// How the current widget system works:
+// 1. define modes that operate on some type Widget
+// 2. Define actions -- actions can operate on:
+// - 1. plugins
+// - 2. specific widgets
+// 3. for actions that operate on specific widgets, specify modes that action is availble in
+//
+// This system allows for multiple modes that operate on a widget.
+// Multiple actions that operate on a widget.
+// Actions to be easily added to and removed from modes.
+
 struct CommandPaletteMode;
 
 impl Mode for CommandPaletteMode {
     const ID: &'static str = COMMAND_PALETTE_MODE;
-    type Widget = CommandPaletteWidget;
     const TITLE: &'static str = "Command Palette";
     const DESCRIPTION: &'static str = "Modal context for entering commands into the palette.";
+    type Widget = CommandPaletteWidget;
 }
 
 pub struct OpenCommandPalette;
@@ -60,7 +75,8 @@ impl KeydoAction for AcceptCommandPalette {
 impl WidgetActionIn<CommandPaletteMode> for AcceptCommandPalette {}
 
 struct CommandPaletteWidget {
-    input: String,
+    container: Block<'static>,
+    input: InputLine,
     match_info: Option<CommandMatch>,
 }
 
@@ -76,7 +92,17 @@ struct CommandMatch {
 
 impl Default for CommandPaletteWidget {
     fn default() -> Self {
-        Self { input: String::new(), match_info: None }
+        Self {
+            container: Block::default().borders(Borders::ALL).title("Command Palette"),
+            input: InputLine::new().with_prefix(":").with_mapper(TextInputMapper::new(
+                TextInputConfig {
+                    allow_tab: false,
+                    allow_enter: false, // keep Enter bound to AcceptCommandPalette action
+                    ..Default::default()
+                },
+            )),
+            match_info: None,
+        }
     }
 }
 
@@ -87,7 +113,8 @@ impl CommandPaletteWidget {
         _payload: &(),
         ctx: &mut WidgetInputContext<'_>,
     ) -> anyhow::Result<()> {
-        let command_line = self.input.trim();
+        let command_line = self.input.text();
+        let command_line = command_line.trim();
         if !command_line.is_empty() {
             ctx.dispatch_command_line(command_line.to_string())?;
         }
@@ -96,18 +123,9 @@ impl CommandPaletteWidget {
         Ok(())
     }
 
-    fn push_char(&mut self, ch: char) {
-        self.input.push(ch);
-    }
-
-    fn backspace(&mut self) {
-        let _ = self.input.pop();
-    }
-
     fn update_match(&mut self, actions: &ActionRegistry) {
-        // This info feels like it should be returned from a method on the ActionRegistry
-
-        let query = self.input.trim();
+        let query = self.input.text();
+        let query = query.trim();
         let mut results = match actions.search_actions(query, 1) {
             Ok(r) => r,
             Err(err) => {
@@ -121,6 +139,7 @@ impl CommandPaletteWidget {
             return;
         };
 
+        // TODO: We don't need our own CommandMatch struct anymore I think? -- confirm this
         self.match_info = Some(CommandMatch {
             id: result.action.id.0.to_string(),
             title: result.action.metadata.title.as_ref().map(|t| t.to_string()),
@@ -133,12 +152,17 @@ impl CommandPaletteWidget {
 }
 
 impl KeydoWidget for CommandPaletteWidget {
-    fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &WidgetRenderContext) {
-        let block = Block::default().borders(Borders::ALL).title("Command Palette");
-        let inner = block.inner(area);
-        block.render(area, buf);
+    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &WidgetRenderContext) {
+        let inner = self.container.inner(area);
+        self.container.clone().render(area, buf);
 
-        let mut lines = vec![format!(":{}", self.input)];
+        // Render input line at the top of the inner area
+        if inner.height > 0 {
+            let input_area = Rect { x: inner.x, y: inner.y, width: inner.width, height: 1 };
+            self.input.render(input_area, buf, ctx);
+        }
+
+        let mut lines: Vec<String> = Vec::new();
 
         if let Some(info) = &self.match_info {
             lines.push(format!("Action: {}", info.id));
@@ -160,38 +184,33 @@ impl KeydoWidget for CommandPaletteWidget {
             lines.push("No matching action".to_string());
         }
 
-        Paragraph::new(lines.join("\n")).render(inner, buf);
+        if !lines.is_empty() && inner.height > 1 {
+            let info_area = Rect {
+                x: inner.x,
+                y: inner.y + 1,
+                width: inner.width,
+                height: inner.height.saturating_sub(1),
+            };
+            Paragraph::new(lines.join("\n")).render(info_area, buf);
+        }
     }
 
     fn is_focusable(&self) -> bool {
         true
     }
 
-    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut WidgetInputContext) -> InputResult {
-        let TerminalInput::Key(key) = input else {
-            return InputResult::NotHandled;
-        };
-
-        if !key.modifiers.is_empty() {
-            return InputResult::NotHandled;
-        }
-
-        match key.code {
-            crossterm::event::KeyCode::Char(ch) => {
-                self.push_char(ch);
-                self.update_match(ctx.action_registry());
-                InputResult::Handled
-            }
-            crossterm::event::KeyCode::Backspace => {
-                self.backspace();
-                self.update_match(ctx.action_registry());
-                InputResult::Handled
-            }
-            _ => InputResult::NotHandled,
-        }
+    fn cursor(&self, area: Rect, ctx: &WidgetRenderContext) -> Option<Cursor> {
+        let inner = self.container.inner(area);
+        self.input.cursor(inner, ctx)
     }
 
-    // TODO: Add cursor method
+    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut WidgetInputContext) -> InputResult {
+        let res = self.input.handle_input(input, ctx);
+        if res == InputResult::Handled {
+            self.update_match(ctx.action_registry());
+        }
+        res
+    }
 }
 
 pub struct CommandPalettePlugin;

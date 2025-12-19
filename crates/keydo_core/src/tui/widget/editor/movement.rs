@@ -1,5 +1,3 @@
-use ropey::RopeSlice;
-
 use crate::mode::ModeId;
 use crate::selection::Selection;
 use crate::term::TerminalInput;
@@ -31,6 +29,6 @@ pub trait EditorMovementFactory: Send + Sync + 'static {
 }
 
 pub struct EditorView<'a> {
-    pub doc: RopeSlice<'a>,
+    pub rope: &'a ropey::Rope,
     pub selection: &'a Selection,
 }

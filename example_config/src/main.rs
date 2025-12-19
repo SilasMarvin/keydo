@@ -10,7 +10,9 @@ use keydo_finder::FinderPlugin;
 use keydo_simple_movement::EditorNormal;
 use keydo_simple_movement::SimpleMovementFactory;
 use keydo_simple_movement::SimpleMovementPlugin;
+use keydo_simple_movement::actions::MoveCharPayload;
 use keydo_simple_movement::actions::MoveLineDownPayload;
+use keydo_simple_movement::actions::MoveLineUpPayload;
 use status_bar::StatusBarPlugin;
 
 #[tokio::main]
@@ -41,13 +43,43 @@ async fn main() -> Result<(), Error> {
     // Command Pallete
     layer.bind::<EditorNormal>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
 
-    // Editor movement
+    // Editor Movement
+
     layer
         .bind::<EditorNormal>()
         .action_with_payload::<keydo_simple_movement::actions::MoveLineDown, MoveLineDownPayload>(
             MoveLineDownPayload { count: 10 },
         )
         .keys("Enter");
+
+    // Arrow keys
+    layer
+        .bind::<EditorNormal>()
+        .action_with_payload::<keydo_simple_movement::actions::MoveCharLeft, MoveCharPayload>(
+            MoveCharPayload { count: 1 },
+        )
+        .keys("Left");
+
+    layer
+        .bind::<EditorNormal>()
+        .action_with_payload::<keydo_simple_movement::actions::MoveCharRight, MoveCharPayload>(
+            MoveCharPayload { count: 1 },
+        )
+        .keys("Right");
+
+    layer
+        .bind::<EditorNormal>()
+        .action_with_payload::<keydo_simple_movement::actions::MoveLineUp, MoveLineUpPayload>(
+            MoveLineUpPayload { count: 1 },
+        )
+        .keys("Up");
+
+    layer
+        .bind::<EditorNormal>()
+        .action_with_payload::<keydo_simple_movement::actions::MoveLineDown, MoveLineDownPayload>(
+            MoveLineDownPayload { count: 1 },
+        )
+        .keys("Down");
 
     builder.build().run().await
 }
