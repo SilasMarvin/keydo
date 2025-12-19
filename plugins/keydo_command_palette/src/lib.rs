@@ -15,10 +15,10 @@ use keydo_core::register_action;
 use keydo_core::register_widget_action_in;
 use keydo_core::term::InputResult;
 use keydo_core::term::TerminalInput;
-use keydo_core::tui::widget::KeydoWidget;
+use keydo_core::tui::widget::FocusRenderContext;
+use keydo_core::tui::widget::FocusWidget;
+use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::WidgetId;
-use keydo_core::tui::widget::WidgetInputContext;
-use keydo_core::tui::widget::WidgetRenderContext;
 use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::input_line::InputLine;
 use keydo_core::window::WindowOps;
@@ -51,7 +51,7 @@ impl Mode for CommandPaletteMode {
     type Widget = CommandPaletteWidget;
 }
 
-register_action!(CommandPalettePlugin, OpenCommandPalette, CommandPalettePlugin::open);
+register_action!(OpenCommandPalette, CommandPalettePlugin::open);
 
 pub struct OpenCommandPalette;
 
@@ -61,7 +61,7 @@ impl KeydoAction for OpenCommandPalette {
     const DESCRIPTION: &'static str = "Open the command palette widget.";
     const CATEGORY: &'static str = "Command Palette";
     type Params = ();
-    type Target = PluginTarget;
+    type Target = PluginTarget<CommandPalettePlugin>;
 }
 
 struct AcceptCommandPalette;
@@ -114,7 +114,7 @@ impl CommandPaletteWidget {
         &mut self,
         widget_id: WidgetId,
         _payload: &(),
-        ctx: &mut WidgetInputContext<'_>,
+        ctx: &mut InputContext<'_>,
     ) -> anyhow::Result<()> {
         let command_line = self.input.text();
         let command_line = command_line.trim();
@@ -154,8 +154,8 @@ impl CommandPaletteWidget {
     }
 }
 
-impl KeydoWidget for CommandPaletteWidget {
-    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &WidgetRenderContext) {
+impl FocusWidget for CommandPaletteWidget {
+    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &FocusRenderContext) {
         let inner = self.container.inner(area);
         self.container.clone().render(area, buf);
 
@@ -198,21 +198,25 @@ impl KeydoWidget for CommandPaletteWidget {
         }
     }
 
-    fn is_focusable(&self) -> bool {
-        true
-    }
-
-    fn cursor(&self, area: Rect, ctx: &WidgetRenderContext) -> Option<Cursor> {
+    fn cursor(&self, area: Rect, ctx: &FocusRenderContext) -> Option<Cursor> {
         let inner = self.container.inner(area);
         self.input.cursor(inner, ctx)
     }
 
-    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut WidgetInputContext) -> InputResult {
+    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut InputContext) -> InputResult {
         let res = self.input.handle_input(input, ctx);
         if res == InputResult::Handled {
             self.update_match(ctx.action_registry());
         }
         res
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
     }
 }
 
@@ -224,7 +228,7 @@ impl CommandPalettePlugin {
     }
 
     fn open(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
-        let widget = ctx.window_ops().add_floating_widget(
+        let widget = ctx.window_ops().add_floating_focus::<CommandPaletteMode>(
             CommandPaletteWidget::default(),
             50,
             Box::new(|area| {

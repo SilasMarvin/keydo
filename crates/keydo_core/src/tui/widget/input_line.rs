@@ -9,9 +9,9 @@ use crate::input::TextInputMapper;
 use crate::input::TextState;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
-use crate::tui::widget::KeydoWidget;
-use crate::tui::widget::WidgetInputContext;
-use crate::tui::widget::WidgetRenderContext;
+use crate::tui::widget::FocusRenderContext;
+use crate::tui::widget::FocusWidget;
+use crate::tui::widget::InputContext;
 use crate::tui::widget::cursor::Cursor;
 use crate::tui::widget::cursor::CursorStyle;
 
@@ -127,8 +127,8 @@ impl InputLine {
     }
 }
 
-impl KeydoWidget for InputLine {
-    fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &WidgetRenderContext) {
+impl FocusWidget for InputLine {
+    fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &FocusRenderContext) {
         let inner = if let Some(block) = &self.block {
             let inner = block.inner(area);
             block.render(area, buf);
@@ -140,26 +140,26 @@ impl KeydoWidget for InputLine {
         self.render_inner(inner, buf);
     }
 
-    fn is_focusable(&self) -> bool {
-        true
-    }
-
-    fn cursor(&self, area: Rect, _ctx: &WidgetRenderContext) -> Option<Cursor> {
+    fn cursor(&self, area: Rect, _ctx: &FocusRenderContext) -> Option<Cursor> {
         let inner = if let Some(block) = &self.block { block.inner(area) } else { area };
         self.cursor_position(inner)
     }
 
-    fn handle_input(
-        &mut self,
-        input: &TerminalInput,
-        _ctx: &mut WidgetInputContext,
-    ) -> InputResult {
+    fn handle_input(&mut self, input: &TerminalInput, _ctx: &mut InputContext) -> InputResult {
         if let Some(intent) = self.mapper.map(input) {
             if self.text.apply_intent(&intent) {
                 return InputResult::Handled;
             }
         }
         InputResult::NotHandled
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
     }
 }
 

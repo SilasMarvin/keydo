@@ -4,27 +4,30 @@ use ratatui::layout::Rect;
 
 use crate::buffer::BufferId;
 use crate::tui::widget::DockPosition;
-use crate::tui::widget::KeydoWidget;
 use crate::tui::widget::WidgetId;
+use crate::tui::widget::WidgetNode;
 use crate::window::listener::RunnableEventListener;
 
 pub enum WindowCommand {
     AddDocked {
         widget_id: WidgetId,
-        widget: Box<dyn KeydoWidget>,
+        widget: WidgetNode,
         position: DockPosition,
         size: u16,
         priority: u8,
+        mode: Option<crate::mode::ModeId>,
     },
     AddFloating {
         widget_id: WidgetId,
-        widget: Box<dyn KeydoWidget>,
+        widget: WidgetNode,
         z_index: u8,
         area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
+        mode: Option<crate::mode::ModeId>,
     },
     SetMain {
         widget_id: WidgetId,
-        widget: Box<dyn KeydoWidget>,
+        widget: WidgetNode,
+        mode: Option<crate::mode::ModeId>,
     },
     RemoveWidget {
         widget_id: WidgetId,

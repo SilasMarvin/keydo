@@ -6,9 +6,9 @@ use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::tui::widget::DockPosition;
-use keydo_core::tui::widget::KeydoWidget;
-use keydo_core::tui::widget::WidgetInputContext;
-use keydo_core::tui::widget::WidgetRenderContext;
+use keydo_core::tui::widget::InputContext;
+use keydo_core::tui::widget::RenderContext;
+use keydo_core::tui::widget::RenderWidget;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
 use keydo_core::window::WindowOps;
@@ -27,7 +27,7 @@ impl StatusBarWidget {
     fn update_active_buffer_name(
         &mut self,
         buffer_id: &BufferId,
-        ctx: &mut WidgetInputContext,
+        ctx: &mut InputContext,
     ) -> PluginResult {
         tracing::error!("HANDLING ACTIVE BUFFER UPDATE IN WIDGET");
         if let Some(buffer_arc) = ctx.buffers_mut().get(buffer_id) {
@@ -38,11 +38,19 @@ impl StatusBarWidget {
     }
 }
 
-impl KeydoWidget for StatusBarWidget {
-    fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &WidgetRenderContext) {
+impl RenderWidget for StatusBarWidget {
+    fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &RenderContext) {
         let Some(text) = &self.active_buffer_name else { return };
         let p = Paragraph::new(text.to_string());
         p.render(area, buf);
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
     }
 }
 
@@ -62,11 +70,11 @@ impl StatusBarPlugin {
 
         let widget = StatusBarWidget::default();
         let widget_handle =
-            ctx.window_ops().add_docked_widget(widget, DockPosition::Bottom, 1, 100);
+            ctx.window_ops().add_docked_render(widget, DockPosition::Bottom, 1, 100);
 
         ctx.window_ops()
             .on::<ChangedActiveBuffer>()
-            .target(widget_handle)
+            .target_render(widget_handle)
             .call(StatusBarWidget::update_active_buffer_name);
 
         Ok(())

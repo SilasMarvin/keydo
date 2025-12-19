@@ -4,8 +4,8 @@ use keydo_core::action::ParsedActionParams;
 use keydo_core::action::WidgetTarget;
 use keydo_core::plugin::PluginResult;
 use keydo_core::register_widget_action_in;
+use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::WidgetId;
-use keydo_core::tui::widget::WidgetInputContext;
 use keydo_core::tui::widget::editor::Editor;
 
 use crate::EditorNormal;
@@ -40,7 +40,7 @@ pub fn move_line_down(
     editor: &mut Editor,
     _widget_id: WidgetId,
     payload: &ParsedActionParams<MoveLineDownPayload>,
-    _ctx: &mut WidgetInputContext<'_>,
+    _ctx: &mut InputContext<'_>,
 ) -> PluginResult {
     editor.move_line_down(payload.params.count, false);
     Ok(())
@@ -76,7 +76,7 @@ pub fn move_line_up(
     editor: &mut Editor,
     _widget_id: WidgetId,
     payload: &ParsedActionParams<MoveLineUpPayload>,
-    _ctx: &mut WidgetInputContext<'_>,
+    _ctx: &mut InputContext<'_>,
 ) -> PluginResult {
     editor.move_line_up(payload.params.count, false);
     Ok(())
@@ -112,7 +112,7 @@ pub fn move_char_left(
     editor: &mut Editor,
     _widget_id: WidgetId,
     payload: &ParsedActionParams<MoveCharPayload>,
-    _ctx: &mut WidgetInputContext<'_>,
+    _ctx: &mut InputContext<'_>,
 ) -> PluginResult {
     editor.move_char_left(payload.params.count, false);
     Ok(())
@@ -135,7 +135,7 @@ pub fn move_char_right(
     editor: &mut Editor,
     _widget_id: WidgetId,
     payload: &ParsedActionParams<MoveCharPayload>,
-    _ctx: &mut WidgetInputContext<'_>,
+    _ctx: &mut InputContext<'_>,
 ) -> PluginResult {
     editor.move_char_right(payload.params.count, false);
     Ok(())

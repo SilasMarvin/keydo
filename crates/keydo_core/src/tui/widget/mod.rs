@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::any::TypeId;
 
 use cursor::Cursor;
 use ratatui::buffer::Buffer;
@@ -25,7 +26,7 @@ pub mod input_line;
 
 pub type WidgetId = u64;
 
-pub struct WidgetInputContext<'a> {
+pub struct InputContext<'a> {
     buffers: &'a mut BufferMap,
     snapshot: WindowSnapshot,
     commands: &'a mut Vec<WindowCommand>,
@@ -35,7 +36,7 @@ pub struct WidgetInputContext<'a> {
     action_registry: &'a ActionRegistry,
 }
 
-impl<'a> WidgetInputContext<'a> {
+impl<'a> InputContext<'a> {
     pub fn new(
         buffers: &'a mut BufferMap,
         snapshot: WindowSnapshot,
@@ -49,7 +50,7 @@ impl<'a> WidgetInputContext<'a> {
     }
 }
 
-impl ExecutionContext for WidgetInputContext<'_> {
+impl ExecutionContext for InputContext<'_> {
     type Ops<'a>
         = StagedWindowOps<'a>
     where
@@ -88,14 +89,58 @@ impl ExecutionContext for WidgetInputContext<'_> {
     }
 }
 
-pub struct WidgetRenderContext<'a> {
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct WidgetRenderInfo {
+    pub id: WidgetId,
+    pub widget_type: TypeId,
+}
+
+pub struct RenderContext<'a> {
+    pub buffers: &'a BufferMap,
+    pub snapshot: WindowSnapshot,
+    pub settings: &'a GlobalSettings,
+    current_widget: WidgetRenderInfo,
+}
+
+impl<'a> RenderContext<'a> {
+    pub fn new(
+        buffers: &'a BufferMap,
+        snapshot: WindowSnapshot,
+        settings: &'a GlobalSettings,
+        current_widget: WidgetRenderInfo,
+    ) -> Self {
+        Self { buffers, snapshot, settings, current_widget }
+    }
+
+    pub fn buffers(&self) -> &BufferMap {
+        self.buffers
+    }
+
+    pub fn snapshot(&self) -> &WindowSnapshot {
+        &self.snapshot
+    }
+
+    pub fn settings(&self) -> &GlobalSettings {
+        self.settings
+    }
+
+    pub fn current_widget(&self) -> WidgetRenderInfo {
+        self.current_widget
+    }
+
+    pub(crate) fn set_current_widget(&mut self, widget: WidgetRenderInfo) {
+        self.current_widget = widget;
+    }
+}
+
+pub struct FocusRenderContext<'a> {
     pub buffers: &'a BufferMap,
     pub snapshot: WindowSnapshot,
     pub settings: &'a GlobalSettings,
     current_widget: ActiveWidget,
 }
 
-impl<'a> WidgetRenderContext<'a> {
+impl<'a> FocusRenderContext<'a> {
     pub fn new(
         buffers: &'a BufferMap,
         snapshot: WindowSnapshot,
@@ -134,50 +179,98 @@ pub enum DockPosition {
 }
 
 pub struct DockedWidget {
-    pub widget: Box<dyn KeydoWidget>,
+    pub widget: WidgetNode,
     pub position: DockPosition,
     pub size: u16,    // Determines width / height following DockerPosition
     pub priority: u8, // Determines order (e.g., outer bar vs inner bar)
 }
 
 impl DockedWidget {
-    pub fn new(
-        widget: Box<dyn KeydoWidget>,
-        position: DockPosition,
-        size: u16,
-        priority: u8,
-    ) -> Self {
+    pub fn new(widget: WidgetNode, position: DockPosition, size: u16, priority: u8) -> Self {
         Self { widget, position, size, priority }
     }
 }
 
 pub struct FloatingWidget {
-    pub widget: Box<dyn KeydoWidget>,
+    pub widget: WidgetNode,
     pub z_index: u8,
     // Calculate position relative to screen
     pub area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
 }
 
-pub trait KeydoWidget: Any + Send + Sync + 'static {
-    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &WidgetRenderContext);
+pub enum WidgetNode {
+    Render(Box<dyn RenderWidget>),
+    Focus(Box<dyn FocusWidget>),
+}
 
-    fn is_focusable(&self) -> bool {
-        false
+impl WidgetNode {
+    pub fn is_focusable(&self) -> bool {
+        matches!(self, WidgetNode::Focus(_))
     }
+
+    pub fn widget_type_id(&self) -> TypeId {
+        match self {
+            WidgetNode::Render(widget) => widget.as_any().type_id(),
+            WidgetNode::Focus(widget) => widget.as_any().type_id(),
+        }
+    }
+
+    pub fn as_any(&self) -> &dyn Any {
+        match self {
+            WidgetNode::Render(widget) => widget.as_any(),
+            WidgetNode::Focus(widget) => widget.as_any(),
+        }
+    }
+
+    pub fn as_any_mut(&mut self) -> &mut dyn Any {
+        match self {
+            WidgetNode::Render(widget) => widget.as_any_mut(),
+            WidgetNode::Focus(widget) => widget.as_any_mut(),
+        }
+    }
+
+    pub fn as_render_mut(&mut self) -> Option<&mut dyn RenderWidget> {
+        match self {
+            WidgetNode::Render(widget) => Some(&mut **widget),
+            WidgetNode::Focus(_) => None,
+        }
+    }
+
+    pub fn as_focus_mut(&mut self) -> Option<&mut dyn FocusWidget> {
+        match self {
+            WidgetNode::Focus(widget) => Some(&mut **widget),
+            WidgetNode::Render(_) => None,
+        }
+    }
+
+    pub fn as_focus(&self) -> Option<&dyn FocusWidget> {
+        match self {
+            WidgetNode::Focus(widget) => Some(&**widget),
+            WidgetNode::Render(_) => None,
+        }
+    }
+}
+
+pub trait RenderWidget: Any + Send + Sync + 'static {
+    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderContext);
+    fn as_any(&self) -> &dyn Any;
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+}
+
+pub trait FocusWidget: Any + Send + Sync + 'static {
+    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &FocusRenderContext);
+    fn as_any(&self) -> &dyn Any;
+    fn as_any_mut(&mut self) -> &mut dyn Any;
 
     fn on_focus(&mut self) {}
 
     fn on_blur(&mut self) {}
 
-    fn cursor(&self, _area: Rect, _ctx: &WidgetRenderContext) -> Option<Cursor> {
+    fn cursor(&self, _area: Rect, _ctx: &FocusRenderContext) -> Option<Cursor> {
         None
     }
 
-    fn handle_input(
-        &mut self,
-        _input: &TerminalInput,
-        _ctx: &mut WidgetInputContext,
-    ) -> InputResult {
+    fn handle_input(&mut self, _input: &TerminalInput, _ctx: &mut InputContext) -> InputResult {
         InputResult::NotHandled
     }
 }

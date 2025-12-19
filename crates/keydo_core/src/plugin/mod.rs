@@ -10,7 +10,7 @@ use ahash::HashMap;
 use crate::action::ActionId;
 use crate::action::ActionRegistryBuilder;
 use crate::action::KeydoAction;
-use crate::action::PluginAction;
+use crate::action::PluginTargetOf;
 use crate::event::KeydoEvent;
 use crate::keymap::KeymapRegistry;
 use crate::plugin::context::PluginExecutionContext;
@@ -30,7 +30,7 @@ pub type PluginResult = anyhow::Result<()>;
 pub trait Plugin: Sized + Send + Sync + 'static {
     /// Called when the plugin is being initialized.
     /// Use the registrar to subscribe to events, etc...
-    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+    fn setup(&mut self, _registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
         Ok(())
     }
 }
@@ -133,7 +133,8 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
 
     pub fn register_action<A, H, M>(&mut self, handler: H) -> PluginResult
     where
-        A: PluginAction,
+        A: KeydoAction,
+        A::Target: PluginTargetOf,
         H: ActionHandler<P, A, M> + 'static,
     {
         self.register_typed_action::<A, H, M>(handler)
@@ -180,7 +181,8 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
 
     pub fn register_typed_action<A, H, M>(&mut self, handler: H) -> PluginResult
     where
-        A: PluginAction,
+        A: KeydoAction,
+        A::Target: PluginTargetOf,
         H: ActionHandler<P, A, M> + 'static,
     {
         self.actions.register_plugin_action::<A>()?;

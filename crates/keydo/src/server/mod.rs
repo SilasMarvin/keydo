@@ -13,8 +13,10 @@ use keydo_core::mode::ModeId;
 use keydo_core::plugin::RunnablePlugin;
 use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::settings::GlobalSettings;
-use keydo_core::tui::widget::WidgetInputContext;
-use keydo_core::tui::widget::WidgetRenderContext;
+use keydo_core::tui::widget::FocusRenderContext;
+use keydo_core::tui::widget::InputContext;
+use keydo_core::tui::widget::RenderContext;
+use keydo_core::tui::widget::WidgetRenderInfo;
 use keydo_core::window::ActiveWidget;
 use keydo_core::window::Window;
 use keydo_core::window::WindowOpened;
@@ -220,7 +222,7 @@ impl KeydoServerImpl {
 
                 let snapshot = WindowSnapshot::new(&local_state.window);
                 let mut commands = Vec::new();
-                let mut widget_ctx = WidgetInputContext::new(
+                let mut widget_ctx = InputContext::new(
                     &mut buffers,
                     snapshot,
                     &mut commands,
@@ -230,7 +232,7 @@ impl KeydoServerImpl {
                     self.actions.as_ref(),
                 );
 
-                let Some(widget) = local_state.window.get_keydo_widget_mut(target.id) else {
+                let Some(widget) = local_state.window.get_widget_node_mut(target.id) else {
                     local_state.window.modes.remove_widget(target.id);
                     anyhow::bail!(
                         "Widget action target widget {:?} not found for invocation {:?}",
@@ -239,7 +241,16 @@ impl KeydoServerImpl {
                     );
                 };
 
-                (handler)(&mut **widget, target.id, payload.as_ref(), &mut widget_ctx)?;
+                let Some(widget) = widget.as_focus_mut() else {
+                    local_state.window.modes.remove_widget(target.id);
+                    anyhow::bail!(
+                        "Widget action target widget {:?} is not focusable for invocation {:?}",
+                        target.id,
+                        invocation.action
+                    );
+                };
+
+                (handler)(widget, target.id, payload.as_ref(), &mut widget_ctx)?;
                 local_state.window.apply_commands(
                     &mut commands,
                     &mut buffers,
@@ -247,7 +258,7 @@ impl KeydoServerImpl {
                     event_ctx,
                 )?;
 
-                if local_state.window.get_keydo_widget(target.id).is_none() {
+                if local_state.window.get_widget_node(target.id).is_none() {
                     local_state.window.modes.remove_widget(target.id);
                 }
 
@@ -268,11 +279,10 @@ impl KeydoServerImpl {
             if let Some(event) = event_queue.pop_front() {
                 let mut subsequent_context = EventQueue::new();
                 let mut subsequent_actions = keydo_core::action::ActionQueue::new();
-                if self
-                    .process_event(&event, &mut subsequent_context, &mut subsequent_actions)
-                    .is_err()
+                if let Err(err) =
+                    self.process_event(&event, &mut subsequent_context, &mut subsequent_actions)
                 {
-                    return Err("Failed to process event".to_string());
+                    return Err(format!("Failed to process event {:?}: {err:#}", event.event_type));
                 }
 
                 // Enqueue any new events produced.
@@ -316,7 +326,7 @@ impl KeydoServerImpl {
 
         let buffers = self.buffers.read();
         let snapshot = keydo_core::window::WindowSnapshot::new(&local_state.window);
-        let initial_widget = snapshot
+        let initial_focus = snapshot
             .focused_widget
             .or(snapshot.main_widget)
             .or_else(|| {
@@ -332,9 +342,15 @@ impl KeydoServerImpl {
                 widget_type: std::any::TypeId::of::<()>(),
                 mode: ModeId::new("core.unknown"),
             });
-        let mut widget_ctx =
-            WidgetRenderContext::new(&*buffers, snapshot, self.settings.as_ref(), initial_widget);
-        let cursor = local_state.window.render(&mut buffer, area, &mut widget_ctx);
+        let mut render_ctx = RenderContext::new(
+            &*buffers,
+            snapshot.clone(),
+            self.settings.as_ref(),
+            WidgetRenderInfo { id: initial_focus.id, widget_type: initial_focus.widget_type },
+        );
+        let mut focus_ctx =
+            FocusRenderContext::new(&*buffers, snapshot, self.settings.as_ref(), initial_focus);
+        let cursor = local_state.window.render(&mut buffer, area, &mut render_ctx, &mut focus_ctx);
 
         Ok((buffer, cursor))
     }

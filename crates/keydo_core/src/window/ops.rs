@@ -9,10 +9,13 @@ use crate::event::EventQueue;
 use crate::event::KeydoEvent;
 use crate::settings::GlobalSettings;
 use crate::tui::widget::DockPosition;
-use crate::tui::widget::KeydoWidget;
+use crate::tui::widget::FocusWidget;
+use crate::tui::widget::RenderWidget;
 use crate::tui::widget::WidgetId;
+use crate::tui::widget::WidgetNode;
 use crate::window::ActiveWidget;
-use crate::window::WidgetHandle;
+use crate::window::FocusHandle;
+use crate::window::RenderHandle;
 use crate::window::Window;
 use crate::window::commands::WindowCommand;
 use crate::window::listener::EventHandler;
@@ -23,26 +26,42 @@ use crate::window::snapshot::WindowSnapshot;
 pub trait WindowOps: Sized {
     fn snapshot(&self) -> WindowSnapshot;
 
-    fn add_docked_widget<T: KeydoWidget>(
+    fn add_docked_render<T: RenderWidget>(
         &mut self,
         widget: T,
         position: DockPosition,
         size: u16,
         priority: u8,
-    ) -> WidgetHandle<T>;
+    ) -> RenderHandle<T>;
 
-    fn add_floating_widget<T: KeydoWidget>(
+    fn add_docked_focus<M: crate::mode::Mode>(
+        &mut self,
+        widget: M::Widget,
+        position: DockPosition,
+        size: u16,
+        priority: u8,
+    ) -> FocusHandle<M::Widget>;
+
+    fn add_floating_render<T: RenderWidget>(
         &mut self,
         widget: T,
         z_index: u8,
         area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
-    ) -> WidgetHandle<T>;
+    ) -> RenderHandle<T>;
 
-    fn set_main_widget<T: KeydoWidget>(&mut self, widget: T) -> WidgetHandle<T>;
+    fn add_floating_focus<M: crate::mode::Mode>(
+        &mut self,
+        widget: M::Widget,
+        z_index: u8,
+        area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
+    ) -> FocusHandle<M::Widget>;
+
+    fn set_main_focus<M: crate::mode::Mode>(&mut self, widget: M::Widget)
+    -> FocusHandle<M::Widget>;
     fn remove_widget(&mut self, widget_id: WidgetId);
     fn set_focus<M: crate::mode::Mode>(
         &mut self,
-        handle: WidgetHandle<M::Widget>,
+        handle: FocusHandle<M::Widget>,
     ) -> anyhow::Result<()>;
     fn clear_focus(&mut self);
     fn set_active_buffer(&mut self, buffer_id: BufferId);
@@ -89,39 +108,89 @@ impl WindowOps for ImmediateWindowOps<'_> {
         WindowSnapshot::new(self.window)
     }
 
-    fn add_docked_widget<T: KeydoWidget>(
+    fn add_docked_render<T: RenderWidget>(
         &mut self,
         widget: T,
         position: DockPosition,
         size: u16,
         priority: u8,
-    ) -> WidgetHandle<T> {
+    ) -> RenderHandle<T> {
         let widget_id = rand::random();
         self.window.add_docked_widget_with_id(
             widget_id,
-            Box::new(widget),
+            WidgetNode::Render(Box::new(widget)),
             position,
             size,
             priority,
+            None,
         );
-        WidgetHandle::new(widget_id)
+        RenderHandle::new(widget_id)
     }
 
-    fn add_floating_widget<T: KeydoWidget>(
+    fn add_docked_focus<M: crate::mode::Mode>(
+        &mut self,
+        widget: M::Widget,
+        position: DockPosition,
+        size: u16,
+        priority: u8,
+    ) -> FocusHandle<M::Widget> {
+        let widget_id = rand::random();
+        self.window.add_docked_widget_with_id(
+            widget_id,
+            WidgetNode::Focus(Box::new(widget)),
+            position,
+            size,
+            priority,
+            Some(crate::mode::ModeId::new(M::ID)),
+        );
+        FocusHandle::new(widget_id)
+    }
+
+    fn add_floating_render<T: RenderWidget>(
         &mut self,
         widget: T,
         z_index: u8,
         area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
-    ) -> WidgetHandle<T> {
+    ) -> RenderHandle<T> {
         let widget_id = rand::random();
-        self.window.add_floating_widget_with_id(widget_id, Box::new(widget), z_index, area_calc);
-        WidgetHandle::new(widget_id)
+        self.window.add_floating_widget_with_id(
+            widget_id,
+            WidgetNode::Render(Box::new(widget)),
+            z_index,
+            area_calc,
+            None,
+        );
+        RenderHandle::new(widget_id)
     }
 
-    fn set_main_widget<T: KeydoWidget>(&mut self, widget: T) -> WidgetHandle<T> {
+    fn add_floating_focus<M: crate::mode::Mode>(
+        &mut self,
+        widget: M::Widget,
+        z_index: u8,
+        area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
+    ) -> FocusHandle<M::Widget> {
         let widget_id = rand::random();
-        self.window.set_main_widget(widget_id, Box::new(widget));
-        WidgetHandle::new(widget_id)
+        self.window.add_floating_widget_with_id(
+            widget_id,
+            WidgetNode::Focus(Box::new(widget)),
+            z_index,
+            area_calc,
+            Some(crate::mode::ModeId::new(M::ID)),
+        );
+        FocusHandle::new(widget_id)
+    }
+
+    fn set_main_focus<M: crate::mode::Mode>(
+        &mut self,
+        widget: M::Widget,
+    ) -> FocusHandle<M::Widget> {
+        let widget_id = rand::random();
+        self.window.set_main_widget(
+            widget_id,
+            WidgetNode::Focus(Box::new(widget)),
+            Some(crate::mode::ModeId::new(M::ID)),
+        );
+        FocusHandle::new(widget_id)
     }
 
     fn remove_widget(&mut self, widget_id: WidgetId) {
@@ -130,7 +199,7 @@ impl WindowOps for ImmediateWindowOps<'_> {
 
     fn set_focus<M: crate::mode::Mode>(
         &mut self,
-        handle: WidgetHandle<M::Widget>,
+        handle: FocusHandle<M::Widget>,
     ) -> anyhow::Result<()> {
         self.window.set_focus::<M>(handle)
     }
@@ -181,45 +250,102 @@ impl WindowOps for StagedWindowOps<'_> {
         self.snapshot.clone()
     }
 
-    fn add_docked_widget<T: KeydoWidget>(
+    fn add_docked_render<T: RenderWidget>(
         &mut self,
         widget: T,
         position: DockPosition,
         size: u16,
         priority: u8,
-    ) -> WidgetHandle<T> {
+    ) -> RenderHandle<T> {
         let widget_id = rand::random();
-        WidgetHandle::new(self.stage_with_id(
+        RenderHandle::new(self.stage_with_id(
             widget_id,
             WindowCommand::AddDocked {
                 widget_id,
-                widget: Box::new(widget),
+                widget: WidgetNode::Render(Box::new(widget)),
                 position,
                 size,
                 priority,
+                mode: None,
             },
         ))
     }
 
-    fn add_floating_widget<T: KeydoWidget>(
+    fn add_docked_focus<M: crate::mode::Mode>(
+        &mut self,
+        widget: M::Widget,
+        position: DockPosition,
+        size: u16,
+        priority: u8,
+    ) -> FocusHandle<M::Widget> {
+        let widget_id = rand::random();
+        let mode = crate::mode::ModeId::new(M::ID);
+        FocusHandle::new(self.stage_with_id(
+            widget_id,
+            WindowCommand::AddDocked {
+                widget_id,
+                widget: WidgetNode::Focus(Box::new(widget)),
+                position,
+                size,
+                priority,
+                mode: Some(mode),
+            },
+        ))
+    }
+
+    fn add_floating_render<T: RenderWidget>(
         &mut self,
         widget: T,
         z_index: u8,
         area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
-    ) -> WidgetHandle<T> {
+    ) -> RenderHandle<T> {
         let widget_id = rand::random();
-        WidgetHandle::new(self.stage_with_id(
+        RenderHandle::new(self.stage_with_id(
             widget_id,
-            WindowCommand::AddFloating { widget_id, widget: Box::new(widget), z_index, area_calc },
+            WindowCommand::AddFloating {
+                widget_id,
+                widget: WidgetNode::Render(Box::new(widget)),
+                z_index,
+                area_calc,
+                mode: None,
+            },
         ))
     }
 
-    fn set_main_widget<T: KeydoWidget>(&mut self, widget: T) -> WidgetHandle<T> {
+    fn add_floating_focus<M: crate::mode::Mode>(
+        &mut self,
+        widget: M::Widget,
+        z_index: u8,
+        area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
+    ) -> FocusHandle<M::Widget> {
+        let widget_id = rand::random();
+        let mode = crate::mode::ModeId::new(M::ID);
+        FocusHandle::new(self.stage_with_id(
+            widget_id,
+            WindowCommand::AddFloating {
+                widget_id,
+                widget: WidgetNode::Focus(Box::new(widget)),
+                z_index,
+                area_calc,
+                mode: Some(mode),
+            },
+        ))
+    }
+
+    fn set_main_focus<M: crate::mode::Mode>(
+        &mut self,
+        widget: M::Widget,
+    ) -> FocusHandle<M::Widget> {
         let widget_id = rand::random();
         self.snapshot.main_widget = None;
-        WidgetHandle::new(self.stage_with_id(
+        let mode = crate::mode::ModeId::new(M::ID);
+        FocusHandle::new(self.stage_with_id(
             widget_id,
-            WindowCommand::SetMain { widget_id, widget: Box::new(widget) },
+            WindowCommand::SetMain {
+                widget_id,
+                widget: WidgetNode::Focus(Box::new(widget)),
+                mode: Some(mode),
+            },
         ))
     }
 
@@ -235,7 +361,7 @@ impl WindowOps for StagedWindowOps<'_> {
 
     fn set_focus<M: crate::mode::Mode>(
         &mut self,
-        handle: WidgetHandle<M::Widget>,
+        handle: FocusHandle<M::Widget>,
     ) -> anyhow::Result<()> {
         self.snapshot.focused_widget = Some(ActiveWidget {
             id: handle.id(),
@@ -285,9 +411,21 @@ pub struct WindowEventBinder<'ops, O: WindowOps, E: KeydoEvent> {
 }
 
 impl<'ops, O: WindowOps, E: KeydoEvent> WindowEventBinder<'ops, O, E> {
-    pub fn target<W: KeydoWidget>(
+    pub fn target_render<W: RenderWidget>(
         self,
-        handle: WidgetHandle<W>,
+        handle: RenderHandle<W>,
+    ) -> WindowEventBinderWithTarget<'ops, O, E, W> {
+        WindowEventBinderWithTarget {
+            ops: self.ops,
+            widget_id: handle.id(),
+            widget_type: handle.widget_type_id(),
+            _marker: PhantomData,
+        }
+    }
+
+    pub fn target_focus<W: FocusWidget>(
+        self,
+        handle: FocusHandle<W>,
     ) -> WindowEventBinderWithTarget<'ops, O, E, W> {
         WindowEventBinderWithTarget {
             ops: self.ops,
@@ -298,14 +436,17 @@ impl<'ops, O: WindowOps, E: KeydoEvent> WindowEventBinder<'ops, O, E> {
     }
 }
 
-pub struct WindowEventBinderWithTarget<'ops, O: WindowOps, E: KeydoEvent, W: KeydoWidget> {
+pub struct WindowEventBinderWithTarget<'ops, O: WindowOps, E: KeydoEvent, W: Send + Sync + 'static>
+{
     ops: &'ops mut O,
     widget_id: WidgetId,
     widget_type: TypeId,
     _marker: PhantomData<(E, W)>,
 }
 
-impl<'ops, O: WindowOps, E: KeydoEvent, W: KeydoWidget> WindowEventBinderWithTarget<'ops, O, E, W> {
+impl<'ops, O: WindowOps, E: KeydoEvent, W: Send + Sync + 'static>
+    WindowEventBinderWithTarget<'ops, O, E, W>
+{
     pub fn call<H, M>(self, handler: H)
     where
         M: Send + Sync + 'static,

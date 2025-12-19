@@ -463,20 +463,22 @@ pub trait PushBindingWithPayload<M: Mode, A: crate::action::KeydoAction> {
     fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource);
 }
 
-impl<M, A> PushBinding<M, A> for PluginTarget
+impl<M, A, P> PushBinding<M, A> for PluginTarget<P>
 where
     M: Mode,
-    A: crate::action::KeydoAction<Params = (), Target = PluginTarget>,
+    P: crate::plugin::Plugin,
+    A: crate::action::KeydoAction<Params = (), Target = PluginTarget<P>>,
 {
     fn push(layer: &mut KeymapLayer, sequence: KeySequence) {
         <Self as PushBindingWithPayload<M, A>>::push(layer, sequence, ParamsSource::Unit);
     }
 }
 
-impl<M, A> PushBindingWithPayload<M, A> for PluginTarget
+impl<M, A, P> PushBindingWithPayload<M, A> for PluginTarget<P>
 where
     M: Mode,
-    A: crate::action::KeydoAction<Target = PluginTarget>,
+    P: crate::plugin::Plugin,
+    A: crate::action::KeydoAction<Target = PluginTarget<P>>,
 {
     fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource) {
         layer.bindings.push(Binding {

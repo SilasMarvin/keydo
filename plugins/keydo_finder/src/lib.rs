@@ -10,10 +10,10 @@ use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::register_action;
 use keydo_core::register_widget_action_in;
-use keydo_core::tui::widget::KeydoWidget;
+use keydo_core::tui::widget::FocusRenderContext;
+use keydo_core::tui::widget::FocusWidget;
+use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::WidgetId;
-use keydo_core::tui::widget::WidgetInputContext;
-use keydo_core::tui::widget::WidgetRenderContext;
 use keydo_core::window::WindowOps;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -39,10 +39,10 @@ impl KeydoAction for OpenFinder {
     const DESCRIPTION: &'static str = "Open the finder widget.";
     const CATEGORY: &'static str = "Finder";
     type Params = ();
-    type Target = PluginTarget;
+    type Target = PluginTarget<FinderPlugin>;
 }
 
-register_action!(FinderPlugin, OpenFinder, FinderPlugin::open);
+register_action!(OpenFinder, FinderPlugin::open);
 
 pub struct AcceptFinder;
 
@@ -60,13 +60,17 @@ register_widget_action_in!(AcceptFinder, FinderMode, FinderWidget::accept);
 #[derive(Default)]
 pub struct FinderWidget;
 
-impl KeydoWidget for FinderWidget {
-    fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &WidgetRenderContext) {
+impl FocusWidget for FinderWidget {
+    fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &FocusRenderContext) {
         Paragraph::new("Finder (stub) — press Enter to close").render(area, buf);
     }
 
-    fn is_focusable(&self) -> bool {
-        true
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
     }
 }
 
@@ -75,7 +79,7 @@ impl FinderWidget {
         &mut self,
         widget_id: WidgetId,
         _payload: &(),
-        ctx: &mut WidgetInputContext<'_>,
+        ctx: &mut InputContext<'_>,
     ) -> anyhow::Result<()> {
         ctx.window_ops().remove_widget(widget_id);
         Ok(())
@@ -90,7 +94,7 @@ impl FinderPlugin {
     }
 
     fn open(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
-        let widget = ctx.window_ops().add_floating_widget(
+        let widget = ctx.window_ops().add_floating_focus::<FinderMode>(
             FinderWidget::default(),
             50,
             Box::new(|area| {

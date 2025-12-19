@@ -31,10 +31,13 @@ use crate::term::TerminalInput;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::DockedWidget;
 use crate::tui::widget::FloatingWidget;
-use crate::tui::widget::KeydoWidget;
+use crate::tui::widget::FocusRenderContext;
+use crate::tui::widget::FocusWidget;
+use crate::tui::widget::InputContext;
+use crate::tui::widget::RenderContext;
 use crate::tui::widget::WidgetId;
-use crate::tui::widget::WidgetInputContext;
-use crate::tui::widget::WidgetRenderContext;
+use crate::tui::widget::WidgetNode;
+use crate::tui::widget::WidgetRenderInfo;
 use crate::tui::widget::editor::Editor;
 use crate::window::CursorRenderInfo;
 use crate::window::PrimaryCursor;
@@ -50,21 +53,49 @@ impl KeydoEvent for WindowOpened {
 }
 
 #[derive(Debug, PartialEq, Eq, Hash)]
-pub struct WidgetHandle<T: KeydoWidget> {
+pub struct RenderHandle<T: crate::tui::widget::RenderWidget> {
     id: WidgetId,
     _marker: PhantomData<T>,
 }
 
 // See: https://users.rust-lang.org/t/how-to-copy-phantomdata-of-un-clone-able-types/82229
-impl<T: KeydoWidget> Clone for WidgetHandle<T> {
+impl<T: crate::tui::widget::RenderWidget> Clone for RenderHandle<T> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<T: KeydoWidget> Copy for WidgetHandle<T> {}
+impl<T: crate::tui::widget::RenderWidget> Copy for RenderHandle<T> {}
 
-impl<T: KeydoWidget> WidgetHandle<T> {
+impl<T: crate::tui::widget::RenderWidget> RenderHandle<T> {
+    pub fn new(id: WidgetId) -> Self {
+        Self { id, _marker: PhantomData }
+    }
+
+    pub fn id(&self) -> WidgetId {
+        self.id
+    }
+
+    pub fn widget_type_id(&self) -> TypeId {
+        TypeId::of::<T>()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub struct FocusHandle<T: FocusWidget> {
+    id: WidgetId,
+    _marker: PhantomData<T>,
+}
+
+impl<T: FocusWidget> Clone for FocusHandle<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: FocusWidget> Copy for FocusHandle<T> {}
+
+impl<T: FocusWidget> FocusHandle<T> {
     pub fn new(id: WidgetId) -> Self {
         Self { id, _marker: PhantomData }
     }
@@ -86,8 +117,8 @@ pub struct ActiveWidget {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct ActiveHandle<T: KeydoWidget> {
-    pub handle: WidgetHandle<T>,
+pub struct ActiveHandle<T: FocusWidget> {
+    pub handle: FocusHandle<T>,
     pub mode: ModeId,
 }
 
@@ -99,7 +130,7 @@ pub struct Window {
     pub listeners: AHashMap<TypeId, Vec<(WidgetId, TypeId, Box<dyn RunnableEventListener>)>>,
     pub docked_widgets: IndexMap<WidgetId, DockedWidget, RandomState>,
     pub floating_widgets: IndexMap<WidgetId, FloatingWidget, RandomState>,
-    pub main_widget: Option<(WidgetId, Box<dyn KeydoWidget>)>,
+    pub main_widget: Option<(WidgetId, WidgetNode)>,
     pub focus_stack: Vec<WidgetId>,
     pub widget_rects: IndexMap<WidgetId, Rect, RandomState>,
     pub modes: ModeStacks,
@@ -149,7 +180,7 @@ impl Window {
     ) -> PluginResult {
         let snapshot = WindowSnapshot::new(self);
         let mut commands = Vec::new();
-        let mut ctx = WidgetInputContext::new(
+        let mut ctx = InputContext::new(
             buffers,
             snapshot,
             &mut commands,
@@ -168,7 +199,7 @@ impl Window {
         }
 
         if let Some(window_listeners) = self.listeners.get(&event.event_type) {
-            for (widget_id, expected_type, listener) in window_listeners {
+            for (widget_id, _expected_type, listener) in window_listeners {
                 // The rust borrow checker forces use to duplicate code here as it wont' allow us
                 // to use self.get_keydo_widget_mut
                 let widget = if let Some(docked_widget) = self.docked_widgets.get_mut(widget_id) {
@@ -184,9 +215,10 @@ impl Window {
                 };
 
                 if let Some(widget) = widget {
+                    let widget_type = widget.widget_type_id();
                     listener.handle_event(
-                        &mut **widget,
-                        *expected_type,
+                        widget.as_any_mut(),
+                        widget_type,
                         event.event_type,
                         &*event.payload,
                         &mut ctx,
@@ -207,14 +239,16 @@ impl Window {
     ) -> PluginResult {
         for command in commands.drain(..) {
             match command {
-                WindowCommand::AddDocked { widget_id, widget, position, size, priority } => {
-                    self.add_docked_widget_with_id(widget_id, widget, position, size, priority);
+                WindowCommand::AddDocked { widget_id, widget, position, size, priority, mode } => {
+                    self.add_docked_widget_with_id(
+                        widget_id, widget, position, size, priority, mode,
+                    );
                 }
-                WindowCommand::AddFloating { widget_id, widget, z_index, area_calc } => {
-                    self.add_floating_widget_with_id(widget_id, widget, z_index, area_calc);
+                WindowCommand::AddFloating { widget_id, widget, z_index, area_calc, mode } => {
+                    self.add_floating_widget_with_id(widget_id, widget, z_index, area_calc, mode);
                 }
-                WindowCommand::SetMain { widget_id, widget } => {
-                    self.set_main_widget(widget_id, widget);
+                WindowCommand::SetMain { widget_id, widget, mode } => {
+                    self.set_main_widget(widget_id, widget, mode);
                 }
                 WindowCommand::RemoveWidget { widget_id } => {
                     self.remove_widget(widget_id);
@@ -252,25 +286,35 @@ impl Window {
     pub fn add_docked_widget_with_id(
         &mut self,
         widget_id: WidgetId,
-        widget: Box<dyn KeydoWidget>,
+        widget: WidgetNode,
         position: DockPosition,
         size: u16,
         priority: u8,
+        mode: Option<ModeId>,
     ) -> WidgetId {
+        let widget_type = widget.widget_type_id();
         self.docked_widgets.insert(widget_id, DockedWidget::new(widget, position, size, priority));
         self.docked_widgets.sort_by_key(|_, v| v.priority);
+        if let Some(mode) = mode {
+            let _ = self.modes.set_mode(widget_id, widget_type, mode);
+        }
         widget_id
     }
 
     pub fn add_floating_widget_with_id(
         &mut self,
         widget_id: WidgetId,
-        widget: Box<dyn KeydoWidget>,
+        widget: WidgetNode,
         z_index: u8,
         area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
+        mode: Option<ModeId>,
     ) -> WidgetId {
+        let widget_type = widget.widget_type_id();
         self.floating_widgets.insert(widget_id, FloatingWidget { widget, z_index, area_calc });
         self.floating_widgets.sort_by_key(|_, v| v.z_index);
+        if let Some(mode) = mode {
+            let _ = self.modes.set_mode(widget_id, widget_type, mode);
+        }
         widget_id
     }
 
@@ -299,10 +343,10 @@ impl Window {
         self.floating_widgets.get_mut(&widget_id)
     }
 
-    pub fn get_keydo_widget_mut<'a>(
+    pub fn get_widget_node_mut<'a>(
         &'a mut self,
         widget_id: WidgetId,
-    ) -> Option<&'a mut Box<dyn KeydoWidget>> {
+    ) -> Option<&'a mut WidgetNode> {
         if let Some(docked_widget) = self.docked_widgets.get_mut(&widget_id) {
             Some(&mut docked_widget.widget)
         } else if let Some(floating_widget) = self.floating_widgets.get_mut(&widget_id) {
@@ -316,7 +360,7 @@ impl Window {
         }
     }
 
-    pub fn get_keydo_widget<'a>(&'a self, widget_id: WidgetId) -> Option<&'a Box<dyn KeydoWidget>> {
+    pub fn get_widget_node<'a>(&'a self, widget_id: WidgetId) -> Option<&'a WidgetNode> {
         if let Some(docked_widget) = self.docked_widgets.get(&widget_id) {
             Some(&docked_widget.widget)
         } else if let Some(floating_widget) = self.floating_widgets.get(&widget_id) {
@@ -340,7 +384,7 @@ impl Window {
     }
 
     pub fn widget_type(&self, widget_id: WidgetId) -> Option<std::any::TypeId> {
-        self.get_keydo_widget(widget_id).map(|w| w.as_ref().type_id())
+        self.get_widget_node(widget_id).map(WidgetNode::widget_type_id)
     }
 
     pub fn focused_widget(&self) -> anyhow::Result<ActiveWidget> {
@@ -359,15 +403,21 @@ impl Window {
     }
 
     pub fn active_widget(&self, widget_id: WidgetId) -> anyhow::Result<ActiveWidget> {
-        let widget_type = self
-            .widget_type(widget_id)
+        let widget = self
+            .get_widget_node(widget_id)
             .ok_or_else(|| anyhow::anyhow!("Widget {widget_id:?} not found"))?;
+
+        if !widget.is_focusable() {
+            anyhow::bail!("Widget {widget_id:?} is not focusable");
+        }
+
         let mode = self
             .modes
             .current_for_widget(widget_id)
             .map(|m| m.id)
             .ok_or_else(|| anyhow::anyhow!("Widget {widget_id:?} has no active mode"))?;
-        Ok(ActiveWidget { id: widget_id, widget_type, mode })
+
+        Ok(ActiveWidget { id: widget_id, widget_type: widget.widget_type_id(), mode })
     }
 
     pub fn set_active_buffer(
@@ -381,7 +431,8 @@ impl Window {
 
         let widget_id = rand::random();
         let movement = settings.editor_movement.create();
-        self.main_widget = Some((widget_id, Box::new(Editor::new(buffer, movement))));
+        self.main_widget =
+            Some((widget_id, WidgetNode::Focus(Box::new(Editor::new(buffer, movement)))));
         let editor_mode = settings.editor_movement.default_mode();
         self.set_focus_with_mode_id(widget_id, editor_mode)?;
 
@@ -389,14 +440,22 @@ impl Window {
         Ok(())
     }
 
-    pub fn set_main_widget(&mut self, widget_id: WidgetId, widget: Box<dyn KeydoWidget>) {
+    pub fn set_main_widget(
+        &mut self,
+        widget_id: WidgetId,
+        widget: WidgetNode,
+        mode: Option<ModeId>,
+    ) {
         self.active_buffer_id = None;
+        if let Some(mode) = mode {
+            let _ = self.modes.set_mode(widget_id, widget.widget_type_id(), mode);
+        }
         self.main_widget = Some((widget_id, widget));
     }
 
     pub fn set_focus<M: crate::mode::Mode>(
         &mut self,
-        handle: WidgetHandle<M::Widget>,
+        handle: FocusHandle<M::Widget>,
     ) -> anyhow::Result<()> {
         let widget_id = handle.id();
         if self.focus_stack.last().copied() == Some(widget_id) {
@@ -404,8 +463,10 @@ impl Window {
         }
 
         if let Some(prev_id) = self.focus_stack.last().copied() {
-            if let Some(widget) = self.get_keydo_widget_mut(prev_id) {
-                widget.on_blur();
+            if let Some(widget) = self.get_widget_node_mut(prev_id) {
+                if let Some(widget) = widget.as_focus_mut() {
+                    widget.on_blur();
+                }
             }
         }
 
@@ -419,16 +480,19 @@ impl Window {
                 widget_type
             );
         }
-        if let Some(widget) = self.get_keydo_widget_mut(widget_id) {
-            if !widget.is_focusable() {
-                return Ok(());
-            }
+        let Some(widget) = self.get_widget_node_mut(widget_id) else {
+            anyhow::bail!("Cannot focus missing widget {widget_id}");
+        };
+        if !widget.is_focusable() {
+            anyhow::bail!("Cannot focus non-focusable widget {widget_id}");
         }
 
         self.modes.set_mode(widget_id, widget_type, ModeId::new(M::ID))?;
 
-        if let Some(widget) = self.get_keydo_widget_mut(widget_id) {
-            widget.on_focus();
+        if let Some(widget) = self.get_widget_node_mut(widget_id) {
+            if let Some(widget) = widget.as_focus_mut() {
+                widget.on_focus();
+            }
         }
 
         self.focus_stack.retain(|id| *id != widget_id);
@@ -442,24 +506,29 @@ impl Window {
         }
 
         if let Some(prev_id) = self.focus_stack.last().copied() {
-            if let Some(widget) = self.get_keydo_widget_mut(prev_id) {
-                widget.on_blur();
+            if let Some(widget) = self.get_widget_node_mut(prev_id) {
+                if let Some(widget) = widget.as_focus_mut() {
+                    widget.on_blur();
+                }
             }
         }
 
         let Some(widget_type) = self.widget_type(widget_id) else {
             anyhow::bail!("Cannot focus missing widget {widget_id}");
         };
-        if let Some(widget) = self.get_keydo_widget_mut(widget_id) {
-            if !widget.is_focusable() {
-                return Ok(());
-            }
+        let Some(widget) = self.get_widget_node_mut(widget_id) else {
+            anyhow::bail!("Cannot focus missing widget {widget_id}");
+        };
+        if !widget.is_focusable() {
+            anyhow::bail!("Cannot focus non-focusable widget {widget_id}");
         }
 
         self.modes.set_mode(widget_id, widget_type, mode)?;
 
-        if let Some(widget) = self.get_keydo_widget_mut(widget_id) {
-            widget.on_focus();
+        if let Some(widget) = self.get_widget_node_mut(widget_id) {
+            if let Some(widget) = widget.as_focus_mut() {
+                widget.on_focus();
+            }
         }
 
         self.focus_stack.retain(|id| *id != widget_id);
@@ -469,7 +538,7 @@ impl Window {
 
     pub fn push_mode<M: crate::mode::Mode>(
         &mut self,
-        handle: WidgetHandle<M::Widget>,
+        handle: FocusHandle<M::Widget>,
     ) -> anyhow::Result<()> {
         let widget_id = handle.id();
         let Some(widget_type) = self.widget_type(widget_id) else {
@@ -480,22 +549,20 @@ impl Window {
 
     pub fn clear_focus(&mut self) {
         if let Some(prev_id) = self.focus_stack.pop() {
-            if let Some(widget) = self.get_keydo_widget_mut(prev_id) {
-                widget.on_blur();
+            if let Some(widget) = self.get_widget_node_mut(prev_id) {
+                if let Some(widget) = widget.as_focus_mut() {
+                    widget.on_blur();
+                }
             }
         }
     }
 
-    pub fn handle_input(
-        &mut self,
-        input: &TerminalInput,
-        ctx: &mut WidgetInputContext,
-    ) -> InputResult {
+    pub fn handle_input(&mut self, input: &TerminalInput, ctx: &mut InputContext) -> InputResult {
         match input {
             TerminalInput::Key(_) | TerminalInput::Paste(_) => {
                 if let Some(focused_id) = self.focus_stack.last().copied() {
-                    if let Some(widget) = self.get_keydo_widget_mut(focused_id) {
-                        if widget.is_focusable() {
+                    if let Some(widget) = self.get_widget_node_mut(focused_id) {
+                        if let Some(widget) = widget.as_focus_mut() {
                             return widget.handle_input(input, ctx);
                         }
                     }
@@ -509,8 +576,10 @@ impl Window {
                         if matches!(mouse.kind, crossterm::event::MouseEventKind::Down(_)) {
                             let _ = self.set_focus_with_mode_id(active.id, active.mode);
                         }
-                        if let Some(widget) = self.get_keydo_widget_mut(active.id) {
-                            return widget.handle_input(input, ctx);
+                        if let Some(widget) = self.get_widget_node_mut(active.id) {
+                            if let Some(widget) = widget.as_focus_mut() {
+                                return widget.handle_input(input, ctx);
+                            }
                         }
                         InputResult::NotHandled
                     }
@@ -537,15 +606,15 @@ impl Window {
         let Some(widget_id) = self.widget_under_point(x, y) else {
             return Ok(None);
         };
-        let active = self.active_widget(widget_id)?;
-        Ok(Some(active))
+        if let Ok(active) = self.active_widget(widget_id) { Ok(Some(active)) } else { Ok(None) }
     }
 
     pub fn render(
         &mut self,
         buffer: &mut ratatui::buffer::Buffer,
         area: Rect,
-        ctx: &mut WidgetRenderContext,
+        render_ctx: &mut RenderContext,
+        focus_ctx: &mut FocusRenderContext,
     ) -> Option<CursorRenderInfo> {
         tracing::error!("RENDERING THE WINDOW");
 
@@ -591,29 +660,52 @@ impl Window {
         }
 
         for (id, rect) in render_queue {
-            let Ok(active) = self.active_widget(id) else {
-                tracing::error!("Skipping render for widget {id:?}: missing mode/type info");
-                continue;
-            };
-            let Some(widget) = self.get_keydo_widget_mut(id) else {
+            let active = self.active_widget(id).ok();
+            let Some(widget) = self.get_widget_node_mut(id) else {
                 tracing::error!("Skipping render for widget {id:?}: widget not found");
                 continue;
             };
-            ctx.set_current_widget(active);
-            widget.render(rect, buffer, ctx);
+            match widget {
+                WidgetNode::Render(widget) => {
+                    let info = WidgetRenderInfo { id, widget_type: widget.as_any().type_id() };
+                    render_ctx.set_current_widget(info);
+                    widget.render(rect, buffer, render_ctx);
+                }
+                WidgetNode::Focus(widget) => {
+                    let Some(active) = active else {
+                        tracing::error!(
+                            "Skipping render for widget {id:?}: missing mode/type info"
+                        );
+                        continue;
+                    };
+                    focus_ctx.set_current_widget(active);
+                    widget.render(rect, buffer, focus_ctx);
+                }
+            }
             self.widget_rects.insert(id, rect);
         }
 
         if let Some(main_id) = self.main_widget.as_ref().map(|(id, _)| *id) {
-            let Ok(active) = self.active_widget(main_id) else {
-                tracing::error!(
-                    "Skipping render for main widget {main_id:?}: missing mode/type info"
-                );
-                return None;
-            };
+            let main_active = self.active_widget(main_id).ok();
             if let Some((id, main_widget)) = &mut self.main_widget {
-                ctx.set_current_widget(active);
-                main_widget.render(remaining_area, buffer, ctx);
+                match main_widget {
+                    WidgetNode::Render(widget) => {
+                        let info =
+                            WidgetRenderInfo { id: *id, widget_type: widget.as_any().type_id() };
+                        render_ctx.set_current_widget(info);
+                        widget.render(remaining_area, buffer, render_ctx);
+                    }
+                    WidgetNode::Focus(widget) => {
+                        let Some(active) = main_active else {
+                            tracing::error!(
+                                "Skipping render for main widget {main_id:?}: missing mode/type info"
+                            );
+                            return None;
+                        };
+                        focus_ctx.set_current_widget(active);
+                        widget.render(remaining_area, buffer, focus_ctx);
+                    }
+                }
                 self.widget_rects.insert(*id, remaining_area);
             }
         } else {
@@ -625,30 +717,43 @@ impl Window {
         floating_ids.sort_by_key(|(_, z_index)| *z_index);
 
         for (id, _) in floating_ids {
-            let Ok(active) = self.active_widget(id) else {
-                tracing::error!(
-                    "Skipping render for floating widget {id:?}: missing mode/type info"
-                );
-                continue;
-            };
+            let active = self.active_widget(id).ok();
             let Some(fw) = self.floating_widgets.get_mut(&id) else {
                 tracing::error!("Skipping render for floating widget {id:?}: widget not found");
                 continue;
             };
             let rect = (fw.area_calc)(area);
             Clear.render(rect, buffer);
-            ctx.set_current_widget(active);
-            fw.widget.render(rect, buffer, ctx);
+            match &mut fw.widget {
+                WidgetNode::Render(widget) => {
+                    let info = WidgetRenderInfo { id, widget_type: widget.as_any().type_id() };
+                    render_ctx.set_current_widget(info);
+                    widget.render(rect, buffer, render_ctx);
+                }
+                WidgetNode::Focus(widget) => {
+                    let Some(active) = active else {
+                        tracing::error!(
+                            "Skipping render for floating widget {id:?}: missing mode/type info"
+                        );
+                        continue;
+                    };
+                    focus_ctx.set_current_widget(active);
+                    widget.render(rect, buffer, focus_ctx);
+                }
+            }
             self.widget_rects.insert(id, rect);
         }
-        self.compute_cursor(ctx)
+        self.compute_cursor(focus_ctx)
     }
 
-    pub fn compute_cursor(&self, ctx: &WidgetRenderContext) -> Option<CursorRenderInfo> {
+    pub fn compute_cursor(&self, ctx: &FocusRenderContext) -> Option<CursorRenderInfo> {
         let focused_id = self.focus_stack.last()?;
         let rect = self.widget_rects.get(focused_id)?;
 
-        let cursor = self.get_keydo_widget(*focused_id).and_then(|w| w.cursor(*rect, ctx))?;
+        let cursor = self
+            .get_widget_node(*focused_id)
+            .and_then(WidgetNode::as_focus)
+            .and_then(|w| w.cursor(*rect, ctx))?;
         Some(CursorRenderInfo {
             primary: PrimaryCursor {
                 position: (cursor.primary.x, cursor.primary.y),

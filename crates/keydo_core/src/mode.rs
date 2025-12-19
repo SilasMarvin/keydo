@@ -2,7 +2,7 @@ use std::any::TypeId;
 
 use ahash::AHashMap;
 
-use crate::tui::widget::KeydoWidget;
+use crate::tui::widget::FocusWidget;
 use crate::tui::widget::WidgetId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -27,9 +27,9 @@ impl From<&'static str> for ModeId {
 /// A mode is always tied to a specific widget type.
 pub trait Mode: Send + Sync + 'static {
     const ID: &'static str;
-    type Widget: KeydoWidget;
     const TITLE: &'static str;
     const DESCRIPTION: &'static str;
+    type Widget: FocusWidget;
 }
 
 #[derive(Debug, Clone)]

@@ -13,9 +13,9 @@ use crate::mode::ModeId;
 use crate::selection::Selection;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
-use crate::tui::widget::KeydoWidget;
-use crate::tui::widget::WidgetInputContext;
-use crate::tui::widget::WidgetRenderContext;
+use crate::tui::widget::FocusRenderContext;
+use crate::tui::widget::FocusWidget;
+use crate::tui::widget::InputContext;
 use crate::tui::widget::cursor::Cursor;
 use crate::tui::widget::editor::movement::EditorMovement;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
@@ -149,8 +149,8 @@ impl Editor {
     }
 }
 
-impl KeydoWidget for Editor {
-    fn render(&mut self, area: Rect, buf: &mut ratatui::buffer::Buffer, ctx: &WidgetRenderContext) {
+impl FocusWidget for Editor {
+    fn render(&mut self, area: Rect, buf: &mut ratatui::buffer::Buffer, ctx: &FocusRenderContext) {
         // TODO: Can we use the more established primatives in keydo_core from graphemes or
         // line_endings
 
@@ -249,11 +249,7 @@ impl KeydoWidget for Editor {
         }
     }
 
-    fn is_focusable(&self) -> bool {
-        true
-    }
-
-    fn cursor(&self, area: Rect, ctx: &WidgetRenderContext) -> Option<Cursor> {
+    fn cursor(&self, area: Rect, ctx: &FocusRenderContext) -> Option<Cursor> {
         let buffer_guard = self.buffer.read();
         let rope = &buffer_guard.rope;
         let doc = rope.slice(..);
@@ -278,7 +274,7 @@ impl KeydoWidget for Editor {
         Some(Cursor::new(Position { x: screen_x, y: screen_y }).style(style))
     }
 
-    fn handle_input(&mut self, input: &TerminalInput, _: &mut WidgetInputContext) -> InputResult {
+    fn handle_input(&mut self, input: &TerminalInput, _: &mut InputContext) -> InputResult {
         let mut buffer_guard = self.buffer.write();
         let outcome = {
             let view = EditorView { rope: &buffer_guard.rope, selection: &self.selection };
@@ -296,5 +292,13 @@ impl KeydoWidget for Editor {
         }
 
         InputResult::Handled
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
     }
 }

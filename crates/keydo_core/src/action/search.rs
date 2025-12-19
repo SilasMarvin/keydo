@@ -231,6 +231,11 @@ mod tests {
     use crate::action::ActionRegistryBuilder;
     use crate::action::KeydoAction;
     use crate::action::PluginTarget;
+    use crate::plugin::Plugin;
+
+    struct TestPlugin;
+
+    impl Plugin for TestPlugin {}
 
     struct ActFinder;
     impl KeydoAction for ActFinder {
@@ -239,7 +244,7 @@ mod tests {
         const DESCRIPTION: &'static str = "Open the finder panel";
         const CATEGORY: &'static str = "navigation";
         type Params = ();
-        type Target = PluginTarget;
+        type Target = PluginTarget<TestPlugin>;
     }
     struct ActCommand;
     impl KeydoAction for ActCommand {
@@ -248,7 +253,7 @@ mod tests {
         const DESCRIPTION: &'static str = "Open the command palette";
         const CATEGORY: &'static str = "navigation";
         type Params = ();
-        type Target = PluginTarget;
+        type Target = PluginTarget<TestPlugin>;
     }
     struct ActMove;
     impl KeydoAction for ActMove {
@@ -257,7 +262,7 @@ mod tests {
         const DESCRIPTION: &'static str = "Move the cursor down one line";
         const CATEGORY: &'static str = "navigation";
         type Params = ();
-        type Target = PluginTarget;
+        type Target = PluginTarget<TestPlugin>;
     }
     fn registry() -> ActionRegistry {
         let mut builder = ActionRegistryBuilder::new();

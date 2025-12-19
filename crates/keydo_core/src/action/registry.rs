@@ -10,6 +10,7 @@ use crate::action::ActionParams;
 use crate::action::ActionParamsHelp;
 use crate::action::ActionParamsParser;
 use crate::action::KeydoAction;
+use crate::action::PluginTargetOf;
 use crate::action::WidgetTargetOf;
 use crate::action::errors::ConflictingWidgetTypeSnafu;
 use crate::action::errors::DuplicateActionIdSnafu;
@@ -37,10 +38,10 @@ inventory::collect!(WidgetActionRegistration);
 pub struct WidgetActionHandler(
     pub  Arc<
         dyn Fn(
-                &mut dyn crate::tui::widget::KeydoWidget,
+                &mut dyn crate::tui::widget::FocusWidget,
                 crate::tui::widget::WidgetId,
                 &(dyn std::any::Any + Send + Sync),
-                &mut crate::tui::widget::WidgetInputContext<'_>,
+                &mut crate::tui::widget::InputContext<'_>,
             ) -> anyhow::Result<()>
             + Send
             + Sync,
@@ -56,10 +57,10 @@ impl std::fmt::Debug for WidgetActionHandler {
 impl std::ops::Deref for WidgetActionHandler {
     type Target = Arc<
         dyn Fn(
-                &mut dyn crate::tui::widget::KeydoWidget,
+                &mut dyn crate::tui::widget::FocusWidget,
                 crate::tui::widget::WidgetId,
                 &(dyn std::any::Any + Send + Sync),
-                &mut crate::tui::widget::WidgetInputContext<'_>,
+                &mut crate::tui::widget::InputContext<'_>,
             ) -> anyhow::Result<()>
             + Send
             + Sync,
@@ -129,9 +130,11 @@ impl ActionRegistryBuilder {
         }
     }
 
-    pub fn register_plugin_action<A: crate::action::PluginAction>(
-        &mut self,
-    ) -> Result<(), RegisterActionError> {
+    pub fn register_plugin_action<A>(&mut self) -> Result<(), RegisterActionError>
+    where
+        A: crate::action::KeydoAction,
+        A::Target: PluginTargetOf,
+    {
         let id = ActionId::new(A::ID);
         ensure!(!self.actions.contains_key(&id), DuplicateActionIdSnafu { action_id: id });
 
