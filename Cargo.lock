@@ -1471,8 +1471,10 @@ dependencies = [
 name = "keydo_stdx"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "regex-cursor",
  "ropey",
+ "tokio",
  "unicode-segmentation",
 ]
 

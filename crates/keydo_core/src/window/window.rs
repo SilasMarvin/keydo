@@ -415,11 +415,6 @@ impl Window {
         self.get_widget_entry(widget_id).and_then(WidgetEntry::as_focus)
     }
 
-    // TODO: We should really put some thought into these interfaces.
-    // I kind of think focused_widget should return a Widget with a Mode guaranteed
-    // If there is no focused widget then we should close. Basically, there are invariatns we know
-    // to be true, we should enforce them and shield the end user of our API from dealing with them
-
     pub fn main_widget_id(&self) -> Option<WidgetId> {
         self.main_widget.as_ref().map(|(id, _)| *id)
     }

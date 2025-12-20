@@ -147,5 +147,3 @@ impl<W: crate::tui::widget::FocusWidget> WidgetTargetOf for WidgetTarget<W> {
 }
 
 pub trait WidgetActionIn<M: Mode>: KeydoAction {}
-
-// Action requests are now queued directly via EventQueue; no event indirection.

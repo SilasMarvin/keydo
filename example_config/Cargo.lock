@@ -1460,6 +1460,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "keydo_core_actions"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "keydo_core",
+ "keydo_stdx",
+ "parking_lot",
+ "ropey",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "keydo_finder"
 version = "0.0.1"
 dependencies = [
@@ -1496,8 +1511,10 @@ dependencies = [
 name = "keydo_stdx"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "regex-cursor",
  "ropey",
+ "tokio",
  "unicode-segmentation",
 ]
 
@@ -1509,6 +1526,7 @@ dependencies = [
  "keydo",
  "keydo_command_palette",
  "keydo_core",
+ "keydo_core_actions",
  "keydo_finder",
  "keydo_simple_movement",
  "status-bar",

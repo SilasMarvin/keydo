@@ -93,7 +93,7 @@ pub enum ActionDispatch {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WidgetActionBinding {
     pub widget_type: TypeId,
-    pub mode: ModeId,
+    pub mode: Option<ModeId>,
 }
 
 #[derive(Debug)]
@@ -289,9 +289,10 @@ impl ActionRegistry {
                     if let ActionKind::Widget { bindings, .. } = &registered.kind {
                         let widget_type = binding.widget_type;
                         let mode = binding.mode;
-                        let found = bindings
-                            .iter()
-                            .any(|ctx| ctx.widget_type == widget_type && ctx.mode == mode);
+                        let found = bindings.iter().any(|ctx| {
+                            ctx.widget_type == widget_type
+                                && (ctx.mode.is_none() || ctx.mode == Some(mode))
+                        });
                         if !found {
                             return UnregisteredWidgetBindingSnafu {
                                 action_id: *action_id,
@@ -306,5 +307,87 @@ impl ActionRegistry {
         }
 
         Ok(())
+    }
+}
+
+// TODO: Add a few more sanity tests here
+#[cfg(test)]
+mod tests {
+    use std::any::TypeId;
+    use std::sync::Arc;
+
+    use crate::action::ActionRegistryBuilder;
+    use crate::action::KeydoAction;
+    use crate::action::WidgetActionBinding;
+    use crate::action::WidgetActionHandler;
+    use crate::action::WidgetTarget;
+    use crate::keymap::KeymapRegistry;
+    use crate::keymap::LayerId;
+    use crate::mode::Mode;
+    use crate::tui::widget::FocusRenderContext;
+    use crate::tui::widget::FocusWidget;
+
+    struct TestWidget;
+
+    impl FocusWidget for TestWidget {
+        fn render(
+            &mut self,
+            _area: ratatui::layout::Rect,
+            _buf: &mut ratatui::buffer::Buffer,
+            _ctx: &FocusRenderContext,
+        ) {
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    struct TestMode;
+
+    impl Mode for TestMode {
+        const ID: &'static str = "test.mode";
+        const TITLE: &'static str = "Test Mode";
+        const DESCRIPTION: &'static str = "Test mode for any-mode bindings.";
+        type Widget = TestWidget;
+    }
+
+    struct TestAction;
+
+    impl KeydoAction for TestAction {
+        const ID: &'static str = "test.action";
+        const TITLE: &'static str = "Test Action";
+        const DESCRIPTION: &'static str = "Test action for any-mode bindings.";
+        const CATEGORY: &'static str = "test";
+        type Params = ();
+        type Target = WidgetTarget<TestWidget>;
+    }
+
+    impl crate::action::WidgetActionIn<TestMode> for TestAction {}
+
+    #[test]
+    fn any_mode_binding_allows_keymap_validation() {
+        let handler = WidgetActionHandler(Arc::new(|_, _, _, _| Ok(())));
+        let mut builder = ActionRegistryBuilder::new();
+        builder
+            .register_widget_action::<TestAction>(
+                handler,
+                vec![WidgetActionBinding { widget_type: TypeId::of::<TestWidget>(), mode: None }],
+            )
+            .unwrap();
+        let registry = builder.finish().unwrap();
+
+        let mut keymaps = KeymapRegistry::new();
+        keymaps
+            .push_layer(LayerId::new("test"), 0)
+            .bind::<TestMode>()
+            .action::<TestAction>()
+            .keys("a");
+
+        registry.validate_keymaps(&keymaps).unwrap();
     }
 }

@@ -62,7 +62,7 @@ impl StatusBarPlugin {
 
     fn on_window_opened(
         &mut self,
-        window_id: &WindowId,
+        _window_id: &WindowId,
         ctx: &mut PluginExecutionContext,
     ) -> PluginResult {
         let widget = StatusBarWidget::default();

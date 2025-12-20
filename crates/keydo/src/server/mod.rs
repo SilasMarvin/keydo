@@ -202,10 +202,10 @@ impl KeydoServerImpl {
                     }
                 };
 
-                if !bindings
-                    .iter()
-                    .any(|ctx| ctx.widget_type == target.widget_type && ctx.mode == target.mode)
-                {
+                if !bindings.iter().any(|ctx| {
+                    ctx.widget_type == target.widget_type
+                        && (ctx.mode.is_none() || ctx.mode == Some(target.mode))
+                }) {
                     anyhow::bail!(
                         "Widget action {:?} invoked in wrong context (mode {:?}, widget {:?})",
                         invocation.action,

@@ -1,0 +1,21 @@
+mod save;
+
+use keydo_core::plugin::Plugin;
+use keydo_core::plugin::PluginRegistrar;
+use keydo_core::plugin::PluginResult;
+pub use save::SaveAll;
+pub use save::SaveBuffer;
+
+pub struct CoreActionsPlugin;
+
+impl CoreActionsPlugin {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl Plugin for CoreActionsPlugin {
+    fn setup(&mut self, _registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+        Ok(())
+    }
+}

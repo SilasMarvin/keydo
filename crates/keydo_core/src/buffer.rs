@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use ahash::AHashMap;
 use parking_lot::RwLock;
@@ -52,6 +53,7 @@ pub struct Buffer {
     pub url: Url,
     pub rope: Rope,
     pub exists: bool,
+    pub last_saved_time: Option<SystemTime>,
 }
 
 impl Buffer {
@@ -63,17 +65,23 @@ impl Buffer {
             url: url.clone(),
         })?;
         // TODO: Optimize this read?
-        let (exists, rope) = match fs::read_to_string(path).await {
+        let (exists, rope) = match fs::read_to_string(path.clone()).await {
             Ok(res) => (true, Rope::from_str(&res)),
             Err(e) => {
                 if matches!(e.kind(), io::ErrorKind::NotFound) {
-                    (true, Rope::new())
+                    (false, Rope::new())
                 } else {
                     return Err(e).with_context(|_| ReadingFileSnafu { url: url.clone() });
                 }
             }
         };
 
-        Ok(Self { id, url, rope, exists })
+        let last_saved_time = if exists {
+            fs::metadata(path).await.ok().and_then(|meta| meta.modified().ok())
+        } else {
+            None
+        };
+
+        Ok(Self { id, url, rope, exists, last_saved_time })
     }
 }

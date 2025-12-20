@@ -4,7 +4,9 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+anyhow.workspace = true
 ropey.workspace = true
+tokio = { workspace = true, features = ["fs"] }
 unicode-segmentation.workspace = true
 
 regex-cursor = "0.1.5"

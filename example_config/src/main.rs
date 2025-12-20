@@ -6,6 +6,7 @@ use keydo::init_logging;
 use keydo_command_palette::CommandPalettePlugin;
 use keydo_core::keymap::LayerId;
 use keydo_core::settings::GlobalSettings;
+use keydo_core_actions::CoreActionsPlugin;
 use keydo_finder::FinderPlugin;
 use keydo_simple_movement::EditorNormal;
 use keydo_simple_movement::SimpleMovementFactory;
@@ -35,6 +36,8 @@ async fn main() -> Result<(), Error> {
     let command_palette = CommandPalettePlugin::new();
     builder.add_plugin(command_palette)?;
 
+    builder.add_plugin(CoreActionsPlugin::new())?;
+
     let layer = builder.keymaps_mut().push_layer(LayerId::new("user.keymap"), 100);
 
     // Finder keys
@@ -44,7 +47,6 @@ async fn main() -> Result<(), Error> {
     layer.bind::<EditorNormal>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
 
     // Editor Movement
-
     layer
         .bind::<EditorNormal>()
         .action_with_payload::<keydo_simple_movement::actions::MoveLineDown, MoveLineDownPayload>(

@@ -32,7 +32,7 @@ pub enum RegisterActionError {
         #[snafu(implicit)]
         location: Location,
         action_id: ActionId,
-        mode: ModeId,
+        mode: Option<ModeId>,
     },
 }
 

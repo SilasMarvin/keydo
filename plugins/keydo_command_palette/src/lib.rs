@@ -31,17 +31,6 @@ use ratatui::widgets::Widget;
 
 const COMMAND_PALETTE_MODE: &str = "keydo_command_palette.palette";
 
-// How the current widget system works:
-// 1. define modes that operate on some type Widget
-// 2. Define actions -- actions can operate on:
-// - 1. plugins
-// - 2. specific widgets
-// 3. for actions that operate on specific widgets, specify modes that action is availble in
-//
-// This system allows for multiple modes that operate on a widget.
-// Multiple actions that operate on a widget.
-// Actions to be easily added to and removed from modes.
-
 struct CommandPaletteMode;
 
 impl Mode for CommandPaletteMode {
@@ -75,7 +64,7 @@ impl KeydoAction for AcceptCommandPalette {
     type Target = WidgetTarget<CommandPaletteWidget>;
 }
 
-register_widget_action_in!(AcceptCommandPalette, CommandPaletteMode, CommandPaletteWidget::accept);
+register_widget_action_in!(AcceptCommandPalette, *, CommandPaletteWidget::accept);
 
 struct CommandPaletteWidget {
     container: Block<'static>,

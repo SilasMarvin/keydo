@@ -72,6 +72,8 @@ done
 REPO_ROOT="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 cd "${REPO_ROOT}"
 
+export KEYDO_LOG=debug
+
 set -x
 cargo run --package keydo_cli -- --install --config "${CONFIG}"
 
