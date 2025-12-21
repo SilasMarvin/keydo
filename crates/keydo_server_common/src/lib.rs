@@ -17,20 +17,6 @@ pub enum ClientEvent {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum Notification {
-    Info(String),
-    Warning(String),
-    Error(String),
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum ServerEventResponse {
-    Nop,
-    ReDraw(RenderResult),
-    Exit,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ServerResponse<T> {
     Ok(T),
     Err(String),
@@ -44,7 +30,12 @@ pub struct RenderResult {
 
 #[tarpc::service]
 pub trait KeydoServer {
-    async fn init(width: u16, height: u16) -> ServerResponse<()>;
-    async fn handle_event(event: ClientEvent) -> ServerResponse<ServerEventResponse>;
-    async fn render() -> ServerResponse<RenderResult>;
+    async fn init(width: u16, height: u16, callback_socket: PathBuf) -> ServerResponse<()>;
+    async fn handle_event(event: ClientEvent) -> ServerResponse<()>;
+}
+
+#[tarpc::service]
+pub trait KeydoClient {
+    async fn render(render: RenderResult);
+    async fn exit();
 }

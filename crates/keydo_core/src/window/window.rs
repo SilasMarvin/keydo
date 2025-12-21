@@ -18,8 +18,8 @@ use ratatui::widgets::Widget;
 use crate::buffer::BufferId;
 use crate::buffer::BufferMap;
 use crate::buffer::ChangedActiveBuffer;
+use crate::dispatch::DispatchBus;
 use crate::event::Event;
-use crate::event::EventQueue;
 use crate::event::KeydoEvent;
 use crate::mode::ModeId;
 use crate::plugin::PluginResult;
@@ -172,8 +172,7 @@ impl Window {
         event: &Event,
         buffers: &mut BufferMap,
         settings: &GlobalSettings,
-        events: &mut EventQueue,
-        action_queue: &mut crate::action::ActionQueue,
+        dispatch: &DispatchBus,
         actions: &crate::action::ActionRegistry,
     ) -> PluginResult {
         let snapshot = WindowSnapshot::new(self);
@@ -183,8 +182,7 @@ impl Window {
             snapshot,
             &mut commands,
             settings,
-            events,
-            action_queue,
+            dispatch.clone(),
             actions,
         );
 
@@ -225,7 +223,7 @@ impl Window {
             }
         }
 
-        self.apply_commands(&mut commands, buffers, settings, events)
+        self.apply_commands(&mut commands, buffers, settings, dispatch)
     }
 
     pub fn apply_commands(
@@ -233,7 +231,7 @@ impl Window {
         commands: &mut Vec<WindowCommand>,
         buffers: &mut BufferMap,
         settings: &GlobalSettings,
-        events: &mut EventQueue,
+        dispatch: &DispatchBus,
     ) -> PluginResult {
         for command in commands.drain(..) {
             match command {
@@ -299,7 +297,7 @@ impl Window {
                 }
                 WindowCommand::SetActiveBuffer { buffer_id } => {
                     if let Some(buffer) = buffers.get(&buffer_id).cloned() {
-                        if let Err(err) = self.set_active_buffer(buffer, events, settings) {
+                        if let Err(err) = self.set_active_buffer(buffer, dispatch, settings) {
                             tracing::error!("Failed to set active buffer: {err:#}");
                         }
                     }
@@ -453,7 +451,7 @@ impl Window {
     pub fn set_active_buffer(
         &mut self,
         buffer: Arc<RwLock<crate::buffer::Buffer>>,
-        ctx: &mut EventQueue,
+        dispatch: &DispatchBus,
         settings: &GlobalSettings,
     ) -> anyhow::Result<()> {
         let buffer_id = buffer.read().id;
@@ -466,7 +464,7 @@ impl Window {
         self.main_widget = Some((widget_id, WidgetEntry::Focus(entry)));
         self.set_focus_existing(widget_id)?;
 
-        ctx.fire::<ChangedActiveBuffer>(buffer_id);
+        dispatch.fire::<ChangedActiveBuffer>(buffer_id);
         Ok(())
     }
 

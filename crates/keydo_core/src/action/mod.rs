@@ -7,7 +7,6 @@ pub use invocation::ActionInvocation;
 pub use metadata::ActionId;
 pub use metadata::ActionMetadata;
 pub use metadata::parse_params_for_action;
-pub use queue::ActionQueue;
 pub use registry::ActionDispatch;
 pub use registry::ActionKind;
 pub use registry::ActionRegistry;
@@ -28,7 +27,6 @@ mod errors;
 mod invocation;
 mod macros;
 mod metadata;
-mod queue;
 mod registry;
 mod search;
 

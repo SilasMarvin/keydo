@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use crate::action::ActionRegistry;
 use crate::buffer::BufferMap;
 use crate::context::ExecutionContext;
-use crate::event::EventQueue;
+use crate::dispatch::DispatchBus;
 use crate::mode::ModeId;
 use crate::mode::NonEmptyModeStack;
 use crate::settings::GlobalSettings;
@@ -32,8 +32,7 @@ pub struct InputContext<'a> {
     buffers: &'a mut BufferMap,
     snapshot: WindowSnapshot,
     commands: &'a mut Vec<WindowCommand>,
-    events: &'a mut EventQueue,
-    action_queue: &'a mut crate::action::ActionQueue,
+    dispatch: DispatchBus,
     settings: &'a GlobalSettings,
     action_registry: &'a ActionRegistry,
 }
@@ -44,11 +43,10 @@ impl<'a> InputContext<'a> {
         snapshot: WindowSnapshot,
         commands: &'a mut Vec<WindowCommand>,
         settings: &'a GlobalSettings,
-        events: &'a mut EventQueue,
-        action_queue: &'a mut crate::action::ActionQueue,
+        dispatch: DispatchBus,
         action_registry: &'a ActionRegistry,
     ) -> Self {
-        Self { buffers, snapshot, commands, settings, events, action_queue, action_registry }
+        Self { buffers, snapshot, commands, settings, dispatch, action_registry }
     }
 }
 
@@ -78,12 +76,8 @@ impl ExecutionContext for InputContext<'_> {
         StagedWindowOps::new(&mut self.snapshot, self.commands)
     }
 
-    fn event_queue(&mut self) -> &mut EventQueue {
-        self.events
-    }
-
-    fn action_queue(&mut self) -> &mut crate::action::ActionQueue {
-        self.action_queue
+    fn dispatch_bus(&self) -> &DispatchBus {
+        &self.dispatch
     }
 
     fn action_registry(&self) -> &ActionRegistry {

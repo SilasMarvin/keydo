@@ -12,6 +12,7 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net"] }
 tokio-util.workspace = true
 tokio-serde.workspace = true
 snafu.workspace = true
+futures.workspace = true
 crossterm.workspace = true
 clap.workspace = true
 rand.workspace = true

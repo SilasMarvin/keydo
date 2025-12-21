@@ -1,7 +1,7 @@
 use crate::action::ActionRegistry;
 use crate::buffer::BufferMap;
 use crate::context::ExecutionContext;
-use crate::event::EventQueue;
+use crate::dispatch::DispatchBus;
 use crate::settings::GlobalSettings;
 use crate::window::ImmediateWindowOps;
 use crate::window::Window;
@@ -13,8 +13,7 @@ pub struct PluginExecutionContext<'a> {
     buffers: &'a mut BufferMap,
     settings: &'a GlobalSettings,
     snapshot: WindowSnapshot,
-    events: &'a mut EventQueue,
-    action_queue: &'a mut crate::action::ActionQueue,
+    dispatch: DispatchBus,
     window: &'a mut Window,
     action_registry: &'a ActionRegistry,
 }
@@ -24,12 +23,11 @@ impl<'a> PluginExecutionContext<'a> {
         window: &'a mut Window,
         buffers: &'a mut BufferMap,
         settings: &'a GlobalSettings,
-        events: &'a mut EventQueue,
-        action_queue: &'a mut crate::action::ActionQueue,
+        dispatch: DispatchBus,
         action_registry: &'a ActionRegistry,
     ) -> Self {
         let snapshot = WindowSnapshot::new(window);
-        Self { buffers, settings, snapshot, events, action_queue, window, action_registry }
+        Self { buffers, settings, snapshot, dispatch, window, action_registry }
     }
 }
 
@@ -57,15 +55,11 @@ impl ExecutionContext for PluginExecutionContext<'_> {
 
     fn window_ops(&mut self) -> Self::Ops<'_> {
         self.refresh_snapshot();
-        ImmediateWindowOps::new(self.window, self.buffers, self.settings, self.events)
+        ImmediateWindowOps::new(self.window, self.buffers, self.settings, self.dispatch.clone())
     }
 
-    fn event_queue(&mut self) -> &mut EventQueue {
-        self.events
-    }
-
-    fn action_queue(&mut self) -> &mut crate::action::ActionQueue {
-        self.action_queue
+    fn dispatch_bus(&self) -> &DispatchBus {
+        &self.dispatch
     }
 
     fn action_registry(&self) -> &ActionRegistry {

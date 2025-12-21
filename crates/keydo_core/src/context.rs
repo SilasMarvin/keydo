@@ -3,10 +3,9 @@ use anyhow::Context as _;
 use crate::action::ActionDispatch;
 use crate::action::ActionInvocation;
 use crate::action::ActionKind;
-use crate::action::ActionQueue;
 use crate::action::ActionRegistry;
 use crate::action::KeydoAction;
-use crate::event::EventQueue;
+use crate::dispatch::DispatchBus;
 use crate::event::KeydoEvent;
 use crate::keymap::ParamsSource;
 use crate::settings::GlobalSettings;
@@ -27,8 +26,7 @@ pub trait ExecutionContext {
     fn snapshot(&self) -> &WindowSnapshot;
     fn refresh_snapshot(&mut self);
     fn window_ops(&mut self) -> Self::Ops<'_>;
-    fn event_queue(&mut self) -> &mut EventQueue;
-    fn action_queue(&mut self) -> &mut ActionQueue;
+    fn dispatch_bus(&self) -> &DispatchBus;
     fn action_registry(&self) -> &ActionRegistry;
 
     // ---- Events ----
@@ -36,7 +34,7 @@ pub trait ExecutionContext {
     where
         E::Payload: Send + Sync + 'static,
     {
-        self.event_queue().fire::<E>(payload);
+        self.dispatch_bus().fire::<E>(payload);
     }
 
     // ---- Actions ----
@@ -78,7 +76,7 @@ pub trait ExecutionContext {
             registry.get(&action_id).with_context(|| format!("Unknown action id: {}", A::ID))?;
         let dispatch = pick_dispatch(registered.kind(), registered.dispatch, dispatch)?;
 
-        self.action_queue().push(ActionInvocation {
+        self.dispatch_bus().send_action(ActionInvocation {
             action: action_id,
             params: ParamsSource::Static(std::sync::Arc::new(params)),
             dispatch,
@@ -105,7 +103,7 @@ pub trait ExecutionContext {
             .with_context(|| format!("Action {id_str} resolved to missing registration"))?;
         let dispatch = pick_dispatch(registered.kind(), registered.dispatch, dispatch)?;
 
-        self.action_queue().push(ActionInvocation {
+        self.dispatch_bus().send_action(ActionInvocation {
             action: id,
             params: ParamsSource::Unit,
             dispatch,
@@ -131,7 +129,7 @@ pub trait ExecutionContext {
             .get(&inv.action)
             .with_context(|| format!("Action {:?} missing registration", inv.action))?;
         inv.dispatch = pick_dispatch(registered.kind(), registered.dispatch, dispatch)?;
-        self.action_queue().push(inv);
+        self.dispatch_bus().send_action(inv);
         Ok(())
     }
 }

@@ -1,5 +1,6 @@
 use std::io::Stdout;
 use std::io::{self};
+use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
 use std::time::Duration;
@@ -9,11 +10,12 @@ use crossterm::cursor::SetCursorStyle;
 use crossterm::cursor::Show;
 use crossterm::event::read;
 use crossterm::execute;
+use futures::StreamExt;
 use keydo_core::tui::widget::cursor::CursorStyle as CoreCursorStyle;
 use keydo_server_common::ClientEvent;
+use keydo_server_common::KeydoClient;
 use keydo_server_common::KeydoServerClient;
 use keydo_server_common::RenderResult;
-use keydo_server_common::ServerEventResponse;
 use keydo_server_common::ServerResponse;
 use keydo_server_common::get_socket_path;
 use ratatui::CompletedFrame;
@@ -25,7 +27,10 @@ use snafu::Snafu;
 use tarpc::client;
 use tarpc::context;
 use tarpc::serde_transport;
+use tarpc::server::Channel;
+use tokio::net::UnixListener;
 use tokio::net::UnixStream;
+use tokio::sync::mpsc;
 use tokio_serde::formats::Json;
 use url::Url;
 
@@ -59,6 +64,13 @@ pub enum RunError {
         location: Location,
     },
 
+    #[snafu(display("Error setting up callback socket: {source:?}"))]
+    CallbackSocket {
+        source: io::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
     #[snafu(display("Error drawing terminal: {source:?}"))]
     DrawTerminal {
         source: io::Error,
@@ -72,6 +84,31 @@ pub enum RunError {
         #[snafu(source(from(Box<dyn std::error::Error>, Some)))]
         source: Option<Box<dyn std::error::Error>>,
     },
+}
+
+enum ClientPush {
+    Render(RenderResult),
+    Exit,
+}
+
+enum InputMsg {
+    Event(crossterm::event::Event),
+    Error(io::Error),
+}
+
+#[derive(Clone)]
+struct ClientCallback {
+    push_tx: mpsc::Sender<ClientPush>,
+}
+
+impl KeydoClient for ClientCallback {
+    async fn render(self, _: context::Context, render: RenderResult) {
+        let _ = self.push_tx.send(ClientPush::Render(render)).await;
+    }
+
+    async fn exit(self, _: context::Context) {
+        let _ = self.push_tx.send(ClientPush::Exit).await;
+    }
 }
 
 fn draw<'a>(
@@ -113,6 +150,50 @@ fn apply_cursor(render: &RenderResult) -> Result<(), RunError> {
     .context(DrawTerminalSnafu)?;
 
     Ok(())
+}
+
+async fn start_callback_server() -> Result<(PathBuf, mpsc::Receiver<ClientPush>), RunError> {
+    let mut attempts = 0;
+    let callback_path = loop {
+        let candidate =
+            std::env::temp_dir().join(format!("keydo-client-{}.sock", rand::random::<u64>()));
+        if !candidate.exists() {
+            break candidate;
+        }
+        attempts += 1;
+        if attempts > 10 {
+            return Err(RunError::Generic {
+                message: "Failed to allocate callback socket path".to_string(),
+                source: None,
+            });
+        }
+    };
+
+    let listener = UnixListener::bind(&callback_path).context(CallbackSocketSnafu)?;
+    let (push_tx, push_rx) = mpsc::channel(16);
+    let callback = ClientCallback { push_tx };
+
+    tokio::spawn(async move {
+        let codec_builder = tokio_util::codec::LengthDelimitedCodec::builder();
+        loop {
+            let Ok((stream, _addr)) = listener.accept().await else {
+                break;
+            };
+            let transport = serde_transport::new(codec_builder.new_framed(stream), Json::default());
+            let server = tarpc::server::BaseChannel::with_defaults(transport);
+            let callback = callback.clone();
+            tokio::spawn(async move {
+                server
+                    .execute(callback.serve())
+                    .for_each(|response| async move {
+                        tokio::spawn(response);
+                    })
+                    .await;
+            });
+        }
+    });
+
+    Ok((callback_path, push_rx))
 }
 
 async fn get_client(server_id: Option<u32>) -> Result<KeydoServerClient, RunError> {
@@ -163,15 +244,34 @@ pub async fn run(
     files: Option<Vec<Url>>,
     mut terminal: Terminal<CrosstermBackend<Stdout>>,
 ) -> Result<(), RunError> {
-    let client = get_client(server_id).await.unwrap();
+    let (callback_socket, mut push_rx) = start_callback_server().await?;
+    let client = get_client(server_id).await?;
 
     let (terminal_width, terminal_height) =
         crossterm::terminal::size().whatever_context("Error reading terminal size")?;
 
-    if let ServerResponse::Err(e) =
-        client.init(context::current(), terminal_width, terminal_height).await.context(RPCSnafu)?
+    if let ServerResponse::Err(e) = client
+        .init(context::current(), terminal_width, terminal_height, callback_socket)
+        .await
+        .context(RPCSnafu)?
     {
-        panic!("{e}")
+        return Err(RunError::Generic { message: e, source: None });
+    }
+
+    loop {
+        match push_rx.recv().await {
+            Some(ClientPush::Render(render)) => {
+                draw(&mut terminal, render)?;
+                break;
+            }
+            Some(ClientPush::Exit) => return Ok(()),
+            None => {
+                return Err(RunError::Generic {
+                    message: "Callback channel closed before initial render".to_string(),
+                    source: None,
+                });
+            }
+        }
     }
 
     if let Some(file) = files {
@@ -181,36 +281,52 @@ pub async fn run(
                 .await
                 .context(RPCSnafu)?
             {
-                panic!("{e}")
+                return Err(RunError::Generic { message: e, source: None });
             }
         }
     }
 
-    let render = match client.render(context::current()).await.context(RPCSnafu)? {
-        ServerResponse::Ok(render) => render,
-        ServerResponse::Err(e) => {
-            panic!("{e}")
+    let (input_tx, mut input_rx) = mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        loop {
+            match read() {
+                Ok(event) => {
+                    let _ = input_tx.send(InputMsg::Event(event));
+                }
+                Err(err) => {
+                    let _ = input_tx.send(InputMsg::Error(err));
+                    break;
+                }
+            }
         }
-    };
-    draw(&mut terminal, render)?;
+    });
 
     loop {
-        let event = read().context(CrosstermEventSnafu)?;
-        let res = client
-            .handle_event(context::current(), ClientEvent::Term(event))
-            .await
-            .context(RPCSnafu)?;
-
-        match res {
-            ServerResponse::Ok(res) => match res {
-                ServerEventResponse::ReDraw(render) => {
-                    draw(&mut terminal, render)?;
+        tokio::select! {
+            Some(push) = push_rx.recv() => {
+                match push {
+                    ClientPush::Render(render) => {
+                        draw(&mut terminal, render)?;
+                    }
+                    ClientPush::Exit => break,
                 }
-                ServerEventResponse::Nop => continue,
-                ServerEventResponse::Exit => break,
-            },
-            ServerResponse::Err(e) => {
-                panic!("{e}");
+            }
+            Some(msg) = input_rx.recv() => {
+                match msg {
+                    InputMsg::Event(event) => {
+                        let res = client
+                            .handle_event(context::current(), ClientEvent::Term(event))
+                            .await
+                            .context(RPCSnafu)?;
+
+                        if let ServerResponse::Err(e) = res {
+                            return Err(RunError::Generic { message: e, source: None });
+                        }
+                    }
+                    InputMsg::Error(err) => {
+                        return Err(err).context(CrosstermEventSnafu);
+                    }
+                }
             }
         }
     }

@@ -11,7 +11,6 @@ use keydo_core::plugin::RunnablePlugin;
 use keydo_core::settings::GlobalSettings;
 use keydo_server_common::KeydoServer;
 use keydo_server_common::get_socket_path;
-use parking_lot::Mutex;
 use tarpc::serde_transport;
 use tarpc::server::Channel;
 use tarpc::tokio_util;
@@ -27,7 +26,9 @@ use tracing_subscriber::FmtSubscriber;
 use tracing_subscriber::filter::Directive;
 
 use crate::builder::KeydoBuilder;
-use crate::server::KeydoServerImpl;
+use crate::server::KeydoServerHandle;
+use crate::server::runner::RunnerDispatchSink;
+use crate::server::runner::ServerRunner;
 
 #[derive(Debug, Snafu)]
 pub enum Error {
@@ -123,8 +124,16 @@ impl Keydo {
 
         self.actions.validate_keymaps(&self.keymaps)?;
 
-        let plugins = Arc::new(Mutex::new(self.plugins));
-        let keydo_server = KeydoServerImpl::new(plugins, self.settings, self.actions, self.keymaps);
+        let (runner_tx, runner_rx) = tokio::sync::mpsc::unbounded_channel();
+        let dispatch_sink = std::sync::Arc::new(RunnerDispatchSink::new(runner_tx.clone()));
+        let runner = ServerRunner::new(
+            self.plugins,
+            self.settings,
+            self.actions,
+            self.keymaps,
+            dispatch_sink,
+        );
+        tokio::spawn(runner.run(runner_rx));
 
         let connection_guard_state = Arc::new(ConnectionGuardState {
             shutdown_notify: Notify::new(),
@@ -145,7 +154,7 @@ impl Keydo {
                     let state_clone = connection_guard_state.clone();
 
 
-                    let local_keydo_server = keydo_server.clone_with_new_local_state();
+                    let local_keydo_server = KeydoServerHandle::new(runner_tx.clone());
 
                     tokio::spawn(async move {
                         let _guard = ConnectionGuard { state: state_clone };

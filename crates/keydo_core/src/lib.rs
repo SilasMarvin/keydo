@@ -2,6 +2,7 @@ pub mod action;
 pub mod buffer;
 pub mod chars;
 pub mod context;
+pub mod dispatch;
 pub mod event;
 pub mod graphemes;
 pub mod history;

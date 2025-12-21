@@ -5,7 +5,7 @@ use ratatui::layout::Rect;
 
 use crate::buffer::BufferId;
 use crate::buffer::BufferMap;
-use crate::event::EventQueue;
+use crate::dispatch::DispatchBus;
 use crate::event::KeydoEvent;
 use crate::settings::GlobalSettings;
 use crate::tui::widget::DockPosition;
@@ -90,7 +90,7 @@ pub struct ImmediateWindowOps<'a> {
     window: &'a mut Window,
     buffers: &'a mut BufferMap,
     settings: &'a GlobalSettings,
-    events: &'a mut EventQueue,
+    dispatch: DispatchBus,
 }
 
 impl<'a> ImmediateWindowOps<'a> {
@@ -98,9 +98,9 @@ impl<'a> ImmediateWindowOps<'a> {
         window: &'a mut Window,
         buffers: &'a mut BufferMap,
         settings: &'a GlobalSettings,
-        events: &'a mut EventQueue,
+        dispatch: DispatchBus,
     ) -> Self {
-        Self { window, buffers, settings, events }
+        Self { window, buffers, settings, dispatch }
     }
 }
 
@@ -211,7 +211,7 @@ impl WindowOps for ImmediateWindowOps<'_> {
 
     fn set_active_buffer(&mut self, buffer_id: BufferId) {
         if let Some(buffer) = self.buffers.get(&buffer_id).cloned() {
-            let _ = self.window.set_active_buffer(buffer, self.events, self.settings);
+            let _ = self.window.set_active_buffer(buffer, &self.dispatch, self.settings);
         }
     }
 

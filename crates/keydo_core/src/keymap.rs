@@ -15,7 +15,7 @@ use crate::action::ActionRegistry;
 use crate::action::PluginTarget;
 use crate::action::WidgetActionIn;
 use crate::context::ExecutionContext;
-use crate::event::EventQueue;
+use crate::dispatch::DispatchBus;
 use crate::mode::Mode;
 use crate::mode::ModeId;
 use crate::window::WindowSnapshot;
@@ -233,8 +233,7 @@ pub struct KeybindExecutionContext<'a> {
     buffers: &'a mut crate::buffer::BufferMap,
     settings: &'a crate::settings::GlobalSettings,
     snapshot: WindowSnapshot,
-    events: &'a mut EventQueue,
-    action_queue: &'a mut crate::action::ActionQueue,
+    dispatch: DispatchBus,
     action_registry: &'a ActionRegistry,
     window: &'a mut crate::window::Window,
 }
@@ -244,12 +243,11 @@ impl<'a> KeybindExecutionContext<'a> {
         window: &'a mut crate::window::Window,
         buffers: &'a mut crate::buffer::BufferMap,
         settings: &'a crate::settings::GlobalSettings,
-        events: &'a mut EventQueue,
-        action_queue: &'a mut crate::action::ActionQueue,
+        dispatch: DispatchBus,
         action_registry: &'a ActionRegistry,
     ) -> Self {
         let snapshot = WindowSnapshot::new(window);
-        Self { buffers, settings, snapshot, events, action_queue, action_registry, window }
+        Self { buffers, settings, snapshot, dispatch, action_registry, window }
     }
 }
 
@@ -281,16 +279,12 @@ impl ExecutionContext for KeybindExecutionContext<'_> {
             self.window,
             self.buffers,
             self.settings,
-            self.events,
+            self.dispatch.clone(),
         )
     }
 
-    fn event_queue(&mut self) -> &mut EventQueue {
-        self.events
-    }
-
-    fn action_queue(&mut self) -> &mut crate::action::ActionQueue {
-        self.action_queue
+    fn dispatch_bus(&self) -> &DispatchBus {
+        &self.dispatch
     }
 
     fn action_registry(&self) -> &ActionRegistry {
