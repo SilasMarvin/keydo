@@ -4,6 +4,7 @@ use keydo_core::mode::ModeId;
 use keydo_core::plugin::Plugin;
 use keydo_core::term::TerminalInput;
 use keydo_core::tui::widget::editor::Editor;
+use keydo_core::tui::widget::editor::movement::EditorInputContext;
 use keydo_core::tui::widget::editor::movement::EditorMovement;
 use keydo_core::tui::widget::editor::movement::EditorMovementFactory;
 use keydo_core::tui::widget::editor::movement::EditorView;
@@ -47,10 +48,13 @@ impl EditorMovement for SimpleMovement {
         &mut self,
         input: &TerminalInput,
         view: EditorView<'_>,
+        ctx: &EditorInputContext<'_>,
     ) -> Option<MovementOutcome> {
         // Cursor movement is handled via bound actions; this only processes text input.
         if let Some(intent) = self.mapper.map(input) {
-            if let Some(txn) = intent.to_transaction(view.rope, view.selection) {
+            if let Some(txn) =
+                intent.to_transaction(view.rope, view.selection, (&ctx.settings().editor).into())
+            {
                 return Some(MovementOutcome::Edit(txn));
             }
         }

@@ -5,6 +5,7 @@ use ratatui::widgets::Widget;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use crate::context::ExecutionContext;
 use crate::input::TextInputMapper;
 use crate::input::TextState;
 use crate::term::InputResult;
@@ -145,9 +146,9 @@ impl FocusWidget for InputLine {
         self.cursor_position(inner)
     }
 
-    fn handle_input(&mut self, input: &TerminalInput, _ctx: &mut InputContext) -> InputResult {
+    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut InputContext) -> InputResult {
         if let Some(intent) = self.mapper.map(input) {
-            if self.text.apply_intent(&intent) {
+            if self.text.apply_intent(&intent, (&ctx.settings().editor).into()) {
                 return InputResult::Handled;
             }
         }

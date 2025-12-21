@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+#MISE description="Run cargo test for workspace, example_config, and all plugins"
+
+set -euo pipefail
+
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
+cd "${REPO_ROOT}"
+
+run_test() {
+  if [[ -n "${1:-}" ]]; then
+    cargo test -q --manifest-path "$1" "${@:2}"
+  else
+    cargo test -q "${@:2}"
+  fi
+}
+
+echo "==> cargo test (workspace)" >&2
+run_test "" --all --all-targets
+
+if [[ -f "example_config/Cargo.toml" ]]; then
+  echo "==> cargo test (example_config)" >&2
+  run_test "example_config/Cargo.toml" --all-targets
+fi
+
+PLUGIN_DIR="plugins"
+if [[ -d "${PLUGIN_DIR}" ]]; then
+  find "${PLUGIN_DIR}" -maxdepth 2 -name Cargo.toml -print0 | while IFS= read -r -d '' manifest; do
+    crate_dir=$(dirname "${manifest}")
+    echo "==> cargo test (${crate_dir})" >&2
+    run_test "${manifest}" --all-targets
+  done
+fi
+
+echo "==> all tests passed" >&2

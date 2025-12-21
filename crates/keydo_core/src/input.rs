@@ -18,9 +18,32 @@ use ropey::Rope;
 use crate::Tendril;
 use crate::graphemes::next_grapheme_boundary;
 use crate::graphemes::prev_grapheme_boundary;
+use crate::line_ending::LineEnding;
+use crate::line_ending::NATIVE_LINE_ENDING;
 use crate::selection::Selection;
+use crate::settings::EditorSettings;
 use crate::term::TerminalInput;
 use crate::transaction::Transaction;
+
+#[derive(Debug, Copy, Clone)]
+pub struct TextInsertConfig {
+    /// Line ending to insert for Enter.
+    pub line_ending: LineEnding,
+    /// Whether to insert a literal tab or spaces when Tab is pressed.
+    pub indent_with_tabs: bool,
+    /// Display width of a tab, and the number of spaces inserted when indent_with_tabs is false.
+    pub tab_size: u16,
+}
+
+impl From<&EditorSettings> for TextInsertConfig {
+    fn from(settings: &EditorSettings) -> Self {
+        Self {
+            line_ending: NATIVE_LINE_ENDING,
+            indent_with_tabs: settings.indent_with_tabs,
+            tab_size: settings.tab_size,
+        }
+    }
+}
 
 /// Apply a transaction and update the selection accordingly.
 pub fn apply_transaction(doc: &mut ropey::Rope, selection: &mut Selection, txn: Transaction) {
@@ -45,13 +68,31 @@ pub enum TextIntent {
 
 impl TextIntent {
     /// Translate this intent into a document `Transaction`, or `None` if it would be a no-op.
-    pub fn to_transaction(&self, doc: &Rope, selection: &Selection) -> Option<Transaction> {
+    pub fn to_transaction(
+        &self,
+        doc: &Rope,
+        selection: &Selection,
+        insert: TextInsertConfig,
+    ) -> Option<Transaction> {
         match self {
             TextIntent::Insert(text) | TextIntent::Paste(text) => {
                 Some(Transaction::insert(doc, selection, text.clone()))
             }
-            TextIntent::Tab => Some(Transaction::insert(doc, selection, Tendril::from("\t"))),
-            TextIntent::Enter => Some(Transaction::insert(doc, selection, Tendril::from("\n"))),
+            TextIntent::Tab => Some(Transaction::insert(
+                doc,
+                selection,
+                if insert.indent_with_tabs {
+                    Tendril::from("\t")
+                } else {
+                    let tab_size = insert.tab_size.max(1) as usize;
+                    Tendril::from(" ".repeat(tab_size))
+                },
+            )),
+            TextIntent::Enter => Some(Transaction::insert(
+                doc,
+                selection,
+                Tendril::from(insert.line_ending.as_str()),
+            )),
             TextIntent::Backspace => plan_backspace(doc, selection),
             TextIntent::Delete => plan_delete(doc, selection),
         }
@@ -145,8 +186,15 @@ impl TextState {
     }
 
     /// Apply an intent; returns true if it changed the buffer or selection.
-    pub fn apply_intent(&mut self, intent: &TextIntent) -> bool {
-        let Some(txn) = intent.to_transaction(&self.rope, &self.selection) else { return false };
+    pub fn apply_intent(
+        &mut self,
+        intent: &TextIntent,
+        text_insert_config: TextInsertConfig,
+    ) -> bool {
+        let Some(txn) = intent.to_transaction(&self.rope, &self.selection, text_insert_config)
+        else {
+            return false;
+        };
         apply_transaction(&mut self.rope, &mut self.selection, txn);
         true
     }
@@ -225,7 +273,9 @@ mod tests {
     fn intent_backspace_respects_grapheme() {
         let rope = Rope::from("a👍"); // '👍' is one grapheme, two chars
         let selection = Selection::point(rope.len_chars()); // cursor at end
-        let txn = TextIntent::Backspace.to_transaction(&rope, &selection).unwrap();
+        let settings = EditorSettings::default();
+        let insert = TextInsertConfig::from(&settings);
+        let txn = TextIntent::Backspace.to_transaction(&rope, &selection, insert).unwrap();
 
         let mut doc = rope.clone();
         assert!(txn.apply(&mut doc));
@@ -236,14 +286,48 @@ mod tests {
     fn intent_delete_noop_at_eof() {
         let rope = Rope::from("abc");
         let selection = Selection::point(rope.len_chars());
-        assert!(TextIntent::Delete.to_transaction(&rope, &selection).is_none());
+        let settings = EditorSettings::default();
+        let insert = TextInsertConfig::from(&settings);
+        assert!(TextIntent::Delete.to_transaction(&rope, &selection, insert).is_none());
     }
 
     #[test]
     fn text_state_apply() {
         let mut state = TextState::from_str("a👍");
-        assert!(state.apply_intent(&TextIntent::Backspace));
+        let settings = EditorSettings::default();
+        assert!(state.apply_intent(&TextIntent::Backspace, (&settings).into()));
         assert_eq!(state.as_str(), "a");
         assert_eq!(state.selection.primary().cursor(state.rope.slice(..)), 1);
+    }
+
+    #[test]
+    fn enter_uses_configured_line_ending() {
+        let rope = Rope::from("a");
+        let selection = Selection::point(rope.len_chars());
+        let settings = EditorSettings::default();
+        let insert =
+            TextInsertConfig { line_ending: LineEnding::Crlf, ..TextInsertConfig::from(&settings) };
+        let txn = TextIntent::Enter.to_transaction(&rope, &selection, insert).unwrap();
+
+        let mut doc = rope.clone();
+        assert!(txn.apply(&mut doc));
+        assert_eq!(doc.to_string(), "a\r\n");
+    }
+
+    #[test]
+    fn tab_inserts_spaces_when_configured() {
+        let rope = Rope::new();
+        let selection = Selection::point(0);
+        let settings = EditorSettings::default();
+        let insert = TextInsertConfig {
+            indent_with_tabs: false,
+            tab_size: 3,
+            ..TextInsertConfig::from(&settings)
+        };
+        let txn = TextIntent::Tab.to_transaction(&rope, &selection, insert).unwrap();
+
+        let mut doc = rope.clone();
+        assert!(txn.apply(&mut doc));
+        assert_eq!(doc.to_string(), "   ");
     }
 }

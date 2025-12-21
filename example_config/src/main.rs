@@ -52,7 +52,7 @@ async fn main() -> Result<(), Error> {
         .action_with_payload::<keydo_simple_movement::actions::MoveLineDown, MoveLineDownPayload>(
             MoveLineDownPayload { count: 10 },
         )
-        .keys("Enter");
+        .keys("Ctrl+Enter");
 
     // Arrow keys
     layer

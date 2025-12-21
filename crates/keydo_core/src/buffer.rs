@@ -12,6 +12,9 @@ use tokio::io;
 use url::Url;
 
 use crate::event::KeydoEvent;
+use crate::line_ending::LineEnding;
+use crate::line_ending::NATIVE_LINE_ENDING;
+use crate::line_ending::auto_detect_line_ending;
 
 pub type BufferId = u64;
 
@@ -58,6 +61,7 @@ pub struct Buffer {
     pub id: u64,
     pub url: Url,
     pub rope: Rope,
+    pub line_ending: LineEnding,
     pub exists: bool,
     pub last_saved_time: Option<SystemTime>,
 }
@@ -82,12 +86,14 @@ impl Buffer {
             }
         };
 
+        let line_ending = auto_detect_line_ending(&rope).unwrap_or(NATIVE_LINE_ENDING);
+
         let last_saved_time = if exists {
             fs::metadata(path).await.ok().and_then(|meta| meta.modified().ok())
         } else {
             None
         };
 
-        Ok(Self { id, url, rope, exists, last_saved_time })
+        Ok(Self { id, url, rope, line_ending, exists, last_saved_time })
     }
 }

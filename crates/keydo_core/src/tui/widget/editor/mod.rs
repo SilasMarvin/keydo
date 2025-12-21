@@ -7,6 +7,7 @@ use ratatui::layout::Rect;
 use ropey::RopeSlice;
 use unicode_width::UnicodeWidthChar;
 
+use crate::context::ExecutionContext;
 use crate::dispatch::DispatchBus;
 use crate::graphemes::Grapheme;
 use crate::input::apply_transaction;
@@ -18,6 +19,7 @@ use crate::tui::widget::FocusRenderContext;
 use crate::tui::widget::FocusWidget;
 use crate::tui::widget::InputContext;
 use crate::tui::widget::cursor::Cursor;
+use crate::tui::widget::editor::movement::EditorInputContext;
 use crate::tui::widget::editor::movement::EditorMovement;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
 use crate::tui::widget::editor::movement::EditorView;
@@ -47,6 +49,7 @@ impl EditorMovement for NoopEditorMovement {
         &mut self,
         _input: &TerminalInput,
         _view: EditorView<'_>,
+        _ctx: &EditorInputContext<'_>,
     ) -> Option<MovementOutcome> {
         None
     }
@@ -280,11 +283,16 @@ impl FocusWidget for Editor {
         Some(Cursor::new(Position { x: screen_x, y: screen_y }).style(style))
     }
 
-    fn handle_input(&mut self, input: &TerminalInput, _: &mut InputContext) -> InputResult {
+    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut InputContext) -> InputResult {
         let mut buffer_guard = self.buffer.write();
         let outcome = {
-            let view = EditorView { rope: &buffer_guard.rope, selection: &self.selection };
-            self.movement.handle_input(input, view)
+            let view = EditorView {
+                rope: &buffer_guard.rope,
+                selection: &self.selection,
+                line_ending: buffer_guard.line_ending,
+            };
+            let input_ctx = EditorInputContext::new(ctx.settings());
+            self.movement.handle_input(input, view, &input_ctx)
         };
         let Some(outcome) = outcome else { return InputResult::Handled };
 

@@ -1,5 +1,7 @@
+use crate::line_ending::LineEnding;
 use crate::mode::ModeId;
 use crate::selection::Selection;
+use crate::settings::GlobalSettings;
 use crate::term::TerminalInput;
 use crate::transaction::Transaction;
 
@@ -13,6 +15,7 @@ pub trait EditorMovement: Send + Sync + 'static {
         &mut self,
         input: &TerminalInput,
         view: EditorView<'_>,
+        ctx: &EditorInputContext<'_>,
     ) -> Option<MovementOutcome>;
 
     /// Cursor style to render for the current mode. Defaults to block.
@@ -31,4 +34,19 @@ pub trait EditorMovementFactory: Send + Sync + 'static {
 pub struct EditorView<'a> {
     pub rope: &'a ropey::Rope,
     pub selection: &'a Selection,
+    pub line_ending: LineEnding,
+}
+
+pub struct EditorInputContext<'a> {
+    settings: &'a GlobalSettings,
+}
+
+impl<'a> EditorInputContext<'a> {
+    pub fn new(settings: &'a GlobalSettings) -> Self {
+        Self { settings }
+    }
+
+    pub fn settings(&self) -> &'a GlobalSettings {
+        self.settings
+    }
 }
