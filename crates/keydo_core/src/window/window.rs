@@ -464,7 +464,7 @@ impl Window {
         self.main_widget = Some((widget_id, WidgetEntry::Focus(entry)));
         self.set_focus_existing(widget_id)?;
 
-        dispatch.fire::<ChangedActiveBuffer>(buffer_id);
+        dispatch.dispatch_event::<ChangedActiveBuffer>(buffer_id);
         Ok(())
     }
 

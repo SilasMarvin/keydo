@@ -4,7 +4,7 @@ members = ["crates/*"]
 exclude = ["example_config", "plugins/keydo_command_palette", "plugins/keydo_finder", "plugins/keydo_core_actions", "plugins/simple_movement", "plugins/status_bar"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.0.1"
 edition = "2024"
 
 [workspace.dependencies]

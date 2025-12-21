@@ -30,11 +30,11 @@ pub trait ExecutionContext {
     fn action_registry(&self) -> &ActionRegistry;
 
     // ---- Events ----
-    fn fire<E: KeydoEvent>(&mut self, payload: E::Payload)
+    fn dispatch_event<E: KeydoEvent>(&mut self, payload: E::Payload)
     where
         E::Payload: Send + Sync + 'static,
     {
-        self.dispatch_bus().fire::<E>(payload);
+        self.dispatch_bus().dispatch_event::<E>(payload);
     }
 
     // ---- Actions ----
@@ -76,7 +76,7 @@ pub trait ExecutionContext {
             registry.get(&action_id).with_context(|| format!("Unknown action id: {}", A::ID))?;
         let dispatch = pick_dispatch(registered.kind(), registered.dispatch, dispatch)?;
 
-        self.dispatch_bus().send_action(ActionInvocation {
+        self.dispatch_bus().dispatch_action(ActionInvocation {
             action: action_id,
             params: ParamsSource::Static(std::sync::Arc::new(params)),
             dispatch,
@@ -103,7 +103,7 @@ pub trait ExecutionContext {
             .with_context(|| format!("Action {id_str} resolved to missing registration"))?;
         let dispatch = pick_dispatch(registered.kind(), registered.dispatch, dispatch)?;
 
-        self.dispatch_bus().send_action(ActionInvocation {
+        self.dispatch_bus().dispatch_action(ActionInvocation {
             action: id,
             params: ParamsSource::Unit,
             dispatch,
@@ -129,7 +129,7 @@ pub trait ExecutionContext {
             .get(&inv.action)
             .with_context(|| format!("Action {:?} missing registration", inv.action))?;
         inv.dispatch = pick_dispatch(registered.kind(), registered.dispatch, dispatch)?;
-        self.dispatch_bus().send_action(inv);
+        self.dispatch_bus().dispatch_action(inv);
         Ok(())
     }
 }

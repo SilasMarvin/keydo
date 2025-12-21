@@ -30,22 +30,15 @@ impl DispatchBus {
         self.window_id
     }
 
-    pub fn fire<E: KeydoEvent>(&self, payload: E::Payload)
+    pub fn dispatch_event<E: KeydoEvent>(&self, payload: E::Payload)
     where
         E::Payload: Send + Sync + 'static,
     {
-        self.dispatch(DispatchMessage::Event(Event {
-            event_type: std::any::TypeId::of::<E>(),
-            payload: Box::new(payload),
-        }));
+        self.dispatch(DispatchMessage::Event(Event::new::<E>(payload)));
     }
 
-    pub fn send_action(&self, invocation: ActionInvocation) {
+    pub fn dispatch_action(&self, invocation: ActionInvocation) {
         self.dispatch(DispatchMessage::Action(invocation));
-    }
-
-    pub fn send_event(&self, event: Event) {
-        self.dispatch(DispatchMessage::Event(event));
     }
 
     fn dispatch(&self, message: DispatchMessage) {

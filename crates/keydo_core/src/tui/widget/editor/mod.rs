@@ -7,6 +7,7 @@ use ratatui::layout::Rect;
 use ropey::RopeSlice;
 use unicode_width::UnicodeWidthChar;
 
+use crate::dispatch::DispatchBus;
 use crate::graphemes::Grapheme;
 use crate::input::apply_transaction;
 use crate::mode::ModeId;
@@ -24,6 +25,7 @@ use crate::tui::widget::editor::movement::MovementOutcome;
 
 pub mod builtin_movements;
 pub mod movement;
+pub mod save;
 pub mod utils;
 
 pub struct NoopEditorMovementFactory;
@@ -81,6 +83,10 @@ impl Editor {
             },
             selection: Selection::point(0),
         }
+    }
+
+    pub fn save_buffer(&self, dispatch: DispatchBus) {
+        save::save_buffer(Arc::clone(&self.buffer), dispatch);
     }
 
     fn cursor_char(&self, doc: RopeSlice<'_>) -> usize {

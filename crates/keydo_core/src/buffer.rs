@@ -30,6 +30,12 @@ impl KeydoEvent for ChangedActiveBuffer {
     type Payload = BufferId;
 }
 
+pub struct SavedBuffer;
+
+impl KeydoEvent for SavedBuffer {
+    type Payload = BufferId;
+}
+
 #[derive(Debug, Snafu)]
 pub enum BufferError {
     #[snafu(display("Error reading file: {url:?} - {source:?}"))]

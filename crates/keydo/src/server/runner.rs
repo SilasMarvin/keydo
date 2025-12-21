@@ -172,7 +172,7 @@ impl ServerRunner {
         let window_id = window.id;
 
         self.windows.insert(window_id, WindowState { window, pending_keys: Vec::new(), client });
-        self.dispatch_bus(window_id).fire::<WindowOpened>(window_id);
+        self.dispatch_bus(window_id).dispatch_event::<WindowOpened>(window_id);
 
         InitReply { response: ServerResponse::Ok(()), window_id: Some(window_id) }
     }
@@ -224,7 +224,7 @@ impl ServerRunner {
         let buffer_arc = Arc::new(RwLock::new(buffer));
         self.buffers.insert(buffer_id, Arc::clone(&buffer_arc));
 
-        dispatch.fire::<OpenedBuffer>(buffer_id);
+        dispatch.dispatch_event::<OpenedBuffer>(buffer_id);
 
         let window_state =
             self.windows.get_mut(&window_id).ok_or(HandlerError::UnknownWindow { window_id })?;
@@ -260,7 +260,7 @@ impl ServerRunner {
                 Ok(active) => active,
                 Err(err) => {
                     tracing::error!("No focused widget while handling term event: {err:#}");
-                    dispatch.fire::<TerminalEvent>(term_event);
+                    dispatch.dispatch_event::<TerminalEvent>(term_event);
                     return Ok(());
                 }
             };
@@ -271,19 +271,19 @@ impl ServerRunner {
             match trie.r#match(&window_state.pending_keys) {
                 KeymapMatch::NoMatch => {
                     window_state.pending_keys.clear();
-                    dispatch.fire::<TerminalEvent>(term_event);
+                    dispatch.dispatch_event::<TerminalEvent>(term_event);
                 }
                 KeymapMatch::Prefix => {}
                 KeymapMatch::Exact { invocation } | KeymapMatch::ExactAndPrefix { invocation } => {
                     window_state.pending_keys.clear();
-                    dispatch.send_action(invocation.clone());
+                    dispatch.dispatch_action(invocation.clone());
                 }
             }
 
             return Ok(());
         }
 
-        dispatch.fire::<TerminalEvent>(term_event);
+        dispatch.dispatch_event::<TerminalEvent>(term_event);
         Ok(())
     }
 

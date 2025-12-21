@@ -1392,7 +1392,7 @@ dependencies = [
 
 [[package]]
 name = "keydo"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "ahash",
  "anyhow",
@@ -1417,7 +1417,7 @@ dependencies = [
 
 [[package]]
 name = "keydo_core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "ahash",
  "anyhow",
@@ -1438,6 +1438,7 @@ dependencies = [
  "smartstring",
  "snafu",
  "tantivy",
+ "tempfile",
  "tokio",
  "tracing",
  "tree-sitter",
@@ -1449,7 +1450,7 @@ dependencies = [
 
 [[package]]
 name = "keydo_server_common"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "crossterm 0.29.0",
  "keydo_core",
@@ -1461,7 +1462,7 @@ dependencies = [
 
 [[package]]
 name = "keydo_stdx"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "regex-cursor",
