@@ -7,6 +7,7 @@ use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
 use crossterm::event::KeyModifiers;
 use snafu::Snafu;
+use tracing::warn;
 
 use crate::Tendril;
 use crate::action::ActionId;
@@ -35,6 +36,12 @@ pub struct KeyChord {
     pub modifiers: KeyModifiers,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum KeySequenceToken {
+    Chord(KeyChord),
+    Leader,
+}
+
 impl KeyChord {
     pub fn from_key_event(event: KeyEvent) -> Option<Self> {
         match event.kind {
@@ -51,43 +58,69 @@ impl From<KeyEvent> for KeyChord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeySequence(pub Vec<KeyChord>);
+pub struct KeySequence(pub Vec<KeySequenceToken>);
 
 impl KeySequence {
     pub fn new(chords: impl Into<Vec<KeyChord>>) -> Self {
-        Self(chords.into())
+        Self(chords.into().into_iter().map(KeySequenceToken::Chord).collect())
     }
 
     pub fn parse(input: &str) -> Result<Self, ParseKeySequenceError> {
         let mut chords = Vec::new();
         for token in input.split_whitespace() {
-            chords.push(parse_key_chord(token)?);
+            if token == "Leader" {
+                chords.push(KeySequenceToken::Leader);
+            } else {
+                chords.push(KeySequenceToken::Chord(parse_key_chord(token)?));
+            }
         }
         Ok(Self(chords))
+    }
+
+    pub fn chords_only(&self) -> Option<Vec<KeyChord>> {
+        let mut chords = Vec::new();
+        for token in &self.0 {
+            match token {
+                KeySequenceToken::Chord(chord) => chords.push(chord.clone()),
+                KeySequenceToken::Leader => return None,
+            }
+        }
+        Some(chords)
+    }
+
+    pub fn expand_with_leader(&self, leader: &[KeyChord]) -> Vec<KeyChord> {
+        let mut expanded = Vec::new();
+        for token in &self.0 {
+            match token {
+                KeySequenceToken::Chord(chord) => expanded.push(chord.clone()),
+                KeySequenceToken::Leader => expanded.extend_from_slice(leader),
+            }
+        }
+        expanded
     }
 }
 
 impl From<KeyChord> for KeySequence {
     fn from(value: KeyChord) -> Self {
-        Self(vec![value])
+        Self(vec![KeySequenceToken::Chord(value)])
     }
 }
 
 impl From<Vec<KeyChord>> for KeySequence {
     fn from(value: Vec<KeyChord>) -> Self {
-        Self(value)
+        Self(value.into_iter().map(KeySequenceToken::Chord).collect())
     }
 }
 
 impl From<&[KeyChord]> for KeySequence {
     fn from(value: &[KeyChord]) -> Self {
-        Self(value.to_vec())
+        Self(value.iter().cloned().map(KeySequenceToken::Chord).collect())
     }
 }
 
 impl<const N: usize> From<[KeyChord; N]> for KeySequence {
     fn from(value: [KeyChord; N]) -> Self {
-        Self(value.to_vec())
+        Self(value.into_iter().map(KeySequenceToken::Chord).collect())
     }
 }
 
@@ -109,62 +142,115 @@ pub enum ParseKeySequenceError {
     InvalidFunctionKey { token: String },
 }
 
+// Some control-key chords are collapsed by terminals into non-modified key codes, which makes
+// them effectively unbindable (or indistinguishable from another key). Keep this list small and
+// warn early so users are not surprised when a binding never fires.
+pub fn dangerous_chord_reason(chord: &KeyChord) -> Option<&'static str> {
+    if !chord.modifiers.contains(KeyModifiers::CONTROL) {
+        return None;
+    }
+
+    match chord.code {
+        KeyCode::Char('j') | KeyCode::Char('J') => Some("Ctrl+J is often normalized to Enter."),
+        KeyCode::Char('m') | KeyCode::Char('M') => Some("Ctrl+M is often normalized to Enter."),
+        KeyCode::Char('i') | KeyCode::Char('I') => Some("Ctrl+I is often normalized to Tab."),
+        KeyCode::Char('h') | KeyCode::Char('H') => Some("Ctrl+H is often normalized to Backspace."),
+        KeyCode::Char('[') => Some("Ctrl+[ is often normalized to Esc."),
+        KeyCode::Char(' ') => Some("Ctrl+Space is often normalized to NUL."),
+        KeyCode::Char('?') => Some("Ctrl+? is often normalized to Delete."),
+        _ => None,
+    }
+}
+
+pub fn default_leader_sequence() -> KeySequence {
+    KeySequence::from(KeyChord { code: KeyCode::Char('k'), modifiers: KeyModifiers::CONTROL })
+}
+
 fn parse_key_chord(token: &str) -> Result<KeyChord, ParseKeySequenceError> {
     let mut modifiers = KeyModifiers::empty();
     let mut parts = token.split('+').peekable();
 
     let mut key_part: Option<&str> = None;
     while let Some(part) = parts.next() {
+        let part = part.trim();
+        if part.is_empty() {
+            return Err(ParseKeySequenceError::InvalidChord { token: token.to_string() });
+        }
         if parts.peek().is_none() {
             key_part = Some(part);
             break;
         }
 
-        match part.to_ascii_lowercase().as_str() {
-            "c" | "ctrl" | "control" => modifiers |= KeyModifiers::CONTROL,
-            "a" | "alt" => modifiers |= KeyModifiers::ALT,
-            "s" | "shift" => modifiers |= KeyModifiers::SHIFT,
+        let modifier = match part {
+            "Ctrl" => KeyModifiers::CONTROL,
+            "Alt" => KeyModifiers::ALT,
+            "Shift" => KeyModifiers::SHIFT,
+            "Super" => KeyModifiers::SUPER,
+            "Hyper" => KeyModifiers::HYPER,
+            "Meta" => KeyModifiers::META,
             _ => return Err(ParseKeySequenceError::InvalidChord { token: token.to_string() }),
+        };
+
+        if modifiers.contains(modifier) {
+            return Err(ParseKeySequenceError::InvalidChord { token: token.to_string() });
         }
+        modifiers |= modifier;
     }
 
     let Some(key_part) = key_part else {
         return Err(ParseKeySequenceError::InvalidChord { token: token.to_string() });
     };
+    if key_part.trim().is_empty() {
+        return Err(ParseKeySequenceError::InvalidChord { token: token.to_string() });
+    }
 
     let code = parse_key_code(key_part)?;
+    if matches!(code, KeyCode::Char(_)) && modifiers.contains(KeyModifiers::SHIFT) {
+        return Err(ParseKeySequenceError::InvalidChord { token: token.to_string() });
+    }
     Ok(KeyChord { code, modifiers })
 }
 
-// TODO: Review, finalize and add testing for this
 fn parse_key_code(token: &str) -> Result<KeyCode, ParseKeySequenceError> {
     let normalized = token.trim();
-    let lower = normalized.to_ascii_lowercase();
+    if normalized.is_empty() {
+        return Err(ParseKeySequenceError::InvalidKey { token: token.to_string() });
+    }
 
-    let code = match lower.as_str() {
-        "enter" | "return" => KeyCode::Enter,
-        "esc" | "escape" => KeyCode::Esc,
-        "tab" => KeyCode::Tab,
-        "backtab" => KeyCode::BackTab,
-        "backspace" | "bs" => KeyCode::Backspace,
-        "delete" | "del" => KeyCode::Delete,
-        "insert" | "ins" => KeyCode::Insert,
-        "home" => KeyCode::Home,
-        "end" => KeyCode::End,
-        "pageup" | "pgup" => KeyCode::PageUp,
-        "pagedown" | "pgdown" | "pgdn" => KeyCode::PageDown,
-        "left" => KeyCode::Left,
-        "right" => KeyCode::Right,
-        "up" => KeyCode::Up,
-        "down" => KeyCode::Down,
-        "space" => KeyCode::Char(' '),
-        _ if lower.starts_with('f') && lower.len() > 1 => {
-            let n = lower[1..].parse::<u8>().map_err(|_| {
-                ParseKeySequenceError::InvalidFunctionKey { token: token.to_string() }
-            })?;
-            KeyCode::F(n)
-        }
+    let code = match normalized {
+        "Enter" => KeyCode::Enter,
+        "Esc" => KeyCode::Esc,
+        "Tab" => KeyCode::Tab,
+        "Backspace" => KeyCode::Backspace,
+        "Delete" => KeyCode::Delete,
+        "Insert" => KeyCode::Insert,
+        "Home" => KeyCode::Home,
+        "End" => KeyCode::End,
+        "PageUp" => KeyCode::PageUp,
+        "PageDown" => KeyCode::PageDown,
+        "Left" => KeyCode::Left,
+        "Right" => KeyCode::Right,
+        "Up" => KeyCode::Up,
+        "Down" => KeyCode::Down,
+        "Space" => KeyCode::Char(' '),
         _ => {
+            if let Some(rest) = normalized.strip_prefix('F') {
+                if rest.is_empty() {
+                    return Err(ParseKeySequenceError::InvalidFunctionKey {
+                        token: token.to_string(),
+                    });
+                }
+                let n = rest.parse::<u8>().map_err(|_| {
+                    ParseKeySequenceError::InvalidFunctionKey { token: token.to_string() }
+                })?;
+                if !(1..=24).contains(&n) {
+                    return Err(ParseKeySequenceError::InvalidFunctionKey {
+                        token: token.to_string(),
+                    });
+                }
+                return Ok(KeyCode::F(n));
+            }
+
             let mut chars = normalized.chars();
             let Some(ch) = chars.next() else {
                 return Err(ParseKeySequenceError::InvalidKey { token: token.to_string() });
@@ -178,7 +264,6 @@ fn parse_key_code(token: &str) -> Result<KeyCode, ParseKeySequenceError> {
 
     Ok(code)
 }
-
 #[derive(Debug, Clone)]
 pub struct Binding {
     pub mode: ModeId,
@@ -308,10 +393,10 @@ pub enum KeymapMatch<'a> {
     ExactAndPrefix { invocation: &'a ActionInvocation },
 }
 
-#[derive(Default)]
 pub struct KeymapRegistry {
     next_ordinal: u64,
     layers: Vec<KeymapLayer>,
+    leader: Vec<KeyChord>,
 }
 
 impl KeymapRegistry {
@@ -330,6 +415,21 @@ impl KeymapRegistry {
         &self.layers
     }
 
+    pub fn set_leader(&mut self, leader: KeySequence) {
+        let Some(chords) = leader.chords_only() else {
+            warn!("Leader sequence cannot include the Leader token; keeping existing leader.");
+            return;
+        };
+
+        for chord in &chords {
+            if let Some(reason) = dangerous_chord_reason(chord) {
+                warn!(chord = ?chord, "{reason}");
+            }
+        }
+
+        self.leader = chords;
+    }
+
     pub fn build_trie_for_mode(&self, widget_type: std::any::TypeId, mode: &ModeId) -> KeymapTrie {
         let mut layers: Vec<&KeymapLayer> = self
             .layers
@@ -346,10 +446,20 @@ impl KeymapRegistry {
                 if &binding.mode != mode || binding.widget_type != widget_type {
                     continue;
                 }
-                trie.insert(&binding.sequence.0, binding.invocation.clone());
+                let sequence = binding.sequence.expand_with_leader(&self.leader);
+                trie.insert(&sequence, binding.invocation.clone());
             }
         }
         trie
+    }
+}
+
+impl Default for KeymapRegistry {
+    fn default() -> Self {
+        let leader = default_leader_sequence()
+            .chords_only()
+            .expect("default leader sequence has no Leader token");
+        Self { next_ordinal: 0, layers: Vec::new(), leader }
     }
 }
 
@@ -532,6 +642,12 @@ fn binding_precedence_cmp(a: &KeymapLayer, b: &KeymapLayer) -> Ordering {
 }
 
 #[derive(Default)]
+struct TrieNode {
+    invocation: Option<ActionInvocation>,
+    children: AHashMap<KeyChord, TrieNode>,
+}
+
+#[derive(Default)]
 pub struct KeymapTrie {
     root: TrieNode,
 }
@@ -564,8 +680,113 @@ impl KeymapTrie {
     }
 }
 
-#[derive(Default)]
-struct TrieNode {
-    invocation: Option<ActionInvocation>,
-    children: AHashMap<KeyChord, TrieNode>,
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_key_chord_with_modifiers() {
+        let chord = parse_key_chord("Ctrl+Alt+Shift+Tab").expect("chord parses");
+        assert_eq!(chord.code, KeyCode::Tab);
+        assert!(chord.modifiers.contains(KeyModifiers::CONTROL));
+        assert!(chord.modifiers.contains(KeyModifiers::ALT));
+        assert!(chord.modifiers.contains(KeyModifiers::SHIFT));
+    }
+
+    #[test]
+    fn parse_key_chord_rejects_unknown_modifier() {
+        let err = parse_key_chord("Unknown+A").expect_err("reject unknown modifier");
+        assert!(matches!(err, ParseKeySequenceError::InvalidChord { .. }));
+    }
+
+    #[test]
+    fn parse_key_chord_rejects_duplicate_modifier() {
+        let err = parse_key_chord("Ctrl+Ctrl+A").expect_err("reject duplicate modifier");
+        assert!(matches!(err, ParseKeySequenceError::InvalidChord { .. }));
+    }
+
+    #[test]
+    fn parse_key_chord_rejects_shift_character() {
+        let err = parse_key_chord("Shift+K").expect_err("reject shift character");
+        assert!(matches!(err, ParseKeySequenceError::InvalidChord { .. }));
+    }
+
+    #[test]
+    fn parse_key_chord_allows_extended_modifiers() {
+        let chord = parse_key_chord("Ctrl+Super+Hyper+Meta+Tab").expect("chord parses");
+        assert_eq!(chord.code, KeyCode::Tab);
+        assert!(chord.modifiers.contains(KeyModifiers::CONTROL));
+        assert!(chord.modifiers.contains(KeyModifiers::SUPER));
+        assert!(chord.modifiers.contains(KeyModifiers::HYPER));
+        assert!(chord.modifiers.contains(KeyModifiers::META));
+    }
+
+    #[test]
+    fn parse_key_sequence_with_leader() {
+        let sequence = KeySequence::parse("Leader k").expect("sequence parses");
+        assert!(matches!(sequence.0[0], KeySequenceToken::Leader));
+        match &sequence.0[1] {
+            KeySequenceToken::Chord(chord) => {
+                assert_eq!(chord.code, KeyCode::Char('k'));
+                assert!(chord.modifiers.is_empty());
+            }
+            _ => panic!("expected chord token"),
+        }
+        assert!(sequence.chords_only().is_none());
+    }
+
+    #[test]
+    fn parse_key_code_special_keys() {
+        let cases = [
+            ("Enter", KeyCode::Enter),
+            ("Esc", KeyCode::Esc),
+            ("Tab", KeyCode::Tab),
+            ("Backspace", KeyCode::Backspace),
+            ("Delete", KeyCode::Delete),
+            ("Insert", KeyCode::Insert),
+            ("Home", KeyCode::Home),
+            ("End", KeyCode::End),
+            ("PageUp", KeyCode::PageUp),
+            ("PageDown", KeyCode::PageDown),
+            ("Left", KeyCode::Left),
+            ("Right", KeyCode::Right),
+            ("Up", KeyCode::Up),
+            ("Down", KeyCode::Down),
+            ("Space", KeyCode::Char(' ')),
+        ];
+
+        for (input, expected) in cases {
+            let code = parse_key_code(input).expect("special key parses");
+            assert_eq!(code, expected);
+        }
+    }
+
+    #[test]
+    fn parse_key_code_function_keys() {
+        assert_eq!(parse_key_code("F1").unwrap(), KeyCode::F(1));
+        assert_eq!(parse_key_code("F24").unwrap(), KeyCode::F(24));
+        assert!(matches!(
+            parse_key_code("F0"),
+            Err(ParseKeySequenceError::InvalidFunctionKey { .. })
+        ));
+        assert!(matches!(
+            parse_key_code("F25"),
+            Err(ParseKeySequenceError::InvalidFunctionKey { .. })
+        ));
+        assert!(matches!(parse_key_code("f1"), Err(ParseKeySequenceError::InvalidKey { .. })));
+    }
+
+    #[test]
+    fn parse_key_code_rejects_aliases() {
+        assert!(matches!(parse_key_code("Escape"), Err(ParseKeySequenceError::InvalidKey { .. })));
+        assert!(matches!(parse_key_code("Return"), Err(ParseKeySequenceError::InvalidKey { .. })));
+        assert!(matches!(parse_key_code("PgUp"), Err(ParseKeySequenceError::InvalidKey { .. })));
+    }
+
+    #[test]
+    fn parse_key_code_single_character() {
+        assert_eq!(parse_key_code("a").unwrap(), KeyCode::Char('a'));
+        assert_eq!(parse_key_code("Z").unwrap(), KeyCode::Char('Z'));
+        assert!(matches!(parse_key_code("ab"), Err(ParseKeySequenceError::InvalidKey { .. })));
+    }
 }

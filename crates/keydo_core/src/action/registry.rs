@@ -5,6 +5,7 @@ use std::sync::Arc;
 use ahash::AHashMap;
 use shlex;
 use snafu::ensure;
+use tracing::warn;
 
 use crate::action::ActionParams;
 use crate::action::ActionParamsHelp;
@@ -25,7 +26,9 @@ use crate::action::metadata::ActionMetadata;
 use crate::action::metadata::parse_params_for_action;
 use crate::action::search::ActionSearch;
 use crate::action::search::ActionSearchResult;
+use crate::keymap::KeySequenceToken;
 use crate::keymap::KeymapRegistry;
+use crate::keymap::dangerous_chord_reason;
 use crate::mode::ModeId;
 
 pub struct WidgetActionRegistration {
@@ -280,6 +283,20 @@ impl ActionRegistry {
         //    inventory-driven registration macro, even if `WidgetActionIn<Mode>` is implemented.
         for layer in keymaps.layers() {
             for binding in &layer.bindings {
+                for token in &binding.sequence.0 {
+                    let KeySequenceToken::Chord(chord) = token else {
+                        continue;
+                    };
+                    if let Some(reason) = dangerous_chord_reason(chord) {
+                        warn!(
+                            layer = ?layer.id,
+                            action = ?binding.invocation.action,
+                            chord = ?chord,
+                            "{reason}"
+                        );
+                    }
+                }
+
                 let action_id = &binding.invocation.action;
                 if !self.actions.contains_key(action_id) {
                     return UnknownActionSnafu { action_id: *action_id }.fail();
@@ -309,6 +326,10 @@ impl ActionRegistry {
         Ok(())
     }
 }
+
+// Some control-key chords are collapsed by terminals into non-modified key codes, which makes
+// them effectively unbindable (or indistinguishable from another key). Keep this list small and
+// warn early so users are not surprised when a binding never fires.
 
 // TODO: Add a few more sanity tests here
 #[cfg(test)]

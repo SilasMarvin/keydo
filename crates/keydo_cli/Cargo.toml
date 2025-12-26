@@ -18,3 +18,4 @@ clap.workspace = true
 rand.workspace = true
 url.workspace = true
 ratatui.workspace = true
+tracing.workspace = true

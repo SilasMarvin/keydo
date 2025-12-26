@@ -2,6 +2,10 @@ use std::path::PathBuf;
 use std::path::{self};
 
 use clap::Parser;
+use crossterm::event::KeyboardEnhancementFlags;
+use crossterm::event::PopKeyboardEnhancementFlags;
+use crossterm::event::PushKeyboardEnhancementFlags;
+use crossterm::execute;
 use snafu::ResultExt;
 use snafu::Snafu;
 use url::Url;
@@ -74,9 +78,37 @@ async fn main() -> Result<(), Error> {
             None
         };
 
+        let _keyboard_guard = enable_keyboard_enhancements().ok();
         let terminal = ratatui::init();
         let res = run::run(args.server, files, terminal).await;
 
         Ok(res?)
     }
+}
+
+struct KeyboardEnhancementGuard;
+
+impl Drop for KeyboardEnhancementGuard {
+    fn drop(&mut self) {
+        let _ = execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
+    }
+}
+
+fn enable_keyboard_enhancements() -> Result<KeyboardEnhancementGuard, Error> {
+    // NOTE: I'm not going to pretend that I fully understand the kitty keyboard protocol entirely
+    // and what flags we want set here. I don't believe we actually use the info from
+    // `REPORT_ALTERNATE_KEYS`` but it may be useful for some during debugging so I'll leave it
+    // for now.
+    execute!(
+        std::io::stdout(),
+        PushKeyboardEnhancementFlags(
+            KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
+        )
+    )
+    .map_err(|source| Error::Generic {
+        message: "Failed to enable keyboard enhancement flags".to_string(),
+        source: Some(source.into()),
+    })?;
+    Ok(KeyboardEnhancementGuard)
 }

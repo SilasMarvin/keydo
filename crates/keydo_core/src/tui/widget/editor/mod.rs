@@ -166,7 +166,7 @@ impl FocusWidget for Editor {
         let buffer_guard = self.buffer.read();
         let rope = &buffer_guard.rope;
 
-        let tab_size = ctx.settings().editor.tab_size.max(1) as usize;
+        let tab_size = ctx.settings().editor.tab_width.max(1) as usize;
         let scrolloff = ctx.settings().editor.scrolloff as usize;
 
         let doc = rope.slice(..);
@@ -176,7 +176,7 @@ impl FocusWidget for Editor {
         let scroll = {
             let state = &mut self.state;
             state.last_area = Some(area);
-            state.tab_size = ctx.settings().editor.tab_size.max(1);
+            state.tab_size = ctx.settings().editor.tab_width.max(1);
             state.scrolloff = ctx.settings().editor.scrolloff;
             Self::enforce_scroll(
                 &mut state.scroll,

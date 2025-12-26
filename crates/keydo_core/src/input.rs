@@ -32,7 +32,7 @@ pub struct TextInsertConfig {
     /// Whether to insert a literal tab or spaces when Tab is pressed.
     pub indent_with_tabs: bool,
     /// Display width of a tab, and the number of spaces inserted when indent_with_tabs is false.
-    pub tab_size: u16,
+    pub tab_width: u16,
 }
 
 impl From<&EditorSettings> for TextInsertConfig {
@@ -40,7 +40,7 @@ impl From<&EditorSettings> for TextInsertConfig {
         Self {
             line_ending: NATIVE_LINE_ENDING,
             indent_with_tabs: settings.indent_with_tabs,
-            tab_size: settings.tab_size,
+            tab_width: settings.tab_width,
         }
     }
 }
@@ -84,7 +84,7 @@ impl TextIntent {
                 if insert.indent_with_tabs {
                     Tendril::from("\t")
                 } else {
-                    let tab_size = insert.tab_size.max(1) as usize;
+                    let tab_size = insert.tab_width.max(1) as usize;
                     Tendril::from(" ".repeat(tab_size))
                 },
             )),
@@ -321,7 +321,7 @@ mod tests {
         let settings = EditorSettings::default();
         let insert = TextInsertConfig {
             indent_with_tabs: false,
-            tab_size: 3,
+            tab_width: 3,
             ..TextInsertConfig::from(&settings)
         };
         let txn = TextIntent::Tab.to_transaction(&rope, &selection, insert).unwrap();

@@ -25,11 +25,13 @@ pub struct KeydoBuilder {
 
 impl KeydoBuilder {
     pub fn new(settings: GlobalSettings) -> Self {
+        let mut keymaps = KeymapRegistry::new();
+        keymaps.set_leader(settings.leader.clone());
         Self {
             plugins: Vec::new(),
             settings: Arc::new(settings),
             actions: ActionRegistryBuilder::new(),
-            keymaps: KeymapRegistry::new(),
+            keymaps,
         }
     }
 
