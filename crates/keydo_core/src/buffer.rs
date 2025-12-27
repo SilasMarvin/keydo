@@ -1,3 +1,5 @@
+use std::fs;
+use std::io;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -7,8 +9,6 @@ use ropey::Rope;
 use snafu::ResultExt;
 use snafu::Snafu;
 use snafu::location;
-use tokio::fs::{self};
-use tokio::io;
 use url::Url;
 
 use crate::event::KeydoEvent;
@@ -67,7 +67,7 @@ pub struct Buffer {
 }
 
 impl Buffer {
-    pub async fn new_from_url(url: Url) -> Result<Self, BufferError> {
+    pub fn new_from_url(url: Url) -> Result<Self, BufferError> {
         let id: u64 = rand::random();
 
         let path = url.to_file_path().map_err(|_| BufferError::ConvertingURLToFilePath {
@@ -75,7 +75,7 @@ impl Buffer {
             url: url.clone(),
         })?;
         // TODO: Optimize this read?
-        let (exists, rope) = match fs::read_to_string(path.clone()).await {
+        let (exists, rope) = match fs::read_to_string(path.clone()) {
             Ok(res) => (true, Rope::from_str(&res)),
             Err(e) => {
                 if matches!(e.kind(), io::ErrorKind::NotFound) {
@@ -89,7 +89,7 @@ impl Buffer {
         let line_ending = auto_detect_line_ending(&rope).unwrap_or(NATIVE_LINE_ENDING);
 
         let last_saved_time = if exists {
-            fs::metadata(path).await.ok().and_then(|meta| meta.modified().ok())
+            fs::metadata(path).ok().and_then(|meta| meta.modified().ok())
         } else {
             None
         };

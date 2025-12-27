@@ -8,8 +8,9 @@ usage() {
 run-local <config> [--server <id>] [-- <args...>]
 
 Behavior:
-  1) cargo run -p keydo_cli -- --install --config <config>
-  2) cargo run -p keydo_cli --release -- [--server <id>] <args...>
+  1) cargo install --path crates/keydo_cli
+  2) keydo_cli install --config <config>
+  3) keydo_cli run [--server <id>] <args...>
      If --server is provided, start keydo_user_instance --server <id> when needed
      and attach keydo_cli to that server.
 
@@ -75,7 +76,8 @@ cd "${REPO_ROOT}"
 export KEYDO_LOG=debug
 
 set -x
-cargo run --package keydo_cli -- --install --config "${CONFIG}"
+cargo install --path crates/keydo_cli
+keydo_cli install --config "${CONFIG}"
 
 if [[ -n "${SERVER_ID}" ]]; then
   SOCKET_DIR="${TMPDIR:-/tmp}"
@@ -106,7 +108,7 @@ PY
     done
   fi
 
-  cargo run --package keydo_cli --release -- --server "${SERVER_ID}" "${ARGS[@]}"
+  keydo_cli run --server "${SERVER_ID}" "${ARGS[@]}"
 else
-  cargo run --package keydo_cli --release -- "${ARGS[@]}"
+  keydo_cli run "${ARGS[@]}"
 fi

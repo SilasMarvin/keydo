@@ -2,6 +2,7 @@ use crate::action::ActionRegistry;
 use crate::buffer::BufferMap;
 use crate::context::ExecutionContext;
 use crate::dispatch::DispatchBus;
+use crate::server::ServerSnapshot;
 use crate::settings::GlobalSettings;
 use crate::window::ImmediateWindowOps;
 use crate::window::Window;
@@ -14,6 +15,7 @@ pub struct PluginExecutionContext<'a> {
     settings: &'a GlobalSettings,
     snapshot: WindowSnapshot,
     dispatch: DispatchBus,
+    server_snapshot: ServerSnapshot,
     window: &'a mut Window,
     action_registry: &'a ActionRegistry,
 }
@@ -25,9 +27,10 @@ impl<'a> PluginExecutionContext<'a> {
         settings: &'a GlobalSettings,
         dispatch: DispatchBus,
         action_registry: &'a ActionRegistry,
+        server_snapshot: ServerSnapshot,
     ) -> Self {
         let snapshot = WindowSnapshot::new(window);
-        Self { buffers, settings, snapshot, dispatch, window, action_registry }
+        Self { buffers, settings, snapshot, dispatch, server_snapshot, window, action_registry }
     }
 }
 
@@ -45,8 +48,12 @@ impl ExecutionContext for PluginExecutionContext<'_> {
         self.settings
     }
 
-    fn snapshot(&self) -> &WindowSnapshot {
+    fn window(&self) -> &WindowSnapshot {
         &self.snapshot
+    }
+
+    fn server(&self) -> &ServerSnapshot {
+        &self.server_snapshot
     }
 
     fn refresh_snapshot(&mut self) {

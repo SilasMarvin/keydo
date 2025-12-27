@@ -74,9 +74,17 @@ impl<T: Parser + Send + Sync + 'static> From<T> for ParsedActionParams<T> {
 
 impl<T: Parser + Send + Sync + 'static> ActionParams for ParsedActionParams<T> {
     fn parse(argv: &[String]) -> anyhow::Result<Self> {
-        T::try_parse_from(argv.iter())
-            .map(ParsedActionParams::new)
-            .map_err(|e| anyhow::anyhow!(e.to_string()))
+        let with_bin = std::iter::once("action".to_string()).chain(argv.iter().cloned());
+        match T::try_parse_from(with_bin) {
+            Ok(parsed) => Ok(ParsedActionParams::new(parsed)),
+            Err(first_err) => {
+                // Allow params structs using `#[command(no_binary_name = true)]`.
+                match T::try_parse_from(argv.iter().cloned()) {
+                    Ok(parsed) => Ok(ParsedActionParams::new(parsed)),
+                    Err(_) => Err(anyhow::anyhow!(first_err.to_string())),
+                }
+            }
+        }
     }
 
     fn help() -> ActionParamsHelp {

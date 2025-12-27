@@ -80,4 +80,22 @@ impl KeydoServer for KeydoServerHandle {
             Err(_) => ServerResponse::Err("Server runner dropped event reply".into()),
         }
     }
+
+    async fn dispatch_action_command_line(
+        self,
+        _: tarpc::context::Context,
+        window_id: WindowId,
+        command_line: String,
+    ) -> ServerResponse<()> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let msg = ServerMsg::DispatchActionCommandLine { window_id, command_line, reply: reply_tx };
+        if self.tx.send(msg).is_err() {
+            return ServerResponse::Err("Server runner unavailable".into());
+        }
+
+        match reply_rx.await {
+            Ok(reply) => reply,
+            Err(_) => ServerResponse::Err("Server runner dropped action command line reply".into()),
+        }
+    }
 }

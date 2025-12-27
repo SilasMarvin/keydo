@@ -23,6 +23,7 @@ use crate::event::Event;
 use crate::event::KeydoEvent;
 use crate::mode::ModeId;
 use crate::plugin::PluginResult;
+use crate::server::ServerSnapshot;
 use crate::settings::GlobalSettings;
 use crate::term::InputResult;
 use crate::term::TerminalEvent;
@@ -174,6 +175,7 @@ impl Window {
         settings: &GlobalSettings,
         dispatch: &DispatchBus,
         actions: &crate::action::ActionRegistry,
+        server_snapshot: ServerSnapshot,
     ) -> PluginResult {
         let snapshot = WindowSnapshot::new(self);
         let mut commands = Vec::new();
@@ -184,6 +186,7 @@ impl Window {
             settings,
             dispatch.clone(),
             actions,
+            server_snapshot,
         );
 
         if event.event_type == TypeId::of::<TerminalEvent>() {

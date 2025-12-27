@@ -21,10 +21,12 @@ pub struct KeydoBuilder {
     settings: Arc<GlobalSettings>,
     actions: ActionRegistryBuilder,
     keymaps: KeymapRegistry,
+    logging: keydo_core::server::LoggingInfo,
 }
 
 impl KeydoBuilder {
-    pub fn new(settings: GlobalSettings) -> Self {
+    pub fn new(settings: GlobalSettings, logging: crate::LoggingConfig) -> Self {
+        let logging = logging.install();
         let mut keymaps = KeymapRegistry::new();
         keymaps.set_leader(settings.leader.clone());
         Self {
@@ -32,6 +34,7 @@ impl KeydoBuilder {
             settings: Arc::new(settings),
             actions: ActionRegistryBuilder::new(),
             keymaps,
+            logging,
         }
     }
 
@@ -43,6 +46,7 @@ impl KeydoBuilder {
             settings: self.settings,
             actions: Arc::new(actions),
             keymaps: Arc::new(self.keymaps),
+            logging: self.logging,
         }
     }
 

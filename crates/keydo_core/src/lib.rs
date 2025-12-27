@@ -13,6 +13,7 @@ pub mod mode;
 pub mod movement;
 pub mod plugin;
 pub mod selection;
+pub mod server;
 pub mod settings;
 pub mod term;
 pub mod test;

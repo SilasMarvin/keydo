@@ -20,6 +20,8 @@ use tokio::sync::Notify;
 pub mod builder;
 mod server;
 
+use keydo_core::server::LoggingInfo;
+use keydo_core::server::ServerSnapshot;
 use snafu::prelude::*;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::FmtSubscriber;
@@ -62,19 +64,56 @@ pub enum Error {
 
 pub type KeydoResult<T> = Result<T, Error>;
 
-pub fn init_logging() {
-    let mut filter = EnvFilter::from_env("KEYDO_LOG");
-    let tarpc_directive: Directive = "tarpc=warn".parse().expect("valid tarpc directive");
-    let tantivy_directive: Directive = "tantivy=warn".parse().expect("valid tantivy directive");
-    filter = filter.add_directive(tarpc_directive).add_directive(tantivy_directive);
-    let builder = FmtSubscriber::builder().with_env_filter(filter);
+#[derive(Debug, Clone)]
+pub struct LoggingConfig {
+    pub path: PathBuf,
+    pub filter: String,
+}
 
-    // TODO: Get the log file
-    let file = fs::File::create("log.txt").unwrap();
-    let builder = builder.with_writer(file);
+impl LoggingConfig {
+    pub fn from_env() -> Self {
+        let filter = std::env::var("KEYDO_LOG").unwrap_or_else(|_| "info".to_string());
+        let path = std::env::var("KEYDO_LOG_PATH")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("log.txt"));
+        Self { path, filter }
+    }
 
-    if let Err(e) = builder.try_init() {
-        eprintln!("Failed to install global tracing subscriber: {e:?}");
+    pub fn install(&self) -> LoggingInfo {
+        let (mut filter, used_filter) = match EnvFilter::try_new(&self.filter) {
+            Ok(filter) => (filter, self.filter.clone()),
+            Err(err) => {
+                eprintln!(
+                    "Invalid KEYDO_LOG filter {:?}: {err:?}. Falling back to info.",
+                    self.filter
+                );
+                (EnvFilter::new("info"), "info".to_string())
+            }
+        };
+        let tarpc_directive: Directive = "tarpc=warn".parse().expect("valid tarpc directive");
+        let tantivy_directive: Directive = "tantivy=warn".parse().expect("valid tantivy directive");
+        filter = filter.add_directive(tarpc_directive).add_directive(tantivy_directive);
+        let builder = FmtSubscriber::builder().with_env_filter(filter).with_ansi(false);
+
+        if let Some(parent) = self.path.parent() {
+            if let Err(err) = fs::create_dir_all(parent) {
+                eprintln!("Failed to create log directory {:?}: {err:?}", parent);
+            }
+        }
+
+        match fs::File::create(&self.path) {
+            Ok(file) => {
+                let builder = builder.with_writer(file);
+                if let Err(err) = builder.try_init() {
+                    eprintln!("Failed to install global tracing subscriber: {err:?}");
+                }
+            }
+            Err(err) => {
+                eprintln!("Failed to create log file {:?}: {err:?}", self.path);
+            }
+        }
+
+        LoggingInfo::new(self.path.clone(), used_filter)
     }
 }
 
@@ -112,11 +151,12 @@ pub struct Keydo {
     settings: Arc<GlobalSettings>,
     actions: Arc<keydo_core::action::ActionRegistry>,
     keymaps: Arc<keydo_core::keymap::KeymapRegistry>,
+    logging: LoggingInfo,
 }
 
 impl Keydo {
-    pub fn builder(settings: GlobalSettings) -> KeydoBuilder {
-        KeydoBuilder::new(settings)
+    pub fn builder(settings: GlobalSettings, logging: LoggingConfig) -> KeydoBuilder {
+        KeydoBuilder::new(settings, logging)
     }
 
     pub async fn run(self) -> Result<(), Error> {
@@ -131,6 +171,7 @@ impl Keydo {
             self.settings,
             self.actions,
             self.keymaps,
+            ServerSnapshot::new(args.server, self.logging),
             dispatch_sink,
         );
         tokio::spawn(runner.run(runner_rx));

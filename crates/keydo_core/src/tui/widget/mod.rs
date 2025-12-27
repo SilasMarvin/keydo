@@ -11,6 +11,7 @@ use crate::context::ExecutionContext;
 use crate::dispatch::DispatchBus;
 use crate::mode::ModeId;
 use crate::mode::NonEmptyModeStack;
+use crate::server::ServerSnapshot;
 use crate::settings::GlobalSettings;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
@@ -35,6 +36,7 @@ pub struct InputContext<'a> {
     dispatch: DispatchBus,
     settings: &'a GlobalSettings,
     action_registry: &'a ActionRegistry,
+    server_snapshot: ServerSnapshot,
 }
 
 impl<'a> InputContext<'a> {
@@ -45,8 +47,9 @@ impl<'a> InputContext<'a> {
         settings: &'a GlobalSettings,
         dispatch: DispatchBus,
         action_registry: &'a ActionRegistry,
+        server_snapshot: ServerSnapshot,
     ) -> Self {
-        Self { buffers, snapshot, commands, settings, dispatch, action_registry }
+        Self { buffers, snapshot, commands, settings, dispatch, action_registry, server_snapshot }
     }
 }
 
@@ -64,8 +67,12 @@ impl ExecutionContext for InputContext<'_> {
         self.settings
     }
 
-    fn snapshot(&self) -> &WindowSnapshot {
+    fn window(&self) -> &WindowSnapshot {
         &self.snapshot
+    }
+
+    fn server(&self) -> &ServerSnapshot {
+        &self.server_snapshot
     }
 
     fn refresh_snapshot(&mut self) {

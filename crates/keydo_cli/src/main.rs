@@ -32,16 +32,33 @@ enum Error {
 #[derive(Parser, Debug)]
 #[command(version, about)]
 struct Args {
-    files: Option<Vec<PathBuf>>,
+    #[command(subcommand)]
+    command: Command,
+}
 
-    #[arg(short, long)]
-    config: Option<PathBuf>,
+// TODO: Make run the default command?
+#[derive(Parser, Debug)]
+enum Command {
+    Run {
+        files: Option<Vec<PathBuf>>,
 
-    #[arg(short, long)]
-    install: bool,
+        #[arg(short, long)]
+        server: Option<u32>,
+    },
+    Install {
+        #[arg(short, long)]
+        config: PathBuf,
+    },
+    Action {
+        #[arg(short, long)]
+        server: u32,
 
-    #[arg(short, long)]
-    server: Option<u32>,
+        #[arg(short, long)]
+        window: u64,
+
+        #[arg(short, long, value_name = "COMMAND")]
+        command: String,
+    },
 }
 
 #[tokio::main]
@@ -49,40 +66,46 @@ struct Args {
 async fn main() -> Result<(), Error> {
     let args = Args::parse();
 
-    if args.install {
-        let path = args.config.unwrap();
-        Ok(install::install(&path)?)
-    } else {
-        let files = if let Some(files) = args.files {
-            let absolute_files = files
-                .into_iter()
-                .map(|val| {
-                    path::absolute(&val).with_whatever_context(|_| {
-                        format!("Error creating absolute path for: {val:?}")
+    match args.command {
+        Command::Install { config } => Ok(install::install(&config)?),
+        Command::Run { files, server } => {
+            let files = if let Some(files) = files {
+                let absolute_files = files
+                    .into_iter()
+                    .map(|val| {
+                        path::absolute(&val).with_whatever_context(|_| {
+                            format!("Error creating absolute path for: {val:?}")
+                        })
                     })
-                })
-                .collect::<Result<Vec<_>, Error>>()?;
+                    .collect::<Result<Vec<_>, Error>>()?;
 
-            let urls = absolute_files
-                .into_iter()
-                .map(|af| {
-                    Url::from_file_path(&af).map_err(|_| Error::Generic {
-                        message: format!("Error creating url from path: {af:?}"),
-                        source: None,
+                let urls = absolute_files
+                    .into_iter()
+                    .map(|af| {
+                        Url::from_file_path(&af).map_err(|_| Error::Generic {
+                            message: format!("Error creating url from path: {af:?}"),
+                            source: None,
+                        })
                     })
-                })
-                .collect::<Result<Vec<_>, Error>>()?;
+                    .collect::<Result<Vec<_>, Error>>()?;
 
-            Some(urls)
-        } else {
-            None
-        };
+                Some(urls)
+            } else {
+                None
+            };
 
-        let _keyboard_guard = enable_keyboard_enhancements().ok();
-        let terminal = ratatui::init();
-        let res = run::run(args.server, files, terminal).await;
+            // TODO: Maybe see if Terminal::new or Terminal::with_options that ratatui exposes will
+            // allow setting the KeyboardEnhancementFlags
+            let _keyboard_guard = enable_keyboard_enhancements().ok();
+            let terminal = ratatui::init();
+            let res = run::run(server, files, terminal).await;
 
-        Ok(res?)
+            Ok(res?)
+        }
+        Command::Action { server, window, command } => {
+            // TODO: Add a dispatch override flag when we decide how to expose it.
+            Ok(run::dispatch_action_command_line(server, window, command).await?)
+        }
     }
 }
 

@@ -19,6 +19,7 @@ use crate::context::ExecutionContext;
 use crate::dispatch::DispatchBus;
 use crate::mode::Mode;
 use crate::mode::ModeId;
+use crate::server::ServerSnapshot;
 use crate::window::WindowSnapshot;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -321,6 +322,7 @@ pub struct KeybindExecutionContext<'a> {
     dispatch: DispatchBus,
     action_registry: &'a ActionRegistry,
     window: &'a mut crate::window::Window,
+    server_snapshot: ServerSnapshot,
 }
 
 impl<'a> KeybindExecutionContext<'a> {
@@ -330,9 +332,10 @@ impl<'a> KeybindExecutionContext<'a> {
         settings: &'a crate::settings::GlobalSettings,
         dispatch: DispatchBus,
         action_registry: &'a ActionRegistry,
+        server_snapshot: ServerSnapshot,
     ) -> Self {
         let snapshot = WindowSnapshot::new(window);
-        Self { buffers, settings, snapshot, dispatch, action_registry, window }
+        Self { buffers, settings, snapshot, dispatch, action_registry, window, server_snapshot }
     }
 }
 
@@ -350,8 +353,12 @@ impl ExecutionContext for KeybindExecutionContext<'_> {
         self.settings
     }
 
-    fn snapshot(&self) -> &WindowSnapshot {
+    fn window(&self) -> &WindowSnapshot {
         &self.snapshot
+    }
+
+    fn server(&self) -> &ServerSnapshot {
+        &self.server_snapshot
     }
 
     fn refresh_snapshot(&mut self) {

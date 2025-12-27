@@ -5,10 +5,9 @@ use ahash::AHashMap;
 use crossterm::event::Event as CrosstermEvent;
 use keydo_core::action::ActionInvocation;
 use keydo_core::action::ActionRegistry;
-use keydo_core::buffer::Buffer;
 use keydo_core::buffer::BufferError;
 use keydo_core::buffer::BufferMap;
-use keydo_core::buffer::OpenedBuffer;
+use keydo_core::context::ExecutionContext;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::dispatch::DispatchMessage;
 use keydo_core::dispatch::DispatchSink;
@@ -20,6 +19,7 @@ use keydo_core::keymap::KeymapRegistry;
 use keydo_core::mode::ModeId;
 use keydo_core::plugin::RunnablePlugin;
 use keydo_core::plugin::context::PluginExecutionContext;
+use keydo_core::server::ServerSnapshot;
 use keydo_core::settings::GlobalSettings;
 use keydo_core::term::TerminalEvent;
 use keydo_core::tui::widget::FocusRenderContext;
@@ -35,7 +35,6 @@ use keydo_server_common::ClientEvent;
 use keydo_server_common::KeydoClientClient;
 use keydo_server_common::RenderResult;
 use keydo_server_common::ServerResponse;
-use parking_lot::RwLock;
 use snafu::Snafu;
 use tarpc::client;
 use tarpc::context;
@@ -63,6 +62,7 @@ pub enum HandlerError {
     },
 }
 
+// TODO: Remove this entirely have the handle_init return a ServerResponse<WindowId>
 pub struct InitReply {
     pub response: ServerResponse<()>,
     pub window_id: Option<WindowId>,
@@ -78,6 +78,11 @@ pub enum ServerMsg {
     ClientEvent {
         window_id: WindowId,
         event: ClientEvent,
+        reply: oneshot::Sender<ServerResponse<()>>,
+    },
+    DispatchActionCommandLine {
+        window_id: WindowId,
+        command_line: String,
         reply: oneshot::Sender<ServerResponse<()>>,
     },
     Dispatch {
@@ -98,6 +103,7 @@ pub struct ServerRunner {
     settings: Arc<GlobalSettings>,
     actions: Arc<ActionRegistry>,
     keymaps: Arc<KeymapRegistry>,
+    server_snapshot: ServerSnapshot,
     windows: AHashMap<WindowId, WindowState>,
     dispatch_sink: Arc<dyn DispatchSink>,
 }
@@ -108,6 +114,7 @@ impl ServerRunner {
         settings: Arc<GlobalSettings>,
         actions: Arc<ActionRegistry>,
         keymaps: Arc<KeymapRegistry>,
+        server_snapshot: ServerSnapshot,
         dispatch_sink: Arc<dyn DispatchSink>,
     ) -> Self {
         Self {
@@ -116,6 +123,7 @@ impl ServerRunner {
             settings,
             actions,
             keymaps,
+            server_snapshot,
             windows: AHashMap::new(),
             dispatch_sink,
         }
@@ -139,6 +147,13 @@ impl ServerRunner {
                     let span = tracing::info_span!("server_client_event", window_id = window_id);
                     let _guard = span.enter();
                     let response = self.handle_client_event(window_id, event).await;
+                    let _ = reply.send(response);
+                }
+                ServerMsg::DispatchActionCommandLine { window_id, command_line, reply } => {
+                    let span =
+                        tracing::info_span!("server_action_command_line", window_id = window_id);
+                    let _guard = span.enter();
+                    let response = self.handle_action_command_line(window_id, &command_line).await;
                     let _ = reply.send(response);
                 }
                 ServerMsg::Dispatch { window_id, message } => {
@@ -183,7 +198,7 @@ impl ServerRunner {
         event: ClientEvent,
     ) -> ServerResponse<()> {
         if let Err(err) = match event {
-            ClientEvent::Open(url) => self.handle_open(window_id, url).await,
+            ClientEvent::Open(url) => self.handle_open(window_id, url),
             ClientEvent::Term(term_event) => self.handle_term(window_id, term_event),
         } {
             return ServerResponse::Err(err.to_string());
@@ -195,11 +210,43 @@ impl ServerRunner {
         }
     }
 
+    async fn handle_action_command_line(
+        &mut self,
+        window_id: WindowId,
+        command_line: &str,
+    ) -> ServerResponse<()> {
+        tracing::info!("Dispatching action command line for window {window_id}: {command_line}");
+        let invocation = match self.actions.parse_command_line(command_line) {
+            Ok(invocation) => invocation,
+            Err(err) => return ServerResponse::Err(err.to_string()),
+        };
+
+        let Some(invocation) = invocation else {
+            return ServerResponse::Err("Command line was empty".to_string());
+        };
+
+        match self.handle_dispatch(window_id, DispatchMessage::Action(invocation)).await {
+            Ok(()) => ServerResponse::Ok(()),
+            Err(err) => ServerResponse::Err(err),
+        }
+    }
+
     async fn handle_dispatch(
         &mut self,
         window_id: WindowId,
         message: DispatchMessage,
     ) -> Result<(), String> {
+        match &message {
+            DispatchMessage::Event(event) => {
+                tracing::info!("Dispatching event for window {window_id}: {:?}", event.event_type);
+            }
+            DispatchMessage::Action(invocation) => {
+                tracing::info!(
+                    "Dispatching action for window {window_id}: {}",
+                    invocation.action.as_str()
+                );
+            }
+        }
         let dispatch = self.dispatch_bus(window_id);
         match message {
             DispatchMessage::Event(event) => {
@@ -217,24 +264,20 @@ impl ServerRunner {
         self.push_render(window_id).await
     }
 
-    async fn handle_open(&mut self, window_id: WindowId, url: Url) -> Result<(), HandlerError> {
+    fn handle_open(&mut self, window_id: WindowId, url: Url) -> Result<(), HandlerError> {
         let dispatch = self.dispatch_bus(window_id);
-        let buffer = Buffer::new_from_url(url).await?;
-        let buffer_id = buffer.id;
-        let buffer_arc = Arc::new(RwLock::new(buffer));
-        self.buffers.insert(buffer_id, Arc::clone(&buffer_arc));
-
-        dispatch.dispatch_event::<OpenedBuffer>(buffer_id);
-
         let window_state =
             self.windows.get_mut(&window_id).ok_or(HandlerError::UnknownWindow { window_id })?;
-        window_state
-            .window
-            .set_active_buffer(buffer_arc, &dispatch, self.settings.as_ref())
-            .map_err(|source| HandlerError::Whatever {
-                message: "Failed to set active buffer".to_string(),
-                source: Some(source.into()),
-            })?;
+        let mut ctx = PluginExecutionContext::new(
+            &mut window_state.window,
+            &mut self.buffers,
+            self.settings.as_ref(),
+            dispatch,
+            self.actions.as_ref(),
+            self.server_snapshot.clone(),
+        );
+
+        ctx.open_buffer_from_url(url).map_err(|source| HandlerError::BufferError { source })?;
 
         Ok(())
     }
@@ -303,6 +346,7 @@ impl ServerRunner {
             self.settings.as_ref(),
             dispatch.clone(),
             self.actions.as_ref(),
+            self.server_snapshot.clone(),
         );
         for plugin in self.plugins.iter_mut() {
             plugin.handle_event(event.event_type, &*event.payload, &mut plugin_ctx)?;
@@ -314,6 +358,7 @@ impl ServerRunner {
             self.settings.as_ref(),
             dispatch,
             self.actions.as_ref(),
+            self.server_snapshot.clone(),
         )?;
 
         Ok(())
@@ -341,6 +386,7 @@ impl ServerRunner {
                 self.settings.as_ref(),
                 dispatch.clone(),
                 self.actions.as_ref(),
+                self.server_snapshot.clone(),
             );
             invocation.params.evaluate(&mut keybind_ctx)
         };
@@ -360,6 +406,7 @@ impl ServerRunner {
                     self.settings.as_ref(),
                     dispatch.clone(),
                     self.actions.as_ref(),
+                    self.server_snapshot.clone(),
                 );
 
                 for plugin in self.plugins.iter_mut() {
@@ -418,6 +465,7 @@ impl ServerRunner {
                     self.settings.as_ref(),
                     dispatch.clone(),
                     self.actions.as_ref(),
+                    self.server_snapshot.clone(),
                 );
 
                 let Some(entry) = window_state.window.get_focus_entry_mut(target.id) else {

@@ -1,13 +1,22 @@
+use std::sync::Arc;
+
 use anyhow::Context as _;
+use parking_lot::RwLock;
+use url::Url;
 
 use crate::action::ActionDispatch;
 use crate::action::ActionInvocation;
 use crate::action::ActionKind;
 use crate::action::ActionRegistry;
 use crate::action::KeydoAction;
+use crate::buffer::Buffer;
+use crate::buffer::BufferError;
+use crate::buffer::OpenedBuffer;
 use crate::dispatch::DispatchBus;
 use crate::event::KeydoEvent;
 use crate::keymap::ParamsSource;
+use crate::server::ServerId;
+use crate::server::ServerSnapshot;
 use crate::settings::GlobalSettings;
 use crate::window::WindowOps;
 use crate::window::WindowSnapshot;
@@ -23,7 +32,11 @@ pub trait ExecutionContext {
 
     fn buffers_mut(&mut self) -> &mut crate::buffer::BufferMap;
     fn settings(&self) -> &GlobalSettings;
-    fn snapshot(&self) -> &WindowSnapshot;
+    fn window(&self) -> &WindowSnapshot;
+    fn server(&self) -> &ServerSnapshot;
+    fn server_id(&self) -> ServerId {
+        self.server().id
+    }
     fn refresh_snapshot(&mut self);
     fn window_ops(&mut self) -> Self::Ops<'_>;
     fn dispatch_bus(&self) -> &DispatchBus;
@@ -131,6 +144,16 @@ pub trait ExecutionContext {
         inv.dispatch = pick_dispatch(registered.kind(), registered.dispatch, dispatch)?;
         self.dispatch_bus().dispatch_action(inv);
         Ok(())
+    }
+
+    fn open_buffer_from_url(&mut self, url: Url) -> Result<crate::buffer::BufferId, BufferError> {
+        let buffer = Buffer::new_from_url(url)?;
+        let buffer_id = buffer.id;
+        let buffer_arc = Arc::new(RwLock::new(buffer));
+        self.buffers_mut().insert(buffer_id, Arc::clone(&buffer_arc));
+        self.dispatch_event::<OpenedBuffer>(buffer_id);
+        self.window_ops().set_active_buffer(buffer_id);
+        Ok(buffer_id)
     }
 }
 

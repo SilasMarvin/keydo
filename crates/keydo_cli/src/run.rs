@@ -239,6 +239,24 @@ async fn get_client(server_id: Option<u32>) -> Result<KeydoServerClient, RunErro
     }
 }
 
+pub async fn dispatch_action_command_line(
+    server_id: u32,
+    window_id: u64,
+    command_line: String,
+) -> Result<(), RunError> {
+    let client = get_client(Some(server_id)).await?;
+
+    if let ServerResponse::Err(e) = client
+        .dispatch_action_command_line(context::current(), window_id, command_line)
+        .await
+        .context(RPCSnafu)?
+    {
+        return Err(RunError::Generic { message: e, source: None });
+    }
+
+    Ok(())
+}
+
 pub async fn run(
     server_id: Option<u32>,
     files: Option<Vec<Url>>,
@@ -250,6 +268,7 @@ pub async fn run(
     let (terminal_width, terminal_height) =
         crossterm::terminal::size().whatever_context("Error reading terminal size")?;
 
+    // TODO: Store window_id
     if let ServerResponse::Err(e) = client
         .init(context::current(), terminal_width, terminal_height, callback_socket)
         .await
@@ -258,6 +277,8 @@ pub async fn run(
         return Err(RunError::Generic { message: e, source: None });
     }
 
+    // TODO: This code flow here is awkaward -- having some weird initial render here? Let's see if
+    // we can reorganize this
     loop {
         match push_rx.recv().await {
             Some(ClientPush::Render(render)) => {
@@ -274,6 +295,7 @@ pub async fn run(
         }
     }
 
+    // TODO: Submit open file action not client event as this should be removed.
     if let Some(file) = files {
         for f in file {
             if let ServerResponse::Err(e) = client

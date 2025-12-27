@@ -2,11 +2,12 @@ use std::sync::Arc;
 
 use keydo::Error;
 use keydo::Keydo;
-use keydo::init_logging;
+use keydo::LoggingConfig;
 use keydo_command_palette::CommandPalettePlugin;
 use keydo_core::keymap::LayerId;
 use keydo_core::settings::GlobalSettings;
 use keydo_core_actions::CoreActionsPlugin;
+use keydo_file_explorer::FileExplorerPlugin;
 use keydo_finder::FinderPlugin;
 use keydo_simple_movement::EditorNormal;
 use keydo_simple_movement::SimpleMovementFactory;
@@ -18,12 +19,10 @@ use status_bar::StatusBarPlugin;
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
-    init_logging();
-
-    let mut builder = Keydo::builder(GlobalSettings {
-        editor_movement: Arc::new(SimpleMovementFactory),
-        ..Default::default()
-    });
+    let mut builder = Keydo::builder(
+        GlobalSettings { editor_movement: Arc::new(SimpleMovementFactory), ..Default::default() },
+        LoggingConfig::from_env(),
+    );
 
     builder.add_plugin(SimpleMovementPlugin)?;
 
@@ -37,6 +36,7 @@ async fn main() -> Result<(), Error> {
     builder.add_plugin(command_palette)?;
 
     builder.add_plugin(CoreActionsPlugin::new())?;
+    builder.add_plugin(FileExplorerPlugin::new())?;
 
     let layer = builder.keymaps_mut().push_layer(LayerId::new("user.keymap"), 100);
 
