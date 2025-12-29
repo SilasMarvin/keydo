@@ -1,4 +1,5 @@
 use std::any::TypeId;
+use std::sync::Arc;
 
 use crate::Tendril;
 
@@ -52,4 +53,16 @@ pub fn parse_params_for_action<A: crate::action::KeydoAction>(
 
     let params = A::parse_args(&argv)?;
     Ok(crate::keymap::ParamsSource::Static(std::sync::Arc::new(params)))
+}
+
+pub fn decode_params_for_action<A: crate::action::KeydoAction>(
+    value: serde_json::Value,
+) -> anyhow::Result<crate::keymap::ParamsSource> {
+    if TypeId::of::<A::Params>() == TypeId::of::<()>() {
+        let _: () = serde_json::from_value(value)?;
+        return Ok(crate::keymap::ParamsSource::Unit);
+    }
+
+    let params: A::Params = serde_json::from_value(value)?;
+    Ok(crate::keymap::ParamsSource::Static(Arc::new(params)))
 }

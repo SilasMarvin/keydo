@@ -7,12 +7,14 @@ use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::editor::Editor;
+use serde::Deserialize;
+use serde::Serialize;
 
 use crate::EditorNormal;
 
 pub struct MoveLineDown;
 
-#[derive(Parser, Debug, Clone)]
+#[derive(Parser, Debug, Clone, Serialize, Deserialize)]
 #[command(no_binary_name = true)]
 pub struct MoveLineDownPayload {
     #[arg(
@@ -48,7 +50,7 @@ pub fn move_line_down(
 
 pub struct MoveLineUp;
 
-#[derive(Parser, Debug, Clone)]
+#[derive(Parser, Debug, Clone, Serialize, Deserialize)]
 #[command(no_binary_name = true)]
 pub struct MoveLineUpPayload {
     #[arg(
@@ -84,7 +86,7 @@ pub fn move_line_up(
 
 pub struct MoveCharLeft;
 
-#[derive(Parser, Debug, Clone)]
+#[derive(Parser, Debug, Clone, Serialize, Deserialize)]
 #[command(no_binary_name = true)]
 pub struct MoveCharPayload {
     #[arg(

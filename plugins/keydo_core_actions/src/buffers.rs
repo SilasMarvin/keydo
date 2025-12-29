@@ -9,13 +9,15 @@ use keydo_core::context::ExecutionContext;
 use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::register_action;
+use serde::Deserialize;
+use serde::Serialize;
 use url::Url;
 
 use crate::CoreActionsPlugin;
 
 pub struct OpenFile;
 
-#[derive(Debug, Parser)]
+#[derive(Debug, Parser, Serialize, Deserialize)]
 #[command(no_binary_name = true)]
 pub struct OpenFileArgs {
     pub path: PathBuf,

@@ -1077,6 +1077,7 @@ dependencies = [
  "regex",
  "ropey",
  "serde",
+ "serde_json",
  "shlex",
  "smallvec",
  "smartstring",

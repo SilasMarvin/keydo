@@ -8,8 +8,6 @@ use crossterm::event::PushKeyboardEnhancementFlags;
 use crossterm::execute;
 use snafu::ResultExt;
 use snafu::Snafu;
-use url::Url;
-
 mod install;
 mod run;
 
@@ -78,18 +76,7 @@ async fn main() -> Result<(), Error> {
                         })
                     })
                     .collect::<Result<Vec<_>, Error>>()?;
-
-                let urls = absolute_files
-                    .into_iter()
-                    .map(|af| {
-                        Url::from_file_path(&af).map_err(|_| Error::Generic {
-                            message: format!("Error creating url from path: {af:?}"),
-                            source: None,
-                        })
-                    })
-                    .collect::<Result<Vec<_>, Error>>()?;
-
-                Some(urls)
+                Some(absolute_files)
             } else {
                 None
             };

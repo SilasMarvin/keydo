@@ -12,6 +12,9 @@ use crossterm::event::read;
 use crossterm::execute;
 use futures::StreamExt;
 use keydo_core::tui::widget::cursor::CursorStyle as CoreCursorStyle;
+use keydo_core_actions::OpenFile;
+use keydo_core_actions::OpenFileArgs;
+use keydo_server_common::ActionRequest;
 use keydo_server_common::ClientEvent;
 use keydo_server_common::KeydoClient;
 use keydo_server_common::KeydoServerClient;
@@ -32,7 +35,6 @@ use tokio::net::UnixListener;
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use tokio_serde::formats::Json;
-use url::Url;
 
 #[derive(Debug, Snafu)]
 pub enum RunError {
@@ -246,10 +248,9 @@ pub async fn dispatch_action_command_line(
 ) -> Result<(), RunError> {
     let client = get_client(Some(server_id)).await?;
 
-    if let ServerResponse::Err(e) = client
-        .dispatch_action_command_line(context::current(), window_id, command_line)
-        .await
-        .context(RPCSnafu)?
+    let request = ActionRequest::CommandLine { command_line, dispatch: None };
+    if let ServerResponse::Err(e) =
+        client.dispatch_action(context::current(), window_id, request).await.context(RPCSnafu)?
     {
         return Err(RunError::Generic { message: e, source: None });
     }
@@ -259,7 +260,7 @@ pub async fn dispatch_action_command_line(
 
 pub async fn run(
     server_id: Option<u32>,
-    files: Option<Vec<Url>>,
+    files: Option<Vec<PathBuf>>,
     mut terminal: Terminal<CrosstermBackend<Stdout>>,
 ) -> Result<(), RunError> {
     let (callback_socket, mut push_rx) = start_callback_server().await?;
@@ -268,14 +269,16 @@ pub async fn run(
     let (terminal_width, terminal_height) =
         crossterm::terminal::size().whatever_context("Error reading terminal size")?;
 
-    // TODO: Store window_id
-    if let ServerResponse::Err(e) = client
+    let window_id = match client
         .init(context::current(), terminal_width, terminal_height, callback_socket)
         .await
         .context(RPCSnafu)?
     {
-        return Err(RunError::Generic { message: e, source: None });
-    }
+        ServerResponse::Ok(window_id) => window_id,
+        ServerResponse::Err(e) => {
+            return Err(RunError::Generic { message: e, source: None });
+        }
+    };
 
     // TODO: This code flow here is awkaward -- having some weird initial render here? Let's see if
     // we can reorganize this
@@ -295,11 +298,12 @@ pub async fn run(
         }
     }
 
-    // TODO: Submit open file action not client event as this should be removed.
-    if let Some(file) = files {
-        for f in file {
+    if let Some(files) = files {
+        for path in files {
+            let request = ActionRequest::from_typed::<OpenFile, _>(OpenFileArgs { path })
+                .whatever_context("Failed to construct open file action request")?;
             if let ServerResponse::Err(e) = client
-                .handle_event(context::current(), ClientEvent::Open(f))
+                .dispatch_action(context::current(), window_id, request)
                 .await
                 .context(RPCSnafu)?
             {

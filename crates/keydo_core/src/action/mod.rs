@@ -6,6 +6,7 @@ pub use inventory as __inventory;
 pub use invocation::ActionInvocation;
 pub use metadata::ActionId;
 pub use metadata::ActionMetadata;
+pub use metadata::decode_params_for_action;
 pub use metadata::parse_params_for_action;
 pub use registry::ActionDispatch;
 pub use registry::ActionKind;
@@ -16,6 +17,9 @@ pub use registry::WidgetActionBinding;
 pub use registry::WidgetActionHandler;
 pub use registry::WidgetActionRegistration;
 pub use search::ActionSearchResult;
+use serde::Deserialize;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use crate::Tendril;
 use crate::keymap::ParamsSource;
@@ -56,6 +60,8 @@ impl ActionParams for () {
 }
 
 /// Parsed, strongly-typed parameters for an action (typically from clap).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(bound(serialize = "T: Serialize", deserialize = "T: DeserializeOwned"))]
 pub struct ParsedActionParams<T: Parser + Send + Sync + 'static> {
     pub params: T,
 }
@@ -103,6 +109,7 @@ impl<T: Parser + Send + Sync + 'static> ActionParams for ParsedActionParams<T> {
 }
 
 pub type ActionParamsParser = fn(&[String]) -> anyhow::Result<ParamsSource>;
+pub type ActionParamsDecoder = fn(serde_json::Value) -> anyhow::Result<ParamsSource>;
 
 // Metadata for actions is provided via associated constants to keep registration boilerplate small.
 //
@@ -112,7 +119,7 @@ pub trait KeydoAction: Send + Sync + 'static {
     const TITLE: &'static str;
     const DESCRIPTION: &'static str;
     const CATEGORY: &'static str;
-    type Params: ActionParams + Send + Sync + 'static;
+    type Params: ActionParams + Serialize + DeserializeOwned + Send + Sync + 'static;
     type Target: Send + Sync + 'static;
 
     fn parse_args(argv: &[String]) -> anyhow::Result<Self::Params> {
@@ -153,3 +160,21 @@ impl<W: crate::tui::widget::FocusWidget> WidgetTargetOf for WidgetTarget<W> {
 }
 
 pub trait WidgetActionIn<M: Mode>: KeydoAction {}
+
+pub fn resolve_dispatch(
+    kind: &ActionKind,
+    registered_default: ActionDispatch,
+    override_dispatch: Option<ActionDispatch>,
+) -> anyhow::Result<ActionDispatch> {
+    let candidate = override_dispatch.unwrap_or(registered_default);
+    match (kind, candidate) {
+        (ActionKind::Plugin, ActionDispatch::Plugin) => Ok(candidate),
+        (ActionKind::Plugin, other) => {
+            anyhow::bail!("Dispatch {:?} invalid for plugin action (expected Plugin)", other)
+        }
+        (ActionKind::Widget { .. }, ActionDispatch::Plugin) => {
+            anyhow::bail!("Dispatch Plugin invalid for widget action")
+        }
+        (ActionKind::Widget { .. }, _) => Ok(candidate),
+    }
+}

@@ -1077,6 +1077,7 @@ dependencies = [
  "regex",
  "ropey",
  "serde",
+ "serde_json",
  "shlex",
  "smallvec",
  "smartstring",
@@ -1100,6 +1101,7 @@ dependencies = [
  "crossterm 0.29.0",
  "keydo_core",
  "ropey",
+ "serde",
 ]
 
 [[package]]

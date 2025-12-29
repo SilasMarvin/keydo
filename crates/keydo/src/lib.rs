@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use clap::Parser;
 use futures::StreamExt;
 use keydo_core::action::KeymapValidationError;
+use keydo_core::multiplexer::MultiplexerError;
 use keydo_core::plugin::RunnablePlugin;
 use keydo_core::settings::GlobalSettings;
 use keydo_server_common::KeydoServer;
@@ -53,6 +54,9 @@ pub enum Error {
 
     #[snafu(transparent)]
     KeymapValidation { source: KeymapValidationError },
+
+    #[snafu(transparent)]
+    Multiplexer { source: MultiplexerError },
 
     #[snafu(whatever, display("{message}"))]
     Whatever {

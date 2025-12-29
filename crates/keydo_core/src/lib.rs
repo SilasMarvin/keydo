@@ -11,6 +11,7 @@ pub mod keymap;
 pub mod line_ending;
 pub mod mode;
 pub mod movement;
+pub mod multiplexer;
 pub mod plugin;
 pub mod selection;
 pub mod server;

@@ -6,6 +6,7 @@ version.workspace = true
 [dependencies]
 keydo_server_common = { path = "../keydo_server_common" }
 keydo_core = { path = "../keydo_core" }
+keydo_core_actions = { path = "../../plugins/keydo_core_actions" }
 
 tarpc = { workspace = true, features = ["tokio1", "serde-transport", "unix"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net"] }
@@ -16,6 +17,5 @@ futures.workspace = true
 crossterm.workspace = true
 clap.workspace = true
 rand.workspace = true
-url.workspace = true
 ratatui.workspace = true
 tracing.workspace = true

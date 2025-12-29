@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use crate::keymap::KeySequence;
-use crate::keymap::default_leader_sequence;
-use crate::tui::widget::editor::NoopEditorMovementFactory;
+use crate::multiplexer::MultiplexerConfig;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
 
 pub struct EditorSettings {
@@ -24,14 +23,5 @@ pub struct GlobalSettings {
     pub editor_movement: Arc<dyn EditorMovementFactory>,
     pub editor: EditorSettings,
     pub leader: KeySequence,
-}
-
-impl Default for GlobalSettings {
-    fn default() -> Self {
-        Self {
-            editor_movement: Arc::new(NoopEditorMovementFactory),
-            editor: EditorSettings::default(),
-            leader: default_leader_sequence(),
-        }
-    }
+    pub multiplexer: MultiplexerConfig,
 }

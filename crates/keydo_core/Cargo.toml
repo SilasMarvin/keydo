@@ -24,6 +24,7 @@ ahash.workspace = true
 anyhow.workspace = true
 crossterm.workspace = true
 serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
 inventory.workspace = true
 tempfile = "3.23.0"
 

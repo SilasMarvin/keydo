@@ -5,9 +5,8 @@ use ahash::AHashMap;
 use crossterm::event::Event as CrosstermEvent;
 use keydo_core::action::ActionInvocation;
 use keydo_core::action::ActionRegistry;
-use keydo_core::buffer::BufferError;
+use keydo_core::action::resolve_dispatch;
 use keydo_core::buffer::BufferMap;
-use keydo_core::context::ExecutionContext;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::dispatch::DispatchMessage;
 use keydo_core::dispatch::DispatchSink;
@@ -31,6 +30,7 @@ use keydo_core::window::Window;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
 use keydo_core::window::WindowSnapshot;
+use keydo_server_common::ActionRequest;
 use keydo_server_common::ClientEvent;
 use keydo_server_common::KeydoClientClient;
 use keydo_server_common::RenderResult;
@@ -44,13 +44,9 @@ use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio_serde::formats::Json;
-use url::Url;
 
 #[derive(Debug, Snafu)]
 pub enum HandlerError {
-    #[snafu(transparent)]
-    BufferError { source: BufferError },
-
     #[snafu(display("Unknown window id {window_id}"))]
     UnknownWindow { window_id: WindowId },
 
@@ -62,27 +58,21 @@ pub enum HandlerError {
     },
 }
 
-// TODO: Remove this entirely have the handle_init return a ServerResponse<WindowId>
-pub struct InitReply {
-    pub response: ServerResponse<()>,
-    pub window_id: Option<WindowId>,
-}
-
 pub enum ServerMsg {
     Init {
         width: u16,
         height: u16,
         callback_socket: PathBuf,
-        reply: oneshot::Sender<InitReply>,
+        reply: oneshot::Sender<ServerResponse<WindowId>>,
     },
     ClientEvent {
         window_id: WindowId,
         event: ClientEvent,
         reply: oneshot::Sender<ServerResponse<()>>,
     },
-    DispatchActionCommandLine {
+    DispatchAction {
         window_id: WindowId,
-        command_line: String,
+        request: ActionRequest,
         reply: oneshot::Sender<ServerResponse<()>>,
     },
     Dispatch {
@@ -149,11 +139,10 @@ impl ServerRunner {
                     let response = self.handle_client_event(window_id, event).await;
                     let _ = reply.send(response);
                 }
-                ServerMsg::DispatchActionCommandLine { window_id, command_line, reply } => {
-                    let span =
-                        tracing::info_span!("server_action_command_line", window_id = window_id);
+                ServerMsg::DispatchAction { window_id, request, reply } => {
+                    let span = tracing::info_span!("server_action_request", window_id = window_id);
                     let _guard = span.enter();
-                    let response = self.handle_action_command_line(window_id, &command_line).await;
+                    let response = self.handle_action_request(window_id, request).await;
                     let _ = reply.send(response);
                 }
                 ServerMsg::Dispatch { window_id, message } => {
@@ -172,14 +161,11 @@ impl ServerRunner {
         width: u16,
         height: u16,
         callback_socket: PathBuf,
-    ) -> InitReply {
+    ) -> ServerResponse<WindowId> {
         let client = match connect_client(callback_socket).await {
             Ok(client) => client,
             Err(err) => {
-                return InitReply {
-                    response: ServerResponse::Err(err.to_string()),
-                    window_id: None,
-                };
+                return ServerResponse::Err(err.to_string());
             }
         };
 
@@ -189,7 +175,7 @@ impl ServerRunner {
         self.windows.insert(window_id, WindowState { window, pending_keys: Vec::new(), client });
         self.dispatch_bus(window_id).dispatch_event::<WindowOpened>(window_id);
 
-        InitReply { response: ServerResponse::Ok(()), window_id: Some(window_id) }
+        ServerResponse::Ok(window_id)
     }
 
     async fn handle_client_event(
@@ -198,7 +184,6 @@ impl ServerRunner {
         event: ClientEvent,
     ) -> ServerResponse<()> {
         if let Err(err) = match event {
-            ClientEvent::Open(url) => self.handle_open(window_id, url),
             ClientEvent::Term(term_event) => self.handle_term(window_id, term_event),
         } {
             return ServerResponse::Err(err.to_string());
@@ -210,19 +195,66 @@ impl ServerRunner {
         }
     }
 
-    async fn handle_action_command_line(
+    async fn handle_action_request(
         &mut self,
         window_id: WindowId,
-        command_line: &str,
+        request: ActionRequest,
     ) -> ServerResponse<()> {
-        tracing::info!("Dispatching action command line for window {window_id}: {command_line}");
-        let invocation = match self.actions.parse_command_line(command_line) {
-            Ok(invocation) => invocation,
-            Err(err) => return ServerResponse::Err(err.to_string()),
-        };
-
-        let Some(invocation) = invocation else {
-            return ServerResponse::Err("Command line was empty".to_string());
+        let invocation = match request {
+            ActionRequest::CommandLine { command_line, dispatch } => {
+                tracing::info!(
+                    "Dispatching action command line for window {window_id}: {command_line}"
+                );
+                let invocation = match self.actions.parse_command_line(&command_line) {
+                    Ok(invocation) => invocation,
+                    Err(err) => return ServerResponse::Err(err.to_string()),
+                };
+                let Some(mut invocation) = invocation else {
+                    return ServerResponse::Err("Command line was empty".to_string());
+                };
+                if let Some(dispatch) = dispatch {
+                    let registered = match self.actions.get(&invocation.action) {
+                        Some(registered) => registered,
+                        None => {
+                            return ServerResponse::Err(format!(
+                                "Action resolved to missing registration: {:?}",
+                                invocation.action
+                            ));
+                        }
+                    };
+                    invocation.dispatch = match resolve_dispatch(
+                        registered.kind(),
+                        registered.dispatch,
+                        Some(dispatch),
+                    ) {
+                        Ok(dispatch) => dispatch,
+                        Err(err) => return ServerResponse::Err(err.to_string()),
+                    };
+                }
+                invocation
+            }
+            ActionRequest::Typed { action, params, dispatch } => {
+                tracing::info!("Dispatching typed action for window {window_id}: {action}");
+                let Some(action_id) = self.actions.find_id(&action) else {
+                    return ServerResponse::Err(format!("Unknown action: {action}"));
+                };
+                let Some(registered) = self.actions.get(&action_id) else {
+                    return ServerResponse::Err(format!(
+                        "Action resolved to missing registration: {:?}",
+                        action_id
+                    ));
+                };
+                let params = match (registered.decode_params)(params) {
+                    Ok(params) => params,
+                    Err(err) => return ServerResponse::Err(err.to_string()),
+                };
+                let dispatch =
+                    match resolve_dispatch(registered.kind(), registered.dispatch, dispatch) {
+                        Ok(dispatch) => dispatch,
+                        Err(err) => return ServerResponse::Err(err.to_string()),
+                    };
+                ActionInvocation { action: action_id, params, dispatch }
+            }
         };
 
         match self.handle_dispatch(window_id, DispatchMessage::Action(invocation)).await {
@@ -262,24 +294,6 @@ impl ServerRunner {
         }
 
         self.push_render(window_id).await
-    }
-
-    fn handle_open(&mut self, window_id: WindowId, url: Url) -> Result<(), HandlerError> {
-        let dispatch = self.dispatch_bus(window_id);
-        let window_state =
-            self.windows.get_mut(&window_id).ok_or(HandlerError::UnknownWindow { window_id })?;
-        let mut ctx = PluginExecutionContext::new(
-            &mut window_state.window,
-            &mut self.buffers,
-            self.settings.as_ref(),
-            dispatch,
-            self.actions.as_ref(),
-            self.server_snapshot.clone(),
-        );
-
-        ctx.open_buffer_from_url(url).map_err(|source| HandlerError::BufferError { source })?;
-
-        Ok(())
     }
 
     fn handle_term(

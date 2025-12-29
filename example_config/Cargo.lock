@@ -1445,6 +1445,7 @@ dependencies = [
  "regex",
  "ropey",
  "serde",
+ "serde_json",
  "shlex",
  "smallvec",
  "smartstring",
@@ -1470,6 +1471,7 @@ dependencies = [
  "keydo_stdx",
  "parking_lot",
  "ropey",
+ "serde",
  "tempfile",
  "tokio",
  "tracing",
@@ -1501,12 +1503,13 @@ dependencies = [
 name = "keydo_server_common"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "crossterm 0.29.0",
  "keydo_core",
  "ratatui",
  "serde",
+ "serde_json",
  "tarpc",
- "url",
 ]
 
 [[package]]
@@ -1517,6 +1520,7 @@ dependencies = [
  "crossterm 0.29.0",
  "keydo_core",
  "ropey",
+ "serde",
 ]
 
 [[package]]

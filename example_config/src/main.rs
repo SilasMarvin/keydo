@@ -5,6 +5,10 @@ use keydo::Keydo;
 use keydo::LoggingConfig;
 use keydo_command_palette::CommandPalettePlugin;
 use keydo_core::keymap::LayerId;
+use keydo_core::keymap::default_leader_sequence;
+use keydo_core::multiplexer::CommandTemplate;
+use keydo_core::multiplexer::MultiplexerConfig;
+use keydo_core::settings::EditorSettings;
 use keydo_core::settings::GlobalSettings;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_file_explorer::FileExplorerPlugin;
@@ -19,10 +23,24 @@ use status_bar::StatusBarPlugin;
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
-    let mut builder = Keydo::builder(
-        GlobalSettings { editor_movement: Arc::new(SimpleMovementFactory), ..Default::default() },
-        LoggingConfig::from_env(),
-    );
+    const ZELLIJ_FLOAT_ARGS: &[&str] =
+        &["run", "-f", "-c", "--", "env", "{env_kv}", "bash", "-c", "{script}"];
+    const ZELLIJ_NEW_WINDOW_ARGS: &[&str] =
+        &["run", "-c", "--", "env", "{env_kv}", "bash", "-c", "{script}"];
+    let zellij_multiplexer = MultiplexerConfig::new(
+        CommandTemplate { program: "zellij", args: ZELLIJ_FLOAT_ARGS },
+        CommandTemplate { program: "zellij", args: ZELLIJ_NEW_WINDOW_ARGS },
+    )?;
+
+    let settings = GlobalSettings {
+        editor_movement: Arc::new(SimpleMovementFactory),
+        editor: EditorSettings::default(),
+        leader: default_leader_sequence(),
+        multiplexer: zellij_multiplexer,
+    };
+
+    let mut builder = Keydo::builder(settings, LoggingConfig::from_env());
+    builder.add_plugin(CoreActionsPlugin::new())?;
 
     builder.add_plugin(SimpleMovementPlugin)?;
 
@@ -35,10 +53,11 @@ async fn main() -> Result<(), Error> {
     let command_palette = CommandPalettePlugin::new();
     builder.add_plugin(command_palette)?;
 
-    builder.add_plugin(CoreActionsPlugin::new())?;
     builder.add_plugin(FileExplorerPlugin::new())?;
 
     let layer = builder.keymaps_mut().push_layer(LayerId::new("user.keymap"), 100);
+
+    layer.bind::<EditorNormal>().action::<keydo_file_explorer::FileExplorerOpen>().keys("Ctrl+e");
 
     // Finder keys
     layer.bind::<EditorNormal>().action::<keydo_finder::OpenFinder>().keys("Ctrl+g");

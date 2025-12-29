@@ -6,9 +6,9 @@ use url::Url;
 
 use crate::action::ActionDispatch;
 use crate::action::ActionInvocation;
-use crate::action::ActionKind;
 use crate::action::ActionRegistry;
 use crate::action::KeydoAction;
+use crate::action::resolve_dispatch;
 use crate::buffer::Buffer;
 use crate::buffer::BufferError;
 use crate::buffer::OpenedBuffer;
@@ -87,7 +87,7 @@ pub trait ExecutionContext {
         let action_id = crate::action::ActionId::new(A::ID);
         let registered =
             registry.get(&action_id).with_context(|| format!("Unknown action id: {}", A::ID))?;
-        let dispatch = pick_dispatch(registered.kind(), registered.dispatch, dispatch)?;
+        let dispatch = resolve_dispatch(registered.kind(), registered.dispatch, dispatch)?;
 
         self.dispatch_bus().dispatch_action(ActionInvocation {
             action: action_id,
@@ -114,7 +114,7 @@ pub trait ExecutionContext {
         let registered = registry
             .get(&id)
             .with_context(|| format!("Action {id_str} resolved to missing registration"))?;
-        let dispatch = pick_dispatch(registered.kind(), registered.dispatch, dispatch)?;
+        let dispatch = resolve_dispatch(registered.kind(), registered.dispatch, dispatch)?;
 
         self.dispatch_bus().dispatch_action(ActionInvocation {
             action: id,
@@ -141,7 +141,7 @@ pub trait ExecutionContext {
             .action_registry()
             .get(&inv.action)
             .with_context(|| format!("Action {:?} missing registration", inv.action))?;
-        inv.dispatch = pick_dispatch(registered.kind(), registered.dispatch, dispatch)?;
+        inv.dispatch = resolve_dispatch(registered.kind(), registered.dispatch, dispatch)?;
         self.dispatch_bus().dispatch_action(inv);
         Ok(())
     }
@@ -154,23 +154,5 @@ pub trait ExecutionContext {
         self.dispatch_event::<OpenedBuffer>(buffer_id);
         self.window_ops().set_active_buffer(buffer_id);
         Ok(buffer_id)
-    }
-}
-
-fn pick_dispatch(
-    kind: &ActionKind,
-    registered_default: ActionDispatch,
-    override_dispatch: Option<ActionDispatch>,
-) -> anyhow::Result<ActionDispatch> {
-    let candidate = override_dispatch.unwrap_or(registered_default);
-    match (kind, candidate) {
-        (ActionKind::Plugin, ActionDispatch::Plugin) => Ok(candidate),
-        (ActionKind::Plugin, other) => {
-            anyhow::bail!("Dispatch {:?} invalid for plugin action (expected Plugin)", other)
-        }
-        (ActionKind::Widget { .. }, ActionDispatch::Plugin) => {
-            anyhow::bail!("Dispatch Plugin invalid for widget action")
-        }
-        (ActionKind::Widget { .. }, _) => Ok(candidate),
     }
 }

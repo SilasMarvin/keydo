@@ -3,16 +3,20 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use ahash::AHashMap;
+use serde::Deserialize;
+use serde::Serialize;
 use shlex;
 use snafu::ensure;
 use tracing::warn;
 
 use crate::action::ActionParams;
+use crate::action::ActionParamsDecoder;
 use crate::action::ActionParamsHelp;
 use crate::action::ActionParamsParser;
 use crate::action::KeydoAction;
 use crate::action::PluginTargetOf;
 use crate::action::WidgetTargetOf;
+use crate::action::decode_params_for_action;
 use crate::action::errors::ConflictingWidgetTypeSnafu;
 use crate::action::errors::DuplicateActionIdSnafu;
 use crate::action::errors::DuplicateWidgetBindingSnafu;
@@ -81,7 +85,7 @@ pub enum ActionKind {
 }
 
 /// How a widget action selects its target widget.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub enum ActionDispatch {
     /// Use the currently focused widget (default). Errors if none or context mismatch.
     Focused,
@@ -105,9 +109,15 @@ pub struct RegisteredAction {
     pub metadata: ActionMetadata,
     pub params_type: TypeId,
     pub parse_params: ActionParamsParser,
+    pub decode_params: ActionParamsDecoder,
     pub args_help: ActionParamsHelp,
     pub kind: ActionKind,
-    /// Preferred dispatch strategy for widget actions.
+    // TODO: Move this / think through this? -- Shuld this be an optional argument in the register
+    // weidget action path?
+    //
+    // For widget actions, dispatch is the method by which the widget that should handle the action
+    // is found. When dispatching actions, we allow for optionally specifying the dispatch method
+    // defaulting to this default
     pub dispatch: ActionDispatch,
 }
 
@@ -119,7 +129,6 @@ impl RegisteredAction {
 
 pub struct ActionRegistryBuilder {
     actions: AHashMap<ActionId, RegisteredAction>,
-    // TODO: figure out per-action dispatch configuration; shared mutable default is brittle.
     pub default_widget_dispatch: ActionDispatch,
     inventory_registered: bool,
 }
@@ -146,6 +155,7 @@ impl ActionRegistryBuilder {
             metadata: ActionMetadata::from_action::<A>(),
             params_type: TypeId::of::<A::Params>(),
             parse_params: parse_params_for_action::<A>,
+            decode_params: decode_params_for_action::<A>,
             args_help: <A::Params as ActionParams>::help(),
             kind: ActionKind::Plugin,
             dispatch: ActionDispatch::Plugin,
@@ -185,6 +195,7 @@ impl ActionRegistryBuilder {
             metadata: ActionMetadata::from_action::<A>(),
             params_type: TypeId::of::<A::Params>(),
             parse_params: parse_params_for_action::<A>,
+            decode_params: decode_params_for_action::<A>,
             args_help: <A::Params as ActionParams>::help(),
             kind: ActionKind::Widget { handler, bindings },
             dispatch: self.default_widget_dispatch,

@@ -39,19 +39,22 @@ impl FileExplorerPlugin {
 
         tracing::info!("Launching file explorer for server {server_id}, window {window_id}");
         let log_path = ctx.server().logging.path.clone();
+        let env = vec![
+            ("KEYDO_SERVER_ID".to_string(), server_id.to_string()),
+            ("KEYDO_WINDOW_ID".to_string(), window_id.to_string()),
+            ("KEYDO_LOG_PATH".to_string(), log_path.display().to_string()),
+        ];
+        let mux_vars = keydo_core::multiplexer::CommandTemplateVars {
+            script: OPEN_SCRIPT,
+            env,
+            server_id,
+            window_id,
+            log_path: &log_path,
+        };
+        let command = ctx.settings().multiplexer.render_float(&mux_vars)?;
 
-        let output = Command::new("zellij")
-            .arg("run")
-            .arg("-f")
-            .arg("-c")
-            .arg("--")
-            .arg("env")
-            .arg(format!("KEYDO_SERVER_ID={server_id}"))
-            .arg(format!("KEYDO_WINDOW_ID={window_id}"))
-            .arg(format!("KEYDO_LOG_PATH={}", log_path.display()))
-            .arg("bash")
-            .arg("-c")
-            .arg(OPEN_SCRIPT)
+        let output = Command::new(command.program)
+            .args(&command.args)
             .output()
             .with_context(|| "Failed to run file explorer script")?;
 

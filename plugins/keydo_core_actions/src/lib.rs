@@ -2,6 +2,7 @@ mod buffers;
 mod save;
 
 pub use buffers::OpenFile;
+pub use buffers::OpenFileArgs;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
