@@ -42,6 +42,7 @@ impl FileExplorerPlugin {
         let env = vec![
             ("KEYDO_SERVER_ID".to_string(), server_id.to_string()),
             ("KEYDO_WINDOW_ID".to_string(), window_id.to_string()),
+            ("KEYDO_YAZI_CONTEXT".to_string(), "picker".to_string()),
             ("KEYDO_LOG_PATH".to_string(), log_path.display().to_string()),
         ];
         let mux_vars = keydo_core::multiplexer::CommandTemplateVars {

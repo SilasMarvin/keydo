@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Install config then run keydo_cli locally (release), optionally attaching to a server id"
+#MISE description="Install config then run kdc locally (release), optionally attaching to a server id"
 
 set -euo pipefail
 
@@ -9,10 +9,10 @@ run-local <config> [--server <id>] [-- <args...>]
 
 Behavior:
   1) cargo install --path crates/keydo_cli
-  2) keydo_cli install --config <config>
-  3) keydo_cli run [--server <id>] <args...>
+  2) kdc install --config <config>
+  3) kdc run [--server <id>] <args...>
      If --server is provided, start keydo_user_instance --server <id> when needed
-     and attach keydo_cli to that server.
+     and attach kdc to that server.
 
 Examples:
   run-local example_config
@@ -77,7 +77,7 @@ export KEYDO_LOG=debug
 
 set -x
 cargo install --path crates/keydo_cli
-keydo_cli install --config "${CONFIG}"
+kdc install --config "${CONFIG}"
 
 if [[ -n "${SERVER_ID}" ]]; then
   SOCKET_DIR="${TMPDIR:-/tmp}"
@@ -108,7 +108,7 @@ PY
     done
   fi
 
-  keydo_cli run --server "${SERVER_ID}" "${ARGS[@]}"
+  kdc run --server "${SERVER_ID}" "${ARGS[@]}"
 else
-  keydo_cli run "${ARGS[@]}"
+  kdc run "${ARGS[@]}"
 fi

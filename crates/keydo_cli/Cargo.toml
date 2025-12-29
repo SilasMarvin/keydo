@@ -3,6 +3,10 @@ name = "keydo_cli"
 edition.workspace = true
 version.workspace = true
 
+[[bin]]
+name = "kdc"
+path = "src/main.rs"
+
 [dependencies]
 keydo_server_common = { path = "../keydo_server_common" }
 keydo_core = { path = "../keydo_core" }
