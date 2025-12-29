@@ -248,7 +248,7 @@ pub async fn dispatch_action_command_line(
 ) -> Result<(), RunError> {
     let client = get_client(Some(server_id)).await?;
 
-    let request = ActionRequest::CommandLine { command_line, dispatch: None };
+    let request = ActionRequest::command_line(command_line, None);
     if let ServerResponse::Err(e) =
         client.dispatch_action(context::current(), window_id, request).await.context(RPCSnafu)?
     {
@@ -300,7 +300,7 @@ pub async fn run(
 
     if let Some(files) = files {
         for path in files {
-            let request = ActionRequest::from_typed::<OpenFile, _>(OpenFileArgs { path })
+            let request = ActionRequest::typed::<OpenFile, _>(OpenFileArgs { path })
                 .whatever_context("Failed to construct open file action request")?;
             if let ServerResponse::Err(e) = client
                 .dispatch_action(context::current(), window_id, request)

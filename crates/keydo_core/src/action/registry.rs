@@ -86,7 +86,7 @@ pub enum ActionKind {
 
 /// How a widget action selects its target widget.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub enum ActionDispatch {
+pub enum WidgetDispatch {
     /// Use the currently focused widget (default). Errors if none or context mismatch.
     Focused,
     /// Use the main/root widget.
@@ -94,7 +94,6 @@ pub enum ActionDispatch {
     /// Walk the focus stack from most-recent to oldest; pick the first that matches
     /// the registered widget type/mode. Errors if none match.
     FocusStackMostRecent,
-    Plugin,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -112,13 +111,13 @@ pub struct RegisteredAction {
     pub decode_params: ActionParamsDecoder,
     pub args_help: ActionParamsHelp,
     pub kind: ActionKind,
-    // TODO: Move this / think through this? -- Shuld this be an optional argument in the register
-    // weidget action path?
+    // TODO: Move this / think through this? -- Should this be an optional argument in the register
+    // wedget action path?
     //
     // For widget actions, dispatch is the method by which the widget that should handle the action
     // is found. When dispatching actions, we allow for optionally specifying the dispatch method
     // defaulting to this default
-    pub dispatch: ActionDispatch,
+    pub dispatch: Option<WidgetDispatch>,
 }
 
 impl RegisteredAction {
@@ -129,7 +128,7 @@ impl RegisteredAction {
 
 pub struct ActionRegistryBuilder {
     actions: AHashMap<ActionId, RegisteredAction>,
-    pub default_widget_dispatch: ActionDispatch,
+    pub default_widget_dispatch: WidgetDispatch,
     inventory_registered: bool,
 }
 
@@ -137,7 +136,7 @@ impl ActionRegistryBuilder {
     pub fn new() -> Self {
         Self {
             actions: AHashMap::new(),
-            default_widget_dispatch: ActionDispatch::Focused,
+            default_widget_dispatch: WidgetDispatch::Focused,
             inventory_registered: false,
         }
     }
@@ -158,7 +157,7 @@ impl ActionRegistryBuilder {
             decode_params: decode_params_for_action::<A>,
             args_help: <A::Params as ActionParams>::help(),
             kind: ActionKind::Plugin,
-            dispatch: ActionDispatch::Plugin,
+            dispatch: None,
         };
         self.actions.insert(id, action);
         Ok(())
@@ -198,7 +197,7 @@ impl ActionRegistryBuilder {
             decode_params: decode_params_for_action::<A>,
             args_help: <A::Params as ActionParams>::help(),
             kind: ActionKind::Widget { handler, bindings },
-            dispatch: self.default_widget_dispatch,
+            dispatch: Some(self.default_widget_dispatch),
         };
 
         self.actions.insert(id, action);

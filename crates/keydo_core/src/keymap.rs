@@ -599,7 +599,8 @@ where
             invocation: ActionInvocation {
                 action: ActionId::new(A::ID),
                 params,
-                dispatch: crate::action::ActionDispatch::Focused, // keybindings always target focus
+                dispatch: Some(crate::action::WidgetDispatch::Focused), /* keybindings always
+                                                                         * target focus */
             },
         });
     }
@@ -630,7 +631,8 @@ where
             invocation: ActionInvocation {
                 action: ActionId::new(A::ID),
                 params,
-                dispatch: crate::action::ActionDispatch::Focused, // keybindings always target focus
+                dispatch: Some(crate::action::WidgetDispatch::Focused), /* keybindings always
+                                                                         * target focus */
             },
         });
     }

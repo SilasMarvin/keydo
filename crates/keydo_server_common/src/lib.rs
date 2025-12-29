@@ -16,30 +16,125 @@ pub enum ClientEvent {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ActionRequest {
-    CommandLine {
-        command_line: String,
-        dispatch: Option<keydo_core::action::ActionDispatch>,
-    },
-    Typed {
-        action: String,
-        params: serde_json::Value,
-        dispatch: Option<keydo_core::action::ActionDispatch>,
-    },
+    CommandLine(CommandLineRequest),
+    TypedPlugin(TypedPluginRequest),
+    TypedWidget(TypedWidgetRequest),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandLineRequest {
+    command_line: String,
+    dispatch: Option<keydo_core::action::WidgetDispatch>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TypedPluginRequest {
+    action: String,
+    params: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TypedWidgetRequest {
+    action: String,
+    params: serde_json::Value,
+    dispatch: Option<keydo_core::action::WidgetDispatch>,
 }
 
 impl ActionRequest {
-    pub fn from_typed<A, P>(params: P) -> anyhow::Result<Self>
+    pub fn command_line(
+        command_line: impl Into<String>,
+        dispatch: Option<keydo_core::action::WidgetDispatch>,
+    ) -> Self {
+        Self::CommandLine(CommandLineRequest::new(command_line, dispatch))
+    }
+
+    pub fn typed<A, P>(params: P) -> anyhow::Result<Self>
     where
         A: keydo_core::action::KeydoAction,
+        A::Target: keydo_core::action::PluginTargetOf,
+        A::Params: serde::Serialize,
+        P: Into<A::Params>,
+    {
+        Ok(Self::TypedPlugin(TypedPluginRequest::new::<A, P>(params)?))
+    }
+
+    pub fn typed_widget<A, P>(
+        params: P,
+        dispatch: Option<keydo_core::action::WidgetDispatch>,
+    ) -> anyhow::Result<Self>
+    where
+        A: keydo_core::action::KeydoAction,
+        A::Target: keydo_core::action::WidgetTargetOf,
+        A::Params: serde::Serialize,
+        P: Into<A::Params>,
+    {
+        Ok(Self::TypedWidget(TypedWidgetRequest::new::<A, P>(params, dispatch)?))
+    }
+}
+
+impl CommandLineRequest {
+    pub fn new(
+        command_line: impl Into<String>,
+        dispatch: Option<keydo_core::action::WidgetDispatch>,
+    ) -> Self {
+        Self { command_line: command_line.into(), dispatch }
+    }
+
+    pub fn command_line(&self) -> &str {
+        &self.command_line
+    }
+
+    pub fn dispatch(&self) -> Option<keydo_core::action::WidgetDispatch> {
+        self.dispatch
+    }
+}
+
+impl TypedPluginRequest {
+    pub fn new<A, P>(params: P) -> anyhow::Result<Self>
+    where
+        A: keydo_core::action::KeydoAction,
+        A::Target: keydo_core::action::PluginTargetOf,
         A::Params: serde::Serialize,
         P: Into<A::Params>,
     {
         let params = params.into();
-        Ok(Self::Typed {
-            action: A::ID.to_string(),
-            params: serde_json::to_value(params)?,
-            dispatch: None,
-        })
+        Ok(Self { action: A::ID.to_string(), params: serde_json::to_value(params)? })
+    }
+
+    pub fn action(&self) -> &str {
+        &self.action
+    }
+
+    pub fn params(&self) -> &serde_json::Value {
+        &self.params
+    }
+}
+
+impl TypedWidgetRequest {
+    pub fn new<A, P>(
+        params: P,
+        dispatch: Option<keydo_core::action::WidgetDispatch>,
+    ) -> anyhow::Result<Self>
+    where
+        A: keydo_core::action::KeydoAction,
+        A::Target: keydo_core::action::WidgetTargetOf,
+        A::Params: serde::Serialize,
+        P: Into<A::Params>,
+    {
+        let params = params.into();
+        Ok(Self { action: A::ID.to_string(), params: serde_json::to_value(params)?, dispatch })
+    }
+
+    pub fn action(&self) -> &str {
+        &self.action
+    }
+
+    pub fn params(&self) -> &serde_json::Value {
+        &self.params
+    }
+
+    pub fn dispatch(&self) -> Option<keydo_core::action::WidgetDispatch> {
+        self.dispatch
     }
 }
 

@@ -4,10 +4,10 @@ use anyhow::Context as _;
 use parking_lot::RwLock;
 use url::Url;
 
-use crate::action::ActionDispatch;
 use crate::action::ActionInvocation;
 use crate::action::ActionRegistry;
 use crate::action::KeydoAction;
+use crate::action::WidgetDispatch;
 use crate::action::resolve_dispatch;
 use crate::buffer::Buffer;
 use crate::buffer::BufferError;
@@ -60,7 +60,7 @@ pub trait ExecutionContext {
 
     fn dispatch_action_to<A: KeydoAction<Params = ()>>(
         &mut self,
-        dispatch: Option<ActionDispatch>,
+        dispatch: Option<WidgetDispatch>,
     ) -> anyhow::Result<()>
     where
         A::Target: Send + Sync + 'static,
@@ -78,7 +78,7 @@ pub trait ExecutionContext {
     fn dispatch_action_with_to<A: KeydoAction>(
         &mut self,
         params: A::Params,
-        dispatch: Option<ActionDispatch>,
+        dispatch: Option<WidgetDispatch>,
     ) -> anyhow::Result<()>
     where
         A::Params: Send + Sync + 'static,
@@ -104,7 +104,7 @@ pub trait ExecutionContext {
     fn dispatch_action_by_name_to(
         &mut self,
         action_id: impl Into<String>,
-        dispatch: Option<ActionDispatch>,
+        dispatch: Option<WidgetDispatch>,
     ) -> anyhow::Result<()> {
         let id_str: String = action_id.into();
         let registry = self.action_registry();
@@ -131,7 +131,7 @@ pub trait ExecutionContext {
     fn dispatch_command_line_to(
         &mut self,
         command_line: impl Into<String>,
-        dispatch: Option<ActionDispatch>,
+        dispatch: Option<WidgetDispatch>,
     ) -> anyhow::Result<()> {
         let cmd = command_line.into();
         let Some(mut inv) = self.action_registry().parse_command_line(&cmd)? else {

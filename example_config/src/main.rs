@@ -23,8 +23,10 @@ use status_bar::StatusBarPlugin;
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
-    const ZELLIJ_FLOAT_ARGS: &[&str] =
-        &["run", "-f", "-c", "--", "env", "{env_kv}", "bash", "-c", "{script}"];
+    const ZELLIJ_FLOAT_ARGS: &[&str] = &[
+        "run", "-f", "-c", "--width", "90%", "--height", "90%", "--x", "5%", "--y", "5%", "--",
+        "env", "{env_kv}", "bash", "-c", "{script}",
+    ];
     const ZELLIJ_NEW_WINDOW_ARGS: &[&str] =
         &["run", "-c", "--", "env", "{env_kv}", "bash", "-c", "{script}"];
     let zellij_multiplexer = MultiplexerConfig::new(

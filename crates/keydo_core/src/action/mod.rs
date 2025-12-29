@@ -8,7 +8,6 @@ pub use metadata::ActionId;
 pub use metadata::ActionMetadata;
 pub use metadata::decode_params_for_action;
 pub use metadata::parse_params_for_action;
-pub use registry::ActionDispatch;
 pub use registry::ActionKind;
 pub use registry::ActionRegistry;
 pub use registry::ActionRegistryBuilder;
@@ -16,6 +15,7 @@ pub use registry::RegisteredAction;
 pub use registry::WidgetActionBinding;
 pub use registry::WidgetActionHandler;
 pub use registry::WidgetActionRegistration;
+pub use registry::WidgetDispatch;
 pub use search::ActionSearchResult;
 use serde::Deserialize;
 use serde::Serialize;
@@ -163,18 +163,21 @@ pub trait WidgetActionIn<M: Mode>: KeydoAction {}
 
 pub fn resolve_dispatch(
     kind: &ActionKind,
-    registered_default: ActionDispatch,
-    override_dispatch: Option<ActionDispatch>,
-) -> anyhow::Result<ActionDispatch> {
-    let candidate = override_dispatch.unwrap_or(registered_default);
-    match (kind, candidate) {
-        (ActionKind::Plugin, ActionDispatch::Plugin) => Ok(candidate),
-        (ActionKind::Plugin, other) => {
-            anyhow::bail!("Dispatch {:?} invalid for plugin action (expected Plugin)", other)
+    registered_default: Option<WidgetDispatch>,
+    override_dispatch: Option<WidgetDispatch>,
+) -> anyhow::Result<Option<WidgetDispatch>> {
+    match kind {
+        ActionKind::Plugin => {
+            if override_dispatch.is_some() {
+                anyhow::bail!("Dispatch override invalid for plugin action");
+            }
+            Ok(None)
         }
-        (ActionKind::Widget { .. }, ActionDispatch::Plugin) => {
-            anyhow::bail!("Dispatch Plugin invalid for widget action")
+        ActionKind::Widget { .. } => {
+            let Some(default_dispatch) = registered_default else {
+                anyhow::bail!("Missing default dispatch for widget action");
+            };
+            Ok(Some(override_dispatch.unwrap_or(default_dispatch)))
         }
-        (ActionKind::Widget { .. }, _) => Ok(candidate),
     }
 }

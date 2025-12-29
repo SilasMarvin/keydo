@@ -201,41 +201,41 @@ impl ServerRunner {
         request: ActionRequest,
     ) -> ServerResponse<()> {
         let invocation = match request {
-            ActionRequest::CommandLine { command_line, dispatch } => {
+            ActionRequest::CommandLine(request) => {
+                let command_line = request.command_line();
                 tracing::info!(
                     "Dispatching action command line for window {window_id}: {command_line}"
                 );
-                let invocation = match self.actions.parse_command_line(&command_line) {
+                let invocation = match self.actions.parse_command_line(command_line) {
                     Ok(invocation) => invocation,
                     Err(err) => return ServerResponse::Err(err.to_string()),
                 };
                 let Some(mut invocation) = invocation else {
                     return ServerResponse::Err("Command line was empty".to_string());
                 };
-                if let Some(dispatch) = dispatch {
-                    let registered = match self.actions.get(&invocation.action) {
-                        Some(registered) => registered,
-                        None => {
-                            return ServerResponse::Err(format!(
-                                "Action resolved to missing registration: {:?}",
-                                invocation.action
-                            ));
-                        }
-                    };
-                    invocation.dispatch = match resolve_dispatch(
-                        registered.kind(),
-                        registered.dispatch,
-                        Some(dispatch),
-                    ) {
-                        Ok(dispatch) => dispatch,
-                        Err(err) => return ServerResponse::Err(err.to_string()),
-                    };
-                }
+                let registered = match self.actions.get(&invocation.action) {
+                    Some(registered) => registered,
+                    None => {
+                        return ServerResponse::Err(format!(
+                            "Action resolved to missing registration: {:?}",
+                            invocation.action
+                        ));
+                    }
+                };
+                invocation.dispatch = match resolve_dispatch(
+                    registered.kind(),
+                    registered.dispatch,
+                    request.dispatch(),
+                ) {
+                    Ok(dispatch) => dispatch,
+                    Err(err) => return ServerResponse::Err(err.to_string()),
+                };
                 invocation
             }
-            ActionRequest::Typed { action, params, dispatch } => {
-                tracing::info!("Dispatching typed action for window {window_id}: {action}");
-                let Some(action_id) = self.actions.find_id(&action) else {
+            ActionRequest::TypedPlugin(request) => {
+                let action = request.action();
+                tracing::info!("Dispatching typed plugin action for window {window_id}: {action}");
+                let Some(action_id) = self.actions.find_id(action) else {
                     return ServerResponse::Err(format!("Unknown action: {action}"));
                 };
                 let Some(registered) = self.actions.get(&action_id) else {
@@ -244,15 +244,42 @@ impl ServerRunner {
                         action_id
                     ));
                 };
-                let params = match (registered.decode_params)(params) {
+                if !matches!(registered.kind(), keydo_core::action::ActionKind::Plugin) {
+                    return ServerResponse::Err(format!("Action {action} is not a plugin action"));
+                }
+                let params = match (registered.decode_params)(request.params().clone()) {
                     Ok(params) => params,
                     Err(err) => return ServerResponse::Err(err.to_string()),
                 };
-                let dispatch =
-                    match resolve_dispatch(registered.kind(), registered.dispatch, dispatch) {
-                        Ok(dispatch) => dispatch,
-                        Err(err) => return ServerResponse::Err(err.to_string()),
-                    };
+                ActionInvocation { action: action_id, params, dispatch: None }
+            }
+            ActionRequest::TypedWidget(request) => {
+                let action = request.action();
+                tracing::info!("Dispatching typed widget action for window {window_id}: {action}");
+                let Some(action_id) = self.actions.find_id(action) else {
+                    return ServerResponse::Err(format!("Unknown action: {action}"));
+                };
+                let Some(registered) = self.actions.get(&action_id) else {
+                    return ServerResponse::Err(format!(
+                        "Action resolved to missing registration: {:?}",
+                        action_id
+                    ));
+                };
+                if !matches!(registered.kind(), keydo_core::action::ActionKind::Widget { .. }) {
+                    return ServerResponse::Err(format!("Action {action} is not a widget action"));
+                }
+                let params = match (registered.decode_params)(request.params().clone()) {
+                    Ok(params) => params,
+                    Err(err) => return ServerResponse::Err(err.to_string()),
+                };
+                let dispatch = match resolve_dispatch(
+                    registered.kind(),
+                    registered.dispatch,
+                    request.dispatch(),
+                ) {
+                    Ok(dispatch) => dispatch,
+                    Err(err) => return ServerResponse::Err(err.to_string()),
+                };
                 ActionInvocation { action: action_id, params, dispatch }
             }
         };
@@ -436,25 +463,22 @@ impl ServerRunner {
                 Ok(())
             }
             keydo_core::action::ActionKind::Widget { handler, bindings } => {
-                let target = match invocation.dispatch {
-                    keydo_core::action::ActionDispatch::Focused => {
+                let widget_dispatch = invocation
+                    .dispatch
+                    .ok_or_else(|| anyhow::anyhow!("Missing dispatch for widget action"))?;
+                let target = match widget_dispatch {
+                    keydo_core::action::WidgetDispatch::Focused => {
                         window_state.window.focused_widget()?
                     }
-                    keydo_core::action::ActionDispatch::Main => {
+                    keydo_core::action::WidgetDispatch::Main => {
                         let id = window_state
                             .window
                             .main_widget_id()
                             .ok_or_else(|| anyhow::anyhow!("Main widget not set"))?;
                         window_state.window.active_widget(id)?
                     }
-                    keydo_core::action::ActionDispatch::FocusStackMostRecent => {
+                    keydo_core::action::WidgetDispatch::FocusStackMostRecent => {
                         window_state.window.focus_stack_most_recent()?
-                    }
-                    keydo_core::action::ActionDispatch::Plugin => {
-                        anyhow::bail!(
-                            "Dispatch strategy Plugin is invalid for widget action {:?}",
-                            invocation.action
-                        );
                     }
                 };
 
