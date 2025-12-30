@@ -1,9 +1,12 @@
+use std::process::Command;
 use std::sync::Arc;
 
 use keydo::Error;
 use keydo::Keydo;
 use keydo::LoggingConfig;
 use keydo_command_palette::CommandPalettePlugin;
+use keydo_core::command::CommandExt;
+use keydo_core::command::LaunchMode;
 use keydo_core::keymap::LayerId;
 use keydo_core::keymap::default_leader_sequence;
 use keydo_core::multiplexer::CommandTemplate;
@@ -11,7 +14,6 @@ use keydo_core::multiplexer::MultiplexerConfig;
 use keydo_core::settings::EditorSettings;
 use keydo_core::settings::GlobalSettings;
 use keydo_core_actions::CoreActionsPlugin;
-use keydo_file_explorer::FileExplorerPlugin;
 use keydo_finder::FinderPlugin;
 use keydo_simple_movement::EditorNormal;
 use keydo_simple_movement::SimpleMovementFactory;
@@ -23,12 +25,14 @@ use status_bar::StatusBarPlugin;
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
+    //////////////////////////////////////////////////////////
+    // Multiplexer Configuration
+    //////////////////////////////////////////////////////////
     const ZELLIJ_FLOAT_ARGS: &[&str] = &[
         "run", "-f", "-c", "--width", "90%", "--height", "90%", "--x", "5%", "--y", "5%", "--",
-        "env", "{env_kv}", "bash", "-c", "{script}",
+        "bash", "-c", "{script}",
     ];
-    const ZELLIJ_NEW_WINDOW_ARGS: &[&str] =
-        &["run", "-c", "--", "env", "{env_kv}", "bash", "-c", "{script}"];
+    const ZELLIJ_NEW_WINDOW_ARGS: &[&str] = &["run", "-c", "--", "bash", "-c", "{script}"];
     let zellij_multiplexer = MultiplexerConfig::new(
         CommandTemplate { program: "zellij", args: ZELLIJ_FLOAT_ARGS },
         CommandTemplate { program: "zellij", args: ZELLIJ_NEW_WINDOW_ARGS },
@@ -41,6 +45,9 @@ async fn main() -> Result<(), Error> {
         multiplexer: zellij_multiplexer,
     };
 
+    //////////////////////////////////////////////////////////
+    // Editor + Plugins
+    //////////////////////////////////////////////////////////
     let mut builder = Keydo::builder(settings, LoggingConfig::from_env());
     builder.add_plugin(CoreActionsPlugin::new())?;
 
@@ -55,19 +62,30 @@ async fn main() -> Result<(), Error> {
     let command_palette = CommandPalettePlugin::new();
     builder.add_plugin(command_palette)?;
 
-    builder.add_plugin(FileExplorerPlugin::new())?;
-
+    //////////////////////////////////////////////////////////
+    // Keymaps
+    //////////////////////////////////////////////////////////
     let layer = builder.keymaps_mut().push_layer(LayerId::new("user.keymap"), 100);
 
-    layer.bind::<EditorNormal>().action::<keydo_file_explorer::FileExplorerOpen>().keys("Ctrl+e");
+    //////////////////////////////////////////////////////////
+    // Keymaps: Editor UI
+    //////////////////////////////////////////////////////////
+    layer
+        .bind::<EditorNormal>()
+        .func(|ctx| {
+            let mut command = Command::new("yazi");
+            command.env("KEYDO_YAZI_CONTEXT", "picker");
+            command.run_in_pane(ctx, LaunchMode::Float)?;
+            Ok(())
+        })
+        .keys("Ctrl+e");
 
-    // Finder keys
     layer.bind::<EditorNormal>().action::<keydo_finder::OpenFinder>().keys("Ctrl+g");
-
-    // Command Pallete
     layer.bind::<EditorNormal>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
 
-    // Editor Movement
+    //////////////////////////////////////////////////////////
+    // Keymaps: Movement
+    //////////////////////////////////////////////////////////
     layer
         .bind::<EditorNormal>()
         .action_with_payload::<keydo_simple_movement::actions::MoveLineDown, MoveLineDownPayload>(
@@ -75,7 +93,9 @@ async fn main() -> Result<(), Error> {
         )
         .keys("Ctrl+l");
 
-    // Arrow keys
+    //////////////////////////////////////////////////////////
+    // Keymaps: Arrow Keys
+    //////////////////////////////////////////////////////////
     layer
         .bind::<EditorNormal>()
         .action_with_payload::<keydo_simple_movement::actions::MoveCharLeft, MoveCharPayload>(

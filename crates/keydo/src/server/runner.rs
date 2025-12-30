@@ -11,6 +11,7 @@ use keydo_core::dispatch::DispatchBus;
 use keydo_core::dispatch::DispatchMessage;
 use keydo_core::dispatch::DispatchSink;
 use keydo_core::event::Event;
+use keydo_core::keymap::BindingInvocation;
 use keydo_core::keymap::KeyChord;
 use keydo_core::keymap::KeybindExecutionContext;
 use keydo_core::keymap::KeymapMatch;
@@ -371,7 +372,25 @@ impl ServerRunner {
                 KeymapMatch::Prefix => {}
                 KeymapMatch::Exact { invocation } | KeymapMatch::ExactAndPrefix { invocation } => {
                     window_state.pending_keys.clear();
-                    dispatch.dispatch_action(invocation.clone());
+                    match invocation {
+                        BindingInvocation::Action(invocation) => {
+                            dispatch.dispatch_action(invocation.clone());
+                        }
+                        BindingInvocation::Inline(handler) => {
+                            let mut keybind_ctx = KeybindExecutionContext::new(
+                                &mut window_state.window,
+                                &mut self.buffers,
+                                self.settings.as_ref(),
+                                dispatch.clone(),
+                                self.actions.as_ref(),
+                                self.server_snapshot.clone(),
+                            );
+                            handler(&mut keybind_ctx).map_err(|err| HandlerError::Whatever {
+                                message: "Inline key binding failed".to_string(),
+                                source: Some(err.into()),
+                            })?;
+                        }
+                    }
                 }
             }
 

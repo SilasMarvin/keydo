@@ -298,35 +298,49 @@ impl ActionRegistry {
                         continue;
                     };
                     if let Some(reason) = dangerous_chord_reason(chord) {
-                        warn!(
-                            layer = ?layer.id,
-                            action = ?binding.invocation.action,
-                            chord = ?chord,
-                            "{reason}"
-                        );
+                        match &binding.invocation {
+                            crate::keymap::BindingInvocation::Action(invocation) => {
+                                warn!(
+                                    layer = ?layer.id,
+                                    action = ?invocation.action,
+                                    chord = ?chord,
+                                    "{reason}"
+                                );
+                            }
+                            crate::keymap::BindingInvocation::Inline(_) => {
+                                warn!(
+                                    layer = ?layer.id,
+                                    action = "inline",
+                                    chord = ?chord,
+                                    "{reason}"
+                                );
+                            }
+                        }
                     }
                 }
 
-                let action_id = &binding.invocation.action;
-                if !self.actions.contains_key(action_id) {
-                    return UnknownActionSnafu { action_id: *action_id }.fail();
-                }
+                if let crate::keymap::BindingInvocation::Action(invocation) = &binding.invocation {
+                    let action_id = &invocation.action;
+                    if !self.actions.contains_key(action_id) {
+                        return UnknownActionSnafu { action_id: *action_id }.fail();
+                    }
 
-                if let Some(registered) = self.actions.get(action_id) {
-                    if let ActionKind::Widget { bindings, .. } = &registered.kind {
-                        let widget_type = binding.widget_type;
-                        let mode = binding.mode;
-                        let found = bindings.iter().any(|ctx| {
-                            ctx.widget_type == widget_type
-                                && (ctx.mode.is_none() || ctx.mode == Some(mode))
-                        });
-                        if !found {
-                            return UnregisteredWidgetBindingSnafu {
-                                action_id: *action_id,
-                                mode,
-                                widget_type,
+                    if let Some(registered) = self.actions.get(action_id) {
+                        if let ActionKind::Widget { bindings, .. } = &registered.kind {
+                            let widget_type = binding.widget_type;
+                            let mode = binding.mode;
+                            let found = bindings.iter().any(|ctx| {
+                                ctx.widget_type == widget_type
+                                    && (ctx.mode.is_none() || ctx.mode == Some(mode))
+                            });
+                            if !found {
+                                return UnregisteredWidgetBindingSnafu {
+                                    action_id: *action_id,
+                                    mode,
+                                    widget_type,
+                                }
+                                .fail();
                             }
-                            .fail();
                         }
                     }
                 }

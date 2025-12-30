@@ -1479,16 +1479,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "keydo_file_explorer"
-version = "0.0.1"
-dependencies = [
- "anyhow",
- "keydo_core",
- "tempfile",
- "tracing",
-]
-
-[[package]]
 name = "keydo_finder"
 version = "0.0.1"
 dependencies = [
@@ -1543,7 +1533,6 @@ dependencies = [
  "keydo_command_palette",
  "keydo_core",
  "keydo_core_actions",
- "keydo_file_explorer",
  "keydo_finder",
  "keydo_simple_movement",
  "status-bar",

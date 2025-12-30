@@ -146,6 +146,8 @@ pub enum ParseKeySequenceError {
 // Some control-key chords are collapsed by terminals into non-modified key codes, which makes
 // them effectively unbindable (or indistinguishable from another key). Keep this list small and
 // warn early so users are not surprised when a binding never fires.
+//
+// TODO: TBH this is from perplexity, need to review this more
 pub fn dangerous_chord_reason(chord: &KeyChord) -> Option<&'static str> {
     if !chord.modifiers.contains(KeyModifiers::CONTROL) {
         return None;
@@ -270,7 +272,7 @@ pub struct Binding {
     pub mode: ModeId,
     pub widget_type: std::any::TypeId,
     pub sequence: KeySequence,
-    pub invocation: ActionInvocation,
+    pub invocation: BindingInvocation,
 }
 
 #[derive(Clone)]
@@ -289,6 +291,25 @@ pub enum ParamsSource {
 impl ParamsSource {
     pub fn static_value<T: Send + Sync + 'static>(value: T) -> Self {
         Self::Static(Arc::new(value))
+    }
+}
+
+#[derive(Clone)]
+pub enum BindingInvocation {
+    Action(ActionInvocation),
+    Inline(
+        Arc<dyn for<'a> Fn(&mut KeybindExecutionContext<'a>) -> anyhow::Result<()> + Send + Sync>,
+    ),
+}
+
+impl std::fmt::Debug for BindingInvocation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Action(invocation) => {
+                f.debug_tuple("BindingInvocation::Action").field(invocation).finish()
+            }
+            Self::Inline(_) => f.write_str("BindingInvocation::Inline(..)"),
+        }
     }
 }
 
@@ -396,8 +417,8 @@ pub struct KeymapLayer {
 pub enum KeymapMatch<'a> {
     NoMatch,
     Prefix,
-    Exact { invocation: &'a ActionInvocation },
-    ExactAndPrefix { invocation: &'a ActionInvocation },
+    Exact { invocation: &'a BindingInvocation },
+    ExactAndPrefix { invocation: &'a BindingInvocation },
 }
 
 pub struct KeymapRegistry {
@@ -524,6 +545,20 @@ impl<'a, M: Mode> KeyBindingBuilder<'a, M> {
             _marker: std::marker::PhantomData,
         }
     }
+
+    pub fn func<F>(self, f: F) -> KeyBindingFnBuilder<'a, M>
+    where
+        F: for<'ctx> Fn(&mut KeybindExecutionContext<'ctx>) -> anyhow::Result<()>
+            + Send
+            + Sync
+            + 'static,
+    {
+        KeyBindingFnBuilder {
+            layer: self.layer,
+            handler: Arc::new(f),
+            _marker: std::marker::PhantomData,
+        }
+    }
 }
 
 pub struct KeyBindingActionBuilder<'a, M: Mode, A: crate::action::KeydoAction<Params = ()>> {
@@ -547,6 +582,26 @@ pub struct KeyBindingActionBuilderWithPayload<'a, M: Mode, A: crate::action::Key
     layer: &'a mut KeymapLayer,
     payload: ParamsSource,
     _marker: std::marker::PhantomData<(M, A)>,
+}
+
+pub struct KeyBindingFnBuilder<'a, M: Mode> {
+    layer: &'a mut KeymapLayer,
+    handler: Arc<
+        dyn for<'ctx> Fn(&mut KeybindExecutionContext<'ctx>) -> anyhow::Result<()> + Send + Sync,
+    >,
+    _marker: std::marker::PhantomData<M>,
+}
+
+impl<'a, M: Mode> KeyBindingFnBuilder<'a, M> {
+    pub fn keys(self, sequence: impl Into<KeySequence>) -> &'a mut KeymapLayer {
+        self.layer.bindings.push(Binding {
+            mode: ModeId::new(M::ID),
+            widget_type: std::any::TypeId::of::<M::Widget>(),
+            sequence: sequence.into(),
+            invocation: BindingInvocation::Inline(self.handler),
+        });
+        self.layer
+    }
 }
 
 impl<'a, M, A> KeyBindingActionBuilderWithPayload<'a, M, A>
@@ -596,12 +651,12 @@ where
             mode: ModeId::new(M::ID),
             widget_type: std::any::TypeId::of::<M::Widget>(),
             sequence,
-            invocation: ActionInvocation {
+            invocation: BindingInvocation::Action(ActionInvocation {
                 action: ActionId::new(A::ID),
                 params,
                 dispatch: Some(crate::action::WidgetDispatch::Focused), /* keybindings always
                                                                          * target focus */
-            },
+            }),
         });
     }
 }
@@ -628,12 +683,12 @@ where
             mode: ModeId::new(M::ID),
             widget_type: std::any::TypeId::of::<M::Widget>(),
             sequence,
-            invocation: ActionInvocation {
+            invocation: BindingInvocation::Action(ActionInvocation {
                 action: ActionId::new(A::ID),
                 params,
                 dispatch: Some(crate::action::WidgetDispatch::Focused), /* keybindings always
                                                                          * target focus */
-            },
+            }),
         });
     }
 }
@@ -652,7 +707,7 @@ fn binding_precedence_cmp(a: &KeymapLayer, b: &KeymapLayer) -> Ordering {
 
 #[derive(Default)]
 struct TrieNode {
-    invocation: Option<ActionInvocation>,
+    invocation: Option<BindingInvocation>,
     children: AHashMap<KeyChord, TrieNode>,
 }
 
@@ -662,7 +717,7 @@ pub struct KeymapTrie {
 }
 
 impl KeymapTrie {
-    pub fn insert(&mut self, chords: &[KeyChord], invocation: ActionInvocation) {
+    pub fn insert(&mut self, chords: &[KeyChord], invocation: BindingInvocation) {
         let mut node = &mut self.root;
         for chord in chords {
             node = node.children.entry(chord.clone()).or_default();
