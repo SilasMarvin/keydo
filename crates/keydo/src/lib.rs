@@ -144,7 +144,7 @@ impl Drop for ConnectionGuard {
 
         // If the count was 1, it is now 0. It's time to shut down.
         if previous_count == 1 {
-            println!("Last client disconnected. Shutting down.");
+            tracing::debug!("Last client disconnected. Shutting down.");
             self.state.shutdown_notify.notify_waiters();
         }
     }

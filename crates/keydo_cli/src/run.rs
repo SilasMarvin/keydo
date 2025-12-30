@@ -1,8 +1,6 @@
 use std::io::Stdout;
 use std::io::{self};
 use std::path::PathBuf;
-use std::process::Command;
-use std::process::Stdio;
 use std::time::Duration;
 
 use crossterm::cursor::MoveTo;
@@ -35,6 +33,8 @@ use tokio::net::UnixListener;
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use tokio_serde::formats::Json;
+
+use crate::utils::spawn_detached_keydo_server;
 
 #[derive(Debug, Snafu)]
 pub enum RunError {
@@ -213,15 +213,7 @@ async fn get_client(server_id: Option<u32>) -> Result<KeydoServerClient, RunErro
     } else {
         let server_id: u32 = rand::random();
 
-        // TODO: Add error handling??? I'm not sure how we want to do this yet?
-        Command::new("keydo_user_instance")
-            .arg("--server")
-            .arg(server_id.to_string())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .context(SpawningKeydoUserInstanceSnafu)?;
+        spawn_detached_keydo_server(server_id).context(SpawningKeydoUserInstanceSnafu)?;
 
         let socket_path = get_socket_path(server_id);
 

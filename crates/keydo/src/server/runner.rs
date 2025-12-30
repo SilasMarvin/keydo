@@ -329,6 +329,17 @@ impl ServerRunner {
         term_event: CrosstermEvent,
     ) -> Result<(), HandlerError> {
         let dispatch = self.dispatch_bus(window_id);
+        if let CrosstermEvent::Resize(width, height) = term_event {
+            let window_state = self
+                .windows
+                .get_mut(&window_id)
+                .ok_or(HandlerError::UnknownWindow { window_id })?;
+            window_state.window.width = width;
+            window_state.window.height = height;
+            dispatch.dispatch_event::<TerminalEvent>(term_event);
+            return Ok(());
+        }
+
         let chord = match term_event {
             CrosstermEvent::Key(k) => KeyChord::from_key_event(k),
             _ => None,

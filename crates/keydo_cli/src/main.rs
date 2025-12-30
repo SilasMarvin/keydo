@@ -8,8 +8,10 @@ use crossterm::event::PushKeyboardEnhancementFlags;
 use crossterm::execute;
 use snafu::ResultExt;
 use snafu::Snafu;
+
 mod install;
 mod run;
+mod utils;
 
 #[derive(Debug, Snafu)]
 enum Error {

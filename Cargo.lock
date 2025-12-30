@@ -1415,6 +1415,7 @@ dependencies = [
  "keydo_core",
  "keydo_core_actions",
  "keydo_server_common",
+ "libc",
  "rand 0.9.2",
  "ratatui",
  "snafu",
