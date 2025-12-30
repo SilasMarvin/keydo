@@ -14,6 +14,8 @@ pub enum LaunchMode {
     NewPane,
 }
 
+// This would ideally live in keydo_stdx as a `Command` extension, but keydo_core depends on
+// keydo_stdx (and `ExecutionContext` lives here), so placing it there would create a cycle.
 pub trait CommandExt {
     /// Injects Keydo runtime context into the command's environment.
     ///

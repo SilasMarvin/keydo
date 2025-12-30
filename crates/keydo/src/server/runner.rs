@@ -28,6 +28,7 @@ use keydo_core::tui::widget::RenderContext;
 use keydo_core::tui::widget::WidgetRenderInfo;
 use keydo_core::window::ActiveWidget;
 use keydo_core::window::Window;
+use keydo_core::window::WindowControl;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
 use keydo_core::window::WindowSnapshot;
@@ -86,6 +87,7 @@ pub struct WindowState {
     pub window: Window,
     pub pending_keys: Vec<KeyChord>,
     pub client: KeydoClientClient,
+    pub exit_on_mode_change_from: Option<ModeId>,
 }
 
 pub struct ServerRunner {
@@ -173,7 +175,15 @@ impl ServerRunner {
         let window = Window::new(width, height);
         let window_id = window.id;
 
-        self.windows.insert(window_id, WindowState { window, pending_keys: Vec::new(), client });
+        self.windows.insert(
+            window_id,
+            WindowState {
+                window,
+                pending_keys: Vec::new(),
+                client,
+                exit_on_mode_change_from: None,
+            },
+        );
         self.dispatch_bus(window_id).dispatch_event::<WindowOpened>(window_id);
 
         ServerResponse::Ok(window_id)
@@ -306,6 +316,9 @@ impl ServerRunner {
                     invocation.action.as_str()
                 );
             }
+            DispatchMessage::WindowControl(control) => {
+                tracing::info!("Dispatching window control for window {window_id}: {control:?}");
+            }
         }
         let dispatch = self.dispatch_bus(window_id);
         match message {
@@ -316,6 +329,11 @@ impl ServerRunner {
             }
             DispatchMessage::Action(invocation) => {
                 if let Err(err) = self.dispatch_invocation(window_id, &invocation, &dispatch) {
+                    return Err(err.to_string());
+                }
+            }
+            DispatchMessage::WindowControl(control) => {
+                if let Err(err) = self.handle_window_control(window_id, control).await {
                     return Err(err.to_string());
                 }
             }
@@ -561,7 +579,7 @@ impl ServerRunner {
         DispatchBus::new(window_id, self.dispatch_sink.clone())
     }
 
-    fn do_render(&mut self, window_id: WindowId) -> Result<RenderResult, String> {
+    fn do_render(&mut self, window_id: WindowId) -> Result<(RenderResult, ModeId), String> {
         let Some(window_state) = self.windows.get_mut(&window_id) else {
             return Err(format!("Unknown window id {window_id}"));
         };
@@ -601,20 +619,59 @@ impl ServerRunner {
             FocusRenderContext::new(&self.buffers, snapshot, self.settings.as_ref(), initial_focus);
         let cursor = window_state.window.render(&mut buffer, area, &mut render_ctx, &mut focus_ctx);
 
-        Ok(RenderResult { buffer, cursor })
+        Ok((RenderResult { buffer, cursor }, initial_focus.mode))
     }
 
     async fn push_render(&mut self, window_id: WindowId) -> Result<(), String> {
-        let render = self.do_render(window_id)?;
-        let Some(window_state) = self.windows.get(&window_id) else {
-            return Err(format!("Unknown window id {window_id}"));
+        let (render, mode) = self.do_render(window_id)?;
+        let (client, exit_mode) = {
+            let Some(window_state) = self.windows.get(&window_id) else {
+                return Err(format!("Unknown window id {window_id}"));
+            };
+            (window_state.client.clone(), window_state.exit_on_mode_change_from)
         };
-        let client = window_state.client.clone();
+        if let Some(exit_mode) = exit_mode {
+            if mode != exit_mode {
+                client
+                    .exit(context::current())
+                    .await
+                    .map_err(|err| format!("Failed to request client exit: {err:?}"))?;
+                self.windows.remove(&window_id);
+                return Ok(());
+            }
+        }
 
         client
             .render(context::current(), render)
             .await
             .map_err(|err| format!("Failed to push render: {err:?}"))?;
+        Ok(())
+    }
+
+    async fn handle_window_control(
+        &mut self,
+        window_id: WindowId,
+        control: WindowControl,
+    ) -> Result<(), HandlerError> {
+        match control {
+            WindowControl::ExitOnModeChangeFrom(mode) => {
+                let Some(window_state) = self.windows.get_mut(&window_id) else {
+                    return Err(HandlerError::UnknownWindow { window_id });
+                };
+                window_state.exit_on_mode_change_from = Some(mode);
+            }
+            WindowControl::CloseWindow => {
+                let client = match self.windows.get(&window_id) {
+                    Some(window_state) => window_state.client.clone(),
+                    None => return Err(HandlerError::UnknownWindow { window_id }),
+                };
+                client.exit(context::current()).await.map_err(|err| HandlerError::Whatever {
+                    message: format!("Failed to request client exit: {err:?}"),
+                    source: None,
+                })?;
+                self.windows.remove(&window_id);
+            }
+        }
         Ok(())
     }
 }

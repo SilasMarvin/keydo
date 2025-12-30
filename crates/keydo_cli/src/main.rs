@@ -44,6 +44,9 @@ enum Command {
 
         #[arg(short, long)]
         server: Option<u32>,
+
+        #[arg(long, value_name = "COMMAND")]
+        action: Option<String>,
     },
     Install {
         #[arg(short, long)]
@@ -68,7 +71,7 @@ async fn main() -> Result<(), Error> {
 
     match args.command {
         Command::Install { config } => Ok(install::install(&config)?),
-        Command::Run { files, server } => {
+        Command::Run { files, server, action } => {
             let files = if let Some(files) = files {
                 let absolute_files = files
                     .into_iter()
@@ -87,7 +90,7 @@ async fn main() -> Result<(), Error> {
             // allow setting the KeyboardEnhancementFlags
             let _keyboard_guard = enable_keyboard_enhancements().ok();
             let terminal = ratatui::init();
-            let res = run::run(server, files, terminal).await;
+            let res = run::run(server, files, action, terminal).await;
 
             Ok(res?)
         }

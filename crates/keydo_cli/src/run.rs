@@ -253,6 +253,7 @@ pub async fn dispatch_action_command_line(
 pub async fn run(
     server_id: Option<u32>,
     files: Option<Vec<PathBuf>>,
+    action: Option<String>,
     mut terminal: Terminal<CrosstermBackend<Stdout>>,
 ) -> Result<(), RunError> {
     let (callback_socket, mut push_rx) = start_callback_server().await?;
@@ -271,6 +272,17 @@ pub async fn run(
             return Err(RunError::Generic { message: e, source: None });
         }
     };
+
+    if let Some(action) = action {
+        let request = ActionRequest::command_line(action, None);
+        if let ServerResponse::Err(e) = client
+            .dispatch_action(context::current(), window_id, request)
+            .await
+            .context(RPCSnafu)?
+        {
+            return Err(RunError::Generic { message: e, source: None });
+        }
+    }
 
     // TODO: This code flow here is awkaward -- having some weird initial render here? Let's see if
     // we can reorganize this

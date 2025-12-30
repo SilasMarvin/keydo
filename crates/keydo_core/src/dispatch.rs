@@ -3,12 +3,15 @@ use std::sync::Arc;
 use crate::action::ActionInvocation;
 use crate::event::Event;
 use crate::event::KeydoEvent;
+use crate::mode::ModeId;
+use crate::window::WindowControl;
 use crate::window::WindowId;
 
 #[derive(Debug)]
 pub enum DispatchMessage {
     Event(Event),
     Action(ActionInvocation),
+    WindowControl(WindowControl),
 }
 
 pub trait DispatchSink: Send + Sync {
@@ -39,6 +42,14 @@ impl DispatchBus {
 
     pub fn dispatch_action(&self, invocation: ActionInvocation) {
         self.dispatch(DispatchMessage::Action(invocation));
+    }
+
+    pub fn request_exit_on_mode_change_from(&self, mode: ModeId) {
+        self.dispatch(DispatchMessage::WindowControl(WindowControl::ExitOnModeChangeFrom(mode)));
+    }
+
+    pub fn request_close_window(&self) {
+        self.dispatch(DispatchMessage::WindowControl(WindowControl::CloseWindow));
     }
 
     fn dispatch(&self, message: DispatchMessage) {

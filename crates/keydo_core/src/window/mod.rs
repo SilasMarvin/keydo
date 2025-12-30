@@ -1,4 +1,5 @@
 mod commands;
+mod control;
 mod cursor;
 mod listener;
 mod ops;
@@ -6,6 +7,7 @@ mod snapshot;
 mod window;
 
 pub use commands::WindowCommand;
+pub use control::WindowControl;
 pub use cursor::CursorRenderInfo;
 pub use cursor::PrimaryCursor;
 pub use ops::ImmediateWindowOps;
