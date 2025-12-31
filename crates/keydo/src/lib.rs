@@ -204,11 +204,10 @@ impl Keydo {
                         let _guard = ConnectionGuard { state: state_clone };
 
                         let codec_builder = tokio_util::codec::LengthDelimitedCodec::builder();
-                        let server_transport =
-                            serde_transport::new(
-                                codec_builder.new_framed(stream),
-                                tokio_serde::formats::Cbor::default(),
-                            );
+                        let server_transport = serde_transport::new(
+                            codec_builder.new_framed(stream),
+                            tokio_serde::formats::MessagePack::default(),
+                        );
 
                         let server = tarpc::server::BaseChannel::with_defaults(server_transport);
 

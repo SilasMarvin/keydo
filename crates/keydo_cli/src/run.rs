@@ -32,7 +32,7 @@ use tarpc::server::Channel;
 use tokio::net::UnixListener;
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
-use tokio_serde::formats::Cbor;
+use tokio_serde::formats::MessagePack;
 
 use crate::utils::spawn_detached_keydo_server;
 
@@ -214,7 +214,8 @@ async fn start_callback_server() -> Result<(PathBuf, mpsc::Receiver<ClientPush>)
             let Ok((stream, _addr)) = listener.accept().await else {
                 break;
             };
-            let transport = serde_transport::new(codec_builder.new_framed(stream), Cbor::default());
+            let transport =
+                serde_transport::new(codec_builder.new_framed(stream), MessagePack::default());
             let server = tarpc::server::BaseChannel::with_defaults(transport);
             let callback = callback.clone();
             tokio::spawn(async move {
@@ -247,7 +248,7 @@ async fn get_client(server_id: Option<u32>) -> Result<KeydoServerClient, RunErro
 
         Ok(KeydoServerClient::new(
             client::Config::default(),
-            serde_transport::new(codec_builder.new_framed(conn), Cbor::default()),
+            serde_transport::new(codec_builder.new_framed(conn), MessagePack::default()),
         )
         .spawn())
     } else {
@@ -267,7 +268,7 @@ async fn get_client(server_id: Option<u32>) -> Result<KeydoServerClient, RunErro
         let conn = UnixStream::connect(&socket_path).await.context(ConnectingToUnixStreamSnafu)?;
         Ok(KeydoServerClient::new(
             client::Config::default(),
-            serde_transport::new(codec_builder.new_framed(conn), Cbor::default()),
+            serde_transport::new(codec_builder.new_framed(conn), MessagePack::default()),
         )
         .spawn())
     }

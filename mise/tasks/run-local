@@ -92,6 +92,7 @@ REPO_ROOT="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || p
 cd "${REPO_ROOT}"
 
 export KEYDO_LOG=debug
+export KEYDO_LOG_PATH="${REPO_ROOT}/keydo.log"
 
 set -x
 cargo install --path crates/keydo_cli

@@ -2,4 +2,5 @@
 log.txt
 keydo.log
 kdc.log
-*.json
+keydo.json
+kdc.json

@@ -46,7 +46,7 @@ use tarpc::tokio_util;
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
-use tokio_serde::formats::Cbor;
+use tokio_serde::formats::MessagePack;
 
 #[derive(Debug, Snafu)]
 pub enum HandlerError {
@@ -629,7 +629,7 @@ impl ServerRunner {
 async fn connect_client(callback_socket: PathBuf) -> anyhow::Result<KeydoClientClient> {
     let codec_builder = tokio_util::codec::LengthDelimitedCodec::builder();
     let conn = UnixStream::connect(&callback_socket).await?;
-    let transport = serde_transport::new(codec_builder.new_framed(conn), Cbor::default());
+    let transport = serde_transport::new(codec_builder.new_framed(conn), MessagePack::default());
     Ok(KeydoClientClient::new(client::Config::default(), transport).spawn())
 }
 
