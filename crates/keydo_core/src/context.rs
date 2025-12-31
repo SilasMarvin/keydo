@@ -1,20 +1,15 @@
 use std::sync::Arc;
 
-use anyhow::Context as _;
 use parking_lot::RwLock;
 use url::Url;
 
-use crate::action::ActionInvocation;
 use crate::action::ActionRegistry;
-use crate::action::KeydoAction;
-use crate::action::WidgetDispatch;
-use crate::action::resolve_dispatch;
+use crate::action::ActionRequest;
 use crate::buffer::Buffer;
 use crate::buffer::BufferError;
 use crate::buffer::OpenedBuffer;
 use crate::dispatch::DispatchBus;
 use crate::event::KeydoEvent;
-use crate::keymap::ParamsSource;
 use crate::server::ServerId;
 use crate::server::ServerSnapshot;
 use crate::settings::GlobalSettings;
@@ -51,98 +46,23 @@ pub trait ExecutionContext {
     }
 
     // ---- Actions ----
-    fn dispatch_action<A: KeydoAction<Params = ()>>(&mut self) -> anyhow::Result<()>
-    where
-        A::Target: Send + Sync + 'static,
-    {
-        self.dispatch_action_to::<A>(None)
-    }
-
-    fn dispatch_action_to<A: KeydoAction<Params = ()>>(
-        &mut self,
-        dispatch: Option<WidgetDispatch>,
-    ) -> anyhow::Result<()>
-    where
-        A::Target: Send + Sync + 'static,
-    {
-        self.dispatch_action_with_to::<A>((), dispatch)
-    }
-
-    fn dispatch_action_with<A: KeydoAction>(&mut self, params: A::Params) -> anyhow::Result<()>
-    where
-        A::Params: Send + Sync + 'static,
-    {
-        self.dispatch_action_with_to::<A>(params, None)
-    }
-
-    fn dispatch_action_with_to<A: KeydoAction>(
-        &mut self,
-        params: A::Params,
-        dispatch: Option<WidgetDispatch>,
-    ) -> anyhow::Result<()>
-    where
-        A::Params: Send + Sync + 'static,
-    {
-        let registry = self.action_registry();
-        let action_id = crate::action::ActionId::new(A::ID);
-        let registered =
-            registry.get(&action_id).with_context(|| format!("Unknown action id: {}", A::ID))?;
-        let dispatch = resolve_dispatch(registered.kind(), registered.dispatch, dispatch)?;
-
-        self.dispatch_bus().dispatch_action(ActionInvocation {
-            action: action_id,
-            params: ParamsSource::Static(std::sync::Arc::new(params)),
-            dispatch,
-        });
-        Ok(())
-    }
-
-    fn dispatch_action_by_name(&mut self, action_id: impl Into<String>) -> anyhow::Result<()> {
-        self.dispatch_action_by_name_to(action_id, None)
-    }
-
-    fn dispatch_action_by_name_to(
-        &mut self,
-        action_id: impl Into<String>,
-        dispatch: Option<WidgetDispatch>,
-    ) -> anyhow::Result<()> {
-        let id_str: String = action_id.into();
-        let registry = self.action_registry();
-        let Some(id) = registry.find_id(&id_str) else {
-            anyhow::bail!("Unknown action id: {id_str}");
-        };
-        let registered = registry
-            .get(&id)
-            .with_context(|| format!("Action {id_str} resolved to missing registration"))?;
-        let dispatch = resolve_dispatch(registered.kind(), registered.dispatch, dispatch)?;
-
-        self.dispatch_bus().dispatch_action(ActionInvocation {
-            action: id,
-            params: ParamsSource::Unit,
-            dispatch,
-        });
-        Ok(())
-    }
-
-    fn dispatch_command_line(&mut self, command_line: impl Into<String>) -> anyhow::Result<()> {
-        self.dispatch_command_line_to(command_line, None)
-    }
-
-    fn dispatch_command_line_to(
-        &mut self,
-        command_line: impl Into<String>,
-        dispatch: Option<WidgetDispatch>,
-    ) -> anyhow::Result<()> {
-        let cmd = command_line.into();
-        let Some(mut inv) = self.action_registry().parse_command_line(&cmd)? else {
+    fn dispatch_action(&mut self, request: ActionRequest) -> anyhow::Result<()> {
+        let Some(invocation) = request.resolve(self.action_registry())? else {
             return Ok(());
         };
-        let registered = self
-            .action_registry()
-            .get(&inv.action)
-            .with_context(|| format!("Action {:?} missing registration", inv.action))?;
-        inv.dispatch = resolve_dispatch(registered.kind(), registered.dispatch, dispatch)?;
-        self.dispatch_bus().dispatch_action(inv);
+        self.dispatch_bus().dispatch_action(invocation);
+        Ok(())
+    }
+
+    fn dispatch_action_to_window(
+        &mut self,
+        window_id: crate::window::WindowId,
+        request: ActionRequest,
+    ) -> anyhow::Result<()> {
+        let Some(invocation) = request.resolve(self.action_registry())? else {
+            return Ok(());
+        };
+        self.dispatch_bus().dispatch_action_to(window_id, invocation);
         Ok(())
     }
 

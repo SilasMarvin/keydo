@@ -44,6 +44,10 @@ impl DispatchBus {
         self.dispatch(DispatchMessage::Action(invocation));
     }
 
+    pub fn dispatch_action_to(&self, window_id: WindowId, invocation: ActionInvocation) {
+        self.sink.dispatch(window_id, DispatchMessage::Action(invocation));
+    }
+
     pub fn request_exit_on_mode_change_from(&self, mode: ModeId) {
         self.dispatch(DispatchMessage::WindowControl(WindowControl::ExitOnModeChangeFrom(mode)));
     }

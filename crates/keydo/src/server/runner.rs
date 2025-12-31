@@ -5,7 +5,7 @@ use ahash::AHashMap;
 use crossterm::event::Event as CrosstermEvent;
 use keydo_core::action::ActionInvocation;
 use keydo_core::action::ActionRegistry;
-use keydo_core::action::resolve_dispatch;
+use keydo_core::action::ActionRequest;
 use keydo_core::buffer::BufferMap;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::dispatch::DispatchMessage;
@@ -32,7 +32,6 @@ use keydo_core::window::WindowControl;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
 use keydo_core::window::WindowSnapshot;
-use keydo_server_common::ActionRequest;
 use keydo_server_common::ClientEvent;
 use keydo_server_common::KeydoClientClient;
 use keydo_server_common::RenderResult;
@@ -123,6 +122,9 @@ impl ServerRunner {
     }
 
     pub async fn run(mut self, mut rx: mpsc::UnboundedReceiver<ServerMsg>) {
+        // TODO: We will want to implement some kind of debouncing on renders here so if we have
+        // 100 events that don't really do anything, but just trigger re-renders we only render
+        // once
         while let Some(msg) = rx.recv().await {
             match msg {
                 ServerMsg::Init { width, height, callback_socket, reply } => {
@@ -211,88 +213,14 @@ impl ServerRunner {
         window_id: WindowId,
         request: ActionRequest,
     ) -> ServerResponse<()> {
-        let invocation = match request {
-            ActionRequest::CommandLine(request) => {
-                let command_line = request.command_line();
-                tracing::info!(
-                    "Dispatching action command line for window {window_id}: {command_line}"
-                );
-                let invocation = match self.actions.parse_command_line(command_line) {
-                    Ok(invocation) => invocation,
-                    Err(err) => return ServerResponse::Err(err.to_string()),
-                };
-                let Some(mut invocation) = invocation else {
-                    return ServerResponse::Err("Command line was empty".to_string());
-                };
-                let registered = match self.actions.get(&invocation.action) {
-                    Some(registered) => registered,
-                    None => {
-                        return ServerResponse::Err(format!(
-                            "Action resolved to missing registration: {:?}",
-                            invocation.action
-                        ));
-                    }
-                };
-                invocation.dispatch = match resolve_dispatch(
-                    registered.kind(),
-                    registered.dispatch,
-                    request.dispatch(),
-                ) {
-                    Ok(dispatch) => dispatch,
-                    Err(err) => return ServerResponse::Err(err.to_string()),
-                };
-                invocation
-            }
-            ActionRequest::TypedPlugin(request) => {
-                let action = request.action();
-                tracing::info!("Dispatching typed plugin action for window {window_id}: {action}");
-                let Some(action_id) = self.actions.find_id(action) else {
-                    return ServerResponse::Err(format!("Unknown action: {action}"));
-                };
-                let Some(registered) = self.actions.get(&action_id) else {
-                    return ServerResponse::Err(format!(
-                        "Action resolved to missing registration: {:?}",
-                        action_id
-                    ));
-                };
-                if !matches!(registered.kind(), keydo_core::action::ActionKind::Plugin) {
-                    return ServerResponse::Err(format!("Action {action} is not a plugin action"));
-                }
-                let params = match (registered.decode_params)(request.params().clone()) {
-                    Ok(params) => params,
-                    Err(err) => return ServerResponse::Err(err.to_string()),
-                };
-                ActionInvocation { action: action_id, params, dispatch: None }
-            }
-            ActionRequest::TypedWidget(request) => {
-                let action = request.action();
-                tracing::info!("Dispatching typed widget action for window {window_id}: {action}");
-                let Some(action_id) = self.actions.find_id(action) else {
-                    return ServerResponse::Err(format!("Unknown action: {action}"));
-                };
-                let Some(registered) = self.actions.get(&action_id) else {
-                    return ServerResponse::Err(format!(
-                        "Action resolved to missing registration: {:?}",
-                        action_id
-                    ));
-                };
-                if !matches!(registered.kind(), keydo_core::action::ActionKind::Widget { .. }) {
-                    return ServerResponse::Err(format!("Action {action} is not a widget action"));
-                }
-                let params = match (registered.decode_params)(request.params().clone()) {
-                    Ok(params) => params,
-                    Err(err) => return ServerResponse::Err(err.to_string()),
-                };
-                let dispatch = match resolve_dispatch(
-                    registered.kind(),
-                    registered.dispatch,
-                    request.dispatch(),
-                ) {
-                    Ok(dispatch) => dispatch,
-                    Err(err) => return ServerResponse::Err(err.to_string()),
-                };
-                ActionInvocation { action: action_id, params, dispatch }
-            }
+        let invocation = match request.resolve(&self.actions) {
+            Ok(invocation) => invocation,
+            Err(err) => return ServerResponse::Err(err.to_string()),
+        };
+        let Some(invocation) = invocation else {
+            return ServerResponse::Err(
+                "Command line was empty (expected an action id)".to_string(),
+            );
         };
 
         match self.handle_dispatch(window_id, DispatchMessage::Action(invocation)).await {
@@ -306,33 +234,25 @@ impl ServerRunner {
         window_id: WindowId,
         message: DispatchMessage,
     ) -> Result<(), String> {
-        match &message {
+        let dispatch = self.dispatch_bus(window_id);
+        match message {
             DispatchMessage::Event(event) => {
                 tracing::info!("Dispatching event for window {window_id}: {:?}", event.event_type);
+                if let Err(err) = self.process_event(window_id, &event, &dispatch) {
+                    return Err(err.to_string());
+                }
             }
             DispatchMessage::Action(invocation) => {
                 tracing::info!(
                     "Dispatching action for window {window_id}: {}",
                     invocation.action.as_str()
                 );
-            }
-            DispatchMessage::WindowControl(control) => {
-                tracing::info!("Dispatching window control for window {window_id}: {control:?}");
-            }
-        }
-        let dispatch = self.dispatch_bus(window_id);
-        match message {
-            DispatchMessage::Event(event) => {
-                if let Err(err) = self.process_event(window_id, &event, &dispatch) {
-                    return Err(err.to_string());
-                }
-            }
-            DispatchMessage::Action(invocation) => {
                 if let Err(err) = self.dispatch_invocation(window_id, &invocation, &dispatch) {
                     return Err(err.to_string());
                 }
             }
             DispatchMessage::WindowControl(control) => {
+                tracing::info!("Dispatching window control for window {window_id}: {control:?}");
                 if let Err(err) = self.handle_window_control(window_id, control).await {
                     return Err(err.to_string());
                 }

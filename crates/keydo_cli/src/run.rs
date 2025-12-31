@@ -9,10 +9,10 @@ use crossterm::cursor::Show;
 use crossterm::event::read;
 use crossterm::execute;
 use futures::StreamExt;
+use keydo_core::action::ActionRequest;
 use keydo_core::tui::widget::cursor::CursorStyle as CoreCursorStyle;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
-use keydo_server_common::ActionRequest;
 use keydo_server_common::ClientEvent;
 use keydo_server_common::KeydoClient;
 use keydo_server_common::KeydoServerClient;
@@ -240,7 +240,7 @@ pub async fn dispatch_action_command_line(
 ) -> Result<(), RunError> {
     let client = get_client(Some(server_id)).await?;
 
-    let request = ActionRequest::command_line(command_line, None);
+    let request = ActionRequest::command_line(command_line);
     if let ServerResponse::Err(e) =
         client.dispatch_action(context::current(), window_id, request).await.context(RPCSnafu)?
     {
@@ -274,7 +274,7 @@ pub async fn run(
     };
 
     if let Some(action) = action {
-        let request = ActionRequest::command_line(action, None);
+        let request = ActionRequest::command_line(action);
         if let ServerResponse::Err(e) = client
             .dispatch_action(context::current(), window_id, request)
             .await
@@ -304,7 +304,7 @@ pub async fn run(
 
     if let Some(files) = files {
         for path in files {
-            let request = ActionRequest::typed::<OpenFile, _>(OpenFileArgs { path })
+            let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs { path })
                 .whatever_context("Failed to construct open file action request")?;
             if let ServerResponse::Err(e) = client
                 .dispatch_action(context::current(), window_id, request)

@@ -16,6 +16,7 @@ pub use registry::WidgetActionBinding;
 pub use registry::WidgetActionHandler;
 pub use registry::WidgetActionRegistration;
 pub use registry::WidgetDispatch;
+pub use request::ActionRequest;
 pub use search::ActionSearchResult;
 use serde::Deserialize;
 use serde::Serialize;
@@ -32,6 +33,7 @@ mod invocation;
 mod macros;
 mod metadata;
 mod registry;
+mod request;
 mod search;
 
 #[derive(Debug, Clone)]

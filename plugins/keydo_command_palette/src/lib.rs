@@ -1,4 +1,5 @@
 use keydo_core::action::ActionRegistry;
+use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
@@ -108,7 +109,7 @@ impl CommandPaletteWidget {
         let command_line = self.input.text();
         let command_line = command_line.trim();
         if !command_line.is_empty() {
-            ctx.dispatch_command_line(command_line.to_string())?;
+            ctx.dispatch_action(ActionRequest::command_line(command_line.to_string()))?;
         }
 
         ctx.window_ops().remove_widget(widget_id);

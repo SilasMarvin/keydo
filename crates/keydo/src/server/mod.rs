@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::sync::OnceLock;
 
+use keydo_core::action::ActionRequest;
 use keydo_core::window::WindowId;
-use keydo_server_common::ActionRequest;
 use keydo_server_common::ClientEvent;
 use keydo_server_common::KeydoServer;
 use keydo_server_common::ServerResponse;
