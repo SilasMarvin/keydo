@@ -6,6 +6,7 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 run-local <config> [--server <id>] [-- <args...>]
+run-local <config> [--profile] [--server <id>] [-- <args...>]
 
 Behavior:
   1) cargo install --path crates/keydo_cli
@@ -13,11 +14,14 @@ Behavior:
   3) kdc run [--server <id>] <args...>
      If --server is provided, start keydo_user_instance --server <id> when needed
      and attach kdc to that server.
+  4) When --profile is set, run both server and client under samply and store
+     profiles at repo root: keydo.json and kdc.json. This uses a fixed server id.
 
 Examples:
   run-local example_config
   run-local example_config -- Cargo.toml
   run-local example_config --server 1234 -- Cargo.toml
+  run-local example_config --profile -- Cargo.toml
 EOF
 }
 
@@ -35,10 +39,15 @@ CONFIG="$1"
 shift
 
 SERVER_ID=""
+PROFILE="false"
 ARGS=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --profile)
+      PROFILE="true"
+      shift
+      ;;
     -s|--server)
       if [[ $# -lt 2 ]]; then
         echo "error: --server requires an id" >&2
@@ -70,6 +79,15 @@ for arg in "${ARGS[@]}"; do
   fi
 done
 
+PROFILE_SERVER_ID="4242"
+if [[ "${PROFILE}" == "true" ]]; then
+  if [[ -n "${SERVER_ID}" && "${SERVER_ID}" != "${PROFILE_SERVER_ID}" ]]; then
+    echo "error: --profile uses fixed server id ${PROFILE_SERVER_ID}; omit --server" >&2
+    exit 1
+  fi
+  SERVER_ID="${PROFILE_SERVER_ID}"
+fi
+
 REPO_ROOT="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 cd "${REPO_ROOT}"
 
@@ -98,8 +116,18 @@ PY
     fi
   fi
 
+  if [[ "${PROFILE}" == "true" && -S "${SOCKET_PATH}" ]]; then
+    echo "error: profile server socket already active at ${SOCKET_PATH}" >&2
+    exit 1
+  fi
+
   if [[ ! -S "${SOCKET_PATH}" ]]; then
-    keydo_user_instance --server "${SERVER_ID}" >/dev/null 2>&1 &
+    if [[ "${PROFILE}" == "true" ]]; then
+      samply record --save-only -o "${REPO_ROOT}/keydo.json" -- \
+        keydo_user_instance --server "${SERVER_ID}" >/dev/null 2>&1 &
+    else
+      keydo_user_instance --server "${SERVER_ID}" >/dev/null 2>&1 &
+    fi
     for ((i=1; i<=40; i++)); do
       if [[ -S "${SOCKET_PATH}" ]]; then
         break
@@ -108,7 +136,17 @@ PY
     done
   fi
 
-  kdc run --server "${SERVER_ID}" "${ARGS[@]}"
+  if [[ "${PROFILE}" == "true" ]]; then
+    samply record --save-only -o "${REPO_ROOT}/kdc.json" -- \
+      kdc run --server "${SERVER_ID}" "${ARGS[@]}"
+  else
+    kdc run --server "${SERVER_ID}" "${ARGS[@]}"
+  fi
 else
-  kdc run "${ARGS[@]}"
+  if [[ "${PROFILE}" == "true" ]]; then
+    samply record --save-only -o "${REPO_ROOT}/kdc.json" -- \
+      kdc run "${ARGS[@]}"
+  else
+    kdc run "${ARGS[@]}"
+  fi
 fi

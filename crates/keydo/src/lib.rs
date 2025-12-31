@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -7,7 +6,10 @@ use std::sync::atomic::Ordering;
 use clap::Parser;
 use futures::StreamExt;
 use keydo_core::action::KeymapValidationError;
+use keydo_core::logging::ComponentFormatter;
+use keydo_core::logging::open_log_file;
 use keydo_core::multiplexer::MultiplexerError;
+use keydo_core::paths;
 use keydo_core::plugin::RunnablePlugin;
 use keydo_core::settings::GlobalSettings;
 use keydo_server_common::KeydoServer;
@@ -79,7 +81,7 @@ impl LoggingConfig {
         let filter = std::env::var("KEYDO_LOG").unwrap_or_else(|_| "info".to_string());
         let path = std::env::var("KEYDO_LOG_PATH")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("log.txt"));
+            .unwrap_or_else(|_| paths::default_log_path());
         Self { path, filter }
     }
 
@@ -94,18 +96,15 @@ impl LoggingConfig {
                 (EnvFilter::new("info"), "info".to_string())
             }
         };
-        let tarpc_directive: Directive = "tarpc=warn".parse().expect("valid tarpc directive");
+        let tarpc_directive: Directive = "tarpc=debug".parse().expect("valid tarpc directive");
         let tantivy_directive: Directive = "tantivy=warn".parse().expect("valid tantivy directive");
         filter = filter.add_directive(tarpc_directive).add_directive(tantivy_directive);
-        let builder = FmtSubscriber::builder().with_env_filter(filter).with_ansi(false);
+        let builder = FmtSubscriber::builder()
+            .with_env_filter(filter)
+            .with_ansi(false)
+            .event_format(ComponentFormatter::new("server"));
 
-        if let Some(parent) = self.path.parent() {
-            if let Err(err) = fs::create_dir_all(parent) {
-                eprintln!("Failed to create log directory {:?}: {err:?}", parent);
-            }
-        }
-
-        match fs::File::create(&self.path) {
+        match open_log_file(&self.path) {
             Ok(file) => {
                 let builder = builder.with_writer(file);
                 if let Err(err) = builder.try_init() {
@@ -113,7 +112,7 @@ impl LoggingConfig {
                 }
             }
             Err(err) => {
-                eprintln!("Failed to create log file {:?}: {err:?}", self.path);
+                eprintln!("Failed to open log file {:?}: {err:?}", self.path);
             }
         }
 
@@ -206,7 +205,10 @@ impl Keydo {
 
                         let codec_builder = tokio_util::codec::LengthDelimitedCodec::builder();
                         let server_transport =
-                            serde_transport::new(codec_builder.new_framed(stream), tokio_serde::formats::Json::default());
+                            serde_transport::new(
+                                codec_builder.new_framed(stream),
+                                tokio_serde::formats::Cbor::default(),
+                            );
 
                         let server = tarpc::server::BaseChannel::with_defaults(server_transport);
 

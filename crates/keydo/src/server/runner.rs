@@ -32,8 +32,10 @@ use keydo_core::window::WindowControl;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
 use keydo_core::window::WindowSnapshot;
+use keydo_server_common::BufferCellUpdate;
 use keydo_server_common::ClientEvent;
 use keydo_server_common::KeydoClientClient;
+use keydo_server_common::RenderPayload;
 use keydo_server_common::RenderResult;
 use keydo_server_common::ServerResponse;
 use snafu::Snafu;
@@ -44,7 +46,7 @@ use tarpc::tokio_util;
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
-use tokio_serde::formats::Json;
+use tokio_serde::formats::Cbor;
 
 #[derive(Debug, Snafu)]
 pub enum HandlerError {
@@ -87,6 +89,7 @@ pub struct WindowState {
     pub pending_keys: Vec<KeyChord>,
     pub client: KeydoClientClient,
     pub exit_on_mode_change_from: Option<ModeId>,
+    pub last_buffer: Option<ratatui::buffer::Buffer>,
 }
 
 pub struct ServerRunner {
@@ -184,6 +187,7 @@ impl ServerRunner {
                 pending_keys: Vec::new(),
                 client,
                 exit_on_mode_change_from: None,
+                last_buffer: None,
             },
         );
         self.dispatch_bus(window_id).dispatch_event::<WindowOpened>(window_id);
@@ -499,7 +503,13 @@ impl ServerRunner {
         DispatchBus::new(window_id, self.dispatch_sink.clone())
     }
 
-    fn do_render(&mut self, window_id: WindowId) -> Result<(RenderResult, ModeId), String> {
+    fn do_render(
+        &mut self,
+        window_id: WindowId,
+    ) -> Result<
+        (ratatui::buffer::Buffer, Option<keydo_core::window::CursorRenderInfo>, ModeId),
+        String,
+    > {
         let Some(window_state) = self.windows.get_mut(&window_id) else {
             return Err(format!("Unknown window id {window_id}"));
         };
@@ -539,11 +549,11 @@ impl ServerRunner {
             FocusRenderContext::new(&self.buffers, snapshot, self.settings.as_ref(), initial_focus);
         let cursor = window_state.window.render(&mut buffer, area, &mut render_ctx, &mut focus_ctx);
 
-        Ok((RenderResult { buffer, cursor }, initial_focus.mode))
+        Ok((buffer, cursor, initial_focus.mode))
     }
 
     async fn push_render(&mut self, window_id: WindowId) -> Result<(), String> {
-        let (render, mode) = self.do_render(window_id)?;
+        let (buffer, cursor, mode) = self.do_render(window_id)?;
         let (client, exit_mode) = {
             let Some(window_state) = self.windows.get(&window_id) else {
                 return Err(format!("Unknown window id {window_id}"));
@@ -561,6 +571,26 @@ impl ServerRunner {
             }
         }
 
+        let payload = {
+            let Some(window_state) = self.windows.get_mut(&window_id) else {
+                return Err(format!("Unknown window id {window_id}"));
+            };
+            let payload = match window_state.last_buffer.as_ref() {
+                Some(previous) if previous.area == buffer.area => {
+                    let updates = previous
+                        .diff(&buffer)
+                        .into_iter()
+                        .map(|(x, y, cell)| BufferCellUpdate { x, y, cell: cell.clone() })
+                        .collect();
+                    RenderPayload::Diff { area: buffer.area, updates }
+                }
+                _ => RenderPayload::Full { buffer: buffer.clone() },
+            };
+            window_state.last_buffer = Some(buffer);
+            payload
+        };
+
+        let render = RenderResult { payload, cursor };
         client
             .render(context::current(), render)
             .await
@@ -599,7 +629,7 @@ impl ServerRunner {
 async fn connect_client(callback_socket: PathBuf) -> anyhow::Result<KeydoClientClient> {
     let codec_builder = tokio_util::codec::LengthDelimitedCodec::builder();
     let conn = UnixStream::connect(&callback_socket).await?;
-    let transport = serde_transport::new(codec_builder.new_framed(conn), Json::default());
+    let transport = serde_transport::new(codec_builder.new_framed(conn), Cbor::default());
     Ok(KeydoClientClient::new(client::Config::default(), transport).spawn())
 }
 

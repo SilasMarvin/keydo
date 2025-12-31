@@ -23,8 +23,21 @@ pub enum ServerResponse<T> {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RenderResult {
-    pub buffer: ratatui::buffer::Buffer,
+    pub payload: RenderPayload,
     pub cursor: Option<keydo_core::window::CursorRenderInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum RenderPayload {
+    Full { buffer: ratatui::buffer::Buffer },
+    Diff { area: ratatui::layout::Rect, updates: Vec<BufferCellUpdate> },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BufferCellUpdate {
+    pub x: u16,
+    pub y: u16,
+    pub cell: ratatui::buffer::Cell,
 }
 
 #[tarpc::service]

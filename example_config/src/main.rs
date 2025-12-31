@@ -80,6 +80,8 @@ async fn main() -> Result<(), Error> {
         })
         .keys("Ctrl+e");
 
+    layer.bind::<EditorNormal>().func(|_ctx| std::panic!()).keys("Ctrl+d");
+
     layer.bind::<EditorNormal>().action::<keydo_finder::OpenFinder>().keys("Ctrl+g");
     layer.bind::<EditorNormal>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
 

@@ -8,6 +8,8 @@ use crossterm::event::PushKeyboardEnhancementFlags;
 use crossterm::execute;
 use snafu::ResultExt;
 use snafu::Snafu;
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::Directive;
 
 mod install;
 mod run;
@@ -67,6 +69,7 @@ enum Command {
 #[tokio::main]
 #[snafu::report]
 async fn main() -> Result<(), Error> {
+    init_logging();
     let args = Args::parse();
 
     match args.command {
@@ -97,6 +100,35 @@ async fn main() -> Result<(), Error> {
         Command::Action { server, window, command } => {
             // TODO: Add a dispatch override flag when we decide how to expose it.
             Ok(run::dispatch_action_command_line(server, window, command).await?)
+        }
+    }
+}
+
+fn init_logging() {
+    let filter = std::env::var("KEYDO_LOG").unwrap_or_else(|_| "info".to_string());
+    let path = std::env::var("KEYDO_LOG_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| keydo_core::paths::default_log_path());
+    let mut env_filter = match EnvFilter::try_new(&filter) {
+        Ok(filter) => filter,
+        Err(err) => {
+            eprintln!("Invalid KEYDO_LOG filter {:?}: {err:?}. Falling back to info.", filter);
+            EnvFilter::new("info")
+        }
+    };
+    let tarpc_directive: Directive = "tarpc=warn".parse().expect("valid tarpc directive");
+    env_filter = env_filter.add_directive(tarpc_directive);
+    match keydo_core::logging::open_log_file(&path) {
+        Ok(file) => {
+            let _ = tracing_subscriber::fmt()
+                .with_env_filter(env_filter)
+                .with_ansi(false)
+                .event_format(keydo_core::logging::ComponentFormatter::new("client"))
+                .with_writer(file)
+                .try_init();
+        }
+        Err(err) => {
+            eprintln!("Failed to open log file {:?}: {err:?}", path);
         }
     }
 }

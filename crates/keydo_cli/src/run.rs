@@ -16,10 +16,10 @@ use keydo_core_actions::OpenFileArgs;
 use keydo_server_common::ClientEvent;
 use keydo_server_common::KeydoClient;
 use keydo_server_common::KeydoServerClient;
+use keydo_server_common::RenderPayload;
 use keydo_server_common::RenderResult;
 use keydo_server_common::ServerResponse;
 use keydo_server_common::get_socket_path;
-use ratatui::CompletedFrame;
 use ratatui::Terminal;
 use ratatui::prelude::CrosstermBackend;
 use snafu::Location;
@@ -32,7 +32,7 @@ use tarpc::server::Channel;
 use tokio::net::UnixListener;
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
-use tokio_serde::formats::Json;
+use tokio_serde::formats::Cbor;
 
 use crate::utils::spawn_detached_keydo_server;
 
@@ -113,24 +113,57 @@ impl KeydoClient for ClientCallback {
     }
 }
 
-fn draw<'a>(
-    terminal: &'a mut Terminal<CrosstermBackend<Stdout>>,
+fn draw(
+    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    state: &mut ClientRenderState,
     render: RenderResult,
-) -> Result<CompletedFrame<'a>, RunError> {
-    let frame = terminal
+) -> Result<(), RunError> {
+    let RenderResult { payload, cursor } = render;
+
+    match payload {
+        RenderPayload::Full { buffer } => {
+            state.buffer = Some(buffer);
+        }
+        RenderPayload::Diff { area, updates } => {
+            let Some(buffer) = state.buffer.as_mut() else {
+                tracing::warn!("Dropping render diff: no local buffer initialized");
+                return Ok(());
+            };
+            if buffer.area != area {
+                tracing::warn!(
+                    "Dropping render diff: area mismatch (local {:?}, diff {:?})",
+                    buffer.area,
+                    area
+                );
+                return Ok(());
+            }
+            for update in updates {
+                if let Some(cell) = buffer.cell_mut((update.x, update.y)) {
+                    *cell = update.cell;
+                }
+            }
+        }
+    }
+
+    let Some(buffer) = state.buffer.as_ref() else {
+        tracing::warn!("Skipping render: no local buffer initialized");
+        return Ok(());
+    };
+
+    terminal
         .draw(|frame| {
-            frame.buffer_mut().merge(&render.buffer);
+            frame.buffer_mut().merge(buffer);
         })
         .context(DrawTerminalSnafu)?;
 
-    apply_cursor(&render)?;
+    apply_cursor(&cursor)?;
 
-    Ok(frame)
+    Ok(())
 }
 
 // TODO: Hide cursor if its not provided on RenderResult?
-fn apply_cursor(render: &RenderResult) -> Result<(), RunError> {
-    let Some(cursor) = &render.cursor else {
+fn apply_cursor(cursor: &Option<keydo_core::window::CursorRenderInfo>) -> Result<(), RunError> {
+    let Some(cursor) = cursor else {
         return Ok(());
     };
 
@@ -181,16 +214,23 @@ async fn start_callback_server() -> Result<(PathBuf, mpsc::Receiver<ClientPush>)
             let Ok((stream, _addr)) = listener.accept().await else {
                 break;
             };
-            let transport = serde_transport::new(codec_builder.new_framed(stream), Json::default());
+            let transport = serde_transport::new(codec_builder.new_framed(stream), Cbor::default());
             let server = tarpc::server::BaseChannel::with_defaults(transport);
             let callback = callback.clone();
             tokio::spawn(async move {
-                server
-                    .execute(callback.serve())
-                    .for_each(|response| async move {
-                        tokio::spawn(response);
-                    })
-                    .await;
+                let mut requests = server.requests();
+                while let Some(result) = requests.next().await {
+                    match result {
+                        Ok(request) => {
+                            let serve = callback.clone().serve();
+                            tokio::spawn(request.execute(serve));
+                        }
+                        Err(err) => {
+                            tracing::error!("Callback RPC transport error: {err:?}");
+                            break;
+                        }
+                    }
+                }
             });
         }
     });
@@ -207,7 +247,7 @@ async fn get_client(server_id: Option<u32>) -> Result<KeydoServerClient, RunErro
 
         Ok(KeydoServerClient::new(
             client::Config::default(),
-            serde_transport::new(codec_builder.new_framed(conn), Json::default()),
+            serde_transport::new(codec_builder.new_framed(conn), Cbor::default()),
         )
         .spawn())
     } else {
@@ -227,7 +267,7 @@ async fn get_client(server_id: Option<u32>) -> Result<KeydoServerClient, RunErro
         let conn = UnixStream::connect(&socket_path).await.context(ConnectingToUnixStreamSnafu)?;
         Ok(KeydoServerClient::new(
             client::Config::default(),
-            serde_transport::new(codec_builder.new_framed(conn), Json::default()),
+            serde_transport::new(codec_builder.new_framed(conn), Cbor::default()),
         )
         .spawn())
     }
@@ -286,10 +326,12 @@ pub async fn run(
 
     // TODO: This code flow here is awkaward -- having some weird initial render here? Let's see if
     // we can reorganize this
+    let mut render_state = ClientRenderState { buffer: None };
+
     loop {
         match push_rx.recv().await {
             Some(ClientPush::Render(render)) => {
-                draw(&mut terminal, render)?;
+                draw(&mut terminal, &mut render_state, render)?;
                 break;
             }
             Some(ClientPush::Exit) => return Ok(()),
@@ -336,7 +378,7 @@ pub async fn run(
             Some(push) = push_rx.recv() => {
                 match push {
                     ClientPush::Render(render) => {
-                        draw(&mut terminal, render)?;
+                        draw(&mut terminal, &mut render_state, render)?;
                     }
                     ClientPush::Exit => break,
                 }
@@ -362,4 +404,7 @@ pub async fn run(
     }
 
     Ok(())
+}
+struct ClientRenderState {
+    buffer: Option<ratatui::buffer::Buffer>,
 }

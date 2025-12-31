@@ -18,6 +18,7 @@ url.workspace = true
 rand.workspace = true
 ratatui = { workspace = true, features = ["unstable-widget-ref"] }
 tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["fmt"] }
 async-trait.workspace = true
 parking_lot.workspace = true
 ahash.workspace = true
@@ -27,6 +28,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 inventory.workspace = true
 tempfile = "3.23.0"
+directories.workspace = true
 
 indexmap = "2.12.1"
 unicode-general-category = "1.1.0"
