@@ -69,16 +69,12 @@ impl KeydoServer for KeydoServerHandle {
             Err(err) => return err,
         };
 
-        let (reply_tx, reply_rx) = oneshot::channel();
-        let msg = ServerMsg::ClientEvent { window_id, event, reply: reply_tx };
+        let msg = ServerMsg::ClientEvent { window_id, event };
         if self.tx.send(msg).is_err() {
             return ServerResponse::Err("Server runner unavailable".into());
         }
 
-        match reply_rx.await {
-            Ok(reply) => reply,
-            Err(_) => ServerResponse::Err("Server runner dropped event reply".into()),
-        }
+        ServerResponse::Ok(())
     }
 
     async fn dispatch_action(

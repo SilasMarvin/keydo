@@ -96,7 +96,7 @@ impl LoggingConfig {
                 (EnvFilter::new("info"), "info".to_string())
             }
         };
-        let tarpc_directive: Directive = "tarpc=debug".parse().expect("valid tarpc directive");
+        let tarpc_directive: Directive = "tarpc=warn".parse().expect("valid tarpc directive");
         let tantivy_directive: Directive = "tantivy=warn".parse().expect("valid tantivy directive");
         filter = filter.add_directive(tarpc_directive).add_directive(tantivy_directive);
         let builder = FmtSubscriber::builder()

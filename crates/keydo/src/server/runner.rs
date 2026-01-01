@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -45,6 +46,7 @@ use tarpc::serde_transport;
 use tarpc::tokio_util;
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::oneshot;
 use tokio_serde::formats::MessagePack;
 
@@ -71,8 +73,8 @@ pub enum ServerMsg {
     ClientEvent {
         window_id: WindowId,
         event: ClientEvent,
-        reply: oneshot::Sender<ServerResponse<()>>,
     },
+    // TODO: It feels awkward that we have a DispatchAction and a DispatchMessage
     DispatchAction {
         window_id: WindowId,
         request: ActionRequest,
@@ -104,6 +106,8 @@ pub struct ServerRunner {
 }
 
 impl ServerRunner {
+    const MAX_BATCH: usize = 256;
+
     pub fn new(
         plugins: Vec<Box<dyn RunnablePlugin>>,
         settings: Arc<GlobalSettings>,
@@ -125,41 +129,79 @@ impl ServerRunner {
     }
 
     pub async fn run(mut self, mut rx: mpsc::UnboundedReceiver<ServerMsg>) {
-        // TODO: We will want to implement some kind of debouncing on renders here so if we have
-        // 100 events that don't really do anything, but just trigger re-renders we only render
-        // once
-        while let Some(msg) = rx.recv().await {
-            match msg {
-                ServerMsg::Init { width, height, callback_socket, reply } => {
-                    let span = tracing::info_span!(
-                        "server_init",
-                        width = width,
-                        height = height,
-                        callback_socket = %callback_socket.display()
-                    );
-                    let _guard = span.enter();
-                    let response = self.handle_init(width, height, callback_socket).await;
-                    let _ = reply.send(response);
-                }
-                ServerMsg::ClientEvent { window_id, event, reply } => {
-                    let span = tracing::info_span!("server_client_event", window_id = window_id);
-                    let _guard = span.enter();
-                    let response = self.handle_client_event(window_id, event).await;
-                    let _ = reply.send(response);
-                }
-                ServerMsg::DispatchAction { window_id, request, reply } => {
-                    let span = tracing::info_span!("server_action_request", window_id = window_id);
-                    let _guard = span.enter();
-                    let response = self.handle_action_request(window_id, request).await;
-                    let _ = reply.send(response);
-                }
-                ServerMsg::Dispatch { window_id, message } => {
-                    let span = tracing::info_span!("server_dispatch", window_id = window_id);
-                    let _guard = span.enter();
-                    if let Err(err) = self.handle_dispatch(window_id, message).await {
-                        tracing::error!("Dispatch error for window {window_id}: {err}");
+        while let Some(first) = rx.recv().await {
+            let mut batch = Vec::with_capacity(Self::MAX_BATCH);
+            batch.push(first);
+
+            let mut disconnected = false;
+            while batch.len() < Self::MAX_BATCH {
+                match rx.try_recv() {
+                    Ok(msg) => batch.push(msg),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
                     }
                 }
+            }
+
+            let mut render_windows = HashSet::new();
+
+            for msg in batch {
+                match msg {
+                    ServerMsg::Init { width, height, callback_socket, reply } => {
+                        let span = tracing::info_span!(
+                            "server_init",
+                            width = width,
+                            height = height,
+                            callback_socket = %callback_socket.display()
+                        );
+                        let _guard = span.enter();
+                        let response = self.handle_init(width, height, callback_socket).await;
+                        let _ = reply.send(response);
+                    }
+                    ServerMsg::ClientEvent { window_id, event } => {
+                        let span =
+                            tracing::info_span!("server_client_event", window_id = window_id);
+                        let _guard = span.enter();
+                        if let Err(e) = self.handle_client_event(window_id, event) {
+                            tracing::error!("Error handling client event {e:?}");
+                        }
+                        if self.windows.contains_key(&window_id) {
+                            render_windows.insert(window_id);
+                        }
+                    }
+                    ServerMsg::DispatchAction { window_id, request, reply } => {
+                        let span =
+                            tracing::info_span!("server_action_request", window_id = window_id);
+                        let _guard = span.enter();
+                        let response = self.handle_action_request(window_id, request).await;
+                        let should_render = matches!(response, ServerResponse::Ok(()));
+                        let _ = reply.send(response);
+                        if should_render && self.windows.contains_key(&window_id) {
+                            render_windows.insert(window_id);
+                        }
+                    }
+                    ServerMsg::Dispatch { window_id, message } => {
+                        let span = tracing::info_span!("server_dispatch", window_id = window_id);
+                        let _guard = span.enter();
+                        if let Err(err) = self.handle_dispatch(window_id, message).await {
+                            tracing::error!("Dispatch error for window {window_id}: {err}");
+                        } else if self.windows.contains_key(&window_id) {
+                            render_windows.insert(window_id);
+                        }
+                    }
+                }
+            }
+
+            for window_id in render_windows {
+                if let Err(err) = self.push_render(window_id).await {
+                    tracing::error!("Render error for window {window_id}: {err}");
+                }
+            }
+
+            if disconnected {
+                break;
             }
         }
     }
@@ -195,20 +237,13 @@ impl ServerRunner {
         ServerResponse::Ok(window_id)
     }
 
-    async fn handle_client_event(
+    fn handle_client_event(
         &mut self,
         window_id: WindowId,
         event: ClientEvent,
-    ) -> ServerResponse<()> {
-        if let Err(err) = match event {
+    ) -> Result<(), HandlerError> {
+        match event {
             ClientEvent::Term(term_event) => self.handle_term(window_id, term_event),
-        } {
-            return ServerResponse::Err(err.to_string());
-        }
-
-        match self.push_render(window_id).await {
-            Ok(()) => ServerResponse::Ok(()),
-            Err(err) => ServerResponse::Err(err),
         }
     }
 
@@ -263,7 +298,7 @@ impl ServerRunner {
             }
         }
 
-        self.push_render(window_id).await
+        Ok(())
     }
 
     fn handle_term(
