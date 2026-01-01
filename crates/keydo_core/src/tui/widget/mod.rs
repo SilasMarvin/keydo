@@ -21,6 +21,7 @@ use crate::window::WindowCommand;
 use crate::window::WindowSnapshot;
 
 pub mod cursor;
+pub mod document;
 pub mod editor;
 pub mod input_line;
 

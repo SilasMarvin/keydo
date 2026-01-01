@@ -77,6 +77,7 @@ impl KeydoServer for KeydoServerHandle {
         ServerResponse::Ok(())
     }
 
+    // TODO: Should dispatch action return immediatly like handle_event?
     async fn dispatch_action(
         self,
         _: tarpc::context::Context,

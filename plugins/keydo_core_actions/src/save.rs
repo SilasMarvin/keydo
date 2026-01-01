@@ -8,8 +8,8 @@ use keydo_core::register_action;
 use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::WidgetId;
+use keydo_core::tui::widget::document::save;
 use keydo_core::tui::widget::editor::Editor;
-use keydo_core::tui::widget::editor::save;
 
 use crate::CoreActionsPlugin;
 
@@ -45,7 +45,7 @@ fn save_buffer(
     _payload: &(),
     ctx: &mut InputContext<'_>,
 ) -> anyhow::Result<()> {
-    editor.save_buffer(ctx.dispatch_bus().clone());
+    editor.document.save_buffer(ctx.dispatch_bus().clone());
     Ok(())
 }
 

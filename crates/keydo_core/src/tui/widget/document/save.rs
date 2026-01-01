@@ -12,6 +12,8 @@ use crate::buffer::Buffer;
 use crate::buffer::SavedBuffer;
 use crate::dispatch::DispatchBus;
 
+// TODO: Create a snafu error type for this module and replace the anyhow::Result with it
+
 pub fn save_buffer(buffer: Arc<RwLock<Buffer>>, dispatch: DispatchBus) {
     let (buffer_id, url, text, last_saved_time) = {
         let guard = buffer.read();
