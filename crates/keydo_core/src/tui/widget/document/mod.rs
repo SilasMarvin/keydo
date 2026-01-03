@@ -4,10 +4,14 @@ use parking_lot::RwLock;
 use ratatui::buffer::Buffer as TuiBuffer;
 use ratatui::layout::Position;
 use ratatui::layout::Rect;
+use ropey::Rope;
 use ropey::RopeSlice;
+use url::Url;
 
 use crate::dispatch::DispatchBus;
 use crate::graphemes::Grapheme;
+use crate::line_ending::NATIVE_LINE_ENDING;
+use crate::line_ending::auto_detect_line_ending;
 use crate::position::char_idx_at_visual_offset;
 use crate::position::visual_offset_from_anchor;
 use crate::position::visual_offset_from_block;
@@ -56,6 +60,19 @@ impl Document {
             },
             selection: Selection::point(0),
         }
+    }
+
+    pub fn from_rope(url: Url, rope: Rope) -> Self {
+        let line_ending = auto_detect_line_ending(&rope).unwrap_or(NATIVE_LINE_ENDING);
+        let buffer = crate::buffer::Buffer {
+            id: rand::random(),
+            url,
+            rope,
+            line_ending,
+            exists: false,
+            last_saved_time: None,
+        };
+        Self::new(Arc::new(RwLock::new(buffer)))
     }
 
     pub fn save_buffer(&self, dispatch: DispatchBus) {

@@ -1164,11 +1164,15 @@ dependencies = [
  "crossterm 0.29.0",
  "ignore",
  "keydo_core",
+ "memchr",
  "nucleo",
+ "parking_lot",
  "ratatui",
+ "ropey",
  "serde",
  "shlex",
  "tracing",
+ "url",
 ]
 
 [[package]]

@@ -530,10 +530,11 @@ impl<'t> Iterator for DocumentFormatter<'t> {
 
 #[cfg(test)]
 mod tests {
-    use crate::tui::widget::document::formatter::{DocumentFormatter, TextFormat};
-    use crate::tui::widget::document::text_annotation::{
-        InlineAnnotation, Overlay, TextAnnotations,
-    };
+    use crate::tui::widget::document::formatter::DocumentFormatter;
+    use crate::tui::widget::document::formatter::TextFormat;
+    use crate::tui::widget::document::text_annotation::InlineAnnotation;
+    use crate::tui::widget::document::text_annotation::Overlay;
+    use crate::tui::widget::document::text_annotation::TextAnnotations;
 
     impl TextFormat {
         fn new_test(softwrap: bool) -> Self {
