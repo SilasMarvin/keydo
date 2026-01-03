@@ -11,11 +11,47 @@ pub struct EditorSettings {
     pub tab_width: u16,
     /// Minimum number of lines kept visible above and below the cursor.
     pub scrolloff: u16,
+    /// Preferred line width for wrapping and formatting.
+    pub text_width: u16,
+    /// Soft-wrap configuration for rendering.
+    pub soft_wrap: SoftWrapSettings,
 }
 
 impl Default for EditorSettings {
     fn default() -> Self {
-        Self { indent_with_tabs: true, tab_width: 8, scrolloff: 3 }
+        Self {
+            indent_with_tabs: true,
+            tab_width: 8,
+            scrolloff: 3,
+            text_width: 80,
+            soft_wrap: SoftWrapSettings::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SoftWrapSettings {
+    /// Whether to soft-wrap lines that exceed the viewport width.
+    pub enable: bool,
+    /// Maximum space left free at the end of the line before splitting words.
+    pub max_wrap: u16,
+    /// Maximum indentation carried over to soft-wrapped lines.
+    pub max_indent_retain: u16,
+    /// Indicator placed at the start of soft-wrapped lines.
+    pub wrap_indicator: String,
+    /// Soft-wrap at `text_width` instead of viewport width if it is shorter.
+    pub wrap_at_text_width: bool,
+}
+
+impl Default for SoftWrapSettings {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            max_wrap: 20,
+            max_indent_retain: 40,
+            wrap_indicator: "-> ".to_string(),
+            wrap_at_text_width: false,
+        }
     }
 }
 

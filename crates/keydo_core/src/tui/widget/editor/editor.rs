@@ -64,7 +64,7 @@ impl FocusWidget for Editor {
     }
 
     fn cursor(&self, area: Rect, ctx: &FocusRenderContext) -> Option<Cursor> {
-        let position = self.document.cursor_position(area)?;
+        let position = self.document.cursor_position(area, ctx.settings())?;
         let active = ctx.current_widget();
         let style = self.movement.cursor_style(&active.mode);
 

@@ -1,21 +1,27 @@
 use std::sync::Arc;
 
-use keydo_stdx::rope::RopeSliceExt;
 use parking_lot::RwLock;
 use ratatui::buffer::Buffer as TuiBuffer;
 use ratatui::layout::Position;
 use ratatui::layout::Rect;
 use ropey::RopeSlice;
-use unicode_width::UnicodeWidthChar;
 
 use crate::dispatch::DispatchBus;
 use crate::graphemes::Grapheme;
+use crate::position::char_idx_at_visual_offset;
+use crate::position::visual_offset_from_anchor;
+use crate::position::visual_offset_from_block;
 use crate::selection::Selection;
 use crate::settings::GlobalSettings;
 use crate::tui::widget::RenderContext;
 use crate::tui::widget::RenderWidget;
+use crate::tui::widget::document::formatter::DocumentFormatter;
+use crate::tui::widget::document::formatter::TextFormat;
+use crate::tui::widget::document::text_annotation::TextAnnotations;
 
+pub mod formatter;
 pub mod save;
+pub mod text_annotation;
 
 pub struct Document {
     pub buffer: Arc<RwLock<crate::buffer::Buffer>>,
@@ -23,9 +29,16 @@ pub struct Document {
     pub selection: Selection,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ViewPosition {
+    pub anchor: usize,
+    pub horizontal_offset: usize,
+    pub vertical_offset: usize,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct DocumentState {
-    pub scroll: Position, // (col_offset, row_offset)
+    pub view_position: ViewPosition,
     pub last_area: Option<Rect>,
     pub tab_size: u16,
     pub scrolloff: u16,
@@ -36,7 +49,7 @@ impl Document {
         Self {
             buffer,
             state: DocumentState {
-                scroll: Position::default(),
+                view_position: ViewPosition::default(),
                 last_area: None,
                 tab_size: 4,
                 scrolloff: 3,
@@ -49,7 +62,7 @@ impl Document {
         save::save_buffer(Arc::clone(&self.buffer), dispatch);
     }
 
-    pub fn cursor_position(&self, area: Rect) -> Option<Position> {
+    pub fn cursor_position(&self, area: Rect, settings: &GlobalSettings) -> Option<Position> {
         if area.width == 0 || area.height == 0 {
             return None;
         }
@@ -58,19 +71,35 @@ impl Document {
         let rope = &buffer_guard.rope;
         let doc = rope.slice(..);
 
-        let (tab_size, scrolloff) = {
-            let state = &self.state;
-            (state.tab_size.max(1) as usize, state.scrolloff as usize)
-        };
+        let text_fmt = TextFormat::from_settings(&settings.editor, None, area.width, None);
+        let annotations = TextAnnotations::default();
+        let view_pos = self.state.view_position;
+        let cursor = self.cursor_char(doc);
 
-        let (line, col) = self.cursor_metrics(doc, tab_size);
-        let mut scroll = self.state.scroll;
-        Self::enforce_scroll(&mut scroll, area, doc.len_lines(), line, col, scrolloff);
+        let mut visual_pos = visual_offset_from_anchor(
+            doc,
+            view_pos.anchor,
+            cursor,
+            &text_fmt,
+            &annotations,
+            area.height as usize,
+        )
+        .ok()?
+        .0;
 
-        let screen_x = area.x + (col.saturating_sub(scroll.x as usize) as u16);
-        let screen_y = area.y + (line.saturating_sub(scroll.y as usize) as u16);
+        if visual_pos.row < view_pos.vertical_offset {
+            return None;
+        }
+        if visual_pos.row >= view_pos.vertical_offset + area.height as usize {
+            return None;
+        }
+        visual_pos.row -= view_pos.vertical_offset;
+        visual_pos.col = visual_pos.col.saturating_sub(view_pos.horizontal_offset);
+        if visual_pos.col >= area.width as usize {
+            return None;
+        }
 
-        Some(Position { x: screen_x, y: screen_y })
+        Some(Position { x: area.x + visual_pos.col as u16, y: area.y + visual_pos.row as u16 })
     }
 
     pub fn render_with_settings(
@@ -82,162 +111,163 @@ impl Document {
         let buffer_guard = self.buffer.read();
         let rope = &buffer_guard.rope;
 
-        let tab_size = settings.editor.tab_width.max(1) as usize;
         let scrolloff = settings.editor.scrolloff as usize;
 
         let doc = rope.slice(..);
-        let (cursor_line, cursor_col) = self.cursor_metrics(doc, tab_size);
-        let doc_lines = doc.len_lines();
+        let text_fmt = TextFormat::from_settings(&settings.editor, None, area.width, None);
+        let annotations = TextAnnotations::default();
 
-        let scroll = {
-            let state = &mut self.state;
-            state.last_area = Some(area);
-            state.tab_size = settings.editor.tab_width.max(1);
-            state.scrolloff = settings.editor.scrolloff;
-            Self::enforce_scroll(
-                &mut state.scroll,
-                area,
-                doc_lines,
-                cursor_line,
-                cursor_col,
-                scrolloff,
-            );
-            state.scroll
-        };
+        self.state.last_area = Some(area);
+        self.state.tab_size = settings.editor.tab_width.max(1);
+        self.state.scrolloff = settings.editor.scrolloff;
 
-        let Position { x: scroll_x, y: scroll_y } = scroll;
-        let area_height = area.height as usize;
-        let area_width = area.width as usize;
-        let top_line = scroll_y as usize;
-
-        if top_line >= rope.len_lines() {
-            return;
-        }
-
-        let lines_iter = rope.lines_at(top_line).take(area_height);
-
-        for (i, _line_slice) in lines_iter.enumerate() {
-            let term_y = area.y + i as u16;
-            let mut virtual_x: usize = 0;
-
-            let line_idx = top_line + i;
-            let line = crate::line_ending::line_without_line_ending(&doc, line_idx);
-
-            for ch in line.chars() {
-                if virtual_x >= (scroll_x as usize + area_width) {
-                    break;
-                }
-
-                let width = if ch == '\t' {
-                    tab_size - (virtual_x % tab_size)
-                } else {
-                    ch.width().unwrap_or(0)
-                };
-
-                if width == 0 {
-                    continue;
-                }
-
-                let char_start_x = virtual_x;
-                let char_end_x = virtual_x + width;
-
-                if char_end_x > scroll_x as usize {
-                    if ch == '\t' {
-                        for k in 0..width {
-                            let space_pos = char_start_x + k;
-                            if space_pos >= scroll_x as usize {
-                                let term_x = area.x + (space_pos as u16 - scroll_x);
-                                if term_x < area.right() {
-                                    buf.cell_mut((term_x, term_y)).unwrap().set_symbol(" ");
-                                }
-                            }
-                        }
-                    } else {
-                        let rel_x = char_start_x as isize - scroll_x as isize;
-
-                        if rel_x >= 0 {
-                            let term_x = area.x + rel_x as u16;
-                            if term_x + (width as u16) <= area.right() {
-                                buf.cell_mut((term_x, term_y))
-                                    .unwrap()
-                                    .set_symbol(ch.to_string().as_str());
-                            }
-                        } else if rel_x + (width as isize) > 0 {
-                            let term_x = area.x;
-                            buf.cell_mut((term_x, term_y)).unwrap().set_symbol(" ");
-                        }
-                    }
-                }
-
-                virtual_x += width;
-            }
-        }
+        let cursor = self.cursor_char(doc);
+        let view_pos = self.state.view_position;
+        self.state.view_position =
+            updated_view_position(view_pos, cursor, doc, area, &text_fmt, &annotations, scrolloff);
+        self.render_text(area, buf, doc, &text_fmt, &annotations);
     }
 
     fn cursor_char(&self, doc: RopeSlice<'_>) -> usize {
         self.selection.primary().cursor(doc)
     }
 
-    fn cursor_metrics(&self, doc: RopeSlice<'_>, tab_size: usize) -> (usize, usize) {
-        let cursor = self.cursor_char(doc);
-        let line = doc.char_to_line(cursor);
-        let line_start = doc.line_to_char(line);
-
-        let mut virtual_col: usize = 0;
-        for g in doc.slice(line_start..cursor).graphemes() {
-            let grapheme = Grapheme::new(g.to_string().into(), virtual_col, tab_size as u16);
-            virtual_col += grapheme.width();
-        }
-
-        (line, virtual_col)
-    }
-
-    fn enforce_scroll(
-        scroll: &mut Position,
+    fn render_text(
+        &self,
         area: Rect,
-        doc_lines: usize,
-        cursor_line: usize,
-        cursor_col: usize,
-        scrolloff: usize,
+        buf: &mut TuiBuffer,
+        doc: RopeSlice<'_>,
+        text_fmt: &TextFormat,
+        annotations: &TextAnnotations,
     ) {
-        let view_height = area.height as usize;
-        let view_width = area.width as usize;
+        let view_pos = self.state.view_position;
+        let row_off =
+            visual_offset_from_block(doc, view_pos.anchor, view_pos.anchor, text_fmt, annotations)
+                .0
+                .row;
+        let mut formatter =
+            DocumentFormatter::new_at_prev_checkpoint(doc, text_fmt, annotations, view_pos.anchor);
+        let max_row = view_pos.vertical_offset + area.height as usize;
 
-        if view_height == 0 || view_width == 0 || doc_lines == 0 {
-            *scroll = Position::default();
-            return;
-        }
+        while let Some(mut grapheme) = formatter.next() {
+            if grapheme.visual_pos.row < row_off {
+                continue;
+            }
+            grapheme.visual_pos.row -= row_off;
+            if grapheme.visual_pos.row < view_pos.vertical_offset {
+                continue;
+            }
+            if grapheme.visual_pos.row >= max_row {
+                break;
+            }
 
-        let effective_scrolloff = scrolloff.min(view_height.saturating_sub(1) / 2);
+            let row_in_view = grapheme.visual_pos.row - view_pos.vertical_offset;
+            let col = grapheme.visual_pos.col;
+            let width = grapheme.width();
+            let col_in_view = col as isize - view_pos.horizontal_offset as isize;
 
-        let mut scroll_y = scroll.y as usize;
-        let view_bottom = scroll_y + view_height.saturating_sub(1);
-
-        let cursor_min = cursor_line.saturating_sub(effective_scrolloff);
-        let cursor_max = cursor_line.saturating_add(effective_scrolloff);
-
-        if cursor_min < scroll_y {
-            scroll_y = cursor_min;
-        } else if cursor_max > view_bottom {
-            scroll_y = cursor_max.saturating_add(1).saturating_sub(view_height);
-        }
-
-        let max_top_line = doc_lines.saturating_sub(view_height);
-        scroll_y = scroll_y.min(max_top_line);
-
-        let mut scroll_x = scroll.x as usize;
-        if cursor_col < scroll_x {
-            scroll_x = cursor_col;
-        } else {
-            let view_right = scroll_x + view_width.saturating_sub(1);
-            if cursor_col > view_right {
-                scroll_x = cursor_col.saturating_add(1).saturating_sub(view_width);
+            match grapheme.raw {
+                Grapheme::Tab { width } => {
+                    for k in 0..width {
+                        let space_col = col + k;
+                        let space_in_view =
+                            space_col as isize - view_pos.horizontal_offset as isize;
+                        if space_in_view < 0 || space_in_view >= area.width as isize {
+                            continue;
+                        }
+                        let term_x = area.x + space_in_view as u16;
+                        let term_y = area.y + row_in_view as u16;
+                        buf.cell_mut((term_x, term_y)).unwrap().set_symbol(" ");
+                    }
+                }
+                _ => {
+                    if col_in_view >= 0 {
+                        let term_x = area.x + col_in_view as u16;
+                        if term_x + width as u16 <= area.right() {
+                            let term_y = area.y + row_in_view as u16;
+                            let symbol = grapheme.raw.to_string();
+                            buf.cell_mut((term_x, term_y)).unwrap().set_symbol(&symbol);
+                        }
+                    } else if col_in_view < 0 && col_in_view + width as isize > 0 {
+                        let term_x = area.x;
+                        let term_y = area.y + row_in_view as u16;
+                        buf.cell_mut((term_x, term_y)).unwrap().set_symbol(" ");
+                    }
+                }
             }
         }
-
-        scroll.x = scroll_x.min(u16::MAX as usize) as u16;
-        scroll.y = scroll_y.min(u16::MAX as usize) as u16;
     }
+}
+
+fn updated_view_position(
+    mut view_pos: ViewPosition,
+    cursor: usize,
+    doc: RopeSlice<'_>,
+    area: Rect,
+    text_fmt: &TextFormat,
+    annotations: &TextAnnotations,
+    scrolloff: usize,
+) -> ViewPosition {
+    view_pos.anchor = view_pos.anchor.min(doc.len_chars());
+    let vertical_viewport_end = view_pos.vertical_offset + area.height as usize;
+    let (scrolloff_top, scrolloff_bottom) = (
+        scrolloff.min(area.height.saturating_sub(1) as usize / 2),
+        scrolloff.min(area.height as usize / 2),
+    );
+    let (scrolloff_left, scrolloff_right) = (
+        scrolloff.min(area.width.saturating_sub(1) as usize / 2),
+        scrolloff.min(area.width as usize / 2),
+    );
+
+    let off = visual_offset_from_anchor(
+        doc,
+        view_pos.anchor,
+        cursor,
+        text_fmt,
+        annotations,
+        vertical_viewport_end,
+    );
+
+    let (new_anchor, at_top) = match off {
+        Ok((visual_pos, _)) if visual_pos.row < scrolloff_top + view_pos.vertical_offset => {
+            (true, true)
+        }
+        Ok((visual_pos, _)) if visual_pos.row + scrolloff_bottom >= vertical_viewport_end => {
+            (true, false)
+        }
+        Ok((_, _)) => (false, false),
+        Err(crate::position::VisualOffsetError::PosBeforeAnchorRow) => (true, true),
+        Err(crate::position::VisualOffsetError::PosAfterMaxRow) => (true, false),
+    };
+
+    if new_anchor {
+        let v_off = if at_top {
+            scrolloff_top as isize
+        } else {
+            area.height as isize - scrolloff_bottom as isize - 1
+        };
+        (view_pos.anchor, view_pos.vertical_offset) =
+            char_idx_at_visual_offset(doc, cursor, -v_off, 0, text_fmt, annotations);
+    }
+
+    if text_fmt.soft_wrap {
+        view_pos.horizontal_offset = 0;
+    } else {
+        let col = off
+            .unwrap_or_else(|_| {
+                visual_offset_from_block(doc, view_pos.anchor, cursor, text_fmt, annotations)
+            })
+            .0
+            .col;
+        let last_col = view_pos.horizontal_offset + area.width.saturating_sub(1) as usize;
+        if col > last_col.saturating_sub(scrolloff_right) {
+            view_pos.horizontal_offset += col - last_col.saturating_sub(scrolloff_right);
+        } else if col < view_pos.horizontal_offset + scrolloff_left {
+            view_pos.horizontal_offset = col.saturating_sub(scrolloff_left);
+        }
+    }
+
+    view_pos
 }
 
 impl RenderWidget for Document {
