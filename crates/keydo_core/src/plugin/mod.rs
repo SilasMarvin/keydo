@@ -1,5 +1,4 @@
 pub mod context;
-pub mod error;
 
 use std::any::Any;
 use std::any::TypeId;

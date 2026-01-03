@@ -77,22 +77,18 @@ impl KeydoServer for KeydoServerHandle {
         ServerResponse::Ok(())
     }
 
-    // TODO: Should dispatch action return immediatly like handle_event?
+    // Dispatch action is fire-and-forget; validation happens in the runner.
     async fn dispatch_action(
         self,
         _: tarpc::context::Context,
         window_id: WindowId,
         request: ActionRequest,
     ) -> ServerResponse<()> {
-        let (reply_tx, reply_rx) = oneshot::channel();
-        let msg = ServerMsg::DispatchAction { window_id, request, reply: reply_tx };
+        let msg = ServerMsg::DispatchAction { window_id, request };
         if self.tx.send(msg).is_err() {
             return ServerResponse::Err("Server runner unavailable".into());
         }
 
-        match reply_rx.await {
-            Ok(reply) => reply,
-            Err(_) => ServerResponse::Err("Server runner dropped action reply".into()),
-        }
+        ServerResponse::Ok(())
     }
 }

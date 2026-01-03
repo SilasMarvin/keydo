@@ -64,26 +64,22 @@ pub enum HandlerError {
 }
 
 pub enum ServerMsg {
+    /// Initialize a new window and bootstrap the server-side state.
     Init {
         width: u16,
         height: u16,
         callback_socket: PathBuf,
         reply: oneshot::Sender<ServerResponse<WindowId>>,
     },
-    ClientEvent {
-        window_id: WindowId,
-        event: ClientEvent,
-    },
-    // TODO: It feels awkward that we have a DispatchAction and a DispatchMessage
-    DispatchAction {
-        window_id: WindowId,
-        request: ActionRequest,
-        reply: oneshot::Sender<ServerResponse<()>>,
-    },
-    Dispatch {
-        window_id: WindowId,
-        message: DispatchMessage,
-    },
+    /// Client-side input or terminal events destined for a specific window.
+    ClientEvent { window_id: WindowId, event: ClientEvent },
+    /// RPC-originated action request. Resolved and validated by the runner before dispatch.
+    ///
+    /// Kept separate from Dispatch to ensure action resolution happens server-side and to
+    /// avoid requiring clients to construct ActionInvocation values.
+    DispatchAction { window_id: WindowId, request: ActionRequest },
+    /// Internal dispatch message produced by the dispatch bus once inputs are resolved.
+    Dispatch { window_id: WindowId, message: DispatchMessage },
 }
 
 pub struct WindowState {
@@ -171,13 +167,17 @@ impl ServerRunner {
                             render_windows.insert(window_id);
                         }
                     }
-                    ServerMsg::DispatchAction { window_id, request, reply } => {
+                    ServerMsg::DispatchAction { window_id, request } => {
                         let span =
                             tracing::info_span!("server_action_request", window_id = window_id);
                         let _guard = span.enter();
                         let response = self.handle_action_request(window_id, request).await;
                         let should_render = matches!(response, ServerResponse::Ok(()));
-                        let _ = reply.send(response);
+                        if !should_render {
+                            if let ServerResponse::Err(err) = response {
+                                tracing::warn!("Action request rejected: {err}");
+                            }
+                        }
                         if should_render && self.windows.contains_key(&window_id) {
                             render_windows.insert(window_id);
                         }
