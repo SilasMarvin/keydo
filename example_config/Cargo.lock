@@ -1550,6 +1550,7 @@ dependencies = [
  "crossterm 0.29.0",
  "ignore",
  "keydo_core",
+ "keydo_core_actions",
  "memchr",
  "nucleo",
  "parking_lot",

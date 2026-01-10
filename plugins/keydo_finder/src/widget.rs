@@ -1,7 +1,3 @@
-use std::sync::Arc;
-use std::time::Instant;
-
-use anyhow::Context as _;
 use clap::Parser;
 use clap::ValueEnum;
 use ignore::WalkBuilder;
@@ -19,6 +15,8 @@ use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::document::Document;
 use keydo_core::tui::widget::input_line::InputLine;
 use keydo_core::window::WindowOps;
+use keydo_core_actions::OpenFile;
+use keydo_core_actions::OpenFileArgs;
 use nucleo::Config;
 use nucleo::Injector;
 use nucleo::Nucleo;
@@ -41,7 +39,8 @@ use ratatui::widgets::Paragraph;
 use ratatui::widgets::StatefulWidget;
 use serde::Deserialize;
 use serde::Serialize;
-use shlex::try_quote as shlex_try_quote;
+use std::sync::Arc;
+use std::time::Instant;
 use url::Url;
 
 use crate::FINDER_MODE;
@@ -323,14 +322,9 @@ impl FinderWidget {
     }
 
     fn open_in_current(&self, ctx: &mut InputContext<'_>, item: &FinderItem) -> anyhow::Result<()> {
-        let path = item.path.to_string_lossy();
-        let quoted = shlex_try_quote(path.as_ref())
-            .with_context(|| "Failed to quote finder selection path")?;
-        let command_line = format!("keydo_core_actions.open_file {}", quoted);
-
         ctx.dispatch_action_to_window(
             self.parent_window_id,
-            ActionRequest::command_line(command_line),
+            ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs { path: item.path.clone() })?,
         )?;
 
         Ok(())
