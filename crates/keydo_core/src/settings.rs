@@ -1,7 +1,9 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::keymap::KeySequence;
 use crate::multiplexer::MultiplexerConfig;
+use crate::paths;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
 
 pub struct EditorSettings {
@@ -60,4 +62,23 @@ pub struct GlobalSettings {
     pub editor: EditorSettings,
     pub leader: KeySequence,
     pub multiplexer: MultiplexerConfig,
+    pub theme: ThemeSettings,
+}
+
+#[derive(Debug, Clone)]
+pub struct ThemeSettings {
+    pub name: String,
+    pub search_dirs: Vec<PathBuf>,
+}
+
+impl ThemeSettings {
+    pub fn new(name: impl Into<String>, search_dirs: Vec<PathBuf>) -> Self {
+        Self { name: name.into(), search_dirs }
+    }
+}
+
+impl Default for ThemeSettings {
+    fn default() -> Self {
+        Self { name: "default".to_string(), search_dirs: paths::default_theme_dirs() }
+    }
 }

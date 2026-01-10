@@ -98,6 +98,8 @@ impl FocusWidget for FinderWidget {
             .constraints([Constraint::Length(1), Constraint::Min(1)])
             .split(left);
         self.input.render(left_layout[0], buf, ctx);
+        let input_style = ctx.theme().get("ui.text.focus");
+        buf.set_style(left_layout[0], input_style);
 
         let list_block = Block::default().borders(Borders::ALL).title("Files");
         let list_area = list_block.inner(left_layout[1]);

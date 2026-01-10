@@ -1,5 +1,6 @@
 use std::any::Any;
 use std::any::TypeId;
+use std::sync::Arc;
 
 use cursor::Cursor;
 use ratatui::buffer::Buffer;
@@ -15,6 +16,7 @@ use crate::server::ServerSnapshot;
 use crate::settings::GlobalSettings;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
+use crate::theme::Theme;
 use crate::window::ActiveWidget;
 use crate::window::StagedWindowOps;
 use crate::window::WindowCommand;
@@ -36,6 +38,7 @@ pub struct InputContext<'a> {
     commands: &'a mut Vec<WindowCommand>,
     dispatch: DispatchBus,
     settings: &'a GlobalSettings,
+    theme: Arc<Theme>,
     action_registry: &'a ActionRegistry,
     server_snapshot: ServerSnapshot,
 }
@@ -46,11 +49,21 @@ impl<'a> InputContext<'a> {
         snapshot: WindowSnapshot,
         commands: &'a mut Vec<WindowCommand>,
         settings: &'a GlobalSettings,
+        theme: Arc<Theme>,
         dispatch: DispatchBus,
         action_registry: &'a ActionRegistry,
         server_snapshot: ServerSnapshot,
     ) -> Self {
-        Self { buffers, snapshot, commands, settings, dispatch, action_registry, server_snapshot }
+        Self {
+            buffers,
+            snapshot,
+            commands,
+            settings,
+            theme,
+            dispatch,
+            action_registry,
+            server_snapshot,
+        }
     }
 }
 
@@ -66,6 +79,10 @@ impl ExecutionContext for InputContext<'_> {
 
     fn settings(&self) -> &GlobalSettings {
         self.settings
+    }
+
+    fn theme(&self) -> &Arc<Theme> {
+        &self.theme
     }
 
     fn window(&self) -> &WindowSnapshot {
@@ -103,6 +120,7 @@ pub struct RenderContext<'a> {
     pub buffers: &'a BufferMap,
     pub snapshot: WindowSnapshot,
     pub settings: &'a GlobalSettings,
+    pub theme: &'a Arc<Theme>,
     current_widget: WidgetRenderInfo,
 }
 
@@ -111,9 +129,10 @@ impl<'a> RenderContext<'a> {
         buffers: &'a BufferMap,
         snapshot: WindowSnapshot,
         settings: &'a GlobalSettings,
+        theme: &'a Arc<Theme>,
         current_widget: WidgetRenderInfo,
     ) -> Self {
-        Self { buffers, snapshot, settings, current_widget }
+        Self { buffers, snapshot, settings, theme, current_widget }
     }
 
     pub fn buffers(&self) -> &BufferMap {
@@ -126,6 +145,10 @@ impl<'a> RenderContext<'a> {
 
     pub fn settings(&self) -> &GlobalSettings {
         self.settings
+    }
+
+    pub fn theme(&self) -> &Arc<Theme> {
+        self.theme
     }
 
     pub fn current_widget(&self) -> WidgetRenderInfo {
@@ -141,6 +164,7 @@ pub struct FocusRenderContext<'a> {
     pub buffers: &'a BufferMap,
     pub snapshot: WindowSnapshot,
     pub settings: &'a GlobalSettings,
+    pub theme: &'a Arc<Theme>,
     current_widget: ActiveWidget,
 }
 
@@ -149,9 +173,10 @@ impl<'a> FocusRenderContext<'a> {
         buffers: &'a BufferMap,
         snapshot: WindowSnapshot,
         settings: &'a GlobalSettings,
+        theme: &'a Arc<Theme>,
         current_widget: ActiveWidget,
     ) -> Self {
-        Self { buffers, snapshot, settings, current_widget }
+        Self { buffers, snapshot, settings, theme, current_widget }
     }
 
     pub fn buffers(&self) -> &BufferMap {
@@ -164,6 +189,10 @@ impl<'a> FocusRenderContext<'a> {
 
     pub fn settings(&self) -> &GlobalSettings {
         self.settings
+    }
+
+    pub fn theme(&self) -> &Arc<Theme> {
+        self.theme
     }
 
     pub fn current_widget(&self) -> ActiveWidget {

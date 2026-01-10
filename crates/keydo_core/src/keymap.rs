@@ -339,6 +339,7 @@ impl ParamsSource {
 pub struct KeybindExecutionContext<'a> {
     buffers: &'a mut crate::buffer::BufferMap,
     settings: &'a crate::settings::GlobalSettings,
+    theme: Arc<crate::theme::Theme>,
     snapshot: WindowSnapshot,
     dispatch: DispatchBus,
     action_registry: &'a ActionRegistry,
@@ -351,12 +352,22 @@ impl<'a> KeybindExecutionContext<'a> {
         window: &'a mut crate::window::Window,
         buffers: &'a mut crate::buffer::BufferMap,
         settings: &'a crate::settings::GlobalSettings,
+        theme: Arc<crate::theme::Theme>,
         dispatch: DispatchBus,
         action_registry: &'a ActionRegistry,
         server_snapshot: ServerSnapshot,
     ) -> Self {
         let snapshot = WindowSnapshot::new(window);
-        Self { buffers, settings, snapshot, dispatch, action_registry, window, server_snapshot }
+        Self {
+            buffers,
+            settings,
+            theme,
+            snapshot,
+            dispatch,
+            action_registry,
+            window,
+            server_snapshot,
+        }
     }
 }
 
@@ -372,6 +383,10 @@ impl ExecutionContext for KeybindExecutionContext<'_> {
 
     fn settings(&self) -> &crate::settings::GlobalSettings {
         self.settings
+    }
+
+    fn theme(&self) -> &Arc<crate::theme::Theme> {
+        &self.theme
     }
 
     fn window(&self) -> &WindowSnapshot {

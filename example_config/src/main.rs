@@ -13,6 +13,7 @@ use keydo_core::multiplexer::CommandTemplate;
 use keydo_core::multiplexer::MultiplexerConfig;
 use keydo_core::settings::EditorSettings;
 use keydo_core::settings::GlobalSettings;
+use keydo_core::settings::ThemeSettings;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_finder::FinderPlugin;
 use keydo_simple_movement::EditorNormal;
@@ -38,11 +39,15 @@ async fn main() -> Result<(), Error> {
         CommandTemplate { program: "zellij", args: ZELLIJ_NEW_WINDOW_ARGS },
     )?;
 
+    //////////////////////////////////////////////////////////
+    // Global Settings
+    //////////////////////////////////////////////////////////
     let settings = GlobalSettings {
         editor_movement: Arc::new(SimpleMovementFactory),
         editor: EditorSettings::default(),
         leader: default_leader_sequence(),
         multiplexer: zellij_multiplexer,
+        theme: ThemeSettings::default(),
     };
 
     //////////////////////////////////////////////////////////

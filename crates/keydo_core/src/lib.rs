@@ -23,6 +23,7 @@ pub mod settings;
 pub mod syntax;
 pub mod term;
 pub mod test;
+pub mod theme;
 pub mod transaction;
 pub mod tui;
 pub mod window;

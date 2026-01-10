@@ -36,3 +36,4 @@ tracing-subscriber = "0.3.22"
 async-trait = "0.1.89"
 anyhow = "1.0.100"
 directories = "5.0.1"
+toml = { version = "0.9.8" }

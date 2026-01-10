@@ -15,6 +15,7 @@ use crate::event::KeydoEvent;
 use crate::server::ServerId;
 use crate::server::ServerSnapshot;
 use crate::settings::GlobalSettings;
+use crate::theme::Theme;
 use crate::window::WindowOps;
 use crate::window::WindowSnapshot;
 
@@ -33,6 +34,7 @@ pub trait ExecutionContext {
 
     fn buffers_mut(&mut self) -> &mut crate::buffer::BufferMap;
     fn settings(&self) -> &GlobalSettings;
+    fn theme(&self) -> &Arc<Theme>;
     fn window(&self) -> &WindowSnapshot;
     fn server(&self) -> &ServerSnapshot;
     fn server_id(&self) -> ServerId {

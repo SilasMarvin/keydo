@@ -29,6 +29,13 @@ pub fn cache_dir() -> PathBuf {
         .unwrap_or_else(|| fallback_base_dir().join("cache"))
 }
 
+/// Returns the directory for user configuration.
+pub fn config_dir() -> PathBuf {
+    project_dirs()
+        .map(|dirs| dirs.config_dir().to_path_buf())
+        .unwrap_or_else(|| fallback_base_dir().join("config"))
+}
+
 /// Returns the default log file path.
 pub fn default_log_path() -> PathBuf {
     state_dir().join("keydo.log")
@@ -37,6 +44,11 @@ pub fn default_log_path() -> PathBuf {
 /// Returns the target directory for build artifacts.
 pub fn install_target_dir() -> PathBuf {
     cache_dir().join("install")
+}
+
+/// Returns the default theme search directories.
+pub fn default_theme_dirs() -> Vec<PathBuf> {
+    vec![config_dir().join("runtime/themes")]
 }
 
 #[cfg(test)]
