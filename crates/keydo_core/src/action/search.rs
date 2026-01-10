@@ -1,4 +1,5 @@
 use ahash::AHashMap;
+use snafu::Snafu;
 use tantivy::Index;
 use tantivy::ReloadPolicy;
 use tantivy::Term;
@@ -21,6 +22,13 @@ use tantivy::tokenizer::RawTokenizer;
 use tantivy::tokenizer::TextAnalyzer;
 
 use crate::action::registry::RegisteredAction;
+
+#[derive(Debug, Snafu)]
+#[snafu(visibility(pub))]
+pub enum ActionSearchError {
+    #[snafu(transparent)]
+    Tantivy { source: tantivy::TantivyError },
+}
 
 const ID_LEN_FIELD_NAME: &str = "id_len";
 const BOOST_ID_RAW_PREFIX: f32 = 25.0;
@@ -56,7 +64,7 @@ impl ActionSearch {
     /// Plus: shorter ids get a tiny bonus via `id_len` fast field.
     pub fn build(
         actions: &AHashMap<crate::action::ActionId, RegisteredAction>,
-    ) -> anyhow::Result<Self> {
+    ) -> Result<Self, ActionSearchError> {
         let mut schema_builder = Schema::builder();
         let text_opts = TextOptions::default().set_indexing_options(
             TextFieldIndexing::default().set_index_option(IndexRecordOption::WithFreqsAndPositions),
@@ -179,7 +187,7 @@ impl ActionSearch {
         actions: &'a AHashMap<crate::action::ActionId, RegisteredAction>,
         query: &str,
         limit: usize,
-    ) -> anyhow::Result<Vec<ActionSearchResult<'a>>> {
+    ) -> Result<Vec<ActionSearchResult<'a>>, ActionSearchError> {
         let query = query.trim();
         if query.is_empty() {
             return Ok(Vec::new());

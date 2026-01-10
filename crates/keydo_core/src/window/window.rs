@@ -14,6 +14,10 @@ use ratatui::layout::Rect;
 use ratatui::widgets::Clear;
 use ratatui::widgets::Paragraph;
 use ratatui::widgets::Widget;
+use snafu::Location;
+use snafu::OptionExt;
+use snafu::Snafu;
+use snafu::ensure;
 
 use crate::buffer::BufferId;
 use crate::buffer::BufferMap;
@@ -47,6 +51,56 @@ use crate::window::WindowSnapshot;
 use crate::window::listener::RunnableEventListener;
 
 pub type WindowId = u64;
+
+#[derive(Debug, Snafu)]
+#[snafu(visibility(pub))]
+pub enum WindowError {
+    #[snafu(display("No focused widget"))]
+    NoFocusedWidget {
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Focus stack empty"))]
+    FocusStackEmpty {
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Widget {widget_id:?} not found or not focusable"))]
+    MissingWidget {
+        #[snafu(implicit)]
+        location: Location,
+        widget_id: WidgetId,
+    },
+
+    #[snafu(display("Cannot focus missing widget {widget_id:?}"))]
+    MissingFocusWidget {
+        #[snafu(implicit)]
+        location: Location,
+        widget_id: WidgetId,
+    },
+
+    #[snafu(display(
+        "Widget {widget_id:?} has wrong type for mode {mode}: expected {expected:?}, got {actual:?}"
+    ))]
+    WrongWidgetType {
+        #[snafu(implicit)]
+        location: Location,
+        widget_id: WidgetId,
+        mode: &'static str,
+        expected: TypeId,
+        actual: TypeId,
+    },
+
+    #[snafu(display("Widget {widget_id:?} not found for pushing mode {mode}"))]
+    MissingWidgetForMode {
+        #[snafu(implicit)]
+        location: Location,
+        widget_id: WidgetId,
+        mode: &'static str,
+    },
+}
 
 pub struct WindowOpened;
 impl KeydoEvent for WindowOpened {
@@ -424,25 +478,22 @@ impl Window {
         self.get_widget_entry(widget_id).map(WidgetEntry::widget_type_id)
     }
 
-    pub fn focused_widget(&self) -> anyhow::Result<ActiveWidget> {
-        let widget_id =
-            *self.focus_stack.last().ok_or_else(|| anyhow::anyhow!("No focused widget"))?;
+    pub fn focused_widget(&self) -> Result<ActiveWidget, WindowError> {
+        let widget_id = self.focus_stack.last().copied().context(NoFocusedWidgetSnafu)?;
         self.active_widget(widget_id)
     }
 
-    pub fn focus_stack_most_recent(&self) -> anyhow::Result<ActiveWidget> {
+    pub fn focus_stack_most_recent(&self) -> Result<ActiveWidget, WindowError> {
         for id in self.focus_stack.iter().rev() {
             if let Ok(info) = self.active_widget(*id) {
                 return Ok(info);
             }
         }
-        anyhow::bail!("Focus stack empty");
+        FocusStackEmptySnafu.fail()
     }
 
-    pub fn active_widget(&self, widget_id: WidgetId) -> anyhow::Result<ActiveWidget> {
-        let entry = self
-            .get_focus_entry(widget_id)
-            .ok_or_else(|| anyhow::anyhow!("Widget {widget_id:?} not found or not focusable"))?;
+    pub fn active_widget(&self, widget_id: WidgetId) -> Result<ActiveWidget, WindowError> {
+        let entry = self.get_focus_entry(widget_id).context(MissingWidgetSnafu { widget_id })?;
 
         Ok(ActiveWidget {
             id: widget_id,
@@ -456,7 +507,7 @@ impl Window {
         buffer: Arc<RwLock<crate::buffer::Buffer>>,
         dispatch: &DispatchBus,
         settings: &GlobalSettings,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), WindowError> {
         let buffer_id = buffer.read().id;
         self.active_buffer_id = Some(buffer_id);
 
@@ -479,7 +530,7 @@ impl Window {
     pub fn set_focus<M: crate::mode::Mode>(
         &mut self,
         handle: FocusHandle<M::Widget>,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), WindowError> {
         let widget_id = handle.id();
         if self.focus_stack.last().copied() == Some(widget_id) {
             return Ok(());
@@ -487,21 +538,23 @@ impl Window {
 
         let expected_type = handle.widget_type_id();
         let Some(entry) = self.get_focus_entry_mut(widget_id) else {
-            anyhow::bail!("Cannot focus missing widget {widget_id}");
+            return MissingFocusWidgetSnafu { widget_id }.fail();
         };
-        if entry.widget_type != expected_type {
-            anyhow::bail!(
-                "Focusing widget {widget_id} with wrong mode type {}; widget type was {:?}",
-                M::ID,
-                entry.widget_type
-            );
-        }
+        ensure!(
+            entry.widget_type == expected_type,
+            WrongWidgetTypeSnafu {
+                widget_id,
+                mode: M::ID,
+                expected: expected_type,
+                actual: entry.widget_type,
+            }
+        );
 
         entry.modes.set(ModeId::new(M::ID));
         self.set_focus_existing(widget_id)
     }
 
-    fn set_focus_existing(&mut self, widget_id: WidgetId) -> anyhow::Result<()> {
+    fn set_focus_existing(&mut self, widget_id: WidgetId) -> Result<(), WindowError> {
         if self.focus_stack.last().copied() == Some(widget_id) {
             return Ok(());
         }
@@ -514,7 +567,7 @@ impl Window {
         }
 
         let Some(entry) = self.get_focus_entry_mut(widget_id) else {
-            anyhow::bail!("Cannot focus missing widget {widget_id}");
+            return MissingFocusWidgetSnafu { widget_id }.fail();
         };
         tracing::debug!("focus: focusing {widget_id:?}");
         entry.widget.on_focus();
@@ -540,20 +593,16 @@ impl Window {
     pub fn push_mode<M: crate::mode::Mode>(
         &mut self,
         handle: FocusHandle<M::Widget>,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), WindowError> {
         let widget_id = handle.id();
         let Some(entry) = self.get_focus_entry_mut(widget_id) else {
-            anyhow::bail!("Widget {widget_id:?} not found for pushing mode {}", M::ID);
+            return MissingWidgetForModeSnafu { widget_id, mode: M::ID }.fail();
         };
         let expected = std::any::TypeId::of::<M::Widget>();
-        if entry.widget_type != expected {
-            anyhow::bail!(
-                "Attempted to push mode {} for wrong widget type: expected {:?}, got {:?}",
-                M::ID,
-                expected,
-                entry.widget_type
-            );
-        }
+        ensure!(
+            entry.widget_type == expected,
+            WrongWidgetTypeSnafu { widget_id, mode: M::ID, expected, actual: entry.widget_type }
+        );
         entry.modes.push(ModeId::new(M::ID));
         Ok(())
     }
@@ -610,7 +659,7 @@ impl Window {
         None
     }
 
-    pub fn widget_at(&self, x: u16, y: u16) -> anyhow::Result<Option<ActiveWidget>> {
+    pub fn widget_at(&self, x: u16, y: u16) -> Result<Option<ActiveWidget>, WindowError> {
         let Some(widget_id) = self.widget_under_point(x, y) else {
             return Ok(None);
         };

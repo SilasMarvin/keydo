@@ -6,7 +6,11 @@ use ahash::AHashMap;
 use serde::Deserialize;
 use serde::Serialize;
 use shlex;
-use snafu::ensure;
+use snafu::Location;
+use snafu::OptionExt;
+use snafu::ResultExt;
+use snafu::Snafu;
+use snafu::location;
 use tracing::warn;
 
 use crate::action::ActionParams;
@@ -17,26 +21,119 @@ use crate::action::KeydoAction;
 use crate::action::PluginTargetOf;
 use crate::action::WidgetTargetOf;
 use crate::action::decode_params_for_action;
-use crate::action::errors::ConflictingWidgetTypeSnafu;
-use crate::action::errors::DuplicateActionIdSnafu;
-use crate::action::errors::DuplicateWidgetBindingSnafu;
-use crate::action::errors::KeymapValidationError;
-use crate::action::errors::MissingWidgetBindingsSnafu;
-use crate::action::errors::RegisterActionError;
-use crate::action::errors::UnknownActionSnafu;
-use crate::action::errors::UnregisteredWidgetBindingSnafu;
 use crate::action::metadata::ActionId;
 use crate::action::metadata::ActionMetadata;
+use crate::action::metadata::ActionParamsError;
 use crate::action::metadata::parse_params_for_action;
 use crate::action::search::ActionSearch;
+use crate::action::search::ActionSearchError;
 use crate::action::search::ActionSearchResult;
 use crate::keymap::KeySequenceToken;
 use crate::keymap::KeymapRegistry;
 use crate::keymap::dangerous_chord_reason;
 use crate::mode::ModeId;
 
+#[derive(Snafu, Debug)]
+#[snafu(visibility(pub))]
+pub enum RegisterActionError {
+    #[snafu(display("ActionId already exists: {action_id:?}"))]
+    DuplicateActionId {
+        #[snafu(implicit)]
+        location: Location,
+        action_id: ActionId,
+    },
+    #[snafu(display("Widget action registered without any bindings: {action_id:?}"))]
+    MissingWidgetBindings {
+        #[snafu(implicit)]
+        location: Location,
+        action_id: ActionId,
+    },
+    #[snafu(display("Widget action has bindings with conflicting widget types: {action_id:?}"))]
+    ConflictingWidgetType {
+        #[snafu(implicit)]
+        location: Location,
+        action_id: ActionId,
+    },
+    #[snafu(display("Duplicate widget binding for {action_id:?} in mode {mode:?}"))]
+    DuplicateWidgetBinding {
+        #[snafu(implicit)]
+        location: Location,
+        action_id: ActionId,
+        mode: Option<ModeId>,
+    },
+}
+
+#[derive(Snafu, Debug)]
+#[snafu(visibility(pub))]
+pub enum ActionRegistryError {
+    #[snafu(transparent)]
+    Register { source: RegisterActionError },
+
+    #[snafu(display("Invalid command line: {input}"))]
+    InvalidCommandLine {
+        #[snafu(implicit)]
+        location: Location,
+        input: String,
+    },
+
+    #[snafu(display("Unknown action: {action}"))]
+    UnknownAction {
+        #[snafu(implicit)]
+        location: Location,
+        action: String,
+    },
+
+    #[snafu(display("Action resolved to missing registration: {action:?}"))]
+    MissingRegistration {
+        #[snafu(implicit)]
+        location: Location,
+        action: ActionId,
+    },
+
+    #[snafu(display("Failed to parse action params"))]
+    ParseParams {
+        #[snafu(implicit)]
+        location: Location,
+        source: ActionParamsError,
+    },
+
+    #[snafu(display("Failed to build action search index"))]
+    BuildSearch {
+        #[snafu(implicit)]
+        location: Location,
+        source: ActionSearchError,
+    },
+
+    #[snafu(transparent)]
+    Search { source: ActionSearchError },
+}
+
+#[derive(Snafu, Debug)]
+#[snafu(visibility(pub))]
+pub enum KeymapValidationError {
+    #[snafu(display("Keybinding references unknown action: {action_id:?}"))]
+    UnknownActionId {
+        #[snafu(implicit)]
+        location: Location,
+        action_id: ActionId,
+    },
+    #[snafu(display(
+        "Widget action {:?} bound for mode {:?} and widget {:?} but not registered for that binding",
+        action_id,
+        mode,
+        widget_type,
+    ))]
+    UnregisteredWidgetBinding {
+        #[snafu(implicit)]
+        location: Location,
+        action_id: ActionId,
+        mode: ModeId,
+        widget_type: TypeId,
+    },
+}
+
 pub struct WidgetActionRegistration {
-    pub register: fn(&mut ActionRegistryBuilder) -> anyhow::Result<()>,
+    pub register: fn(&mut ActionRegistryBuilder) -> Result<(), ActionRegistryError>,
 }
 
 inventory::collect!(WidgetActionRegistration);
@@ -141,13 +238,20 @@ impl ActionRegistryBuilder {
         }
     }
 
-    pub fn register_plugin_action<A>(&mut self) -> Result<(), RegisterActionError>
+    pub fn register_plugin_action<A>(&mut self) -> Result<(), ActionRegistryError>
     where
         A: crate::action::KeydoAction,
         A::Target: PluginTargetOf,
     {
         let id = ActionId::new(A::ID);
-        ensure!(!self.actions.contains_key(&id), DuplicateActionIdSnafu { action_id: id });
+        if self.actions.contains_key(&id) {
+            return Err(ActionRegistryError::Register {
+                source: RegisterActionError::DuplicateActionId {
+                    location: location!(),
+                    action_id: id,
+                },
+            });
+        }
 
         let action = RegisteredAction {
             id,
@@ -167,26 +271,52 @@ impl ActionRegistryBuilder {
         &mut self,
         handler: WidgetActionHandler,
         bindings: Vec<WidgetActionBinding>,
-    ) -> Result<(), RegisterActionError>
+    ) -> Result<(), ActionRegistryError>
     where
         A: KeydoAction,
         A::Target: WidgetTargetOf,
     {
         let id = ActionId::new(A::ID);
-        ensure!(!self.actions.contains_key(&id), DuplicateActionIdSnafu { action_id: id });
-        ensure!(!bindings.is_empty(), MissingWidgetBindingsSnafu { action_id: id });
+        if self.actions.contains_key(&id) {
+            return Err(ActionRegistryError::Register {
+                source: RegisterActionError::DuplicateActionId {
+                    location: location!(),
+                    action_id: id,
+                },
+            });
+        }
+        if bindings.is_empty() {
+            return Err(ActionRegistryError::Register {
+                source: RegisterActionError::MissingWidgetBindings {
+                    location: location!(),
+                    action_id: id,
+                },
+            });
+        }
 
         let widget_type = bindings[0].widget_type;
         for ctx in &bindings {
-            ensure!(ctx.widget_type == widget_type, ConflictingWidgetTypeSnafu { action_id: id });
+            if ctx.widget_type != widget_type {
+                return Err(ActionRegistryError::Register {
+                    source: RegisterActionError::ConflictingWidgetType {
+                        location: location!(),
+                        action_id: id,
+                    },
+                });
+            }
         }
 
         let mut seen = HashSet::new();
         for ctx in &bindings {
-            ensure!(
-                seen.insert((ctx.mode, ctx.widget_type)),
-                DuplicateWidgetBindingSnafu { action_id: id, mode: ctx.mode }
-            );
+            if !seen.insert((ctx.mode, ctx.widget_type)) {
+                return Err(ActionRegistryError::Register {
+                    source: RegisterActionError::DuplicateWidgetBinding {
+                        location: location!(),
+                        action_id: id,
+                        mode: ctx.mode,
+                    },
+                });
+            }
         }
 
         let action = RegisteredAction {
@@ -205,7 +335,7 @@ impl ActionRegistryBuilder {
     }
 
     /// Registers all widget actions submitted via inventory. Safe to call multiple times.
-    pub fn register_inventory_widget_actions(&mut self) -> anyhow::Result<()> {
+    pub fn register_inventory_widget_actions(&mut self) -> Result<(), ActionRegistryError> {
         if self.inventory_registered {
             return Ok(());
         }
@@ -216,8 +346,8 @@ impl ActionRegistryBuilder {
         Ok(())
     }
 
-    pub fn finish(self) -> anyhow::Result<ActionRegistry> {
-        let search = ActionSearch::build(&self.actions)?;
+    pub fn finish(self) -> Result<ActionRegistry, ActionRegistryError> {
+        let search = ActionSearch::build(&self.actions).context(BuildSearchSnafu)?;
         Ok(ActionRegistry { actions: self.actions, search })
     }
 }
@@ -240,17 +370,17 @@ impl ActionRegistry {
         &'a self,
         query: &str,
         limit: usize,
-    ) -> anyhow::Result<Vec<ActionSearchResult<'a>>> {
+    ) -> Result<Vec<ActionSearchResult<'a>>, ActionRegistryError> {
         // TODO: add search options for dispatch relevance (focused-first, main-first,
         // focus-stack-most-recent) so discovery can surface the most likely-targetable
         // actions without hiding others.
-        self.search.search_actions(&self.actions, query, limit)
+        Ok(self.search.search_actions(&self.actions, query, limit)?)
     }
 
     pub fn parse_command_line(
         &self,
         input: &str,
-    ) -> anyhow::Result<Option<crate::action::ActionInvocation>> {
+    ) -> Result<Option<crate::action::ActionInvocation>, ActionRegistryError> {
         let mut trimmed = input.trim();
         if trimmed.is_empty() {
             return Ok(None);
@@ -262,19 +392,20 @@ impl ActionRegistry {
             return Ok(None);
         }
 
-        let argv = shlex::split(trimmed).ok_or_else(|| anyhow::anyhow!("Invalid command line"))?;
+        let argv = shlex::split(trimmed)
+            .context(InvalidCommandLineSnafu { input: trimmed.to_string() })?;
         let Some((action_id, argv)) = argv.split_first() else {
             return Ok(None);
         };
 
         let Some(action_id) = self.find_id(action_id.as_str()) else {
-            return Err(anyhow::anyhow!("Unknown action: {action_id}"));
+            return UnknownActionSnafu { action: action_id.to_string() }.fail();
         };
         let Some(registered) = self.get(&action_id) else {
-            return Err(anyhow::anyhow!("Action resolved to missing registration: {action_id:?}"));
+            return MissingRegistrationSnafu { action: action_id }.fail();
         };
 
-        let params = (registered.parse_params)(argv)?;
+        let params = (registered.parse_params)(argv).context(ParseParamsSnafu)?;
         Ok(Some(crate::action::ActionInvocation {
             action: action_id,
             params,
@@ -322,7 +453,7 @@ impl ActionRegistry {
                 if let crate::keymap::BindingInvocation::Action(invocation) = &binding.invocation {
                     let action_id = &invocation.action;
                     if !self.actions.contains_key(action_id) {
-                        return UnknownActionSnafu { action_id: *action_id }.fail();
+                        return UnknownActionIdSnafu { action_id: *action_id }.fail();
                     }
 
                     if let Some(registered) = self.actions.get(action_id) {

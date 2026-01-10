@@ -1,6 +1,10 @@
 use std::any::TypeId;
 use std::sync::Arc;
 
+use snafu::Location;
+use snafu::ResultExt;
+use snafu::Snafu;
+
 use crate::Tendril;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -43,26 +47,45 @@ impl ActionMetadata {
     }
 }
 
+#[derive(Snafu, Debug)]
+#[snafu(visibility(pub))]
+pub enum ActionParamsError {
+    #[snafu(display("Failed to parse action params"))]
+    Parse {
+        #[snafu(implicit)]
+        location: Location,
+        #[snafu(source(from(anyhow::Error, anyhow::Error::into_boxed_dyn_error)))]
+        source: Box<dyn std::error::Error + Send + Sync + 'static>,
+    },
+
+    #[snafu(display("Failed to decode action params"))]
+    Decode {
+        #[snafu(implicit)]
+        location: Location,
+        source: serde_json::Error,
+    },
+}
+
 pub fn parse_params_for_action<A: crate::action::KeydoAction>(
     argv: &[String],
-) -> anyhow::Result<crate::keymap::ParamsSource> {
+) -> Result<crate::keymap::ParamsSource, ActionParamsError> {
     if TypeId::of::<A::Params>() == TypeId::of::<()>() {
-        let _ = A::parse_args(&argv)?;
+        let _ = A::parse_args(&argv).context(ParseSnafu)?;
         return Ok(crate::keymap::ParamsSource::Unit);
     }
 
-    let params = A::parse_args(&argv)?;
+    let params = A::parse_args(&argv).context(ParseSnafu)?;
     Ok(crate::keymap::ParamsSource::Static(std::sync::Arc::new(params)))
 }
 
 pub fn decode_params_for_action<A: crate::action::KeydoAction>(
     value: serde_json::Value,
-) -> anyhow::Result<crate::keymap::ParamsSource> {
+) -> Result<crate::keymap::ParamsSource, ActionParamsError> {
     if TypeId::of::<A::Params>() == TypeId::of::<()>() {
-        let _: () = serde_json::from_value(value)?;
+        let _: () = serde_json::from_value(value).context(DecodeSnafu)?;
         return Ok(crate::keymap::ParamsSource::Unit);
     }
 
-    let params: A::Params = serde_json::from_value(value)?;
+    let params: A::Params = serde_json::from_value(value).context(DecodeSnafu)?;
     Ok(crate::keymap::ParamsSource::Static(Arc::new(params)))
 }

@@ -1,12 +1,37 @@
 use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Output;
 
-use anyhow::Context as _;
+use snafu::Location;
+use snafu::OptionExt;
+use snafu::ResultExt;
+use snafu::Snafu;
 
 use crate::context::ExecutionContext;
 use crate::multiplexer::CommandTemplateVars;
+
+#[derive(Debug, Snafu)]
+pub enum CommandError {
+    #[snafu(display("{context} is not valid UTF-8: {input:?}"))]
+    InvalidUtf8 {
+        #[snafu(implicit)]
+        location: Location,
+        context: String,
+        input: OsString,
+    },
+
+    #[snafu(transparent)]
+    Multiplexer { source: crate::multiplexer::MultiplexerError },
+
+    #[snafu(display("Failed to run multiplexer command"))]
+    RunMultiplexer {
+        #[snafu(implicit)]
+        location: Location,
+        source: std::io::Error,
+    },
+}
 
 #[derive(Debug, Clone, Copy)]
 pub enum LaunchMode {
@@ -24,7 +49,10 @@ pub trait CommandExt {
     ///
     /// If the command has no working directory configured, this sets it to the parent directory
     /// of the active buffer's path (when available).
-    fn add_keydo_context<C: ExecutionContext>(&mut self, ctx: &mut C) -> anyhow::Result<&mut Self>;
+    fn add_keydo_context<C: ExecutionContext>(
+        &mut self,
+        ctx: &mut C,
+    ) -> Result<&mut Self, CommandError>;
 
     /// Launches the command via the configured multiplexer.
     ///
@@ -34,26 +62,25 @@ pub trait CommandExt {
         self,
         ctx: &mut C,
         mode: LaunchMode,
-    ) -> anyhow::Result<Output>;
+    ) -> Result<Output, CommandError>;
 }
 
 impl CommandExt for Command {
-    fn add_keydo_context<C: ExecutionContext>(&mut self, ctx: &mut C) -> anyhow::Result<&mut Self> {
+    fn add_keydo_context<C: ExecutionContext>(
+        &mut self,
+        ctx: &mut C,
+    ) -> Result<&mut Self, CommandError> {
         let server_id = ctx.server_id();
         let window_id = ctx.window().window_id;
         let log_path = &ctx.server().logging.path;
-        let log_path_str = log_path
-            .to_str()
-            .with_context(|| format!("KEYDO_LOG_PATH is not valid UTF-8: {:?}", log_path))?;
+        let log_path_str = os_to_string(log_path.as_os_str(), "KEYDO_LOG_PATH")?;
 
         self.env("KEYDO_SERVER_ID", server_id.to_string());
         self.env("KEYDO_WINDOW_ID", window_id.to_string());
         self.env("KEYDO_LOG_PATH", log_path_str);
 
         if let Some(buffer_path) = active_buffer_path(ctx) {
-            let buffer_path_str = buffer_path
-                .to_str()
-                .with_context(|| format!("Buffer path is not valid UTF-8: {:?}", buffer_path))?;
+            let buffer_path_str = os_to_string(buffer_path.as_os_str(), "Buffer path")?;
             self.env("KEYDO_BUFFER_PATH", buffer_path_str);
 
             if self.get_current_dir().is_none() {
@@ -72,7 +99,7 @@ impl CommandExt for Command {
         mut self,
         ctx: &mut C,
         mode: LaunchMode,
-    ) -> anyhow::Result<Output> {
+    ) -> Result<Output, CommandError> {
         self.add_keydo_context(ctx)?;
 
         let script = command_to_script(&self)?;
@@ -85,7 +112,7 @@ impl CommandExt for Command {
         let output = Command::new(command.program)
             .args(&command.args)
             .output()
-            .with_context(|| "Failed to run multiplexer command")?;
+            .context(RunMultiplexerSnafu)?;
 
         Ok(output)
     }
@@ -97,12 +124,12 @@ fn active_buffer_path<C: ExecutionContext>(ctx: &mut C) -> Option<PathBuf> {
     buffer.url.to_file_path().ok()
 }
 
-fn command_to_script(command: &Command) -> anyhow::Result<String> {
+fn command_to_script(command: &Command) -> Result<String, CommandError> {
     let program = os_to_string(command.get_program(), "command program")?;
     let args = command
         .get_args()
         .map(|arg| os_to_string(arg, "command argument"))
-        .collect::<anyhow::Result<Vec<_>>>()?;
+        .collect::<Result<Vec<_>, CommandError>>()?;
 
     let current_dir = command
         .get_current_dir()
@@ -144,11 +171,11 @@ fn command_to_script(command: &Command) -> anyhow::Result<String> {
     Ok(lines.join("\n"))
 }
 
-fn os_to_string(input: &OsStr, context: &str) -> anyhow::Result<String> {
+fn os_to_string(input: &OsStr, context: &str) -> Result<String, CommandError> {
     input
         .to_str()
         .map(|value| value.to_string())
-        .with_context(|| format!("{context} is not valid UTF-8: {input:?}"))
+        .context(InvalidUtf8Snafu { context: context.to_string(), input: input.to_os_string() })
 }
 
 fn shell_escape(input: &str) -> String {

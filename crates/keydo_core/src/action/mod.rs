@@ -1,7 +1,5 @@
 pub use anyhow as __anyhow;
 use clap::Parser;
-pub use errors::KeymapValidationError;
-pub use errors::RegisterActionError;
 pub use inventory as __inventory;
 pub use invocation::ActionInvocation;
 pub use metadata::ActionId;
@@ -11,12 +9,14 @@ pub use metadata::parse_params_for_action;
 pub use registry::ActionKind;
 pub use registry::ActionRegistry;
 pub use registry::ActionRegistryBuilder;
+pub use registry::KeymapValidationError;
 pub use registry::RegisteredAction;
 pub use registry::WidgetActionBinding;
 pub use registry::WidgetActionHandler;
 pub use registry::WidgetActionRegistration;
 pub use registry::WidgetDispatch;
 pub use request::ActionRequest;
+pub use request::ActionRequestError;
 pub use search::ActionSearchResult;
 use serde::Deserialize;
 use serde::Serialize;
@@ -28,7 +28,6 @@ use crate::mode::Mode;
 pub use crate::register_action;
 pub use crate::register_widget_action_in;
 
-mod errors;
 mod invocation;
 mod macros;
 mod metadata;
@@ -110,8 +109,10 @@ impl<T: Parser + Send + Sync + 'static> ActionParams for ParsedActionParams<T> {
     }
 }
 
-pub type ActionParamsParser = fn(&[String]) -> anyhow::Result<ParamsSource>;
-pub type ActionParamsDecoder = fn(serde_json::Value) -> anyhow::Result<ParamsSource>;
+pub type ActionParamsParser =
+    fn(&[String]) -> Result<ParamsSource, crate::action::metadata::ActionParamsError>;
+pub type ActionParamsDecoder =
+    fn(serde_json::Value) -> Result<ParamsSource, crate::action::metadata::ActionParamsError>;
 
 // Metadata for actions is provided via associated constants to keep registration boilerplate small.
 //

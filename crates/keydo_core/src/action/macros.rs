@@ -56,8 +56,9 @@ macro_rules! register_widget_action_in {
                                     mode: None,
                                     widget_type: ::std::any::TypeId::of::<<<$action as $crate::action::KeydoAction>::Target as $crate::action::WidgetTargetOf>::Widget>(),
                                 }],
-                            )
-                            .map_err($crate::action::__anyhow::Error::new)
+                            )?
+                            ;
+                        Ok(())
                     },
                 }
             }
@@ -115,8 +116,9 @@ macro_rules! register_widget_action_in {
                                     )),
                                     widget_type: ::std::any::TypeId::of::<<$mode as $crate::mode::Mode>::Widget>(),
                                 }],
-                            )
-                            .map_err($crate::action::__anyhow::Error::new)
+                            )?
+                            ;
+                        Ok(())
                     },
                 }
             }

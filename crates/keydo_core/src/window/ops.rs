@@ -18,6 +18,7 @@ use crate::window::ActiveWidget;
 use crate::window::FocusHandle;
 use crate::window::RenderHandle;
 use crate::window::Window;
+use crate::window::WindowError;
 use crate::window::commands::WindowCommand;
 use crate::window::listener::EventHandler;
 use crate::window::listener::EventListenerWrapper;
@@ -59,12 +60,16 @@ pub trait WindowOps: Sized {
 
     fn set_main_focus<M: crate::mode::Mode>(&mut self, widget: M::Widget)
     -> FocusHandle<M::Widget>;
+
     fn remove_widget(&mut self, widget_id: WidgetId);
+
     fn set_focus<M: crate::mode::Mode>(
         &mut self,
         handle: FocusHandle<M::Widget>,
-    ) -> anyhow::Result<()>;
+    ) -> Result<(), WindowError>;
+
     fn clear_focus(&mut self);
+
     fn set_active_buffer(&mut self, buffer_id: BufferId);
 
     fn on<E: KeydoEvent>(&mut self) -> WindowEventBinder<'_, Self, E> {
@@ -201,7 +206,7 @@ impl WindowOps for ImmediateWindowOps<'_> {
     fn set_focus<M: crate::mode::Mode>(
         &mut self,
         handle: FocusHandle<M::Widget>,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), WindowError> {
         self.window.set_focus::<M>(handle)
     }
 
@@ -338,7 +343,7 @@ impl WindowOps for StagedWindowOps<'_> {
     fn set_focus<M: crate::mode::Mode>(
         &mut self,
         handle: FocusHandle<M::Widget>,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), WindowError> {
         self.snapshot.focused_widget = Some(ActiveWidget {
             id: handle.id(),
             widget_type: TypeId::of::<M::Widget>(),

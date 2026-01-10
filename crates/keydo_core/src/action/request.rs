@@ -9,12 +9,14 @@ use crate::action::ActionKind;
 use crate::action::ActionRegistry;
 use crate::action::KeydoAction;
 use crate::action::WidgetTargetOf;
+use crate::action::metadata::ActionParamsError;
+use crate::action::registry::ActionRegistryError;
 use crate::action::resolve_dispatch;
 
 #[derive(Debug, Snafu)]
 pub enum ActionRequestError {
-    #[snafu(display("Invalid command line: {source}"))]
-    InvalidCommandLine { source: anyhow::Error },
+    #[snafu(transparent)]
+    Registry { source: ActionRegistryError },
 
     #[snafu(display("Unknown action: {action}"))]
     UnknownAction { action: String },
@@ -29,7 +31,7 @@ pub enum ActionRequestError {
     NotWidget { action: String },
 
     #[snafu(display("Failed to decode params for action {action}: {source}"))]
-    DecodeParams { action: String, source: anyhow::Error },
+    DecodeParams { action: String, source: ActionParamsError },
 
     #[snafu(display("Failed to resolve dispatch: {source}"))]
     ResolveDispatch { source: anyhow::Error },
@@ -97,10 +99,7 @@ impl ActionRequest {
     ) -> Result<Option<ActionInvocation>, ActionRequestError> {
         let (mut invocation, registered) = match self {
             ActionRequest::CommandLine(request) => {
-                let Some(invocation) = registry
-                    .parse_command_line(&request.command_line)
-                    .context(InvalidCommandLineSnafu)?
-                else {
+                let Some(invocation) = registry.parse_command_line(&request.command_line)? else {
                     return Ok(None);
                 };
                 let registered = registry

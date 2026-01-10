@@ -1,10 +1,12 @@
 use std::sync::Arc;
 
 use parking_lot::RwLock;
+use snafu::Snafu;
 use url::Url;
 
 use crate::action::ActionRegistry;
 use crate::action::ActionRequest;
+use crate::action::ActionRequestError;
 use crate::buffer::Buffer;
 use crate::buffer::BufferError;
 use crate::buffer::OpenedBuffer;
@@ -16,7 +18,11 @@ use crate::settings::GlobalSettings;
 use crate::window::WindowOps;
 use crate::window::WindowSnapshot;
 
-// TODO: Add snafu context error type here and use it for every method in ExecutionContext
+#[derive(Debug, Snafu)]
+pub enum ContextError {
+    #[snafu(transparent)]
+    ActionRequest { source: ActionRequestError },
+}
 
 /// Common runtime surface for all execution contexts (plugin, widget input, keybind).
 pub trait ExecutionContext {
@@ -46,7 +52,7 @@ pub trait ExecutionContext {
     }
 
     // ---- Actions ----
-    fn dispatch_action(&mut self, request: ActionRequest) -> anyhow::Result<()> {
+    fn dispatch_action(&mut self, request: ActionRequest) -> Result<(), ContextError> {
         let Some(invocation) = request.resolve(self.action_registry())? else {
             return Ok(());
         };
@@ -58,7 +64,7 @@ pub trait ExecutionContext {
         &mut self,
         window_id: crate::window::WindowId,
         request: ActionRequest,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), ContextError> {
         let Some(invocation) = request.resolve(self.action_registry())? else {
             return Ok(());
         };
