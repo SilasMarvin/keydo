@@ -18,6 +18,7 @@ use ropey::Rope;
 use crate::Tendril;
 use crate::graphemes::next_grapheme_boundary;
 use crate::graphemes::prev_grapheme_boundary;
+use crate::indent::IndentStyle;
 use crate::line_ending::LineEnding;
 use crate::line_ending::NATIVE_LINE_ENDING;
 use crate::selection::Selection;
@@ -29,19 +30,13 @@ use crate::transaction::Transaction;
 pub struct TextInsertConfig {
     /// Line ending to insert for Enter.
     pub line_ending: LineEnding,
-    /// Whether to insert a literal tab or spaces when Tab is pressed.
-    pub indent_with_tabs: bool,
-    /// Display width of a tab, and the number of spaces inserted when indent_with_tabs is false.
-    pub tab_width: u16,
+    /// Indent style
+    pub indent_style: IndentStyle,
 }
 
 impl From<&EditorSettings> for TextInsertConfig {
     fn from(settings: &EditorSettings) -> Self {
-        Self {
-            line_ending: NATIVE_LINE_ENDING,
-            indent_with_tabs: settings.indent_with_tabs,
-            tab_width: settings.tab_width,
-        }
+        Self { line_ending: NATIVE_LINE_ENDING, indent_style: settings.indent_style }
     }
 }
 
@@ -81,12 +76,7 @@ impl TextIntent {
             TextIntent::Tab => Some(Transaction::insert(
                 doc,
                 selection,
-                if insert.indent_with_tabs {
-                    Tendril::from("\t")
-                } else {
-                    let tab_size = insert.tab_width.max(1) as usize;
-                    Tendril::from(" ".repeat(tab_size))
-                },
+                Tendril::from(insert.indent_style.as_str()),
             )),
             TextIntent::Enter => Some(Transaction::insert(
                 doc,
@@ -320,8 +310,7 @@ mod tests {
         let selection = Selection::point(0);
         let settings = EditorSettings::default();
         let insert = TextInsertConfig {
-            indent_with_tabs: false,
-            tab_width: 3,
+            indent_style: IndentStyle::Spaces(3),
             ..TextInsertConfig::from(&settings)
         };
         let txn = TextIntent::Tab.to_transaction(&rope, &selection, insert).unwrap();

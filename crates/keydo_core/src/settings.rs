@@ -1,32 +1,60 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::indent::IndentStyle;
 use crate::keymap::KeySequence;
 use crate::multiplexer::MultiplexerConfig;
 use crate::paths;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
+use crate::whitespace::WhitespaceCharacters;
+use crate::whitespace::WhitespaceRender;
+
+#[derive(Default)]
+pub struct WhitespaceSettings {
+    pub render: WhitespaceRender,
+    pub characters: WhitespaceCharacters,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndentGuidesSettings {
+    pub render: bool,
+    pub character: char,
+    pub skip_levels: u8,
+}
+
+impl Default for IndentGuidesSettings {
+    fn default() -> Self {
+        Self { skip_levels: 0, render: false, character: '│' }
+    }
+}
 
 pub struct EditorSettings {
-    /// Whether Tab inserts a literal tab character; when false, inserts spaces.
-    pub indent_with_tabs: bool,
-    /// Display width of a tab, and the number of spaces inserted when indent_with_tabs is false.
-    pub tab_width: u16,
     /// Minimum number of lines kept visible above and below the cursor.
     pub scrolloff: u16,
     /// Preferred line width for wrapping and formatting.
     pub text_width: u16,
     /// Soft-wrap configuration for rendering.
     pub soft_wrap: SoftWrapSettings,
+    /// White-space settings for rendering.
+    pub whitespace: WhitespaceSettings,
+    /// Indent style
+    pub indent_style: IndentStyle,
+    /// Indent width
+    pub indent_width: u16,
+    /// Indent guides
+    pub indent_guides: IndentGuidesSettings,
 }
 
 impl Default for EditorSettings {
     fn default() -> Self {
         Self {
-            indent_with_tabs: true,
-            tab_width: 8,
             scrolloff: 3,
             text_width: 80,
             soft_wrap: SoftWrapSettings::default(),
+            whitespace: WhitespaceSettings::default(),
+            indent_style: IndentStyle::Tabs,
+            indent_width: 4,
+            indent_guides: IndentGuidesSettings::default(),
         }
     }
 }

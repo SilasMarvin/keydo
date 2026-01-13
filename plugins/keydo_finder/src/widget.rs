@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::time::Instant;
+
 use clap::Parser;
 use clap::ValueEnum;
 use ignore::WalkBuilder;
@@ -39,8 +42,6 @@ use ratatui::widgets::Paragraph;
 use ratatui::widgets::StatefulWidget;
 use serde::Deserialize;
 use serde::Serialize;
-use std::sync::Arc;
-use std::time::Instant;
 use url::Url;
 
 use crate::FINDER_MODE;
@@ -153,7 +154,7 @@ impl FocusWidget for FinderWidget {
                 Paragraph::new(message.as_str()).render(preview_area, buf);
             }
             PreviewState::Ready { document, .. } => {
-                document.render_with_settings(preview_area, buf, ctx.settings());
+                document.render_with_settings(preview_area, buf, ctx.settings(), &ctx.theme());
             }
         }
     }

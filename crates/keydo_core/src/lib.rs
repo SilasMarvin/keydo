@@ -7,6 +7,7 @@ pub mod dispatch;
 pub mod event;
 pub mod graphemes;
 pub mod history;
+pub mod indent;
 pub mod input;
 pub mod keymap;
 pub mod line_ending;
@@ -26,6 +27,7 @@ pub mod test;
 pub mod theme;
 pub mod transaction;
 pub mod tui;
+pub mod whitespace;
 pub mod window;
 
 pub type Tendril = smartstring::SmartString<smartstring::LazyCompact>;

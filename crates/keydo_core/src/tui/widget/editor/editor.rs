@@ -60,7 +60,7 @@ impl Editor {
 
 impl FocusWidget for Editor {
     fn render(&mut self, area: Rect, buf: &mut ratatui::buffer::Buffer, ctx: &FocusRenderContext) {
-        self.document.render_with_settings(area, buf, ctx.settings());
+        self.document.render_with_settings(area, buf, ctx.settings(), &ctx.theme());
     }
 
     fn cursor(&self, area: Rect, ctx: &FocusRenderContext) -> Option<Cursor> {

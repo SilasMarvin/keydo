@@ -16,6 +16,8 @@ use crate::tui::widget::document::formatter::DocumentFormatter;
 use crate::tui::widget::document::formatter::TextFormat;
 use crate::tui::widget::document::text_annotation::TextAnnotations;
 
+// TODO: Should this be moved under the document module?
+
 /// Represents a single point in a text buffer. Zero indexed.
 ///
 /// This is not to be confused with ratatui::layout::Position which represents a position in the

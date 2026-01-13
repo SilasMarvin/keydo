@@ -214,7 +214,7 @@ impl TextFormat {
             soft_wrap: enable_soft_wrap && viewport_width > 10,
             tab_width: language_settings
                 .and_then(|settings| settings.tab_width)
-                .unwrap_or(settings.tab_width)
+                .unwrap_or(settings.indent_width)
                 .max(1),
             max_wrap: max_wrap.min(viewport_width / 4),
             max_indent_retain: max_indent_retain.min(((viewport_width as u32 * 2) / 5) as u16),
