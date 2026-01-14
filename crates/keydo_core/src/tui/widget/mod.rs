@@ -12,11 +12,11 @@ use crate::context::ExecutionContext;
 use crate::dispatch::DispatchBus;
 use crate::mode::ModeId;
 use crate::mode::NonEmptyModeStack;
+use crate::runtime::GlobalRuntime;
 use crate::server::ServerSnapshot;
 use crate::settings::GlobalSettings;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
-use crate::theme::Theme;
 use crate::window::ActiveWidget;
 use crate::window::StagedWindowOps;
 use crate::window::WindowCommand;
@@ -38,7 +38,7 @@ pub struct InputContext<'a> {
     commands: &'a mut Vec<WindowCommand>,
     dispatch: DispatchBus,
     settings: &'a GlobalSettings,
-    theme: Arc<Theme>,
+    runtime: Arc<GlobalRuntime>,
     action_registry: &'a ActionRegistry,
     server_snapshot: ServerSnapshot,
 }
@@ -49,7 +49,7 @@ impl<'a> InputContext<'a> {
         snapshot: WindowSnapshot,
         commands: &'a mut Vec<WindowCommand>,
         settings: &'a GlobalSettings,
-        theme: Arc<Theme>,
+        runtime: Arc<GlobalRuntime>,
         dispatch: DispatchBus,
         action_registry: &'a ActionRegistry,
         server_snapshot: ServerSnapshot,
@@ -59,7 +59,7 @@ impl<'a> InputContext<'a> {
             snapshot,
             commands,
             settings,
-            theme,
+            runtime,
             dispatch,
             action_registry,
             server_snapshot,
@@ -81,8 +81,8 @@ impl ExecutionContext for InputContext<'_> {
         self.settings
     }
 
-    fn theme(&self) -> &Arc<Theme> {
-        &self.theme
+    fn runtime(&self) -> &GlobalRuntime {
+        &self.runtime
     }
 
     fn window(&self) -> &WindowSnapshot {
@@ -120,7 +120,7 @@ pub struct RenderContext<'a> {
     pub buffers: &'a BufferMap,
     pub snapshot: WindowSnapshot,
     pub settings: &'a GlobalSettings,
-    pub theme: &'a Arc<Theme>,
+    pub runtime: &'a Arc<GlobalRuntime>,
     current_widget: WidgetRenderInfo,
 }
 
@@ -129,10 +129,10 @@ impl<'a> RenderContext<'a> {
         buffers: &'a BufferMap,
         snapshot: WindowSnapshot,
         settings: &'a GlobalSettings,
-        theme: &'a Arc<Theme>,
+        runtime: &'a Arc<GlobalRuntime>,
         current_widget: WidgetRenderInfo,
     ) -> Self {
-        Self { buffers, snapshot, settings, theme, current_widget }
+        Self { buffers, snapshot, settings, runtime, current_widget }
     }
 
     pub fn buffers(&self) -> &BufferMap {
@@ -147,8 +147,8 @@ impl<'a> RenderContext<'a> {
         self.settings
     }
 
-    pub fn theme(&self) -> &Arc<Theme> {
-        self.theme
+    pub fn runtime(&self) -> &GlobalRuntime {
+        self.runtime.as_ref()
     }
 
     pub fn current_widget(&self) -> WidgetRenderInfo {
@@ -164,7 +164,7 @@ pub struct FocusRenderContext<'a> {
     pub buffers: &'a BufferMap,
     pub snapshot: WindowSnapshot,
     pub settings: &'a GlobalSettings,
-    pub theme: &'a Arc<Theme>,
+    pub runtime: &'a Arc<GlobalRuntime>,
     current_widget: ActiveWidget,
 }
 
@@ -173,10 +173,10 @@ impl<'a> FocusRenderContext<'a> {
         buffers: &'a BufferMap,
         snapshot: WindowSnapshot,
         settings: &'a GlobalSettings,
-        theme: &'a Arc<Theme>,
+        runtime: &'a Arc<GlobalRuntime>,
         current_widget: ActiveWidget,
     ) -> Self {
-        Self { buffers, snapshot, settings, theme, current_widget }
+        Self { buffers, snapshot, settings, runtime, current_widget }
     }
 
     pub fn buffers(&self) -> &BufferMap {
@@ -191,8 +191,8 @@ impl<'a> FocusRenderContext<'a> {
         self.settings
     }
 
-    pub fn theme(&self) -> &Arc<Theme> {
-        self.theme
+    pub fn runtime(&self) -> &GlobalRuntime {
+        self.runtime.as_ref()
     }
 
     pub fn current_widget(&self) -> ActiveWidget {

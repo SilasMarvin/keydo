@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::str;
+use std::sync::Arc;
 use std::sync::LazyLock;
 
 use ratatui::style::Color;
@@ -16,6 +17,7 @@ use toml::Value;
 use toml::map::Map;
 use tracing::warn;
 
+use crate::settings::GlobalSettings;
 use crate::syntax::Highlight;
 
 pub static DEFAULT_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
@@ -51,6 +53,15 @@ pub enum ThemeError {
     #[snafu(display("{message}"))]
     InvalidTheme { message: String },
 }
+
+#[derive(Debug, Snafu)]
+#[snafu(visibility(pub))]
+pub enum ThemeManagerError {
+    #[snafu(display("Failed to load theme '{name}' (search dirs: [{search_dirs}])"))]
+    LoadTheme { name: String, search_dirs: String, source: ThemeError },
+}
+
+pub type ThemeManagerResult<T> = std::result::Result<T, ThemeManagerError>;
 
 /// Merge two TOML documents, merging values from `right` onto `left`
 ///
@@ -304,6 +315,37 @@ pub struct Theme {
     // tree-sitter highlight styles are stored in a Vec to optimize lookups
     scopes: Vec<String>,
     highlights: Vec<Style>,
+}
+
+pub struct ThemeManager {
+    theme: Arc<Theme>,
+}
+
+impl ThemeManager {
+    pub fn new(settings: &GlobalSettings) -> ThemeManagerResult<Self> {
+        let loader = Loader::new(&settings.theme.search_dirs);
+        let name = settings.theme.name.clone();
+        let (theme, warnings) = loader.load_with_warnings(&name).map_err(|source| {
+            let search_dirs = settings
+                .theme
+                .search_dirs
+                .iter()
+                .map(|dir| dir.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            ThemeManagerError::LoadTheme { name: name.clone(), search_dirs, source }
+        })?;
+
+        for warning in warnings {
+            tracing::warn!("Theme '{}': {}", name, warning);
+        }
+
+        Ok(Self { theme: Arc::new(theme) })
+    }
+
+    pub fn theme(&self) -> &Arc<Theme> {
+        &self.theme
+    }
 }
 
 impl From<Value> for Theme {

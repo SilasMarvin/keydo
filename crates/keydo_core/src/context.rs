@@ -8,14 +8,14 @@ use crate::action::ActionRegistry;
 use crate::action::ActionRequest;
 use crate::action::ActionRequestError;
 use crate::buffer::Buffer;
-use crate::buffer::BufferError;
+use crate::buffer::BufferBuilderError;
 use crate::buffer::OpenedBuffer;
 use crate::dispatch::DispatchBus;
 use crate::event::KeydoEvent;
+use crate::runtime::GlobalRuntime;
 use crate::server::ServerId;
 use crate::server::ServerSnapshot;
 use crate::settings::GlobalSettings;
-use crate::theme::Theme;
 use crate::window::WindowOps;
 use crate::window::WindowSnapshot;
 
@@ -34,7 +34,7 @@ pub trait ExecutionContext {
 
     fn buffers_mut(&mut self) -> &mut crate::buffer::BufferMap;
     fn settings(&self) -> &GlobalSettings;
-    fn theme(&self) -> &Arc<Theme>;
+    fn runtime(&self) -> &GlobalRuntime;
     fn window(&self) -> &WindowSnapshot;
     fn server(&self) -> &ServerSnapshot;
     fn server_id(&self) -> ServerId {
@@ -74,8 +74,11 @@ pub trait ExecutionContext {
         Ok(())
     }
 
-    fn open_buffer_from_url(&mut self, url: Url) -> Result<crate::buffer::BufferId, BufferError> {
-        let buffer = Buffer::new_from_url(url)?;
+    fn open_buffer_from_url(
+        &mut self,
+        url: Url,
+    ) -> Result<crate::buffer::BufferId, BufferBuilderError> {
+        let buffer = Buffer::builder(url).with_loader(self.runtime().syntax_loader()).build()?;
         let buffer_id = buffer.id;
         let buffer_arc = Arc::new(RwLock::new(buffer));
         self.buffers_mut().insert(buffer_id, Arc::clone(&buffer_arc));

@@ -20,6 +20,7 @@ use keydo_core::keymap::KeymapRegistry;
 use keydo_core::mode::ModeId;
 use keydo_core::plugin::RunnablePlugin;
 use keydo_core::plugin::context::PluginExecutionContext;
+use keydo_core::runtime::GlobalRuntime;
 use keydo_core::server::ServerSnapshot;
 use keydo_core::settings::GlobalSettings;
 use keydo_core::term::TerminalEvent;
@@ -49,8 +50,6 @@ use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::oneshot;
 use tokio_serde::formats::MessagePack;
-
-use crate::theme_manager::ThemeManager;
 
 #[derive(Debug, Snafu)]
 pub enum HandlerError {
@@ -101,7 +100,7 @@ pub struct ServerRunner {
     server_snapshot: ServerSnapshot,
     windows: AHashMap<WindowId, WindowState>,
     dispatch_sink: Arc<dyn DispatchSink>,
-    theme_manager: ThemeManager,
+    runtime: Arc<GlobalRuntime>,
 }
 
 impl ServerRunner {
@@ -114,7 +113,7 @@ impl ServerRunner {
         keymaps: Arc<KeymapRegistry>,
         server_snapshot: ServerSnapshot,
         dispatch_sink: Arc<dyn DispatchSink>,
-        theme_manager: ThemeManager,
+        runtime: Arc<GlobalRuntime>,
     ) -> Self {
         Self {
             buffers: BufferMap::default(),
@@ -125,7 +124,7 @@ impl ServerRunner {
             server_snapshot,
             windows: AHashMap::new(),
             dispatch_sink,
-            theme_manager,
+            runtime,
         }
     }
 
@@ -363,7 +362,7 @@ impl ServerRunner {
                                 &mut window_state.window,
                                 &mut self.buffers,
                                 self.settings.as_ref(),
-                                Arc::clone(self.theme_manager.theme()),
+                                Arc::clone(&self.runtime),
                                 dispatch.clone(),
                                 self.actions.as_ref(),
                                 self.server_snapshot.clone(),
@@ -398,7 +397,7 @@ impl ServerRunner {
             &mut window_state.window,
             &mut self.buffers,
             self.settings.as_ref(),
-            Arc::clone(self.theme_manager.theme()),
+            Arc::clone(&self.runtime),
             dispatch.clone(),
             self.actions.as_ref(),
             self.server_snapshot.clone(),
@@ -411,7 +410,7 @@ impl ServerRunner {
             event,
             &mut self.buffers,
             self.settings.as_ref(),
-            Arc::clone(self.theme_manager.theme()),
+            Arc::clone(&self.runtime),
             dispatch,
             self.actions.as_ref(),
             self.server_snapshot.clone(),
@@ -440,7 +439,7 @@ impl ServerRunner {
                 &mut window_state.window,
                 &mut self.buffers,
                 self.settings.as_ref(),
-                Arc::clone(self.theme_manager.theme()),
+                Arc::clone(&self.runtime),
                 dispatch.clone(),
                 self.actions.as_ref(),
                 self.server_snapshot.clone(),
@@ -461,7 +460,7 @@ impl ServerRunner {
                     &mut window_state.window,
                     &mut self.buffers,
                     self.settings.as_ref(),
-                    Arc::clone(self.theme_manager.theme()),
+                    Arc::clone(&self.runtime),
                     dispatch.clone(),
                     self.actions.as_ref(),
                     self.server_snapshot.clone(),
@@ -518,7 +517,7 @@ impl ServerRunner {
                     snapshot,
                     &mut commands,
                     self.settings.as_ref(),
-                    Arc::clone(self.theme_manager.theme()),
+                    Arc::clone(&self.runtime),
                     dispatch.clone(),
                     self.actions.as_ref(),
                     self.server_snapshot.clone(),
@@ -589,14 +588,14 @@ impl ServerRunner {
             &self.buffers,
             snapshot.clone(),
             self.settings.as_ref(),
-            self.theme_manager.theme(),
+            &self.runtime,
             WidgetRenderInfo { id: initial_focus.id, widget_type: initial_focus.widget_type },
         );
         let mut focus_ctx = FocusRenderContext::new(
             &self.buffers,
             snapshot,
             self.settings.as_ref(),
-            self.theme_manager.theme(),
+            &self.runtime,
             initial_focus,
         );
         let cursor = window_state.window.render(&mut buffer, area, &mut render_ctx, &mut focus_ctx);

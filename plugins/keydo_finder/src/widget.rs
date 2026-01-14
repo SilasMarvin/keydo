@@ -98,7 +98,7 @@ impl FocusWidget for FinderWidget {
             .constraints([Constraint::Length(1), Constraint::Min(1)])
             .split(left);
         self.input.render(left_layout[0], buf, ctx);
-        let input_style = ctx.theme().get("ui.text.focus");
+        let input_style = ctx.runtime().theme().get("ui.text.focus");
         buf.set_style(left_layout[0], input_style);
 
         let list_block = Block::default().borders(Borders::ALL).title("Files");
@@ -154,7 +154,12 @@ impl FocusWidget for FinderWidget {
                 Paragraph::new(message.as_str()).render(preview_area, buf);
             }
             PreviewState::Ready { document, .. } => {
-                document.render_with_settings(preview_area, buf, ctx.settings(), &ctx.theme());
+                document.render_with_settings(
+                    preview_area,
+                    buf,
+                    ctx.settings(),
+                    ctx.runtime().theme(),
+                );
             }
         }
     }

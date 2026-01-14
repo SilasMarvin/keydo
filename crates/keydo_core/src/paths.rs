@@ -51,6 +51,11 @@ pub fn default_theme_dirs() -> Vec<PathBuf> {
     vec![config_dir().join("runtime/themes")]
 }
 
+/// Returns the default languages configuration path.
+pub fn languages_path() -> PathBuf {
+    config_dir().join("runtime/languages.toml")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

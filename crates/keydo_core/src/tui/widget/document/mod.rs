@@ -362,7 +362,7 @@ fn updated_view_position(
 
 impl RenderWidget for Document {
     fn render(&mut self, area: Rect, buf: &mut TuiBuffer, ctx: &RenderContext) {
-        self.render_with_settings(area, buf, ctx.settings(), ctx.theme);
+        self.render_with_settings(area, buf, ctx.settings(), ctx.runtime().theme());
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

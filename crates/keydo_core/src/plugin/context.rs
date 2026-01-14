@@ -4,9 +4,9 @@ use crate::action::ActionRegistry;
 use crate::buffer::BufferMap;
 use crate::context::ExecutionContext;
 use crate::dispatch::DispatchBus;
+use crate::runtime::GlobalRuntime;
 use crate::server::ServerSnapshot;
 use crate::settings::GlobalSettings;
-use crate::theme::Theme;
 use crate::window::ImmediateWindowOps;
 use crate::window::Window;
 use crate::window::WindowSnapshot;
@@ -16,7 +16,7 @@ use crate::window::WindowSnapshot;
 pub struct PluginExecutionContext<'a> {
     buffers: &'a mut BufferMap,
     settings: &'a GlobalSettings,
-    theme: Arc<Theme>,
+    runtime: Arc<GlobalRuntime>,
     snapshot: WindowSnapshot,
     dispatch: DispatchBus,
     server_snapshot: ServerSnapshot,
@@ -29,7 +29,7 @@ impl<'a> PluginExecutionContext<'a> {
         window: &'a mut Window,
         buffers: &'a mut BufferMap,
         settings: &'a GlobalSettings,
-        theme: Arc<Theme>,
+        runtime: Arc<GlobalRuntime>,
         dispatch: DispatchBus,
         action_registry: &'a ActionRegistry,
         server_snapshot: ServerSnapshot,
@@ -38,7 +38,7 @@ impl<'a> PluginExecutionContext<'a> {
         Self {
             buffers,
             settings,
-            theme,
+            runtime,
             snapshot,
             dispatch,
             server_snapshot,
@@ -62,8 +62,8 @@ impl ExecutionContext for PluginExecutionContext<'_> {
         self.settings
     }
 
-    fn theme(&self) -> &Arc<Theme> {
-        &self.theme
+    fn runtime(&self) -> &GlobalRuntime {
+        &self.runtime
     }
 
     fn window(&self) -> &WindowSnapshot {

@@ -27,6 +27,7 @@ use crate::event::Event;
 use crate::event::KeydoEvent;
 use crate::mode::ModeId;
 use crate::plugin::PluginResult;
+use crate::runtime::GlobalRuntime;
 use crate::server::ServerSnapshot;
 use crate::settings::GlobalSettings;
 use crate::term::InputResult;
@@ -227,7 +228,7 @@ impl Window {
         event: &Event,
         buffers: &mut BufferMap,
         settings: &GlobalSettings,
-        theme: std::sync::Arc<crate::theme::Theme>,
+        runtime: Arc<GlobalRuntime>,
         dispatch: &DispatchBus,
         actions: &crate::action::ActionRegistry,
         server_snapshot: ServerSnapshot,
@@ -239,7 +240,7 @@ impl Window {
             snapshot,
             &mut commands,
             settings,
-            theme,
+            runtime,
             dispatch.clone(),
             actions,
             server_snapshot,

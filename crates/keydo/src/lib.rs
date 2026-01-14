@@ -11,6 +11,8 @@ use keydo_core::logging::open_log_file;
 use keydo_core::multiplexer::MultiplexerError;
 use keydo_core::paths;
 use keydo_core::plugin::RunnablePlugin;
+use keydo_core::runtime::GlobalRuntime;
+use keydo_core::runtime::GlobalRuntimeError;
 use keydo_core::settings::GlobalSettings;
 use keydo_server_common::KeydoServer;
 use keydo_server_common::get_socket_path;
@@ -22,7 +24,6 @@ use tokio::sync::Notify;
 
 pub mod builder;
 mod server;
-mod theme_manager;
 
 use keydo_core::server::LoggingInfo;
 use keydo_core::server::ServerSnapshot;
@@ -35,7 +36,6 @@ use crate::builder::KeydoBuilder;
 use crate::server::KeydoServerHandle;
 use crate::server::runner::RunnerDispatchSink;
 use crate::server::runner::ServerRunner;
-use crate::theme_manager::ThemeManager;
 
 #[derive(Debug, Snafu)]
 pub enum Error {
@@ -63,7 +63,7 @@ pub enum Error {
     Multiplexer { source: MultiplexerError },
 
     #[snafu(display("Failed to load theme '{name}'"))]
-    ThemeLoad { name: String, source: anyhow::Error },
+    ThemeLoad { name: String, source: GlobalRuntimeError },
 
     #[snafu(whatever, display("{message}"))]
     Whatever {
@@ -174,8 +174,10 @@ impl Keydo {
 
         let (runner_tx, runner_rx) = tokio::sync::mpsc::unbounded_channel();
         let dispatch_sink = std::sync::Arc::new(RunnerDispatchSink::new(runner_tx.clone()));
-        let theme_manager = ThemeManager::new(self.settings.as_ref())
-            .context(ThemeLoadSnafu { name: self.settings.theme.name.clone() })?;
+        let runtime = Arc::new(
+            GlobalRuntime::new(self.settings.as_ref())
+                .context(ThemeLoadSnafu { name: self.settings.theme.name.clone() })?,
+        );
         let runner = ServerRunner::new(
             self.plugins,
             self.settings,
@@ -183,7 +185,7 @@ impl Keydo {
             self.keymaps,
             ServerSnapshot::new(args.server, self.logging),
             dispatch_sink,
-            theme_manager,
+            runtime,
         );
         tokio::spawn(runner.run(runner_rx));
 

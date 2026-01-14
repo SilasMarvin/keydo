@@ -31,6 +31,7 @@ toml.workspace = true
 inventory.workspace = true
 tempfile = "3.23.0"
 directories.workspace = true
+globset = "0.4.16"
 
 indexmap = "2.12.1"
 unicode-general-category = "1.1.0"

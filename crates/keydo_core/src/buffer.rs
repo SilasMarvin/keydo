@@ -15,6 +15,7 @@ use crate::event::KeydoEvent;
 use crate::line_ending::LineEnding;
 use crate::line_ending::NATIVE_LINE_ENDING;
 use crate::line_ending::auto_detect_line_ending;
+use crate::syntax;
 
 pub type BufferId = u64;
 
@@ -40,7 +41,7 @@ impl KeydoEvent for SavedBuffer {
 }
 
 #[derive(Debug, Snafu)]
-pub enum BufferError {
+pub enum BufferBuilderError {
     #[snafu(display("Error reading file: {url:?} - {source:?}"))]
     ReadingFile {
         #[snafu(implicit)]
@@ -66,22 +67,33 @@ pub struct Buffer {
     pub last_saved_time: Option<SystemTime>,
 }
 
-impl Buffer {
-    pub fn new_from_url(url: Url) -> Result<Self, BufferError> {
+pub struct BufferBuilder<'a> {
+    url: Url,
+    loader: Option<&'a syntax::Loader>,
+}
+
+impl<'a> BufferBuilder<'a> {
+    pub fn with_loader(mut self, loader: &'a syntax::Loader) -> Self {
+        self.loader = Some(loader);
+        self
+    }
+
+    pub fn build(self) -> Result<Buffer, BufferBuilderError> {
+        let _ = self.loader;
         let id: u64 = rand::random();
 
-        let path = url.to_file_path().map_err(|_| BufferError::ConvertingURLToFilePath {
-            location: location!(),
-            url: url.clone(),
-        })?;
-        // TODO: Optimize this read?
+        let path =
+            self.url.to_file_path().map_err(|_| BufferBuilderError::ConvertingURLToFilePath {
+                location: location!(),
+                url: self.url.clone(),
+            })?;
         let (exists, rope) = match fs::read_to_string(path.clone()) {
             Ok(res) => (true, Rope::from_str(&res)),
             Err(e) => {
                 if matches!(e.kind(), io::ErrorKind::NotFound) {
                     (false, Rope::new())
                 } else {
-                    return Err(e).with_context(|_| ReadingFileSnafu { url: url.clone() });
+                    return Err(e).with_context(|_| ReadingFileSnafu { url: self.url.clone() });
                 }
             }
         };
@@ -94,6 +106,12 @@ impl Buffer {
             None
         };
 
-        Ok(Self { id, url, rope, line_ending, exists, last_saved_time })
+        Ok(Buffer { id, url: self.url, rope, line_ending, exists, last_saved_time })
+    }
+}
+
+impl Buffer {
+    pub fn builder<'a>(url: Url) -> BufferBuilder<'a> {
+        BufferBuilder { url, loader: None }
     }
 }

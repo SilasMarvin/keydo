@@ -1497,6 +1497,7 @@ dependencies = [
  "clap",
  "crossterm 0.29.0",
  "directories",
+ "globset",
  "indexmap",
  "inventory",
  "keydo_stdx",
