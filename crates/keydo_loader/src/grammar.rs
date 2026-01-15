@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
@@ -6,16 +7,133 @@ use std::process::Command;
 use std::sync::mpsc::channel;
 use std::time::SystemTime;
 
-use anyhow::Context;
-use anyhow::Result;
-use anyhow::anyhow;
-use anyhow::bail;
 use serde::Deserialize;
 use serde::Serialize;
+use snafu::Location;
+use snafu::ResultExt;
+use snafu::Snafu;
+use snafu::ensure;
+use snafu::location;
 use tempfile::TempPath;
 use tree_house::tree_sitter::Grammar;
 
-// TODO: Add a snafu module level error here
+#[derive(Debug, Snafu)]
+#[snafu(visibility(pub))]
+pub enum GrammarError {
+    #[snafu(display("Failed to load languages configuration"))]
+    Config {
+        source: crate::config::ConfigError,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Failed to decode languages configuration"))]
+    ConfigDecode {
+        source: toml::de::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Failed to load grammar '{name}'"))]
+    LoadGrammar {
+        name: String,
+        error: String,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Git is not available"))]
+    GitUnavailable {
+        source: std::io::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Failed to create grammar directory {path:?}"))]
+    CreateGrammarDir {
+        path: PathBuf,
+        source: std::io::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Failed to execute git command: {command}"))]
+    GitCommandSpawn {
+        command: String,
+        source: std::io::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Git command failed: {command}"))]
+    GitCommandFailed {
+        command: String,
+        stdout: String,
+        stderr: String,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display(
+        "Failed to read grammar directory {path:?}. Did you use 'kdc --grammar fetch'?"
+    ))]
+    ReadGrammarDir {
+        path: PathBuf,
+        source: std::io::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Directory {path:?} is empty. Did you use 'kdc --grammar fetch'?"))]
+    EmptyGrammarDir {
+        path: PathBuf,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Failed to execute {compiler} compiler"))]
+    CompilerSpawn {
+        compiler: &'static str,
+        source: std::io::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Parser compilation failed during {stage}"))]
+    CompilerFailed {
+        stage: &'static str,
+        stdout: String,
+        stderr: String,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Failed to read file metadata for {path:?}"))]
+    Metadata {
+        path: PathBuf,
+        source: std::io::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Failed to read modified time for {path:?}"))]
+    ModifiedTime {
+        path: PathBuf,
+        source: std::io::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("{count} grammars failed to {action}"))]
+    BatchFailures {
+        action: &'static str,
+        count: usize,
+        #[snafu(implicit)]
+        location: Location,
+    },
+}
+
+type Result<T> = std::result::Result<T, GrammarError>;
 
 #[cfg(unix)]
 const DYLIB_EXTENSION: &str = "so";
@@ -78,7 +196,12 @@ pub fn get_language(name: &str) -> Result<Option<Grammar>> {
     let Some(library_path) = crate::find_runtime_file(&rel_library_path) else {
         return Ok(None);
     };
-    let grammar = unsafe { Grammar::new(name, &library_path) }?;
+    let grammar =
+        unsafe { Grammar::new(name, &library_path) }.map_err(|err| GrammarError::LoadGrammar {
+            name: name.to_string(),
+            error: err.to_string(),
+            location: location!(),
+        })?;
     Ok(Some(grammar))
 }
 
@@ -89,7 +212,7 @@ pub fn grammar_library_path(name: &str) -> PathBuf {
 }
 
 fn ensure_git_is_available() -> Result<()> {
-    keydo_stdx::env::which("git")?;
+    keydo_stdx::env::which("git").context(GitUnavailableSnafu)?;
     Ok(())
 }
 
@@ -143,7 +266,11 @@ pub fn fetch_grammars() -> Result<()> {
         for (i, (grammar, error)) in errors.into_iter().enumerate() {
             println!("Failure {}/{len}: {grammar} {error}", i + 1);
         }
-        bail!("{len} grammars failed to fetch");
+        return Err(GrammarError::BatchFailures {
+            action: "fetch",
+            count: len,
+            location: location!(),
+        });
     }
 
     Ok(())
@@ -184,7 +311,11 @@ pub fn build_grammars(target: Option<String>) -> Result<()> {
         for (i, (grammar_id, error)) in errors.into_iter().enumerate() {
             println!("Failure {}/{len}: {grammar_id} {error}", i + 1);
         }
-        bail!("{len} grammars failed to build");
+        return Err(GrammarError::BatchFailures {
+            action: "build",
+            count: len,
+            location: location!(),
+        });
     }
 
     Ok(())
@@ -195,8 +326,10 @@ pub fn build_grammars(target: Option<String>) -> Result<()> {
 // merged. The `grammar_selection` key of the config is then used to filter
 // down all grammars into a subset of the user's choosing.
 fn get_grammar_configs() -> Result<Vec<GrammarConfiguration>> {
-    let config: Configuration =
-        crate::config::user_lang_config().context("Could not parse languages.toml")?.try_into()?;
+    let config: Configuration = crate::config::user_lang_config()
+        .context(ConfigSnafu)?
+        .try_into()
+        .context(ConfigDecodeSnafu)?;
 
     let grammars = match config.grammar_selection {
         Some(GrammarSelection::Only { only: selections }) => config
@@ -216,8 +349,10 @@ fn get_grammar_configs() -> Result<Vec<GrammarConfiguration>> {
 }
 
 pub fn get_grammar_names() -> Result<Option<HashSet<String>>> {
-    let config: Configuration =
-        crate::config::user_lang_config().context("Could not parse languages.toml")?.try_into()?;
+    let config: Configuration = crate::config::user_lang_config()
+        .context(ConfigSnafu)?
+        .try_into()
+        .context(ConfigDecodeSnafu)?;
 
     let grammars = match config.grammar_selection {
         Some(GrammarSelection::Only { only: selections }) => Some(selections),
@@ -273,7 +408,7 @@ fn fetch_grammar(grammar: GrammarConfiguration) -> Result<FetchStatus> {
             .join(&grammar.grammar_id);
 
         fs::create_dir_all(&grammar_dir)
-            .context(format!("Could not create grammar directory {:?}", grammar_dir))?;
+            .context(CreateGrammarDirSnafu { path: grammar_dir.clone() })?;
 
         // create the grammar dir contains a git directory
         if !grammar_dir.join(".git").exists() {
@@ -324,18 +459,34 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    let output = Command::new("git").args(args).current_dir(repository_dir).output()?;
+    let args: Vec<OsString> = args.into_iter().map(|arg| arg.as_ref().to_os_string()).collect();
+    let command = format_command("git", &args);
+    let output = Command::new("git")
+        .args(&args)
+        .current_dir(repository_dir)
+        .output()
+        .context(GitCommandSpawnSnafu { command: command.clone() })?;
 
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).trim_end().to_owned())
     } else {
         // TODO: figure out how to display the git command using `args`
-        Err(anyhow!(
-            "Git command failed.\nStdout: {}\nStderr: {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        ))
+        Err(GrammarError::GitCommandFailed {
+            command,
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            location: location!(),
+        })
     }
+}
+
+fn format_command(program: &str, args: &[OsString]) -> String {
+    let mut rendered = String::from(program);
+    for arg in args {
+        rendered.push(' ');
+        rendered.push_str(&arg.to_string_lossy());
+    }
+    rendered
 }
 
 enum BuildStatus {
@@ -353,16 +504,10 @@ fn build_grammar(grammar: GrammarConfiguration, target: Option<&str>) -> Result<
             .join(&grammar.grammar_id)
     };
 
-    let grammar_dir_entries = grammar_dir.read_dir().with_context(|| {
-        format!("Failed to read directory {:?}. Did you use 'kdc --grammar fetch'?", grammar_dir)
-    })?;
+    let grammar_dir_entries =
+        grammar_dir.read_dir().context(ReadGrammarDirSnafu { path: grammar_dir.clone() })?;
 
-    if grammar_dir_entries.count() == 0 {
-        return Err(anyhow!(
-            "Directory {:?} is empty. Did you use 'kdc --grammar fetch'?",
-            grammar_dir
-        ));
-    };
+    ensure!(grammar_dir_entries.count() != 0, EmptyGrammarDirSnafu { path: grammar_dir.clone() });
 
     let path = match &grammar.source {
         GrammarSource::Git { subpath: Some(subpath), .. } => grammar_dir.join(subpath),
@@ -404,8 +549,7 @@ fn build_tree_sitter_library(
         }
     }
 
-    let recompile = needs_recompile(&library_path, &parser_path, scanner_path.as_ref())
-        .context("Failed to compare source and binary timestamps")?;
+    let recompile = needs_recompile(&library_path, &parser_path, scanner_path.as_ref())?;
 
     if !recompile {
         return Ok(BuildStatus::AlreadyBuilt);
@@ -451,15 +595,17 @@ fn build_tree_sitter_library(
                     .arg(format!("/Fo{}", object_file.display()))
                     .arg("/c")
                     .arg(scanner_path);
-                let output = cpp_command.output().context("Failed to execute C++ compiler")?;
+                let output =
+                    cpp_command.output().context(CompilerSpawnSnafu { compiler: "C++" })?;
 
-                if !output.status.success() {
-                    return Err(anyhow!(
-                        "Parser compilation failed.\nStdout: {}\nStderr: {}",
-                        String::from_utf8_lossy(&output.stdout),
-                        String::from_utf8_lossy(&output.stderr)
-                    ));
-                }
+                ensure!(
+                    output.status.success(),
+                    CompilerFailedSnafu {
+                        stage: "scanner",
+                        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+                    }
+                );
                 command.arg(&object_file);
                 _path_guard = TempPath::from_path(object_file);
             }
@@ -506,14 +652,16 @@ fn build_tree_sitter_library(
                     .arg("-std=c++14")
                     .arg("-c")
                     .arg(scanner_path);
-                let output = cpp_command.output().context("Failed to execute C++ compiler")?;
-                if !output.status.success() {
-                    return Err(anyhow!(
-                        "Parser compilation failed.\nStdout: {}\nStderr: {}",
-                        String::from_utf8_lossy(&output.stdout),
-                        String::from_utf8_lossy(&output.stderr)
-                    ));
-                }
+                let output =
+                    cpp_command.output().context(CompilerSpawnSnafu { compiler: "C++" })?;
+                ensure!(
+                    output.status.success(),
+                    CompilerFailedSnafu {
+                        stage: "scanner",
+                        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+                    }
+                );
 
                 command.arg(&object_file);
                 _path_guard = TempPath::from_path(object_file);
@@ -525,14 +673,15 @@ fn build_tree_sitter_library(
         }
     }
 
-    let output = command.output().context("Failed to execute C/C++ compiler")?;
-    if !output.status.success() {
-        return Err(anyhow!(
-            "Parser compilation failed.\nStdout: {}\nStderr: {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
+    let output = command.output().context(CompilerSpawnSnafu { compiler: "C/C++" })?;
+    ensure!(
+        output.status.success(),
+        CompilerFailedSnafu {
+            stage: "parser",
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }
+    );
 
     Ok(BuildStatus::Built)
 }
@@ -558,12 +707,13 @@ fn needs_recompile(
 }
 
 fn mtime(path: &Path) -> Result<SystemTime> {
-    Ok(fs::metadata(path)?.modified()?)
+    let metadata = fs::metadata(path).context(MetadataSnafu { path: path.to_path_buf() })?;
+    metadata.modified().context(ModifiedTimeSnafu { path: path.to_path_buf() })
 }
 
 /// Gives the contents of a file from a language's `runtime/queries/<lang>`
 /// directory
-pub fn load_runtime_file(language: &str, filename: &str) -> Result<String, std::io::Error> {
+pub fn load_runtime_file(language: &str, filename: &str) -> std::io::Result<String> {
     let path = crate::runtime_file(PathBuf::new().join("queries").join(language).join(filename));
     std::fs::read_to_string(path)
 }

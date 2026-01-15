@@ -6,7 +6,7 @@ version.workspace = true
 [dependencies]
 keydo_stdx = { path = "../keydo_stdx" }
 
-anyhow.workspace = true
+snafu.workspace = true
 serde = { workspace = true, features = ["derive"] }
 toml.workspace = true
 once_cell = "1.21"

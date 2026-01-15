@@ -1,16 +1,41 @@
 use std::path::Path;
+use std::path::PathBuf;
 
-pub async fn readonly(path: &Path) -> anyhow::Result<bool> {
+use snafu::Location;
+use snafu::ResultExt;
+use snafu::Snafu;
+use snafu::location;
+
+#[derive(Debug, Snafu)]
+#[snafu(visibility(pub))]
+pub enum FaccessError {
+    #[snafu(display("Failed to read metadata for {path:?}"))]
+    Metadata {
+        path: PathBuf,
+        source: std::io::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
+}
+
+pub async fn readonly(path: &Path) -> Result<bool, FaccessError> {
     let metadata = match tokio::fs::metadata(path).await {
         Ok(metadata) => metadata,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(err) => return Err(err.into()),
+        Err(err) => {
+            return Err(FaccessError::Metadata {
+                path: path.to_path_buf(),
+                source: err,
+                location: location!(),
+            });
+        }
     };
     Ok(metadata.permissions().readonly())
 }
 
-pub async fn hardlink_count(path: &Path) -> anyhow::Result<u64> {
-    let metadata = tokio::fs::metadata(path).await?;
+pub async fn hardlink_count(path: &Path) -> Result<u64, FaccessError> {
+    let metadata =
+        tokio::fs::metadata(path).await.context(MetadataSnafu { path: path.to_path_buf() })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;

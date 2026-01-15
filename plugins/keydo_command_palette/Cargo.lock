@@ -1156,13 +1156,13 @@ dependencies = [
 name = "keydo_loader"
 version = "0.0.1"
 dependencies = [
- "anyhow",
  "cc",
  "directories",
  "keydo_stdx",
  "log",
  "once_cell",
  "serde",
+ "snafu",
  "tempfile",
  "threadpool",
  "toml",
@@ -1173,11 +1173,11 @@ dependencies = [
 name = "keydo_stdx"
 version = "0.0.1"
 dependencies = [
- "anyhow",
  "directories",
  "ratatui",
  "regex-cursor",
  "ropey",
+ "snafu",
  "tokio",
  "unicode-segmentation",
  "unicode-width 0.2.0",

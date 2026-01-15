@@ -6,11 +6,22 @@ use std::path::PathBuf;
 
 use keydo_stdx::env::current_working_dir;
 use keydo_stdx::path;
+use snafu::Snafu;
 
 pub const VERSION_AND_GIT_HASH: &str = match option_env!("KEYDO_VERSION_AND_GIT_HASH") {
     Some(value) => value,
     None => "dev",
 };
+
+#[derive(Debug, Snafu)]
+#[snafu(visibility(pub))]
+pub enum KeydoLoaderError {
+    #[snafu(transparent)]
+    Config { source: config::ConfigError },
+
+    #[snafu(transparent)]
+    Grammar { source: grammar::GrammarError },
+}
 
 static RUNTIME_DIRS: once_cell::sync::Lazy<Vec<PathBuf>> =
     once_cell::sync::Lazy::new(prioritize_runtime_dirs);

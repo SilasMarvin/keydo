@@ -219,10 +219,18 @@ pub type LoaderError = globset::Error;
 #[snafu(visibility(pub))]
 pub enum SyntaxLoaderError {
     #[snafu(display("Failed to load languages configuration"))]
-    UserLangConfig { source: anyhow::Error },
+    UserLangConfig {
+        source: keydo_loader::config::ConfigError,
+        #[snafu(implicit)]
+        location: Location,
+    },
 
     #[snafu(display("Failed to build language glob matcher"))]
-    Globset { source: globset::Error },
+    Globset {
+        source: globset::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
 }
 
 #[derive(Debug, Snafu)]
@@ -230,7 +238,7 @@ pub enum SyntaxLoaderError {
 pub enum SyntaxConfigError {
     #[snafu(display("Failed to load grammar"))]
     LoadGrammar {
-        source: anyhow::Error,
+        source: keydo_loader::grammar::GrammarError,
         #[snafu(implicit)]
         location: Location,
     },

@@ -50,8 +50,7 @@ pub enum SaveBufferError {
     ReadOnlyCheck {
         #[snafu(implicit)]
         location: snafu::Location,
-        #[snafu(source(from(anyhow::Error, anyhow::Error::into_boxed_dyn_error)))]
-        source: Box<dyn std::error::Error + Send + Sync + 'static>,
+        source: keydo_stdx::faccess::FaccessError,
         path: PathBuf,
     },
 

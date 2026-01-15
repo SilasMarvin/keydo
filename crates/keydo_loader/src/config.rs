@@ -1,8 +1,10 @@
 use std::path::PathBuf;
 use std::str::from_utf8;
 
-use anyhow::Context;
 use directories::ProjectDirs;
+use snafu::Location;
+use snafu::ResultExt;
+use snafu::Snafu;
 
 /// Default built-in languages.toml.
 pub fn default_lang_config() -> toml::Value {
@@ -11,14 +13,34 @@ pub fn default_lang_config() -> toml::Value {
         .expect("Could not parse built-in languages.toml to valid toml")
 }
 
+#[derive(Debug, Snafu)]
+#[snafu(visibility(pub))]
+pub enum ConfigError {
+    #[snafu(display("Failed to read {}", path.display()))]
+    ReadConfig {
+        path: PathBuf,
+        source: std::io::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Failed to parse {}", path.display()))]
+    ParseConfig {
+        path: PathBuf,
+        source: toml::de::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
+}
+
 /// User configured languages.toml file, merged with the default config.
-pub fn user_lang_config() -> Result<toml::Value, anyhow::Error> {
+pub fn user_lang_config() -> Result<toml::Value, ConfigError> {
     let user_config = config_dir().join("languages.toml");
     let config = if user_config.exists() {
         let contents = std::fs::read_to_string(&user_config)
-            .with_context(|| format!("Failed to read {}", user_config.display()))?;
-        let user: toml::Value = toml::from_str(&contents)
-            .with_context(|| format!("Failed to parse {}", user_config.display()))?;
+            .context(ReadConfigSnafu { path: user_config.clone() })?;
+        let user: toml::Value =
+            toml::from_str(&contents).context(ParseConfigSnafu { path: user_config.clone() })?;
         crate::merge_toml_values(default_lang_config(), user, 3)
     } else {
         default_lang_config()

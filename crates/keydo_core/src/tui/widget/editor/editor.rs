@@ -101,7 +101,9 @@ impl FocusWidget for Editor {
                             )
                         },
                     );
+
                 apply_transaction(&mut buffer_guard.rope, &mut self.document.selection, &txn);
+
                 if let Some(edits) = edits {
                     let syntax =
                         buffer_guard.language.as_mut().and_then(|state| state.syntax.take());

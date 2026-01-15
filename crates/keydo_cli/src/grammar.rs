@@ -3,7 +3,7 @@ use snafu::Snafu;
 #[derive(Debug, Snafu)]
 pub enum GrammarError {
     #[snafu(transparent)]
-    Filler { source: anyhow::Error },
+    Filler { source: keydo_loader::grammar::GrammarError },
 }
 
 pub fn fetch() -> Result<(), GrammarError> {

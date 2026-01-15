@@ -4,7 +4,7 @@ use toml::Value;
 #[derive(Debug, Snafu)]
 pub enum HealthError {
     #[snafu(transparent)]
-    Config { source: anyhow::Error },
+    Config { source: keydo_loader::config::ConfigError },
 }
 
 // TODO: Put a toml deserializable struct here that has grammar and langauge configuration if we
