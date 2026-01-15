@@ -1,9 +1,14 @@
-use std::path::Path;
-use std::path::PathBuf;
-
+use regex_cursor::engines::meta;
 use serde::Deserialize;
-use snafu::ResultExt;
-use snafu::Snafu;
+
+fn deserialize_regex<'de, D>(deserializer: D) -> Result<Option<meta::Regex>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)?
+        .map(|buf| meta::Regex::new(&buf).map_err(serde::de::Error::custom))
+        .transpose()
+}
 
 #[derive(Debug, Deserialize)]
 pub struct Configuration {
@@ -14,11 +19,16 @@ pub struct Configuration {
 #[derive(Clone, Debug, Deserialize)]
 pub struct LanguageConfiguration {
     pub language_id: String,
+    #[serde(default)]
+    pub grammar: Option<String>,
     pub scope: String,
     #[serde(default)]
     pub file_types: Vec<FileType>,
     #[serde(default)]
     pub shebangs: Vec<String>,
+
+    #[serde(default, skip_serializing, deserialize_with = "deserialize_regex")]
+    pub injection_regex: Option<meta::Regex>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -26,31 +36,4 @@ pub struct LanguageConfiguration {
 pub enum FileType {
     Extension(String),
     Glob { glob: String },
-}
-
-#[derive(Debug, Snafu)]
-#[snafu(visibility(pub))]
-pub enum ConfigError {
-    #[snafu(display("Failed to read languages config {}", path.display()))]
-    Io {
-        #[snafu(implicit)]
-        location: snafu::Location,
-        source: std::io::Error,
-        path: PathBuf,
-    },
-
-    #[snafu(display("Failed to parse languages config {}", path.display()))]
-    Toml {
-        #[snafu(implicit)]
-        location: snafu::Location,
-        source: toml::de::Error,
-        path: PathBuf,
-    },
-}
-
-pub fn load_from_path(path: impl AsRef<Path>) -> Result<Configuration, ConfigError> {
-    let path = path.as_ref();
-    let contents =
-        std::fs::read_to_string(path).with_context(|_| IoSnafu { path: path.to_path_buf() })?;
-    toml::from_str(&contents).with_context(|_| TomlSnafu { path: path.to_path_buf() })
 }

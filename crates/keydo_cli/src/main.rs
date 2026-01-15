@@ -11,14 +11,26 @@ use snafu::Snafu;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::Directive;
 
+mod grammar;
+mod health;
 mod install;
 mod run;
+mod runtime;
 mod utils;
 
 #[derive(Debug, Snafu)]
 enum Error {
     #[snafu(transparent)]
     Install { source: install::InstallError },
+
+    #[snafu(transparent)]
+    Grammar { source: grammar::GrammarError },
+
+    #[snafu(transparent)]
+    Health { source: health::HealthError },
+
+    #[snafu(transparent)]
+    Runtime { source: runtime::RuntimeError },
 
     #[snafu(transparent)]
     Run { source: run::RunError },
@@ -64,6 +76,37 @@ enum Command {
         #[arg(short, long, value_name = "COMMAND")]
         command: String,
     },
+    Grammar {
+        #[command(subcommand)]
+        command: GrammarCommand,
+    },
+    Runtime {
+        #[command(subcommand)]
+        command: RuntimeCommand,
+    },
+    Health {
+        #[command(subcommand)]
+        command: HealthCommand,
+    },
+}
+
+#[derive(Parser, Debug)]
+enum GrammarCommand {
+    Fetch,
+    Build {
+        #[arg(long)]
+        target: Option<String>,
+    },
+}
+
+#[derive(Parser, Debug)]
+enum HealthCommand {
+    Check,
+}
+
+#[derive(Parser, Debug)]
+enum RuntimeCommand {
+    Dirs,
 }
 
 #[tokio::main]
@@ -74,6 +117,16 @@ async fn main() -> Result<(), Error> {
 
     match args.command {
         Command::Install { config } => Ok(install::install(&config)?),
+        Command::Grammar { command } => match command {
+            GrammarCommand::Fetch => Ok(grammar::fetch()?),
+            GrammarCommand::Build { target } => Ok(grammar::build(target)?),
+        },
+        Command::Runtime { command } => match command {
+            RuntimeCommand::Dirs => Ok(runtime::dirs()?),
+        },
+        Command::Health { command } => match command {
+            HealthCommand::Check => Ok(health::check()?),
+        },
         Command::Run { files, server, action } => {
             let files = if let Some(files) = files {
                 let absolute_files = files
@@ -108,7 +161,7 @@ fn init_logging() {
     let filter = std::env::var("KEYDO_LOG").unwrap_or_else(|_| "info".to_string());
     let path = std::env::var("KEYDO_LOG_PATH")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| keydo_core::paths::default_log_path());
+        .unwrap_or_else(|_| keydo_loader::config::default_log_path());
     let mut env_filter = match EnvFilter::try_new(&filter) {
         Ok(filter) => filter,
         Err(err) => {

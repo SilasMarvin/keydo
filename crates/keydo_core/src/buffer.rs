@@ -9,13 +9,16 @@ use ropey::Rope;
 use snafu::ResultExt;
 use snafu::Snafu;
 use snafu::location;
+use tree_house::Language;
 use url::Url;
 
 use crate::event::KeydoEvent;
 use crate::line_ending::LineEnding;
 use crate::line_ending::NATIVE_LINE_ENDING;
 use crate::line_ending::auto_detect_line_ending;
-use crate::syntax;
+use crate::syntax::Loader;
+use crate::syntax::Syntax;
+use crate::syntax::config::LanguageConfiguration;
 
 pub type BufferId = u64;
 
@@ -65,21 +68,27 @@ pub struct Buffer {
     pub line_ending: LineEnding,
     pub exists: bool,
     pub last_saved_time: Option<SystemTime>,
+    pub language: Option<LanguageState>,
+}
+
+pub struct LanguageState {
+    pub language: Language,
+    pub config: Arc<LanguageConfiguration>,
+    pub syntax: Option<Syntax>,
 }
 
 pub struct BufferBuilder<'a> {
     url: Url,
-    loader: Option<&'a syntax::Loader>,
+    loader: Option<&'a Loader>,
 }
 
 impl<'a> BufferBuilder<'a> {
-    pub fn with_loader(mut self, loader: &'a syntax::Loader) -> Self {
+    pub fn with_loader(mut self, loader: &'a Loader) -> Self {
         self.loader = Some(loader);
         self
     }
 
     pub fn build(self) -> Result<Buffer, BufferBuilderError> {
-        let _ = self.loader;
         let id: u64 = rand::random();
 
         let path =
@@ -101,12 +110,32 @@ impl<'a> BufferBuilder<'a> {
         let line_ending = auto_detect_line_ending(&rope).unwrap_or(NATIVE_LINE_ENDING);
 
         let last_saved_time = if exists {
-            fs::metadata(path).ok().and_then(|meta| meta.modified().ok())
+            fs::metadata(&path).ok().and_then(|meta| meta.modified().ok())
         } else {
             None
         };
 
-        Ok(Buffer { id, url: self.url, rope, line_ending, exists, last_saved_time })
+        let language = self.loader.and_then(|loader| {
+            let language = loader
+                .language_for_filename(&path)
+                .or_else(|| loader.language_for_shebang(rope.slice(..)))?;
+
+            let syntax = match Syntax::new(rope.slice(..), language, loader) {
+                Ok(syntax) => Some(syntax),
+                Err(err) => {
+                    tracing::error!("{err:?}");
+                    None
+                }
+            };
+
+            Some(LanguageState {
+                language,
+                config: Arc::clone(loader.language(language).config()),
+                syntax,
+            })
+        });
+
+        Ok(Buffer { id, url: self.url, rope, line_ending, exists, last_saved_time, language })
     }
 }
 

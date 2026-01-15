@@ -159,6 +159,7 @@ impl FocusWidget for FinderWidget {
                     buf,
                     ctx.settings(),
                     ctx.runtime().theme(),
+                    ctx.runtime().syntax_loader(),
                 );
             }
         }

@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::Command;
 use std::process::Stdio;
 
-use keydo_core::paths;
+use keydo_loader::config;
 use snafu::Location;
 use snafu::ResultExt;
 use snafu::Snafu;
@@ -26,7 +26,7 @@ pub enum InstallError {
 }
 
 pub fn install(path: &Path) -> Result<(), InstallError> {
-    let target_dir = paths::install_target_dir();
+    let target_dir = config::install_target_dir();
     let _ = std::fs::create_dir_all(&target_dir);
     let output = Command::new("cargo")
         .arg("install")

@@ -5,6 +5,7 @@ version.workspace = true
 
 [dependencies]
 keydo_core = { path = "../keydo_core" }
+keydo_loader = { path = "../keydo_loader" }
 keydo_server_common = { path = "../keydo_server_common" }
 
 snafu = { workspace = true, features = ["backtrace"] }

@@ -5,6 +5,7 @@ version.workspace = true
 
 [dependencies]
 keydo_stdx = { path = "../keydo_stdx" } 
+keydo_loader = { path = "../keydo_loader" }
 
 smartstring.workspace = true
 smallvec.workspace = true
@@ -30,14 +31,15 @@ serde_json = { workspace = true }
 toml.workspace = true
 inventory.workspace = true
 tempfile = "3.23.0"
-directories.workspace = true
 globset = "0.4.16"
+regex-cursor.workspace = true
 
 indexmap = "2.12.1"
 unicode-general-category = "1.1.0"
 clap.workspace = true
 shlex = "1.3.0"
 tantivy = { version = "0.25", features = ["mmap", "zstd-compression"] }
+tree-house = { version = "0.3.0", default-features = false }
 
 [features]
 default = ["unicode-lines"]

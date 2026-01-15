@@ -1,8 +1,10 @@
+use std::fs::OpenOptions;
 use std::io;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
 use std::process::Child;
 use std::process::Command;
 use std::process::Stdio;
@@ -20,10 +22,18 @@ pub fn spawn_detached_keydo_server(server_id: u32) -> io::Result<Child> {
     let mut cmd = Command::new("keydo_user_instance");
     cmd.arg("--server").arg(server_id.to_string());
 
-    // CRITICAL: Always redirect standard IO to null for detached processes.
+    // CRITICAL: Always redirect standard IO for detached processes.
     // If you don't, the child may inherit the parent's TTY, causing it to
     // steal input or hang when the parent exits.
-    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.stdin(Stdio::null());
+    match open_log_output() {
+        Ok((stdout, stderr)) => {
+            cmd.stdout(stdout).stderr(stderr);
+        }
+        Err(_) => {
+            cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+    }
 
     // Windows-specific detachment
     #[cfg(windows)]
@@ -63,4 +73,16 @@ pub fn spawn_detached_keydo_server(server_id: u32) -> io::Result<Child> {
     }
 
     cmd.spawn()
+}
+
+fn open_log_output() -> io::Result<(Stdio, Stdio)> {
+    let path = std::env::var("KEYDO_LOG_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| keydo_loader::config::default_log_path());
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = OpenOptions::new().create(true).append(true).open(path)?;
+    let stdout = file.try_clone()?;
+    Ok((Stdio::from(stdout), Stdio::from(file)))
 }

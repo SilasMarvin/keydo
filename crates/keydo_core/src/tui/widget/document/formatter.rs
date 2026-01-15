@@ -19,6 +19,7 @@ use std::mem::replace;
 use keydo_stdx::rope::RopeGraphemes;
 use keydo_stdx::rope::RopeSliceExt;
 use ropey::RopeSlice;
+use tree_house::highlighter::Highlight;
 use unicode_segmentation::Graphemes;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -27,7 +28,6 @@ use crate::graphemes::GraphemeStr;
 use crate::position::Position;
 use crate::settings::EditorSettings;
 use crate::syntax::EditorSettingsOverride;
-use crate::syntax::Highlight;
 use crate::syntax::SoftWrapSettingsOverride;
 use crate::tui::widget::document::text_annotation::TextAnnotations;
 

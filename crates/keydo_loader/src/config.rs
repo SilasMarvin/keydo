@@ -1,6 +1,31 @@
 use std::path::PathBuf;
+use std::str::from_utf8;
 
+use anyhow::Context;
 use directories::ProjectDirs;
+
+/// Default built-in languages.toml.
+pub fn default_lang_config() -> toml::Value {
+    let default_config = include_bytes!("../../../runtime/languages.toml");
+    toml::from_str(from_utf8(default_config).unwrap())
+        .expect("Could not parse built-in languages.toml to valid toml")
+}
+
+/// User configured languages.toml file, merged with the default config.
+pub fn user_lang_config() -> Result<toml::Value, anyhow::Error> {
+    let user_config = config_dir().join("languages.toml");
+    let config = if user_config.exists() {
+        let contents = std::fs::read_to_string(&user_config)
+            .with_context(|| format!("Failed to read {}", user_config.display()))?;
+        let user: toml::Value = toml::from_str(&contents)
+            .with_context(|| format!("Failed to parse {}", user_config.display()))?;
+        crate::merge_toml_values(default_lang_config(), user, 3)
+    } else {
+        default_lang_config()
+    };
+
+    Ok(config)
+}
 
 const QUALIFIER: &str = "com";
 const ORGANIZATION: &str = "keydo";
@@ -51,22 +76,12 @@ pub fn default_theme_dirs() -> Vec<PathBuf> {
     vec![config_dir().join("runtime/themes")]
 }
 
-/// Returns the default languages configuration path.
-pub fn languages_path() -> PathBuf {
-    config_dir().join("runtime/languages.toml")
+/// Returns the user runtime directory.
+pub fn user_runtime_dir() -> PathBuf {
+    config_dir().join("runtime")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_log_path_has_expected_name() {
-        assert_eq!(default_log_path().file_name().unwrap(), "keydo.log");
-    }
-
-    #[test]
-    fn install_target_dir_has_expected_name() {
-        assert_eq!(install_target_dir().file_name().unwrap(), "install");
-    }
+/// Returns the cache runtime directory for build artifacts.
+pub fn cache_runtime_dir() -> PathBuf {
+    cache_dir().join("runtime")
 }

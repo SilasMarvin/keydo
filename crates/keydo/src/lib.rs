@@ -9,11 +9,11 @@ use keydo_core::action::KeymapValidationError;
 use keydo_core::logging::ComponentFormatter;
 use keydo_core::logging::open_log_file;
 use keydo_core::multiplexer::MultiplexerError;
-use keydo_core::paths;
 use keydo_core::plugin::RunnablePlugin;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::runtime::GlobalRuntimeError;
 use keydo_core::settings::GlobalSettings;
+use keydo_loader::config;
 use keydo_server_common::KeydoServer;
 use keydo_server_common::get_socket_path;
 use tarpc::serde_transport;
@@ -86,7 +86,7 @@ impl LoggingConfig {
         let filter = std::env::var("KEYDO_LOG").unwrap_or_else(|_| "info".to_string());
         let path = std::env::var("KEYDO_LOG_PATH")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| paths::default_log_path());
+            .unwrap_or_else(|_| config::default_log_path());
         Self { path, filter }
     }
 

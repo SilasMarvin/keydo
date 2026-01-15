@@ -1,11 +1,13 @@
 use std::sync::Arc;
 
+use keydo_stdx::rope::RopeSliceExt;
 use parking_lot::RwLock;
 use ratatui::buffer::Buffer as TuiBuffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ropey::Rope;
 use ropey::RopeSlice;
+use tree_house::highlighter::HighlightEvent;
 use url::Url;
 
 use crate::dispatch::DispatchBus;
@@ -16,6 +18,8 @@ use crate::position::visual_offset_from_anchor;
 use crate::position::visual_offset_from_block;
 use crate::selection::Selection;
 use crate::settings::GlobalSettings;
+use crate::syntax::Highlighter;
+use crate::syntax::Loader;
 use crate::theme::Theme;
 use crate::tui::widget::RenderContext;
 use crate::tui::widget::RenderWidget;
@@ -79,6 +83,7 @@ impl Document {
         }
     }
 
+    // TODO: Finalize this -- maybe axe it entirely? I'm not sure
     pub fn from_rope(url: Url, rope: Rope) -> Self {
         let line_ending = auto_detect_line_ending(&rope).unwrap_or(NATIVE_LINE_ENDING);
         let buffer = crate::buffer::Buffer {
@@ -88,6 +93,7 @@ impl Document {
             line_ending,
             exists: false,
             last_saved_time: None,
+            language: None,
         };
         Self::new(Arc::new(RwLock::new(buffer)))
     }
@@ -149,6 +155,7 @@ impl Document {
         buf: &mut TuiBuffer,
         settings: &GlobalSettings,
         theme: &Theme,
+        loader: &Loader,
     ) {
         let buffer_guard = self.buffer.read();
         let rope = &buffer_guard.rope;
@@ -169,6 +176,14 @@ impl Document {
         self.state.view_position =
             updated_view_position(view_pos, cursor, doc, area, &text_fmt, &annotations, scrolloff);
 
+        let syntax_highlighter =
+            buffer_guard.language.as_ref().and_then(|state| state.syntax.as_ref()).map(|syntax| {
+                let row = doc.char_to_line(view_pos.anchor.min(doc.len_chars()));
+                let range = viewport_byte_range(doc, row, area.height);
+                let range = range.start as u32..range.end as u32;
+                syntax.highlighter(doc, loader, range)
+            });
+
         let text_renderer = TextRenderer::new(
             buf,
             theme,
@@ -176,7 +191,15 @@ impl Document {
             crate::position::Position::new(view_pos.vertical_offset, view_pos.horizontal_offset),
             area,
         );
-        self.render_text(area, text_renderer, doc, &text_fmt, &annotations, theme);
+        self.render_text(
+            area,
+            text_renderer,
+            doc,
+            &text_fmt,
+            &annotations,
+            theme,
+            syntax_highlighter,
+        );
     }
 
     fn cursor_char(&self, doc: RopeSlice<'_>) -> usize {
@@ -191,6 +214,7 @@ impl Document {
         text_fmt: &TextFormat,
         annotations: &TextAnnotations,
         theme: &Theme,
+        syntax_highlighter: Option<Highlighter<'_>>,
     ) {
         let view_pos = self.state.view_position;
         let row_off =
@@ -204,6 +228,8 @@ impl Document {
         let mut decorations = DecorationManager::default();
         let mut formatter =
             DocumentFormatter::new_at_prev_checkpoint(doc, text_fmt, annotations, view_pos.anchor);
+        let mut syntax_highlighter =
+            SyntaxHighlighter::new(syntax_highlighter, doc, theme, text_renderer.text_style);
 
         let mut last_line_pos =
             LinePos { first_visual_line: false, doc_line: usize::MAX, visual_line: u16::MAX };
@@ -256,25 +282,28 @@ impl Document {
                 decorations.decorate_line(&mut text_renderer, last_line_pos);
             }
 
+            while grapheme.char_idx >= syntax_highlighter.pos {
+                syntax_highlighter.advance();
+            }
+
             let grapheme_style = if let GraphemeSource::VirtualText { highlight } = grapheme.source
             {
                 let mut style = text_renderer.text_style;
                 if let Some(highlight) = highlight {
-                    style = style.patch(theme.highlight(highlight.0));
+                    style = style.patch(theme.highlight(highlight));
                 }
                 GraphemeStyle { syntax_style: style, overlay_style: Style::default() }
             } else {
-                // GraphemeStyle {
-                //     syntax_style: syntax_style_span.0,
-                //     overlay_style: overlay_style_span.0,
-                // }
-                GraphemeStyle { syntax_style: Style::default(), overlay_style: Style::default() }
+                GraphemeStyle {
+                    syntax_style: syntax_highlighter.style,
+                    overlay_style: Style::default(),
+                }
             };
 
             decorations.decorate_grapheme(&mut text_renderer, &grapheme);
 
             let is_virtual = grapheme.is_virtual();
-            text_renderer.draw_grapheme(
+            let grapheme_width = text_renderer.draw_grapheme(
                 grapheme.raw,
                 grapheme_style,
                 is_virtual,
@@ -282,10 +311,72 @@ impl Document {
                 &mut is_in_indent_area,
                 grapheme.visual_pos,
             );
+            last_line_end = grapheme.visual_pos.col + grapheme_width;
         }
 
         text_renderer.draw_indent_guides(last_line_indent_level, last_line_pos.visual_line);
         decorations.render_virtual_lines(&mut text_renderer, last_line_pos, last_line_end);
+    }
+}
+
+fn viewport_byte_range(text: RopeSlice<'_>, row: usize, height: u16) -> std::ops::Range<usize> {
+    let last_line = text.len_lines().saturating_sub(1);
+    let last_visible_line = (row + height as usize).saturating_sub(1).min(last_line);
+    let start = text.line_to_byte(row.min(last_line));
+    let end = text.line_to_byte(last_visible_line + 1);
+    start..end
+}
+
+struct SyntaxHighlighter<'h, 'r, 't> {
+    inner: Option<Highlighter<'h>>,
+    text: RopeSlice<'r>,
+    /// The character index of the next highlight event, or `usize::MAX` if the highlighter is
+    /// finished.
+    pos: usize,
+    theme: &'t Theme,
+    text_style: Style,
+    style: Style,
+}
+
+impl<'h, 'r, 't> SyntaxHighlighter<'h, 'r, 't> {
+    fn new(
+        inner: Option<Highlighter<'h>>,
+        text: RopeSlice<'r>,
+        theme: &'t Theme,
+        text_style: Style,
+    ) -> Self {
+        let mut highlighter = Self { inner, text, pos: 0, theme, style: text_style, text_style };
+        highlighter.update_pos();
+        highlighter
+    }
+
+    fn update_pos(&mut self) {
+        self.pos = self
+            .inner
+            .as_ref()
+            .and_then(|highlighter| {
+                let next_byte_idx = highlighter.next_event_offset();
+                (next_byte_idx != u32::MAX).then(|| {
+                    self.text.byte_to_char(self.text.ceil_char_boundary(next_byte_idx as usize))
+                })
+            })
+            .unwrap_or(usize::MAX);
+    }
+
+    fn advance(&mut self) {
+        let Some(highlighter) = self.inner.as_mut() else {
+            return;
+        };
+
+        let (event, highlights) = highlighter.advance();
+        let base = match event {
+            HighlightEvent::Refresh => self.text_style,
+            HighlightEvent::Push => self.style,
+        };
+
+        self.style =
+            highlights.fold(base, |acc, highlight| acc.patch(self.theme.highlight(highlight)));
+        self.update_pos();
     }
 }
 
@@ -362,7 +453,13 @@ fn updated_view_position(
 
 impl RenderWidget for Document {
     fn render(&mut self, area: Rect, buf: &mut TuiBuffer, ctx: &RenderContext) {
-        self.render_with_settings(area, buf, ctx.settings(), ctx.runtime().theme());
+        self.render_with_settings(
+            area,
+            buf,
+            ctx.settings(),
+            ctx.runtime().theme(),
+            ctx.runtime().syntax_loader(),
+        );
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

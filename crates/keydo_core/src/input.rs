@@ -41,7 +41,7 @@ impl From<&EditorSettings> for TextInsertConfig {
 }
 
 /// Apply a transaction and update the selection accordingly.
-pub fn apply_transaction(doc: &mut ropey::Rope, selection: &mut Selection, txn: Transaction) {
+pub fn apply_transaction(doc: &mut ropey::Rope, selection: &mut Selection, txn: &Transaction) {
     let _ = txn.apply(doc);
     if let Some(new_selection) = txn.selection() {
         *selection = new_selection.clone();
@@ -185,7 +185,7 @@ impl TextState {
         else {
             return false;
         };
-        apply_transaction(&mut self.rope, &mut self.selection, txn);
+        apply_transaction(&mut self.rope, &mut self.selection, &txn);
         true
     }
 }

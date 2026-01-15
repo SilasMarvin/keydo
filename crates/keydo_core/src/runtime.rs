@@ -1,10 +1,12 @@
 use std::sync::Arc;
 
+use snafu::ResultExt;
 use snafu::Snafu;
 
 use crate::settings::GlobalSettings;
 use crate::syntax;
 use crate::syntax::SyntaxLoaderError;
+use crate::syntax::config::Configuration;
 use crate::theme::Theme;
 use crate::theme::ThemeManager;
 use crate::theme::ThemeManagerError;
@@ -29,7 +31,11 @@ pub struct GlobalRuntime {
 impl GlobalRuntime {
     pub fn new(settings: &GlobalSettings) -> GlobalRuntimeResult<Self> {
         let theme_manager = ThemeManager::new(settings)?;
-        let mut syntax_loader = syntax::load_loader(crate::paths::languages_path())?;
+        let config_value =
+            keydo_loader::config::user_lang_config().context(syntax::UserLangConfigSnafu)?;
+        // TODO: Add an error variant for this
+        let config: Configuration = config_value.try_into().unwrap();
+        let mut syntax_loader = syntax::Loader::new(config).context(syntax::GlobsetSnafu)?;
         syntax_loader.set_scopes(theme_manager.theme().scopes().to_vec());
         Ok(Self { theme_manager, syntax_loader })
     }

@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use keydo_loader::config;
+
 use crate::indent::IndentStyle;
 use crate::keymap::KeySequence;
 use crate::multiplexer::MultiplexerConfig;
-use crate::paths;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
 use crate::whitespace::WhitespaceCharacters;
 use crate::whitespace::WhitespaceRender;
@@ -107,6 +108,6 @@ impl ThemeSettings {
 
 impl Default for ThemeSettings {
     fn default() -> Self {
-        Self { name: "default".to_string(), search_dirs: paths::default_theme_dirs() }
+        Self { name: "default".to_string(), search_dirs: config::default_theme_dirs() }
     }
 }
