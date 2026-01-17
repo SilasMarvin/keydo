@@ -75,6 +75,9 @@ pub enum Error {
 
 pub type KeydoResult<T> = Result<T, Error>;
 
+pub type SplashFactory =
+    Arc<dyn Fn() -> keydo_core::tui::widget::FocusEntry + Send + Sync + 'static>;
+
 #[derive(Debug, Clone)]
 pub struct LoggingConfig {
     pub path: PathBuf,
@@ -165,6 +168,7 @@ pub struct Keydo {
     actions: Arc<keydo_core::action::ActionRegistry>,
     keymaps: Arc<keydo_core::keymap::KeymapRegistry>,
     logging: LoggingInfo,
+    splash_factory: SplashFactory,
 }
 
 impl Keydo {
@@ -191,6 +195,7 @@ impl Keydo {
             ServerSnapshot::new(args.server, self.logging),
             dispatch_sink,
             runtime,
+            self.splash_factory,
         );
         tokio::spawn(runner.run(runner_rx));
 

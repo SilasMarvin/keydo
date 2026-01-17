@@ -468,6 +468,7 @@ impl CommandPalettePlugin {
         payload: &ParsedActionParams<ShowCommandPaletteArgs>,
         ctx: &mut PluginExecutionContext,
     ) -> PluginResult {
+        tracing::error!("RUNNING SHOW");
         let _parent_window_id = payload.params.parent_window;
         let widget = CommandPaletteWidget::new(ctx.action_registry());
         let widget_handle = ctx.window_ops().set_main_focus::<CommandPaletteMode>(widget);

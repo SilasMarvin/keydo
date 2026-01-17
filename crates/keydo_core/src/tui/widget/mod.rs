@@ -26,6 +26,7 @@ pub mod cursor;
 pub mod document;
 pub mod editor;
 pub mod input_line;
+pub mod splash;
 
 // TODO: add an events mod with Closed, Opened (or better names if possible)
 // These will be broadcasted from the window automatically

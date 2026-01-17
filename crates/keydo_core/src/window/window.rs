@@ -223,11 +223,8 @@ pub struct Window {
 }
 
 impl Window {
-    pub fn new(width: u16, height: u16) -> Self {
-        // TODO: Add a default splash screen widget that is focusable here
-        //
-        // Make window take it in I think? make it configurable in global settings maybe? I'm not
-        // sure yet?
+    pub fn new(width: u16, height: u16, main_widget: FocusEntry) -> Self {
+        let widget_id = rand::random();
         Self {
             id: rand::random(),
             width,
@@ -236,8 +233,8 @@ impl Window {
             listeners: AHashMap::default(),
             docked_widgets: IndexMap::default(),
             floating_widgets: IndexMap::default(),
-            main_widget: todo!(),
-            focus_stack: Vec::new(),
+            main_widget: (widget_id, main_widget),
+            focus_stack: vec![widget_id],
             widget_rects: IndexMap::default(),
         }
     }
@@ -570,8 +567,17 @@ impl Window {
     }
 
     pub fn set_main_widget(&mut self, widget_id: WidgetId, widget: FocusEntry) {
+        let old_main_id = self.main_widget.0;
         self.active_buffer_id = None;
         self.main_widget = (widget_id, widget);
+        for id in &mut self.focus_stack {
+            if *id == old_main_id {
+                *id = widget_id;
+            }
+        }
+        if self.focus_stack.is_empty() {
+            self.focus_stack.push(widget_id);
+        }
     }
 
     pub fn set_focus<M: crate::mode::Mode>(

@@ -29,11 +29,9 @@ use keydo_core::runtime::GlobalRuntime;
 use keydo_core::server::ServerSnapshot;
 use keydo_core::settings::GlobalSettings;
 use keydo_core::term::TerminalEvent;
-use keydo_core::tui::widget::CurrentWidget;
 use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::RenderContext;
 use keydo_core::tui::widget::WidgetId;
-use keydo_core::window::ActiveWidget;
 use keydo_core::window::Window;
 use keydo_core::window::WindowCommandError;
 use keydo_core::window::WindowControl;
@@ -238,6 +236,7 @@ pub struct ServerRunner {
     windows: AHashMap<WindowId, WindowState>,
     dispatch_sink: Arc<dyn DispatchSink>,
     runtime: Arc<GlobalRuntime>,
+    splash_factory: crate::SplashFactory,
 }
 
 impl ServerRunner {
@@ -251,6 +250,7 @@ impl ServerRunner {
         server_snapshot: ServerSnapshot,
         dispatch_sink: Arc<dyn DispatchSink>,
         runtime: Arc<GlobalRuntime>,
+        splash_factory: crate::SplashFactory,
     ) -> Self {
         Self {
             buffers: BufferMap::default(),
@@ -262,6 +262,7 @@ impl ServerRunner {
             windows: AHashMap::new(),
             dispatch_sink,
             runtime,
+            splash_factory,
         }
     }
 
@@ -360,7 +361,8 @@ impl ServerRunner {
             }
         };
 
-        let window = Window::new(width, height);
+        let main_widget = (self.splash_factory.as_ref())();
+        let window = Window::new(width, height, main_widget);
         let window_id = window.id;
 
         self.windows.insert(
