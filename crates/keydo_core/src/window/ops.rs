@@ -129,7 +129,7 @@ impl WindowOps for ImmediateWindowOps<'_> {
         let entry = RenderEntry::new(Box::new(widget));
         self.window.add_docked_widget_with_id(
             widget_id,
-            crate::tui::widget::WidgetEntry::Render(entry),
+            crate::tui::widget::DockedEntry::Render(entry),
             position,
             size,
             priority,
@@ -152,7 +152,7 @@ impl WindowOps for ImmediateWindowOps<'_> {
         let entry = FocusEntry::new(Box::new(widget), mode);
         self.window.add_docked_widget_with_id(
             widget_id,
-            crate::tui::widget::WidgetEntry::Focus(entry),
+            crate::tui::widget::DockedEntry::Focus(entry),
             position,
             size,
             priority,
@@ -193,7 +193,7 @@ impl WindowOps for ImmediateWindowOps<'_> {
         let widget_id = rand::random();
         let mode = crate::mode::ModeId::new(M::ID);
         let entry = FocusEntry::new(Box::new(widget), mode);
-        self.window.set_main_widget(widget_id, crate::tui::widget::WidgetEntry::Focus(entry));
+        self.window.set_main_widget(widget_id, crate::tui::widget::DockedEntry::Focus(entry));
         FocusHandle::new(widget_id)
     }
 

@@ -185,14 +185,14 @@ pub enum DockPosition {
 }
 
 pub struct DockedWidget {
-    pub widget: WidgetEntry,
+    pub widget: DockedEntry,
     pub position: DockPosition,
     pub size: u16,    // Determines width / height following DockerPosition
     pub priority: u8, // Determines order (e.g., outer bar vs inner bar)
 }
 
 impl DockedWidget {
-    pub fn new(widget: WidgetEntry, position: DockPosition, size: u16, priority: u8) -> Self {
+    pub fn new(widget: DockedEntry, position: DockPosition, size: u16, priority: u8) -> Self {
         Self { widget, position, size, priority }
     }
 }
@@ -205,7 +205,7 @@ pub trait FloatableFocusable: Focusable + Floatable {}
 impl<T: Focusable + Floatable> FloatableFocusable for T {}
 
 pub struct FloatingWidget {
-    pub widget: WidgetEntry,
+    pub widget: FloatingEntry,
     pub z_index: u8,
 }
 
@@ -290,34 +290,37 @@ impl FocusEntryMut<'_> {
     }
 }
 
-pub enum WidgetEntry {
+pub enum DockedEntry {
     Render(RenderEntry),
     Focus(FocusEntry),
-    FloatingRender(FloatingRenderEntry),
-    FloatingFocus(FloatingFocusEntry),
 }
 
-impl From<RenderEntry> for WidgetEntry {
+pub enum FloatingEntry {
+    Render(FloatingRenderEntry),
+    Focus(FloatingFocusEntry),
+}
+
+impl From<RenderEntry> for DockedEntry {
     fn from(entry: RenderEntry) -> Self {
-        WidgetEntry::Render(entry)
+        DockedEntry::Render(entry)
     }
 }
 
-impl From<FocusEntry> for WidgetEntry {
+impl From<FocusEntry> for DockedEntry {
     fn from(entry: FocusEntry) -> Self {
-        WidgetEntry::Focus(entry)
+        DockedEntry::Focus(entry)
     }
 }
 
-impl From<FloatingRenderEntry> for WidgetEntry {
+impl From<FloatingRenderEntry> for FloatingEntry {
     fn from(entry: FloatingRenderEntry) -> Self {
-        WidgetEntry::FloatingRender(entry)
+        FloatingEntry::Render(entry)
     }
 }
 
-impl From<FloatingFocusEntry> for WidgetEntry {
+impl From<FloatingFocusEntry> for FloatingEntry {
     fn from(entry: FloatingFocusEntry) -> Self {
-        WidgetEntry::FloatingFocus(entry)
+        FloatingEntry::Focus(entry)
     }
 }
 
@@ -346,64 +349,97 @@ impl FloatingFocusEntry {
     }
 }
 
-impl WidgetEntry {
+impl DockedEntry {
     pub fn widget_type_id(&self) -> TypeId {
         match self {
-            WidgetEntry::Render(entry) => entry.widget_type,
-            WidgetEntry::Focus(entry) => entry.widget_type,
-            WidgetEntry::FloatingRender(entry) => entry.widget_type,
-            WidgetEntry::FloatingFocus(entry) => entry.widget_type,
+            DockedEntry::Render(entry) => entry.widget_type,
+            DockedEntry::Focus(entry) => entry.widget_type,
         }
     }
 
     pub fn as_any(&self) -> &dyn Any {
         match self {
-            WidgetEntry::Render(entry) => entry.widget.as_any(),
-            WidgetEntry::Focus(entry) => entry.widget.as_any(),
-            WidgetEntry::FloatingRender(entry) => entry.widget.as_any(),
-            WidgetEntry::FloatingFocus(entry) => entry.widget.as_any(),
+            DockedEntry::Render(entry) => entry.widget.as_any(),
+            DockedEntry::Focus(entry) => entry.widget.as_any(),
         }
     }
 
     pub fn as_any_mut(&mut self) -> &mut dyn Any {
         match self {
-            WidgetEntry::Render(entry) => entry.widget.as_any_mut(),
-            WidgetEntry::Focus(entry) => entry.widget.as_any_mut(),
-            WidgetEntry::FloatingRender(entry) => entry.widget.as_any_mut(),
-            WidgetEntry::FloatingFocus(entry) => entry.widget.as_any_mut(),
+            DockedEntry::Render(entry) => entry.widget.as_any_mut(),
+            DockedEntry::Focus(entry) => entry.widget.as_any_mut(),
         }
     }
 
     pub fn as_render_mut(&mut self) -> Option<&mut dyn Renderable> {
         match self {
-            WidgetEntry::Render(entry) => Some(&mut *entry.widget),
-            WidgetEntry::Focus(_) => None,
-            WidgetEntry::FloatingRender(entry) => Some(&mut *entry.widget),
-            WidgetEntry::FloatingFocus(_) => None,
+            DockedEntry::Render(entry) => Some(&mut *entry.widget),
+            DockedEntry::Focus(_) => None,
         }
     }
 
     pub fn as_focus_mut(&mut self) -> Option<FocusEntryMut<'_>> {
         match self {
-            WidgetEntry::Focus(entry) => Some(FocusEntryMut::Standard(entry)),
-            WidgetEntry::FloatingFocus(entry) => Some(FocusEntryMut::Floating(entry)),
-            WidgetEntry::Render(_) | WidgetEntry::FloatingRender(_) => None,
+            DockedEntry::Focus(entry) => Some(FocusEntryMut::Standard(entry)),
+            DockedEntry::Render(_) => None,
         }
     }
 
     pub fn as_focus(&self) -> Option<FocusEntryRef<'_>> {
         match self {
-            WidgetEntry::Focus(entry) => Some(FocusEntryRef::Standard(entry)),
-            WidgetEntry::FloatingFocus(entry) => Some(FocusEntryRef::Floating(entry)),
-            WidgetEntry::Render(_) | WidgetEntry::FloatingRender(_) => None,
+            DockedEntry::Focus(entry) => Some(FocusEntryRef::Standard(entry)),
+            DockedEntry::Render(_) => None,
+        }
+    }
+}
+
+impl FloatingEntry {
+    pub fn widget_type_id(&self) -> TypeId {
+        match self {
+            FloatingEntry::Render(entry) => entry.widget_type,
+            FloatingEntry::Focus(entry) => entry.widget_type,
         }
     }
 
-    pub fn floating_area(&self, full: Rect) -> Option<Rect> {
+    pub fn as_any(&self) -> &dyn Any {
         match self {
-            WidgetEntry::FloatingRender(entry) => Some(entry.widget.floating_area(full)),
-            WidgetEntry::FloatingFocus(entry) => Some(entry.widget.floating_area(full)),
-            WidgetEntry::Render(_) | WidgetEntry::Focus(_) => None,
+            FloatingEntry::Render(entry) => entry.widget.as_any(),
+            FloatingEntry::Focus(entry) => entry.widget.as_any(),
+        }
+    }
+
+    pub fn as_any_mut(&mut self) -> &mut dyn Any {
+        match self {
+            FloatingEntry::Render(entry) => entry.widget.as_any_mut(),
+            FloatingEntry::Focus(entry) => entry.widget.as_any_mut(),
+        }
+    }
+
+    pub fn as_render_mut(&mut self) -> Option<&mut dyn Renderable> {
+        match self {
+            FloatingEntry::Render(entry) => Some(&mut *entry.widget),
+            FloatingEntry::Focus(_) => None,
+        }
+    }
+
+    pub fn as_focus_mut(&mut self) -> Option<FocusEntryMut<'_>> {
+        match self {
+            FloatingEntry::Focus(entry) => Some(FocusEntryMut::Floating(entry)),
+            FloatingEntry::Render(_) => None,
+        }
+    }
+
+    pub fn as_focus(&self) -> Option<FocusEntryRef<'_>> {
+        match self {
+            FloatingEntry::Focus(entry) => Some(FocusEntryRef::Floating(entry)),
+            FloatingEntry::Render(_) => None,
+        }
+    }
+
+    pub fn floating_area(&self, full: Rect) -> Rect {
+        match self {
+            FloatingEntry::Render(entry) => entry.widget.floating_area(full),
+            FloatingEntry::Focus(entry) => entry.widget.floating_area(full),
         }
     }
 }

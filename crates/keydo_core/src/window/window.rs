@@ -1,4 +1,3 @@
-use std::any::Any;
 use std::any::TypeId;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -37,7 +36,9 @@ use crate::term::TerminalEvent;
 use crate::term::TerminalInput;
 use crate::tui::widget::CurrentWidget;
 use crate::tui::widget::DockPosition;
+use crate::tui::widget::DockedEntry;
 use crate::tui::widget::DockedWidget;
+use crate::tui::widget::FloatingEntry;
 use crate::tui::widget::FloatingWidget;
 use crate::tui::widget::FocusEntry;
 use crate::tui::widget::FocusEntryMut;
@@ -45,7 +46,6 @@ use crate::tui::widget::FocusEntryRef;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::InputContext;
 use crate::tui::widget::RenderContext;
-use crate::tui::widget::WidgetEntry;
 use crate::tui::widget::WidgetId;
 use crate::tui::widget::WidgetRenderInfo;
 use crate::tui::widget::editor::Editor;
@@ -213,7 +213,7 @@ pub struct Window {
     pub listeners: AHashMap<TypeId, Vec<(WidgetId, TypeId, Box<dyn RunnableEventListener>)>>,
     pub docked_widgets: IndexMap<WidgetId, DockedWidget, RandomState>,
     pub floating_widgets: IndexMap<WidgetId, FloatingWidget, RandomState>,
-    pub main_widget: Option<(WidgetId, WidgetEntry)>,
+    pub main_widget: Option<(WidgetId, DockedEntry)>,
     pub focus_stack: Vec<WidgetId>,
     pub widget_rects: IndexMap<WidgetId, Rect, RandomState>,
 }
@@ -283,28 +283,37 @@ impl Window {
 
         if let Some(window_listeners) = self.listeners.get(&event.event_type) {
             for (widget_id, _expected_type, listener) in window_listeners {
-                // The rust borrow checker forces use to duplicate code here as it wont' allow us
-                // to use self.get_keydo_widget_mut
-                let widget = if let Some(docked_widget) = self.docked_widgets.get_mut(widget_id) {
-                    // Some(AnyWidgetEntryMut::Docked(&mut docked_widget.widget))
-                    Some(&mut docked_widget.widget)
-                } else if let Some(floating_widget) = self.floating_widgets.get_mut(widget_id) {
-                    // Some(AnyWidgetEntryMut::Floating(&mut floating_widget.widget))
-                    Some(&mut floating_widget.widget)
-                } else if let Some((main_widget_id, main_widget)) = &mut self.main_widget
-                    && main_widget_id == widget_id
-                {
-                    // Some(AnyWidgetEntryMut::Docked(main_widget))
-                    Some(main_widget)
-                } else {
-                    None
-                };
-
-                if let Some(widget) = widget {
+                if let Some(docked_widget) = self.docked_widgets.get_mut(widget_id) {
+                    let widget = &mut docked_widget.widget;
                     let widget_type = widget.widget_type_id();
                     listener
                         .handle_event(
                             widget.as_any_mut(),
+                            widget_type,
+                            event.event_type,
+                            &*event.payload,
+                            &mut ctx,
+                        )
+                        .context(ListenerSnafu)?;
+                } else if let Some(floating_widget) = self.floating_widgets.get_mut(widget_id) {
+                    let widget = &mut floating_widget.widget;
+                    let widget_type = widget.widget_type_id();
+                    listener
+                        .handle_event(
+                            widget.as_any_mut(),
+                            widget_type,
+                            event.event_type,
+                            &*event.payload,
+                            &mut ctx,
+                        )
+                        .context(ListenerSnafu)?;
+                } else if let Some((main_widget_id, main_widget)) = &mut self.main_widget
+                    && main_widget_id == widget_id
+                {
+                    let widget_type = main_widget.widget_type_id();
+                    listener
+                        .handle_event(
+                            main_widget.as_any_mut(),
                             widget_type,
                             event.event_type,
                             &*event.payload,
@@ -331,7 +340,7 @@ impl Window {
                 WindowCommand::AddDockedRender { widget_id, widget, position, size, priority } => {
                     self.add_docked_widget_with_id(
                         widget_id,
-                        WidgetEntry::Render(widget),
+                        DockedEntry::Render(widget),
                         position,
                         size,
                         priority,
@@ -340,7 +349,7 @@ impl Window {
                 WindowCommand::AddDockedFocus { widget_id, widget, position, size, priority } => {
                     self.add_docked_widget_with_id(
                         widget_id,
-                        WidgetEntry::Focus(widget),
+                        DockedEntry::Focus(widget),
                         position,
                         size,
                         priority,
@@ -353,10 +362,10 @@ impl Window {
                     self.add_floating_widget_with_id(widget_id, widget.into(), z_index);
                 }
                 WindowCommand::SetMainRender { widget_id, widget } => {
-                    self.set_main_widget(widget_id, WidgetEntry::Render(widget));
+                    self.set_main_widget(widget_id, DockedEntry::Render(widget));
                 }
                 WindowCommand::SetMainFocus { widget_id, widget } => {
-                    self.set_main_widget(widget_id, WidgetEntry::Focus(widget));
+                    self.set_main_widget(widget_id, DockedEntry::Focus(widget));
                 }
                 WindowCommand::RemoveWidget { widget_id } => {
                     self.remove_widget(widget_id);
@@ -401,7 +410,7 @@ impl Window {
     pub fn add_docked_widget_with_id(
         &mut self,
         widget_id: WidgetId,
-        widget: WidgetEntry,
+        widget: DockedEntry,
         position: DockPosition,
         size: u16,
         priority: u8,
@@ -414,7 +423,7 @@ impl Window {
     pub fn add_floating_widget_with_id(
         &mut self,
         widget_id: WidgetId,
-        widget: WidgetEntry,
+        widget: FloatingEntry,
         z_index: u8,
     ) -> WidgetId {
         self.floating_widgets.insert(widget_id, FloatingWidget { widget, z_index });
@@ -460,28 +469,9 @@ impl Window {
         self.floating_widgets.get_mut(&widget_id)
     }
 
-    pub fn get_widget_entry_mut<'a>(
-        &'a mut self,
-        widget_id: WidgetId,
-    ) -> Option<&'a mut WidgetEntry> {
-        if let Some(docked_widget) = self.docked_widgets.get_mut(&widget_id) {
-            Some(&mut docked_widget.widget)
-        } else if let Some(floating_widget) = self.floating_widgets.get_mut(&widget_id) {
-            Some(&mut floating_widget.widget)
-        } else if let Some((main_widget_id, main_widget)) = &mut self.main_widget
-            && *main_widget_id == widget_id
-        {
-            Some(main_widget)
-        } else {
-            None
-        }
-    }
-
-    pub fn get_widget_entry<'a>(&'a self, widget_id: WidgetId) -> Option<&'a WidgetEntry> {
+    pub fn get_docked_entry<'a>(&'a self, widget_id: WidgetId) -> Option<&'a DockedEntry> {
         if let Some(docked_widget) = self.docked_widgets.get(&widget_id) {
             Some(&docked_widget.widget)
-        } else if let Some(floating_widget) = self.floating_widgets.get(&widget_id) {
-            Some(&floating_widget.widget)
         } else if let Some((main_widget_id, main_widget)) = &self.main_widget
             && *main_widget_id == widget_id
         {
@@ -543,10 +533,6 @@ impl Window {
         self.main_widget.as_ref().map(|(id, _)| *id)
     }
 
-    pub fn widget_type(&self, widget_id: WidgetId) -> Option<std::any::TypeId> {
-        self.get_widget_entry(widget_id).map(WidgetEntry::widget_type_id)
-    }
-
     pub fn focused_widget(&self) -> Result<ActiveWidget, WindowError> {
         let widget_id = self.focus_stack.last().copied().context(NoFocusedWidgetSnafu)?;
         self.active_widget(widget_id)
@@ -584,14 +570,14 @@ impl Window {
         let movement = settings.editor_movement.create();
         let editor_mode = settings.editor_movement.default_mode();
         let entry = FocusEntry::new(Box::new(Editor::new(buffer, movement)), editor_mode);
-        self.main_widget = Some((widget_id, WidgetEntry::Focus(entry)));
+        self.main_widget = Some((widget_id, DockedEntry::Focus(entry)));
         self.set_focus_existing(widget_id)?;
 
         dispatch.dispatch_event::<ChangedActiveBuffer>(buffer_id);
         Ok(())
     }
 
-    pub fn set_main_widget(&mut self, widget_id: WidgetId, widget: WidgetEntry) {
+    pub fn set_main_widget(&mut self, widget_id: WidgetId, widget: DockedEntry) {
         self.active_buffer_id = None;
         self.main_widget = Some((widget_id, widget));
     }
@@ -784,26 +770,24 @@ impl Window {
 
         for (id, rect) in render_queue {
             let active = self.active_widget(id).ok();
-            let Some(widget) = self.get_widget_entry_mut(id) else {
+            let Some(widget) = self.docked_widgets.get_mut(&id).map(|entry| &mut entry.widget)
+            else {
                 tracing::error!("Skipping render for widget {id:?}: widget not found");
                 continue;
             };
             match widget {
-                WidgetEntry::Render(entry) => {
+                DockedEntry::Render(entry) => {
                     let info = WidgetRenderInfo { id, widget_type: entry.widget_type };
                     render_ctx.set_current_widget(CurrentWidget::Render(info));
                     entry.widget.render(rect, buffer, render_ctx);
                 }
-                WidgetEntry::Focus(entry) => {
+                DockedEntry::Focus(entry) => {
                     let Some(active) = active else {
                         tracing::error!("Skipping render for widget {id:?}: missing focus info");
                         continue;
                     };
                     render_ctx.set_current_widget(CurrentWidget::Focus(active));
                     entry.widget.render(rect, buffer, render_ctx);
-                }
-                WidgetEntry::FloatingRender(_) | WidgetEntry::FloatingFocus(_) => {
-                    tracing::error!("Skipping render for widget {id:?}: floating widget in docked");
                 }
             }
             self.widget_rects.insert(id, rect);
@@ -813,12 +797,12 @@ impl Window {
             let main_active = self.active_widget(main_id).ok();
             if let Some((id, main_widget)) = &mut self.main_widget {
                 match main_widget {
-                    WidgetEntry::Render(entry) => {
+                    DockedEntry::Render(entry) => {
                         let info = WidgetRenderInfo { id: *id, widget_type: entry.widget_type };
                         render_ctx.set_current_widget(CurrentWidget::Render(info));
                         entry.widget.render(remaining_area, buffer, render_ctx);
                     }
-                    WidgetEntry::Focus(entry) => {
+                    DockedEntry::Focus(entry) => {
                         let Some(active) = main_active else {
                             tracing::error!(
                                 "Skipping render for main widget {main_id:?}: missing focus info"
@@ -827,12 +811,6 @@ impl Window {
                         };
                         render_ctx.set_current_widget(CurrentWidget::Focus(active));
                         entry.widget.render(remaining_area, buffer, render_ctx);
-                    }
-                    WidgetEntry::FloatingRender(_) | WidgetEntry::FloatingFocus(_) => {
-                        tracing::error!(
-                            "Skipping render for main widget {main_id:?}: floating slot"
-                        );
-                        return None;
                     }
                 }
                 self.widget_rects.insert(*id, remaining_area);
@@ -851,21 +829,15 @@ impl Window {
                 tracing::error!("Skipping render for floating widget {id:?}: widget not found");
                 continue;
             };
-            let rect = match fw.widget.floating_area(area) {
-                Some(rect) => rect,
-                None => {
-                    tracing::error!("Skipping render for floating widget {id:?}: missing layout");
-                    continue;
-                }
-            };
+            let rect = fw.widget.floating_area(area);
             Clear.render(rect, buffer);
             match &mut fw.widget {
-                WidgetEntry::FloatingRender(entry) => {
+                FloatingEntry::Render(entry) => {
                     let info = WidgetRenderInfo { id, widget_type: entry.widget_type };
                     render_ctx.set_current_widget(CurrentWidget::Render(info));
                     entry.widget.render(rect, buffer, render_ctx);
                 }
-                WidgetEntry::FloatingFocus(entry) => {
+                FloatingEntry::Focus(entry) => {
                     let Some(active) = active else {
                         tracing::error!(
                             "Skipping render for floating widget {id:?}: missing focus info"
@@ -874,12 +846,6 @@ impl Window {
                     };
                     render_ctx.set_current_widget(CurrentWidget::Focus(active));
                     entry.widget.render(rect, buffer, render_ctx);
-                }
-                WidgetEntry::Render(_) | WidgetEntry::Focus(_) => {
-                    tracing::error!(
-                        "Skipping render for floating widget {id:?}: non-floating widget"
-                    );
-                    continue;
                 }
             }
             self.widget_rects.insert(id, rect);
