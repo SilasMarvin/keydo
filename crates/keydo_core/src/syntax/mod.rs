@@ -1,0 +1,518 @@
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::ops::RangeBounds;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::LazyLock;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use Operation::*;
+use keydo_stdx::rope::RopeSliceExt;
+use ropey::RopeSlice;
+use snafu::Location;
+use snafu::ResultExt;
+use snafu::Snafu;
+use snafu::location;
+use tree_house::InjectionLanguageMarker;
+use tree_house::Language;
+use tree_house::LanguageConfig as SyntaxConfig;
+use tree_house::LanguageLoader;
+use tree_house::Syntax as TreeHouseSyntax;
+use tree_house::highlighter;
+use tree_house::highlighter::Highlight;
+use tree_house::tree_sitter::InputEdit;
+use tree_house::tree_sitter::Point;
+
+pub mod config;
+
+use crate::syntax::config::Configuration;
+use crate::syntax::config::FileType;
+use crate::syntax::config::LanguageConfiguration;
+use crate::transaction::ChangeSet;
+use crate::transaction::Operation;
+
+/// Represents a single step in rendering a syntax-highlighted document.
+#[derive(Copy, Clone, Debug)]
+pub enum HighlightEvent {
+    Source { start: usize, end: usize },
+    HighlightStart(Highlight),
+    HighlightEnd,
+}
+
+/// Optional overrides for language-specific editor behavior.
+///
+/// Fields mirror [`crate::settings::EditorSettings`]; use `None` to inherit the global value.
+#[derive(Debug, Clone, Default)]
+pub struct EditorSettingsOverride {
+    /// Override `EditorSettings::indent_with_tabs`.
+    pub indent_with_tabs: Option<bool>,
+    /// Override `EditorSettings::tab_width`.
+    pub tab_width: Option<u16>,
+    /// Override `EditorSettings::text_width`.
+    pub text_width: Option<u16>,
+    /// Override `EditorSettings::soft_wrap`.
+    pub soft_wrap: Option<SoftWrapSettingsOverride>,
+}
+
+/// Optional overrides for [`crate::settings::SoftWrapSettings`].
+#[derive(Debug, Clone, Default)]
+pub struct SoftWrapSettingsOverride {
+    /// Override `SoftWrapSettings::enable`.
+    pub enable: Option<bool>,
+    /// Override `SoftWrapSettings::max_wrap`.
+    pub max_wrap: Option<u16>,
+    /// Override `SoftWrapSettings::max_indent_retain`.
+    pub max_indent_retain: Option<u16>,
+    /// Override `SoftWrapSettings::wrap_indicator`.
+    pub wrap_indicator: Option<String>,
+    /// Override `SoftWrapSettings::wrap_at_text_width`.
+    pub wrap_at_text_width: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LanguageSettings {
+    /// Per-language overrides for [`crate::settings::EditorSettings`].
+    pub editor: EditorSettingsOverride,
+}
+
+#[derive(Debug, Snafu)]
+#[snafu(visibility(pub))]
+pub enum SyntaxError {
+    #[snafu(display("Failed to create new syntax"))]
+    Syntax {
+        error: String,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Failed to update syntax"))]
+    Update {
+        error: String,
+        #[snafu(implicit)]
+        location: Location,
+    },
+}
+
+pub struct Syntax {
+    inner: TreeHouseSyntax,
+}
+
+const PARSE_TIMEOUT: Duration = Duration::from_millis(500); // half a second is pretty generous
+
+pub type Highlighter<'a> = highlighter::Highlighter<'a, 'a, Loader>;
+
+impl Syntax {
+    pub fn new(
+        source: RopeSlice,
+        language: Language,
+        loader: &Loader,
+    ) -> Result<Self, SyntaxError> {
+        let inner = tree_house::Syntax::new(source, language, PARSE_TIMEOUT, loader)
+            .map_err(|e| SyntaxError::Syntax { error: e.to_string(), location: location!() })?;
+        Ok(Self { inner })
+    }
+
+    pub fn highlighter<'a>(
+        &'a self,
+        source: RopeSlice<'a>,
+        loader: &'a Loader,
+        range: impl RangeBounds<u32>,
+    ) -> Highlighter<'a> {
+        Highlighter::new(&self.inner, source, loader, range)
+    }
+
+    pub fn update(
+        &mut self,
+        new_text: RopeSlice<'_>,
+        edits: &[InputEdit],
+        loader: &Loader,
+    ) -> Result<(), SyntaxError> {
+        self.inner
+            .update(new_text, PARSE_TIMEOUT, &edits, loader)
+            .map_err(|e| SyntaxError::Update { error: e.to_string(), location: location!() })
+    }
+}
+
+#[derive(Debug)]
+pub struct LanguageData {
+    config: Arc<LanguageConfiguration>,
+    syntax: OnceLock<Option<SyntaxConfig>>,
+}
+
+impl LanguageData {
+    fn new(config: LanguageConfiguration) -> Self {
+        Self { config: Arc::new(config), syntax: OnceLock::new() }
+    }
+
+    pub fn config(&self) -> &Arc<LanguageConfiguration> {
+        &self.config
+    }
+
+    /// Loads the grammar and compiles the highlights, injections and locals for the language.
+    /// This function should only be used by this module or the xtask crate.
+    pub fn compile_syntax_config(
+        config: &LanguageConfiguration,
+        loader: &Loader,
+    ) -> Result<Option<SyntaxConfig>, SyntaxConfigError> {
+        let name = &config.language_id;
+        let parser_name = config.grammar.as_deref().unwrap_or(name);
+        let grammar = keydo_loader::grammar::get_language(parser_name).context(LoadGrammarSnafu)?;
+        let Some(grammar) = grammar else {
+            tracing::info!(
+                "Skipping syntax config for '{name}' because the parser's shared library does not exist",
+            );
+            return Ok(None);
+        };
+        let highlight_query_text = read_query(name, "highlights.scm");
+        let injection_query_text = read_query(name, "injections.scm");
+        let local_query_text = read_query(name, "locals.scm");
+        let config = SyntaxConfig::new(
+            grammar,
+            &highlight_query_text,
+            &injection_query_text,
+            &local_query_text,
+        )
+        .map_err(|e| SyntaxConfigError::CompileSyntax {
+            name: name.to_string(),
+            error: e.to_string(),
+            location: location!(),
+        })?;
+
+        reconfigure_highlights(&config, loader.scopes());
+
+        Ok(Some(config))
+    }
+
+    fn syntax_config(&self, loader: &Loader) -> Option<&SyntaxConfig> {
+        self.syntax
+            .get_or_init(|| {
+                Self::compile_syntax_config(&self.config, loader)
+                    .map_err(|err| {
+                        tracing::error!("{err:#}");
+                    })
+                    .ok()
+                    .flatten()
+            })
+            .as_ref()
+    }
+
+    pub fn reconfigure(&self, scopes: &[String]) {
+        if let Some(Some(config)) = self.syntax.get() {
+            reconfigure_highlights(config, scopes);
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Loader {
+    languages: Vec<LanguageData>,
+    languages_by_extension: HashMap<String, Language>,
+    languages_by_shebang: HashMap<String, Language>,
+    languages_glob_matcher: FileTypeGlobMatcher,
+    scopes: Vec<String>,
+}
+
+pub type LoaderError = globset::Error;
+
+#[derive(Debug, Snafu)]
+#[snafu(visibility(pub))]
+pub enum SyntaxLoaderError {
+    #[snafu(display("Failed to load languages configuration"))]
+    UserLangConfig {
+        source: keydo_loader::config::ConfigError,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Failed to build language glob matcher"))]
+    Globset {
+        source: globset::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
+}
+
+#[derive(Debug, Snafu)]
+#[snafu(visibility(pub))]
+pub enum SyntaxConfigError {
+    #[snafu(display("Failed to load grammar"))]
+    LoadGrammar {
+        source: keydo_loader::grammar::GrammarError,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Failed to compile highlights for '{name}'"))]
+    CompileSyntax {
+        name: String,
+        error: String,
+        #[snafu(implicit)]
+        location: Location,
+    },
+}
+
+impl Loader {
+    pub fn new(config: Configuration) -> Result<Self, LoaderError> {
+        let mut languages = Vec::with_capacity(config.language.len());
+        let mut languages_by_extension = HashMap::new();
+        let mut languages_by_shebang = HashMap::new();
+        let mut file_type_globs = Vec::new();
+
+        for config in config.language {
+            let language = Language(languages.len() as u32);
+
+            for file_type in &config.file_types {
+                match file_type {
+                    FileType::Extension(extension) => {
+                        languages_by_extension.insert(extension.clone(), language);
+                    }
+                    FileType::Glob { glob } => {
+                        file_type_globs.push(FileTypeGlob::new(glob.clone(), language)?);
+                    }
+                }
+            }
+            for shebang in &config.shebangs {
+                languages_by_shebang.insert(shebang.clone(), language);
+            }
+
+            languages.push(LanguageData::new(config));
+        }
+
+        Ok(Self {
+            languages,
+            languages_by_extension,
+            languages_by_shebang,
+            languages_glob_matcher: FileTypeGlobMatcher::new(file_type_globs)?,
+            scopes: Vec::new(),
+        })
+    }
+
+    pub fn language(&self, lang: Language) -> &LanguageData {
+        &self.languages[lang.idx()]
+    }
+
+    pub fn language_for_name(&self, name: impl PartialEq<String>) -> Option<Language> {
+        self.languages.iter().enumerate().find_map(|(idx, config)| {
+            (name == config.config.language_id).then_some(Language(idx as u32))
+        })
+    }
+
+    pub fn language_for_match(&self, text: RopeSlice) -> Option<Language> {
+        // PERF: If the name matches up with the id, then this saves the need to do expensive regex.
+        let shortcircuit = self.language_for_name(text);
+        if shortcircuit.is_some() {
+            return shortcircuit;
+        }
+
+        // If the name did not match up with a known id, then match on injection regex.
+
+        let mut best_match_length = 0;
+        let mut best_match_position = None;
+        for (idx, data) in self.languages.iter().enumerate() {
+            if let Some(injection_regex) = &data.config.injection_regex {
+                if let Some(mat) = injection_regex.find(text.regex_input()) {
+                    let length = mat.end() - mat.start();
+                    if length > best_match_length {
+                        best_match_position = Some(idx);
+                        best_match_length = length;
+                    }
+                }
+            }
+        }
+
+        best_match_position.map(|i| Language(i as u32))
+    }
+
+    pub fn language_for_filename(&self, path: &Path) -> Option<Language> {
+        self.languages_glob_matcher.language_for_path(path).or_else(|| {
+            path.extension()
+                .and_then(|extension| extension.to_str())
+                .and_then(|extension| self.languages_by_extension.get(extension).copied())
+        })
+    }
+
+    fn language_for_shebang_marker(&self, marker: RopeSlice) -> Option<Language> {
+        let shebang: Cow<str> = marker.into();
+        self.languages_by_shebang.get(shebang.as_ref()).copied()
+    }
+
+    pub fn language_for_shebang(&self, text: RopeSlice) -> Option<Language> {
+        // NOTE: this is slightly different than the one for injection markers in tree-house. It
+        // is anchored at the beginning.
+        use keydo_stdx::rope::Regex;
+        const SHEBANG: &str = r"^#!\s*(?:\S*[/\\](?:env\s+(?:\-\S+\s+)*)?)?([^\s\.\d]+)";
+        static SHEBANG_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(SHEBANG).unwrap());
+
+        let marker = SHEBANG_REGEX
+            .captures_iter(regex_cursor::Input::new(text))
+            .map(|cap| text.byte_slice(cap.get_group(1).unwrap().range()))
+            .next()?;
+        self.language_for_shebang_marker(marker)
+    }
+
+    pub fn scopes(&self) -> &[String] {
+        &self.scopes
+    }
+
+    pub fn set_scopes(&mut self, scopes: Vec<String>) {
+        self.scopes = scopes;
+        for data in &self.languages {
+            data.reconfigure(&self.scopes);
+        }
+    }
+}
+
+impl LanguageLoader for Loader {
+    fn language_for_marker(&self, marker: InjectionLanguageMarker) -> Option<Language> {
+        match marker {
+            InjectionLanguageMarker::Name(name) => self.language_for_name(name),
+            InjectionLanguageMarker::Match(text) => self.language_for_match(text),
+            InjectionLanguageMarker::Filename(text) => {
+                let path: Cow<str> = text.into();
+                self.language_for_filename(Path::new(path.as_ref()))
+            }
+            InjectionLanguageMarker::Shebang(text) => self.language_for_shebang_marker(text),
+        }
+    }
+
+    fn get_config(&self, lang: Language) -> Option<&SyntaxConfig> {
+        self.languages[lang.idx()].syntax_config(self)
+    }
+}
+
+fn reconfigure_highlights(config: &SyntaxConfig, recognized_names: &[String]) {
+    config.configure(move |capture_name| {
+        let capture_parts: Vec<_> = capture_name.split('.').collect();
+
+        let mut best_index = None;
+        let mut best_match_len = 0;
+        for (i, recognized_name) in recognized_names.iter().enumerate() {
+            let mut len = 0;
+            let mut matches = true;
+            for (i, part) in recognized_name.split('.').enumerate() {
+                match capture_parts.get(i) {
+                    Some(capture_part) if *capture_part == part => len += 1,
+                    _ => {
+                        matches = false;
+                        break;
+                    }
+                }
+            }
+            if matches && len > best_match_len {
+                best_index = Some(i);
+                best_match_len = len;
+            }
+        }
+        best_index.map(|idx| Highlight::new(idx as u32))
+    });
+}
+
+pub(crate) fn generate_input_edits(old_text: RopeSlice, changeset: &ChangeSet) -> Vec<InputEdit> {
+    let mut old_pos = 0;
+    let mut edits = Vec::new();
+
+    if changeset.changes.is_empty() {
+        return edits;
+    }
+
+    let mut iter = changeset.changes.iter().peekable();
+
+    while let Some(change) = iter.next() {
+        let len = match change {
+            Delete(i) | Retain(i) => *i,
+            Insert(_) => 0,
+        };
+        let mut old_end = old_pos + len;
+
+        match change {
+            Retain(_) => {}
+            Delete(_) => {
+                let start_byte = old_text.char_to_byte(old_pos) as u32;
+                let old_end_byte = old_text.char_to_byte(old_end) as u32;
+
+                edits.push(InputEdit {
+                    start_byte,
+                    old_end_byte,
+                    new_end_byte: start_byte,
+                    start_point: Point::ZERO,
+                    old_end_point: Point::ZERO,
+                    new_end_point: Point::ZERO,
+                });
+            }
+            Insert(s) => {
+                let start_byte = old_text.char_to_byte(old_pos) as u32;
+
+                if let Some(Delete(len)) = iter.peek() {
+                    old_end = old_pos + len;
+                    let old_end_byte = old_text.char_to_byte(old_end) as u32;
+
+                    iter.next();
+
+                    edits.push(InputEdit {
+                        start_byte,
+                        old_end_byte,
+                        new_end_byte: start_byte + s.len() as u32,
+                        start_point: Point::ZERO,
+                        old_end_point: Point::ZERO,
+                        new_end_point: Point::ZERO,
+                    });
+                } else {
+                    edits.push(InputEdit {
+                        start_byte,
+                        old_end_byte: start_byte,
+                        new_end_byte: start_byte + s.len() as u32,
+                        start_point: Point::ZERO,
+                        old_end_point: Point::ZERO,
+                        new_end_point: Point::ZERO,
+                    });
+                }
+            }
+        }
+        old_pos = old_end;
+    }
+    edits
+}
+
+pub fn read_query(lang: &str, query_filename: &str) -> String {
+    keydo_loader::grammar::load_runtime_file(lang, query_filename).unwrap_or_default()
+}
+
+#[derive(Debug)]
+struct FileTypeGlob {
+    glob: globset::Glob,
+    language: Language,
+}
+
+impl FileTypeGlob {
+    fn new(glob: String, language: Language) -> Result<Self, globset::Error> {
+        let glob = globset::Glob::new(&glob)?;
+        Ok(Self { glob, language })
+    }
+}
+
+#[derive(Debug, Default)]
+struct FileTypeGlobMatcher {
+    matcher: globset::GlobSet,
+    file_types: Vec<FileTypeGlob>,
+}
+
+impl FileTypeGlobMatcher {
+    fn new(file_types: Vec<FileTypeGlob>) -> Result<Self, globset::Error> {
+        let mut builder = globset::GlobSetBuilder::new();
+        for file_type in &file_types {
+            builder.add(file_type.glob.clone());
+        }
+
+        Ok(Self { matcher: builder.build()?, file_types })
+    }
+
+    fn language_for_path(&self, path: &Path) -> Option<Language> {
+        self.matcher
+            .matches(path)
+            .iter()
+            .filter_map(|idx| self.file_types.get(*idx))
+            .max_by_key(|file_type| file_type.glob.glob().len())
+            .map(|file_type| file_type.language)
+    }
+}

@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
+use keydo_core::action::ActionRequest;
 use serde::Deserialize;
 use serde::Serialize;
-use url::Url;
 
 pub fn get_socket_path(server_id: u32) -> PathBuf {
     let mut path = std::env::temp_dir();
@@ -12,22 +12,7 @@ pub fn get_socket_path(server_id: u32) -> PathBuf {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ClientEvent {
-    Open(Url),
     Term(crossterm::event::Event),
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum Notification {
-    Info(String),
-    Warning(String),
-    Error(String),
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum ServerEventResponse {
-    Nop,
-    ReDraw(ratatui::buffer::Buffer),
-    Exit,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,9 +21,41 @@ pub enum ServerResponse<T> {
     Err(String),
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RenderResult {
+    pub payload: RenderPayload,
+    pub cursor: Option<keydo_core::window::CursorRenderInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum RenderPayload {
+    Full { buffer: ratatui::buffer::Buffer },
+    Diff { area: ratatui::layout::Rect, updates: Vec<BufferCellUpdate> },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BufferCellUpdate {
+    pub x: u16,
+    pub y: u16,
+    pub cell: ratatui::buffer::Cell,
+}
+
 #[tarpc::service]
 pub trait KeydoServer {
-    async fn init(width: u16, height: u16);
-    async fn handle_event(event: ClientEvent) -> ServerResponse<ServerEventResponse>;
-    async fn render() -> ServerResponse<ratatui::buffer::Buffer>;
+    async fn init(
+        width: u16,
+        height: u16,
+        callback_socket: PathBuf,
+    ) -> ServerResponse<keydo_core::window::WindowId>;
+    async fn handle_event(event: ClientEvent) -> ServerResponse<()>;
+    async fn dispatch_action(
+        window_id: keydo_core::window::WindowId,
+        request: ActionRequest,
+    ) -> ServerResponse<()>;
+}
+
+#[tarpc::service]
+pub trait KeydoClient {
+    async fn render(render: RenderResult);
+    async fn exit();
 }

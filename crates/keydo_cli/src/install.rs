@@ -3,6 +3,7 @@ use std::path::Path;
 use std::process::Command;
 use std::process::Stdio;
 
+use keydo_loader::config;
 use snafu::Location;
 use snafu::ResultExt;
 use snafu::Snafu;
@@ -25,14 +26,14 @@ pub enum InstallError {
 }
 
 pub fn install(path: &Path) -> Result<(), InstallError> {
+    let target_dir = config::install_target_dir();
+    let _ = std::fs::create_dir_all(&target_dir);
     let output = Command::new("cargo")
         .arg("install")
         .arg("--path")
         .arg(path)
-        // TODO: Evaluate building in a temp target dir so the user doesn't have to worry about
-        // conifugring .gitignore in their doftfile dir
-        // .arg("--target-dir")
-        // .arg()
+        .arg("--target-dir")
+        .arg(&target_dir)
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .output()

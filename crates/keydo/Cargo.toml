@@ -5,6 +5,7 @@ version.workspace = true
 
 [dependencies]
 keydo_core = { path = "../keydo_core" }
+keydo_loader = { path = "../keydo_loader" }
 keydo_server_common = { path = "../keydo_server_common" }
 
 snafu = { workspace = true, features = ["backtrace"] }
@@ -14,7 +15,7 @@ ahash.workspace = true
 parking_lot.workspace = true
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
-tokio = { workspace = true, features = ["rt-multi-thread", "time", "process", "sync", "signal", "fs"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "process", "sync", "signal", "fs", "macros"] }
 clap.workspace = true
 tarpc = { workspace = true, features = ["tokio1", "serde-transport", "unix"] }
 tokio-serde.workspace = true

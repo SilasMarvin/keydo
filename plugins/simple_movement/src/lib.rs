@@ -1,55 +1,71 @@
-use crossterm::event::Event;
-use keydo_core::buffer::OpenedBuffer;
-use keydo_core::plugin::context::PluginContext;
-use keydo_core::plugin::{Plugin, PluginRegistrar, PluginResult};
-use keydo_core::term::TerminalEvent;
+use keydo_core::input::TextInputMapper;
+use keydo_core::mode::Mode;
+use keydo_core::mode::ModeId;
+use keydo_core::plugin::Plugin;
+use keydo_core::term::TerminalInput;
+use keydo_core::tui::widget::editor::Editor;
+use keydo_core::tui::widget::editor::movement::EditorInputContext;
+use keydo_core::tui::widget::editor::movement::EditorMovement;
+use keydo_core::tui::widget::editor::movement::EditorMovementFactory;
+use keydo_core::tui::widget::editor::movement::EditorView;
+use keydo_core::tui::widget::editor::movement::MovementOutcome;
 
-pub struct SimpleMovementPlugin {}
+pub mod actions;
 
-impl SimpleMovementPlugin {
-    pub fn new() -> Self {
-        Self {}
+pub struct EditorNormal;
+
+impl Mode for EditorNormal {
+    const ID: &'static str = "simple_movement.editor.normal";
+    const TITLE: &'static str = "Editor Normal";
+    const DESCRIPTION: &'static str = "Default editing mode with simple cursor movement.";
+    type Widget = Editor;
+}
+
+pub struct SimpleMovementFactory;
+
+impl EditorMovementFactory for SimpleMovementFactory {
+    fn create(&self) -> Box<dyn EditorMovement> {
+        Box::new(SimpleMovement::default())
     }
 
-    pub fn on_terminal_event(&mut self, event: &Event) -> PluginResult {
-        tracing::error!("TERM EVENT: {:?}", event);
-        Ok(())
+    fn default_mode(&self) -> ModeId {
+        EditorNormal::ID.into()
     }
+}
 
-    pub fn on_opened_buffer(&mut self, buffer_id: &u64) -> PluginResult {
-        tracing::error!("[Stateful] Opened buffer: {buffer_id}");
-        Ok(())
+pub struct SimpleMovement {
+    mapper: TextInputMapper,
+}
+
+impl Default for SimpleMovement {
+    fn default() -> Self {
+        Self { mapper: TextInputMapper::default() }
     }
+}
 
-    pub fn on_opened_buffer_with_context(
+impl EditorMovement for SimpleMovement {
+    fn handle_input(
         &mut self,
-        buffer_id: &u64,
-        ctx: &mut PluginContext,
-    ) -> PluginResult {
-        tracing::error!(
-            "[Stateful w/ Context] Opened buffer: {buffer_id}. Window id is {}",
-            ctx.ui.window_id()
-        );
-        Ok(())
+        input: &TerminalInput,
+        view: EditorView<'_>,
+        ctx: &EditorInputContext<'_>,
+    ) -> Option<MovementOutcome> {
+        // Cursor movement is handled via bound actions; this only processes text input.
+        if let Some(intent) = self.mapper.map(input) {
+            if let Some(txn) =
+                intent.to_transaction(view.rope, view.selection, (&ctx.settings().editor).into())
+            {
+                return Some(MovementOutcome::Edit(txn));
+            }
+        }
+        None
+    }
+
+    fn cursor_style(&self, _mode: &ModeId) -> keydo_core::tui::widget::cursor::CursorStyle {
+        keydo_core::tui::widget::cursor::CursorStyle::Bar
     }
 }
 
-impl Plugin for SimpleMovementPlugin {
-    fn setup(&mut self, registrar: &mut PluginRegistrar<Self>) -> PluginResult {
-        // 1. Stateful listener (method)
-        registrar.on::<OpenedBuffer>().call(Self::on_opened_buffer);
+pub struct SimpleMovementPlugin;
 
-        // 2. Stateless listener (closure)
-        registrar.on::<OpenedBuffer>().call(|buffer_id: &u64| {
-            tracing::error!("[Stateless] Opened buffer: {buffer_id}");
-            Ok(())
-        });
-
-        // 3. Stateful listener with context
-        registrar.on::<OpenedBuffer>().call(Self::on_opened_buffer_with_context);
-
-        registrar.on::<TerminalEvent>().call(Self::on_terminal_event);
-
-        Ok(())
-    }
-}
+impl Plugin for SimpleMovementPlugin {}

@@ -1,0 +1,410 @@
+use std::sync::Arc;
+use std::time::Instant;
+
+use clap::Parser;
+use clap::ValueEnum;
+use ignore::WalkBuilder;
+use keydo_core::action::ActionRequest;
+use keydo_core::action::ParsedActionParams;
+use keydo_core::command::CommandExt;
+use keydo_core::command::LaunchMode;
+use keydo_core::context::ExecutionContext;
+use keydo_core::mode::Mode;
+use keydo_core::tui::widget::Focusable;
+use keydo_core::tui::widget::InputContext;
+use keydo_core::tui::widget::RenderContext;
+use keydo_core::tui::widget::Renderable;
+use keydo_core::tui::widget::WidgetId;
+use keydo_core::tui::widget::cursor::Cursor;
+use keydo_core::tui::widget::document::Document;
+use keydo_core::tui::widget::input_line::InputLine;
+use keydo_core::window::WindowOps;
+use keydo_core_actions::OpenFile;
+use keydo_core_actions::OpenFileArgs;
+use nucleo::Config;
+use nucleo::Injector;
+use nucleo::Nucleo;
+use nucleo::pattern::CaseMatching;
+use nucleo::pattern::Normalization;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Constraint;
+use ratatui::layout::Direction;
+use ratatui::layout::Layout;
+use ratatui::layout::Rect;
+use ratatui::prelude::Widget;
+use ratatui::style::Style;
+use ratatui::style::Stylize;
+use ratatui::widgets::Block;
+use ratatui::widgets::Borders;
+use ratatui::widgets::List;
+use ratatui::widgets::ListItem;
+use ratatui::widgets::ListState;
+use ratatui::widgets::Paragraph;
+use ratatui::widgets::StatefulWidget;
+use serde::Deserialize;
+use serde::Serialize;
+use url::Url;
+
+use crate::FINDER_MODE;
+use crate::preview::FinderRefresh;
+use crate::preview::PreviewWorker;
+
+pub struct FinderMode;
+
+impl Mode for FinderMode {
+    const ID: &'static str = FINDER_MODE;
+    const TITLE: &'static str = "Finder";
+    const DESCRIPTION: &'static str = "Modal context for the finder widget.";
+    type Widget = FinderWidget;
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ValueEnum)]
+pub enum FinderOpenTarget {
+    Current,
+    NewPane,
+}
+
+#[derive(Debug, Parser, Serialize, Deserialize)]
+pub struct OpenFinderSelectionArgs {
+    #[arg(long, value_enum)]
+    pub target: FinderOpenTarget,
+}
+
+pub struct FinderWidget {
+    parent_window_id: u64,
+    input: InputLine,
+    matcher: Nucleo<FinderItem>,
+    _injector: Injector<FinderItem>,
+    last_query: String,
+    selected: usize,
+    preview: PreviewState,
+    preview_target: Option<std::path::PathBuf>,
+    preview_worker: PreviewWorker,
+    _refresh_dispatch: keydo_core::dispatch::DispatchBus,
+}
+
+impl Renderable for FinderWidget {
+    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderContext) {
+        let _ = self.matcher.tick(10);
+
+        let outer = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(45), Constraint::Percentage(55)])
+            .split(area);
+        let left = outer[0];
+        let right = outer[1];
+
+        let left_layout = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(1), Constraint::Min(1)])
+            .split(left);
+        self.input.render(left_layout[0], buf, ctx);
+        let input_style = ctx.runtime().theme().get("ui.text.focus");
+        buf.set_style(left_layout[0], input_style);
+
+        let list_block = Block::default().borders(Borders::ALL).title("Files");
+        let list_area = list_block.inner(left_layout[1]);
+        list_block.render(left_layout[1], buf);
+
+        let snapshot = self.matcher.snapshot();
+        let items: Vec<ListItem> = snapshot
+            .matched_items(0..)
+            .map(|item| ListItem::new(item.data.display.as_str()))
+            .collect();
+
+        let mut state = ListState::default();
+        if !items.is_empty() {
+            let selected = self.selected.min(items.len().saturating_sub(1));
+            state.select(Some(selected));
+        }
+        let list = List::new(items).highlight_style(Style::default().reversed());
+        StatefulWidget::render(list, list_area, buf, &mut state);
+
+        let selected_item = self.selected_item();
+        self.update_preview_target(selected_item.as_ref());
+        self.apply_preview_updates();
+
+        let mut preview_title = String::from("Preview");
+        if let Some(path) = self.preview_target.as_ref() {
+            preview_title = format!("Preview — {}", path.display());
+        }
+        match &self.preview {
+            PreviewState::Loading => preview_title.push_str(" (loading)"),
+            PreviewState::Ready { truncated, .. } if *truncated => {
+                preview_title.push_str(" (truncated)");
+            }
+            PreviewState::Binary => preview_title.push_str(" (binary)"),
+            PreviewState::Error(_) => preview_title.push_str(" (error)"),
+            PreviewState::Idle | PreviewState::Ready { .. } => {}
+        }
+
+        let preview_block = Block::default().borders(Borders::ALL).title(preview_title);
+        let preview_area = preview_block.inner(right);
+        preview_block.render(right, buf);
+        match &mut self.preview {
+            PreviewState::Idle => {
+                Paragraph::new("No selection.").render(preview_area, buf);
+            }
+            PreviewState::Loading => {
+                Paragraph::new("Loading preview…").render(preview_area, buf);
+            }
+            PreviewState::Binary => {
+                Paragraph::new("Binary file (preview disabled).").render(preview_area, buf);
+            }
+            PreviewState::Error(message) => {
+                Paragraph::new(message.as_str()).render(preview_area, buf);
+            }
+            PreviewState::Ready { document, .. } => {
+                document.render_with_settings(
+                    preview_area,
+                    buf,
+                    ctx.settings(),
+                    ctx.runtime().theme(),
+                    ctx.runtime().syntax_loader(),
+                );
+            }
+        }
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl Focusable for FinderWidget {
+    fn cursor(&self, area: Rect, ctx: &RenderContext) -> Option<Cursor> {
+        let layout = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(1), Constraint::Min(1)])
+            .split(area);
+        self.input.cursor(layout[0], ctx)
+    }
+
+    fn handle_input(
+        &mut self,
+        input: &keydo_core::term::TerminalInput,
+        ctx: &mut InputContext,
+    ) -> keydo_core::term::InputResult {
+        if let keydo_core::term::InputResult::Handled = self.input.handle_input(input, ctx) {
+            let query = self.input.text();
+            let append = query.starts_with(&self.last_query);
+            self.matcher.pattern.reparse(
+                0,
+                &query,
+                CaseMatching::Smart,
+                Normalization::Smart,
+                append,
+            );
+            self.last_query = query;
+            self.selected = 0;
+            return keydo_core::term::InputResult::Handled;
+        }
+
+        keydo_core::term::InputResult::NotHandled
+    }
+}
+
+impl FinderWidget {
+    pub fn new(
+        parent_window_id: u64,
+        items: Vec<FinderItem>,
+        refresh_dispatch: keydo_core::dispatch::DispatchBus,
+    ) -> Self {
+        let notify = Arc::new(|| {});
+        let mut matcher = Nucleo::new(Config::DEFAULT.match_paths(), notify, None, 1);
+        matcher.pattern.reparse(0, "", CaseMatching::Smart, Normalization::Smart, true);
+        let injector = matcher.injector();
+        for item in items.iter().cloned() {
+            injector.push(item, |item, cols| {
+                cols[0] = item.display.clone().into();
+            });
+        }
+        let injector_for_walk = injector.clone();
+        let refresh_dispatch_for_thread = refresh_dispatch.clone();
+        std::thread::spawn(move || {
+            // TODO: Use workspace roots once they exist in the editor core.
+            let root = match std::env::current_dir() {
+                Ok(root) => root,
+                Err(err) => {
+                    tracing::error!("Finder: failed to read current dir: {err}");
+                    return;
+                }
+            };
+            let walker = WalkBuilder::new(root)
+                // TODO: Make this configurable once we have user options.
+                .standard_filters(true)
+                .build();
+            let mut last_refresh = Instant::now();
+            let mut injected_since_refresh: u64 = 0;
+            for entry in walker {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(err) => {
+                        tracing::warn!("Finder: ignore walk error: {err}");
+                        continue;
+                    }
+                };
+                if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
+                    continue;
+                }
+                let path = entry.path().to_path_buf();
+                let display = path.to_string_lossy().to_string();
+                let item = FinderItem { path, display };
+                injector_for_walk.push(item, |item, cols| {
+                    cols[0] = item.display.clone().into();
+                });
+                injected_since_refresh += 1;
+                if injected_since_refresh >= 250 || last_refresh.elapsed().as_millis() >= 50 {
+                    refresh_dispatch_for_thread.dispatch_event::<FinderRefresh>(());
+                    injected_since_refresh = 0;
+                    last_refresh = Instant::now();
+                }
+            }
+            refresh_dispatch_for_thread.dispatch_event::<FinderRefresh>(());
+        });
+        Self {
+            parent_window_id,
+            input: InputLine::new().with_prefix("› "),
+            matcher,
+            _injector: injector,
+            last_query: String::new(),
+            selected: 0,
+            preview: PreviewState::Idle,
+            preview_target: None,
+            preview_worker: PreviewWorker::new(refresh_dispatch.clone()),
+            _refresh_dispatch: refresh_dispatch,
+        }
+    }
+
+    pub fn open_selected(
+        &mut self,
+        widget_id: WidgetId,
+        payload: &ParsedActionParams<OpenFinderSelectionArgs>,
+        ctx: &mut InputContext<'_>,
+    ) -> anyhow::Result<()> {
+        let Some(item) = self.selected_item() else {
+            ctx.window_ops().remove_widget(widget_id);
+            return Ok(());
+        };
+
+        match payload.params.target {
+            FinderOpenTarget::Current => self.open_in_current(ctx, &item)?,
+            FinderOpenTarget::NewPane => self.open_in_new_pane(ctx, &item)?,
+        }
+
+        ctx.window_ops().remove_widget(widget_id);
+        Ok(())
+    }
+
+    pub fn select_next(
+        &mut self,
+        _widget_id: WidgetId,
+        _payload: &(),
+        _ctx: &mut InputContext<'_>,
+    ) -> anyhow::Result<()> {
+        let max = self.matcher.snapshot().matched_item_count() as usize;
+        if max == 0 {
+            return Ok(());
+        }
+        self.selected = (self.selected + 1).min(max.saturating_sub(1));
+        Ok(())
+    }
+
+    pub fn select_prev(
+        &mut self,
+        _widget_id: WidgetId,
+        _payload: &(),
+        _ctx: &mut InputContext<'_>,
+    ) -> anyhow::Result<()> {
+        if self.selected > 0 {
+            self.selected -= 1;
+        }
+        Ok(())
+    }
+
+    fn selected_item(&self) -> Option<FinderItem> {
+        let snapshot = self.matcher.snapshot();
+        snapshot.matched_items(0..).nth(self.selected).map(|item| item.data.clone())
+    }
+
+    fn open_in_current(&self, ctx: &mut InputContext<'_>, item: &FinderItem) -> anyhow::Result<()> {
+        ctx.dispatch_action_to_window(
+            self.parent_window_id,
+            ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs { path: item.path.clone() })?,
+        )?;
+
+        Ok(())
+    }
+
+    fn open_in_new_pane(
+        &self,
+        ctx: &mut InputContext<'_>,
+        item: &FinderItem,
+    ) -> anyhow::Result<()> {
+        let mut command = std::process::Command::new("kdc");
+        command.arg("run");
+        command.arg("--server");
+        command.arg(ctx.server_id().to_string());
+        command.arg(item.path.as_os_str());
+        command.run_in_pane(ctx, LaunchMode::NewPane)?;
+        Ok(())
+    }
+
+    fn update_preview_target(&mut self, selected: Option<&FinderItem>) {
+        let next_target = selected.map(|item| item.path.clone());
+        if self.preview_target == next_target {
+            return;
+        }
+
+        self.preview_target = next_target.clone();
+        let generation = self.preview_worker.next_generation();
+
+        if let Some(path) = next_target {
+            self.preview = PreviewState::Loading;
+            self.preview_worker.request_preview(path, generation);
+        } else {
+            self.preview = PreviewState::Idle;
+        }
+    }
+
+    fn apply_preview_updates(&mut self) {
+        let result = self.preview_worker.take_latest();
+        let Some(result) = result else {
+            return;
+        };
+
+        if let Some(message) = result.error {
+            self.preview = PreviewState::Error(message);
+            return;
+        }
+
+        if result.binary {
+            self.preview = PreviewState::Binary;
+            return;
+        }
+
+        let rope = ropey::Rope::from_str(&result.text);
+        let url =
+            Url::parse("memory://finder-preview").expect("preview URL is a valid absolute URL");
+        let document = Document::from_rope(url, rope);
+        self.preview = PreviewState::Ready { document, truncated: result.truncated };
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct FinderItem {
+    path: std::path::PathBuf,
+    display: String,
+}
+
+enum PreviewState {
+    Idle,
+    Loading,
+    Ready { document: Document, truncated: bool },
+    Binary,
+    Error(String),
+}

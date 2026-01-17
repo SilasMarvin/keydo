@@ -1,0 +1,12 @@
+[package]
+name = "keydo_command_palette"
+edition = "2024"
+version = "0.0.1"
+
+[dependencies]
+anyhow = "1.0.100"
+crossterm = "0.29.0"
+keydo_core = { path = "../../crates/keydo_core" }
+ratatui = { version = "0.29.0" }
+tracing = "0.1.43"
+unicode-width = "0.1.14"

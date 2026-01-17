@@ -93,8 +93,6 @@ impl ChangeSet {
         Self { changes: Vec::new(), len, len_after: len }
     }
 
-    // TODO: from iter
-
     #[doc(hidden)] // used by lsp to convert to LSP changes
     pub fn changes(&self) -> &[Operation] {
         &self.changes
@@ -529,6 +527,11 @@ impl Transaction {
     /// Create a new, empty transaction.
     pub fn new(doc: &Rope) -> Self {
         Self { changes: ChangeSet::new(doc.slice(..)), selection: None }
+    }
+
+    /// Create a new, empty transaction from a [`RopeSlice`].
+    pub fn new_from_slice(doc: RopeSlice<'_>) -> Self {
+        Self { changes: ChangeSet::new(doc), selection: None }
     }
 
     /// Changes made to the buffer.

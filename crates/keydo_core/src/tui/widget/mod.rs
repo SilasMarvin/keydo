@@ -1,38 +1,180 @@
 use std::any::Any;
+use std::any::TypeId;
+use std::sync::Arc;
 
 use cursor::Cursor;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
+use crate::action::ActionRegistry;
 use crate::buffer::BufferMap;
+use crate::context::ExecutionContext;
+use crate::dispatch::DispatchBus;
+use crate::mode::ModeId;
+use crate::mode::NonEmptyModeStack;
+use crate::runtime::GlobalRuntime;
+use crate::server::ServerSnapshot;
+use crate::settings::GlobalSettings;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
-use crate::tui::runtime::UiCommander;
-use crate::window::WindowId;
+use crate::window::ActiveWidget;
+use crate::window::StagedWindowOps;
+use crate::window::WindowCommand;
+use crate::window::WindowSnapshot;
 
 pub mod cursor;
+pub mod document;
 pub mod editor;
+pub mod input_line;
 
 // TODO: add an events mod with Closed, Opened (or better names if possible)
 // These will be broadcasted from the window automatically
 
 pub type WidgetId = u64;
 
-pub struct WidgetEventContext<'a> {
-    pub buffers: &'a mut BufferMap,
-    pub ui: UiCommander<'a>,
+pub struct InputContext<'a> {
+    buffers: &'a mut BufferMap,
+    snapshot: WindowSnapshot,
+    commands: &'a mut Vec<WindowCommand>,
+    dispatch: DispatchBus,
+    settings: &'a GlobalSettings,
+    runtime: Arc<GlobalRuntime>,
+    action_registry: &'a ActionRegistry,
+    server_snapshot: ServerSnapshot,
 }
 
-impl<'a> WidgetEventContext<'a> {
-    pub fn new(buffers: &'a mut BufferMap, ui: UiCommander<'a>) -> Self {
-        Self { buffers, ui }
+impl<'a> InputContext<'a> {
+    pub fn new(
+        buffers: &'a mut BufferMap,
+        snapshot: WindowSnapshot,
+        commands: &'a mut Vec<WindowCommand>,
+        settings: &'a GlobalSettings,
+        runtime: Arc<GlobalRuntime>,
+        dispatch: DispatchBus,
+        action_registry: &'a ActionRegistry,
+        server_snapshot: ServerSnapshot,
+    ) -> Self {
+        Self {
+            buffers,
+            snapshot,
+            commands,
+            settings,
+            runtime,
+            dispatch,
+            action_registry,
+            server_snapshot,
+        }
     }
 }
 
-pub struct WidgetRenderContext<'a> {
+impl ExecutionContext for InputContext<'_> {
+    type Ops<'a>
+        = StagedWindowOps<'a>
+    where
+        Self: 'a;
+
+    fn buffers_mut(&mut self) -> &mut BufferMap {
+        self.buffers
+    }
+
+    fn settings(&self) -> &GlobalSettings {
+        self.settings
+    }
+
+    fn runtime(&self) -> &GlobalRuntime {
+        &self.runtime
+    }
+
+    fn window(&self) -> &WindowSnapshot {
+        &self.snapshot
+    }
+
+    fn server(&self) -> &ServerSnapshot {
+        &self.server_snapshot
+    }
+
+    fn refresh_snapshot(&mut self) {
+        // staged ops already mutate the local snapshot; nothing to refresh.
+    }
+
+    fn window_ops(&mut self) -> Self::Ops<'_> {
+        StagedWindowOps::new(&mut self.snapshot, self.commands)
+    }
+
+    fn dispatch_bus(&self) -> &DispatchBus {
+        &self.dispatch
+    }
+
+    fn action_registry(&self) -> &ActionRegistry {
+        self.action_registry
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct WidgetRenderInfo {
+    pub id: WidgetId,
+    pub widget_type: TypeId,
+}
+
+pub enum CurrentWidget {
+    Render(WidgetRenderInfo),
+    Focus(ActiveWidget),
+}
+
+pub struct RenderContext<'a> {
     pub buffers: &'a BufferMap,
-    pub window_id: WindowId,
-    pub window_size: (u16, u16),
+    pub snapshot: WindowSnapshot,
+    pub settings: &'a GlobalSettings,
+    pub runtime: &'a Arc<GlobalRuntime>,
+    current_widget: CurrentWidget,
+}
+
+impl<'a> RenderContext<'a> {
+    pub fn new(
+        buffers: &'a BufferMap,
+        snapshot: WindowSnapshot,
+        settings: &'a GlobalSettings,
+        runtime: &'a Arc<GlobalRuntime>,
+        current_widget: CurrentWidget,
+    ) -> Self {
+        Self { buffers, snapshot, settings, runtime, current_widget }
+    }
+
+    pub fn buffers(&self) -> &BufferMap {
+        self.buffers
+    }
+
+    pub fn snapshot(&self) -> &WindowSnapshot {
+        &self.snapshot
+    }
+
+    pub fn settings(&self) -> &GlobalSettings {
+        self.settings
+    }
+
+    pub fn runtime(&self) -> &GlobalRuntime {
+        self.runtime.as_ref()
+    }
+
+    pub fn current_widget(&self) -> WidgetRenderInfo {
+        match self.current_widget {
+            CurrentWidget::Render(info) => info,
+            CurrentWidget::Focus(active) => {
+                WidgetRenderInfo { id: active.id, widget_type: active.widget_type }
+            }
+        }
+    }
+
+    pub fn active_widget(&self) -> Option<ActiveWidget> {
+        match self.current_widget {
+            CurrentWidget::Focus(active) => Some(active),
+            CurrentWidget::Render(_) => None,
+        }
+    }
+
+    pub(crate) fn set_current_widget(&mut self, widget: CurrentWidget) {
+        self.current_widget = widget;
+    }
 }
 
 pub enum DockPosition {
@@ -43,50 +185,281 @@ pub enum DockPosition {
 }
 
 pub struct DockedWidget {
-    pub widget: Box<dyn KeydoWidget>,
+    pub widget: DockedEntry,
     pub position: DockPosition,
     pub size: u16,    // Determines width / height following DockerPosition
     pub priority: u8, // Determines order (e.g., outer bar vs inner bar)
 }
 
 impl DockedWidget {
-    pub fn new(
-        widget: Box<dyn KeydoWidget>,
-        position: DockPosition,
-        size: u16,
-        priority: u8,
-    ) -> Self {
+    pub fn new(widget: DockedEntry, position: DockPosition, size: u16, priority: u8) -> Self {
         Self { widget, position, size, priority }
     }
 }
 
-pub struct FloatingWidget {
-    pub widget: Box<dyn KeydoWidget>,
-    pub z_index: u8,
-    // Calculate position relative to screen
-    pub area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
+pub trait Floatable: Renderable {
+    fn floating_area(&self, full: Rect) -> Rect;
 }
 
-pub trait KeydoWidget: Any + Send + Sync + 'static {
-    fn render(&self, area: Rect, buf: &mut Buffer, ctx: &mut WidgetRenderContext);
+pub trait FloatableFocusable: Focusable + Floatable {}
+impl<T: Focusable + Floatable> FloatableFocusable for T {}
 
-    fn is_focusable(&self) -> bool {
-        false
+pub struct FloatingWidget {
+    pub widget: FloatingEntry,
+    pub z_index: u8,
+}
+
+pub struct RenderEntry {
+    pub widget: Box<dyn Renderable>,
+    pub widget_type: TypeId,
+}
+
+impl RenderEntry {
+    pub fn new(widget: Box<dyn Renderable>) -> Self {
+        let widget_type = widget.as_any().type_id();
+        Self { widget, widget_type }
+    }
+}
+
+pub struct FocusEntry {
+    pub widget: Box<dyn Focusable>,
+    pub widget_type: TypeId,
+    pub modes: NonEmptyModeStack,
+}
+
+impl FocusEntry {
+    pub fn new(widget: Box<dyn Focusable>, mode: ModeId) -> Self {
+        let widget_type = widget.as_any().type_id();
+        Self { widget, widget_type, modes: NonEmptyModeStack::new(mode) }
+    }
+}
+
+pub enum FocusEntryRef<'a> {
+    Standard(&'a FocusEntry),
+    Floating(&'a FloatingFocusEntry),
+}
+
+impl FocusEntryRef<'_> {
+    pub fn widget_type(&self) -> TypeId {
+        match self {
+            FocusEntryRef::Standard(entry) => entry.widget_type,
+            FocusEntryRef::Floating(entry) => entry.widget_type,
+        }
     }
 
+    pub fn modes(&self) -> &NonEmptyModeStack {
+        match self {
+            FocusEntryRef::Standard(entry) => &entry.modes,
+            FocusEntryRef::Floating(entry) => &entry.modes,
+        }
+    }
+
+    pub fn widget(&self) -> &dyn Focusable {
+        match self {
+            FocusEntryRef::Standard(entry) => &*entry.widget,
+            FocusEntryRef::Floating(entry) => &*entry.widget,
+        }
+    }
+}
+
+pub enum FocusEntryMut<'a> {
+    Standard(&'a mut FocusEntry),
+    Floating(&'a mut FloatingFocusEntry),
+}
+
+impl FocusEntryMut<'_> {
+    pub fn widget_type(&self) -> TypeId {
+        match self {
+            FocusEntryMut::Standard(entry) => entry.widget_type,
+            FocusEntryMut::Floating(entry) => entry.widget_type,
+        }
+    }
+
+    pub fn modes_mut(&mut self) -> &mut NonEmptyModeStack {
+        match self {
+            FocusEntryMut::Standard(entry) => &mut entry.modes,
+            FocusEntryMut::Floating(entry) => &mut entry.modes,
+        }
+    }
+
+    pub fn widget_mut(&mut self) -> &mut dyn Focusable {
+        match self {
+            FocusEntryMut::Standard(entry) => &mut *entry.widget,
+            FocusEntryMut::Floating(entry) => &mut *entry.widget,
+        }
+    }
+}
+
+pub enum DockedEntry {
+    Render(RenderEntry),
+    Focus(FocusEntry),
+}
+
+pub enum FloatingEntry {
+    Render(FloatingRenderEntry),
+    Focus(FloatingFocusEntry),
+}
+
+impl From<RenderEntry> for DockedEntry {
+    fn from(entry: RenderEntry) -> Self {
+        DockedEntry::Render(entry)
+    }
+}
+
+impl From<FocusEntry> for DockedEntry {
+    fn from(entry: FocusEntry) -> Self {
+        DockedEntry::Focus(entry)
+    }
+}
+
+impl From<FloatingRenderEntry> for FloatingEntry {
+    fn from(entry: FloatingRenderEntry) -> Self {
+        FloatingEntry::Render(entry)
+    }
+}
+
+impl From<FloatingFocusEntry> for FloatingEntry {
+    fn from(entry: FloatingFocusEntry) -> Self {
+        FloatingEntry::Focus(entry)
+    }
+}
+
+pub struct FloatingRenderEntry {
+    pub widget: Box<dyn Floatable>,
+    pub widget_type: TypeId,
+}
+
+impl FloatingRenderEntry {
+    pub fn new(widget: Box<dyn Floatable>) -> Self {
+        let widget_type = widget.as_any().type_id();
+        Self { widget, widget_type }
+    }
+}
+
+pub struct FloatingFocusEntry {
+    pub widget: Box<dyn FloatableFocusable>,
+    pub widget_type: TypeId,
+    pub modes: NonEmptyModeStack,
+}
+
+impl FloatingFocusEntry {
+    pub fn new(widget: Box<dyn FloatableFocusable>, mode: ModeId) -> Self {
+        let widget_type = widget.as_any().type_id();
+        Self { widget, widget_type, modes: NonEmptyModeStack::new(mode) }
+    }
+}
+
+impl DockedEntry {
+    pub fn widget_type_id(&self) -> TypeId {
+        match self {
+            DockedEntry::Render(entry) => entry.widget_type,
+            DockedEntry::Focus(entry) => entry.widget_type,
+        }
+    }
+
+    pub fn as_any(&self) -> &dyn Any {
+        match self {
+            DockedEntry::Render(entry) => entry.widget.as_any(),
+            DockedEntry::Focus(entry) => entry.widget.as_any(),
+        }
+    }
+
+    pub fn as_any_mut(&mut self) -> &mut dyn Any {
+        match self {
+            DockedEntry::Render(entry) => entry.widget.as_any_mut(),
+            DockedEntry::Focus(entry) => entry.widget.as_any_mut(),
+        }
+    }
+
+    pub fn as_render_mut(&mut self) -> Option<&mut dyn Renderable> {
+        match self {
+            DockedEntry::Render(entry) => Some(&mut *entry.widget),
+            DockedEntry::Focus(_) => None,
+        }
+    }
+
+    pub fn as_focus_mut(&mut self) -> Option<FocusEntryMut<'_>> {
+        match self {
+            DockedEntry::Focus(entry) => Some(FocusEntryMut::Standard(entry)),
+            DockedEntry::Render(_) => None,
+        }
+    }
+
+    pub fn as_focus(&self) -> Option<FocusEntryRef<'_>> {
+        match self {
+            DockedEntry::Focus(entry) => Some(FocusEntryRef::Standard(entry)),
+            DockedEntry::Render(_) => None,
+        }
+    }
+}
+
+impl FloatingEntry {
+    pub fn widget_type_id(&self) -> TypeId {
+        match self {
+            FloatingEntry::Render(entry) => entry.widget_type,
+            FloatingEntry::Focus(entry) => entry.widget_type,
+        }
+    }
+
+    pub fn as_any(&self) -> &dyn Any {
+        match self {
+            FloatingEntry::Render(entry) => entry.widget.as_any(),
+            FloatingEntry::Focus(entry) => entry.widget.as_any(),
+        }
+    }
+
+    pub fn as_any_mut(&mut self) -> &mut dyn Any {
+        match self {
+            FloatingEntry::Render(entry) => entry.widget.as_any_mut(),
+            FloatingEntry::Focus(entry) => entry.widget.as_any_mut(),
+        }
+    }
+
+    pub fn as_render_mut(&mut self) -> Option<&mut dyn Renderable> {
+        match self {
+            FloatingEntry::Render(entry) => Some(&mut *entry.widget),
+            FloatingEntry::Focus(_) => None,
+        }
+    }
+
+    pub fn as_focus_mut(&mut self) -> Option<FocusEntryMut<'_>> {
+        match self {
+            FloatingEntry::Focus(entry) => Some(FocusEntryMut::Floating(entry)),
+            FloatingEntry::Render(_) => None,
+        }
+    }
+
+    pub fn as_focus(&self) -> Option<FocusEntryRef<'_>> {
+        match self {
+            FloatingEntry::Focus(entry) => Some(FocusEntryRef::Floating(entry)),
+            FloatingEntry::Render(_) => None,
+        }
+    }
+
+    pub fn floating_area(&self, full: Rect) -> Rect {
+        match self {
+            FloatingEntry::Render(entry) => entry.widget.floating_area(full),
+            FloatingEntry::Focus(entry) => entry.widget.floating_area(full),
+        }
+    }
+}
+
+pub trait Renderable: Any + Send + Sync + 'static {
+    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderContext);
+    fn as_any(&self) -> &dyn Any;
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+}
+
+pub trait Focusable: Renderable {
     fn on_focus(&mut self) {}
 
     fn on_blur(&mut self) {}
 
-    fn cursor(&self, _area: Rect) -> Option<Cursor> {
+    fn cursor(&self, _area: Rect, _ctx: &RenderContext) -> Option<Cursor> {
         None
     }
 
-    fn handle_input(
-        &mut self,
-        _input: &TerminalInput,
-        _ctx: &mut WidgetEventContext,
-    ) -> InputResult {
+    fn handle_input(&mut self, _input: &TerminalInput, _ctx: &mut InputContext) -> InputResult {
         InputResult::NotHandled
     }
 }

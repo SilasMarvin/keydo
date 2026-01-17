@@ -1,0 +1,27 @@
+"ui.text" = { fg = "white" }
+"ui.text.focus" = { fg = "red", modifiers = ["bold"] }
+
+"ui.notification" = { fg = "white", modifiers = ["bold"] }
+"ui.notification.text" = { fg = "white" }
+"ui.notification.info" = { fg = "white", modifiers = ["bold"] }
+"ui.notification.warning" = { fg = "yellow", modifiers = ["bold"] }
+"ui.notification.error" = { fg = "red", modifiers = ["bold"] }
+
+"comment" = { fg = "dark-gray", modifiers = ["italic"] }
+"string" = { fg = "green" }
+"constant" = { fg = "yellow" }
+"constant.builtin" = { fg = "light-yellow" }
+"number" = { fg = "yellow" }
+"string.escape" = { fg = "light-yellow" }
+"keyword" = { fg = "magenta", modifiers = ["bold"] }
+"keyword.operator" = { fg = "magenta" }
+"operator" = { fg = "white" }
+"punctuation" = { fg = "white" }
+"variable" = { fg = "white" }
+"variable.builtin" = { fg = "light-blue" }
+"function" = { fg = "cyan" }
+"function.builtin" = { fg = "light-cyan" }
+"type" = { fg = "yellow" }
+"type.builtin" = { fg = "light-yellow" }
+"attribute" = { fg = "light-magenta" }
+"module" = { fg = "light-blue" }

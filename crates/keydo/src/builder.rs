@@ -1,32 +1,94 @@
+use std::sync::Arc;
+
+use keydo_core::action::ActionRegistryBuilder;
+use keydo_core::keymap::KeymapRegistry;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginWrapper;
 use keydo_core::plugin::RunnablePlugin;
+use keydo_core::settings::GlobalSettings;
+use snafu::ResultExt;
 
+use crate::Error;
 use crate::Keydo;
+use crate::PluginSetupSnafu;
 
-#[derive(Default)]
+// TODO ADD BUILDER ERROR TYPE HERRE AND REMOVE expect calls
+// Or just put it in the main error type?
+
 pub struct KeydoBuilder {
     plugins: Vec<Box<dyn RunnablePlugin>>,
+    settings: Arc<GlobalSettings>,
+    actions: ActionRegistryBuilder,
+    keymaps: KeymapRegistry,
+    logging: keydo_core::server::LoggingInfo,
 }
 
 impl KeydoBuilder {
-    pub fn build(self) -> Keydo {
-        Keydo { plugins: self.plugins }
+    pub fn new(settings: GlobalSettings, logging: crate::LoggingConfig) -> Self {
+        let logging = logging.install();
+        let mut keymaps = KeymapRegistry::new();
+        keymaps.set_leader(settings.leader.clone());
+        Self {
+            plugins: Vec::new(),
+            settings: Arc::new(settings),
+            actions: ActionRegistryBuilder::new(),
+            keymaps,
+            logging,
+        }
     }
 
-    pub fn add_plugin<P: Plugin>(&mut self, mut plugin: P) -> &mut Self {
+    pub fn build(self) -> Keydo {
+        let actions = self.actions.finish().expect("failed to build action search index");
+
+        Keydo {
+            plugins: self.plugins,
+            settings: self.settings,
+            actions: Arc::new(actions),
+            keymaps: Arc::new(self.keymaps),
+            logging: self.logging,
+        }
+    }
+
+    pub fn actions_mut(&mut self) -> &mut ActionRegistryBuilder {
+        &mut self.actions
+    }
+
+    pub fn keymaps_mut(&mut self) -> &mut KeymapRegistry {
+        &mut self.keymaps
+    }
+
+    pub fn add_plugin<P: Plugin>(&mut self, mut plugin: P) -> Result<&mut Self, Error> {
+        // Ensure inventory-driven widget actions are registered once before any plugins configure
+        // keymaps.
+        self.actions
+            .register_inventory_widget_actions()
+            .expect("failed to register inventory widget actions");
+
+        let plugin_name = std::any::type_name::<P>();
+
         // 1. Create a registrar for this specific plugin type
-        let mut registrar = PluginRegistrar::<P>::new();
+        let mut registrar =
+            PluginRegistrar::<P>::new(self.settings.as_ref(), &mut self.actions, &mut self.keymaps);
+
+        // 1a. Register plugin actions collected via inventory before plugin setup so keymaps can
+        // bind them.
+        registrar
+            .register_inventory_actions()
+            .with_context(|_| PluginSetupSnafu { plugin_name })?;
 
         // 2. Let the plugin register its hooks
-        plugin.setup(&mut registrar);
+        plugin.setup(&mut registrar).with_context(|_| PluginSetupSnafu { plugin_name })?;
 
         // 3. Wrap the plugin + listeners together
-        let wrapper = PluginWrapper { instance: plugin, listeners: registrar.listeners };
+        let wrapper = PluginWrapper {
+            instance: plugin,
+            listeners: registrar.listeners,
+            action_handlers: registrar.action_handlers,
+        };
 
         // 4. Store type-erased version
         self.plugins.push(Box::new(wrapper));
-        self
+        Ok(self)
     }
 }

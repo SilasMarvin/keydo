@@ -1,21 +1,23 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["example_config", "plugins/simple_movement", "plugins/status_bar"]
+exclude = ["example_config", "plugins/keydo_command_palette", "plugins/keydo_finder", "plugins/keydo_core_actions", "plugins/keydo_file_explorer", "plugins/simple_movement", "plugins/status_bar", "plugins/notification_toast"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.0.1"
 edition = "2024"
 
 [workspace.dependencies]
+
+inventory = "0.3.15"
 snafu = "0.8.9"
 url = "2.5.7"
 ropey = "1.6.1"
 smartstring = "1.0.1"
 smallvec = "1.15.1"
-regex = "1.12.2"
 tree-sitter = "0.25.10"
 unicode-segmentation = "1.12.0"
+unicode-width = "0.2.0"
 ahash = "0.8.12"
 tokio = "1.48.0"
 parking_lot = "0.12.5"
@@ -24,11 +26,16 @@ crossterm = "0.29.0"
 tarpc = "0.37.0"
 clap = { version = "4.5.53", features = ["derive"] }
 tokio-util = { version = "0.7.17", features = ["codec"] }
-tokio-serde = { version = "0.9.0", features = ["json"] }
+tokio-serde = { version = "0.9.0", features = ["messagepack"] }
 futures = "0.3.31"
 serde = "1.0.228"
+serde_json = "1.0.145"
 rand = "0.9.2"
 ratatui = "0.29.0"
 tracing-subscriber = "0.3.22"
 async-trait = "0.1.89"
 anyhow = "1.0.100"
+directories = "5.0.1"
+toml = { version = "0.9.8" }
+regex = "1.12.2"
+regex-cursor = "0.1.5"

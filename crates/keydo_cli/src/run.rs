@@ -1,16 +1,25 @@
 use std::io::Stdout;
 use std::io::{self};
-use std::process::Command;
-use std::process::Stdio;
+use std::path::PathBuf;
 use std::time::Duration;
 
+use crossterm::cursor::MoveTo;
+use crossterm::cursor::SetCursorStyle;
+use crossterm::cursor::Show;
 use crossterm::event::read;
+use crossterm::execute;
+use futures::StreamExt;
+use keydo_core::action::ActionRequest;
+use keydo_core::tui::widget::cursor::CursorStyle as CoreCursorStyle;
+use keydo_core_actions::OpenFile;
+use keydo_core_actions::OpenFileArgs;
 use keydo_server_common::ClientEvent;
+use keydo_server_common::KeydoClient;
 use keydo_server_common::KeydoServerClient;
-use keydo_server_common::ServerEventResponse;
+use keydo_server_common::RenderPayload;
+use keydo_server_common::RenderResult;
 use keydo_server_common::ServerResponse;
 use keydo_server_common::get_socket_path;
-use ratatui::CompletedFrame;
 use ratatui::Terminal;
 use ratatui::prelude::CrosstermBackend;
 use snafu::Location;
@@ -19,9 +28,13 @@ use snafu::Snafu;
 use tarpc::client;
 use tarpc::context;
 use tarpc::serde_transport;
+use tarpc::server::Channel;
+use tokio::net::UnixListener;
 use tokio::net::UnixStream;
-use tokio_serde::formats::Json;
-use url::Url;
+use tokio::sync::mpsc;
+use tokio_serde::formats::MessagePack;
+
+use crate::utils::spawn_detached_keydo_server;
 
 #[derive(Debug, Snafu)]
 pub enum RunError {
@@ -53,6 +66,13 @@ pub enum RunError {
         location: Location,
     },
 
+    #[snafu(display("Error setting up callback socket: {source:?}"))]
+    CallbackSocket {
+        source: io::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
     #[snafu(display("Error drawing terminal: {source:?}"))]
     DrawTerminal {
         source: io::Error,
@@ -68,15 +88,155 @@ pub enum RunError {
     },
 }
 
-fn draw<'a>(
-    terminal: &'a mut Terminal<CrosstermBackend<Stdout>>,
-    buffer: ratatui::buffer::Buffer,
-) -> Result<CompletedFrame<'a>, RunError> {
+enum ClientPush {
+    Render(RenderResult),
+    Exit,
+}
+
+enum InputMsg {
+    Event(crossterm::event::Event),
+    Error(io::Error),
+}
+
+#[derive(Clone)]
+struct ClientCallback {
+    push_tx: mpsc::Sender<ClientPush>,
+}
+
+impl KeydoClient for ClientCallback {
+    async fn render(self, _: context::Context, render: RenderResult) {
+        let _ = self.push_tx.send(ClientPush::Render(render)).await;
+    }
+
+    async fn exit(self, _: context::Context) {
+        let _ = self.push_tx.send(ClientPush::Exit).await;
+    }
+}
+
+fn draw(
+    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    state: &mut ClientRenderState,
+    render: RenderResult,
+) -> Result<(), RunError> {
+    let RenderResult { payload, cursor } = render;
+
+    match payload {
+        RenderPayload::Full { buffer } => {
+            state.buffer = Some(buffer);
+        }
+        RenderPayload::Diff { area, updates } => {
+            let Some(buffer) = state.buffer.as_mut() else {
+                tracing::warn!("Dropping render diff: no local buffer initialized");
+                return Ok(());
+            };
+            if buffer.area != area {
+                tracing::warn!(
+                    "Dropping render diff: area mismatch (local {:?}, diff {:?})",
+                    buffer.area,
+                    area
+                );
+                return Ok(());
+            }
+            for update in updates {
+                if let Some(cell) = buffer.cell_mut((update.x, update.y)) {
+                    *cell = update.cell;
+                }
+            }
+        }
+    }
+
+    let Some(buffer) = state.buffer.as_ref() else {
+        tracing::warn!("Skipping render: no local buffer initialized");
+        return Ok(());
+    };
+
     terminal
         .draw(|frame| {
-            frame.buffer_mut().merge(&buffer);
+            frame.buffer_mut().merge(buffer);
         })
-        .context(DrawTerminalSnafu)
+        .context(DrawTerminalSnafu)?;
+
+    apply_cursor(&cursor)?;
+
+    Ok(())
+}
+
+// TODO: Hide cursor if its not provided on RenderResult?
+fn apply_cursor(cursor: &Option<keydo_core::window::CursorRenderInfo>) -> Result<(), RunError> {
+    let Some(cursor) = cursor else {
+        return Ok(());
+    };
+
+    let style = match (cursor.primary.style, cursor.primary.blink) {
+        (CoreCursorStyle::Block, true) => SetCursorStyle::BlinkingBlock,
+        (CoreCursorStyle::Block, false) => SetCursorStyle::SteadyBlock,
+        (CoreCursorStyle::Underline, true) => SetCursorStyle::BlinkingUnderScore,
+        (CoreCursorStyle::Underline, false) => SetCursorStyle::SteadyUnderScore,
+        (CoreCursorStyle::Bar, true) => SetCursorStyle::BlinkingBar,
+        (CoreCursorStyle::Bar, false) => SetCursorStyle::SteadyBar,
+    };
+
+    execute!(
+        std::io::stdout(),
+        Show,
+        style,
+        MoveTo(cursor.primary.position.0, cursor.primary.position.1),
+    )
+    .context(DrawTerminalSnafu)?;
+
+    Ok(())
+}
+
+async fn start_callback_server() -> Result<(PathBuf, mpsc::Receiver<ClientPush>), RunError> {
+    let mut attempts = 0;
+    let callback_path = loop {
+        let candidate =
+            std::env::temp_dir().join(format!("keydo-client-{}.sock", rand::random::<u64>()));
+        if !candidate.exists() {
+            break candidate;
+        }
+        attempts += 1;
+        if attempts > 10 {
+            return Err(RunError::Generic {
+                message: "Failed to allocate callback socket path".to_string(),
+                source: None,
+            });
+        }
+    };
+
+    let listener = UnixListener::bind(&callback_path).context(CallbackSocketSnafu)?;
+    let (push_tx, push_rx) = mpsc::channel(16);
+    let callback = ClientCallback { push_tx };
+
+    tokio::spawn(async move {
+        let codec_builder = tokio_util::codec::LengthDelimitedCodec::builder();
+        loop {
+            let Ok((stream, _addr)) = listener.accept().await else {
+                break;
+            };
+            let transport =
+                serde_transport::new(codec_builder.new_framed(stream), MessagePack::default());
+            let server = tarpc::server::BaseChannel::with_defaults(transport);
+            let callback = callback.clone();
+            tokio::spawn(async move {
+                let mut requests = server.requests();
+                while let Some(result) = requests.next().await {
+                    match result {
+                        Ok(request) => {
+                            let serve = callback.clone().serve();
+                            tokio::spawn(request.execute(serve));
+                        }
+                        Err(err) => {
+                            tracing::error!("Callback RPC transport error: {err:?}");
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    Ok((callback_path, push_rx))
 }
 
 async fn get_client(server_id: Option<u32>) -> Result<KeydoServerClient, RunError> {
@@ -88,21 +248,13 @@ async fn get_client(server_id: Option<u32>) -> Result<KeydoServerClient, RunErro
 
         Ok(KeydoServerClient::new(
             client::Config::default(),
-            serde_transport::new(codec_builder.new_framed(conn), Json::default()),
+            serde_transport::new(codec_builder.new_framed(conn), MessagePack::default()),
         )
         .spawn())
     } else {
         let server_id: u32 = rand::random();
 
-        // TODO: Add error handling??? I'm not sure how we want to do this yet?
-        Command::new("keydo_user_instance")
-            .arg("--server")
-            .arg(server_id.to_string())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .context(SpawningKeydoUserInstanceSnafu)?;
+        spawn_detached_keydo_server(server_id).context(SpawningKeydoUserInstanceSnafu)?;
 
         let socket_path = get_socket_path(server_id);
 
@@ -116,64 +268,144 @@ async fn get_client(server_id: Option<u32>) -> Result<KeydoServerClient, RunErro
         let conn = UnixStream::connect(&socket_path).await.context(ConnectingToUnixStreamSnafu)?;
         Ok(KeydoServerClient::new(
             client::Config::default(),
-            serde_transport::new(codec_builder.new_framed(conn), Json::default()),
+            serde_transport::new(codec_builder.new_framed(conn), MessagePack::default()),
         )
         .spawn())
     }
 }
 
+pub async fn dispatch_action_command_line(
+    server_id: u32,
+    window_id: u64,
+    command_line: String,
+) -> Result<(), RunError> {
+    let client = get_client(Some(server_id)).await?;
+
+    let request = ActionRequest::command_line(command_line);
+    if let ServerResponse::Err(e) =
+        client.dispatch_action(context::current(), window_id, request).await.context(RPCSnafu)?
+    {
+        return Err(RunError::Generic { message: e, source: None });
+    }
+
+    Ok(())
+}
+
 pub async fn run(
     server_id: Option<u32>,
-    files: Option<Vec<Url>>,
+    files: Option<Vec<PathBuf>>,
+    action: Option<String>,
     mut terminal: Terminal<CrosstermBackend<Stdout>>,
 ) -> Result<(), RunError> {
-    let client = get_client(server_id).await.unwrap();
+    let (callback_socket, mut push_rx) = start_callback_server().await?;
+    let client = get_client(server_id).await?;
 
     let (terminal_width, terminal_height) =
         crossterm::terminal::size().whatever_context("Error reading terminal size")?;
 
-    client.init(context::current(), terminal_width, terminal_height).await.context(RPCSnafu)?;
+    let window_id = match client
+        .init(context::current(), terminal_width, terminal_height, callback_socket)
+        .await
+        .context(RPCSnafu)?
+    {
+        ServerResponse::Ok(window_id) => window_id,
+        ServerResponse::Err(e) => {
+            return Err(RunError::Generic { message: e, source: None });
+        }
+    };
 
-    if let Some(file) = files {
-        for f in file {
-            if let ServerResponse::Err(e) = client
-                .handle_event(context::current(), ClientEvent::Open(f))
-                .await
-                .context(RPCSnafu)?
-            {
-                panic!("{e}")
+    if let Some(action) = action {
+        let request = ActionRequest::command_line(action);
+        if let ServerResponse::Err(e) = client
+            .dispatch_action(context::current(), window_id, request)
+            .await
+            .context(RPCSnafu)?
+        {
+            return Err(RunError::Generic { message: e, source: None });
+        }
+    }
+
+    // TODO: This code flow here is awkaward -- having some weird initial render here? Let's see if
+    // we can reorganize this
+    let mut render_state = ClientRenderState { buffer: None };
+
+    loop {
+        match push_rx.recv().await {
+            Some(ClientPush::Render(render)) => {
+                draw(&mut terminal, &mut render_state, render)?;
+                break;
+            }
+            Some(ClientPush::Exit) => return Ok(()),
+            None => {
+                return Err(RunError::Generic {
+                    message: "Callback channel closed before initial render".to_string(),
+                    source: None,
+                });
             }
         }
     }
 
-    let buffer = match client.render(context::current()).await.context(RPCSnafu)? {
-        ServerResponse::Ok(buffer) => buffer,
-        ServerResponse::Err(e) => {
-            panic!("{e}")
+    if let Some(files) = files {
+        for path in files {
+            let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs { path })
+                .whatever_context("Failed to construct open file action request")?;
+            if let ServerResponse::Err(e) = client
+                .dispatch_action(context::current(), window_id, request)
+                .await
+                .context(RPCSnafu)?
+            {
+                return Err(RunError::Generic { message: e, source: None });
+            }
         }
-    };
-    draw(&mut terminal, buffer)?;
+    }
+
+    let (input_tx, mut input_rx) = mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        loop {
+            match read() {
+                Ok(event) => {
+                    let _ = input_tx.send(InputMsg::Event(event));
+                }
+                Err(err) => {
+                    let _ = input_tx.send(InputMsg::Error(err));
+                    break;
+                }
+            }
+        }
+    });
 
     loop {
-        let event = read().context(CrosstermEventSnafu)?;
-        let res = client
-            .handle_event(context::current(), ClientEvent::Term(event))
-            .await
-            .context(RPCSnafu)?;
-
-        match res {
-            ServerResponse::Ok(res) => match res {
-                ServerEventResponse::ReDraw(buffer) => {
-                    draw(&mut terminal, buffer)?;
+        tokio::select! {
+            Some(push) = push_rx.recv() => {
+                match push {
+                    ClientPush::Render(render) => {
+                        draw(&mut terminal, &mut render_state, render)?;
+                    }
+                    ClientPush::Exit => break,
                 }
-                ServerEventResponse::Nop => continue,
-                ServerEventResponse::Exit => break,
-            },
-            ServerResponse::Err(e) => {
-                panic!("{e}");
+            }
+            Some(msg) = input_rx.recv() => {
+                match msg {
+                    InputMsg::Event(event) => {
+                        let res = client
+                            .handle_event(context::current(), ClientEvent::Term(event))
+                            .await
+                            .context(RPCSnafu)?;
+
+                        if let ServerResponse::Err(e) = res {
+                            return Err(RunError::Generic { message: e, source: None });
+                        }
+                    }
+                    InputMsg::Error(err) => {
+                        return Err(err).context(CrosstermEventSnafu);
+                    }
+                }
             }
         }
     }
 
     Ok(())
+}
+struct ClientRenderState {
+    buffer: Option<ratatui::buffer::Buffer>,
 }

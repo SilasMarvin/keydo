@@ -1,8 +1,17 @@
-use keydo_core::buffer::{BufferId, ChangedActiveBuffer};
-use keydo_core::plugin::context::PluginContext;
-use keydo_core::plugin::{Plugin, PluginRegistrar, PluginResult};
-use keydo_core::tui::widget::{DockPosition, KeydoWidget, WidgetEventContext, WidgetRenderContext};
-use keydo_core::window::{WindowId, WindowOpened};
+use keydo_core::buffer::BufferId;
+use keydo_core::buffer::ChangedActiveBuffer;
+use keydo_core::context::ExecutionContext;
+use keydo_core::plugin::Plugin;
+use keydo_core::plugin::PluginRegistrar;
+use keydo_core::plugin::PluginResult;
+use keydo_core::plugin::context::PluginExecutionContext;
+use keydo_core::tui::widget::DockPosition;
+use keydo_core::tui::widget::InputContext;
+use keydo_core::tui::widget::RenderContext;
+use keydo_core::tui::widget::Renderable;
+use keydo_core::window::WindowId;
+use keydo_core::window::WindowOpened;
+use keydo_core::window::WindowOps;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::widgets::Paragraph;
@@ -18,10 +27,9 @@ impl StatusBarWidget {
     fn update_active_buffer_name(
         &mut self,
         buffer_id: &BufferId,
-        ctx: &mut WidgetEventContext,
+        ctx: &mut InputContext,
     ) -> PluginResult {
-        tracing::error!("HANDLING ACTIVE BUFFER UPDATE IN WIDGET");
-        if let Some(buffer_arc) = ctx.buffers.get(buffer_id) {
+        if let Some(buffer_arc) = ctx.buffers_mut().get(buffer_id) {
             let buffer = buffer_arc.read();
             self.active_buffer_name = Some(buffer.url.to_string());
         }
@@ -29,15 +37,20 @@ impl StatusBarWidget {
     }
 }
 
-impl KeydoWidget for StatusBarWidget {
-    fn render(&self, area: Rect, buf: &mut Buffer, _ctx: &mut WidgetRenderContext) {
+impl Renderable for StatusBarWidget {
+    fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &RenderContext) {
         let Some(text) = &self.active_buffer_name else { return };
         let p = Paragraph::new(text.to_string());
         p.render(area, buf);
     }
 
-    // THOUGHTS:
-    // We are going to want other methods here like:
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
 }
 
 pub struct StatusBarPlugin;
@@ -47,16 +60,18 @@ impl StatusBarPlugin {
         Self
     }
 
-    /// Handles the `WindowOpened` event to add the status bar widget to the new window.
-    fn on_window_opened(&mut self, window_id: &WindowId, ctx: &mut PluginContext) -> PluginResult {
-        tracing::error!("StatusBarPlugin: WindowOpened event for window_id: {}", window_id);
-
+    fn on_window_opened(
+        &mut self,
+        _window_id: &WindowId,
+        ctx: &mut PluginExecutionContext,
+    ) -> PluginResult {
         let widget = StatusBarWidget::default();
-        let widget_id = ctx.ui.add_docked_widget(widget, DockPosition::Bottom, 1, 100);
+        let widget_handle =
+            ctx.window_ops().add_docked_render(widget, DockPosition::Bottom, 1, 100);
 
-        ctx.ui
+        ctx.window_ops()
             .on::<ChangedActiveBuffer>()
-            .target::<StatusBarWidget>(widget_id)
+            .target_render(widget_handle)
             .call(StatusBarWidget::update_active_buffer_name);
 
         Ok(())
@@ -64,8 +79,7 @@ impl StatusBarPlugin {
 }
 
 impl Plugin for StatusBarPlugin {
-    fn setup(&mut self, registrar: &mut PluginRegistrar<Self>) -> PluginResult {
-        tracing::error!("SETTING UP STATUS BAR");
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
         registrar.on::<WindowOpened>().call(Self::on_window_opened);
         Ok(())
     }

@@ -1,0 +1,17 @@
+[package]
+name = "keydo_core_actions"
+edition = "2024"
+version = "0.0.1"
+
+[dependencies]
+keydo_core = { path = "../../crates/keydo_core" }
+keydo_stdx = { path = "../../crates/keydo_stdx" }
+tracing = "0.1.43"
+anyhow = "1.0.100"
+clap = { version = "4.5.53", features = ["derive"] }
+serde = { version = "1.0.228", features = ["derive"] }
+tokio = { version = "1.48.0", features = ["fs", "io-util", "rt"] }
+tempfile = "3.14.0"
+parking_lot = "0.12.5"
+ropey = "1.6.1"
+url = "2.5.7"

@@ -1,0 +1,39 @@
+use regex_cursor::engines::meta;
+use serde::Deserialize;
+
+fn deserialize_regex<'de, D>(deserializer: D) -> Result<Option<meta::Regex>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)?
+        .map(|buf| meta::Regex::new(&buf).map_err(serde::de::Error::custom))
+        .transpose()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Configuration {
+    #[serde(default)]
+    pub language: Vec<LanguageConfiguration>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct LanguageConfiguration {
+    pub language_id: String,
+    #[serde(default)]
+    pub grammar: Option<String>,
+    pub scope: String,
+    #[serde(default)]
+    pub file_types: Vec<FileType>,
+    #[serde(default)]
+    pub shebangs: Vec<String>,
+
+    #[serde(default, skip_serializing, deserialize_with = "deserialize_regex")]
+    pub injection_regex: Option<meta::Regex>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum FileType {
+    Extension(String),
+    Glob { glob: String },
+}

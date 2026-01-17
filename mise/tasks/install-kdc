@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Install the kdc CLI via cargo"
+
+set -euo pipefail
+
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
+cd "${REPO_ROOT}"
+
+cargo install --path crates/keydo_cli --bin kdc

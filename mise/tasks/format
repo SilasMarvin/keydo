@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+#MISE description="Format the workspace with nightly rustfmt (supports unstable options)"
+#MISE tools.rust="nightly"
+#USAGE flag "-c --check" help="Verify formatting without writing changes"
+
+set -euo pipefail
+
+CHECK=0
+EXTRA_ARGS=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --check|-c) CHECK=1; shift ;;
+    --) shift; EXTRA_ARGS+=("$@"); break ;;
+    *) EXTRA_ARGS+=("$1"); shift ;;
+  esac
+done
+
+REPO_ROOT="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
+cd "${REPO_ROOT}"
+
+run_fmt() {
+  local manifest_path="$1"
+  shift || true
+
+  local cmd=(cargo +nightly fmt --all)
+  if [[ -n "${manifest_path}" ]]; then
+    cmd+=(--manifest-path "${manifest_path}")
+  fi
+  cmd+=(-- --unstable-features)
+  if (( CHECK )); then
+    cmd+=(--check)
+  fi
+  if (( ${#EXTRA_ARGS[@]} )); then
+    cmd+=("${EXTRA_ARGS[@]}")
+  fi
+
+  echo "+ ${cmd[*]}" >&2
+  "${cmd[@]}"
+}
+
+# Workspace crates
+run_fmt ""
+
+# example_config (outside workspace)
+if [[ -f "example_config/Cargo.toml" ]]; then
+  run_fmt "example_config/Cargo.toml"
+fi
+
+# Plugins (outside workspace)
+if [[ -d "plugins" ]]; then
+  find plugins -maxdepth 2 -name Cargo.toml -print0 | while IFS= read -r -d '' manifest; do
+    run_fmt "${manifest}"
+  done
+fi

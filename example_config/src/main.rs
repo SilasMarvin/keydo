@@ -1,19 +1,140 @@
-use keydo::{Keydo, init_logging};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
+
+use keydo::Error;
+use keydo::Keydo;
+use keydo::LoggingConfig;
+use keydo_command_palette::CommandPalettePlugin;
+use keydo_core::command::CommandExt;
+use keydo_core::command::LaunchMode;
+use keydo_core::keymap::LayerId;
+use keydo_core::keymap::default_leader_sequence;
+use keydo_core::multiplexer::CommandTemplate;
+use keydo_core::multiplexer::MultiplexerConfig;
+use keydo_core::settings::EditorSettings;
+use keydo_core::settings::GlobalSettings;
+use keydo_core::settings::ThemeSettings;
+use keydo_core_actions::CoreActionsPlugin;
+use keydo_finder::FinderPlugin;
+use keydo_simple_movement::EditorNormal;
+use keydo_simple_movement::SimpleMovementFactory;
 use keydo_simple_movement::SimpleMovementPlugin;
+use keydo_simple_movement::actions::MoveCharPayload;
+use keydo_simple_movement::actions::MoveLineDownPayload;
+use keydo_simple_movement::actions::MoveLineUpPayload;
+use notification_toast::NotificationToastPlugin;
 use status_bar::StatusBarPlugin;
 
 #[tokio::main]
-async fn main() {
-    init_logging();
+async fn main() -> Result<(), Error> {
+    //////////////////////////////////////////////////////////
+    // Multiplexer Configuration
+    //////////////////////////////////////////////////////////
+    const ZELLIJ_FLOAT_ARGS: &[&str] = &[
+        "run", "-f", "-c", "--width", "90%", "--height", "90%", "--x", "5%", "--y", "5%", "--",
+        "bash", "-c", "{script}",
+    ];
+    const ZELLIJ_NEW_WINDOW_ARGS: &[&str] = &["run", "-c", "--", "bash", "-c", "{script}"];
+    let zellij_multiplexer = MultiplexerConfig::new(
+        CommandTemplate { program: "zellij", args: ZELLIJ_FLOAT_ARGS },
+        CommandTemplate { program: "zellij", args: ZELLIJ_NEW_WINDOW_ARGS },
+    )?;
 
-    let mut builder = Keydo::builder();
+    //////////////////////////////////////////////////////////
+    // Global Settings
+    //////////////////////////////////////////////////////////
+    let settings = GlobalSettings {
+        editor_movement: Arc::new(SimpleMovementFactory),
+        editor: EditorSettings::default(),
+        leader: default_leader_sequence(),
+        multiplexer: zellij_multiplexer,
+        theme: ThemeSettings::default(),
+    };
 
-    // Add plugins
-    let p = SimpleMovementPlugin::new();
-    builder.add_plugin(p);
+    //////////////////////////////////////////////////////////
+    // Editor + Plugins
+    //////////////////////////////////////////////////////////
+    let mut builder = Keydo::builder(settings, LoggingConfig::from_env());
+    builder.add_plugin(CoreActionsPlugin::new())?;
+
+    builder.add_plugin(SimpleMovementPlugin)?;
 
     let sb = StatusBarPlugin::new();
-    builder.add_plugin(sb);
+    builder.add_plugin(sb)?;
 
-    builder.build().run().await;
+    let toast = NotificationToastPlugin::new(Duration::from_secs(3), 3);
+    builder.add_plugin(toast)?;
+
+    let finder = FinderPlugin::new();
+    builder.add_plugin(finder)?;
+
+    let command_palette = CommandPalettePlugin::new();
+    builder.add_plugin(command_palette)?;
+
+    //////////////////////////////////////////////////////////
+    // Keymaps
+    //////////////////////////////////////////////////////////
+    let layer = builder.keymaps_mut().push_layer(LayerId::new("user.keymap"), 100);
+
+    //////////////////////////////////////////////////////////
+    // Keymaps: Editor UI
+    //////////////////////////////////////////////////////////
+    layer
+        .bind::<EditorNormal>()
+        .func(|ctx| {
+            let mut command = Command::new("yazi");
+            command.env("KEYDO_YAZI_CONTEXT", "picker");
+            command.run_in_pane(ctx, LaunchMode::Float)?;
+            Ok(())
+        })
+        .keys("Ctrl+e");
+
+    layer.bind::<EditorNormal>().func(|_ctx| std::panic!()).keys("Ctrl+d");
+
+    layer.bind::<EditorNormal>().action::<keydo_finder::OpenFinder>().keys("Ctrl+g");
+    layer.bind::<EditorNormal>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
+
+    //////////////////////////////////////////////////////////
+    // Keymaps: Movement
+    //////////////////////////////////////////////////////////
+    layer
+        .bind::<EditorNormal>()
+        .action_with_payload::<keydo_simple_movement::actions::MoveLineDown, MoveLineDownPayload>(
+            MoveLineDownPayload { count: 10 },
+        )
+        .keys("Ctrl+l");
+
+    //////////////////////////////////////////////////////////
+    // Keymaps: Arrow Keys
+    //////////////////////////////////////////////////////////
+    layer
+        .bind::<EditorNormal>()
+        .action_with_payload::<keydo_simple_movement::actions::MoveCharLeft, MoveCharPayload>(
+            MoveCharPayload { count: 1 },
+        )
+        .keys("Left");
+
+    layer
+        .bind::<EditorNormal>()
+        .action_with_payload::<keydo_simple_movement::actions::MoveCharRight, MoveCharPayload>(
+            MoveCharPayload { count: 1 },
+        )
+        .keys("Right");
+
+    layer
+        .bind::<EditorNormal>()
+        .action_with_payload::<keydo_simple_movement::actions::MoveLineUp, MoveLineUpPayload>(
+            MoveLineUpPayload { count: 1 },
+        )
+        .keys("Up");
+
+    layer
+        .bind::<EditorNormal>()
+        .action_with_payload::<keydo_simple_movement::actions::MoveLineDown, MoveLineDownPayload>(
+            MoveLineDownPayload { count: 1 },
+        )
+        .keys("Down");
+
+    builder.build().run().await
 }

@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -6,26 +5,37 @@ use std::sync::atomic::Ordering;
 
 use clap::Parser;
 use futures::StreamExt;
+use keydo_core::action::KeymapValidationError;
+use keydo_core::logging::ComponentFormatter;
+use keydo_core::logging::open_log_file;
+use keydo_core::multiplexer::MultiplexerError;
 use keydo_core::plugin::RunnablePlugin;
+use keydo_core::runtime::GlobalRuntime;
+use keydo_core::runtime::GlobalRuntimeError;
+use keydo_core::settings::GlobalSettings;
+use keydo_loader::config;
 use keydo_server_common::KeydoServer;
 use keydo_server_common::get_socket_path;
-use parking_lot::Mutex;
 use tarpc::serde_transport;
 use tarpc::server::Channel;
 use tarpc::tokio_util;
 use tokio::net::UnixListener;
 use tokio::sync::Notify;
 
-pub mod action;
 pub mod builder;
 mod server;
 
+use keydo_core::server::LoggingInfo;
+use keydo_core::server::ServerSnapshot;
 use snafu::prelude::*;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::FmtSubscriber;
+use tracing_subscriber::filter::Directive;
 
 use crate::builder::KeydoBuilder;
-use crate::server::KeydoServerImpl;
+use crate::server::KeydoServerHandle;
+use crate::server::runner::RunnerDispatchSink;
+use crate::server::runner::ServerRunner;
 
 #[derive(Debug, Snafu)]
 pub enum Error {
@@ -37,6 +47,24 @@ pub enum Error {
         path: PathBuf,
     },
 
+    #[snafu(display("Error setting up plugin: {plugin_name}"))]
+    PluginSetup {
+        #[snafu(implicit)]
+        location: snafu::Location,
+        #[snafu(source(from(anyhow::Error, anyhow::Error::into_boxed_dyn_error)))]
+        source: Box<dyn std::error::Error>,
+        plugin_name: String,
+    },
+
+    #[snafu(transparent)]
+    KeymapValidation { source: KeymapValidationError },
+
+    #[snafu(transparent)]
+    Multiplexer { source: MultiplexerError },
+
+    #[snafu(display("Failed to load theme '{name}'"))]
+    ThemeLoad { name: String, source: GlobalRuntimeError },
+
     #[snafu(whatever, display("{message}"))]
     Whatever {
         message: String,
@@ -47,15 +75,53 @@ pub enum Error {
 
 pub type KeydoResult<T> = Result<T, Error>;
 
-pub fn init_logging() {
-    let builder = FmtSubscriber::builder().with_env_filter(EnvFilter::from_env("KEYDO_LOG"));
+#[derive(Debug, Clone)]
+pub struct LoggingConfig {
+    pub path: PathBuf,
+    pub filter: String,
+}
 
-    // TODO: Get the log file
-    let file = fs::File::create("log.txt").unwrap();
-    let builder = builder.with_writer(file);
+impl LoggingConfig {
+    pub fn from_env() -> Self {
+        let filter = std::env::var("KEYDO_LOG").unwrap_or_else(|_| "info".to_string());
+        let path = std::env::var("KEYDO_LOG_PATH")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| config::default_log_path());
+        Self { path, filter }
+    }
 
-    if let Err(e) = builder.try_init() {
-        eprintln!("Failed to install global tracing subscriber: {e:?}");
+    pub fn install(&self) -> LoggingInfo {
+        let (mut filter, used_filter) = match EnvFilter::try_new(&self.filter) {
+            Ok(filter) => (filter, self.filter.clone()),
+            Err(err) => {
+                eprintln!(
+                    "Invalid KEYDO_LOG filter {:?}: {err:?}. Falling back to info.",
+                    self.filter
+                );
+                (EnvFilter::new("info"), "info".to_string())
+            }
+        };
+        let tarpc_directive: Directive = "tarpc=warn".parse().expect("valid tarpc directive");
+        let tantivy_directive: Directive = "tantivy=warn".parse().expect("valid tantivy directive");
+        filter = filter.add_directive(tarpc_directive).add_directive(tantivy_directive);
+        let builder = FmtSubscriber::builder()
+            .with_env_filter(filter)
+            .with_ansi(false)
+            .event_format(ComponentFormatter::new("server"));
+
+        match open_log_file(&self.path) {
+            Ok(file) => {
+                let builder = builder.with_writer(file);
+                if let Err(err) = builder.try_init() {
+                    eprintln!("Failed to install global tracing subscriber: {err:?}");
+                }
+            }
+            Err(err) => {
+                eprintln!("Failed to open log file {:?}: {err:?}", self.path);
+            }
+        }
+
+        LoggingInfo::new(self.path.clone(), used_filter)
     }
 }
 
@@ -82,7 +148,7 @@ impl Drop for ConnectionGuard {
 
         // If the count was 1, it is now 0. It's time to shut down.
         if previous_count == 1 {
-            println!("Last client disconnected. Shutting down.");
+            tracing::debug!("Last client disconnected. Shutting down.");
             self.state.shutdown_notify.notify_waiters();
         }
     }
@@ -90,20 +156,38 @@ impl Drop for ConnectionGuard {
 
 pub struct Keydo {
     plugins: Vec<Box<dyn RunnablePlugin>>,
+    settings: Arc<GlobalSettings>,
+    actions: Arc<keydo_core::action::ActionRegistry>,
+    keymaps: Arc<keydo_core::keymap::KeymapRegistry>,
+    logging: LoggingInfo,
 }
 
 impl Keydo {
-    pub fn builder() -> KeydoBuilder {
-        KeydoBuilder::default()
+    pub fn builder(settings: GlobalSettings, logging: LoggingConfig) -> KeydoBuilder {
+        KeydoBuilder::new(settings, logging)
     }
 
-    pub async fn run(self) {
-        tracing::error!("RUNNING");
-
+    pub async fn run(self) -> Result<(), Error> {
         let args = Args::parse();
 
-        let plugins = Arc::new(Mutex::new(self.plugins));
-        let keydo_server = KeydoServerImpl::new(plugins);
+        self.actions.validate_keymaps(&self.keymaps)?;
+
+        let (runner_tx, runner_rx) = tokio::sync::mpsc::unbounded_channel();
+        let dispatch_sink = std::sync::Arc::new(RunnerDispatchSink::new(runner_tx.clone()));
+        let runtime = Arc::new(
+            GlobalRuntime::new(self.settings.as_ref())
+                .context(ThemeLoadSnafu { name: self.settings.theme.name.clone() })?,
+        );
+        let runner = ServerRunner::new(
+            self.plugins,
+            self.settings,
+            self.actions,
+            self.keymaps,
+            ServerSnapshot::new(args.server, self.logging),
+            dispatch_sink,
+            runtime,
+        );
+        tokio::spawn(runner.run(runner_rx));
 
         let connection_guard_state = Arc::new(ConnectionGuardState {
             shutdown_notify: Notify::new(),
@@ -123,15 +207,17 @@ impl Keydo {
                     connection_guard_state.count.fetch_add(1, Ordering::SeqCst);
                     let state_clone = connection_guard_state.clone();
 
-                    // We intentionally create a new local_state instance
-                    let local_keydo_server = keydo_server.clone_with_new_local_state();
+
+                    let local_keydo_server = KeydoServerHandle::new(runner_tx.clone());
 
                     tokio::spawn(async move {
                         let _guard = ConnectionGuard { state: state_clone };
 
                         let codec_builder = tokio_util::codec::LengthDelimitedCodec::builder();
-                        let server_transport =
-                            serde_transport::new(codec_builder.new_framed(stream), tokio_serde::formats::Json::default());
+                        let server_transport = serde_transport::new(
+                            codec_builder.new_framed(stream),
+                            tokio_serde::formats::MessagePack::default(),
+                        );
 
                         let server = tarpc::server::BaseChannel::with_defaults(server_transport);
 
@@ -149,5 +235,7 @@ impl Keydo {
                 }
             }
         }
+
+        Ok(())
     }
 }
