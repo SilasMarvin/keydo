@@ -362,6 +362,10 @@ impl ActionRegistry {
         self.actions.get(id)
     }
 
+    pub fn actions(&self) -> impl Iterator<Item = &RegisteredAction> {
+        self.actions.values()
+    }
+
     pub fn find_id(&self, id: &str) -> Option<ActionId> {
         self.actions.get(id).map(|a| a.id)
     }

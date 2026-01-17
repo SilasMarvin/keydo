@@ -193,7 +193,7 @@ impl WindowOps for ImmediateWindowOps<'_> {
         let widget_id = rand::random();
         let mode = crate::mode::ModeId::new(M::ID);
         let entry = FocusEntry::new(Box::new(widget), mode);
-        self.window.set_main_widget(widget_id, crate::tui::widget::DockedEntry::Focus(entry));
+        self.window.set_main_widget(widget_id, entry);
         FocusHandle::new(widget_id)
     }
 
@@ -214,7 +214,9 @@ impl WindowOps for ImmediateWindowOps<'_> {
 
     fn set_active_buffer(&mut self, buffer_id: BufferId) {
         if let Some(buffer) = self.buffers.get(&buffer_id).cloned() {
-            let _ = self.window.set_active_buffer(buffer, &self.dispatch, self.settings);
+            if let Err(e) = self.window.set_active_buffer(buffer, &self.dispatch, self.settings) {
+                tracing::error!("Error setting active buffer on window: {e:?}");
+            }
         }
     }
 
@@ -322,41 +324,36 @@ impl WindowOps for StagedWindowOps<'_> {
     where
         M::Widget: Focusable,
     {
+        // TODO: We should probably update the main focused widget in the snapshot?
         let widget_id = rand::random();
-        self.snapshot.main_widget = None;
         let mode = crate::mode::ModeId::new(M::ID);
         let entry = FocusEntry::new(Box::new(widget), mode);
         FocusHandle::new(
-            self.stage_with_id(widget_id, WindowCommand::SetMainFocus { widget_id, widget: entry }),
+            self.stage_with_id(widget_id, WindowCommand::SetMain { widget_id, widget: entry }),
         )
     }
 
     fn remove_widget(&mut self, widget_id: WidgetId) {
-        if self.snapshot.main_widget.as_ref().is_some_and(|widget| widget.id == widget_id) {
-            self.snapshot.main_widget = None;
-        }
+        // TODO: We should probably update the focused widget if they removed the currently active
+        // focused widget
         self.commands.push(WindowCommand::RemoveWidget { widget_id });
-        if self.snapshot.focused_widget.as_ref().is_some_and(|widget| widget.id == widget_id) {
-            // Let Window::remove_widget restore focus from the stack; don't clear it here.
-            self.snapshot.focused_widget = None;
-        }
     }
 
     fn set_focus<M: crate::mode::Mode>(
         &mut self,
         handle: FocusHandle<M::Widget>,
     ) -> Result<(), WindowError> {
-        self.snapshot.focused_widget = Some(ActiveWidget {
+        self.snapshot.focused_widget = ActiveWidget {
             id: handle.id(),
             widget_type: TypeId::of::<M::Widget>(),
             mode: crate::mode::ModeId::new(M::ID),
-        });
+        };
         self.commands.push(WindowCommand::SetFocus { widget_id: handle.id() });
         Ok(())
     }
 
     fn clear_focus(&mut self) {
-        self.snapshot.focused_widget = None;
+        // TODO: We should try and update the snapshots current focus
         self.commands.push(WindowCommand::ClearFocus);
     }
 

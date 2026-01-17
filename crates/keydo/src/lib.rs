@@ -103,7 +103,12 @@ impl LoggingConfig {
         };
         let tarpc_directive: Directive = "tarpc=warn".parse().expect("valid tarpc directive");
         let tantivy_directive: Directive = "tantivy=warn".parse().expect("valid tantivy directive");
-        filter = filter.add_directive(tarpc_directive).add_directive(tantivy_directive);
+        let regex_cursor_directive: Directive =
+            "regex_cursor=warn".parse().expect("valid regex_cursor directive");
+        filter = filter
+            .add_directive(tarpc_directive)
+            .add_directive(tantivy_directive)
+            .add_directive(regex_cursor_directive);
         let builder = FmtSubscriber::builder()
             .with_env_filter(filter)
             .with_ansi(false)

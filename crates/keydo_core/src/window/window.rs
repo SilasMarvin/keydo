@@ -12,7 +12,6 @@ use ratatui::layout::Layout;
 use ratatui::layout::Position;
 use ratatui::layout::Rect;
 use ratatui::widgets::Clear;
-use ratatui::widgets::Paragraph;
 use ratatui::widgets::Widget;
 use snafu::Location;
 use snafu::OptionExt;
@@ -34,7 +33,6 @@ use crate::settings::GlobalSettings;
 use crate::term::InputResult;
 use crate::term::TerminalEvent;
 use crate::term::TerminalInput;
-use crate::tui::widget::CurrentWidget;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::DockedEntry;
 use crate::tui::widget::DockedWidget;
@@ -63,6 +61,12 @@ pub type WindowId = u64;
 pub enum WindowError {
     #[snafu(display("No focused widget"))]
     NoFocusedWidget {
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("No main widget"))]
+    NoMainWidget {
         #[snafu(implicit)]
         location: Location,
     },
@@ -213,13 +217,17 @@ pub struct Window {
     pub listeners: AHashMap<TypeId, Vec<(WidgetId, TypeId, Box<dyn RunnableEventListener>)>>,
     pub docked_widgets: IndexMap<WidgetId, DockedWidget, RandomState>,
     pub floating_widgets: IndexMap<WidgetId, FloatingWidget, RandomState>,
-    pub main_widget: Option<(WidgetId, DockedEntry)>,
-    pub focus_stack: Vec<WidgetId>,
+    pub main_widget: (WidgetId, FocusEntry),
+    pub focus_stack: Vec<WidgetId>, // Make this a non-empty vec
     pub widget_rects: IndexMap<WidgetId, Rect, RandomState>,
 }
 
 impl Window {
     pub fn new(width: u16, height: u16) -> Self {
+        // TODO: Add a default splash screen widget that is focusable here
+        //
+        // Make window take it in I think? make it configurable in global settings maybe? I'm not
+        // sure yet?
         Self {
             id: rand::random(),
             width,
@@ -228,7 +236,7 @@ impl Window {
             listeners: AHashMap::default(),
             docked_widgets: IndexMap::default(),
             floating_widgets: IndexMap::default(),
-            main_widget: None,
+            main_widget: todo!(),
             focus_stack: Vec::new(),
             widget_rects: IndexMap::default(),
         }
@@ -307,13 +315,11 @@ impl Window {
                             &mut ctx,
                         )
                         .context(ListenerSnafu)?;
-                } else if let Some((main_widget_id, main_widget)) = &mut self.main_widget
-                    && main_widget_id == widget_id
-                {
-                    let widget_type = main_widget.widget_type_id();
+                } else if self.main_widget_id() == *widget_id {
+                    let widget_type = self.main_widget_info().widget_type;
                     listener
                         .handle_event(
-                            main_widget.as_any_mut(),
+                            self.main_widget.1.as_any_mut(),
                             widget_type,
                             event.event_type,
                             &*event.payload,
@@ -361,11 +367,8 @@ impl Window {
                 WindowCommand::AddFloatingFocus { widget_id, widget, z_index } => {
                     self.add_floating_widget_with_id(widget_id, widget.into(), z_index);
                 }
-                WindowCommand::SetMainRender { widget_id, widget } => {
-                    self.set_main_widget(widget_id, DockedEntry::Render(widget));
-                }
-                WindowCommand::SetMainFocus { widget_id, widget } => {
-                    self.set_main_widget(widget_id, DockedEntry::Focus(widget));
+                WindowCommand::SetMain { widget_id, widget } => {
+                    self.set_main_widget(widget_id, widget);
                 }
                 WindowCommand::RemoveWidget { widget_id } => {
                     self.remove_widget(widget_id);
@@ -431,6 +434,9 @@ impl Window {
         widget_id
     }
 
+    /// Remove a widget
+    ///
+    /// You can't remove the main widget, you can only replace it
     pub fn remove_widget(&mut self, widget_id: WidgetId) -> bool {
         let was_focused = self.focus_stack.last().copied() == Some(widget_id);
         if was_focused {
@@ -440,13 +446,10 @@ impl Window {
                 entry.widget_mut().on_blur();
             }
         }
+
         let removed = self.docked_widgets.shift_remove(&widget_id).is_some()
-            || self.floating_widgets.shift_remove(&widget_id).is_some()
-            || self.main_widget.as_ref().is_some_and(|(id, _)| id == &widget_id) && {
-                self.main_widget = None;
-                self.active_buffer_id = None;
-                true
-            };
+            || self.floating_widgets.shift_remove(&widget_id).is_some();
+
         if removed {
             tracing::debug!("remove_widget: removed widget {widget_id:?}");
             self.focus_stack.retain(|id| *id != widget_id);
@@ -469,18 +472,6 @@ impl Window {
         self.floating_widgets.get_mut(&widget_id)
     }
 
-    pub fn get_docked_entry<'a>(&'a self, widget_id: WidgetId) -> Option<&'a DockedEntry> {
-        if let Some(docked_widget) = self.docked_widgets.get(&widget_id) {
-            Some(&docked_widget.widget)
-        } else if let Some((main_widget_id, main_widget)) = &self.main_widget
-            && *main_widget_id == widget_id
-        {
-            Some(main_widget)
-        } else {
-            None
-        }
-    }
-
     pub fn get_focus_entry_mut<'a>(&'a mut self, widget_id: WidgetId) -> Option<FocusEntryMut<'a>> {
         if let Some(docked_widget) = self.docked_widgets.get_mut(&widget_id) {
             if let Some(entry) = docked_widget.widget.as_focus_mut() {
@@ -494,12 +485,8 @@ impl Window {
             }
         }
 
-        if let Some((main_widget_id, main_widget)) = &mut self.main_widget
-            && *main_widget_id == widget_id
-        {
-            if let Some(entry) = main_widget.as_focus_mut() {
-                return Some(entry);
-            }
+        if self.main_widget.0 == widget_id {
+            return Some(FocusEntryMut::Standard(&mut self.main_widget.1));
         }
 
         None
@@ -518,24 +505,29 @@ impl Window {
             }
         }
 
-        if let Some((main_widget_id, main_widget)) = &self.main_widget
-            && *main_widget_id == widget_id
-        {
-            if let Some(entry) = main_widget.as_focus() {
-                return Some(entry);
-            }
+        if self.main_widget.0 == widget_id {
+            return Some(FocusEntryRef::Standard(&self.main_widget.1));
         }
 
         None
     }
 
-    pub fn main_widget_id(&self) -> Option<WidgetId> {
-        self.main_widget.as_ref().map(|(id, _)| *id)
+    pub fn main_widget_id(&self) -> WidgetId {
+        self.main_widget.0
     }
 
-    pub fn focused_widget(&self) -> Result<ActiveWidget, WindowError> {
-        let widget_id = self.focus_stack.last().copied().context(NoFocusedWidgetSnafu)?;
-        self.active_widget(widget_id)
+    pub fn main_widget_info(&self) -> ActiveWidget {
+        let (id, focus_entry) = &self.main_widget;
+        ActiveWidget {
+            id: *id,
+            widget_type: focus_entry.widget_type,
+            mode: focus_entry.modes.current(),
+        }
+    }
+
+    pub fn focused_widget(&self) -> ActiveWidget {
+        let widget_id = self.focus_stack.last().copied().expect("No active widget");
+        self.active_widget(widget_id).expect("Failed to get current active widget")
     }
 
     pub fn focus_stack_most_recent(&self) -> Result<ActiveWidget, WindowError> {
@@ -570,16 +562,16 @@ impl Window {
         let movement = settings.editor_movement.create();
         let editor_mode = settings.editor_movement.default_mode();
         let entry = FocusEntry::new(Box::new(Editor::new(buffer, movement)), editor_mode);
-        self.main_widget = Some((widget_id, DockedEntry::Focus(entry)));
+        self.main_widget = (widget_id, entry);
         self.set_focus_existing(widget_id)?;
 
         dispatch.dispatch_event::<ChangedActiveBuffer>(buffer_id);
         Ok(())
     }
 
-    pub fn set_main_widget(&mut self, widget_id: WidgetId, widget: DockedEntry) {
+    pub fn set_main_widget(&mut self, widget_id: WidgetId, widget: FocusEntry) {
         self.active_buffer_id = None;
-        self.main_widget = Some((widget_id, widget));
+        self.main_widget = (widget_id, widget);
     }
 
     pub fn set_focus<M: crate::mode::Mode>(
@@ -723,9 +715,9 @@ impl Window {
 
     pub fn render(
         &mut self,
+        render_ctx: &RenderContext,
         buffer: &mut ratatui::buffer::Buffer,
         area: Rect,
-        render_ctx: &mut RenderContext,
     ) -> Option<CursorRenderInfo> {
         let mut remaining_area = area;
         self.widget_rects.clear();
@@ -778,7 +770,6 @@ impl Window {
             match widget {
                 DockedEntry::Render(entry) => {
                     let info = WidgetRenderInfo { id, widget_type: entry.widget_type };
-                    render_ctx.set_current_widget(CurrentWidget::Render(info));
                     entry.widget.render(rect, buffer, render_ctx);
                 }
                 DockedEntry::Focus(entry) => {
@@ -786,38 +777,19 @@ impl Window {
                         tracing::error!("Skipping render for widget {id:?}: missing focus info");
                         continue;
                     };
-                    render_ctx.set_current_widget(CurrentWidget::Focus(active));
                     entry.widget.render(rect, buffer, render_ctx);
                 }
             }
             self.widget_rects.insert(id, rect);
         }
 
-        if let Some(main_id) = self.main_widget.as_ref().map(|(id, _)| *id) {
-            let main_active = self.active_widget(main_id).ok();
-            if let Some((id, main_widget)) = &mut self.main_widget {
-                match main_widget {
-                    DockedEntry::Render(entry) => {
-                        let info = WidgetRenderInfo { id: *id, widget_type: entry.widget_type };
-                        render_ctx.set_current_widget(CurrentWidget::Render(info));
-                        entry.widget.render(remaining_area, buffer, render_ctx);
-                    }
-                    DockedEntry::Focus(entry) => {
-                        let Some(active) = main_active else {
-                            tracing::error!(
-                                "Skipping render for main widget {main_id:?}: missing focus info"
-                            );
-                            return None;
-                        };
-                        render_ctx.set_current_widget(CurrentWidget::Focus(active));
-                        entry.widget.render(remaining_area, buffer, render_ctx);
-                    }
-                }
-                self.widget_rects.insert(*id, remaining_area);
-            }
-        } else {
-            Paragraph::new("TEST").centered().render(remaining_area, buffer);
-        }
+        let info = ActiveWidget {
+            id: self.main_widget_id(),
+            widget_type: self.main_widget.1.widget_type,
+            mode: self.main_widget.1.modes.current(),
+        };
+        self.main_widget.1.widget.render(remaining_area, buffer, render_ctx);
+        self.widget_rects.insert(self.main_widget_id(), remaining_area);
 
         let mut floating_ids: Vec<(WidgetId, u8)> =
             self.floating_widgets.iter().map(|(id, fw)| (*id, fw.z_index)).collect();
@@ -834,7 +806,6 @@ impl Window {
             match &mut fw.widget {
                 FloatingEntry::Render(entry) => {
                     let info = WidgetRenderInfo { id, widget_type: entry.widget_type };
-                    render_ctx.set_current_widget(CurrentWidget::Render(info));
                     entry.widget.render(rect, buffer, render_ctx);
                 }
                 FloatingEntry::Focus(entry) => {
@@ -844,7 +815,6 @@ impl Window {
                         );
                         continue;
                     };
-                    render_ctx.set_current_widget(CurrentWidget::Focus(active));
                     entry.widget.render(rect, buffer, render_ctx);
                 }
             }
@@ -867,6 +837,14 @@ impl Window {
                 blink: cursor.blink,
             },
         })
+    }
+
+    pub fn get_active_mode(&self) -> ModeId {
+        let id = self.focus_stack.last().expect("Focus stack cannot be empty");
+        self.get_focus_entry(*id)
+            .expect("Focus entry missing for currently focused item")
+            .modes()
+            .current()
     }
 }
 

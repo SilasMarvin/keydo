@@ -86,13 +86,6 @@ enum RunnerError {
         location: Location,
     },
 
-    #[snafu(display("Main widget not set for action {action:?}"))]
-    MissingMainWidget {
-        action: ActionId,
-        #[snafu(implicit)]
-        location: Location,
-    },
-
     #[snafu(display(
         "Widget action {action:?} invoked in wrong context (mode {mode:?}, widget {widget_type:?})"
     ))]
@@ -470,15 +463,7 @@ impl ServerRunner {
             let window_state =
                 self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
 
-            let active = match window_state.window.focused_widget() {
-                Ok(active) => active,
-                Err(err) => {
-                    tracing::error!("No focused widget while handling term event: {err:#}");
-                    dispatch.dispatch_event::<TerminalEvent>(term_event);
-                    return Ok(());
-                }
-            };
-
+            let active = window_state.window.focused_widget();
             let trie = self.keymaps.build_trie_for_mode(active.widget_type, &active.mode);
 
             window_state.pending_keys.push(chord);
@@ -653,13 +638,10 @@ impl ServerRunner {
                     .context(MissingDispatchSnafu { action: invocation.action })?;
                 let target = match widget_dispatch {
                     keydo_core::action::WidgetDispatch::Focused => {
-                        window_state.window.focused_widget().context(WindowSnafu)?
+                        window_state.window.focused_widget()
                     }
                     keydo_core::action::WidgetDispatch::Main => {
-                        let id = window_state
-                            .window
-                            .main_widget_id()
-                            .context(MissingMainWidgetSnafu { action: invocation.action })?;
+                        let id = window_state.window.main_widget_id();
                         window_state.window.active_widget(id).context(WindowSnafu)?
                     }
                     keydo_core::action::WidgetDispatch::FocusStackMostRecent => {
@@ -745,32 +727,10 @@ impl ServerRunner {
         let mut buffer = ratatui::buffer::Buffer::empty(area);
 
         let snapshot = WindowSnapshot::new(&window_state.window);
-        let initial_focus = snapshot
-            .focused_widget
-            .or(snapshot.main_widget)
-            .or_else(|| {
-                window_state
-                    .window
-                    .focus_stack
-                    .last()
-                    .copied()
-                    .and_then(|id| window_state.window.active_widget(id).ok())
-            })
-            .unwrap_or_else(|| ActiveWidget {
-                id: 0,
-                widget_type: std::any::TypeId::of::<()>(),
-                mode: ModeId::new("core.unknown"),
-            });
-        let mut render_ctx = RenderContext::new(
-            &self.buffers,
-            snapshot,
-            self.settings.as_ref(),
-            &self.runtime,
-            CurrentWidget::Focus(initial_focus),
-        );
-        let cursor = window_state.window.render(&mut buffer, area, &mut render_ctx);
+        let render_ctx = RenderContext::new(&self.buffers, snapshot, &self.settings, &self.runtime);
+        let cursor = window_state.window.render(&render_ctx, &mut buffer, area);
 
-        Ok((buffer, cursor, initial_focus.mode))
+        Ok((buffer, cursor, window_state.window.get_active_mode()))
     }
 
     async fn push_render(&mut self, window_id: WindowId) -> Result<(), RunnerError> {

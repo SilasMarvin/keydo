@@ -5,4 +5,4 @@
 5. Unify everything as config not settings -- and figure out where configs should all live syntax/... is a mess
 6. Remove the search_dirs option for ThemeSettings
 7. Put the loader's gramamr compilation behind a FF and avoid including all dependencies for it for keydo itself
-8. Overhaul KDC cli command formats
+8. Overhaul KDC cli command formats they shouldn't have to run: `keydo run ...`

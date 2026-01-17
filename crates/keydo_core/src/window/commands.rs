@@ -34,11 +34,7 @@ pub enum WindowCommand {
         widget: FloatingFocusEntry,
         z_index: u8,
     },
-    SetMainRender {
-        widget_id: WidgetId,
-        widget: RenderEntry,
-    },
-    SetMainFocus {
+    SetMain {
         widget_id: WidgetId,
         widget: FocusEntry,
     },

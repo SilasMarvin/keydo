@@ -82,7 +82,7 @@ impl Renderable for Editor {
 impl Focusable for Editor {
     fn cursor(&self, area: Rect, ctx: &RenderContext) -> Option<Cursor> {
         let position = self.document.cursor_position(area, ctx.settings())?;
-        let active = ctx.active_widget().expect("focusable render context missing active widget");
+        let active = ctx.focused_widget();
         let style = self.movement.cursor_style(&active.mode);
 
         Some(Cursor::new(position).style(style))

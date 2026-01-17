@@ -124,20 +124,18 @@ pub enum CurrentWidget {
 pub struct RenderContext<'a> {
     pub buffers: &'a BufferMap,
     pub snapshot: WindowSnapshot,
-    pub settings: &'a GlobalSettings,
+    pub settings: &'a Arc<GlobalSettings>,
     pub runtime: &'a Arc<GlobalRuntime>,
-    current_widget: CurrentWidget,
 }
 
 impl<'a> RenderContext<'a> {
     pub fn new(
         buffers: &'a BufferMap,
         snapshot: WindowSnapshot,
-        settings: &'a GlobalSettings,
+        settings: &'a Arc<GlobalSettings>,
         runtime: &'a Arc<GlobalRuntime>,
-        current_widget: CurrentWidget,
     ) -> Self {
-        Self { buffers, snapshot, settings, runtime, current_widget }
+        Self { buffers, snapshot, settings, runtime }
     }
 
     pub fn buffers(&self) -> &BufferMap {
@@ -148,32 +146,16 @@ impl<'a> RenderContext<'a> {
         &self.snapshot
     }
 
-    pub fn settings(&self) -> &GlobalSettings {
+    pub fn settings(&self) -> &Arc<GlobalSettings> {
         self.settings
     }
 
-    pub fn runtime(&self) -> &GlobalRuntime {
-        self.runtime.as_ref()
+    pub fn runtime(&self) -> &Arc<GlobalRuntime> {
+        self.runtime
     }
 
-    pub fn current_widget(&self) -> WidgetRenderInfo {
-        match self.current_widget {
-            CurrentWidget::Render(info) => info,
-            CurrentWidget::Focus(active) => {
-                WidgetRenderInfo { id: active.id, widget_type: active.widget_type }
-            }
-        }
-    }
-
-    pub fn active_widget(&self) -> Option<ActiveWidget> {
-        match self.current_widget {
-            CurrentWidget::Focus(active) => Some(active),
-            CurrentWidget::Render(_) => None,
-        }
-    }
-
-    pub(crate) fn set_current_widget(&mut self, widget: CurrentWidget) {
-        self.current_widget = widget;
+    pub fn focused_widget(&self) -> &ActiveWidget {
+        &self.snapshot.focused_widget
     }
 }
 
@@ -231,6 +213,14 @@ impl FocusEntry {
     pub fn new(widget: Box<dyn Focusable>, mode: ModeId) -> Self {
         let widget_type = widget.as_any().type_id();
         Self { widget, widget_type, modes: NonEmptyModeStack::new(mode) }
+    }
+
+    pub fn as_any(&self) -> &dyn Any {
+        self.widget.as_any()
+    }
+
+    pub fn as_any_mut(&mut self) -> &mut dyn Any {
+        self.widget.as_any_mut()
     }
 }
 
