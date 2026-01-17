@@ -1638,6 +1638,7 @@ dependencies = [
  "keydo_core_actions",
  "keydo_finder",
  "keydo_simple_movement",
+ "notification-toast",
  "status-bar",
  "tokio",
  "tracing",
@@ -1871,6 +1872,15 @@ checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
 dependencies = [
  "memchr",
  "minimal-lexical",
+]
+
+[[package]]
+name = "notification-toast"
+version = "0.0.1"
+dependencies = [
+ "keydo",
+ "keydo_core",
+ "ratatui",
 ]
 
 [[package]]

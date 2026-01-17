@@ -15,6 +15,7 @@ pub mod logging;
 pub mod mode;
 pub mod movement;
 pub mod multiplexer;
+pub mod notification;
 pub mod plugin;
 pub mod position;
 pub mod runtime;

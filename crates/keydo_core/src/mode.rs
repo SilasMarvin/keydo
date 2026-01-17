@@ -1,4 +1,4 @@
-use crate::tui::widget::FocusWidget;
+use crate::tui::widget::Focusable;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ModeId(pub &'static str);
@@ -24,7 +24,7 @@ pub trait Mode: Send + Sync + 'static {
     const ID: &'static str;
     const TITLE: &'static str;
     const DESCRIPTION: &'static str;
-    type Widget: FocusWidget;
+    type Widget: Focusable;
 }
 
 #[derive(Debug, Clone)]

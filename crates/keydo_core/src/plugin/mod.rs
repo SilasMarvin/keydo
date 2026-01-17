@@ -5,9 +5,14 @@ use std::any::TypeId;
 use std::marker::PhantomData;
 
 use ahash::HashMap;
+use snafu::Location;
+use snafu::ResultExt;
+use snafu::Snafu;
+use snafu::location;
 
 use crate::action::ActionId;
 use crate::action::ActionRegistryBuilder;
+use crate::action::ActionRegistryError;
 use crate::action::KeydoAction;
 use crate::action::PluginTargetOf;
 use crate::event::KeydoEvent;
@@ -24,6 +29,51 @@ inventory::collect!(PluginActionRegistration);
 pub use inventory as __inventory;
 
 pub type PluginResult = anyhow::Result<()>;
+
+#[derive(Debug, Snafu)]
+#[snafu(visibility(pub))]
+pub enum PluginDispatchError {
+    #[snafu(display("Failed to register plugin action"))]
+    ActionRegistry {
+        #[snafu(implicit)]
+        location: Location,
+        source: ActionRegistryError,
+    },
+
+    #[snafu(display("Duplicate action handler for {action_id:?}"))]
+    DuplicateActionHandler {
+        #[snafu(implicit)]
+        location: Location,
+        action_id: ActionId,
+    },
+
+    #[snafu(display(
+        "Action payload type mismatch for {action_id:?}: expected {expected:?}, got {actual:?}"
+    ))]
+    ActionPayloadMismatch {
+        #[snafu(implicit)]
+        location: Location,
+        action_id: ActionId,
+        expected: TypeId,
+        actual: TypeId,
+    },
+
+    #[snafu(display("Plugin event handler failed for event {event_type:?}"))]
+    EventHandlerFailed {
+        #[snafu(implicit)]
+        location: Location,
+        event_type: TypeId,
+        source: anyhow::Error,
+    },
+
+    #[snafu(display("Plugin action handler failed for action {action_id:?}"))]
+    ActionHandlerFailed {
+        #[snafu(implicit)]
+        location: Location,
+        action_id: ActionId,
+        source: anyhow::Error,
+    },
+}
 
 /// The core trait that all Plugins must implement.
 pub trait Plugin: Sized + Send + Sync + 'static {
@@ -71,7 +121,7 @@ pub struct PluginRegistrar<'a, P> {
                         &mut P,
                         &(dyn Any + Send + Sync),
                         &mut PluginExecutionContext,
-                    ) -> PluginResult
+                    ) -> Result<(), PluginDispatchError>
                     + Send
                     + Sync,
             >,
@@ -86,7 +136,7 @@ pub struct PluginRegistrar<'a, P> {
                         &mut P,
                         &(dyn Any + Send + Sync),
                         &mut PluginExecutionContext,
-                    ) -> PluginResult
+                    ) -> Result<(), PluginDispatchError>
                     + Send
                     + Sync,
             >,
@@ -167,7 +217,13 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
                   any_payload: &(dyn Any + Send + Sync),
                   ctx: &mut PluginExecutionContext| {
                 if let Some(payload) = any_payload.downcast_ref::<E::Payload>() {
-                    handler.call(plugin, payload, ctx)
+                    handler.call(plugin, payload, ctx).map_err(|source| {
+                        PluginDispatchError::EventHandlerFailed {
+                            event_type,
+                            source,
+                            location: location!(),
+                        }
+                    })
                 } else {
                     tracing::error!("Payload type mismatch for event {:?}", event_type);
                     Ok(())
@@ -184,23 +240,50 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         A::Target: PluginTargetOf,
         H: ActionHandler<P, A, M> + 'static,
     {
-        self.actions.register_plugin_action::<A>()?;
+        self.register_typed_action_internal::<A, H, M>(handler).map_err(|err| err.into())
+    }
 
+    fn register_typed_action_internal<A, H, M>(
+        &mut self,
+        handler: H,
+    ) -> Result<(), PluginDispatchError>
+    where
+        A: KeydoAction,
+        A::Target: PluginTargetOf,
+        H: ActionHandler<P, A, M> + 'static,
+    {
+        self.actions.register_plugin_action::<A>().context(ActionRegistrySnafu)?;
+
+        let action_id = ActionId::new(A::ID);
         let params_type = std::any::TypeId::of::<A::Params>();
         let trampoline = Box::new(
             move |plugin: &mut P,
                   payload: &(dyn Any + Send + Sync),
                   ctx: &mut PluginExecutionContext| {
                 let Some(payload) = payload.downcast_ref::<A::Params>() else {
-                    return Err(anyhow::anyhow!("Action payload type mismatch for {}", A::ID));
+                    return Err(PluginDispatchError::ActionPayloadMismatch {
+                        action_id,
+                        expected: params_type,
+                        actual: payload.type_id(),
+                        location: location!(),
+                    });
                 };
-                handler.call(plugin, payload, ctx)
+                handler.call(plugin, payload, ctx).map_err(|source| {
+                    PluginDispatchError::ActionHandlerFailed {
+                        action_id,
+                        source,
+                        location: location!(),
+                    }
+                })
             },
         );
 
-        let prev = self.action_handlers.insert(ActionId::new(A::ID), (params_type, trampoline));
+        let prev = self.action_handlers.insert(action_id, (params_type, trampoline));
         if prev.is_some() {
-            return Err(anyhow::anyhow!("Duplicate action handler for {}", A::ID));
+            return Err(PluginDispatchError::DuplicateActionHandler {
+                action_id,
+                location: location!(),
+            });
         }
         Ok(())
     }
@@ -372,14 +455,14 @@ pub trait RunnablePlugin: Send + Sync + 'static {
         event_type: TypeId,
         payload: &(dyn Any + Send + Sync),
         ctx: &mut PluginExecutionContext,
-    ) -> PluginResult;
+    ) -> Result<(), PluginDispatchError>;
 
     fn handle_action(
         &mut self,
         action_id: &ActionId,
         payload: &(dyn Any + Send + Sync),
         ctx: &mut PluginExecutionContext,
-    ) -> anyhow::Result<bool>;
+    ) -> Result<bool, PluginDispatchError>;
 }
 
 /// Wraps a concrete plugin instance and its listeners.
@@ -394,7 +477,7 @@ pub struct PluginWrapper<P: Plugin> {
                         &mut P,
                         &(dyn Any + Send + Sync),
                         &mut PluginExecutionContext,
-                    ) -> PluginResult
+                    ) -> Result<(), PluginDispatchError>
                     + Send
                     + Sync,
             >,
@@ -409,7 +492,7 @@ pub struct PluginWrapper<P: Plugin> {
                         &mut P,
                         &(dyn Any + Send + Sync),
                         &mut PluginExecutionContext,
-                    ) -> PluginResult
+                    ) -> Result<(), PluginDispatchError>
                     + Send
                     + Sync,
             >,
@@ -423,7 +506,7 @@ impl<P: Plugin> RunnablePlugin for PluginWrapper<P> {
         event_type: TypeId,
         payload: &(dyn Any + Send + Sync),
         ctx: &mut PluginExecutionContext,
-    ) -> PluginResult {
+    ) -> Result<(), PluginDispatchError> {
         if let Some(listeners) = self.listeners.get(&event_type) {
             for listener in listeners {
                 (listener)(&mut self.instance, payload, ctx)?;
@@ -437,7 +520,7 @@ impl<P: Plugin> RunnablePlugin for PluginWrapper<P> {
         action_id: &ActionId,
         payload: &(dyn Any + Send + Sync),
         ctx: &mut PluginExecutionContext,
-    ) -> anyhow::Result<bool> {
+    ) -> Result<bool, PluginDispatchError> {
         let Some((_payload_type, handler)) = self.action_handlers.get(action_id) else {
             return Ok(false);
         };

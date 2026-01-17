@@ -1,6 +1,12 @@
 "ui.text" = { fg = "white" }
 "ui.text.focus" = { fg = "red", modifiers = ["bold"] }
 
+"ui.notification" = { fg = "white", modifiers = ["bold"] }
+"ui.notification.text" = { fg = "white" }
+"ui.notification.info" = { fg = "white", modifiers = ["bold"] }
+"ui.notification.warning" = { fg = "yellow", modifiers = ["bold"] }
+"ui.notification.error" = { fg = "red", modifiers = ["bold"] }
+
 "comment" = { fg = "dark-gray", modifiers = ["italic"] }
 "string" = { fg = "green" }
 "constant" = { fg = "yellow" }

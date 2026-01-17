@@ -8,7 +8,7 @@ use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::tui::widget::DockPosition;
 use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::RenderContext;
-use keydo_core::tui::widget::RenderWidget;
+use keydo_core::tui::widget::Renderable;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
 use keydo_core::window::WindowOps;
@@ -37,7 +37,7 @@ impl StatusBarWidget {
     }
 }
 
-impl RenderWidget for StatusBarWidget {
+impl Renderable for StatusBarWidget {
     fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &RenderContext) {
         let Some(text) = &self.active_buffer_name else { return };
         let p = Paragraph::new(text.to_string());

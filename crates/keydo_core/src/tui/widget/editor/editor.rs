@@ -8,9 +8,10 @@ use crate::input::apply_transaction;
 use crate::mode::ModeId;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
-use crate::tui::widget::FocusRenderContext;
-use crate::tui::widget::FocusWidget;
+use crate::tui::widget::Focusable;
 use crate::tui::widget::InputContext;
+use crate::tui::widget::RenderContext;
+use crate::tui::widget::Renderable;
 use crate::tui::widget::cursor::Cursor;
 use crate::tui::widget::document::Document;
 use crate::tui::widget::editor::movement::EditorInputContext;
@@ -58,8 +59,8 @@ impl Editor {
     }
 }
 
-impl FocusWidget for Editor {
-    fn render(&mut self, area: Rect, buf: &mut ratatui::buffer::Buffer, ctx: &FocusRenderContext) {
+impl Renderable for Editor {
+    fn render(&mut self, area: Rect, buf: &mut ratatui::buffer::Buffer, ctx: &RenderContext) {
         self.document.render_with_settings(
             area,
             buf,
@@ -69,9 +70,19 @@ impl FocusWidget for Editor {
         );
     }
 
-    fn cursor(&self, area: Rect, ctx: &FocusRenderContext) -> Option<Cursor> {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl Focusable for Editor {
+    fn cursor(&self, area: Rect, ctx: &RenderContext) -> Option<Cursor> {
         let position = self.document.cursor_position(area, ctx.settings())?;
-        let active = ctx.current_widget();
+        let active = ctx.active_widget().expect("focusable render context missing active widget");
         let style = self.movement.cursor_style(&active.mode);
 
         Some(Cursor::new(position).style(style))
@@ -126,13 +137,5 @@ impl FocusWidget for Editor {
         }
 
         InputResult::Handled
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
     }
 }

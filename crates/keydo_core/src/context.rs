@@ -12,6 +12,8 @@ use crate::buffer::BufferBuilderError;
 use crate::buffer::OpenedBuffer;
 use crate::dispatch::DispatchBus;
 use crate::event::KeydoEvent;
+use crate::notification::Notification;
+use crate::notification::UserNotification;
 use crate::runtime::GlobalRuntime;
 use crate::server::ServerId;
 use crate::server::ServerSnapshot;
@@ -51,6 +53,10 @@ pub trait ExecutionContext {
         E::Payload: Send + Sync + 'static,
     {
         self.dispatch_bus().dispatch_event::<E>(payload);
+    }
+
+    fn notify(&mut self, notification: Notification) {
+        self.dispatch_event::<UserNotification>(notification);
     }
 
     // ---- Actions ----

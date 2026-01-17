@@ -28,7 +28,7 @@ macro_rules! register_widget_action_in {
                 $crate::action::WidgetActionRegistration {
                     register: |builder: &mut $crate::action::ActionRegistryBuilder| {
                         let trampoline = $crate::action::WidgetActionHandler(::std::sync::Arc::new(
-                            move |widget: &mut dyn $crate::tui::widget::FocusWidget,
+                            move |widget: &mut dyn $crate::tui::widget::Focusable,
                                   widget_id: $crate::tui::widget::WidgetId,
                                   payload: &(dyn ::std::any::Any + Send + Sync),
                                   ctx: &mut $crate::tui::widget::InputContext<'_>| {
@@ -86,7 +86,7 @@ macro_rules! register_widget_action_in {
                 $crate::action::WidgetActionRegistration {
                     register: |builder: &mut $crate::action::ActionRegistryBuilder| {
                         let trampoline = $crate::action::WidgetActionHandler(::std::sync::Arc::new(
-                            move |widget: &mut dyn $crate::tui::widget::FocusWidget,
+                            move |widget: &mut dyn $crate::tui::widget::Focusable,
                                   widget_id: $crate::tui::widget::WidgetId,
                                   payload: &(dyn ::std::any::Any + Send + Sync),
                                   ctx: &mut $crate::tui::widget::InputContext<'_>| {

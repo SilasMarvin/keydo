@@ -142,7 +142,7 @@ inventory::collect!(WidgetActionRegistration);
 pub struct WidgetActionHandler(
     pub  Arc<
         dyn Fn(
-                &mut dyn crate::tui::widget::FocusWidget,
+                &mut dyn crate::tui::widget::Focusable,
                 crate::tui::widget::WidgetId,
                 &(dyn std::any::Any + Send + Sync),
                 &mut crate::tui::widget::InputContext<'_>,
@@ -161,7 +161,7 @@ impl std::fmt::Debug for WidgetActionHandler {
 impl std::ops::Deref for WidgetActionHandler {
     type Target = Arc<
         dyn Fn(
-                &mut dyn crate::tui::widget::FocusWidget,
+                &mut dyn crate::tui::widget::Focusable,
                 crate::tui::widget::WidgetId,
                 &(dyn std::any::Any + Send + Sync),
                 &mut crate::tui::widget::InputContext<'_>,
@@ -500,17 +500,18 @@ mod tests {
     use crate::keymap::KeymapRegistry;
     use crate::keymap::LayerId;
     use crate::mode::Mode;
-    use crate::tui::widget::FocusRenderContext;
-    use crate::tui::widget::FocusWidget;
+    use crate::tui::widget::Focusable;
+    use crate::tui::widget::RenderContext;
+    use crate::tui::widget::Renderable;
 
     struct TestWidget;
 
-    impl FocusWidget for TestWidget {
+    impl Renderable for TestWidget {
         fn render(
             &mut self,
             _area: ratatui::layout::Rect,
             _buf: &mut ratatui::buffer::Buffer,
-            _ctx: &FocusRenderContext,
+            _ctx: &RenderContext,
         ) {
         }
 
@@ -522,6 +523,8 @@ mod tests {
             self
         }
     }
+
+    impl Focusable for TestWidget {}
 
     struct TestMode;
 

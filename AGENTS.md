@@ -18,9 +18,9 @@ We DO NOT CARE about backwards compatability. All code exists in this repo with 
 # Repository Guidelines
 
 ## Project Structure & Module Organization
-- `crates/` holds workspace members: `keydo_core`, `keydo_server_common`, `keydo_stdx`, `keydo`, and `keydo_cli`. Keep shared types in common crates.
+- `crates/` holds workspace members: `keydo_core`, `keydo_server_common`, `keydo_stdx`, `keydo`, `keydo_loader` and `keydo_cli`. Keep shared types in common crates.
 - `plugins/` contains optional crates (e.g., `simple_movement`, `status_bar`) built outside the workspace; invoke with `--manifest-path`.
-- `example_config/` provides config samples and is excluded from the workspace.
+- `example_config/` default config and is excluded from the workspace.
 - Ignore `target/` in commits.
 
 ## Build, Test, and Development Commands

@@ -9,6 +9,7 @@ pub use metadata::parse_params_for_action;
 pub use registry::ActionKind;
 pub use registry::ActionRegistry;
 pub use registry::ActionRegistryBuilder;
+pub use registry::ActionRegistryError;
 pub use registry::KeymapValidationError;
 pub use registry::RegisteredAction;
 pub use registry::WidgetActionBinding;
@@ -21,6 +22,10 @@ pub use search::ActionSearchResult;
 use serde::Deserialize;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use snafu::Location;
+use snafu::OptionExt;
+use snafu::Snafu;
+use snafu::ensure;
 
 use crate::Tendril;
 use crate::keymap::ParamsSource;
@@ -138,9 +143,9 @@ impl<P: crate::plugin::Plugin> PluginTarget<P> {
     }
 }
 
-pub struct WidgetTarget<W: crate::tui::widget::FocusWidget>(std::marker::PhantomData<W>);
+pub struct WidgetTarget<W: crate::tui::widget::Focusable>(std::marker::PhantomData<W>);
 
-impl<W: crate::tui::widget::FocusWidget> WidgetTarget<W> {
+impl<W: crate::tui::widget::Focusable> WidgetTarget<W> {
     pub const fn new() -> Self {
         Self(std::marker::PhantomData)
     }
@@ -155,31 +160,43 @@ impl<P: crate::plugin::Plugin> PluginTargetOf for PluginTarget<P> {
 }
 
 pub trait WidgetTargetOf {
-    type Widget: crate::tui::widget::FocusWidget;
+    type Widget: crate::tui::widget::Focusable;
 }
 
-impl<W: crate::tui::widget::FocusWidget> WidgetTargetOf for WidgetTarget<W> {
+impl<W: crate::tui::widget::Focusable> WidgetTargetOf for WidgetTarget<W> {
     type Widget = W;
 }
 
 pub trait WidgetActionIn<M: Mode>: KeydoAction {}
 
+#[derive(Debug, Snafu)]
+#[snafu(visibility(pub))]
+pub enum ActionDispatchError {
+    #[snafu(display("Dispatch override invalid for plugin action"))]
+    InvalidPluginOverride {
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Missing default dispatch for widget action"))]
+    MissingDefaultDispatch {
+        #[snafu(implicit)]
+        location: Location,
+    },
+}
+
 pub fn resolve_dispatch(
     kind: &ActionKind,
     registered_default: Option<WidgetDispatch>,
     override_dispatch: Option<WidgetDispatch>,
-) -> anyhow::Result<Option<WidgetDispatch>> {
+) -> Result<Option<WidgetDispatch>, ActionDispatchError> {
     match kind {
         ActionKind::Plugin => {
-            if override_dispatch.is_some() {
-                anyhow::bail!("Dispatch override invalid for plugin action");
-            }
+            ensure!(override_dispatch.is_none(), InvalidPluginOverrideSnafu);
             Ok(None)
         }
         ActionKind::Widget { .. } => {
-            let Some(default_dispatch) = registered_default else {
-                anyhow::bail!("Missing default dispatch for widget action");
-            };
+            let default_dispatch = registered_default.context(MissingDefaultDispatchSnafu)?;
             Ok(Some(override_dispatch.unwrap_or(default_dispatch)))
         }
     }

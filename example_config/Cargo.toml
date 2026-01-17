@@ -11,6 +11,7 @@ keydo_core_actions = { path = "../plugins/keydo_core_actions" }
 keydo_command_palette = { path = "../plugins/keydo_command_palette" }
 keydo_finder = { path = "../plugins/keydo_finder" }
 keydo_simple_movement = { path = "../plugins/simple_movement" }
+notification-toast = { path = "../plugins/notification_toast" }
 status-bar = { path = "../plugins/status_bar" }
 
 # TODO: We should probably re-export from keydo?

@@ -1,9 +1,11 @@
+use std::any::TypeId;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use ahash::AHashMap;
 use crossterm::event::Event as CrosstermEvent;
+use keydo_core::action::ActionId;
 use keydo_core::action::ActionInvocation;
 use keydo_core::action::ActionRegistry;
 use keydo_core::action::ActionRequest;
@@ -18,19 +20,24 @@ use keydo_core::keymap::KeybindExecutionContext;
 use keydo_core::keymap::KeymapMatch;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::mode::ModeId;
+use keydo_core::notification::Notification;
+use keydo_core::notification::UserNotification;
+use keydo_core::plugin::PluginDispatchError;
 use keydo_core::plugin::RunnablePlugin;
 use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::server::ServerSnapshot;
 use keydo_core::settings::GlobalSettings;
 use keydo_core::term::TerminalEvent;
-use keydo_core::tui::widget::FocusRenderContext;
+use keydo_core::tui::widget::CurrentWidget;
 use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::RenderContext;
-use keydo_core::tui::widget::WidgetRenderInfo;
+use keydo_core::tui::widget::WidgetId;
 use keydo_core::window::ActiveWidget;
 use keydo_core::window::Window;
+use keydo_core::window::WindowCommandError;
 use keydo_core::window::WindowControl;
+use keydo_core::window::WindowEventDispatchError;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
 use keydo_core::window::WindowSnapshot;
@@ -40,7 +47,12 @@ use keydo_server_common::KeydoClientClient;
 use keydo_server_common::RenderPayload;
 use keydo_server_common::RenderResult;
 use keydo_server_common::ServerResponse;
+use snafu::Location;
+use snafu::OptionExt;
+use snafu::ResultExt;
 use snafu::Snafu;
+use snafu::ensure;
+use snafu::location;
 use tarpc::client;
 use tarpc::context;
 use tarpc::serde_transport;
@@ -52,15 +64,147 @@ use tokio::sync::oneshot;
 use tokio_serde::formats::MessagePack;
 
 #[derive(Debug, Snafu)]
-pub enum HandlerError {
+enum RunnerError {
     #[snafu(display("Unknown window id {window_id}"))]
-    UnknownWindow { window_id: WindowId },
+    UnknownWindow {
+        window_id: WindowId,
+        #[snafu(implicit)]
+        location: Location,
+    },
 
-    #[snafu(whatever, display("{message}"))]
-    Whatever {
-        message: String,
-        #[snafu(source(from(Box<dyn std::error::Error>, Some)))]
-        source: Option<Box<dyn std::error::Error>>,
+    #[snafu(display("Unknown action {action:?}"))]
+    UnknownAction {
+        action: ActionId,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Missing dispatch for widget action {action:?}"))]
+    MissingDispatch {
+        action: ActionId,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Main widget not set for action {action:?}"))]
+    MissingMainWidget {
+        action: ActionId,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display(
+        "Widget action {action:?} invoked in wrong context (mode {mode:?}, widget {widget_type:?})"
+    ))]
+    WidgetActionWrongContext {
+        action: ActionId,
+        mode: ModeId,
+        widget_type: TypeId,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display(
+        "Widget action target widget {widget_id:?} not found for invocation {action:?}"
+    ))]
+    MissingWidgetForAction {
+        action: ActionId,
+        widget_id: WidgetId,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display(
+        "Payload type mismatch for action {action:?}: expected {expected:?}, got {actual:?}"
+    ))]
+    PayloadTypeMismatch {
+        action: ActionId,
+        expected: TypeId,
+        actual: TypeId,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Inline key binding failed"))]
+    InlineKeybinding {
+        source: anyhow::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Plugin event handler failed"))]
+    PluginEvent {
+        source: anyhow::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Plugin dispatch failed"))]
+    PluginDispatch {
+        source: PluginDispatchError,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Widget event handler failed"))]
+    WidgetEvent {
+        source: WindowEventDispatchError,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Plugin action handler failed for action {action:?}"))]
+    PluginAction {
+        action: ActionId,
+        source: anyhow::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Widget action handler failed for action {action:?}"))]
+    WidgetAction {
+        action: ActionId,
+        source: anyhow::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Window command application failed"))]
+    WindowCommands {
+        source: WindowCommandError,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Window operation failed"))]
+    Window {
+        source: keydo_core::window::WindowError,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Failed to connect to callback socket {path:?}: {source:?}"))]
+    ConnectClient {
+        path: PathBuf,
+        source: std::io::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("RPC render request failed for window {window_id}: {source:?}"))]
+    RenderRpc {
+        window_id: WindowId,
+        source: tarpc::client::RpcError,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("RPC exit request failed for window {window_id}: {source:?}"))]
+    ExitRpc {
+        window_id: WindowId,
+        source: tarpc::client::RpcError,
+        #[snafu(implicit)]
+        location: Location,
     },
 }
 
@@ -245,7 +389,7 @@ impl ServerRunner {
         &mut self,
         window_id: WindowId,
         event: ClientEvent,
-    ) -> Result<(), HandlerError> {
+    ) -> Result<(), RunnerError> {
         match event {
             ClientEvent::Term(term_event) => self.handle_term(window_id, term_event),
         }
@@ -268,7 +412,7 @@ impl ServerRunner {
 
         match self.handle_dispatch(window_id, DispatchMessage::Action(invocation)).await {
             Ok(()) => ServerResponse::Ok(()),
-            Err(err) => ServerResponse::Err(err),
+            Err(err) => ServerResponse::Err(err.to_string()),
         }
     }
 
@@ -276,14 +420,12 @@ impl ServerRunner {
         &mut self,
         window_id: WindowId,
         message: DispatchMessage,
-    ) -> Result<(), String> {
+    ) -> Result<(), RunnerError> {
         let dispatch = self.dispatch_bus(window_id);
         match message {
             DispatchMessage::Event(event) => {
                 tracing::info!("Dispatching event for window {window_id}: {:?}", event.event_type);
-                if let Err(err) = self.process_event(window_id, &event, &dispatch) {
-                    return Err(err.to_string());
-                }
+                self.process_event(window_id, &event, &dispatch)?;
             }
             DispatchMessage::Action(invocation) => {
                 tracing::info!(
@@ -291,14 +433,13 @@ impl ServerRunner {
                     invocation.action.as_str()
                 );
                 if let Err(err) = self.dispatch_invocation(window_id, &invocation, &dispatch) {
-                    return Err(err.to_string());
+                    self.notify_error(window_id, format!("Action failed: {err}"));
+                    return Err(err);
                 }
             }
             DispatchMessage::WindowControl(control) => {
                 tracing::info!("Dispatching window control for window {window_id}: {control:?}");
-                if let Err(err) = self.handle_window_control(window_id, control).await {
-                    return Err(err.to_string());
-                }
+                self.handle_window_control(window_id, control).await?;
             }
         }
 
@@ -309,13 +450,11 @@ impl ServerRunner {
         &mut self,
         window_id: WindowId,
         term_event: CrosstermEvent,
-    ) -> Result<(), HandlerError> {
+    ) -> Result<(), RunnerError> {
         let dispatch = self.dispatch_bus(window_id);
         if let CrosstermEvent::Resize(width, height) = term_event {
-            let window_state = self
-                .windows
-                .get_mut(&window_id)
-                .ok_or(HandlerError::UnknownWindow { window_id })?;
+            let window_state =
+                self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
             window_state.window.width = width;
             window_state.window.height = height;
             dispatch.dispatch_event::<TerminalEvent>(term_event);
@@ -328,10 +467,8 @@ impl ServerRunner {
         };
 
         if let Some(chord) = chord {
-            let window_state = self
-                .windows
-                .get_mut(&window_id)
-                .ok_or(HandlerError::UnknownWindow { window_id })?;
+            let window_state =
+                self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
 
             let active = match window_state.window.focused_widget() {
                 Ok(active) => active,
@@ -367,10 +504,7 @@ impl ServerRunner {
                                 self.actions.as_ref(),
                                 self.server_snapshot.clone(),
                             );
-                            handler(&mut keybind_ctx).map_err(|err| HandlerError::Whatever {
-                                message: "Inline key binding failed".to_string(),
-                                source: Some(err.into()),
-                            })?;
+                            handler(&mut keybind_ctx).context(InlineKeybindingSnafu)?;
                         }
                     }
                 }
@@ -388,10 +522,9 @@ impl ServerRunner {
         window_id: WindowId,
         event: &Event,
         dispatch: &DispatchBus,
-    ) -> anyhow::Result<()> {
-        let Some(window_state) = self.windows.get_mut(&window_id) else {
-            anyhow::bail!("Unknown window id {window_id}");
-        };
+    ) -> Result<(), RunnerError> {
+        let window_state =
+            self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
 
         let mut plugin_ctx = PluginExecutionContext::new(
             &mut window_state.window,
@@ -403,18 +536,36 @@ impl ServerRunner {
             self.server_snapshot.clone(),
         );
         for plugin in self.plugins.iter_mut() {
-            plugin.handle_event(event.event_type, &*event.payload, &mut plugin_ctx)?;
+            if let Err(err) =
+                plugin.handle_event(event.event_type, &*event.payload, &mut plugin_ctx)
+            {
+                match err {
+                    PluginDispatchError::EventHandlerFailed { source, .. } => {
+                        return Err(RunnerError::PluginEvent { source, location: location!() });
+                    }
+                    _ => {
+                        tracing::error!("Plugin event dispatch failed: {err}");
+                        return Err(RunnerError::PluginDispatch {
+                            source: err,
+                            location: location!(),
+                        });
+                    }
+                }
+            }
         }
 
-        window_state.window.dispatch_widget_event(
-            event,
-            &mut self.buffers,
-            self.settings.as_ref(),
-            Arc::clone(&self.runtime),
-            dispatch,
-            self.actions.as_ref(),
-            self.server_snapshot.clone(),
-        )?;
+        window_state
+            .window
+            .dispatch_widget_event(
+                event,
+                &mut self.buffers,
+                self.settings.as_ref(),
+                Arc::clone(&self.runtime),
+                dispatch,
+                self.actions.as_ref(),
+                self.server_snapshot.clone(),
+            )
+            .context(WidgetEventSnafu)?;
 
         Ok(())
     }
@@ -424,15 +575,14 @@ impl ServerRunner {
         window_id: WindowId,
         invocation: &ActionInvocation,
         dispatch: &DispatchBus,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), RunnerError> {
         let registered = self
             .actions
             .get(&invocation.action)
-            .ok_or_else(|| anyhow::anyhow!("Unknown action {:?}", invocation.action))?;
+            .context(UnknownActionSnafu { action: invocation.action })?;
 
-        let Some(window_state) = self.windows.get_mut(&window_id) else {
-            anyhow::bail!("Unknown window id {window_id}");
-        };
+        let window_state =
+            self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
 
         let payload = {
             let mut keybind_ctx = KeybindExecutionContext::new(
@@ -447,12 +597,14 @@ impl ServerRunner {
             invocation.params.evaluate(&mut keybind_ctx)
         };
 
-        if payload.as_ref().type_id() != registered.params_type {
-            return Err(anyhow::anyhow!(
-                "Payload type mismatch for action {:?}",
-                invocation.action
-            ));
-        }
+        ensure!(
+            payload.as_ref().type_id() == registered.params_type,
+            PayloadTypeMismatchSnafu {
+                action: invocation.action,
+                expected: registered.params_type,
+                actual: payload.as_ref().type_id(),
+            }
+        );
 
         match &registered.kind {
             keydo_core::action::ActionKind::Plugin => {
@@ -467,12 +619,29 @@ impl ServerRunner {
                 );
 
                 for plugin in self.plugins.iter_mut() {
-                    if plugin.handle_action(
+                    match plugin.handle_action(
                         &invocation.action,
                         payload.as_ref(),
                         &mut plugin_ctx,
-                    )? {
-                        return Ok(());
+                    ) {
+                        Ok(true) => return Ok(()),
+                        Ok(false) => {}
+                        Err(err) => match err {
+                            PluginDispatchError::ActionHandlerFailed { source, .. } => {
+                                return Err(RunnerError::PluginAction {
+                                    action: invocation.action,
+                                    source,
+                                    location: location!(),
+                                });
+                            }
+                            _ => {
+                                tracing::error!("Plugin action dispatch failed: {err}");
+                                return Err(RunnerError::PluginDispatch {
+                                    source: err,
+                                    location: location!(),
+                                });
+                            }
+                        },
                     }
                 }
 
@@ -481,34 +650,34 @@ impl ServerRunner {
             keydo_core::action::ActionKind::Widget { handler, bindings } => {
                 let widget_dispatch = invocation
                     .dispatch
-                    .ok_or_else(|| anyhow::anyhow!("Missing dispatch for widget action"))?;
+                    .context(MissingDispatchSnafu { action: invocation.action })?;
                 let target = match widget_dispatch {
                     keydo_core::action::WidgetDispatch::Focused => {
-                        window_state.window.focused_widget()?
+                        window_state.window.focused_widget().context(WindowSnafu)?
                     }
                     keydo_core::action::WidgetDispatch::Main => {
                         let id = window_state
                             .window
                             .main_widget_id()
-                            .ok_or_else(|| anyhow::anyhow!("Main widget not set"))?;
-                        window_state.window.active_widget(id)?
+                            .context(MissingMainWidgetSnafu { action: invocation.action })?;
+                        window_state.window.active_widget(id).context(WindowSnafu)?
                     }
                     keydo_core::action::WidgetDispatch::FocusStackMostRecent => {
-                        window_state.window.focus_stack_most_recent()?
+                        window_state.window.focus_stack_most_recent().context(WindowSnafu)?
                     }
                 };
 
-                if !bindings.iter().any(|ctx| {
-                    ctx.widget_type == target.widget_type
-                        && (ctx.mode.is_none() || ctx.mode == Some(target.mode))
-                }) {
-                    anyhow::bail!(
-                        "Widget action {:?} invoked in wrong context (mode {:?}, widget {:?})",
-                        invocation.action,
-                        target.mode,
-                        target.widget_type
-                    );
-                }
+                ensure!(
+                    bindings.iter().any(|ctx| {
+                        ctx.widget_type == target.widget_type
+                            && (ctx.mode.is_none() || ctx.mode == Some(target.mode))
+                    }),
+                    WidgetActionWrongContextSnafu {
+                        action: invocation.action,
+                        mode: target.mode,
+                        widget_type: target.widget_type,
+                    }
+                );
 
                 let snapshot = WindowSnapshot::new(&window_state.window);
                 let mut commands = Vec::new();
@@ -523,21 +692,22 @@ impl ServerRunner {
                     self.server_snapshot.clone(),
                 );
 
-                let Some(entry) = window_state.window.get_focus_entry_mut(target.id) else {
-                    anyhow::bail!(
-                        "Widget action target widget {:?} not found for invocation {:?}",
-                        target.id,
-                        invocation.action
-                    );
-                };
-
-                (handler)(&mut *entry.widget, target.id, payload.as_ref(), &mut widget_ctx)?;
-                window_state.window.apply_commands(
-                    &mut commands,
-                    &mut self.buffers,
-                    self.settings.as_ref(),
-                    dispatch,
+                let mut entry = window_state.window.get_focus_entry_mut(target.id).context(
+                    MissingWidgetForActionSnafu { action: invocation.action, widget_id: target.id },
                 )?;
+
+                (handler)(entry.widget_mut(), target.id, payload.as_ref(), &mut widget_ctx)
+                    .context(WidgetActionSnafu { action: invocation.action })?;
+
+                window_state
+                    .window
+                    .apply_commands(
+                        &mut commands,
+                        &mut self.buffers,
+                        self.settings.as_ref(),
+                        dispatch,
+                    )
+                    .context(WindowCommandsSnafu)?;
 
                 Ok(())
             }
@@ -548,16 +718,23 @@ impl ServerRunner {
         DispatchBus::new(window_id, self.dispatch_sink.clone())
     }
 
+    fn notify(&self, window_id: WindowId, notification: Notification) {
+        self.dispatch_bus(window_id).dispatch_event::<UserNotification>(notification);
+    }
+
+    fn notify_error(&self, window_id: WindowId, message: impl Into<String>) {
+        self.notify(window_id, Notification::error(message));
+    }
+
     fn do_render(
         &mut self,
         window_id: WindowId,
     ) -> Result<
         (ratatui::buffer::Buffer, Option<keydo_core::window::CursorRenderInfo>, ModeId),
-        String,
+        RunnerError,
     > {
-        let Some(window_state) = self.windows.get_mut(&window_id) else {
-            return Err(format!("Unknown window id {window_id}"));
-        };
+        let window_state =
+            self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
 
         let area = ratatui::layout::Rect {
             x: 0,
@@ -586,46 +763,34 @@ impl ServerRunner {
             });
         let mut render_ctx = RenderContext::new(
             &self.buffers,
-            snapshot.clone(),
-            self.settings.as_ref(),
-            &self.runtime,
-            WidgetRenderInfo { id: initial_focus.id, widget_type: initial_focus.widget_type },
-        );
-        let mut focus_ctx = FocusRenderContext::new(
-            &self.buffers,
             snapshot,
             self.settings.as_ref(),
             &self.runtime,
-            initial_focus,
+            CurrentWidget::Focus(initial_focus),
         );
-        let cursor = window_state.window.render(&mut buffer, area, &mut render_ctx, &mut focus_ctx);
+        let cursor = window_state.window.render(&mut buffer, area, &mut render_ctx);
 
         Ok((buffer, cursor, initial_focus.mode))
     }
 
-    async fn push_render(&mut self, window_id: WindowId) -> Result<(), String> {
+    async fn push_render(&mut self, window_id: WindowId) -> Result<(), RunnerError> {
         let (buffer, cursor, mode) = self.do_render(window_id)?;
         let (client, exit_mode) = {
-            let Some(window_state) = self.windows.get(&window_id) else {
-                return Err(format!("Unknown window id {window_id}"));
-            };
+            let window_state =
+                self.windows.get(&window_id).context(UnknownWindowSnafu { window_id })?;
             (window_state.client.clone(), window_state.exit_on_mode_change_from)
         };
         if let Some(exit_mode) = exit_mode {
             if mode != exit_mode {
-                client
-                    .exit(context::current())
-                    .await
-                    .map_err(|err| format!("Failed to request client exit: {err:?}"))?;
+                client.exit(context::current()).await.context(ExitRpcSnafu { window_id })?;
                 self.windows.remove(&window_id);
                 return Ok(());
             }
         }
 
         let payload = {
-            let Some(window_state) = self.windows.get_mut(&window_id) else {
-                return Err(format!("Unknown window id {window_id}"));
-            };
+            let window_state =
+                self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
             let payload = match window_state.last_buffer.as_ref() {
                 Some(previous) if previous.area == buffer.area => {
                     let updates = previous
@@ -642,10 +807,7 @@ impl ServerRunner {
         };
 
         let render = RenderResult { payload, cursor };
-        client
-            .render(context::current(), render)
-            .await
-            .map_err(|err| format!("Failed to push render: {err:?}"))?;
+        client.render(context::current(), render).await.context(RenderRpcSnafu { window_id })?;
         Ok(())
     }
 
@@ -653,23 +815,21 @@ impl ServerRunner {
         &mut self,
         window_id: WindowId,
         control: WindowControl,
-    ) -> Result<(), HandlerError> {
+    ) -> Result<(), RunnerError> {
         match control {
             WindowControl::ExitOnModeChangeFrom(mode) => {
-                let Some(window_state) = self.windows.get_mut(&window_id) else {
-                    return Err(HandlerError::UnknownWindow { window_id });
-                };
+                let window_state =
+                    self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
                 window_state.exit_on_mode_change_from = Some(mode);
             }
             WindowControl::CloseWindow => {
-                let client = match self.windows.get(&window_id) {
-                    Some(window_state) => window_state.client.clone(),
-                    None => return Err(HandlerError::UnknownWindow { window_id }),
-                };
-                client.exit(context::current()).await.map_err(|err| HandlerError::Whatever {
-                    message: format!("Failed to request client exit: {err:?}"),
-                    source: None,
-                })?;
+                let client = self
+                    .windows
+                    .get(&window_id)
+                    .context(UnknownWindowSnafu { window_id })?
+                    .client
+                    .clone();
+                client.exit(context::current()).await.context(ExitRpcSnafu { window_id })?;
                 self.windows.remove(&window_id);
             }
         }
@@ -677,9 +837,11 @@ impl ServerRunner {
     }
 }
 
-async fn connect_client(callback_socket: PathBuf) -> anyhow::Result<KeydoClientClient> {
+async fn connect_client(callback_socket: PathBuf) -> Result<KeydoClientClient, RunnerError> {
     let codec_builder = tokio_util::codec::LengthDelimitedCodec::builder();
-    let conn = UnixStream::connect(&callback_socket).await?;
+    let conn = UnixStream::connect(&callback_socket)
+        .await
+        .context(ConnectClientSnafu { path: callback_socket })?;
     let transport = serde_transport::new(codec_builder.new_framed(conn), MessagePack::default());
     Ok(KeydoClientClient::new(client::Config::default(), transport).spawn())
 }

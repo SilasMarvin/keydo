@@ -16,9 +16,11 @@ use keydo_core::register_action;
 use keydo_core::register_widget_action_in;
 use keydo_core::term::InputResult;
 use keydo_core::term::TerminalInput;
-use keydo_core::tui::widget::FocusRenderContext;
-use keydo_core::tui::widget::FocusWidget;
+use keydo_core::tui::widget::Floatable;
+use keydo_core::tui::widget::Focusable;
 use keydo_core::tui::widget::InputContext;
+use keydo_core::tui::widget::RenderContext;
+use keydo_core::tui::widget::Renderable;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::input_line::InputLine;
@@ -144,8 +146,8 @@ impl CommandPaletteWidget {
     }
 }
 
-impl FocusWidget for CommandPaletteWidget {
-    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &FocusRenderContext) {
+impl Renderable for CommandPaletteWidget {
+    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderContext) {
         let inner = self.container.inner(area);
         self.container.clone().render(area, buf);
 
@@ -188,7 +190,17 @@ impl FocusWidget for CommandPaletteWidget {
         }
     }
 
-    fn cursor(&self, area: Rect, ctx: &FocusRenderContext) -> Option<Cursor> {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl Focusable for CommandPaletteWidget {
+    fn cursor(&self, area: Rect, ctx: &RenderContext) -> Option<Cursor> {
         let inner = self.container.inner(area);
         self.input.cursor(inner, ctx)
     }
@@ -200,13 +212,15 @@ impl FocusWidget for CommandPaletteWidget {
         }
         res
     }
+}
 
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
+impl Floatable for CommandPaletteWidget {
+    fn floating_area(&self, area: Rect) -> Rect {
+        let width = area.width.saturating_mul(3) / 4;
+        let height = 14;
+        let x = area.x + (area.width.saturating_sub(width)) / 2;
+        let y = area.y + (area.height.saturating_sub(height)) / 2;
+        Rect { x, y, width, height }
     }
 }
 
@@ -218,17 +232,9 @@ impl CommandPalettePlugin {
     }
 
     fn open(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
-        let widget = ctx.window_ops().add_floating_focus::<CommandPaletteMode>(
-            CommandPaletteWidget::default(),
-            50,
-            Box::new(|area| {
-                let width = area.width.saturating_mul(3) / 4;
-                let height = 14;
-                let x = area.x + (area.width.saturating_sub(width)) / 2;
-                let y = area.y + (area.height.saturating_sub(height)) / 2;
-                Rect { x, y, width, height }
-            }),
-        );
+        let widget = ctx
+            .window_ops()
+            .add_floating_focus::<CommandPaletteMode>(CommandPaletteWidget::default(), 50);
 
         ctx.window_ops().set_focus::<CommandPaletteMode>(widget)?;
 

@@ -1,9 +1,9 @@
 use std::any::TypeId;
 
-use ratatui::layout::Rect;
-
 use crate::buffer::BufferId;
 use crate::tui::widget::DockPosition;
+use crate::tui::widget::FloatingFocusEntry;
+use crate::tui::widget::FloatingRenderEntry;
 use crate::tui::widget::FocusEntry;
 use crate::tui::widget::RenderEntry;
 use crate::tui::widget::WidgetId;
@@ -26,15 +26,13 @@ pub enum WindowCommand {
     },
     AddFloatingRender {
         widget_id: WidgetId,
-        widget: RenderEntry,
+        widget: FloatingRenderEntry,
         z_index: u8,
-        area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
     },
     AddFloatingFocus {
         widget_id: WidgetId,
-        widget: FocusEntry,
+        widget: FloatingFocusEntry,
         z_index: u8,
-        area_calc: Box<dyn Fn(Rect) -> Rect + Send + Sync + 'static>,
     },
     SetMainRender {
         widget_id: WidgetId,

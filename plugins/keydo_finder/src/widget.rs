@@ -10,9 +10,10 @@ use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::context::ExecutionContext;
 use keydo_core::mode::Mode;
-use keydo_core::tui::widget::FocusRenderContext;
-use keydo_core::tui::widget::FocusWidget;
+use keydo_core::tui::widget::Focusable;
 use keydo_core::tui::widget::InputContext;
+use keydo_core::tui::widget::RenderContext;
+use keydo_core::tui::widget::Renderable;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::document::Document;
@@ -82,8 +83,8 @@ pub struct FinderWidget {
     _refresh_dispatch: keydo_core::dispatch::DispatchBus,
 }
 
-impl FocusWidget for FinderWidget {
-    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &FocusRenderContext) {
+impl Renderable for FinderWidget {
+    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderContext) {
         let _ = self.matcher.tick(10);
 
         let outer = Layout::default()
@@ -165,7 +166,17 @@ impl FocusWidget for FinderWidget {
         }
     }
 
-    fn cursor(&self, area: Rect, ctx: &FocusRenderContext) -> Option<Cursor> {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl Focusable for FinderWidget {
+    fn cursor(&self, area: Rect, ctx: &RenderContext) -> Option<Cursor> {
         let layout = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Length(1), Constraint::Min(1)])
@@ -194,14 +205,6 @@ impl FocusWidget for FinderWidget {
         }
 
         keydo_core::term::InputResult::NotHandled
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
     }
 }
 

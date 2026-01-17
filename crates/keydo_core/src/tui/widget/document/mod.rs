@@ -22,7 +22,7 @@ use crate::syntax::Highlighter;
 use crate::syntax::Loader;
 use crate::theme::Theme;
 use crate::tui::widget::RenderContext;
-use crate::tui::widget::RenderWidget;
+use crate::tui::widget::Renderable;
 use crate::tui::widget::document::formatter::DocumentFormatter;
 use crate::tui::widget::document::formatter::GraphemeSource;
 use crate::tui::widget::document::formatter::TextFormat;
@@ -233,7 +233,7 @@ impl Document {
 
         let mut last_line_pos =
             LinePos { first_visual_line: false, doc_line: usize::MAX, visual_line: u16::MAX };
-        let max_row = view_pos.vertical_offset + area.height as usize;
+        let _max_row = view_pos.vertical_offset + area.height as usize;
         let mut last_line_end = 0;
         let mut is_in_indent_area = true;
         let mut last_line_indent_level = 0;
@@ -451,7 +451,7 @@ fn updated_view_position(
     view_pos
 }
 
-impl RenderWidget for Document {
+impl Renderable for Document {
     fn render(&mut self, area: Rect, buf: &mut TuiBuffer, ctx: &RenderContext) {
         self.render_with_settings(
             area,

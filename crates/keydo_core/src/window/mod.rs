@@ -21,6 +21,8 @@ pub use window::ActiveWidget;
 pub use window::FocusHandle;
 pub use window::RenderHandle;
 pub use window::Window;
+pub use window::WindowCommandError;
 pub use window::WindowError;
+pub use window::WindowEventDispatchError;
 pub use window::WindowId;
 pub use window::WindowOpened;

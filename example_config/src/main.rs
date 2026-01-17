@@ -1,5 +1,6 @@
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Duration;
 
 use keydo::Error;
 use keydo::Keydo;
@@ -22,6 +23,7 @@ use keydo_simple_movement::SimpleMovementPlugin;
 use keydo_simple_movement::actions::MoveCharPayload;
 use keydo_simple_movement::actions::MoveLineDownPayload;
 use keydo_simple_movement::actions::MoveLineUpPayload;
+use notification_toast::NotificationToastPlugin;
 use status_bar::StatusBarPlugin;
 
 #[tokio::main]
@@ -60,6 +62,9 @@ async fn main() -> Result<(), Error> {
 
     let sb = StatusBarPlugin::new();
     builder.add_plugin(sb)?;
+
+    let toast = NotificationToastPlugin::new(Duration::from_secs(3), 3);
+    builder.add_plugin(toast)?;
 
     let finder = FinderPlugin::new();
     builder.add_plugin(finder)?;

@@ -34,7 +34,7 @@ pub enum ActionRequestError {
     DecodeParams { action: String, source: ActionParamsError },
 
     #[snafu(display("Failed to resolve dispatch: {source}"))]
-    ResolveDispatch { source: anyhow::Error },
+    ResolveDispatch { source: crate::action::ActionDispatchError },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
