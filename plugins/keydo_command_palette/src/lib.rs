@@ -1,10 +1,8 @@
 use std::collections::HashMap;
 
-use clap::Parser;
 use keydo_core::action::ActionRegistry;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
-use keydo_core::action::ParsedActionParams;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
 use keydo_core::command::CommandExt;
@@ -47,8 +45,6 @@ use ratatui::widgets::ListItem;
 use ratatui::widgets::ListState;
 use ratatui::widgets::Paragraph;
 use ratatui::widgets::StatefulWidget;
-use serde::Deserialize;
-use serde::Serialize;
 
 const COMMAND_PALETTE_MODE: &str = "keydo_command_palette.palette";
 
@@ -77,18 +73,12 @@ impl KeydoAction for OpenCommandPalette {
 
 pub struct ShowCommandPalette;
 
-#[derive(Debug, Parser, Serialize, Deserialize)]
-pub struct ShowCommandPaletteArgs {
-    #[arg(long)]
-    pub parent_window: u64,
-}
-
 impl KeydoAction for ShowCommandPalette {
     const ID: &'static str = "keydo_command_palette.show";
     const TITLE: &'static str = "Show Command Palette";
     const DESCRIPTION: &'static str = "Show the command palette widget in the current window.";
     const CATEGORY: &'static str = "Command Palette";
-    type Params = ParsedActionParams<ShowCommandPaletteArgs>;
+    type Params = ();
     type Target = PluginTarget<CommandPalettePlugin>;
 }
 
@@ -205,7 +195,7 @@ impl CommandPaletteWidget {
         };
 
         let command_line = self.command_line_for_action(&action_id);
-        match ctx.dispatch_action(ActionRequest::command_line(command_line)) {
+        match ctx.dispatch_action_to_origin(ActionRequest::command_line(command_line)) {
             Ok(()) => {
                 ctx.window_ops().remove_widget(widget_id);
                 Ok(())
@@ -456,20 +446,15 @@ impl CommandPalettePlugin {
         command.arg("run");
         command.arg("--server");
         command.arg(ctx.server_id().to_string());
+        command.arg("--origin-window");
+        command.arg(ctx.window().origin_window_id.to_string());
         command.arg("--action");
-        command
-            .arg(format!("keydo_command_palette.show --parent-window {}", ctx.window().window_id));
+        command.arg("keydo_command_palette.show");
         command.run_in_pane(ctx, LaunchMode::Float)?;
         Ok(())
     }
 
-    fn show(
-        &mut self,
-        payload: &ParsedActionParams<ShowCommandPaletteArgs>,
-        ctx: &mut PluginExecutionContext,
-    ) -> PluginResult {
-        tracing::error!("RUNNING SHOW");
-        let _parent_window_id = payload.params.parent_window;
+    fn show(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
         let widget = CommandPaletteWidget::new(ctx.action_registry());
         let widget_handle = ctx.window_ops().set_main_focus::<CommandPaletteMode>(widget);
         ctx.window_ops().set_focus(widget_handle)?;

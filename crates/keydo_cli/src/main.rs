@@ -61,6 +61,9 @@ enum Command {
 
         #[arg(long, value_name = "COMMAND")]
         action: Option<String>,
+
+        #[arg(long, value_name = "WINDOW_ID")]
+        origin_window: Option<u64>,
     },
     Install {
         #[arg(short, long)]
@@ -127,7 +130,7 @@ async fn main() -> Result<(), Error> {
         Command::Health { command } => match command {
             HealthCommand::Check => Ok(health::check()?),
         },
-        Command::Run { files, server, action } => {
+        Command::Run { files, server, action, origin_window } => {
             let files = if let Some(files) = files {
                 let absolute_files = files
                     .into_iter()
@@ -146,7 +149,7 @@ async fn main() -> Result<(), Error> {
             // allow setting the KeyboardEnhancementFlags
             let _keyboard_guard = enable_keyboard_enhancements().ok();
             let terminal = ratatui::init();
-            let res = run::run(server, files, action, terminal).await;
+            let res = run::run(server, files, action, origin_window, terminal).await;
 
             Ok(res?)
         }

@@ -18,6 +18,7 @@ use crate::runtime::GlobalRuntime;
 use crate::server::ServerId;
 use crate::server::ServerSnapshot;
 use crate::settings::GlobalSettings;
+use crate::window::WindowId;
 use crate::window::WindowOps;
 use crate::window::WindowSnapshot;
 
@@ -41,6 +42,9 @@ pub trait ExecutionContext {
     fn server(&self) -> &ServerSnapshot;
     fn server_id(&self) -> ServerId {
         self.server().id
+    }
+    fn origin_window_id(&self) -> WindowId {
+        self.window().origin_window_id
     }
     fn refresh_snapshot(&mut self);
     fn window_ops(&mut self) -> Self::Ops<'_>;
@@ -78,6 +82,10 @@ pub trait ExecutionContext {
         };
         self.dispatch_bus().dispatch_action_to(window_id, invocation);
         Ok(())
+    }
+
+    fn dispatch_action_to_origin(&mut self, request: ActionRequest) -> Result<(), ContextError> {
+        self.dispatch_action_to_window(self.origin_window_id(), request)
     }
 
     fn open_buffer_from_url(

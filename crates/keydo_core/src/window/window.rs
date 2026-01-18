@@ -201,6 +201,7 @@ pub struct ActiveHandle<T: Focusable> {
 
 pub struct Window {
     pub id: WindowId,
+    pub origin_window_id: WindowId,
     pub width: u16,
     pub height: u16,
     pub active_buffer_id: Option<BufferId>,
@@ -219,11 +220,14 @@ impl Window {
         height: u16,
         main_widget: FocusEntry,
         dispatch_sink: Arc<dyn DispatchSink>,
+        origin_window_id: Option<WindowId>,
     ) -> Self {
         let widget_id = rand::random();
         let focus_id = FocusId::new(widget_id);
+        let id = rand::random();
         Self {
-            id: rand::random(),
+            id,
+            origin_window_id: origin_window_id.unwrap_or(id),
             width,
             height,
             active_buffer_id: None,

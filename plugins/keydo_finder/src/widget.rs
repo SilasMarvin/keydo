@@ -71,7 +71,7 @@ pub struct OpenFinderSelectionArgs {
 }
 
 pub struct FinderWidget {
-    parent_window_id: u64,
+    origin_window_id: u64,
     input: InputLine,
     matcher: Nucleo<FinderItem>,
     _injector: Injector<FinderItem>,
@@ -210,7 +210,7 @@ impl Focusable for FinderWidget {
 
 impl FinderWidget {
     pub fn new(
-        parent_window_id: u64,
+        origin_window_id: u64,
         items: Vec<FinderItem>,
         refresh_dispatch: keydo_core::dispatch::DispatchBus,
     ) -> Self {
@@ -267,7 +267,7 @@ impl FinderWidget {
             refresh_dispatch_for_thread.dispatch_event::<FinderRefresh>(());
         });
         Self {
-            parent_window_id,
+            origin_window_id,
             input: InputLine::new().with_prefix("› "),
             matcher,
             _injector: injector,
@@ -333,7 +333,7 @@ impl FinderWidget {
 
     fn open_in_current(&self, ctx: &mut InputContext<'_>, item: &FinderItem) -> anyhow::Result<()> {
         ctx.dispatch_action_to_window(
-            self.parent_window_id,
+            self.origin_window_id,
             ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs { path: item.path.clone() })?,
         )?;
 

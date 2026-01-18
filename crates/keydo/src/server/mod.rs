@@ -38,9 +38,11 @@ impl KeydoServer for KeydoServerHandle {
         width: u16,
         height: u16,
         callback_socket: std::path::PathBuf,
+        origin_window_id: Option<WindowId>,
     ) -> ServerResponse<WindowId> {
         let (reply_tx, reply_rx) = oneshot::channel();
-        let msg = ServerMsg::Init { width, height, callback_socket, reply: reply_tx };
+        let msg =
+            ServerMsg::Init { width, height, callback_socket, origin_window_id, reply: reply_tx };
         if self.tx.send(msg).is_err() {
             return ServerResponse::Err("Server runner unavailable".into());
         }

@@ -198,6 +198,7 @@ pub enum ServerMsg {
         width: u16,
         height: u16,
         callback_socket: PathBuf,
+        origin_window_id: Option<WindowId>,
         reply: oneshot::Sender<ServerResponse<WindowId>>,
     },
     /// Client-side input or terminal events destined for a specific window.
@@ -279,7 +280,7 @@ impl ServerRunner {
 
             for msg in batch {
                 match msg {
-                    ServerMsg::Init { width, height, callback_socket, reply } => {
+                    ServerMsg::Init { width, height, callback_socket, origin_window_id, reply } => {
                         let span = tracing::info_span!(
                             "server_init",
                             width = width,
@@ -287,7 +288,9 @@ impl ServerRunner {
                             callback_socket = %callback_socket.display()
                         );
                         let _guard = span.enter();
-                        let response = self.handle_init(width, height, callback_socket).await;
+                        let response = self
+                            .handle_init(width, height, callback_socket, origin_window_id)
+                            .await;
                         let _ = reply.send(response);
                     }
                     ServerMsg::ClientEvent { window_id, event } => {
@@ -345,6 +348,7 @@ impl ServerRunner {
         width: u16,
         height: u16,
         callback_socket: PathBuf,
+        origin_window_id: Option<WindowId>,
     ) -> ServerResponse<WindowId> {
         let client = match connect_client(callback_socket).await {
             Ok(client) => client,
@@ -354,7 +358,13 @@ impl ServerRunner {
         };
 
         let main_widget = (self.splash_factory.as_ref())();
-        let window = Window::new(width, height, main_widget, Arc::clone(&self.dispatch_sink));
+        let window = Window::new(
+            width,
+            height,
+            main_widget,
+            Arc::clone(&self.dispatch_sink),
+            origin_window_id,
+        );
         let window_id = window.id;
 
         self.windows.insert(

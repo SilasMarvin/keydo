@@ -1,5 +1,3 @@
-use clap::Parser;
-use keydo_core::action::ParsedActionParams;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::context::ExecutionContext;
@@ -10,8 +8,6 @@ use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::window::WindowOps;
-use serde::Deserialize;
-use serde::Serialize;
 
 use crate::FINDER_MODE;
 use crate::actions::NextFinderMatch;
@@ -21,12 +17,6 @@ use crate::widget::FinderMode;
 use crate::widget::FinderOpenTarget;
 use crate::widget::FinderWidget;
 use crate::widget::OpenFinderSelectionArgs;
-
-#[derive(Debug, Parser, Serialize, Deserialize)]
-pub struct ShowFinderArgs {
-    #[arg(long)]
-    pub parent_window: u64,
-}
 
 pub struct FinderPlugin;
 
@@ -40,21 +30,19 @@ impl FinderPlugin {
         command.arg("run");
         command.arg("--server");
         command.arg(ctx.server_id().to_string());
+        command.arg("--origin-window");
+        command.arg(ctx.window().origin_window_id.to_string());
         command.arg("--action");
-        command.arg(format!("keydo_finder.show --parent-window {}", ctx.window().window_id));
+        command.arg("keydo_finder.show");
         command.run_in_pane(ctx, LaunchMode::Float)?;
         Ok(())
     }
 
-    pub fn show(
-        &mut self,
-        payload: &ParsedActionParams<ShowFinderArgs>,
-        ctx: &mut PluginExecutionContext,
-    ) -> PluginResult {
-        let parent_window_id = payload.params.parent_window;
+    pub fn show(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
+        let origin_window_id = ctx.window().origin_window_id;
         let refresh_dispatch = ctx.dispatch_bus().clone();
         let widget_handle = ctx.window_ops().set_main_focus::<FinderMode>(FinderWidget::new(
-            parent_window_id,
+            origin_window_id,
             Vec::new(),
             refresh_dispatch,
         ));

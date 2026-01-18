@@ -44,7 +44,8 @@ pub enum LaunchMode {
 pub trait CommandExt {
     /// Injects Keydo runtime context into the command's environment.
     ///
-    /// This always overwrites `KEYDO_SERVER_ID`, `KEYDO_WINDOW_ID`, and `KEYDO_LOG_PATH`.
+    /// This always overwrites `KEYDO_SERVER_ID`, `KEYDO_WINDOW_ID`, `KEYDO_ORIGIN_WINDOW_ID`,
+    /// and `KEYDO_LOG_PATH`.
     /// If the active buffer has a file-backed path, `KEYDO_BUFFER_PATH` is set as well.
     ///
     /// If the command has no working directory configured, this sets it to the parent directory
@@ -72,11 +73,13 @@ impl CommandExt for Command {
     ) -> Result<&mut Self, CommandError> {
         let server_id = ctx.server_id();
         let window_id = ctx.window().window_id;
+        let origin_window_id = ctx.window().origin_window_id;
         let log_path = &ctx.server().logging.path;
         let log_path_str = os_to_string(log_path.as_os_str(), "KEYDO_LOG_PATH")?;
 
         self.env("KEYDO_SERVER_ID", server_id.to_string());
         self.env("KEYDO_WINDOW_ID", window_id.to_string());
+        self.env("KEYDO_ORIGIN_WINDOW_ID", origin_window_id.to_string());
         self.env("KEYDO_LOG_PATH", log_path_str);
 
         if let Some(buffer_path) = active_buffer_path(ctx) {

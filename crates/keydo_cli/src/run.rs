@@ -295,6 +295,7 @@ pub async fn run(
     server_id: Option<u32>,
     files: Option<Vec<PathBuf>>,
     action: Option<String>,
+    origin_window_id: Option<u64>,
     mut terminal: Terminal<CrosstermBackend<Stdout>>,
 ) -> Result<(), RunError> {
     let (callback_socket, mut push_rx) = start_callback_server().await?;
@@ -304,7 +305,13 @@ pub async fn run(
         crossterm::terminal::size().whatever_context("Error reading terminal size")?;
 
     let window_id = match client
-        .init(context::current(), terminal_width, terminal_height, callback_socket)
+        .init(
+            context::current(),
+            terminal_width,
+            terminal_height,
+            callback_socket,
+            origin_window_id,
+        )
         .await
         .context(RPCSnafu)?
     {
