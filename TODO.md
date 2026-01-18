@@ -6,8 +6,5 @@
 6. Remove the search_dirs option for ThemeSettings
 7. Put the loader's gramamr compilation behind a FF and avoid including all dependencies for it for keydo itself
 8. Overhaul KDC cli command formats they shouldn't have to run: `keydo run ...`
-
-# For the command pallete explorer:
-1. The left list should be a table
-2. We should only show plugin actions I think
-3. The window id that parent window id that gets forwarded when we run an action like open finder is referring to the temporary window id that we just closed so when it issues its command back to that window id it dies.
+9. Upgrade to ratatui 30
+10. Finalize on accessors for context is it all methods for everything? What should window snapshot actually be called, etc...

@@ -357,6 +357,18 @@ impl ServerRunner {
             }
         };
 
+        let origin_active_widget = match origin_window_id {
+            Some(origin_id) => match self.windows.get(&origin_id) {
+                Some(state) => Some(state.window.focused_widget()),
+                None => {
+                    tracing::warn!(
+                        "Origin window {origin_id} missing while initializing new window"
+                    );
+                    None
+                }
+            },
+            None => None,
+        };
         let main_widget = (self.splash_factory.as_ref())();
         let window = Window::new(
             width,
@@ -364,6 +376,7 @@ impl ServerRunner {
             main_widget,
             Arc::clone(&self.dispatch_sink),
             origin_window_id,
+            origin_active_widget,
         );
         let window_id = window.id;
 

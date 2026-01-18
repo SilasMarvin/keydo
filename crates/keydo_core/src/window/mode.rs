@@ -5,6 +5,12 @@ use crate::tui::widget::Focusable;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ModeId(pub &'static str);
 
+impl std::fmt::Display for ModeId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.as_str())
+    }
+}
+
 impl ModeId {
     pub const fn new(id: &'static str) -> Self {
         Self(id)

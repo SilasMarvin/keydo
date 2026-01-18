@@ -39,8 +39,13 @@ impl StatusBarWidget {
 
 impl Renderable for StatusBarWidget {
     fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &RenderContext) {
-        let Some(text) = &self.active_buffer_name else { return };
-        let p = Paragraph::new(text.to_string());
+        // TODO: Make this look way nicer lol
+        let mode = _ctx.snapshot().focused_widget.mode;
+        let status_line_text = match &self.active_buffer_name {
+            Some(name) => format!("{mode} | {name}"),
+            None => mode.to_string(),
+        };
+        let p = Paragraph::new(status_line_text);
         p.render(area, buf);
     }
 

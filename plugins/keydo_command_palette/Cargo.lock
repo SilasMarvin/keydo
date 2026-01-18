@@ -1111,6 +1111,7 @@ dependencies = [
  "ratatui",
  "serde",
  "tracing",
+ "unicode-segmentation",
  "unicode-width 0.1.14",
 ]
 

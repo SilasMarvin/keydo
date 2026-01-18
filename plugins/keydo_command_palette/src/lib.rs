@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use keydo_core::action::ActionKind;
 use keydo_core::action::ActionRegistry;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
@@ -12,7 +13,6 @@ use keydo_core::input::TextInputConfig;
 use keydo_core::input::TextInputMapper;
 use keydo_core::keymap::LayerId;
 use keydo_core::mode::Mode;
-use keydo_core::mode::ModeId;
 use keydo_core::notification::Notification;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
@@ -29,6 +29,7 @@ use keydo_core::tui::widget::Renderable;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::input_line::InputLine;
+use keydo_core::window::ActiveWidget;
 use keydo_core::window::WindowOps;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Constraint;
@@ -38,13 +39,18 @@ use ratatui::layout::Rect;
 use ratatui::prelude::Stylize;
 use ratatui::prelude::Widget;
 use ratatui::style::Style;
+use ratatui::text::Line;
+use ratatui::text::Span;
 use ratatui::widgets::Block;
 use ratatui::widgets::Borders;
-use ratatui::widgets::List;
-use ratatui::widgets::ListItem;
-use ratatui::widgets::ListState;
+use ratatui::widgets::Cell;
 use ratatui::widgets::Paragraph;
+use ratatui::widgets::Row;
 use ratatui::widgets::StatefulWidget;
+use ratatui::widgets::Table;
+use ratatui::widgets::TableState;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 const COMMAND_PALETTE_MODE: &str = "keydo_command_palette.palette";
 
@@ -78,6 +84,7 @@ impl KeydoAction for ShowCommandPalette {
     const TITLE: &'static str = "Show Command Palette";
     const DESCRIPTION: &'static str = "Show the command palette widget in the current window.";
     const CATEGORY: &'static str = "Command Palette";
+    const SEARCHABLE: bool = false;
     type Params = ();
     type Target = PluginTarget<CommandPalettePlugin>;
 }
@@ -89,11 +96,30 @@ impl KeydoAction for AcceptCommandPalette {
     const TITLE: &'static str = "Accept Command Palette";
     const DESCRIPTION: &'static str = "Execute the current command and close the palette.";
     const CATEGORY: &'static str = "Command Palette";
+    const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<CommandPaletteWidget>;
 }
 
 register_widget_action_in!(AcceptCommandPalette, CommandPaletteMode, CommandPaletteWidget::accept);
+
+struct CompleteCommandPalette;
+
+impl KeydoAction for CompleteCommandPalette {
+    const ID: &'static str = "keydo_command_palette.complete";
+    const TITLE: &'static str = "Complete Command Palette";
+    const DESCRIPTION: &'static str = "Complete the selected command palette action.";
+    const CATEGORY: &'static str = "Command Palette";
+    const SEARCHABLE: bool = false;
+    type Params = ();
+    type Target = WidgetTarget<CommandPaletteWidget>;
+}
+
+register_widget_action_in!(
+    CompleteCommandPalette,
+    CommandPaletteMode,
+    CommandPaletteWidget::complete
+);
 
 struct NextCommandPaletteMatch;
 
@@ -102,6 +128,7 @@ impl KeydoAction for NextCommandPaletteMatch {
     const TITLE: &'static str = "Next Command Palette Match";
     const DESCRIPTION: &'static str = "Move selection to the next command palette match.";
     const CATEGORY: &'static str = "Command Palette";
+    const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<CommandPaletteWidget>;
 }
@@ -119,6 +146,7 @@ impl KeydoAction for PrevCommandPaletteMatch {
     const TITLE: &'static str = "Previous Command Palette Match";
     const DESCRIPTION: &'static str = "Move selection to the previous command palette match.";
     const CATEGORY: &'static str = "Command Palette";
+    const SEARCHABLE: bool = false;
     type Params = ();
     type Target = WidgetTarget<CommandPaletteWidget>;
 }
@@ -145,20 +173,17 @@ struct ActionEntry {
     category: Option<String>,
     usage: String,
     args_help: Option<String>,
-}
-
-impl ActionEntry {
-    fn label(&self) -> String {
-        let title = self.title.as_deref().unwrap_or(self.id.as_str());
-        format!("{title} — {}", self.id)
-    }
+    is_plugin: bool,
 }
 
 impl CommandPaletteWidget {
-    fn new(action_registry: &ActionRegistry) -> Self {
+    fn new(action_registry: &ActionRegistry, origin_active: Option<ActiveWidget>) -> Self {
         let mut all_actions = Vec::new();
         let mut action_index = HashMap::new();
-        for action in action_registry.actions() {
+        for action in action_registry.searchable_actions() {
+            if !action_is_available(action, origin_active) {
+                continue;
+            }
             let entry = ActionEntry::from_action(action);
             action_index.insert(entry.id.clone(), all_actions.len());
             all_actions.push(entry);
@@ -179,6 +204,24 @@ impl CommandPaletteWidget {
         };
         widget.update_matches(action_registry);
         widget
+    }
+}
+
+fn action_is_available(
+    action: &keydo_core::action::RegisteredAction,
+    origin_active: Option<ActiveWidget>,
+) -> bool {
+    match &action.kind {
+        ActionKind::Plugin => true,
+        ActionKind::Widget { bindings, .. } => {
+            let Some(active) = origin_active else {
+                return false;
+            };
+            bindings.iter().any(|binding| {
+                binding.widget_type == active.widget_type
+                    && (binding.mode.is_none() || binding.mode == Some(active.mode))
+            })
+        }
     }
 }
 
@@ -233,6 +276,19 @@ impl CommandPaletteWidget {
         Ok(())
     }
 
+    fn complete(
+        &mut self,
+        _widget_id: WidgetId,
+        _payload: &(),
+        ctx: &mut InputContext<'_>,
+    ) -> anyhow::Result<()> {
+        if self.apply_tab_completion() {
+            self.update_matches(ctx.action_registry());
+            self.selected = 0;
+        }
+        Ok(())
+    }
+
     fn selected_action(&self) -> Option<&ActionEntry> {
         let index = *self.matches.get(self.selected)?;
         self.all_actions.get(index)
@@ -250,18 +306,17 @@ impl CommandPaletteWidget {
         }
 
         let mut splitter = trimmed.splitn(2, char::is_whitespace);
-        let _first = splitter.next().unwrap_or("");
+        let first = splitter.next().unwrap_or("");
         let rest = splitter.next().unwrap_or("").trim_start();
-        if rest.is_empty() { action_id.to_string() } else { format!("{action_id} {rest}") }
-    }
-
-    fn top_match_id(&self) -> Option<&str> {
-        let index = *self.matches.first()?;
-        self.all_actions.get(index).map(|entry| entry.id.as_str())
+        if first == action_id {
+            if rest.is_empty() { action_id.to_string() } else { format!("{action_id} {rest}") }
+        } else {
+            action_id.to_string()
+        }
     }
 
     fn apply_tab_completion(&mut self) -> bool {
-        let Some(action_id) = self.top_match_id() else {
+        let Some(action_id) = self.selected_action_id() else {
             return false;
         };
 
@@ -308,13 +363,42 @@ impl CommandPaletteWidget {
 
     fn action_query(&self) -> String {
         let raw = self.input.text();
-        let trimmed = raw.trim_start();
-        trimmed.split_whitespace().next().unwrap_or("").to_string()
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        let first = trimmed.split_whitespace().next().unwrap_or("");
+        if self.action_index.contains_key(first) { first.to_string() } else { trimmed.to_string() }
     }
+
+    fn build_input_line(&self, ctx: &RenderContext) -> Line<'static> {
+        let theme = ctx.runtime().theme();
+        let base = theme.get("ui.text.focus");
+        Line::from(vec![Span::styled(self.input.text(), base)])
+    }
+}
+
+fn truncate_to_width(text: &str, max_width: usize) -> String {
+    if UnicodeWidthStr::width(text) <= max_width {
+        return text.to_string();
+    }
+
+    let mut width = 0;
+    let mut out = String::new();
+    for g in text.graphemes(true) {
+        let g_width = UnicodeWidthStr::width(g);
+        if width + g_width > max_width {
+            break;
+        }
+        width += g_width;
+        out.push_str(g);
+    }
+    out
 }
 
 impl ActionEntry {
     fn from_action(action: &keydo_core::action::RegisteredAction) -> Self {
+        let is_plugin = matches!(action.kind, ActionKind::Plugin);
         ActionEntry {
             id: action.id.0.to_string(),
             title: action.metadata.title.as_ref().map(|t| t.to_string()),
@@ -322,6 +406,7 @@ impl ActionEntry {
             category: action.metadata.category.as_ref().map(|t| t.to_string()),
             usage: action.args_help.usage.to_string(),
             args_help: action.args_help.full.as_ref().map(|h| h.to_string()),
+            is_plugin,
         }
     }
 }
@@ -339,28 +424,57 @@ impl Renderable for CommandPaletteWidget {
             .direction(Direction::Vertical)
             .constraints([Constraint::Length(1), Constraint::Min(1)])
             .split(left);
-        self.input.render(left_layout[0], buf, ctx);
         let input_style = ctx.runtime().theme().get("ui.text.focus");
         buf.set_style(left_layout[0], input_style);
+        let line = self.build_input_line(ctx);
+        self.input.render_with(left_layout[0], buf, ctx, |_| line);
 
         let list_block = Block::default().borders(Borders::ALL).title("Commands");
         let list_area = list_block.inner(left_layout[1]);
         list_block.render(left_layout[1], buf);
 
-        let items: Vec<ListItem> = self
+        let total_width = list_area.width;
+        let column_spacing = 1u16;
+        let icon_width = 2u16;
+        let available = total_width.saturating_sub(icon_width + column_spacing * 2);
+        let title_width = (available as usize).saturating_mul(3) / 5;
+        let id_width = available.saturating_sub(title_width as u16) as usize;
+
+        let muted = ctx.runtime().theme().get("ui.text.muted");
+        let rows: Vec<Row> = self
             .matches
             .iter()
             .filter_map(|index| self.all_actions.get(*index))
-            .map(|entry| ListItem::new(entry.label()))
+            .map(|entry| {
+                let icon = if entry.is_plugin { "P" } else { "W" };
+                let title = entry.title.as_deref().unwrap_or(entry.id.as_str());
+                let id = entry.id.as_str();
+                let title_trim = truncate_to_width(title, title_width);
+                let id_trim = truncate_to_width(id, id_width);
+                Row::new(vec![
+                    Cell::from(icon.to_string()),
+                    Cell::from(title_trim),
+                    Cell::from(id_trim).style(muted),
+                ])
+            })
             .collect();
 
-        let mut state = ListState::default();
-        if !items.is_empty() {
-            let selected = self.selected.min(items.len().saturating_sub(1));
+        let mut state = TableState::default();
+        if !rows.is_empty() {
+            let selected = self.selected.min(rows.len().saturating_sub(1));
             state.select(Some(selected));
         }
-        let list = List::new(items).highlight_style(Style::default().reversed());
-        StatefulWidget::render(list, list_area, buf, &mut state);
+        let table = Table::new(
+            rows,
+            [
+                Constraint::Length(icon_width),
+                Constraint::Length(title_width as u16),
+                Constraint::Length(id_width as u16),
+            ],
+        )
+        .column_spacing(column_spacing)
+        .row_highlight_style(Style::default().reversed());
+        StatefulWidget::render(table, list_area, buf, &mut state);
 
         let mut lines: Vec<String> = Vec::new();
         if let Some(info) = self.selected_action() {
@@ -412,19 +526,6 @@ impl Focusable for CommandPaletteWidget {
     }
 
     fn handle_input(&mut self, input: &TerminalInput, ctx: &mut InputContext) -> InputResult {
-        if let TerminalInput::Key(key) = input {
-            if matches!(
-                key.code,
-                crossterm::event::KeyCode::Tab | crossterm::event::KeyCode::BackTab
-            ) {
-                if self.apply_tab_completion() {
-                    self.update_matches(ctx.action_registry());
-                    self.selected = 0;
-                    return InputResult::Handled;
-                }
-            }
-        }
-
         let res = self.input.handle_input(input, ctx);
         if res == InputResult::Handled {
             self.update_matches(ctx.action_registry());
@@ -447,7 +548,7 @@ impl CommandPalettePlugin {
         command.arg("--server");
         command.arg(ctx.server_id().to_string());
         command.arg("--origin-window");
-        command.arg(ctx.window().origin_window_id.to_string());
+        command.arg(ctx.window().origin.window_id.to_string());
         command.arg("--action");
         command.arg("keydo_command_palette.show");
         command.run_in_pane(ctx, LaunchMode::Float)?;
@@ -455,7 +556,8 @@ impl CommandPalettePlugin {
     }
 
     fn show(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
-        let widget = CommandPaletteWidget::new(ctx.action_registry());
+        let origin_active = ctx.window().origin.active_widget.or(Some(ctx.window().focused_widget));
+        let widget = CommandPaletteWidget::new(ctx.action_registry(), origin_active);
         let widget_handle = ctx.window_ops().set_main_focus::<CommandPaletteMode>(widget);
         ctx.window_ops().set_focus(widget_handle)?;
         Ok(())
@@ -467,6 +569,8 @@ impl Plugin for CommandPalettePlugin {
         let layer =
             registrar.keymaps_mut().push_layer(LayerId::new("keydo_command_palette.defaults"), 10);
         layer.bind::<CommandPaletteMode>().action::<AcceptCommandPalette>().keys("Enter");
+        layer.bind::<CommandPaletteMode>().action::<CompleteCommandPalette>().keys("Tab");
+        layer.bind::<CommandPaletteMode>().action::<CompleteCommandPalette>().keys("Shift+Tab");
         layer.bind::<CommandPaletteMode>().action::<NextCommandPaletteMatch>().keys("Down");
         layer.bind::<CommandPaletteMode>().action::<PrevCommandPaletteMatch>().keys("Up");
 

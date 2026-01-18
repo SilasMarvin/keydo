@@ -30,6 +30,7 @@ impl KeydoAction for ShowFinder {
     const TITLE: &'static str = "Show Finder";
     const DESCRIPTION: &'static str = "Show the finder widget in the current window.";
     const CATEGORY: &'static str = "Finder";
+    const SEARCHABLE: bool = false;
     type Params = ();
     type Target = PluginTarget<FinderPlugin>;
 }

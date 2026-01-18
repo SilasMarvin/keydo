@@ -1,7 +1,10 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
+use ratatui::text::Line;
 use ratatui::widgets::Block;
 use ratatui::widgets::Widget;
+use ratatui::widgets::WidgetRef;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -24,6 +27,11 @@ pub struct InputLine {
     prefix: String,
     block: Option<Block<'static>>,
     cursor_style: CursorStyle,
+}
+
+pub struct LineRenderParams<'a> {
+    pub text: &'a str,
+    pub available_width: u16,
 }
 
 impl Default for InputLine {
@@ -76,6 +84,42 @@ impl InputLine {
         &mut self.text
     }
 
+    pub fn render_with<F>(&mut self, area: Rect, buf: &mut Buffer, _ctx: &RenderContext, f: F)
+    where
+        F: FnOnce(LineRenderParams<'_>) -> Line<'static>,
+    {
+        let inner = if let Some(block) = &self.block {
+            let inner = block.inner(area);
+            block.render(area, buf);
+            inner
+        } else {
+            area
+        };
+
+        if inner.height == 0 || inner.width == 0 {
+            return;
+        }
+
+        let prompt = &self.prefix;
+        let prompt_width = UnicodeWidthStr::width(prompt.as_str()) as u16;
+        let x0 = inner.x;
+        let y = inner.y;
+
+        if prompt_width > 0 && x0 < inner.right() {
+            buf.set_string(x0, y, prompt, Style::default());
+        }
+
+        let available = inner.width.saturating_sub(prompt_width);
+        if available == 0 {
+            return;
+        }
+
+        let text = self.text.as_str();
+        let line = f(LineRenderParams { text: text.as_str(), available_width: available });
+        let line_area = Rect { x: x0 + prompt_width, y, width: available, height: 1 };
+        line.render_ref(line_area, buf);
+    }
+
     fn render_inner(&self, area: Rect, buf: &mut Buffer) {
         if area.height == 0 || area.width == 0 {
             return;
@@ -99,7 +143,7 @@ impl InputLine {
 
         let text = self.text.as_str();
         let truncated = truncate_to_width(&text, available as usize);
-        buf.set_string(x0 + prompt_width, y, truncated, ratatui::style::Style::default());
+        buf.set_string(x0 + prompt_width, y, truncated.as_str(), Style::default());
     }
 
     fn cursor_position(&self, area: Rect) -> Option<Cursor> {

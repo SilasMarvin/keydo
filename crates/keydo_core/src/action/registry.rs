@@ -208,6 +208,7 @@ pub struct RegisteredAction {
     pub decode_params: ActionParamsDecoder,
     pub args_help: ActionParamsHelp,
     pub kind: ActionKind,
+    pub searchable: bool,
     // TODO: Move this / think through this? -- Should this be an optional argument in the register
     // wedget action path?
     //
@@ -261,6 +262,7 @@ impl ActionRegistryBuilder {
             decode_params: decode_params_for_action::<A>,
             args_help: <A::Params as ActionParams>::help(),
             kind: ActionKind::Plugin,
+            searchable: A::SEARCHABLE,
             dispatch: None,
         };
         self.actions.insert(id, action);
@@ -327,6 +329,7 @@ impl ActionRegistryBuilder {
             decode_params: decode_params_for_action::<A>,
             args_help: <A::Params as ActionParams>::help(),
             kind: ActionKind::Widget { handler, bindings },
+            searchable: A::SEARCHABLE,
             dispatch: Some(self.default_widget_dispatch),
         };
 
@@ -364,6 +367,10 @@ impl ActionRegistry {
 
     pub fn actions(&self) -> impl Iterator<Item = &RegisteredAction> {
         self.actions.values()
+    }
+
+    pub fn searchable_actions(&self) -> impl Iterator<Item = &RegisteredAction> {
+        self.actions.values().filter(|action| action.searchable)
     }
 
     pub fn find_id(&self, id: &str) -> Option<ActionId> {

@@ -18,6 +18,7 @@ use tantivy::schema::TextFieldIndexing;
 use tantivy::schema::TextOptions;
 use tantivy::schema::Value;
 use tantivy::tokenizer::LowerCaser;
+use tantivy::tokenizer::NgramTokenizer;
 use tantivy::tokenizer::RawTokenizer;
 use tantivy::tokenizer::TextAnalyzer;
 
@@ -33,6 +34,8 @@ pub enum ActionSearchError {
 const ID_LEN_FIELD_NAME: &str = "id_len";
 const BOOST_ID_RAW_PREFIX: f32 = 25.0;
 const BOOST_ID_RAW_FUZZY: f32 = 8.0;
+const BOOST_ID_SHORT_RAW_PREFIX: f32 = 20.0;
+const BOOST_ID_SHORT_RAW_FUZZY: f32 = 6.0;
 const BOOST_ID_TOKEN_PREFIX: f32 = 12.0;
 const BOOST_CONTENT: f32 = 1.0;
 
@@ -44,8 +47,13 @@ pub struct ActionSearchResult<'a> {
 pub struct ActionSearch {
     pub(crate) reader: tantivy::IndexReader,
     pub(crate) query_parser: tantivy::query::QueryParser,
+    pub(crate) title_parser: tantivy::query::QueryParser,
+    pub(crate) title_fuzzy_parser: tantivy::query::QueryParser,
     pub(crate) id_text_field: Field,
     pub(crate) id_raw_field: Field,
+    pub(crate) id_short_raw_field: Field,
+    pub(crate) id_short_ngram_parser: tantivy::query::QueryParser,
+    pub(crate) id_short_ngram_field: Field,
 }
 
 impl ActionSearch {
@@ -57,11 +65,18 @@ impl ActionSearch {
     /// - `id_len` (fast + stored): length of the id for a small length bonus.
     ///
     /// Scoring priority (handled by dis-max + boosts + tweak_score):
-    /// 1) raw-id prefix (exact prefix) — highest boost.
-    /// 2) raw-id fuzzy — typo tolerance.
-    /// 3) token prefix on tokenized id — catches prefixes like "fi" -> "finder".
-    /// 4) parsed content across text fields.
+    /// 1) Title token-set (all query tokens must appear in title; order-independent).
+    /// 2) Title token-set fuzzy (typo tolerance; lower boost).
+    /// 3) raw-id prefix (exact prefix) — highest boost.
+    /// 4) raw-id fuzzy — typo tolerance.
+    /// 5) short-id prefix (last segment, exact prefix) — snake_case friendly.
+    /// 6) short-id fuzzy — typo tolerance for short ids.
+    /// 7) short-id ngram match for typo tolerance.
+    /// 8) token prefix on tokenized id — catches prefixes like "fi" -> "finder".
+    /// 9) parsed content across text fields.
     /// Plus: shorter ids get a tiny bonus via `id_len` fast field.
+    ///
+    /// TODO: I am not a search expert and we can probably simplify the above / improve it a lot
     pub fn build(
         actions: &AHashMap<crate::action::ActionId, RegisteredAction>,
     ) -> Result<Self, ActionSearchError> {
@@ -89,6 +104,26 @@ impl ActionSearch {
         let usage_field = schema_builder.add_text_field("usage", text_opts.clone().set_stored());
         let full_help_field =
             schema_builder.add_text_field("full_help", text_opts.clone().set_stored());
+        let id_short_raw_field = schema_builder.add_text_field(
+            "id_short_raw",
+            TextOptions::default()
+                .set_indexing_options(
+                    TextFieldIndexing::default()
+                        .set_tokenizer("id_raw_lower")
+                        .set_index_option(IndexRecordOption::WithFreqsAndPositions),
+                )
+                .set_stored(),
+        );
+        let id_short_ngram_field = schema_builder.add_text_field(
+            "id_short_ngram",
+            TextOptions::default()
+                .set_indexing_options(
+                    TextFieldIndexing::default()
+                        .set_tokenizer("id_short_ngram")
+                        .set_index_option(IndexRecordOption::WithFreqsAndPositions),
+                )
+                .set_stored(),
+        );
         let id_len_field = schema_builder.add_u64_field(ID_LEN_FIELD_NAME, FAST | STORED);
 
         let schema = schema_builder.build();
@@ -99,18 +134,33 @@ impl ActionSearch {
             "id_raw_lower",
             TextAnalyzer::builder(RawTokenizer::default()).filter(LowerCaser).build(),
         );
+        index.tokenizers().register(
+            "id_short_ngram",
+            TextAnalyzer::builder(
+                NgramTokenizer::all_ngrams(3, 4)
+                    .expect("id_short_ngram tokenizer requires valid ngram bounds"),
+            )
+            .filter(LowerCaser)
+            .build(),
+        );
         let mut writer = index.writer(15_000_000)?;
 
         for action in actions.values() {
+            if !action.searchable {
+                continue;
+            }
             let title = action.metadata.title.as_deref().unwrap_or("");
             let description = action.metadata.description.as_deref().unwrap_or("");
             let category = action.metadata.category.as_deref().unwrap_or("");
             let usage: &str = action.args_help.usage.as_ref();
             let full_help: &str = action.args_help.full.as_deref().unwrap_or("");
+            let short_id = action.id.0.rsplit('.').next().unwrap_or(action.id.0);
 
             writer.add_document(doc!(
                 id_text_field => action.id.0,
                 id_raw_field => action.id.0,
+                id_short_raw_field => short_id,
+                id_short_ngram_field => short_id,
                 id_len_field => action.id.0.len() as u64,
                 title_field => title,
                 desc_field => description,
@@ -146,16 +196,49 @@ impl ActionSearch {
         query_parser.set_field_fuzzy(desc_field, false, 2, true);
         query_parser.set_field_fuzzy(category_field, false, 1, true);
 
-        Ok(ActionSearch { reader, query_parser, id_text_field, id_raw_field })
+        let mut title_parser = tantivy::query::QueryParser::for_index(&index, vec![title_field]);
+        title_parser.set_conjunction_by_default();
+
+        let mut title_fuzzy_parser =
+            tantivy::query::QueryParser::for_index(&index, vec![title_field]);
+        title_fuzzy_parser.set_conjunction_by_default();
+        title_fuzzy_parser.set_field_fuzzy(title_field, true, 1, true);
+
+        let id_short_ngram_parser =
+            tantivy::query::QueryParser::for_index(&index, vec![id_short_ngram_field]);
+
+        Ok(ActionSearch {
+            reader,
+            query_parser,
+            title_parser,
+            title_fuzzy_parser,
+            id_text_field,
+            id_raw_field,
+            id_short_raw_field,
+            id_short_ngram_parser,
+            id_short_ngram_field,
+        })
     }
 
     fn build_query(&self, query_l: &str) -> DisjunctionMaxQuery {
         // Priority encoded in scoring:
-        // 1) Prefix on id_raw (any length), high boost.
-        // 2) Fuzzy on id_raw to allow small typos.
-        // 3) Token-level prefix on id_text to catch tokenized ids (keydo finder).
-        // 4) General parsed content query across title/desc/etc.
-        let mut clauses: Vec<Box<dyn Query>> = Vec::with_capacity(4);
+        // 1) Title token-set (all tokens present, any order), boosted.
+        // 2) Title token-set fuzzy, lower boost.
+        // 3) Prefix on id_raw (any length), high boost.
+        // 4) Fuzzy on id_raw to allow small typos.
+        // 5) Prefix on id_short_raw (last segment), snake_case friendly.
+        // 6) Fuzzy on id_short_raw to allow small typos.
+        // 7) short-id ngram match for typo tolerance.
+        // 8) Token-level prefix on id_text to catch tokenized ids (keydo finder).
+        // 9) General parsed content query across title/desc/etc.
+        let mut clauses: Vec<Box<dyn Query>> = Vec::with_capacity(9);
+
+        if let Ok(title_query) = self.title_parser.parse_query(query_l) {
+            clauses.push(Box::new(BoostQuery::new(title_query, 18.0)));
+        }
+        if let Ok(title_fuzzy_query) = self.title_fuzzy_parser.parse_query(query_l) {
+            clauses.push(Box::new(BoostQuery::new(title_fuzzy_query, 6.0)));
+        }
 
         let id_raw_term = Term::from_field_text(self.id_raw_field, query_l);
         clauses.push(Box::new(BoostQuery::new(
@@ -166,6 +249,18 @@ impl ActionSearch {
             Box::new(FuzzyTermQuery::new(id_raw_term, 2, true)),
             BOOST_ID_RAW_FUZZY,
         )));
+        let id_short_term = Term::from_field_text(self.id_short_raw_field, query_l);
+        clauses.push(Box::new(BoostQuery::new(
+            Box::new(FuzzyTermQuery::new_prefix(id_short_term.clone(), 0, true)),
+            BOOST_ID_SHORT_RAW_PREFIX,
+        )));
+        clauses.push(Box::new(BoostQuery::new(
+            Box::new(FuzzyTermQuery::new(id_short_term, 2, true)),
+            BOOST_ID_SHORT_RAW_FUZZY,
+        )));
+        if let Ok(id_short_ngram_query) = self.id_short_ngram_parser.parse_query(query_l) {
+            clauses.push(Box::new(BoostQuery::new(id_short_ngram_query, 4.0)));
+        }
         clauses.push(Box::new(BoostQuery::new(
             Box::new(FuzzyTermQuery::new_prefix(
                 Term::from_field_text(self.id_text_field, query_l),
@@ -272,11 +367,22 @@ mod tests {
         type Params = ();
         type Target = PluginTarget<TestPlugin>;
     }
+    struct ActHidden;
+    impl KeydoAction for ActHidden {
+        const ID: &'static str = "keydo_internal.hidden";
+        const TITLE: &'static str = "Hidden Action";
+        const DESCRIPTION: &'static str = "Not searchable";
+        const CATEGORY: &'static str = "internal";
+        const SEARCHABLE: bool = false;
+        type Params = ();
+        type Target = PluginTarget<TestPlugin>;
+    }
     fn registry() -> ActionRegistry {
         let mut builder = ActionRegistryBuilder::new();
         builder.register_plugin_action::<ActFinder>().unwrap();
         builder.register_plugin_action::<ActCommand>().unwrap();
         builder.register_plugin_action::<ActMove>().unwrap();
+        builder.register_plugin_action::<ActHidden>().unwrap();
         builder.finish().unwrap()
     }
 
@@ -331,5 +437,13 @@ mod tests {
         let reg = registry();
         assert!(reg.search_actions("", 5).unwrap().is_empty());
         assert!(reg.search_actions("   ", 5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn hidden_actions_are_not_indexed() {
+        let reg = registry();
+        let results = reg.search_actions("hidden", 3).unwrap();
+        assert!(results.is_empty());
+        assert_ne!(top_id(&reg, "keydo_internal"), Some("keydo_internal.hidden"));
     }
 }

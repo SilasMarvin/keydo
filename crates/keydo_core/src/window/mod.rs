@@ -20,6 +20,7 @@ pub use window::ActiveHandle;
 pub use window::ActiveWidget;
 pub use window::FocusHandle;
 pub use window::FocusId;
+pub use window::OriginContext;
 pub use window::RenderHandle;
 pub use window::Window;
 pub use window::WindowCommandError;

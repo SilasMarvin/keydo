@@ -2,14 +2,12 @@ use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::context::ExecutionContext;
 use keydo_core::keymap::LayerId;
-use keydo_core::mode::ModeId;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::window::WindowOps;
 
-use crate::FINDER_MODE;
 use crate::actions::NextFinderMatch;
 use crate::actions::OpenFinderSelection;
 use crate::actions::PrevFinderMatch;
@@ -31,7 +29,7 @@ impl FinderPlugin {
         command.arg("--server");
         command.arg(ctx.server_id().to_string());
         command.arg("--origin-window");
-        command.arg(ctx.window().origin_window_id.to_string());
+        command.arg(ctx.window().origin.window_id.to_string());
         command.arg("--action");
         command.arg("keydo_finder.show");
         command.run_in_pane(ctx, LaunchMode::Float)?;
@@ -39,7 +37,7 @@ impl FinderPlugin {
     }
 
     pub fn show(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
-        let origin_window_id = ctx.window().origin_window_id;
+        let origin_window_id = ctx.window().origin.window_id;
         let refresh_dispatch = ctx.dispatch_bus().clone();
         let widget_handle = ctx.window_ops().set_main_focus::<FinderMode>(FinderWidget::new(
             origin_window_id,

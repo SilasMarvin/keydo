@@ -127,6 +127,7 @@ pub trait KeydoAction: Send + Sync + 'static {
     const TITLE: &'static str;
     const DESCRIPTION: &'static str;
     const CATEGORY: &'static str;
+    const SEARCHABLE: bool = true;
     type Params: ActionParams + Serialize + DeserializeOwned + Send + Sync + 'static;
     type Target: Send + Sync + 'static;
 

@@ -1,5 +1,9 @@
 "ui.text" = { fg = "white" }
-"ui.text.focus" = { fg = "red", modifiers = ["bold"] }
+"ui.text.focus" = { fg = "white", modifiers = ["bold"] }
+
+"ui.text.success" = { fg = "green" }
+"ui.text.error" = { fg = "red" }
+"ui.text.muted" = { fg = "grey" }
 
 "ui.notification" = { fg = "white", modifiers = ["bold"] }
 "ui.notification.text" = { fg = "white" }

@@ -44,7 +44,7 @@ pub trait ExecutionContext {
         self.server().id
     }
     fn origin_window_id(&self) -> WindowId {
-        self.window().origin_window_id
+        self.window().origin.window_id
     }
     fn refresh_snapshot(&mut self);
     fn window_ops(&mut self) -> Self::Ops<'_>;

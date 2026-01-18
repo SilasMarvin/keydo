@@ -58,6 +58,18 @@ use crate::window::listener::RunnableEventListener;
 
 pub type WindowId = u64;
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct OriginContext {
+    pub window_id: WindowId,
+    pub active_widget: Option<ActiveWidget>,
+}
+
+impl OriginContext {
+    pub fn new(window_id: WindowId, active_widget: Option<ActiveWidget>) -> Self {
+        Self { window_id, active_widget }
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FocusId(WidgetId);
 
@@ -201,7 +213,7 @@ pub struct ActiveHandle<T: Focusable> {
 
 pub struct Window {
     pub id: WindowId,
-    pub origin_window_id: WindowId,
+    pub origin: OriginContext,
     pub width: u16,
     pub height: u16,
     pub active_buffer_id: Option<BufferId>,
@@ -221,13 +233,14 @@ impl Window {
         main_widget: FocusEntry,
         dispatch_sink: Arc<dyn DispatchSink>,
         origin_window_id: Option<WindowId>,
+        origin_active_widget: Option<ActiveWidget>,
     ) -> Self {
         let widget_id = rand::random();
         let focus_id = FocusId::new(widget_id);
         let id = rand::random();
         Self {
             id,
-            origin_window_id: origin_window_id.unwrap_or(id),
+            origin: OriginContext::new(origin_window_id.unwrap_or(id), origin_active_widget),
             width,
             height,
             active_buffer_id: None,

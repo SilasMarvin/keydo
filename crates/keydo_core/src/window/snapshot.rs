@@ -12,7 +12,7 @@ use crate::window::WindowId;
 #[derive(Clone)]
 pub struct WindowSnapshot {
     pub window_id: WindowId,
-    pub origin_window_id: WindowId,
+    pub origin: crate::window::OriginContext,
     pub window_size: (u16, u16),
     pub focused_widget: ActiveWidget,
     pub main_widget: ActiveWidget,
@@ -43,7 +43,7 @@ impl WindowSnapshot {
 
         Self {
             window_id: window.id,
-            origin_window_id: window.origin_window_id,
+            origin: window.origin,
             window_size: (window.width, window.height),
             focused_widget,
             main_widget,
