@@ -1,3 +1,5 @@
+use nonempty::NonEmpty;
+
 use crate::tui::widget::Focusable;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -28,34 +30,36 @@ pub trait Mode: Send + Sync + 'static {
 }
 
 #[derive(Debug, Clone)]
-pub struct NonEmptyModeStack {
-    current: ModeId,
-    rest: Vec<ModeId>,
+pub struct ModeStack {
+    inner: NonEmpty<ModeId>,
 }
 
-impl NonEmptyModeStack {
+impl ModeStack {
     pub fn new(initial: ModeId) -> Self {
-        Self { current: initial, rest: Vec::new() }
+        Self { inner: NonEmpty::new(initial) }
     }
 
     pub fn current(&self) -> ModeId {
-        self.current
+        self.inner.head
     }
 
     pub fn set(&mut self, mode: ModeId) {
-        self.current = mode;
-        self.rest.clear();
+        self.inner.head = mode;
+        self.inner.tail.clear();
     }
 
     pub fn push(&mut self, mode: ModeId) {
-        self.rest.push(self.current);
-        self.current = mode;
+        self.inner.tail.insert(0, self.inner.head);
+        self.inner.head = mode;
     }
 
     pub fn pop(&mut self) -> Option<ModeId> {
-        let prev = self.rest.pop()?;
-        let old = self.current;
-        self.current = prev;
+        if self.inner.tail.is_empty() {
+            return None;
+        }
+        let prev = self.inner.tail.remove(0);
+        let old = self.inner.head;
+        self.inner.head = prev;
         Some(old)
     }
 }

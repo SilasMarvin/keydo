@@ -31,6 +31,8 @@ Perform a focused cleanup and review pass on Rust changes. Remove superfluous co
 - Avoid unnecessary allocations and temporary strings.
 - Use standard library utilities and iterators idiomatically.
 - Ensure `tracing` is used instead of `println!`.
+- No type aliases that are only used in one place
+- No superfluous trait extensions
 
 ### 4. Snafu error handling
 
@@ -46,7 +48,13 @@ Perform a focused cleanup and review pass on Rust changes. Remove superfluous co
 - Verify public APIs remain coherent and consistent with module boundaries.
 - Prefer explicit imports over `pub use` re-exports.
 
-### 6. Tests and verification
+### 6. Module organization
+
+- Verify any new files are organized in the correct module
+- Verify new structs and enumes in files are in the correct files
+- If required, suggest a re-organization
+
+### 7. Tests and verification
 
 - Identify missing tests for new behavior or bug fixes.
 - Favor deterministic tests and seeded RNGs where applicable.

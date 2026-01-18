@@ -33,6 +33,7 @@ inventory.workspace = true
 tempfile = "3.23.0"
 globset = "0.4.16"
 regex-cursor.workspace = true
+nonempty.workspace = true
 
 indexmap = "2.12.1"
 unicode-general-category = "1.1.0"

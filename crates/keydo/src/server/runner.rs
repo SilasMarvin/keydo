@@ -167,13 +167,6 @@ enum RunnerError {
         location: Location,
     },
 
-    #[snafu(display("Window operation failed"))]
-    Window {
-        source: keydo_core::window::WindowError,
-        #[snafu(implicit)]
-        location: Location,
-    },
-
     #[snafu(display("Failed to connect to callback socket {path:?}: {source:?}"))]
     ConnectClient {
         path: PathBuf,
@@ -222,7 +215,6 @@ pub struct WindowState {
     pub window: Window,
     pub pending_keys: Vec<KeyChord>,
     pub client: KeydoClientClient,
-    pub exit_on_mode_change_from: Option<ModeId>,
     pub last_buffer: Option<ratatui::buffer::Buffer>,
 }
 
@@ -362,18 +354,12 @@ impl ServerRunner {
         };
 
         let main_widget = (self.splash_factory.as_ref())();
-        let window = Window::new(width, height, main_widget);
+        let window = Window::new(width, height, main_widget, Arc::clone(&self.dispatch_sink));
         let window_id = window.id;
 
         self.windows.insert(
             window_id,
-            WindowState {
-                window,
-                pending_keys: Vec::new(),
-                client,
-                exit_on_mode_change_from: None,
-                last_buffer: None,
-            },
+            WindowState { window, pending_keys: Vec::new(), client, last_buffer: None },
         );
         self.dispatch_bus(window_id).dispatch_event::<WindowOpened>(window_id);
 
@@ -643,11 +629,11 @@ impl ServerRunner {
                         window_state.window.focused_widget()
                     }
                     keydo_core::action::WidgetDispatch::Main => {
-                        let id = window_state.window.main_widget_id();
-                        window_state.window.active_widget(id).context(WindowSnafu)?
+                        let id = window_state.window.main_focus_id();
+                        window_state.window.active_widget(id)
                     }
                     keydo_core::action::WidgetDispatch::FocusStackMostRecent => {
-                        window_state.window.focus_stack_most_recent().context(WindowSnafu)?
+                        window_state.window.focus_stack_most_recent()
                     }
                 };
 
@@ -677,11 +663,19 @@ impl ServerRunner {
                 );
 
                 let mut entry = window_state.window.get_focus_entry_mut(target.id).context(
-                    MissingWidgetForActionSnafu { action: invocation.action, widget_id: target.id },
+                    MissingWidgetForActionSnafu {
+                        action: invocation.action,
+                        widget_id: target.id.widget_id(),
+                    },
                 )?;
 
-                (handler)(entry.widget_mut(), target.id, payload.as_ref(), &mut widget_ctx)
-                    .context(WidgetActionSnafu { action: invocation.action })?;
+                (handler)(
+                    entry.widget_mut(),
+                    target.id.widget_id(),
+                    payload.as_ref(),
+                    &mut widget_ctx,
+                )
+                .context(WidgetActionSnafu { action: invocation.action })?;
 
                 window_state
                     .window
@@ -713,10 +707,8 @@ impl ServerRunner {
     fn do_render(
         &mut self,
         window_id: WindowId,
-    ) -> Result<
-        (ratatui::buffer::Buffer, Option<keydo_core::window::CursorRenderInfo>, ModeId),
-        RunnerError,
-    > {
+    ) -> Result<(ratatui::buffer::Buffer, Option<keydo_core::window::CursorRenderInfo>), RunnerError>
+    {
         let window_state =
             self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
 
@@ -732,23 +724,16 @@ impl ServerRunner {
         let render_ctx = RenderContext::new(&self.buffers, snapshot, &self.settings, &self.runtime);
         let cursor = window_state.window.render(&render_ctx, &mut buffer, area);
 
-        Ok((buffer, cursor, window_state.window.get_active_mode()))
+        Ok((buffer, cursor))
     }
 
     async fn push_render(&mut self, window_id: WindowId) -> Result<(), RunnerError> {
-        let (buffer, cursor, mode) = self.do_render(window_id)?;
-        let (client, exit_mode) = {
+        let (buffer, cursor) = self.do_render(window_id)?;
+        let client = {
             let window_state =
                 self.windows.get(&window_id).context(UnknownWindowSnafu { window_id })?;
-            (window_state.client.clone(), window_state.exit_on_mode_change_from)
+            window_state.client.clone()
         };
-        if let Some(exit_mode) = exit_mode {
-            if mode != exit_mode {
-                client.exit(context::current()).await.context(ExitRpcSnafu { window_id })?;
-                self.windows.remove(&window_id);
-                return Ok(());
-            }
-        }
 
         let payload = {
             let window_state =
@@ -779,11 +764,6 @@ impl ServerRunner {
         control: WindowControl,
     ) -> Result<(), RunnerError> {
         match control {
-            WindowControl::ExitOnModeChangeFrom(mode) => {
-                let window_state =
-                    self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
-                window_state.exit_on_mode_change_from = Some(mode);
-            }
             WindowControl::CloseWindow => {
                 let client = self
                     .windows

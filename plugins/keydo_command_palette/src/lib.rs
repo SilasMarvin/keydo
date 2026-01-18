@@ -472,8 +472,7 @@ impl CommandPalettePlugin {
         let _parent_window_id = payload.params.parent_window;
         let widget = CommandPaletteWidget::new(ctx.action_registry());
         let widget_handle = ctx.window_ops().set_main_focus::<CommandPaletteMode>(widget);
-        ctx.window_ops().set_focus::<CommandPaletteMode>(widget_handle)?;
-        ctx.dispatch_bus().request_exit_on_mode_change_from(ModeId::new(COMMAND_PALETTE_MODE));
+        ctx.window_ops().set_focus(widget_handle)?;
         Ok(())
     }
 }

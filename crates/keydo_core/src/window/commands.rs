@@ -7,6 +7,7 @@ use crate::tui::widget::FloatingRenderEntry;
 use crate::tui::widget::FocusEntry;
 use crate::tui::widget::RenderEntry;
 use crate::tui::widget::WidgetId;
+use crate::window::FocusId;
 use crate::window::listener::RunnableEventListener;
 
 pub enum WindowCommand {
@@ -18,7 +19,7 @@ pub enum WindowCommand {
         priority: u8,
     },
     AddDockedFocus {
-        widget_id: WidgetId,
+        focus_id: FocusId,
         widget: FocusEntry,
         position: DockPosition,
         size: u16,
@@ -30,21 +31,20 @@ pub enum WindowCommand {
         z_index: u8,
     },
     AddFloatingFocus {
-        widget_id: WidgetId,
+        focus_id: FocusId,
         widget: FloatingFocusEntry,
         z_index: u8,
     },
     SetMain {
-        widget_id: WidgetId,
+        focus_id: FocusId,
         widget: FocusEntry,
     },
     RemoveWidget {
         widget_id: WidgetId,
     },
     SetFocus {
-        widget_id: WidgetId,
+        focus_id: FocusId,
     },
-    ClearFocus,
     RegisterListener {
         event_type: TypeId,
         widget_id: WidgetId,

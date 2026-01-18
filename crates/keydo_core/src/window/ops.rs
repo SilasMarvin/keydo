@@ -17,6 +17,7 @@ use crate::tui::widget::Renderable;
 use crate::tui::widget::WidgetId;
 use crate::window::ActiveWidget;
 use crate::window::FocusHandle;
+use crate::window::FocusId;
 use crate::window::RenderHandle;
 use crate::window::Window;
 use crate::window::WindowError;
@@ -67,12 +68,7 @@ pub trait WindowOps: Sized {
 
     fn remove_widget(&mut self, widget_id: WidgetId);
 
-    fn set_focus<M: crate::mode::Mode>(
-        &mut self,
-        handle: FocusHandle<M::Widget>,
-    ) -> Result<(), WindowError>;
-
-    fn clear_focus(&mut self);
+    fn set_focus<W: Focusable>(&mut self, handle: FocusHandle<W>) -> Result<(), WindowError>;
 
     fn set_active_buffer(&mut self, buffer_id: BufferId);
 
@@ -150,6 +146,7 @@ impl WindowOps for ImmediateWindowOps<'_> {
         let widget_id = rand::random();
         let mode = crate::mode::ModeId::new(M::ID);
         let entry = FocusEntry::new(Box::new(widget), mode);
+        let focus_id = FocusId::new(widget_id);
         self.window.add_docked_widget_with_id(
             widget_id,
             crate::tui::widget::DockedEntry::Focus(entry),
@@ -157,7 +154,7 @@ impl WindowOps for ImmediateWindowOps<'_> {
             size,
             priority,
         );
-        FocusHandle::new(widget_id)
+        FocusHandle::new(focus_id)
     }
 
     fn add_floating_render<T: Renderable + Floatable>(
@@ -183,7 +180,7 @@ impl WindowOps for ImmediateWindowOps<'_> {
         let mode = crate::mode::ModeId::new(M::ID);
         let entry = FloatingFocusEntry::new(Box::new(widget), mode);
         self.window.add_floating_widget_with_id(widget_id, entry.into(), z_index);
-        FocusHandle::new(widget_id)
+        FocusHandle::new(FocusId::new(widget_id))
     }
 
     fn set_main_focus<M: crate::mode::Mode>(&mut self, widget: M::Widget) -> FocusHandle<M::Widget>
@@ -193,23 +190,17 @@ impl WindowOps for ImmediateWindowOps<'_> {
         let widget_id = rand::random();
         let mode = crate::mode::ModeId::new(M::ID);
         let entry = FocusEntry::new(Box::new(widget), mode);
-        self.window.set_main_widget(widget_id, entry);
-        FocusHandle::new(widget_id)
+        let focus_id = FocusId::new(widget_id);
+        self.window.set_main_widget(focus_id, entry);
+        FocusHandle::new(focus_id)
     }
 
     fn remove_widget(&mut self, widget_id: WidgetId) {
         self.window.remove_widget(widget_id);
     }
 
-    fn set_focus<M: crate::mode::Mode>(
-        &mut self,
-        handle: FocusHandle<M::Widget>,
-    ) -> Result<(), WindowError> {
-        self.window.set_focus::<M>(handle)
-    }
-
-    fn clear_focus(&mut self) {
-        self.window.clear_focus();
+    fn set_focus<W: Focusable>(&mut self, handle: FocusHandle<W>) -> Result<(), WindowError> {
+        self.window.set_focus(handle)
     }
 
     fn set_active_buffer(&mut self, buffer_id: BufferId) {
@@ -241,6 +232,8 @@ pub struct StagedWindowOps<'a> {
 }
 
 impl<'a> StagedWindowOps<'a> {
+    // TODO: The snapshot can drift from staged commands (e.g., removing focused widgets). We
+    // should centralize snapshot mutation or apply staged commands eagerly to avoid stale state.
     pub fn new(snapshot: &'a mut WindowSnapshot, commands: &'a mut Vec<WindowCommand>) -> Self {
         Self { snapshot, commands }
     }
@@ -284,10 +277,13 @@ impl WindowOps for StagedWindowOps<'_> {
         let widget_id = rand::random();
         let mode = crate::mode::ModeId::new(M::ID);
         let entry = FocusEntry::new(Box::new(widget), mode);
-        FocusHandle::new(self.stage_with_id(
+        let focus_id = FocusId::new(widget_id);
+        self.snapshot.insert_mode(focus_id, entry.modes.current());
+        self.stage_with_id(
             widget_id,
-            WindowCommand::AddDockedFocus { widget_id, widget: entry, position, size, priority },
-        ))
+            WindowCommand::AddDockedFocus { focus_id, widget: entry, position, size, priority },
+        );
+        FocusHandle::new(focus_id)
     }
 
     fn add_floating_render<T: Renderable + Floatable>(
@@ -314,47 +310,43 @@ impl WindowOps for StagedWindowOps<'_> {
         let widget_id = rand::random();
         let mode = crate::mode::ModeId::new(M::ID);
         let entry = FloatingFocusEntry::new(Box::new(widget), mode);
-        FocusHandle::new(self.stage_with_id(
+        let focus_id = FocusId::new(widget_id);
+        self.snapshot.insert_mode(focus_id, entry.modes.current());
+        self.stage_with_id(
             widget_id,
-            WindowCommand::AddFloatingFocus { widget_id, widget: entry, z_index },
-        ))
+            WindowCommand::AddFloatingFocus { focus_id, widget: entry, z_index },
+        );
+        FocusHandle::new(focus_id)
     }
 
     fn set_main_focus<M: crate::mode::Mode>(&mut self, widget: M::Widget) -> FocusHandle<M::Widget>
     where
         M::Widget: Focusable,
     {
-        // TODO: We should probably update the main focused widget in the snapshot?
         let widget_id = rand::random();
         let mode = crate::mode::ModeId::new(M::ID);
         let entry = FocusEntry::new(Box::new(widget), mode);
-        FocusHandle::new(
-            self.stage_with_id(widget_id, WindowCommand::SetMain { widget_id, widget: entry }),
-        )
+        let focus_id = FocusId::new(widget_id);
+        self.snapshot.insert_mode(focus_id, entry.modes.current());
+        self.stage_with_id(widget_id, WindowCommand::SetMain { focus_id, widget: entry });
+        FocusHandle::new(focus_id)
     }
 
     fn remove_widget(&mut self, widget_id: WidgetId) {
-        // TODO: We should probably update the focused widget if they removed the currently active
-        // focused widget
         self.commands.push(WindowCommand::RemoveWidget { widget_id });
+        self.snapshot.remove_mode(FocusId::new(widget_id));
     }
 
-    fn set_focus<M: crate::mode::Mode>(
-        &mut self,
-        handle: FocusHandle<M::Widget>,
-    ) -> Result<(), WindowError> {
-        self.snapshot.focused_widget = ActiveWidget {
-            id: handle.id(),
-            widget_type: TypeId::of::<M::Widget>(),
-            mode: crate::mode::ModeId::new(M::ID),
-        };
-        self.commands.push(WindowCommand::SetFocus { widget_id: handle.id() });
+    fn set_focus<W: Focusable>(&mut self, handle: FocusHandle<W>) -> Result<(), WindowError> {
+        let focus_id = handle.id();
+        let mode = self.snapshot.mode_for(focus_id).unwrap_or_else(|| {
+            tracing::error!("snapshot: missing mode for focus id {focus_id:?}");
+            self.snapshot.focused_widget.mode
+        });
+        self.snapshot.focused_widget =
+            ActiveWidget { id: focus_id, widget_type: TypeId::of::<W>(), mode };
+        self.commands.push(WindowCommand::SetFocus { focus_id: handle.id() });
         Ok(())
-    }
-
-    fn clear_focus(&mut self) {
-        // TODO: We should try and update the snapshots current focus
-        self.commands.push(WindowCommand::ClearFocus);
     }
 
     fn set_active_buffer(&mut self, buffer_id: BufferId) {
@@ -406,7 +398,7 @@ impl<'ops, O: WindowOps, E: KeydoEvent> WindowEventBinder<'ops, O, E> {
     ) -> WindowEventBinderWithTarget<'ops, O, E, W> {
         WindowEventBinderWithTarget {
             ops: self.ops,
-            widget_id: handle.id(),
+            widget_id: handle.id().widget_id(),
             widget_type: handle.widget_type_id(),
             _marker: PhantomData,
         }

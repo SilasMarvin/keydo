@@ -11,7 +11,7 @@ use crate::buffer::BufferMap;
 use crate::context::ExecutionContext;
 use crate::dispatch::DispatchBus;
 use crate::mode::ModeId;
-use crate::mode::NonEmptyModeStack;
+use crate::mode::ModeStack;
 use crate::runtime::GlobalRuntime;
 use crate::server::ServerSnapshot;
 use crate::settings::GlobalSettings;
@@ -207,13 +207,13 @@ impl RenderEntry {
 pub struct FocusEntry {
     pub widget: Box<dyn Focusable>,
     pub widget_type: TypeId,
-    pub modes: NonEmptyModeStack,
+    pub modes: ModeStack,
 }
 
 impl FocusEntry {
     pub fn new(widget: Box<dyn Focusable>, mode: ModeId) -> Self {
         let widget_type = widget.as_any().type_id();
-        Self { widget, widget_type, modes: NonEmptyModeStack::new(mode) }
+        Self { widget, widget_type, modes: ModeStack::new(mode) }
     }
 
     pub fn as_any(&self) -> &dyn Any {
@@ -238,7 +238,7 @@ impl FocusEntryRef<'_> {
         }
     }
 
-    pub fn modes(&self) -> &NonEmptyModeStack {
+    pub fn modes(&self) -> &ModeStack {
         match self {
             FocusEntryRef::Standard(entry) => &entry.modes,
             FocusEntryRef::Floating(entry) => &entry.modes,
@@ -266,7 +266,7 @@ impl FocusEntryMut<'_> {
         }
     }
 
-    pub fn modes_mut(&mut self) -> &mut NonEmptyModeStack {
+    pub fn modes_mut(&mut self) -> &mut ModeStack {
         match self {
             FocusEntryMut::Standard(entry) => &mut entry.modes,
             FocusEntryMut::Floating(entry) => &mut entry.modes,
@@ -330,13 +330,13 @@ impl FloatingRenderEntry {
 pub struct FloatingFocusEntry {
     pub widget: Box<dyn FloatableFocusable>,
     pub widget_type: TypeId,
-    pub modes: NonEmptyModeStack,
+    pub modes: ModeStack,
 }
 
 impl FloatingFocusEntry {
     pub fn new(widget: Box<dyn FloatableFocusable>, mode: ModeId) -> Self {
         let widget_type = widget.as_any().type_id();
-        Self { widget, widget_type, modes: NonEmptyModeStack::new(mode) }
+        Self { widget, widget_type, modes: ModeStack::new(mode) }
     }
 }
 

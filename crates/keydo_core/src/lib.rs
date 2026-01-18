@@ -12,6 +12,7 @@ pub mod input;
 pub mod keymap;
 pub mod line_ending;
 pub mod logging;
+#[path = "window/mode.rs"]
 pub mod mode;
 pub mod movement;
 pub mod multiplexer;

@@ -1139,6 +1139,7 @@ dependencies = [
  "inventory",
  "keydo_loader",
  "keydo_stdx",
+ "nonempty",
  "parking_lot",
  "rand 0.9.2",
  "ratatui",
@@ -1422,6 +1423,12 @@ dependencies = [
  "memchr",
  "minimal-lexical",
 ]
+
+[[package]]
+name = "nonempty"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "549e471b99ccaf2f89101bec68f4d244457d5a95a9c3d0672e9564124397741d"
 
 [[package]]
 name = "nu-ansi-term"

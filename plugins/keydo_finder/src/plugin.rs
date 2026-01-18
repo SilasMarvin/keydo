@@ -58,8 +58,7 @@ impl FinderPlugin {
             Vec::new(),
             refresh_dispatch,
         ));
-        ctx.window_ops().set_focus::<FinderMode>(widget_handle)?;
-        ctx.dispatch_bus().request_exit_on_mode_change_from(ModeId::new(FINDER_MODE));
+        ctx.window_ops().set_focus(widget_handle)?;
         Ok(())
     }
 }
