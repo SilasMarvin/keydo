@@ -476,35 +476,83 @@ impl Renderable for CommandPaletteWidget {
         .row_highlight_style(Style::default().reversed());
         StatefulWidget::render(table, list_area, buf, &mut state);
 
-        let mut lines: Vec<String> = Vec::new();
-        if let Some(info) = self.selected_action() {
-            lines.push(format!("Action: {}", info.id));
-            if let Some(title) = &info.title {
-                lines.push(format!("Title: {title}"));
-            }
-            if let Some(category) = &info.category {
-                lines.push(format!("Category: {category}"));
-            }
-            lines.push(format!("Usage: {}", info.usage));
-            if let Some(help) = &info.args_help {
-                lines.push("Args:".to_string());
-                lines.extend(help.lines().map(|l| l.to_string()));
-            }
-            if let Some(desc) = &info.description {
-                lines.push(format!("Desc: {desc}"));
-            }
-        } else if self.all_actions.is_empty() {
-            lines.push("No actions registered.".to_string());
-        } else {
-            lines.push("No matching action.".to_string());
-        }
+        let text_style = ctx.runtime().theme().get("ui.text");
+        let muted = ctx.runtime().theme().get("ui.text.muted");
+        let section_title = ctx.runtime().theme().get("ui.text.focus");
 
-        let info_block = Block::default().borders(Borders::ALL).title("Details");
+        let (info_title, meta_lines, help_text) = if let Some(info) = self.selected_action() {
+            let title = info.title.as_deref().unwrap_or(info.id.as_str());
+            let category = info.category.as_deref().unwrap_or("Uncategorized");
+            let action_type = if info.is_plugin { "Plugin" } else { "Widget" };
+
+            let lines = vec![
+                Line::from(vec![
+                    Span::styled("Title: ", muted),
+                    Span::styled(title.to_string(), text_style),
+                ]),
+                Line::from(vec![
+                    Span::styled("Category: ", muted),
+                    Span::styled(category.to_string(), text_style),
+                ]),
+                Line::from(vec![
+                    Span::styled("Type: ", muted),
+                    Span::styled(action_type.to_string(), text_style),
+                ]),
+                Line::from(vec![
+                    Span::styled("Action: ", muted),
+                    Span::styled(info.id.clone(), text_style),
+                ]),
+                Line::from(Span::raw("")),
+            ];
+
+            let help = info.args_help.as_deref().unwrap_or("").to_string();
+            let full_help = if help.is_empty() { format!("Usage: {}", info.id) } else { help };
+            (title.to_string(), lines, full_help)
+        } else if self.all_actions.is_empty() {
+            (
+                "Details".to_string(),
+                vec![Line::from(Span::styled("No actions registered.", text_style))],
+                String::new(),
+            )
+        } else {
+            (
+                "Details".to_string(),
+                vec![Line::from(Span::styled("No matching action.", text_style))],
+                String::new(),
+            )
+        };
+
+        let info_block = Block::default().borders(Borders::ALL).title(info_title);
         let info_area = info_block.inner(right);
         info_block.render(right, buf);
-        if !lines.is_empty() {
-            Paragraph::new(lines.join("\n")).render(info_area, buf);
+
+        let meta_height = meta_lines.len().max(1) as u16;
+        let right_layout = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(meta_height),
+                Constraint::Min(3),
+                Constraint::Length(3),
+            ])
+            .split(info_area);
+
+        Paragraph::new(meta_lines).render(right_layout[0], buf);
+
+        let help_block =
+            Block::default().borders(Borders::TOP).title(Span::styled("Help", section_title));
+        let help_area = help_block.inner(right_layout[1]);
+        help_block.render(right_layout[1], buf);
+        if !help_text.is_empty() {
+            Paragraph::new(help_text).render(help_area, buf);
+        } else {
+            Paragraph::new(Span::styled("No arguments.", muted)).render(help_area, buf);
         }
+
+        let bindings_block =
+            Block::default().borders(Borders::TOP).title(Span::styled("Bindings", section_title));
+        let bindings_area = bindings_block.inner(right_layout[2]);
+        bindings_block.render(right_layout[2], buf);
+        Paragraph::new("").render(bindings_area, buf);
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

@@ -109,7 +109,7 @@ impl<T: Parser + Send + Sync + 'static> ActionParams for ParsedActionParams<T> {
             .map(str::trim)
             .unwrap_or_else(|| raw_usage.as_str().trim())
             .to_string();
-        let full = command.render_help().to_string();
+        let full = command.render_long_help().to_string();
         ActionParamsHelp { usage: usage.into(), full: Some(full.into()) }
     }
 }
