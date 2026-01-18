@@ -529,6 +529,7 @@ impl ServerRunner {
             Arc::clone(&self.runtime),
             dispatch.clone(),
             self.actions.as_ref(),
+            Arc::clone(&self.keymaps),
             self.server_snapshot.clone(),
         );
         for plugin in self.plugins.iter_mut() {
@@ -611,6 +612,7 @@ impl ServerRunner {
                     Arc::clone(&self.runtime),
                     dispatch.clone(),
                     self.actions.as_ref(),
+                    Arc::clone(&self.keymaps),
                     self.server_snapshot.clone(),
                 );
 

@@ -8,3 +8,4 @@
 8. Overhaul KDC cli command formats they shouldn't have to run: `keydo run ...`
 9. Upgrade to ratatui 30
 10. Finalize on accessors for context is it all methods for everything? What should window snapshot actually be called, etc...
+11. Some friendly display for mode???

@@ -3,7 +3,7 @@
 
 "ui.text.success" = { fg = "green" }
 "ui.text.error" = { fg = "red" }
-"ui.text.muted" = { fg = "grey" }
+"ui.text.muted" = { fg = "dark-grey" }
 
 "ui.notification" = { fg = "white", modifiers = ["bold"] }
 "ui.notification.text" = { fg = "white" }

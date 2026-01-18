@@ -29,6 +29,16 @@ impl LayerId {
     pub fn new(id: impl Into<Tendril>) -> Self {
         Self(id.into())
     }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl std::fmt::Display for LayerId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -98,6 +108,19 @@ impl KeySequence {
             }
         }
         expanded
+    }
+}
+
+impl std::fmt::Display for KeySequence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut parts = Vec::with_capacity(self.0.len());
+        for token in &self.0 {
+            match token {
+                KeySequenceToken::Leader => parts.push("Leader".to_string()),
+                KeySequenceToken::Chord(chord) => parts.push(format_key_chord(chord)),
+            }
+        }
+        write!(f, "{}", parts.join(" "))
     }
 }
 
@@ -266,6 +289,53 @@ fn parse_key_code(token: &str) -> Result<KeyCode, ParseKeySequenceError> {
     };
 
     Ok(code)
+}
+
+fn format_key_chord(chord: &KeyChord) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if chord.modifiers.contains(KeyModifiers::CONTROL) {
+        parts.push("Ctrl".to_string());
+    }
+    if chord.modifiers.contains(KeyModifiers::ALT) {
+        parts.push("Alt".to_string());
+    }
+    if chord.modifiers.contains(KeyModifiers::SHIFT) {
+        parts.push("Shift".to_string());
+    }
+    if chord.modifiers.contains(KeyModifiers::SUPER) {
+        parts.push("Super".to_string());
+    }
+    if chord.modifiers.contains(KeyModifiers::HYPER) {
+        parts.push("Hyper".to_string());
+    }
+    if chord.modifiers.contains(KeyModifiers::META) {
+        parts.push("Meta".to_string());
+    }
+    parts.push(format_key_code(&chord.code));
+    parts.join("+")
+}
+
+fn format_key_code(code: &KeyCode) -> String {
+    match code {
+        KeyCode::Enter => "Enter".to_string(),
+        KeyCode::Esc => "Esc".to_string(),
+        KeyCode::Tab => "Tab".to_string(),
+        KeyCode::Backspace => "Backspace".to_string(),
+        KeyCode::Delete => "Delete".to_string(),
+        KeyCode::Insert => "Insert".to_string(),
+        KeyCode::Home => "Home".to_string(),
+        KeyCode::End => "End".to_string(),
+        KeyCode::PageUp => "PageUp".to_string(),
+        KeyCode::PageDown => "PageDown".to_string(),
+        KeyCode::Left => "Left".to_string(),
+        KeyCode::Right => "Right".to_string(),
+        KeyCode::Up => "Up".to_string(),
+        KeyCode::Down => "Down".to_string(),
+        KeyCode::F(n) => format!("F{n}"),
+        KeyCode::Char(' ') => "Space".to_string(),
+        KeyCode::Char(ch) => ch.to_string(),
+        other => format!("{other:?}"),
+    }
 }
 #[derive(Debug, Clone)]
 pub struct Binding {

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use keydo_core::action::ActionId;
 use keydo_core::action::ActionKind;
 use keydo_core::action::ActionRegistry;
 use keydo_core::action::ActionRequest;
@@ -11,7 +12,10 @@ use keydo_core::command::LaunchMode;
 use keydo_core::context::ExecutionContext;
 use keydo_core::input::TextInputConfig;
 use keydo_core::input::TextInputMapper;
+use keydo_core::keymap::BindingInvocation;
+use keydo_core::keymap::KeymapRegistry;
 use keydo_core::keymap::LayerId;
+use keydo_core::keymap::ParamsSource;
 use keydo_core::mode::Mode;
 use keydo_core::notification::Notification;
 use keydo_core::plugin::Plugin;
@@ -173,18 +177,31 @@ struct ActionEntry {
     category: Option<String>,
     usage: String,
     args_help: Option<String>,
+    bindings: Vec<BindingInfo>,
     is_plugin: bool,
 }
 
+#[derive(Debug, Clone)]
+struct BindingInfo {
+    sequence: String,
+    mode: String,
+    layer: String,
+    params_kind: &'static str,
+}
+
 impl CommandPaletteWidget {
-    fn new(action_registry: &ActionRegistry, origin_active: Option<ActiveWidget>) -> Self {
+    fn new(
+        action_registry: &ActionRegistry,
+        keymaps: &KeymapRegistry,
+        origin_active: Option<ActiveWidget>,
+    ) -> Self {
         let mut all_actions = Vec::new();
         let mut action_index = HashMap::new();
         for action in action_registry.searchable_actions() {
             if !action_is_available(action, origin_active) {
                 continue;
             }
-            let entry = ActionEntry::from_action(action);
+            let entry = ActionEntry::from_action(action, keymaps);
             action_index.insert(entry.id.clone(), all_actions.len());
             all_actions.push(entry);
         }
@@ -396,9 +413,42 @@ fn truncate_to_width(text: &str, max_width: usize) -> String {
     out
 }
 
+fn bindings_for_action(action_id: &ActionId, keymaps: &KeymapRegistry) -> Vec<BindingInfo> {
+    let mut out = Vec::new();
+    for layer in keymaps.layers() {
+        for binding in &layer.bindings {
+            let BindingInvocation::Action(invocation) = &binding.invocation else {
+                continue;
+            };
+            if &invocation.action != action_id {
+                continue;
+            }
+            out.push(BindingInfo {
+                sequence: binding.sequence.to_string(),
+                mode: binding.mode.to_string(),
+                layer: layer.id.as_str().to_string(),
+                params_kind: params_kind(&invocation.params),
+            });
+        }
+    }
+    out
+}
+
+fn params_kind(params: &ParamsSource) -> &'static str {
+    match params {
+        ParamsSource::Unit => "unit",
+        ParamsSource::Static(_) => "static",
+        ParamsSource::Dynamic(_) => "dynamic",
+    }
+}
+
 impl ActionEntry {
-    fn from_action(action: &keydo_core::action::RegisteredAction) -> Self {
+    fn from_action(
+        action: &keydo_core::action::RegisteredAction,
+        keymaps: &KeymapRegistry,
+    ) -> Self {
         let is_plugin = matches!(action.kind, ActionKind::Plugin);
+        let bindings = bindings_for_action(&action.id, keymaps);
         ActionEntry {
             id: action.id.0.to_string(),
             title: action.metadata.title.as_ref().map(|t| t.to_string()),
@@ -406,6 +456,7 @@ impl ActionEntry {
             category: action.metadata.category.as_ref().map(|t| t.to_string()),
             usage: action.args_help.usage.to_string(),
             args_help: action.args_help.full.as_ref().map(|h| h.to_string()),
+            bindings,
             is_plugin,
         }
     }
@@ -480,47 +531,50 @@ impl Renderable for CommandPaletteWidget {
         let muted = ctx.runtime().theme().get("ui.text.muted");
         let section_title = ctx.runtime().theme().get("ui.text.focus");
 
-        let (info_title, meta_lines, help_text) = if let Some(info) = self.selected_action() {
-            let title = info.title.as_deref().unwrap_or(info.id.as_str());
-            let category = info.category.as_deref().unwrap_or("Uncategorized");
-            let action_type = if info.is_plugin { "Plugin" } else { "Widget" };
+        let (info_title, meta_lines, help_text, bindings) =
+            if let Some(info) = self.selected_action() {
+                let title = info.title.as_deref().unwrap_or(info.id.as_str());
+                let category = info.category.as_deref().unwrap_or("Uncategorized");
+                let action_type = if info.is_plugin { "Plugin" } else { "Widget" };
 
-            let lines = vec![
-                Line::from(vec![
-                    Span::styled("Title: ", muted),
-                    Span::styled(title.to_string(), text_style),
-                ]),
-                Line::from(vec![
-                    Span::styled("Category: ", muted),
-                    Span::styled(category.to_string(), text_style),
-                ]),
-                Line::from(vec![
-                    Span::styled("Type: ", muted),
-                    Span::styled(action_type.to_string(), text_style),
-                ]),
-                Line::from(vec![
-                    Span::styled("Action: ", muted),
-                    Span::styled(info.id.clone(), text_style),
-                ]),
-                Line::from(Span::raw("")),
-            ];
+                let lines = vec![
+                    Line::from(vec![
+                        Span::styled("Title: ", muted),
+                        Span::styled(title.to_string(), text_style),
+                    ]),
+                    Line::from(vec![
+                        Span::styled("Category: ", muted),
+                        Span::styled(category.to_string(), text_style),
+                    ]),
+                    Line::from(vec![
+                        Span::styled("Type: ", muted),
+                        Span::styled(action_type.to_string(), text_style),
+                    ]),
+                    Line::from(vec![
+                        Span::styled("Action: ", muted),
+                        Span::styled(info.id.clone(), text_style),
+                    ]),
+                    Line::from(Span::raw("")),
+                ];
 
-            let help = info.args_help.as_deref().unwrap_or("").to_string();
-            let full_help = if help.is_empty() { format!("Usage: {}", info.id) } else { help };
-            (title.to_string(), lines, full_help)
-        } else if self.all_actions.is_empty() {
-            (
-                "Details".to_string(),
-                vec![Line::from(Span::styled("No actions registered.", text_style))],
-                String::new(),
-            )
-        } else {
-            (
-                "Details".to_string(),
-                vec![Line::from(Span::styled("No matching action.", text_style))],
-                String::new(),
-            )
-        };
+                let help = info.args_help.as_deref().unwrap_or("").to_string();
+                let full_help = if help.is_empty() { format!("Usage: {}", info.id) } else { help };
+                (title.to_string(), lines, full_help, info.bindings.clone())
+            } else if self.all_actions.is_empty() {
+                (
+                    "Details".to_string(),
+                    vec![Line::from(Span::styled("No actions registered.", text_style))],
+                    String::new(),
+                    Vec::new(),
+                )
+            } else {
+                (
+                    "Details".to_string(),
+                    vec![Line::from(Span::styled("No matching action.", text_style))],
+                    String::new(),
+                    Vec::new(),
+                )
+            };
 
         let info_block = Block::default().borders(Borders::ALL).title(info_title);
         let info_area = info_block.inner(right);
@@ -529,11 +583,7 @@ impl Renderable for CommandPaletteWidget {
         let meta_height = meta_lines.len().max(1) as u16;
         let right_layout = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(meta_height),
-                Constraint::Min(3),
-                Constraint::Length(3),
-            ])
+            .constraints([Constraint::Length(meta_height), Constraint::Min(3), Constraint::Min(3)])
             .split(info_area);
 
         Paragraph::new(meta_lines).render(right_layout[0], buf);
@@ -552,7 +602,59 @@ impl Renderable for CommandPaletteWidget {
             Block::default().borders(Borders::TOP).title(Span::styled("Bindings", section_title));
         let bindings_area = bindings_block.inner(right_layout[2]);
         bindings_block.render(right_layout[2], buf);
-        Paragraph::new("").render(bindings_area, buf);
+        if bindings.is_empty() {
+            Paragraph::new(Span::styled("No bindings.", muted)).render(bindings_area, buf);
+        } else {
+            let total_width = bindings_area.width;
+            let column_spacing = 1u16;
+            let available = total_width.saturating_sub(column_spacing.saturating_mul(3));
+            let available_usize = available as usize;
+            let mode_width = available_usize.saturating_mul(3) / 10;
+            let sequence_width = available_usize.saturating_mul(30) / 100;
+            let params_width = available_usize.saturating_mul(15) / 100;
+            let layer_width = available_usize
+                .saturating_sub(mode_width)
+                .saturating_sub(sequence_width)
+                .saturating_sub(params_width);
+
+            let header = Row::new(vec![
+                Cell::from("Mode"),
+                Cell::from("Sequence"),
+                Cell::from("Layer"),
+                Cell::from("Params"),
+            ])
+            .style(section_title);
+
+            let rows: Vec<Row> = bindings
+                .iter()
+                .map(|binding| {
+                    let mode = truncate_to_width(&binding.mode, mode_width);
+                    let sequence = truncate_to_width(&binding.sequence, sequence_width);
+                    let layer = truncate_to_width(&binding.layer, layer_width);
+                    let params = truncate_to_width(binding.params_kind, params_width);
+                    Row::new(vec![
+                        Cell::from(mode),
+                        Cell::from(sequence),
+                        Cell::from(layer).style(muted),
+                        Cell::from(params).style(muted),
+                    ])
+                })
+                .collect();
+
+            let table = Table::new(
+                rows,
+                [
+                    Constraint::Length(mode_width as u16),
+                    Constraint::Length(sequence_width as u16),
+                    Constraint::Length(layer_width as u16),
+                    Constraint::Length(params_width as u16),
+                ],
+            )
+            .column_spacing(column_spacing)
+            .header(header);
+            let mut state = TableState::default();
+            StatefulWidget::render(table, bindings_area, buf, &mut state);
+        }
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -605,7 +707,7 @@ impl CommandPalettePlugin {
 
     fn show(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
         let origin_active = ctx.window().origin.active_widget.or(Some(ctx.window().focused_widget));
-        let widget = CommandPaletteWidget::new(ctx.action_registry(), origin_active);
+        let widget = CommandPaletteWidget::new(ctx.action_registry(), ctx.keymaps(), origin_active);
         let widget_handle = ctx.window_ops().set_main_focus::<CommandPaletteMode>(widget);
         ctx.window_ops().set_focus(widget_handle)?;
         Ok(())
