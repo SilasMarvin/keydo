@@ -341,16 +341,8 @@ impl CommandPaletteWidget {
         let trimmed = raw.trim_start();
         if trimmed.is_empty() {
             self.input.set_text(format!("{action_id} "));
-            return true;
-        }
-
-        let mut splitter = trimmed.splitn(2, char::is_whitespace);
-        let _first = splitter.next().unwrap_or("");
-        let rest = splitter.next().unwrap_or("").trim_start();
-        if rest.is_empty() {
-            self.input.set_text(format!("{action_id} "));
         } else {
-            self.input.set_text(format!("{action_id} {rest}"));
+            self.input.set_text(format!("{action_id} "));
         }
         true
     }

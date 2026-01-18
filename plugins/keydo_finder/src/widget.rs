@@ -1,4 +1,6 @@
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use clap::Parser;
@@ -81,10 +83,12 @@ pub struct FinderWidget {
     preview_target: Option<std::path::PathBuf>,
     preview_worker: PreviewWorker,
     _refresh_dispatch: keydo_core::dispatch::DispatchBus,
+    refresh_pending: Arc<AtomicBool>,
 }
 
 impl Renderable for FinderWidget {
     fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderContext) {
+        self.refresh_pending.store(false, Ordering::Release);
         let _ = self.matcher.tick(10);
 
         let outer = Layout::default()
@@ -214,7 +218,14 @@ impl FinderWidget {
         items: Vec<FinderItem>,
         refresh_dispatch: keydo_core::dispatch::DispatchBus,
     ) -> Self {
-        let notify = Arc::new(|| {});
+        let refresh_pending = Arc::new(AtomicBool::new(false));
+        let notify_pending = Arc::clone(&refresh_pending);
+        let notify_dispatch = refresh_dispatch.clone();
+        let notify = Arc::new(move || {
+            if !notify_pending.swap(true, Ordering::AcqRel) {
+                notify_dispatch.dispatch_event::<FinderRefresh>(());
+            }
+        });
         let mut matcher = Nucleo::new(Config::DEFAULT.match_paths(), notify, None, 1);
         matcher.pattern.reparse(0, "", CaseMatching::Smart, Normalization::Smart, true);
         let injector = matcher.injector();
@@ -277,6 +288,7 @@ impl FinderWidget {
             preview_target: None,
             preview_worker: PreviewWorker::new(refresh_dispatch.clone()),
             _refresh_dispatch: refresh_dispatch,
+            refresh_pending,
         }
     }
 
