@@ -15,7 +15,6 @@ use crate::EditorNormal;
 pub struct MoveLineDown;
 
 #[derive(Parser, Debug, Clone, Serialize, Deserialize)]
-#[command(no_binary_name = true)]
 pub struct MoveLineDownPayload {
     #[arg(
         long,
@@ -51,7 +50,6 @@ pub fn move_line_down(
 pub struct MoveLineUp;
 
 #[derive(Parser, Debug, Clone, Serialize, Deserialize)]
-#[command(no_binary_name = true)]
 pub struct MoveLineUpPayload {
     #[arg(
         long,
@@ -87,7 +85,6 @@ pub fn move_line_up(
 pub struct MoveCharLeft;
 
 #[derive(Parser, Debug, Clone, Serialize, Deserialize)]
-#[command(no_binary_name = true)]
 pub struct MoveCharPayload {
     #[arg(
         long,

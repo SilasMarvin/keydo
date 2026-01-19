@@ -18,7 +18,6 @@ use crate::CoreActionsPlugin;
 pub struct OpenFile;
 
 #[derive(Debug, Parser, Serialize, Deserialize)]
-#[command(no_binary_name = true)]
 pub struct OpenFileArgs {
     pub path: PathBuf,
 }
