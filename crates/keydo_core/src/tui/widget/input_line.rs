@@ -4,7 +4,6 @@ use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::widgets::Block;
 use ratatui::widgets::Widget;
-use ratatui::widgets::WidgetRef;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -117,7 +116,7 @@ impl InputLine {
         let text = self.text.as_str();
         let line = f(LineRenderParams { text: text.as_str(), available_width: available });
         let line_area = Rect { x: x0 + prompt_width, y, width: available, height: 1 };
-        line.render_ref(line_area, buf);
+        line.render(line_area, buf);
     }
 
     fn render_inner(&self, area: Rect, buf: &mut Buffer) {
