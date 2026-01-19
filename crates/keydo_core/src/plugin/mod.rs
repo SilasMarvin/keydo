@@ -15,10 +15,10 @@ use crate::action::ActionRegistryBuilder;
 use crate::action::ActionRegistryError;
 use crate::action::KeydoAction;
 use crate::action::PluginTargetOf;
+use crate::config::GlobalConfig;
 use crate::event::KeydoEvent;
 use crate::keymap::KeymapRegistry;
 use crate::plugin::context::PluginExecutionContext;
-use crate::settings::GlobalSettings;
 
 pub struct PluginActionRegistration {
     pub plugin: TypeId,
@@ -110,7 +110,7 @@ impl<'r, 's, P: Plugin, E: KeydoEvent> EventBinder<'r, 's, P, E> {
 
 /// Manages event subscriptions for a specific Plugin type `P`.
 pub struct PluginRegistrar<'a, P> {
-    settings: &'a GlobalSettings,
+    config: &'a GlobalConfig,
     pub(crate) actions: &'a mut ActionRegistryBuilder,
     keymaps: &'a mut KeymapRegistry,
     pub listeners: HashMap<
@@ -146,12 +146,12 @@ pub struct PluginRegistrar<'a, P> {
 
 impl<'a, P: Plugin> PluginRegistrar<'a, P> {
     pub fn new(
-        settings: &'a GlobalSettings,
+        config: &'a GlobalConfig,
         actions: &'a mut ActionRegistryBuilder,
         keymaps: &'a mut KeymapRegistry,
     ) -> Self {
         Self {
-            settings,
+            config,
             actions,
             keymaps,
             listeners: HashMap::default(),
@@ -159,8 +159,8 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         }
     }
 
-    pub fn settings(&self) -> &'a GlobalSettings {
-        self.settings
+    pub fn config(&self) -> &'a GlobalConfig {
+        self.config
     }
 
     pub fn keymaps_mut(&mut self) -> &mut KeymapRegistry {

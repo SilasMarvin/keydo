@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
 use keydo_core::action::ActionRegistryBuilder;
+use keydo_core::config::GlobalConfig;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginWrapper;
 use keydo_core::plugin::RunnablePlugin;
-use keydo_core::settings::GlobalSettings;
 use snafu::ResultExt;
 
 use crate::Error;
@@ -18,7 +18,7 @@ use crate::PluginSetupSnafu;
 
 pub struct KeydoBuilder {
     plugins: Vec<Box<dyn RunnablePlugin>>,
-    settings: Arc<GlobalSettings>,
+    config: Arc<GlobalConfig>,
     actions: ActionRegistryBuilder,
     keymaps: KeymapRegistry,
     logging: keydo_core::server::LoggingInfo,
@@ -26,15 +26,15 @@ pub struct KeydoBuilder {
 }
 
 impl KeydoBuilder {
-    pub fn new(settings: GlobalSettings, logging: crate::LoggingConfig) -> Self {
+    pub fn new(config: GlobalConfig, logging: crate::LoggingConfig) -> Self {
         let logging = logging.install();
         let mut keymaps = KeymapRegistry::new();
-        keymaps.set_leader(settings.leader.clone());
+        keymaps.set_leader(config.leader.clone());
         let splash_builder = keydo_core::tui::widget::splash::SplashBuilder::new();
         let splash_factory = std::sync::Arc::new(move || splash_builder.build_entry());
         Self {
             plugins: Vec::new(),
-            settings: Arc::new(settings),
+            config: Arc::new(config),
             actions: ActionRegistryBuilder::new(),
             keymaps,
             logging,
@@ -47,7 +47,7 @@ impl KeydoBuilder {
 
         Keydo {
             plugins: self.plugins,
-            settings: self.settings,
+            config: self.config,
             actions: Arc::new(actions),
             keymaps: Arc::new(self.keymaps),
             logging: self.logging,
@@ -74,7 +74,7 @@ impl KeydoBuilder {
 
         // 1. Create a registrar for this specific plugin type
         let mut registrar =
-            PluginRegistrar::<P>::new(self.settings.as_ref(), &mut self.actions, &mut self.keymaps);
+            PluginRegistrar::<P>::new(self.config.as_ref(), &mut self.actions, &mut self.keymaps);
 
         // 1a. Register plugin actions collected via inventory before plugin setup so keymaps can
         // bind them.

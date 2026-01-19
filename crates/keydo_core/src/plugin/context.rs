@@ -2,12 +2,12 @@ use std::sync::Arc;
 
 use crate::action::ActionRegistry;
 use crate::buffer::BufferMap;
+use crate::config::GlobalConfig;
 use crate::context::ExecutionContext;
 use crate::dispatch::DispatchBus;
 use crate::keymap::KeymapRegistry;
 use crate::runtime::GlobalRuntime;
 use crate::server::ServerSnapshot;
-use crate::settings::GlobalSettings;
 use crate::window::ImmediateWindowOps;
 use crate::window::Window;
 use crate::window::WindowSnapshot;
@@ -17,7 +17,7 @@ use crate::workspace::WorkspaceSnapshot;
 /// Provides read-only access to state and allows firing new events.
 pub struct PluginExecutionContext<'a> {
     buffers: &'a mut BufferMap,
-    settings: Arc<GlobalSettings>,
+    config: Arc<GlobalConfig>,
     runtime: Arc<GlobalRuntime>,
     snapshot: WindowSnapshot,
     dispatch: DispatchBus,
@@ -32,7 +32,7 @@ impl<'a> PluginExecutionContext<'a> {
     pub fn new(
         window: &'a mut Window,
         buffers: &'a mut BufferMap,
-        settings: Arc<GlobalSettings>,
+        config: Arc<GlobalConfig>,
         runtime: Arc<GlobalRuntime>,
         dispatch: DispatchBus,
         action_registry: &'a ActionRegistry,
@@ -43,7 +43,7 @@ impl<'a> PluginExecutionContext<'a> {
     ) -> Self {
         Self {
             buffers,
-            settings,
+            config,
             runtime,
             snapshot,
             dispatch,
@@ -70,8 +70,8 @@ impl ExecutionContext for PluginExecutionContext<'_> {
         self.buffers
     }
 
-    fn settings(&self) -> &Arc<GlobalSettings> {
-        &self.settings
+    fn config(&self) -> &Arc<GlobalConfig> {
+        &self.config
     }
 
     fn runtime(&self) -> &Arc<GlobalRuntime> {
@@ -103,7 +103,7 @@ impl ExecutionContext for PluginExecutionContext<'_> {
         ImmediateWindowOps::new(
             self.window,
             self.buffers,
-            self.settings.as_ref(),
+            self.config.as_ref(),
             self.dispatch.clone(),
         )
     }

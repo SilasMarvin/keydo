@@ -8,13 +8,13 @@ use keydo::LoggingConfig;
 use keydo_command_palette::CommandPalettePlugin;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
+use keydo_core::config::EditorConfig;
+use keydo_core::config::GlobalConfig;
+use keydo_core::config::ThemeConfig;
 use keydo_core::keymap::LayerId;
 use keydo_core::keymap::default_leader_sequence;
 use keydo_core::multiplexer::CommandTemplate;
 use keydo_core::multiplexer::MultiplexerConfig;
-use keydo_core::settings::EditorSettings;
-use keydo_core::settings::GlobalSettings;
-use keydo_core::settings::ThemeSettings;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_finder::FinderPlugin;
 use keydo_simple_movement::EditorNormal;
@@ -42,20 +42,20 @@ async fn main() -> Result<(), Error> {
     )?;
 
     //////////////////////////////////////////////////////////
-    // Global Settings
+    // Global Config
     //////////////////////////////////////////////////////////
-    let settings = GlobalSettings {
+    let config = GlobalConfig {
         editor_movement: Arc::new(SimpleMovementFactory),
-        editor: EditorSettings::default(),
+        editor: EditorConfig::default(),
         leader: default_leader_sequence(),
         multiplexer: zellij_multiplexer,
-        theme: ThemeSettings::default(),
+        theme: ThemeConfig::default(),
     };
 
     //////////////////////////////////////////////////////////
     // Editor + Plugins
     //////////////////////////////////////////////////////////
-    let mut builder = Keydo::builder(settings, LoggingConfig::from_env());
+    let mut builder = Keydo::builder(config, LoggingConfig::from_env());
     builder.add_plugin(CoreActionsPlugin::new())?;
 
     builder.add_plugin(SimpleMovementPlugin)?;

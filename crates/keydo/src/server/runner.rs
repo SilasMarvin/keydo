@@ -13,6 +13,7 @@ use keydo_core::buffer::BufferId;
 use keydo_core::buffer::BufferMap;
 use keydo_core::buffer::OpenedBuffer;
 use keydo_core::buffer::SavedBuffer;
+use keydo_core::config::GlobalConfig;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::dispatch::DispatchMessage;
 use keydo_core::dispatch::DispatchSink;
@@ -30,7 +31,6 @@ use keydo_core::plugin::RunnablePlugin;
 use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::server::ServerSnapshot;
-use keydo_core::settings::GlobalSettings;
 use keydo_core::term::TerminalEvent;
 use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::RenderContext;
@@ -227,7 +227,7 @@ pub struct WindowState {
 pub struct ServerRunner {
     buffers: BufferMap,
     plugins: Vec<Box<dyn RunnablePlugin>>,
-    settings: Arc<GlobalSettings>,
+    config: Arc<GlobalConfig>,
     actions: Arc<ActionRegistry>,
     keymaps: Arc<KeymapRegistry>,
     server_snapshot: ServerSnapshot,
@@ -243,7 +243,7 @@ impl ServerRunner {
 
     pub fn new(
         plugins: Vec<Box<dyn RunnablePlugin>>,
-        settings: Arc<GlobalSettings>,
+        config: Arc<GlobalConfig>,
         actions: Arc<ActionRegistry>,
         keymaps: Arc<KeymapRegistry>,
         server_snapshot: ServerSnapshot,
@@ -254,7 +254,7 @@ impl ServerRunner {
         Self {
             buffers: BufferMap::default(),
             plugins,
-            settings,
+            config,
             actions,
             keymaps,
             server_snapshot,
@@ -504,7 +504,7 @@ impl ServerRunner {
                             let mut keybind_ctx = KeybindExecutionContext::new(
                                 &mut window_state.window,
                                 &mut self.buffers,
-                                Arc::clone(&self.settings),
+                                Arc::clone(&self.config),
                                 Arc::clone(&self.runtime),
                                 dispatch.clone(),
                                 self.actions.as_ref(),
@@ -543,7 +543,7 @@ impl ServerRunner {
         let mut plugin_ctx = PluginExecutionContext::new(
             &mut window_state.window,
             &mut self.buffers,
-            Arc::clone(&self.settings),
+            Arc::clone(&self.config),
             Arc::clone(&self.runtime),
             dispatch.clone(),
             self.actions.as_ref(),
@@ -579,7 +579,7 @@ impl ServerRunner {
             .dispatch_widget_event(
                 event,
                 &mut self.buffers,
-                Arc::clone(&self.settings),
+                Arc::clone(&self.config),
                 Arc::clone(&self.runtime),
                 dispatch,
                 self.actions.as_ref(),
@@ -625,7 +625,7 @@ impl ServerRunner {
             let mut keybind_ctx = KeybindExecutionContext::new(
                 &mut window_state.window,
                 &mut self.buffers,
-                Arc::clone(&self.settings),
+                Arc::clone(&self.config),
                 Arc::clone(&self.runtime),
                 dispatch.clone(),
                 self.actions.as_ref(),
@@ -654,7 +654,7 @@ impl ServerRunner {
                 let mut plugin_ctx = PluginExecutionContext::new(
                     &mut window_state.window,
                     &mut self.buffers,
-                    Arc::clone(&self.settings),
+                    Arc::clone(&self.config),
                     Arc::clone(&self.runtime),
                     dispatch.clone(),
                     self.actions.as_ref(),
@@ -730,7 +730,7 @@ impl ServerRunner {
                     &mut self.buffers,
                     snapshot,
                     &mut commands,
-                    Arc::clone(&self.settings),
+                    Arc::clone(&self.config),
                     Arc::clone(&self.runtime),
                     dispatch.clone(),
                     self.actions.as_ref(),
@@ -759,7 +759,7 @@ impl ServerRunner {
                     .apply_commands(
                         &mut commands,
                         &mut self.buffers,
-                        self.settings.as_ref(),
+                        self.config.as_ref(),
                         dispatch,
                     )
                     .context(WindowCommandsSnafu)?;
@@ -798,7 +798,7 @@ impl ServerRunner {
         let mut buffer = ratatui::buffer::Buffer::empty(area);
 
         let snapshot = WindowSnapshot::new(&window_state.window);
-        let render_ctx = RenderContext::new(&self.buffers, snapshot, &self.settings, &self.runtime);
+        let render_ctx = RenderContext::new(&self.buffers, snapshot, &self.config, &self.runtime);
         let cursor = window_state.window.render(&render_ctx, &mut buffer, area);
 
         Ok((buffer, cursor))

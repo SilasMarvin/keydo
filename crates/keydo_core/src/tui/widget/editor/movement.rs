@@ -1,7 +1,7 @@
+use crate::config::GlobalConfig;
 use crate::line_ending::LineEnding;
 use crate::mode::ModeId;
 use crate::selection::Selection;
-use crate::settings::GlobalSettings;
 use crate::term::TerminalInput;
 use crate::transaction::Transaction;
 
@@ -38,15 +38,15 @@ pub struct EditorView<'a> {
 }
 
 pub struct EditorInputContext<'a> {
-    settings: &'a GlobalSettings,
+    config: &'a GlobalConfig,
 }
 
 impl<'a> EditorInputContext<'a> {
-    pub fn new(settings: &'a GlobalSettings) -> Self {
-        Self { settings }
+    pub fn new(config: &'a GlobalConfig) -> Self {
+        Self { config }
     }
 
-    pub fn settings(&self) -> &'a GlobalSettings {
-        self.settings
+    pub fn config(&self) -> &'a GlobalConfig {
+        self.config
     }
 }

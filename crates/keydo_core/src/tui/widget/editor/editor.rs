@@ -61,10 +61,10 @@ impl Editor {
 
 impl Renderable for Editor {
     fn render(&mut self, area: Rect, buf: &mut ratatui::buffer::Buffer, ctx: &RenderContext) {
-        self.document.render_with_settings(
+        self.document.render_with_config(
             area,
             buf,
-            ctx.settings(),
+            ctx.config(),
             ctx.runtime().theme(),
             ctx.runtime().syntax_loader(),
         );
@@ -81,7 +81,7 @@ impl Renderable for Editor {
 
 impl Focusable for Editor {
     fn cursor(&self, area: Rect, ctx: &RenderContext) -> Option<Cursor> {
-        let position = self.document.cursor_position(area, ctx.settings())?;
+        let position = self.document.cursor_position(area, ctx.config())?;
         let active = ctx.focused_widget();
         let style = self.movement.cursor_style(&active.mode);
 
@@ -96,7 +96,7 @@ impl Focusable for Editor {
                 selection: &self.document.selection,
                 line_ending: buffer_guard.line_ending,
             };
-            let input_ctx = EditorInputContext::new(ctx.settings().as_ref());
+            let input_ctx = EditorInputContext::new(ctx.config().as_ref());
             self.movement.handle_input(input, view, &input_ctx)
         };
         let Some(outcome) = outcome else { return InputResult::Handled };

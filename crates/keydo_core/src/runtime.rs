@@ -3,7 +3,7 @@ use std::sync::Arc;
 use snafu::ResultExt;
 use snafu::Snafu;
 
-use crate::settings::GlobalSettings;
+use crate::config::GlobalConfig;
 use crate::syntax;
 use crate::syntax::SyntaxLoaderError;
 use crate::syntax::config::Configuration;
@@ -29,8 +29,8 @@ pub struct GlobalRuntime {
 }
 
 impl GlobalRuntime {
-    pub fn new(settings: &GlobalSettings) -> GlobalRuntimeResult<Self> {
-        let theme_manager = ThemeManager::new(settings)?;
+    pub fn new(config: &GlobalConfig) -> GlobalRuntimeResult<Self> {
+        let theme_manager = ThemeManager::new(config)?;
         let config_value =
             keydo_loader::config::user_lang_config().context(syntax::UserLangConfigSnafu)?;
         // TODO: Add an error variant for this

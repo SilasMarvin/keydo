@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use keydo_loader::config;
+use keydo_loader::config as loader_config;
 
 use crate::indent::IndentStyle;
 use crate::keymap::KeySequence;
@@ -11,57 +11,57 @@ use crate::whitespace::WhitespaceCharacters;
 use crate::whitespace::WhitespaceRender;
 
 #[derive(Default)]
-pub struct WhitespaceSettings {
+pub struct WhitespaceConfig {
     pub render: WhitespaceRender,
     pub characters: WhitespaceCharacters,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IndentGuidesSettings {
+pub struct IndentGuidesConfig {
     pub render: bool,
     pub character: char,
     pub skip_levels: u8,
 }
 
-impl Default for IndentGuidesSettings {
+impl Default for IndentGuidesConfig {
     fn default() -> Self {
         Self { skip_levels: 0, render: false, character: '│' }
     }
 }
 
-pub struct EditorSettings {
+pub struct EditorConfig {
     /// Minimum number of lines kept visible above and below the cursor.
     pub scrolloff: u16,
     /// Preferred line width for wrapping and formatting.
     pub text_width: u16,
     /// Soft-wrap configuration for rendering.
-    pub soft_wrap: SoftWrapSettings,
-    /// White-space settings for rendering.
-    pub whitespace: WhitespaceSettings,
+    pub soft_wrap: SoftWrapConfig,
+    /// White-space config for rendering.
+    pub whitespace: WhitespaceConfig,
     /// Indent style
     pub indent_style: IndentStyle,
     /// Indent width
     pub indent_width: u16,
     /// Indent guides
-    pub indent_guides: IndentGuidesSettings,
+    pub indent_guides: IndentGuidesConfig,
 }
 
-impl Default for EditorSettings {
+impl Default for EditorConfig {
     fn default() -> Self {
         Self {
             scrolloff: 3,
             text_width: 80,
-            soft_wrap: SoftWrapSettings::default(),
-            whitespace: WhitespaceSettings::default(),
+            soft_wrap: SoftWrapConfig::default(),
+            whitespace: WhitespaceConfig::default(),
             indent_style: IndentStyle::Tabs,
             indent_width: 4,
-            indent_guides: IndentGuidesSettings::default(),
+            indent_guides: IndentGuidesConfig::default(),
         }
     }
 }
 
 #[derive(Debug, Clone)]
-pub struct SoftWrapSettings {
+pub struct SoftWrapConfig {
     /// Whether to soft-wrap lines that exceed the viewport width.
     pub enable: bool,
     /// Maximum space left free at the end of the line before splitting words.
@@ -74,7 +74,7 @@ pub struct SoftWrapSettings {
     pub wrap_at_text_width: bool,
 }
 
-impl Default for SoftWrapSettings {
+impl Default for SoftWrapConfig {
     fn default() -> Self {
         Self {
             enable: false,
@@ -86,28 +86,28 @@ impl Default for SoftWrapSettings {
     }
 }
 
-pub struct GlobalSettings {
+pub struct GlobalConfig {
     pub editor_movement: Arc<dyn EditorMovementFactory>,
-    pub editor: EditorSettings,
+    pub editor: EditorConfig,
     pub leader: KeySequence,
     pub multiplexer: MultiplexerConfig,
-    pub theme: ThemeSettings,
+    pub theme: ThemeConfig,
 }
 
 #[derive(Debug, Clone)]
-pub struct ThemeSettings {
+pub struct ThemeConfig {
     pub name: String,
     pub search_dirs: Vec<PathBuf>,
 }
 
-impl ThemeSettings {
+impl ThemeConfig {
     pub fn new(name: impl Into<String>, search_dirs: Vec<PathBuf>) -> Self {
         Self { name: name.into(), search_dirs }
     }
 }
 
-impl Default for ThemeSettings {
+impl Default for ThemeConfig {
     fn default() -> Self {
-        Self { name: "default".to_string(), search_dirs: config::default_theme_dirs() }
+        Self { name: "default".to_string(), search_dirs: loader_config::default_theme_dirs() }
     }
 }

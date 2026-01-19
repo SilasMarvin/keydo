@@ -16,13 +16,13 @@ use crossterm::event::KeyModifiers;
 use ropey::Rope;
 
 use crate::Tendril;
+use crate::config::EditorConfig;
 use crate::graphemes::next_grapheme_boundary;
 use crate::graphemes::prev_grapheme_boundary;
 use crate::indent::IndentStyle;
 use crate::line_ending::LineEnding;
 use crate::line_ending::NATIVE_LINE_ENDING;
 use crate::selection::Selection;
-use crate::settings::EditorSettings;
 use crate::term::TerminalInput;
 use crate::transaction::Transaction;
 
@@ -34,9 +34,9 @@ pub struct TextInsertConfig {
     pub indent_style: IndentStyle,
 }
 
-impl From<&EditorSettings> for TextInsertConfig {
-    fn from(settings: &EditorSettings) -> Self {
-        Self { line_ending: NATIVE_LINE_ENDING, indent_style: settings.indent_style }
+impl From<&EditorConfig> for TextInsertConfig {
+    fn from(config: &EditorConfig) -> Self {
+        Self { line_ending: NATIVE_LINE_ENDING, indent_style: config.indent_style }
     }
 }
 
@@ -263,8 +263,8 @@ mod tests {
     fn intent_backspace_respects_grapheme() {
         let rope = Rope::from("a👍"); // '👍' is one grapheme, two chars
         let selection = Selection::point(rope.len_chars()); // cursor at end
-        let settings = EditorSettings::default();
-        let insert = TextInsertConfig::from(&settings);
+        let config = EditorConfig::default();
+        let insert = TextInsertConfig::from(&config);
         let txn = TextIntent::Backspace.to_transaction(&rope, &selection, insert).unwrap();
 
         let mut doc = rope.clone();
@@ -276,16 +276,16 @@ mod tests {
     fn intent_delete_noop_at_eof() {
         let rope = Rope::from("abc");
         let selection = Selection::point(rope.len_chars());
-        let settings = EditorSettings::default();
-        let insert = TextInsertConfig::from(&settings);
+        let config = EditorConfig::default();
+        let insert = TextInsertConfig::from(&config);
         assert!(TextIntent::Delete.to_transaction(&rope, &selection, insert).is_none());
     }
 
     #[test]
     fn text_state_apply() {
         let mut state = TextState::from_str("a👍");
-        let settings = EditorSettings::default();
-        assert!(state.apply_intent(&TextIntent::Backspace, (&settings).into()));
+        let config = EditorConfig::default();
+        assert!(state.apply_intent(&TextIntent::Backspace, (&config).into()));
         assert_eq!(state.as_str(), "a");
         assert_eq!(state.selection.primary().cursor(state.rope.slice(..)), 1);
     }
@@ -294,9 +294,9 @@ mod tests {
     fn enter_uses_configured_line_ending() {
         let rope = Rope::from("a");
         let selection = Selection::point(rope.len_chars());
-        let settings = EditorSettings::default();
+        let config = EditorConfig::default();
         let insert =
-            TextInsertConfig { line_ending: LineEnding::Crlf, ..TextInsertConfig::from(&settings) };
+            TextInsertConfig { line_ending: LineEnding::Crlf, ..TextInsertConfig::from(&config) };
         let txn = TextIntent::Enter.to_transaction(&rope, &selection, insert).unwrap();
 
         let mut doc = rope.clone();
@@ -308,10 +308,10 @@ mod tests {
     fn tab_inserts_spaces_when_configured() {
         let rope = Rope::new();
         let selection = Selection::point(0);
-        let settings = EditorSettings::default();
+        let config = EditorConfig::default();
         let insert = TextInsertConfig {
             indent_style: IndentStyle::Spaces(3),
-            ..TextInsertConfig::from(&settings)
+            ..TextInsertConfig::from(&config)
         };
         let txn = TextIntent::Tab.to_transaction(&rope, &selection, insert).unwrap();
 

@@ -7,12 +7,12 @@ use crate::action::ActionRegistry;
 use crate::buffer::Buffer;
 use crate::buffer::BufferBuilderError;
 use crate::buffer::OpenedBuffer;
+use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
 use crate::keymap::KeymapRegistry;
 use crate::runtime::GlobalRuntime;
 use crate::server::ServerId;
 use crate::server::ServerSnapshot;
-use crate::settings::GlobalSettings;
 use crate::window::WindowId;
 use crate::window::WindowOps;
 use crate::window::WindowSnapshot;
@@ -27,7 +27,7 @@ pub trait ExecutionContext {
 
     fn buffers(&self) -> &crate::buffer::BufferMap;
     fn buffers_mut(&mut self) -> &mut crate::buffer::BufferMap;
-    fn settings(&self) -> &Arc<GlobalSettings>;
+    fn config(&self) -> &Arc<GlobalConfig>;
     fn runtime(&self) -> &Arc<GlobalRuntime>;
     fn keymaps(&self) -> &Arc<KeymapRegistry>;
     fn window(&self) -> &WindowSnapshot;

@@ -159,10 +159,10 @@ impl Renderable for FinderWidget {
                 Paragraph::new(message.as_str()).render(preview_area, buf);
             }
             PreviewState::Ready { document, .. } => {
-                document.render_with_settings(
+                document.render_with_config(
                     preview_area,
                     buf,
-                    ctx.settings(),
+                    ctx.config(),
                     ctx.runtime().theme(),
                     ctx.runtime().syntax_loader(),
                 );

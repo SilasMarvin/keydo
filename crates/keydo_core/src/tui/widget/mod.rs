@@ -8,6 +8,7 @@ use ratatui::layout::Rect;
 
 use crate::action::ActionRegistry;
 use crate::buffer::BufferMap;
+use crate::config::GlobalConfig;
 use crate::context::ExecutionContext;
 use crate::dispatch::DispatchBus;
 use crate::keymap::KeymapRegistry;
@@ -15,7 +16,6 @@ use crate::mode::ModeId;
 use crate::mode::ModeStack;
 use crate::runtime::GlobalRuntime;
 use crate::server::ServerSnapshot;
-use crate::settings::GlobalSettings;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
 use crate::window::ActiveWidget;
@@ -40,7 +40,7 @@ pub struct InputContext<'a> {
     snapshot: WindowSnapshot,
     commands: &'a mut Vec<WindowCommand>,
     dispatch: DispatchBus,
-    settings: Arc<GlobalSettings>,
+    config: Arc<GlobalConfig>,
     runtime: Arc<GlobalRuntime>,
     action_registry: &'a ActionRegistry,
     server_snapshot: ServerSnapshot,
@@ -53,7 +53,7 @@ impl<'a> InputContext<'a> {
         buffers: &'a mut BufferMap,
         snapshot: WindowSnapshot,
         commands: &'a mut Vec<WindowCommand>,
-        settings: Arc<GlobalSettings>,
+        config: Arc<GlobalConfig>,
         runtime: Arc<GlobalRuntime>,
         dispatch: DispatchBus,
         action_registry: &'a ActionRegistry,
@@ -65,7 +65,7 @@ impl<'a> InputContext<'a> {
             buffers,
             snapshot,
             commands,
-            settings,
+            config,
             runtime,
             dispatch,
             action_registry,
@@ -90,8 +90,8 @@ impl ExecutionContext for InputContext<'_> {
         self.buffers
     }
 
-    fn settings(&self) -> &Arc<GlobalSettings> {
-        &self.settings
+    fn config(&self) -> &Arc<GlobalConfig> {
+        &self.config
     }
 
     fn runtime(&self) -> &Arc<GlobalRuntime> {
@@ -145,7 +145,7 @@ pub enum CurrentWidget {
 pub struct RenderContext<'a> {
     pub buffers: &'a BufferMap,
     pub snapshot: WindowSnapshot,
-    pub settings: &'a Arc<GlobalSettings>,
+    pub config: &'a Arc<GlobalConfig>,
     pub runtime: &'a Arc<GlobalRuntime>,
 }
 
@@ -153,10 +153,10 @@ impl<'a> RenderContext<'a> {
     pub fn new(
         buffers: &'a BufferMap,
         snapshot: WindowSnapshot,
-        settings: &'a Arc<GlobalSettings>,
+        config: &'a Arc<GlobalConfig>,
         runtime: &'a Arc<GlobalRuntime>,
     ) -> Self {
-        Self { buffers, snapshot, settings, runtime }
+        Self { buffers, snapshot, config, runtime }
     }
 
     pub fn buffers(&self) -> &BufferMap {
@@ -167,8 +167,8 @@ impl<'a> RenderContext<'a> {
         &self.snapshot
     }
 
-    pub fn settings(&self) -> &Arc<GlobalSettings> {
-        self.settings
+    pub fn config(&self) -> &Arc<GlobalConfig> {
+        self.config
     }
 
     pub fn runtime(&self) -> &Arc<GlobalRuntime> {

@@ -7,10 +7,10 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ropey::str_utils::char_to_byte_idx;
 
+use crate::config::EditorConfig;
+use crate::config::WhitespaceConfig;
 use crate::graphemes::Grapheme;
 use crate::position::Position;
-use crate::settings::EditorSettings;
-use crate::settings::WhitespaceSettings;
 use crate::theme::Theme;
 use crate::whitespace::WhitespaceRenderValue;
 
@@ -43,20 +43,20 @@ impl<'a> TextRenderer<'a> {
     pub fn new(
         surface: &'a mut RBuffer,
         theme: &Theme,
-        settings: &EditorSettings,
+        config: &EditorConfig,
         offset: Position,
         viewport: Rect,
     ) -> TextRenderer<'a> {
-        let WhitespaceSettings { render: ws_render, characters: ws_chars } = &settings.whitespace;
+        let WhitespaceConfig { render: ws_render, characters: ws_chars } = &config.whitespace;
 
         let tab = if ws_render.tab() == WhitespaceRenderValue::All {
             std::iter::once(ws_chars.tab)
-                .chain(std::iter::repeat(ws_chars.tabpad).take(settings.indent_width as usize - 1))
+                .chain(std::iter::repeat(ws_chars.tabpad).take(config.indent_width as usize - 1))
                 .collect()
         } else {
-            " ".repeat(settings.indent_width as usize)
+            " ".repeat(config.indent_width as usize)
         };
-        let virtual_tab = " ".repeat(settings.indent_width as usize);
+        let virtual_tab = " ".repeat(config.indent_width as usize);
         let newline = if ws_render.newline() == WhitespaceRenderValue::All {
             ws_chars.newline.into()
         } else {
@@ -83,7 +83,7 @@ impl<'a> TextRenderer<'a> {
 
         TextRenderer {
             surface,
-            indent_guide_char: settings.indent_guides.character.into(),
+            indent_guide_char: config.indent_guides.character.into(),
             newline,
             nbsp,
             nnbsp,
@@ -91,17 +91,17 @@ impl<'a> TextRenderer<'a> {
             tab,
             virtual_tab,
             whitespace_style: theme.get("ui.virtual.whitespace"),
-            indent_width: settings.indent_width,
-            starting_indent: offset.col / settings.indent_width as usize
-                + (offset.col % settings.indent_width as usize != 0) as usize
-                + settings.indent_guides.skip_levels as usize,
+            indent_width: config.indent_width,
+            starting_indent: offset.col / config.indent_width as usize
+                + (offset.col % config.indent_width as usize != 0) as usize
+                + config.indent_guides.skip_levels as usize,
             indent_guide_style: text_style.patch(
                 theme
                     .try_get("ui.virtual.indent-guide")
                     .unwrap_or_else(|| theme.get("ui.virtual.whitespace")),
             ),
             text_style,
-            draw_indent_guides: settings.indent_guides.render,
+            draw_indent_guides: config.indent_guides.render,
             viewport,
             offset,
         }

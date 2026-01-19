@@ -23,12 +23,12 @@ use tree_house::highlighter::Highlight;
 use unicode_segmentation::Graphemes;
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::config::EditorConfig;
 use crate::graphemes::Grapheme;
 use crate::graphemes::GraphemeStr;
 use crate::position::Position;
-use crate::settings::EditorSettings;
-use crate::syntax::EditorSettingsOverride;
-use crate::syntax::SoftWrapSettingsOverride;
+use crate::syntax::EditorConfigOverride;
+use crate::syntax::SoftWrapConfigOverride;
 use crate::tui::widget::document::text_annotation::TextAnnotations;
 
 /// TODO make Highlight a u32 to reduce the size of this enum to a single word.
@@ -173,22 +173,22 @@ impl Default for TextFormat {
 }
 
 impl TextFormat {
-    pub fn from_settings(
-        settings: &EditorSettings,
-        language_settings: Option<&EditorSettingsOverride>,
+    pub fn from_config(
+        config: &EditorConfig,
+        language_config: Option<&EditorConfigOverride>,
         viewport_width: u16,
         wrap_indicator_highlight: Option<Highlight>,
     ) -> Self {
         let mut viewport_width = viewport_width.max(1);
-        let text_width = language_settings
-            .and_then(|settings| settings.text_width)
-            .unwrap_or(settings.text_width)
+        let text_width = language_config
+            .and_then(|config| config.text_width)
+            .unwrap_or(config.text_width)
             .max(1);
 
-        let mut soft_wrap_at_text_width = language_settings
-            .and_then(|settings| settings.soft_wrap.as_ref())
+        let mut soft_wrap_at_text_width = language_config
+            .and_then(|config| config.soft_wrap.as_ref())
             .and_then(|soft_wrap| soft_wrap.wrap_at_text_width)
-            .unwrap_or(settings.soft_wrap.wrap_at_text_width);
+            .unwrap_or(config.soft_wrap.wrap_at_text_width);
         if soft_wrap_at_text_width {
             if text_width >= viewport_width {
                 soft_wrap_at_text_width = false;
@@ -197,24 +197,24 @@ impl TextFormat {
             }
         }
 
-        let soft_wrap_override = language_settings.and_then(|settings| settings.soft_wrap.as_ref());
+        let soft_wrap_override = language_config.and_then(|config| config.soft_wrap.as_ref());
         let enable_soft_wrap =
             soft_wrap_override_value(soft_wrap_override, |soft_wrap| soft_wrap.enable)
-                .unwrap_or(settings.soft_wrap.enable);
+                .unwrap_or(config.soft_wrap.enable);
         let max_wrap = soft_wrap_override_value(soft_wrap_override, |soft_wrap| soft_wrap.max_wrap)
-            .unwrap_or(settings.soft_wrap.max_wrap);
+            .unwrap_or(config.soft_wrap.max_wrap);
         let max_indent_retain =
             soft_wrap_override_value(soft_wrap_override, |soft_wrap| soft_wrap.max_indent_retain)
-                .unwrap_or(settings.soft_wrap.max_indent_retain);
+                .unwrap_or(config.soft_wrap.max_indent_retain);
         let wrap_indicator = soft_wrap_override
             .and_then(|soft_wrap| soft_wrap.wrap_indicator.as_deref())
-            .unwrap_or(settings.soft_wrap.wrap_indicator.as_str());
+            .unwrap_or(config.soft_wrap.wrap_indicator.as_str());
 
         TextFormat {
             soft_wrap: enable_soft_wrap && viewport_width > 10,
-            tab_width: language_settings
-                .and_then(|settings| settings.tab_width)
-                .unwrap_or(settings.indent_width)
+            tab_width: language_config
+                .and_then(|config| config.tab_width)
+                .unwrap_or(config.indent_width)
                 .max(1),
             max_wrap: max_wrap.min(viewport_width / 4),
             max_indent_retain: max_indent_retain.min(((viewport_width as u32 * 2) / 5) as u16),
@@ -227,10 +227,10 @@ impl TextFormat {
 }
 
 fn soft_wrap_override_value<T>(
-    override_settings: Option<&SoftWrapSettingsOverride>,
-    getter: impl FnOnce(&SoftWrapSettingsOverride) -> Option<T>,
+    override_config: Option<&SoftWrapConfigOverride>,
+    getter: impl FnOnce(&SoftWrapConfigOverride) -> Option<T>,
 ) -> Option<T> {
-    override_settings.and_then(getter)
+    override_config.and_then(getter)
 }
 
 #[derive(Debug)]

@@ -23,6 +23,7 @@ use snafu::location;
 use crate::buffer::BufferId;
 use crate::buffer::BufferMap;
 use crate::buffer::ChangedActiveBuffer;
+use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
 use crate::dispatch::DispatchMessage;
 use crate::dispatch::DispatchSink;
@@ -31,7 +32,6 @@ use crate::event::KeydoEvent;
 use crate::mode::ModeId;
 use crate::runtime::GlobalRuntime;
 use crate::server::ServerSnapshot;
-use crate::settings::GlobalSettings;
 use crate::term::InputResult;
 use crate::term::TerminalEvent;
 use crate::term::TerminalInput;
@@ -315,7 +315,7 @@ impl Window {
         &mut self,
         event: &Event,
         buffers: &mut BufferMap,
-        settings: Arc<GlobalSettings>,
+        config: Arc<GlobalConfig>,
         runtime: Arc<GlobalRuntime>,
         dispatch: &DispatchBus,
         actions: &crate::action::ActionRegistry,
@@ -329,7 +329,7 @@ impl Window {
             buffers,
             snapshot,
             &mut commands,
-            Arc::clone(&settings),
+            Arc::clone(&config),
             runtime,
             dispatch.clone(),
             actions,
@@ -387,7 +387,7 @@ impl Window {
             }
         }
 
-        self.apply_commands(&mut commands, buffers, settings.as_ref(), dispatch)
+        self.apply_commands(&mut commands, buffers, config.as_ref(), dispatch)
             .context(ApplyCommandsSnafu)
     }
 
@@ -395,7 +395,7 @@ impl Window {
         &mut self,
         commands: &mut Vec<WindowCommand>,
         buffers: &mut BufferMap,
-        settings: &GlobalSettings,
+        config: &GlobalConfig,
         dispatch: &DispatchBus,
     ) -> Result<(), WindowCommandError> {
         let mut error: Option<WindowCommandError> = None;
@@ -447,7 +447,7 @@ impl Window {
                 }
                 WindowCommand::SetActiveBuffer { buffer_id } => {
                     if let Some(buffer) = buffers.get(&buffer_id).cloned() {
-                        if let Err(err) = self.set_active_buffer(buffer, dispatch, settings) {
+                        if let Err(err) = self.set_active_buffer(buffer, dispatch, config) {
                             tracing::error!("Failed to set active buffer: {err:#}");
                             if error.is_none() {
                                 error = Some(WindowCommandError::SetActiveBuffer {
@@ -654,14 +654,14 @@ impl Window {
         &mut self,
         buffer: Arc<RwLock<crate::buffer::Buffer>>,
         dispatch: &DispatchBus,
-        settings: &GlobalSettings,
+        config: &GlobalConfig,
     ) -> Result<(), WindowError> {
         let buffer_id = buffer.read().id;
         self.active_buffer_id = Some(buffer_id);
 
         let widget_id = rand::random();
-        let movement = settings.editor_movement.create();
-        let editor_mode = settings.editor_movement.default_mode();
+        let movement = config.editor_movement.create();
+        let editor_mode = config.editor_movement.default_mode();
         let entry = FocusEntry::new(Box::new(Editor::new(buffer, movement)), editor_mode);
         let focus_id = FocusId::new(widget_id);
         self.set_main_widget(focus_id, entry);

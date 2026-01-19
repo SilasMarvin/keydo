@@ -53,7 +53,7 @@ impl EditorMovement for SimpleMovement {
         // Cursor movement is handled via bound actions; this only processes text input.
         if let Some(intent) = self.mapper.map(input) {
             if let Some(txn) =
-                intent.to_transaction(view.rope, view.selection, (&ctx.settings().editor).into())
+                intent.to_transaction(view.rope, view.selection, (&ctx.config().editor).into())
             {
                 return Some(MovementOutcome::Edit(txn));
             }

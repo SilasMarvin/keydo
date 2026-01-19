@@ -3,9 +3,9 @@ use std::marker::PhantomData;
 
 use crate::buffer::BufferId;
 use crate::buffer::BufferMap;
+use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
 use crate::event::KeydoEvent;
-use crate::settings::GlobalSettings;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::Floatable;
 use crate::tui::widget::FloatingFocusEntry;
@@ -94,7 +94,7 @@ pub trait WindowOps: Sized {
 pub struct ImmediateWindowOps<'a> {
     window: &'a mut Window,
     buffers: &'a mut BufferMap,
-    settings: &'a GlobalSettings,
+    config: &'a GlobalConfig,
     dispatch: DispatchBus,
 }
 
@@ -102,10 +102,10 @@ impl<'a> ImmediateWindowOps<'a> {
     pub fn new(
         window: &'a mut Window,
         buffers: &'a mut BufferMap,
-        settings: &'a GlobalSettings,
+        config: &'a GlobalConfig,
         dispatch: DispatchBus,
     ) -> Self {
-        Self { window, buffers, settings, dispatch }
+        Self { window, buffers, config, dispatch }
     }
 }
 
@@ -205,7 +205,7 @@ impl WindowOps for ImmediateWindowOps<'_> {
 
     fn set_active_buffer(&mut self, buffer_id: BufferId) {
         if let Some(buffer) = self.buffers.get(&buffer_id).cloned() {
-            if let Err(e) = self.window.set_active_buffer(buffer, &self.dispatch, self.settings) {
+            if let Err(e) = self.window.set_active_buffer(buffer, &self.dispatch, self.config) {
                 tracing::error!("Error setting active buffer on window: {e:?}");
             }
         }

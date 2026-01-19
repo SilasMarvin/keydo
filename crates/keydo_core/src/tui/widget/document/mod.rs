@@ -10,6 +10,7 @@ use ropey::RopeSlice;
 use tree_house::highlighter::HighlightEvent;
 use url::Url;
 
+use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
 use crate::line_ending::NATIVE_LINE_ENDING;
 use crate::line_ending::auto_detect_line_ending;
@@ -17,7 +18,6 @@ use crate::position::char_idx_at_visual_offset;
 use crate::position::visual_offset_from_anchor;
 use crate::position::visual_offset_from_block;
 use crate::selection::Selection;
-use crate::settings::GlobalSettings;
 use crate::syntax::Highlighter;
 use crate::syntax::Loader;
 use crate::theme::Theme;
@@ -105,7 +105,7 @@ impl Document {
     pub fn cursor_position(
         &self,
         area: Rect,
-        settings: &GlobalSettings,
+        config: &GlobalConfig,
     ) -> Option<ratatui::layout::Position> {
         if area.width == 0 || area.height == 0 {
             return None;
@@ -115,7 +115,7 @@ impl Document {
         let rope = &buffer_guard.rope;
         let doc = rope.slice(..);
 
-        let text_fmt = TextFormat::from_settings(&settings.editor, None, area.width, None);
+        let text_fmt = TextFormat::from_config(&config.editor, None, area.width, None);
         let annotations = TextAnnotations::default();
         let view_pos = self.state.view_position;
         let cursor = self.cursor_char(doc);
@@ -149,26 +149,26 @@ impl Document {
         })
     }
 
-    pub fn render_with_settings(
+    pub fn render_with_config(
         &mut self,
         area: Rect,
         buf: &mut TuiBuffer,
-        settings: &GlobalSettings,
+        config: &GlobalConfig,
         theme: &Theme,
         loader: &Loader,
     ) {
         let buffer_guard = self.buffer.read();
         let rope = &buffer_guard.rope;
 
-        let scrolloff = settings.editor.scrolloff as usize;
+        let scrolloff = config.editor.scrolloff as usize;
 
         let doc = rope.slice(..);
-        let text_fmt = TextFormat::from_settings(&settings.editor, None, area.width, None);
+        let text_fmt = TextFormat::from_config(&config.editor, None, area.width, None);
         let annotations = TextAnnotations::default();
 
         self.state.last_area = Some(area);
-        self.state.tab_size = settings.editor.indent_width.max(1);
-        self.state.scrolloff = settings.editor.scrolloff;
+        self.state.tab_size = config.editor.indent_width.max(1);
+        self.state.scrolloff = config.editor.scrolloff;
 
         let cursor = self.cursor_char(doc);
         let view_pos = self.state.view_position;
@@ -187,7 +187,7 @@ impl Document {
         let text_renderer = TextRenderer::new(
             buf,
             theme,
-            &settings.editor,
+            &config.editor,
             crate::position::Position::new(view_pos.vertical_offset, view_pos.horizontal_offset),
             area,
         );
@@ -453,10 +453,10 @@ fn updated_view_position(
 
 impl Renderable for Document {
     fn render(&mut self, area: Rect, buf: &mut TuiBuffer, ctx: &RenderContext) {
-        self.render_with_settings(
+        self.render_with_config(
             area,
             buf,
-            ctx.settings(),
+            ctx.config(),
             ctx.runtime().theme(),
             ctx.runtime().syntax_loader(),
         );

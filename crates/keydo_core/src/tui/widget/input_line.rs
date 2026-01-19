@@ -203,7 +203,7 @@ impl Focusable for InputLine {
 
     fn handle_input(&mut self, input: &TerminalInput, ctx: &mut InputContext) -> InputResult {
         if let Some(intent) = self.mapper.map(input) {
-            if self.text.apply_intent(&intent, (&ctx.settings().editor).into()) {
+            if self.text.apply_intent(&intent, (&ctx.config().editor).into()) {
                 return InputResult::Handled;
             }
         }

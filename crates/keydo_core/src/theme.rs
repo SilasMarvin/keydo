@@ -19,7 +19,7 @@ use toml::map::Map;
 use tracing::warn;
 use tree_house::highlighter::Highlight;
 
-use crate::settings::GlobalSettings;
+use crate::config::GlobalConfig;
 
 pub static DEFAULT_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
     let bytes = include_bytes!("../../../runtime/themes/default.toml");
@@ -254,11 +254,11 @@ pub struct ThemeManager {
 }
 
 impl ThemeManager {
-    pub fn new(settings: &GlobalSettings) -> ThemeManagerResult<Self> {
-        let loader = Loader::new(&settings.theme.search_dirs);
-        let name = settings.theme.name.clone();
+    pub fn new(config: &GlobalConfig) -> ThemeManagerResult<Self> {
+        let loader = Loader::new(&config.theme.search_dirs);
+        let name = config.theme.name.clone();
         let (theme, warnings) = loader.load_with_warnings(&name).map_err(|source| {
-            let search_dirs = settings
+            let search_dirs = config
                 .theme
                 .search_dirs
                 .iter()

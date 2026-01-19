@@ -108,8 +108,8 @@ impl CommandExt for Command {
         let script = command_to_script(&self)?;
         let mux_vars = CommandTemplateVars { script: &script };
         let command = match mode {
-            LaunchMode::Float => ctx.settings().multiplexer.render_float(&mux_vars)?,
-            LaunchMode::NewPane => ctx.settings().multiplexer.render_new_window(&mux_vars)?,
+            LaunchMode::Float => ctx.config().multiplexer.render_float(&mux_vars)?,
+            LaunchMode::NewPane => ctx.config().multiplexer.render_new_window(&mux_vars)?,
         };
 
         let output = Command::new(command.program)

@@ -6,13 +6,13 @@ use std::sync::atomic::Ordering;
 use clap::Parser;
 use futures::StreamExt;
 use keydo_core::action::KeymapValidationError;
+use keydo_core::config::GlobalConfig;
 use keydo_core::logging::ComponentFormatter;
 use keydo_core::logging::open_log_file;
 use keydo_core::multiplexer::MultiplexerError;
 use keydo_core::plugin::RunnablePlugin;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::runtime::GlobalRuntimeError;
-use keydo_core::settings::GlobalSettings;
 use keydo_loader::config;
 use keydo_server_common::KeydoServer;
 use keydo_server_common::get_socket_path;
@@ -164,7 +164,7 @@ impl Drop for ConnectionGuard {
 
 pub struct Keydo {
     plugins: Vec<Box<dyn RunnablePlugin>>,
-    settings: Arc<GlobalSettings>,
+    config: Arc<GlobalConfig>,
     actions: Arc<keydo_core::action::ActionRegistry>,
     keymaps: Arc<keydo_core::keymap::KeymapRegistry>,
     logging: LoggingInfo,
@@ -172,8 +172,8 @@ pub struct Keydo {
 }
 
 impl Keydo {
-    pub fn builder(settings: GlobalSettings, logging: LoggingConfig) -> KeydoBuilder {
-        KeydoBuilder::new(settings, logging)
+    pub fn builder(config: GlobalConfig, logging: LoggingConfig) -> KeydoBuilder {
+        KeydoBuilder::new(config, logging)
     }
 
     pub async fn run(self) -> Result<(), Error> {
@@ -184,12 +184,12 @@ impl Keydo {
         let (runner_tx, runner_rx) = tokio::sync::mpsc::unbounded_channel();
         let dispatch_sink = std::sync::Arc::new(RunnerDispatchSink::new(runner_tx.clone()));
         let runtime = Arc::new(
-            GlobalRuntime::new(self.settings.as_ref())
-                .context(ThemeLoadSnafu { name: self.settings.theme.name.clone() })?,
+            GlobalRuntime::new(self.config.as_ref())
+                .context(ThemeLoadSnafu { name: self.config.theme.name.clone() })?,
         );
         let runner = ServerRunner::new(
             self.plugins,
-            self.settings,
+            self.config,
             self.actions,
             self.keymaps,
             ServerSnapshot::new(args.server, self.logging),

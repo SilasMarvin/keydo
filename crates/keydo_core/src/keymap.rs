@@ -409,7 +409,7 @@ impl ParamsSource {
 
 pub struct KeybindExecutionContext<'a> {
     buffers: &'a mut crate::buffer::BufferMap,
-    settings: Arc<crate::settings::GlobalSettings>,
+    config: Arc<crate::config::GlobalConfig>,
     runtime: Arc<crate::runtime::GlobalRuntime>,
     snapshot: WindowSnapshot,
     dispatch: DispatchBus,
@@ -424,7 +424,7 @@ impl<'a> KeybindExecutionContext<'a> {
     pub fn new(
         window: &'a mut crate::window::Window,
         buffers: &'a mut crate::buffer::BufferMap,
-        settings: Arc<crate::settings::GlobalSettings>,
+        config: Arc<crate::config::GlobalConfig>,
         runtime: Arc<crate::runtime::GlobalRuntime>,
         dispatch: DispatchBus,
         action_registry: &'a ActionRegistry,
@@ -435,7 +435,7 @@ impl<'a> KeybindExecutionContext<'a> {
     ) -> Self {
         Self {
             buffers,
-            settings,
+            config,
             runtime,
             snapshot,
             dispatch,
@@ -462,8 +462,8 @@ impl ExecutionContext for KeybindExecutionContext<'_> {
         self.buffers
     }
 
-    fn settings(&self) -> &Arc<crate::settings::GlobalSettings> {
-        &self.settings
+    fn config(&self) -> &Arc<crate::config::GlobalConfig> {
+        &self.config
     }
 
     fn runtime(&self) -> &Arc<crate::runtime::GlobalRuntime> {
@@ -495,7 +495,7 @@ impl ExecutionContext for KeybindExecutionContext<'_> {
         crate::window::ImmediateWindowOps::new(
             self.window,
             self.buffers,
-            self.settings.as_ref(),
+            self.config.as_ref(),
             self.dispatch.clone(),
         )
     }
