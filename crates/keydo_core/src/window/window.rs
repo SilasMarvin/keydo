@@ -55,6 +55,7 @@ use crate::window::WindowControl;
 use crate::window::WindowSnapshot;
 use crate::window::listener::EventListenerError;
 use crate::window::listener::RunnableEventListener;
+use crate::workspace::WorkspaceSnapshot;
 
 pub type WindowId = u64;
 
@@ -314,11 +315,13 @@ impl Window {
         &mut self,
         event: &Event,
         buffers: &mut BufferMap,
-        settings: &GlobalSettings,
+        settings: Arc<GlobalSettings>,
         runtime: Arc<GlobalRuntime>,
         dispatch: &DispatchBus,
         actions: &crate::action::ActionRegistry,
         server_snapshot: ServerSnapshot,
+        workspace_snapshot: WorkspaceSnapshot<'_>,
+        keymaps: Arc<crate::keymap::KeymapRegistry>,
     ) -> Result<(), WindowEventDispatchError> {
         let snapshot = WindowSnapshot::new(self);
         let mut commands = Vec::new();
@@ -326,11 +329,13 @@ impl Window {
             buffers,
             snapshot,
             &mut commands,
-            settings,
+            Arc::clone(&settings),
             runtime,
             dispatch.clone(),
             actions,
             server_snapshot,
+            workspace_snapshot,
+            keymaps,
         );
 
         if event.event_type == TypeId::of::<TerminalEvent>() {
@@ -382,7 +387,8 @@ impl Window {
             }
         }
 
-        self.apply_commands(&mut commands, buffers, settings, dispatch).context(ApplyCommandsSnafu)
+        self.apply_commands(&mut commands, buffers, settings.as_ref(), dispatch)
+            .context(ApplyCommandsSnafu)
     }
 
     pub fn apply_commands(

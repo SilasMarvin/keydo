@@ -10,6 +10,7 @@ use crate::action::ActionRegistry;
 use crate::buffer::BufferMap;
 use crate::context::ExecutionContext;
 use crate::dispatch::DispatchBus;
+use crate::keymap::KeymapRegistry;
 use crate::mode::ModeId;
 use crate::mode::ModeStack;
 use crate::runtime::GlobalRuntime;
@@ -21,6 +22,7 @@ use crate::window::ActiveWidget;
 use crate::window::StagedWindowOps;
 use crate::window::WindowCommand;
 use crate::window::WindowSnapshot;
+use crate::workspace::WorkspaceSnapshot;
 
 pub mod cursor;
 pub mod document;
@@ -38,10 +40,12 @@ pub struct InputContext<'a> {
     snapshot: WindowSnapshot,
     commands: &'a mut Vec<WindowCommand>,
     dispatch: DispatchBus,
-    settings: &'a GlobalSettings,
+    settings: Arc<GlobalSettings>,
     runtime: Arc<GlobalRuntime>,
     action_registry: &'a ActionRegistry,
     server_snapshot: ServerSnapshot,
+    workspace_snapshot: WorkspaceSnapshot<'a>,
+    keymaps: Arc<KeymapRegistry>,
 }
 
 impl<'a> InputContext<'a> {
@@ -49,11 +53,13 @@ impl<'a> InputContext<'a> {
         buffers: &'a mut BufferMap,
         snapshot: WindowSnapshot,
         commands: &'a mut Vec<WindowCommand>,
-        settings: &'a GlobalSettings,
+        settings: Arc<GlobalSettings>,
         runtime: Arc<GlobalRuntime>,
         dispatch: DispatchBus,
         action_registry: &'a ActionRegistry,
         server_snapshot: ServerSnapshot,
+        workspace_snapshot: WorkspaceSnapshot<'a>,
+        keymaps: Arc<KeymapRegistry>,
     ) -> Self {
         Self {
             buffers,
@@ -64,6 +70,8 @@ impl<'a> InputContext<'a> {
             dispatch,
             action_registry,
             server_snapshot,
+            workspace_snapshot,
+            keymaps,
         }
     }
 }
@@ -74,16 +82,24 @@ impl ExecutionContext for InputContext<'_> {
     where
         Self: 'a;
 
+    fn buffers(&self) -> &BufferMap {
+        self.buffers
+    }
+
     fn buffers_mut(&mut self) -> &mut BufferMap {
         self.buffers
     }
 
-    fn settings(&self) -> &GlobalSettings {
-        self.settings
+    fn settings(&self) -> &Arc<GlobalSettings> {
+        &self.settings
     }
 
-    fn runtime(&self) -> &GlobalRuntime {
+    fn runtime(&self) -> &Arc<GlobalRuntime> {
         &self.runtime
+    }
+
+    fn keymaps(&self) -> &Arc<KeymapRegistry> {
+        &self.keymaps
     }
 
     fn window(&self) -> &WindowSnapshot {
@@ -94,6 +110,10 @@ impl ExecutionContext for InputContext<'_> {
         &self.server_snapshot
     }
 
+    fn workspace(&self) -> &WorkspaceSnapshot<'_> {
+        &self.workspace_snapshot
+    }
+
     fn refresh_snapshot(&mut self) {
         // staged ops already mutate the local snapshot; nothing to refresh.
     }
@@ -102,7 +122,7 @@ impl ExecutionContext for InputContext<'_> {
         StagedWindowOps::new(&mut self.snapshot, self.commands)
     }
 
-    fn dispatch_bus(&self) -> &DispatchBus {
+    fn dispatch(&self) -> &DispatchBus {
         &self.dispatch
     }
 

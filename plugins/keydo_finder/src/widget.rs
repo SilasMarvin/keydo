@@ -216,6 +216,7 @@ impl FinderWidget {
     pub fn new(
         origin_window_id: u64,
         items: Vec<FinderItem>,
+        root: std::path::PathBuf,
         refresh_dispatch: keydo_core::dispatch::DispatchBus,
     ) -> Self {
         let refresh_pending = Arc::new(AtomicBool::new(false));
@@ -237,14 +238,6 @@ impl FinderWidget {
         let injector_for_walk = injector.clone();
         let refresh_dispatch_for_thread = refresh_dispatch.clone();
         std::thread::spawn(move || {
-            // TODO: Use workspace roots once they exist in the editor core.
-            let root = match std::env::current_dir() {
-                Ok(root) => root,
-                Err(err) => {
-                    tracing::error!("Finder: failed to read current dir: {err}");
-                    return;
-                }
-            };
             let walker = WalkBuilder::new(root)
                 // TODO: Make this configurable once we have user options.
                 .standard_filters(true)
@@ -344,10 +337,11 @@ impl FinderWidget {
     }
 
     fn open_in_current(&self, ctx: &mut InputContext<'_>, item: &FinderItem) -> anyhow::Result<()> {
-        ctx.dispatch_action_to_window(
-            self.origin_window_id,
-            ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs { path: item.path.clone() })?,
-        )?;
+        let request =
+            ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs { path: item.path.clone() })?;
+        if let Some(invocation) = request.resolve(ctx.action_registry())? {
+            ctx.dispatch().dispatch_action_to(self.origin_window_id, invocation);
+        }
 
         Ok(())
     }

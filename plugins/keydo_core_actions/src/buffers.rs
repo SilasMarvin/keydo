@@ -5,7 +5,7 @@ use clap::Parser;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
 use keydo_core::action::PluginTarget;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::open_buffer_from_url;
 use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::register_action;
@@ -39,7 +39,7 @@ fn open_file(
     ctx: &mut PluginExecutionContext,
 ) -> PluginResult {
     let url = parse_open_url(&params.params)?;
-    ctx.open_buffer_from_url(url)?;
+    open_buffer_from_url(ctx, url)?;
     Ok(())
 }
 

@@ -12,6 +12,7 @@ use tokio::sync::oneshot;
 use crate::server::runner::ServerMsg;
 
 pub mod runner;
+pub mod workspace_cache;
 
 #[derive(Clone)]
 pub struct KeydoServerHandle {

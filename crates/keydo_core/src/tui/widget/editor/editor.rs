@@ -96,7 +96,7 @@ impl Focusable for Editor {
                 selection: &self.document.selection,
                 line_ending: buffer_guard.line_ending,
             };
-            let input_ctx = EditorInputContext::new(ctx.settings());
+            let input_ctx = EditorInputContext::new(ctx.settings().as_ref());
             self.movement.handle_input(input, view, &input_ctx)
         };
         let Some(outcome) = outcome else { return InputResult::Handled };

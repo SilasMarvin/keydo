@@ -11,16 +11,18 @@ use crate::settings::GlobalSettings;
 use crate::window::ImmediateWindowOps;
 use crate::window::Window;
 use crate::window::WindowSnapshot;
+use crate::workspace::WorkspaceSnapshot;
 
 /// A context passed to plugin event handlers.
 /// Provides read-only access to state and allows firing new events.
 pub struct PluginExecutionContext<'a> {
     buffers: &'a mut BufferMap,
-    settings: &'a GlobalSettings,
+    settings: Arc<GlobalSettings>,
     runtime: Arc<GlobalRuntime>,
     snapshot: WindowSnapshot,
     dispatch: DispatchBus,
     server_snapshot: ServerSnapshot,
+    workspace_snapshot: WorkspaceSnapshot<'a>,
     window: &'a mut Window,
     action_registry: &'a ActionRegistry,
     keymaps: Arc<KeymapRegistry>,
@@ -30,14 +32,15 @@ impl<'a> PluginExecutionContext<'a> {
     pub fn new(
         window: &'a mut Window,
         buffers: &'a mut BufferMap,
-        settings: &'a GlobalSettings,
+        settings: Arc<GlobalSettings>,
         runtime: Arc<GlobalRuntime>,
         dispatch: DispatchBus,
         action_registry: &'a ActionRegistry,
         keymaps: Arc<KeymapRegistry>,
         server_snapshot: ServerSnapshot,
+        snapshot: WindowSnapshot,
+        workspace_snapshot: WorkspaceSnapshot<'a>,
     ) -> Self {
-        let snapshot = WindowSnapshot::new(window);
         Self {
             buffers,
             settings,
@@ -45,35 +48,38 @@ impl<'a> PluginExecutionContext<'a> {
             snapshot,
             dispatch,
             server_snapshot,
+            workspace_snapshot,
             window,
             action_registry,
             keymaps,
         }
     }
-
-    pub fn keymaps(&self) -> &KeymapRegistry {
-        self.keymaps.as_ref()
-    }
 }
 
-// TODO: I think we should prefer to return &Arc where possible so the user can store these values
-// -- alternatively, if they can be updated, it should be an ArcSwap
 impl ExecutionContext for PluginExecutionContext<'_> {
     type Ops<'a>
         = ImmediateWindowOps<'a>
     where
         Self: 'a;
 
+    fn buffers(&self) -> &BufferMap {
+        self.buffers
+    }
+
     fn buffers_mut(&mut self) -> &mut BufferMap {
         self.buffers
     }
 
-    fn settings(&self) -> &GlobalSettings {
-        self.settings
+    fn settings(&self) -> &Arc<GlobalSettings> {
+        &self.settings
     }
 
-    fn runtime(&self) -> &GlobalRuntime {
+    fn runtime(&self) -> &Arc<GlobalRuntime> {
         &self.runtime
+    }
+
+    fn keymaps(&self) -> &Arc<KeymapRegistry> {
+        &self.keymaps
     }
 
     fn window(&self) -> &WindowSnapshot {
@@ -84,16 +90,25 @@ impl ExecutionContext for PluginExecutionContext<'_> {
         &self.server_snapshot
     }
 
+    fn workspace(&self) -> &WorkspaceSnapshot<'_> {
+        &self.workspace_snapshot
+    }
+
     fn refresh_snapshot(&mut self) {
         self.snapshot = WindowSnapshot::new(self.window);
     }
 
     fn window_ops(&mut self) -> Self::Ops<'_> {
         self.refresh_snapshot();
-        ImmediateWindowOps::new(self.window, self.buffers, self.settings, self.dispatch.clone())
+        ImmediateWindowOps::new(
+            self.window,
+            self.buffers,
+            self.settings.as_ref(),
+            self.dispatch.clone(),
+        )
     }
 
-    fn dispatch_bus(&self) -> &DispatchBus {
+    fn dispatch(&self) -> &DispatchBus {
         &self.dispatch
     }
 

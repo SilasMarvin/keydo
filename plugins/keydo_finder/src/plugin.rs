@@ -38,10 +38,12 @@ impl FinderPlugin {
 
     pub fn show(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
         let origin_window_id = ctx.window().origin.window_id;
-        let refresh_dispatch = ctx.dispatch_bus().clone();
+        let refresh_dispatch = ctx.dispatch().clone();
+        let root = ctx.workspace().active_root().clone();
         let widget_handle = ctx.window_ops().set_main_focus::<FinderMode>(FinderWidget::new(
             origin_window_id,
             Vec::new(),
+            root,
             refresh_dispatch,
         ));
         ctx.window_ops().set_focus(widget_handle)?;

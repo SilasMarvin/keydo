@@ -9,7 +9,10 @@ use keydo_core::action::ActionId;
 use keydo_core::action::ActionInvocation;
 use keydo_core::action::ActionRegistry;
 use keydo_core::action::ActionRequest;
+use keydo_core::buffer::BufferId;
 use keydo_core::buffer::BufferMap;
+use keydo_core::buffer::OpenedBuffer;
+use keydo_core::buffer::SavedBuffer;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::dispatch::DispatchMessage;
 use keydo_core::dispatch::DispatchSink;
@@ -60,6 +63,8 @@ use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::oneshot;
 use tokio_serde::formats::MessagePack;
+
+use crate::server::workspace_cache::WorkspaceCache;
 
 #[derive(Debug, Snafu)]
 enum RunnerError {
@@ -230,6 +235,7 @@ pub struct ServerRunner {
     dispatch_sink: Arc<dyn DispatchSink>,
     runtime: Arc<GlobalRuntime>,
     splash_factory: crate::SplashFactory,
+    workspace_cache: WorkspaceCache,
 }
 
 impl ServerRunner {
@@ -256,6 +262,7 @@ impl ServerRunner {
             dispatch_sink,
             runtime,
             splash_factory,
+            workspace_cache: WorkspaceCache::new(),
         }
     }
 
@@ -491,14 +498,20 @@ impl ServerRunner {
                             dispatch.dispatch_action(invocation.clone());
                         }
                         BindingInvocation::Inline(handler) => {
+                            let snapshot = WindowSnapshot::new(&window_state.window);
+                            let workspace_snapshot =
+                                self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
                             let mut keybind_ctx = KeybindExecutionContext::new(
                                 &mut window_state.window,
                                 &mut self.buffers,
-                                self.settings.as_ref(),
+                                Arc::clone(&self.settings),
                                 Arc::clone(&self.runtime),
                                 dispatch.clone(),
                                 self.actions.as_ref(),
                                 self.server_snapshot.clone(),
+                                Arc::clone(&self.keymaps),
+                                snapshot,
+                                workspace_snapshot,
                             );
                             handler(&mut keybind_ctx).context(InlineKeybindingSnafu)?;
                         }
@@ -519,18 +532,25 @@ impl ServerRunner {
         event: &Event,
         dispatch: &DispatchBus,
     ) -> Result<(), RunnerError> {
+        self.update_workspace_cache_for_event(event);
+
         let window_state =
             self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
 
+        let plugin_snapshot = WindowSnapshot::new(&window_state.window);
+        let plugin_workspace_snapshot =
+            self.workspace_cache.snapshot_for_window(&plugin_snapshot, &self.buffers);
         let mut plugin_ctx = PluginExecutionContext::new(
             &mut window_state.window,
             &mut self.buffers,
-            self.settings.as_ref(),
+            Arc::clone(&self.settings),
             Arc::clone(&self.runtime),
             dispatch.clone(),
             self.actions.as_ref(),
             Arc::clone(&self.keymaps),
             self.server_snapshot.clone(),
+            plugin_snapshot,
+            plugin_workspace_snapshot,
         );
         for plugin in self.plugins.iter_mut() {
             if let Err(err) =
@@ -551,20 +571,37 @@ impl ServerRunner {
             }
         }
 
+        let widget_snapshot = WindowSnapshot::new(&window_state.window);
+        let widget_workspace_snapshot =
+            self.workspace_cache.snapshot_for_window(&widget_snapshot, &self.buffers);
         window_state
             .window
             .dispatch_widget_event(
                 event,
                 &mut self.buffers,
-                self.settings.as_ref(),
+                Arc::clone(&self.settings),
                 Arc::clone(&self.runtime),
                 dispatch,
                 self.actions.as_ref(),
                 self.server_snapshot.clone(),
+                widget_workspace_snapshot,
+                Arc::clone(&self.keymaps),
             )
             .context(WidgetEventSnafu)?;
 
         Ok(())
+    }
+
+    fn update_workspace_cache_for_event(&mut self, event: &Event) {
+        let is_workspace_event = event.event_type == TypeId::of::<OpenedBuffer>()
+            || event.event_type == TypeId::of::<SavedBuffer>();
+
+        if !is_workspace_event {
+            return;
+        }
+
+        let Some(buffer_id) = event.payload.downcast_ref::<BufferId>() else { return };
+        self.workspace_cache.update_for_buffer_id(&self.buffers, *buffer_id);
     }
 
     fn dispatch_invocation(
@@ -582,14 +619,20 @@ impl ServerRunner {
             self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
 
         let payload = {
+            let snapshot = WindowSnapshot::new(&window_state.window);
+            let workspace_snapshot =
+                self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
             let mut keybind_ctx = KeybindExecutionContext::new(
                 &mut window_state.window,
                 &mut self.buffers,
-                self.settings.as_ref(),
+                Arc::clone(&self.settings),
                 Arc::clone(&self.runtime),
                 dispatch.clone(),
                 self.actions.as_ref(),
                 self.server_snapshot.clone(),
+                Arc::clone(&self.keymaps),
+                snapshot,
+                workspace_snapshot,
             );
             invocation.params.evaluate(&mut keybind_ctx)
         };
@@ -605,15 +648,20 @@ impl ServerRunner {
 
         match &registered.kind {
             keydo_core::action::ActionKind::Plugin => {
+                let snapshot = WindowSnapshot::new(&window_state.window);
+                let workspace_snapshot =
+                    self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
                 let mut plugin_ctx = PluginExecutionContext::new(
                     &mut window_state.window,
                     &mut self.buffers,
-                    self.settings.as_ref(),
+                    Arc::clone(&self.settings),
                     Arc::clone(&self.runtime),
                     dispatch.clone(),
                     self.actions.as_ref(),
                     Arc::clone(&self.keymaps),
                     self.server_snapshot.clone(),
+                    snapshot,
+                    workspace_snapshot,
                 );
 
                 for plugin in self.plugins.iter_mut() {
@@ -676,15 +724,19 @@ impl ServerRunner {
 
                 let snapshot = WindowSnapshot::new(&window_state.window);
                 let mut commands = Vec::new();
+                let workspace_snapshot =
+                    self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
                 let mut widget_ctx = InputContext::new(
                     &mut self.buffers,
                     snapshot,
                     &mut commands,
-                    self.settings.as_ref(),
+                    Arc::clone(&self.settings),
                     Arc::clone(&self.runtime),
                     dispatch.clone(),
                     self.actions.as_ref(),
                     self.server_snapshot.clone(),
+                    workspace_snapshot,
+                    Arc::clone(&self.keymaps),
                 );
 
                 let mut entry = window_state.window.get_focus_entry_mut(target.id).context(

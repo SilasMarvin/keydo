@@ -29,9 +29,15 @@ impl StatusBarWidget {
         buffer_id: &BufferId,
         ctx: &mut InputContext,
     ) -> PluginResult {
-        if let Some(buffer_arc) = ctx.buffers_mut().get(buffer_id) {
+        if let Some(buffer_arc) = ctx.buffers().get(buffer_id) {
             let buffer = buffer_arc.read();
-            self.active_buffer_name = Some(buffer.url.to_string());
+            if let Ok(path) = buffer.url.to_file_path() {
+                let root = ctx.workspace().active_root();
+                let display_path = path.strip_prefix(root).unwrap_or(&path);
+                self.active_buffer_name = Some(display_path.display().to_string());
+            } else {
+                self.active_buffer_name = Some(buffer.url.to_string());
+            }
         }
         Ok(())
     }

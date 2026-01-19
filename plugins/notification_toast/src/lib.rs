@@ -102,7 +102,7 @@ impl ToastWidget {
 
         let generation = self.refresh_generation.fetch_add(1, Ordering::Relaxed) + 1;
         let generation_guard = Arc::clone(&self.refresh_generation);
-        let dispatch = ctx.dispatch_bus().clone();
+        let dispatch = ctx.dispatch().clone();
         let delay = next_deadline.saturating_duration_since(Instant::now());
 
         std::thread::spawn(move || {

@@ -31,5 +31,6 @@ pub mod transaction;
 pub mod tui;
 pub mod whitespace;
 pub mod window;
+pub mod workspace;
 
 pub type Tendril = smartstring::SmartString<smartstring::LazyCompact>;

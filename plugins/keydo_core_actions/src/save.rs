@@ -45,13 +45,13 @@ fn save_buffer(
     _payload: &(),
     ctx: &mut InputContext<'_>,
 ) -> anyhow::Result<()> {
-    editor.document.save_buffer(ctx.dispatch_bus().clone());
+    editor.document.save_buffer(ctx.dispatch().clone());
     Ok(())
 }
 
 fn save_all(_payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
-    let dispatch = ctx.dispatch_bus().clone();
-    let buffers: Vec<_> = ctx.buffers_mut().values().cloned().collect();
+    let dispatch = ctx.dispatch().clone();
+    let buffers: Vec<_> = ctx.buffers().values().cloned().collect();
     for buffer in buffers {
         save::save_buffer(buffer, dispatch.clone());
     }

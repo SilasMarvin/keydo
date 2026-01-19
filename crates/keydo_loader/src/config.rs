@@ -57,7 +57,7 @@ fn project_dirs() -> Option<ProjectDirs> {
     ProjectDirs::from(QUALIFIER, ORGANIZATION, APPLICATION)
 }
 
-fn fallback_base_dir() -> PathBuf {
+pub fn fallback_base_dir() -> PathBuf {
     std::env::temp_dir().join("keydo")
 }
 

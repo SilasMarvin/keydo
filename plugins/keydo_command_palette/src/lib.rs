@@ -18,6 +18,7 @@ use keydo_core::keymap::LayerId;
 use keydo_core::keymap::ParamsSource;
 use keydo_core::mode::Mode;
 use keydo_core::notification::Notification;
+use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
@@ -250,21 +251,27 @@ impl CommandPaletteWidget {
         ctx: &mut InputContext<'_>,
     ) -> anyhow::Result<()> {
         let Some(action_id) = self.selected_action_id() else {
-            ctx.notify(Notification::error("No command to run."));
+            ctx.dispatch()
+                .dispatch_event::<UserNotification>(Notification::error("No command to run."));
             return Ok(());
         };
 
         let command_line = self.command_line_for_action(&action_id);
-        match ctx.dispatch_action_to_origin(ActionRequest::command_line(command_line)) {
-            Ok(()) => {
+        let request = ActionRequest::command_line(command_line);
+        match request.resolve(ctx.action_registry()) {
+            Ok(Some(invocation)) => {
+                ctx.dispatch().dispatch_action_to(ctx.origin_window_id(), invocation);
                 ctx.window_ops().remove_widget(widget_id);
-                Ok(())
+            }
+            Ok(None) => {
+                ctx.window_ops().remove_widget(widget_id);
             }
             Err(err) => {
-                ctx.notify(Notification::error(err.to_string()));
-                Ok(())
+                ctx.dispatch()
+                    .dispatch_event::<UserNotification>(Notification::error(err.to_string()));
             }
         }
+        Ok(())
     }
 
     fn select_next(

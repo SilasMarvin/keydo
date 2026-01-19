@@ -21,6 +21,7 @@ use crate::mode::Mode;
 use crate::mode::ModeId;
 use crate::server::ServerSnapshot;
 use crate::window::WindowSnapshot;
+use crate::workspace::WorkspaceSnapshot;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LayerId(Tendril);
@@ -408,26 +409,30 @@ impl ParamsSource {
 
 pub struct KeybindExecutionContext<'a> {
     buffers: &'a mut crate::buffer::BufferMap,
-    settings: &'a crate::settings::GlobalSettings,
+    settings: Arc<crate::settings::GlobalSettings>,
     runtime: Arc<crate::runtime::GlobalRuntime>,
     snapshot: WindowSnapshot,
     dispatch: DispatchBus,
     action_registry: &'a ActionRegistry,
     window: &'a mut crate::window::Window,
     server_snapshot: ServerSnapshot,
+    workspace_snapshot: WorkspaceSnapshot<'a>,
+    keymaps: Arc<KeymapRegistry>,
 }
 
 impl<'a> KeybindExecutionContext<'a> {
     pub fn new(
         window: &'a mut crate::window::Window,
         buffers: &'a mut crate::buffer::BufferMap,
-        settings: &'a crate::settings::GlobalSettings,
+        settings: Arc<crate::settings::GlobalSettings>,
         runtime: Arc<crate::runtime::GlobalRuntime>,
         dispatch: DispatchBus,
         action_registry: &'a ActionRegistry,
         server_snapshot: ServerSnapshot,
+        keymaps: Arc<KeymapRegistry>,
+        snapshot: WindowSnapshot,
+        workspace_snapshot: WorkspaceSnapshot<'a>,
     ) -> Self {
-        let snapshot = WindowSnapshot::new(window);
         Self {
             buffers,
             settings,
@@ -437,6 +442,8 @@ impl<'a> KeybindExecutionContext<'a> {
             action_registry,
             window,
             server_snapshot,
+            workspace_snapshot,
+            keymaps,
         }
     }
 }
@@ -447,16 +454,24 @@ impl ExecutionContext for KeybindExecutionContext<'_> {
     where
         Self: 'a;
 
+    fn buffers(&self) -> &crate::buffer::BufferMap {
+        self.buffers
+    }
+
     fn buffers_mut(&mut self) -> &mut crate::buffer::BufferMap {
         self.buffers
     }
 
-    fn settings(&self) -> &crate::settings::GlobalSettings {
-        self.settings
+    fn settings(&self) -> &Arc<crate::settings::GlobalSettings> {
+        &self.settings
     }
 
-    fn runtime(&self) -> &crate::runtime::GlobalRuntime {
+    fn runtime(&self) -> &Arc<crate::runtime::GlobalRuntime> {
         &self.runtime
+    }
+
+    fn keymaps(&self) -> &Arc<KeymapRegistry> {
+        &self.keymaps
     }
 
     fn window(&self) -> &WindowSnapshot {
@@ -465,6 +480,10 @@ impl ExecutionContext for KeybindExecutionContext<'_> {
 
     fn server(&self) -> &ServerSnapshot {
         &self.server_snapshot
+    }
+
+    fn workspace(&self) -> &WorkspaceSnapshot<'_> {
+        &self.workspace_snapshot
     }
 
     fn refresh_snapshot(&mut self) {
@@ -476,12 +495,12 @@ impl ExecutionContext for KeybindExecutionContext<'_> {
         crate::window::ImmediateWindowOps::new(
             self.window,
             self.buffers,
-            self.settings,
+            self.settings.as_ref(),
             self.dispatch.clone(),
         )
     }
 
-    fn dispatch_bus(&self) -> &DispatchBus {
+    fn dispatch(&self) -> &DispatchBus {
         &self.dispatch
     }
 
