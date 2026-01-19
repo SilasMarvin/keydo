@@ -48,8 +48,8 @@ impl Renderable for StatusBarWidget {
         // TODO: Make this look way nicer lol
         let mode = _ctx.snapshot().focused_widget.mode;
         let status_line_text = match &self.active_buffer_name {
-            Some(name) => format!("{mode} | {name}"),
-            None => mode.to_string(),
+            Some(name) => format!("{} | {name}", mode.title()),
+            None => mode.title().to_string(),
         };
         let p = Paragraph::new(status_line_text);
         p.render(area, buf);

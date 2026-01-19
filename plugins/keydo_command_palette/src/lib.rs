@@ -16,7 +16,6 @@ use keydo_core::keymap::BindingInvocation;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::keymap::LayerId;
 use keydo_core::keymap::ParamsSource;
-use keydo_core::mode::Mode;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
@@ -43,6 +42,7 @@ use keydo_core::plugin::deps::ratatui::widgets::Table;
 use keydo_core::plugin::deps::ratatui::widgets::TableState;
 use keydo_core::plugin::deps::tracing;
 use keydo_core::register_action;
+use keydo_core::register_mode;
 use keydo_core::register_widget_action_in;
 use keydo_core::term::InputResult;
 use keydo_core::term::TerminalInput;
@@ -62,11 +62,13 @@ const COMMAND_PALETTE_MODE: &str = "keydo_command_palette.palette";
 
 struct CommandPaletteMode;
 
-impl Mode for CommandPaletteMode {
-    const ID: &'static str = COMMAND_PALETTE_MODE;
-    const TITLE: &'static str = "Command Palette";
-    const DESCRIPTION: &'static str = "Modal context for entering commands into the palette.";
-    type Widget = CommandPaletteWidget;
+register_mode! {
+    CommandPaletteMode {
+        const ID: &'static str = COMMAND_PALETTE_MODE;
+        const TITLE: &'static str = "Command Palette";
+        const DESCRIPTION: &'static str = "Modal context for entering commands into the palette.";
+        type Widget = CommandPaletteWidget;
+    }
 }
 
 register_action!(OpenCommandPalette, CommandPalettePlugin::open);
@@ -423,7 +425,7 @@ fn bindings_for_action(action_id: &ActionId, keymaps: &KeymapRegistry) -> Vec<Bi
             }
             out.push(BindingInfo {
                 sequence: binding.sequence.to_string(),
-                mode: binding.mode.to_string(),
+                mode: binding.mode.title().to_string(),
                 layer: layer.id.as_str().to_string(),
                 params_kind: params_kind(&invocation.params),
             });

@@ -1648,13 +1648,7 @@ dependencies = [
 name = "keydo_command_palette"
 version = "0.0.1"
 dependencies = [
- "anyhow",
- "clap",
- "crossterm 0.29.0",
  "keydo_core",
- "ratatui",
- "serde",
- "tracing",
  "unicode-segmentation",
  "unicode-width 0.1.14",
 ]
@@ -1704,16 +1698,9 @@ dependencies = [
 name = "keydo_core_actions"
 version = "0.0.1"
 dependencies = [
- "anyhow",
  "clap",
  "keydo_core",
- "keydo_stdx",
- "parking_lot",
- "ropey",
  "serde",
- "tempfile",
- "tokio",
- "tracing",
  "url",
 ]
 
@@ -1721,20 +1708,16 @@ dependencies = [
 name = "keydo_finder"
 version = "0.0.1"
 dependencies = [
- "anyhow",
  "clap",
- "crossterm 0.29.0",
  "ignore",
  "keydo_core",
  "keydo_core_actions",
  "memchr",
  "nucleo",
  "parking_lot",
- "ratatui",
  "ropey",
  "serde",
  "shlex",
- "tracing",
  "url",
 ]
 
@@ -1756,6 +1739,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "keydo_notification_toast"
+version = "0.0.1"
+dependencies = [
+ "keydo_core",
+]
+
+[[package]]
 name = "keydo_server_common"
 version = "0.0.1"
 dependencies = [
@@ -1773,10 +1763,15 @@ name = "keydo_simple_movement"
 version = "0.0.1"
 dependencies = [
  "clap",
- "crossterm 0.29.0",
  "keydo_core",
- "ropey",
  "serde",
+]
+
+[[package]]
+name = "keydo_status_bar"
+version = "0.0.1"
+dependencies = [
+ "keydo_core",
 ]
 
 [[package]]
@@ -1803,9 +1798,9 @@ dependencies = [
  "keydo_core",
  "keydo_core_actions",
  "keydo_finder",
+ "keydo_notification_toast",
  "keydo_simple_movement",
- "notification-toast",
- "status-bar",
+ "keydo_status_bar",
  "tokio",
  "tracing",
 ]
@@ -2107,15 +2102,6 @@ name = "nonempty"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "549e471b99ccaf2f89101bec68f4d244457d5a95a9c3d0672e9564124397741d"
-
-[[package]]
-name = "notification-toast"
-version = "0.0.1"
-dependencies = [
- "keydo",
- "keydo_core",
- "ratatui",
-]
 
 [[package]]
 name = "nu-ansi-term"
@@ -3331,17 +3317,6 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
-
-[[package]]
-name = "status-bar"
-version = "0.0.1"
-dependencies = [
- "keydo",
- "keydo_core",
- "parking_lot",
- "ratatui",
- "tracing",
-]
 
 [[package]]
 name = "str_indices"

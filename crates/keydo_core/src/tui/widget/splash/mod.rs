@@ -1,8 +1,8 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
-use crate::mode::Mode;
 use crate::mode::ModeId;
+use crate::mode::register_mode;
 use crate::tui::widget::FocusEntry;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::RenderContext;
@@ -12,11 +12,13 @@ pub const SPLASH_MODE_ID: &str = "core.splash";
 
 pub struct SplashMode;
 
-impl Mode for SplashMode {
-    const ID: &'static str = SPLASH_MODE_ID;
-    const TITLE: &'static str = "Splash";
-    const DESCRIPTION: &'static str = "Initial splash screen.";
-    type Widget = SplashWidget;
+register_mode! {
+    SplashMode {
+        const ID: &'static str = SPLASH_MODE_ID;
+        const TITLE: &'static str = "Splash";
+        const DESCRIPTION: &'static str = "Initial splash screen.";
+        type Widget = SplashWidget;
+    }
 }
 
 pub struct SplashWidget {

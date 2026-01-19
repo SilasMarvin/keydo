@@ -1,6 +1,7 @@
 use keydo_core::input::TextInputMapper;
 use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
+use keydo_core::mode::register_mode;
 use keydo_core::plugin::Plugin;
 use keydo_core::term::TerminalInput;
 use keydo_core::tui::widget::editor::Editor;
@@ -14,11 +15,13 @@ pub mod actions;
 
 pub struct EditorNormal;
 
-impl Mode for EditorNormal {
-    const ID: &'static str = "keydo_simple_movement.editor.normal";
-    const TITLE: &'static str = "Editor Normal";
-    const DESCRIPTION: &'static str = "Default editing mode with simple cursor movement.";
-    type Widget = Editor;
+register_mode! {
+    EditorNormal {
+        const ID: &'static str = "keydo_simple_movement.editor.normal";
+        const TITLE: &'static str = "Editor Normal";
+        const DESCRIPTION: &'static str = "Default editing mode with simple cursor movement.";
+        type Widget = Editor;
+    }
 }
 
 pub struct SimpleMovementFactory;

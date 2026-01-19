@@ -11,7 +11,7 @@ use keydo_core::action::ParsedActionParams;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::context::ExecutionContext;
-use keydo_core::mode::Mode;
+use keydo_core::mode::register_mode;
 use keydo_core::plugin::deps::anyhow;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
@@ -54,11 +54,13 @@ use crate::preview::PreviewWorker;
 
 pub struct FinderMode;
 
-impl Mode for FinderMode {
-    const ID: &'static str = FINDER_MODE;
-    const TITLE: &'static str = "Finder";
-    const DESCRIPTION: &'static str = "Modal context for the finder widget.";
-    type Widget = FinderWidget;
+register_mode! {
+    FinderMode {
+        const ID: &'static str = FINDER_MODE;
+        const TITLE: &'static str = "Finder";
+        const DESCRIPTION: &'static str = "Modal context for the finder widget.";
+        type Widget = FinderWidget;
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, ValueEnum)]

@@ -510,7 +510,7 @@ mod tests {
     use crate::action::WidgetTarget;
     use crate::keymap::KeymapRegistry;
     use crate::keymap::LayerId;
-    use crate::mode::Mode;
+    use crate::mode::register_mode;
     use crate::tui::widget::Focusable;
     use crate::tui::widget::RenderContext;
     use crate::tui::widget::Renderable;
@@ -539,11 +539,13 @@ mod tests {
 
     struct TestMode;
 
-    impl Mode for TestMode {
-        const ID: &'static str = "test.mode";
-        const TITLE: &'static str = "Test Mode";
-        const DESCRIPTION: &'static str = "Test mode for any-mode bindings.";
-        type Widget = TestWidget;
+    register_mode! {
+        TestMode {
+            const ID: &'static str = "test.mode";
+            const TITLE: &'static str = "Test Mode";
+            const DESCRIPTION: &'static str = "Test mode for any-mode bindings.";
+            type Widget = TestWidget;
+        }
     }
 
     struct TestAction;
