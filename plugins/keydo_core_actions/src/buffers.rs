@@ -1,6 +1,5 @@
 use std::path::PathBuf;
 
-use anyhow::Context as _;
 use clap::Parser;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
@@ -8,6 +7,8 @@ use keydo_core::action::PluginTarget;
 use keydo_core::context::open_buffer_from_url;
 use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::context::PluginExecutionContext;
+use keydo_core::plugin::deps::anyhow;
+use keydo_core::plugin::deps::anyhow::Context as _;
 use keydo_core::register_action;
 use serde::Deserialize;
 use serde::Serialize;

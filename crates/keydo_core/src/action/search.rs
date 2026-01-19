@@ -53,7 +53,6 @@ pub struct ActionSearch {
     pub(crate) id_raw_field: Field,
     pub(crate) id_short_raw_field: Field,
     pub(crate) id_short_ngram_parser: tantivy::query::QueryParser,
-    pub(crate) id_short_ngram_field: Field,
 }
 
 impl ActionSearch {
@@ -216,7 +215,6 @@ impl ActionSearch {
             id_raw_field,
             id_short_raw_field,
             id_short_ngram_parser,
-            id_short_ngram_field,
         })
     }
 
@@ -360,7 +358,7 @@ mod tests {
     }
     struct ActMove;
     impl KeydoAction for ActMove {
-        const ID: &'static str = "simple_movement.move_line_down";
+        const ID: &'static str = "keydo_simple_movement.move_line_down";
         const TITLE: &'static str = "Move Line Down";
         const DESCRIPTION: &'static str = "Move the cursor down one line";
         const CATEGORY: &'static str = "navigation";

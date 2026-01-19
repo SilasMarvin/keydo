@@ -17,14 +17,14 @@ use keydo_core::multiplexer::CommandTemplate;
 use keydo_core::multiplexer::MultiplexerConfig;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_finder::FinderPlugin;
+use keydo_notification_toast::NotificationToastPlugin;
 use keydo_simple_movement::EditorNormal;
 use keydo_simple_movement::SimpleMovementFactory;
 use keydo_simple_movement::SimpleMovementPlugin;
 use keydo_simple_movement::actions::MoveCharPayload;
 use keydo_simple_movement::actions::MoveLineDownPayload;
 use keydo_simple_movement::actions::MoveLineUpPayload;
-use notification_toast::NotificationToastPlugin;
-use status_bar::StatusBarPlugin;
+use keydo_status_bar::StatusBarPlugin;
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {

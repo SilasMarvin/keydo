@@ -23,6 +23,25 @@ use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::context::PluginExecutionContext;
+use keydo_core::plugin::deps::anyhow;
+use keydo_core::plugin::deps::ratatui::buffer::Buffer;
+use keydo_core::plugin::deps::ratatui::layout::Constraint;
+use keydo_core::plugin::deps::ratatui::layout::Direction;
+use keydo_core::plugin::deps::ratatui::layout::Layout;
+use keydo_core::plugin::deps::ratatui::layout::Rect;
+use keydo_core::plugin::deps::ratatui::prelude::Widget;
+use keydo_core::plugin::deps::ratatui::style::Style;
+use keydo_core::plugin::deps::ratatui::text::Line;
+use keydo_core::plugin::deps::ratatui::text::Span;
+use keydo_core::plugin::deps::ratatui::widgets::Block;
+use keydo_core::plugin::deps::ratatui::widgets::Borders;
+use keydo_core::plugin::deps::ratatui::widgets::Cell;
+use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
+use keydo_core::plugin::deps::ratatui::widgets::Row;
+use keydo_core::plugin::deps::ratatui::widgets::StatefulWidget;
+use keydo_core::plugin::deps::ratatui::widgets::Table;
+use keydo_core::plugin::deps::ratatui::widgets::TableState;
+use keydo_core::plugin::deps::tracing;
 use keydo_core::register_action;
 use keydo_core::register_widget_action_in;
 use keydo_core::term::InputResult;
@@ -36,24 +55,6 @@ use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::input_line::InputLine;
 use keydo_core::window::ActiveWidget;
 use keydo_core::window::WindowOps;
-use ratatui::buffer::Buffer;
-use ratatui::layout::Constraint;
-use ratatui::layout::Direction;
-use ratatui::layout::Layout;
-use ratatui::layout::Rect;
-use ratatui::prelude::Stylize;
-use ratatui::prelude::Widget;
-use ratatui::style::Style;
-use ratatui::text::Line;
-use ratatui::text::Span;
-use ratatui::widgets::Block;
-use ratatui::widgets::Borders;
-use ratatui::widgets::Cell;
-use ratatui::widgets::Paragraph;
-use ratatui::widgets::Row;
-use ratatui::widgets::StatefulWidget;
-use ratatui::widgets::Table;
-use ratatui::widgets::TableState;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -174,9 +175,7 @@ struct CommandPaletteWidget {
 struct ActionEntry {
     id: String,
     title: Option<String>,
-    description: Option<String>,
     category: Option<String>,
-    usage: String,
     args_help: Option<String>,
     bindings: Vec<BindingInfo>,
     is_plugin: bool,
@@ -451,9 +450,7 @@ impl ActionEntry {
         ActionEntry {
             id: action.id.0.to_string(),
             title: action.metadata.title.as_ref().map(|t| t.to_string()),
-            description: action.metadata.description.as_ref().map(|t| t.to_string()),
             category: action.metadata.category.as_ref().map(|t| t.to_string()),
-            usage: action.args_help.usage.to_string(),
             args_help: action.args_help.full.as_ref().map(|h| h.to_string()),
             bindings,
             is_plugin,

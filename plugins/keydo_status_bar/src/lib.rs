@@ -5,6 +5,10 @@ use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::context::PluginExecutionContext;
+use keydo_core::plugin::deps::ratatui::buffer::Buffer;
+use keydo_core::plugin::deps::ratatui::layout::Rect;
+use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
+use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::tui::widget::DockPosition;
 use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::RenderContext;
@@ -12,10 +16,6 @@ use keydo_core::tui::widget::Renderable;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
 use keydo_core::window::WindowOps;
-use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
-use ratatui::widgets::Paragraph;
-use ratatui::widgets::Widget;
 
 /// The UI widget that renders the status bar.
 #[derive(Default)]

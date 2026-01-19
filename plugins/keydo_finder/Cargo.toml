@@ -6,10 +6,6 @@ version = "0.0.1"
 [dependencies]
 keydo_core = { path = "../../crates/keydo_core" }
 keydo_core_actions = { path = "../keydo_core_actions" }
-tracing = "0.1.43"
-ratatui = { version = "0.30.0" }
-crossterm = "0.29.0"
-anyhow = "1.0.100"
 clap = { version = "4.5.53", features = ["derive"] }
 serde = { version = "1.0.228", features = ["derive"] }
 nucleo = "0.5.0"

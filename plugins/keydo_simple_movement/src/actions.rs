@@ -27,7 +27,7 @@ pub struct MoveLineDownPayload {
 }
 
 impl KeydoAction for MoveLineDown {
-    const ID: &'static str = "simple_movement.move_line_down";
+    const ID: &'static str = "keydo_simple_movement.move_line_down";
     const TITLE: &'static str = "Move Line Down";
     const DESCRIPTION: &'static str = "Move the cursor down by the given line count.";
     const CATEGORY: &'static str = "Movement";
@@ -62,7 +62,7 @@ pub struct MoveLineUpPayload {
 }
 
 impl KeydoAction for MoveLineUp {
-    const ID: &'static str = "simple_movement.move_line_up";
+    const ID: &'static str = "keydo_simple_movement.move_line_up";
     const TITLE: &'static str = "Move Line Up";
     const DESCRIPTION: &'static str = "Move the cursor up by the given line count.";
     const CATEGORY: &'static str = "Movement";
@@ -97,7 +97,7 @@ pub struct MoveCharPayload {
 }
 
 impl KeydoAction for MoveCharLeft {
-    const ID: &'static str = "simple_movement.move_char_left";
+    const ID: &'static str = "keydo_simple_movement.move_char_left";
     const TITLE: &'static str = "Move Character Left";
     const DESCRIPTION: &'static str = "Move the cursor left by the given character count.";
     const CATEGORY: &'static str = "Movement";
@@ -120,7 +120,7 @@ pub fn move_char_left(
 pub struct MoveCharRight;
 
 impl KeydoAction for MoveCharRight {
-    const ID: &'static str = "simple_movement.move_char_right";
+    const ID: &'static str = "keydo_simple_movement.move_char_right";
     const TITLE: &'static str = "Move Character Right";
     const DESCRIPTION: &'static str = "Move the cursor right by the given character count.";
     const CATEGORY: &'static str = "Movement";

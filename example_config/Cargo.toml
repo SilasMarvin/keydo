@@ -10,9 +10,9 @@ keydo_core = { path = "../crates/keydo_core" }
 keydo_core_actions = { path = "../plugins/keydo_core_actions" }
 keydo_command_palette = { path = "../plugins/keydo_command_palette" }
 keydo_finder = { path = "../plugins/keydo_finder" }
-keydo_simple_movement = { path = "../plugins/simple_movement" }
-notification-toast = { path = "../plugins/notification_toast" }
-status-bar = { path = "../plugins/status_bar" }
+keydo_simple_movement = { path = "../plugins/keydo_simple_movement" }
+keydo_notification_toast = { path = "../plugins/keydo_notification_toast" }
+keydo_status_bar = { path = "../plugins/keydo_status_bar" }
 
 # TODO: We should probably re-export from keydo?
 tokio = { version = "1.48.0", features = ["rt-multi-thread", "macros"] }

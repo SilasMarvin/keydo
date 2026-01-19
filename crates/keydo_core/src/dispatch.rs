@@ -3,7 +3,6 @@ use std::sync::Arc;
 use crate::action::ActionInvocation;
 use crate::event::Event;
 use crate::event::KeydoEvent;
-use crate::mode::ModeId;
 use crate::window::WindowControl;
 use crate::window::WindowId;
 

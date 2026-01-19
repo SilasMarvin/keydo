@@ -1,9 +1,0 @@
-[package]
-name = "notification-toast"
-edition = "2024"
-version = "0.0.1"
-
-[dependencies]
-keydo = { path = "../../crates/keydo" }
-keydo_core = { path = "../../crates/keydo_core" }
-ratatui = { version = "0.30.0", features = ["unstable-rendered-line-info"] }

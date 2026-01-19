@@ -1,5 +1,15 @@
 pub mod context;
 
+/// Re-exports of dependencies that must stay in sync
+pub mod deps {
+    pub use anyhow;
+    pub use clap;
+    pub use crossterm;
+    pub use ratatui;
+    pub use serde;
+    pub use tracing;
+}
+
 use std::any::Any;
 use std::any::TypeId;
 use std::marker::PhantomData;

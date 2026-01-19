@@ -1688,16 +1688,9 @@ dependencies = [
 name = "keydo_core_actions"
 version = "0.0.1"
 dependencies = [
- "anyhow",
  "clap",
  "keydo_core",
- "keydo_stdx",
- "parking_lot",
- "ropey",
  "serde",
- "tempfile",
- "tokio",
- "tracing",
  "url",
 ]
 

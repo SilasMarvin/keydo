@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["example_config", "plugins/keydo_command_palette", "plugins/keydo_finder", "plugins/keydo_core_actions", "plugins/keydo_file_explorer", "plugins/simple_movement", "plugins/status_bar", "plugins/notification_toast"]
+exclude = ["example_config", "plugins/keydo_command_palette", "plugins/keydo_finder", "plugins/keydo_core_actions", "plugins/keydo_file_explorer", "plugins/keydo_simple_movement", "plugins/keydo_status_bar", "plugins/keydo_notification_toast"]
 
 [workspace.package]
 version = "0.0.1"

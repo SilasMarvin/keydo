@@ -5,5 +5,4 @@
 5. Remove the search_dirs option for ThemeConfig
 6. Put the loader's gramamr compilation behind a FF and avoid including all dependencies for it for keydo itself
 7. Overhaul KDC cli command formats they shouldn't have to run: `keydo run ...`
-8. Finalize on accessors for context is it all methods for everything? What should window snapshot actually be called, etc...
-9. Some friendly display for mode???
+8. Some friendly display for mode???

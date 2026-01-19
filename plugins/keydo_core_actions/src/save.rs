@@ -4,6 +4,7 @@ use keydo_core::action::WidgetTarget;
 use keydo_core::context::ExecutionContext;
 use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::context::PluginExecutionContext;
+use keydo_core::plugin::deps::anyhow;
 use keydo_core::register_action;
 use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::InputContext;

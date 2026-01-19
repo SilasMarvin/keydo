@@ -15,7 +15,7 @@ pub mod actions;
 pub struct EditorNormal;
 
 impl Mode for EditorNormal {
-    const ID: &'static str = "simple_movement.editor.normal";
+    const ID: &'static str = "keydo_simple_movement.editor.normal";
     const TITLE: &'static str = "Editor Normal";
     const DESCRIPTION: &'static str = "Default editing mode with simple cursor movement.";
     type Widget = Editor;

@@ -1315,16 +1315,9 @@ dependencies = [
 name = "keydo_core_actions"
 version = "0.0.1"
 dependencies = [
- "anyhow",
  "clap",
  "keydo_core",
- "keydo_stdx",
- "parking_lot",
- "ropey",
  "serde",
- "tempfile",
- "tokio",
- "tracing",
  "url",
 ]
 
@@ -1332,20 +1325,16 @@ dependencies = [
 name = "keydo_finder"
 version = "0.0.1"
 dependencies = [
- "anyhow",
  "clap",
- "crossterm",
  "ignore",
  "keydo_core",
  "keydo_core_actions",
  "memchr",
  "nucleo",
  "parking_lot",
- "ratatui",
  "ropey",
  "serde",
  "shlex",
- "tracing",
  "url",
 ]
 
