@@ -6,6 +6,7 @@ use std::str;
 use std::sync::Arc;
 use std::sync::LazyLock;
 
+use keydo_loader::config::default_theme_dirs;
 use keydo_loader::merge_toml_values;
 use ratatui::style::Color;
 use ratatui::style::Modifier;
@@ -255,12 +256,10 @@ pub struct ThemeManager {
 
 impl ThemeManager {
     pub fn new(config: &GlobalConfig) -> ThemeManagerResult<Self> {
-        let loader = Loader::new(&config.theme.search_dirs);
+        let loader = Loader::new(&default_theme_dirs());
         let name = config.theme.name.clone();
         let (theme, warnings) = loader.load_with_warnings(&name).map_err(|source| {
-            let search_dirs = config
-                .theme
-                .search_dirs
+            let search_dirs = default_theme_dirs()
                 .iter()
                 .map(|dir| dir.display().to_string())
                 .collect::<Vec<_>>()

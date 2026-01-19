@@ -1,7 +1,4 @@
-use std::path::PathBuf;
 use std::sync::Arc;
-
-use keydo_loader::config as loader_config;
 
 use crate::indent::IndentStyle;
 use crate::keymap::KeySequence;
@@ -97,17 +94,16 @@ pub struct GlobalConfig {
 #[derive(Debug, Clone)]
 pub struct ThemeConfig {
     pub name: String,
-    pub search_dirs: Vec<PathBuf>,
 }
 
 impl ThemeConfig {
-    pub fn new(name: impl Into<String>, search_dirs: Vec<PathBuf>) -> Self {
-        Self { name: name.into(), search_dirs }
+    pub fn new(name: impl Into<String>) -> Self {
+        Self { name: name.into() }
     }
 }
 
 impl Default for ThemeConfig {
     fn default() -> Self {
-        Self { name: "default".to_string(), search_dirs: loader_config::default_theme_dirs() }
+        Self { name: "default".to_string() }
     }
 }
