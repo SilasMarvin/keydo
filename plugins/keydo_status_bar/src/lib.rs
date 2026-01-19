@@ -16,14 +16,21 @@ use keydo_core::tui::widget::Renderable;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
 use keydo_core::window::WindowOps;
+use unicode_width::UnicodeWidthStr;
 
 /// The UI widget that renders the status bar.
 #[derive(Default)]
 struct StatusBarWidget {
     active_buffer_name: Option<String>,
+    server_id: Option<u32>,
+    window_id: Option<WindowId>,
 }
 
 impl StatusBarWidget {
+    fn with_context(server_id: u32, window_id: WindowId) -> Self {
+        Self { active_buffer_name: None, server_id: Some(server_id), window_id: Some(window_id) }
+    }
+
     fn update_active_buffer_name(
         &mut self,
         buffer_id: &BufferId,
@@ -51,8 +58,26 @@ impl Renderable for StatusBarWidget {
             Some(name) => format!("{} | {name}", mode.title()),
             None => mode.title().to_string(),
         };
-        let p = Paragraph::new(status_line_text);
-        p.render(area, buf);
+        let left = Paragraph::new(status_line_text);
+        left.render(area, buf);
+
+        if let Some(server_id) = self.server_id {
+            let right_text = match self.window_id {
+                Some(window_id) => format!("srv:{server_id} win:{window_id}"),
+                None => format!("srv:{server_id}"),
+            };
+            let right_width = UnicodeWidthStr::width(right_text.as_str()) as u16;
+            if right_width > 0 && right_width <= area.width {
+                let right_area = Rect {
+                    x: area.x + area.width.saturating_sub(right_width),
+                    y: area.y,
+                    width: right_width,
+                    height: area.height,
+                };
+                let right = Paragraph::new(right_text);
+                right.render(right_area, buf);
+            }
+        }
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -73,10 +98,10 @@ impl StatusBarPlugin {
 
     fn on_window_opened(
         &mut self,
-        _window_id: &WindowId,
+        window_id: &WindowId,
         ctx: &mut PluginExecutionContext,
     ) -> PluginResult {
-        let widget = StatusBarWidget::default();
+        let widget = StatusBarWidget::with_context(ctx.server_id(), *window_id);
         let widget_handle =
             ctx.window_ops().add_docked_render(widget, DockPosition::Bottom, 1, 100);
 

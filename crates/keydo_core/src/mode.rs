@@ -1,11 +1,11 @@
-use ahash::AHashMap;
-use nonempty::NonEmpty;
 use std::sync::OnceLock;
+
+use ahash::AHashMap;
+pub use inventory as __inventory;
+use nonempty::NonEmpty;
 use tracing::error;
 
 use crate::tui::widget::Focusable;
-
-pub use inventory as __inventory;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ModeId(pub &'static str);

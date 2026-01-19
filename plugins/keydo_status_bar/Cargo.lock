@@ -1317,6 +1317,7 @@ name = "keydo_status_bar"
 version = "0.0.1"
 dependencies = [
  "keydo_core",
+ "unicode-width",
 ]
 
 [[package]]

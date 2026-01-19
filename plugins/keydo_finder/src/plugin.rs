@@ -25,7 +25,6 @@ impl FinderPlugin {
 
     pub fn open(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
         let mut command = std::process::Command::new("kdc");
-        command.arg("run");
         command.arg("--server");
         command.arg(ctx.server_id().to_string());
         command.arg("--origin-window");

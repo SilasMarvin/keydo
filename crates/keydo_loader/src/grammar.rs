@@ -75,7 +75,7 @@ pub enum GrammarError {
     },
 
     #[snafu(display(
-        "Failed to read grammar directory {path:?}. Did you use 'kdc --grammar fetch'?"
+        "Failed to read grammar directory {path:?}. Did you use 'kdc --cmd grammar --fetch'?"
     ))]
     ReadGrammarDir {
         path: PathBuf,
@@ -84,7 +84,7 @@ pub enum GrammarError {
         location: Location,
     },
 
-    #[snafu(display("Directory {path:?} is empty. Did you use 'kdc --grammar fetch'?"))]
+    #[snafu(display("Directory {path:?} is empty. Did you use 'kdc --cmd grammar --fetch'?"))]
     EmptyGrammarDir {
         path: PathBuf,
         #[snafu(implicit)]

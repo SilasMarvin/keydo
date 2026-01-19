@@ -10,8 +10,8 @@ run-local <config> [--profile] [--server <id>] [-- <args...>]
 
 Behavior:
   1) cargo install --path crates/keydo_cli
-  2) kdc install --config <config>
-  3) kdc run [--server <id>] <args...>
+  2) kdc --cmd install --config <config>
+  3) kdc [--server <id>] <args...>
      If --server is provided, start keydo_user_instance --server <id> when needed
      and attach kdc to that server.
   4) When --profile is set, run both server and client under samply and store
@@ -96,7 +96,7 @@ export KEYDO_LOG_PATH="${REPO_ROOT}/keydo.log"
 
 set -x
 cargo install --path crates/keydo_cli
-kdc install --config "${CONFIG}"
+kdc --cmd install --config "${CONFIG}"
 
 if [[ -n "${SERVER_ID}" ]]; then
   SOCKET_DIR="${TMPDIR:-/tmp}"
@@ -139,15 +139,15 @@ PY
 
   if [[ "${PROFILE}" == "true" ]]; then
     samply record --save-only -o "${REPO_ROOT}/kdc.json" -- \
-      kdc run --server "${SERVER_ID}" "${ARGS[@]}"
+      kdc --server "${SERVER_ID}" "${ARGS[@]}"
   else
-    kdc run --server "${SERVER_ID}" "${ARGS[@]}"
+    kdc --server "${SERVER_ID}" "${ARGS[@]}"
   fi
 else
   if [[ "${PROFILE}" == "true" ]]; then
     samply record --save-only -o "${REPO_ROOT}/kdc.json" -- \
-      kdc run "${ARGS[@]}"
+      kdc "${ARGS[@]}"
   else
-    kdc run "${ARGS[@]}"
+    kdc "${ARGS[@]}"
   fi
 fi
