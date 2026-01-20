@@ -28,3 +28,4 @@ ratatui.workspace = true
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 libc = "0.2.177"
+blake3.workspace = true

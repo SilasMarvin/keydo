@@ -90,7 +90,7 @@ struct Args {
     files: Vec<PathBuf>,
 
     #[arg(short, long)]
-    server: Option<u32>,
+    server: Option<u64>,
 
     #[arg(long, value_name = "ACTION")]
     action: Option<String>,

@@ -88,7 +88,7 @@ fn prioritize_runtime_dirs() -> Vec<PathBuf> {
     // canonicalize the path in case the executable is symlinked
     let exe_rt_dir = std::env::current_exe()
         .ok()
-        .and_then(|path| std::fs::canonicalize(path).ok())
+        .and_then(|path| dunce::canonicalize(path).ok())
         .and_then(|path| path.parent().map(|path| path.to_path_buf().join(RT_DIR)))
         .unwrap();
     rt_dirs.push(exe_rt_dir);
@@ -247,11 +247,15 @@ pub fn find_workspace_in(dir: impl AsRef<Path>) -> (PathBuf, bool) {
             || ancestor.join(".jj").exists()
             || ancestor.join(".keydo").exists()
         {
-            return (ancestor.to_owned(), false);
+            return (canonicalize_workspace_root(ancestor), false);
         }
     }
 
-    (dir.to_owned(), true)
+    (canonicalize_workspace_root(dir), true)
+}
+
+fn canonicalize_workspace_root(path: &Path) -> PathBuf {
+    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn default_config_file() -> PathBuf {

@@ -22,12 +22,12 @@ use unicode_width::UnicodeWidthStr;
 #[derive(Default)]
 struct StatusBarWidget {
     active_buffer_name: Option<String>,
-    server_id: Option<u32>,
+    server_id: Option<u64>,
     window_id: Option<WindowId>,
 }
 
 impl StatusBarWidget {
-    fn with_context(server_id: u32, window_id: WindowId) -> Self {
+    fn with_context(server_id: u64, window_id: WindowId) -> Self {
         Self { active_buffer_name: None, server_id: Some(server_id), window_id: Some(window_id) }
     }
 

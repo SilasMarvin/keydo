@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-pub type ServerId = u32;
+pub type ServerId = u64;
 
 #[derive(Debug, Clone)]
 pub struct LoggingInfo {

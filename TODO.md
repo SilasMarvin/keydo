@@ -1,4 +1,3 @@
-1. Make it so when no --server is passed, if a keydo server is running in the current directory or above the current directory then it defaults to that server
-2. Add live grep plugin -- this is probably different than keydo_finder but maybe they can use the same preview system?
-3. Use the reader and writer methods for reading and saving files that helix uses / support utf16, etc...
-4. Put the loader's gramamr compilation behind a FF and avoid including all dependencies for it for keydo itself
+1. Add live grep plugin -- this is probably different than keydo_finder but maybe they can use the same preview system?
+2. Use the reader and writer methods for reading and saving files that helix uses / support utf16, etc...
+3. Put the loader's gramamr compilation behind a FF and avoid including all dependencies for it for keydo itself

@@ -1,5 +1,6 @@
 use std::io::Stdout;
 use std::io::{self};
+use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -13,6 +14,8 @@ use keydo_core::action::ActionRequest;
 use keydo_core::tui::widget::cursor::CursorStyle as CoreCursorStyle;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
+use keydo_loader::config::fallback_base_dir;
+use keydo_loader::find_workspace_in;
 use keydo_server_common::ClientEvent;
 use keydo_server_common::KeydoClient;
 use keydo_server_common::KeydoServerClient;
@@ -96,6 +99,12 @@ enum ClientPush {
 enum InputMsg {
     Event(crossterm::event::Event),
     Error(io::Error),
+}
+
+#[derive(Clone, Copy)]
+enum ConnectMode {
+    ConnectOnly,
+    SpawnIfMissing,
 }
 
 #[derive(Clone)]
@@ -239,47 +248,93 @@ async fn start_callback_server() -> Result<(PathBuf, mpsc::Receiver<ClientPush>)
     Ok((callback_path, push_rx))
 }
 
-async fn get_client(server_id: Option<u32>) -> Result<KeydoServerClient, RunError> {
+async fn get_client(server_id: u64, mode: ConnectMode) -> Result<KeydoServerClient, RunError> {
     let codec_builder = tokio_util::codec::LengthDelimitedCodec::builder();
+    let socket_path = get_socket_path(server_id);
 
-    if let Some(server_id) = server_id {
-        let socket_path = get_socket_path(server_id);
-        let conn = UnixStream::connect(&socket_path).await.context(ConnectingToUnixStreamSnafu)?;
-
-        Ok(KeydoServerClient::new(
+    match UnixStream::connect(&socket_path).await {
+        Ok(conn) => Ok(KeydoServerClient::new(
             client::Config::default(),
             serde_transport::new(codec_builder.new_framed(conn), MessagePack::default()),
         )
-        .spawn())
-    } else {
-        let server_id: u32 = rand::random();
+        .spawn()),
+        Err(err) => match mode {
+            ConnectMode::ConnectOnly => Err(err).context(ConnectingToUnixStreamSnafu),
+            ConnectMode::SpawnIfMissing => {
+                if socket_path.exists() {
+                    let _ = std::fs::remove_file(&socket_path);
+                }
 
-        spawn_detached_keydo_server(server_id).context(SpawningKeydoUserInstanceSnafu)?;
+                spawn_detached_keydo_server(server_id).context(SpawningKeydoUserInstanceSnafu)?;
 
-        let socket_path = get_socket_path(server_id);
+                // Wait for socket to appear
+                let mut wait_attempts = 0;
+                while !socket_path.exists() && wait_attempts < 20 {
+                    tokio::time::sleep(Duration::from_millis(wait_attempts * 2)).await;
+                    wait_attempts += 1;
+                }
 
-        // Wait for socket to appear
-        let mut wait_attempts = 0;
-        while !socket_path.exists() && wait_attempts < 20 {
-            tokio::time::sleep(Duration::from_millis(wait_attempts * 2)).await;
-            wait_attempts += 1;
-        }
-
-        let conn = UnixStream::connect(&socket_path).await.context(ConnectingToUnixStreamSnafu)?;
-        Ok(KeydoServerClient::new(
-            client::Config::default(),
-            serde_transport::new(codec_builder.new_framed(conn), MessagePack::default()),
-        )
-        .spawn())
+                let conn =
+                    UnixStream::connect(&socket_path).await.context(ConnectingToUnixStreamSnafu)?;
+                Ok(KeydoServerClient::new(
+                    client::Config::default(),
+                    serde_transport::new(codec_builder.new_framed(conn), MessagePack::default()),
+                )
+                .spawn())
+            }
+        },
     }
 }
 
+fn workspace_root_for_files(files: Option<&[PathBuf]>) -> Result<PathBuf, RunError> {
+    let root = match files {
+        Some(files) if !files.is_empty() => {
+            let mut resolved_root: Option<PathBuf> = None;
+            for path in files {
+                let parent = if path.is_dir() {
+                    path.as_path()
+                } else {
+                    path.parent().unwrap_or(path.as_path())
+                };
+                let (root, _fallback) = find_workspace_in(parent);
+                if let Some(existing) = &resolved_root {
+                    if existing != &root {
+                        tracing::warn!(
+                            "Files span multiple workspaces; using {:?} for server selection.",
+                            existing
+                        );
+                        break;
+                    }
+                } else {
+                    resolved_root = Some(root);
+                }
+            }
+            resolved_root
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| fallback_base_dir()))
+        }
+        _ => {
+            let cwd = std::env::current_dir().unwrap_or_else(|_| fallback_base_dir());
+            let (root, _fallback) = find_workspace_in(cwd);
+            root
+        }
+    };
+
+    Ok(root)
+}
+
+fn server_id_for_workspace(root: &Path) -> u64 {
+    let hash = blake3::hash(root.to_string_lossy().as_bytes());
+    let mut bytes = [0u8; 8];
+    bytes.copy_from_slice(&hash.as_bytes()[..8]);
+    u64::from_le_bytes(bytes)
+}
+
 pub async fn dispatch_action_command_line(
-    server_id: u32,
+    server_id: u64,
     window_id: u64,
     command_line: String,
 ) -> Result<(), RunError> {
-    let client = get_client(Some(server_id)).await?;
+    let client = get_client(server_id, ConnectMode::ConnectOnly).await?;
 
     let request = ActionRequest::command_line(command_line);
     if let ServerResponse::Err(e) =
@@ -292,14 +347,21 @@ pub async fn dispatch_action_command_line(
 }
 
 pub async fn run(
-    server_id: Option<u32>,
+    server_id: Option<u64>,
     files: Option<Vec<PathBuf>>,
     action: Option<String>,
     origin_window_id: Option<u64>,
     mut terminal: Terminal<CrosstermBackend<Stdout>>,
 ) -> Result<(), RunError> {
     let (callback_socket, mut push_rx) = start_callback_server().await?;
-    let client = get_client(server_id).await?;
+    let resolved_server_id = match server_id {
+        Some(server_id) => server_id,
+        None => {
+            let root = workspace_root_for_files(files.as_deref())?;
+            server_id_for_workspace(&root)
+        }
+    };
+    let client = get_client(resolved_server_id, ConnectMode::SpawnIfMissing).await?;
 
     let (terminal_width, terminal_height) =
         crossterm::terminal::size().whatever_context("Error reading terminal size")?;

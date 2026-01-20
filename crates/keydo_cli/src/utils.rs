@@ -18,7 +18,7 @@ use std::process::Stdio;
 ///
 /// TODO: TBH I got this from perplexity -- this should be reviewed by someone who knows what they
 /// are doing and tested on windows.
-pub fn spawn_detached_keydo_server(server_id: u32) -> io::Result<Child> {
+pub fn spawn_detached_keydo_server(server_id: u64) -> io::Result<Child> {
     let mut cmd = Command::new("keydo_user_instance");
     cmd.arg("--server").arg(server_id.to_string());
 

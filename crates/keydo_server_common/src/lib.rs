@@ -4,9 +4,21 @@ use keydo_core::action::ActionRequest;
 use serde::Deserialize;
 use serde::Serialize;
 
-pub fn get_socket_path(server_id: u32) -> PathBuf {
+#[cfg(unix)]
+fn socket_base_name() -> String {
+    format!("keydo-{}", unsafe { libc::geteuid() })
+}
+
+#[cfg(not(unix))]
+fn socket_base_name() -> String {
+    "keydo".to_string()
+}
+
+pub fn get_socket_path(server_id: u64) -> PathBuf {
+    // Include the user tag in the filename to avoid cross-user socket collisions in shared temp.
     let mut path = std::env::temp_dir();
-    path.push(format!("keydo-{}.sock", server_id));
+    let prefix = socket_base_name();
+    path.push(format!("{prefix}-{server_id}.sock"));
     path
 }
 

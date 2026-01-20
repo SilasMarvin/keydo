@@ -137,7 +137,7 @@ impl LoggingConfig {
 #[command(version, about)]
 struct Args {
     #[arg(short, long)]
-    server: u32,
+    server: u64,
 }
 
 struct ConnectionGuardState {
