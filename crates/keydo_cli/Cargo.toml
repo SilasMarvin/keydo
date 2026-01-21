@@ -10,7 +10,7 @@ path = "src/main.rs"
 [dependencies]
 keydo_server_common = { path = "../keydo_server_common" }
 keydo_core = { path = "../keydo_core" }
-keydo_loader = { path = "../keydo_loader" }
+keydo_loader = { path = "../keydo_loader", features = ["grammar-tools"] }
 keydo_core_actions = { path = "../../plugins/keydo_core_actions" }
 
 tarpc = { workspace = true, features = ["tokio1", "serde-transport", "unix"] }

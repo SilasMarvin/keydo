@@ -15,11 +15,12 @@ use snafu::Snafu;
 use snafu::ensure;
 use snafu::location;
 use tempfile::TempPath;
-use tree_house::tree_sitter::Grammar;
+
+use super::DYLIB_EXTENSION;
 
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]
-pub enum GrammarError {
+pub enum GrammarToolsError {
     #[snafu(display("Failed to load languages configuration"))]
     Config {
         source: crate::config::ConfigError,
@@ -30,14 +31,6 @@ pub enum GrammarError {
     #[snafu(display("Failed to decode languages configuration"))]
     ConfigDecode {
         source: toml::de::Error,
-        #[snafu(implicit)]
-        location: Location,
-    },
-
-    #[snafu(display("Failed to load grammar '{name}'"))]
-    LoadGrammar {
-        name: String,
-        error: String,
         #[snafu(implicit)]
         location: Location,
     },
@@ -133,16 +126,7 @@ pub enum GrammarError {
     },
 }
 
-type Result<T> = std::result::Result<T, GrammarError>;
-
-#[cfg(unix)]
-const DYLIB_EXTENSION: &str = "so";
-
-#[cfg(windows)]
-const DYLIB_EXTENSION: &str = "dll";
-
-#[cfg(target_arch = "wasm32")]
-const DYLIB_EXTENSION: &str = "wasm";
+type Result<T> = std::result::Result<T, GrammarToolsError>;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Configuration {
@@ -183,33 +167,6 @@ pub enum GrammarSource {
 
 const BUILD_TARGET: &str = env!("BUILD_TARGET");
 const REMOTE_NAME: &str = "origin";
-
-#[cfg(target_arch = "wasm32")]
-pub fn get_language(name: &str) -> Result<Option<Grammar>> {
-    unimplemented!()
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub fn get_language(name: &str) -> Result<Option<Grammar>> {
-    let mut rel_library_path = PathBuf::new().join("grammars").join(name);
-    rel_library_path.set_extension(DYLIB_EXTENSION);
-    let Some(library_path) = crate::find_runtime_file(&rel_library_path) else {
-        return Ok(None);
-    };
-    let grammar =
-        unsafe { Grammar::new(name, &library_path) }.map_err(|err| GrammarError::LoadGrammar {
-            name: name.to_string(),
-            error: err.to_string(),
-            location: location!(),
-        })?;
-    Ok(Some(grammar))
-}
-
-pub fn grammar_library_path(name: &str) -> PathBuf {
-    let mut path = crate::config::cache_runtime_dir().join("grammars").join(name);
-    path.set_extension(DYLIB_EXTENSION);
-    path
-}
 
 fn ensure_git_is_available() -> Result<()> {
     keydo_stdx::env::which("git").context(GitUnavailableSnafu)?;
@@ -266,7 +223,7 @@ pub fn fetch_grammars() -> Result<()> {
         for (i, (grammar, error)) in errors.into_iter().enumerate() {
             println!("Failure {}/{len}: {grammar} {error}", i + 1);
         }
-        return Err(GrammarError::BatchFailures {
+        return Err(GrammarToolsError::BatchFailures {
             action: "fetch",
             count: len,
             location: location!(),
@@ -311,7 +268,7 @@ pub fn build_grammars(target: Option<String>) -> Result<()> {
         for (i, (grammar_id, error)) in errors.into_iter().enumerate() {
             println!("Failure {}/{len}: {grammar_id} {error}", i + 1);
         }
-        return Err(GrammarError::BatchFailures {
+        return Err(GrammarToolsError::BatchFailures {
             action: "build",
             count: len,
             location: location!(),
@@ -470,8 +427,7 @@ where
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).trim_end().to_owned())
     } else {
-        // TODO: figure out how to display the git command using `args`
-        Err(GrammarError::GitCommandFailed {
+        Err(GrammarToolsError::GitCommandFailed {
             command,
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
@@ -709,11 +665,4 @@ fn needs_recompile(
 fn mtime(path: &Path) -> Result<SystemTime> {
     let metadata = fs::metadata(path).context(MetadataSnafu { path: path.to_path_buf() })?;
     metadata.modified().context(ModifiedTimeSnafu { path: path.to_path_buf() })
-}
-
-/// Gives the contents of a file from a language's `runtime/queries/<lang>`
-/// directory
-pub fn load_runtime_file(language: &str, filename: &str) -> std::io::Result<String> {
-    let path = crate::runtime_file(PathBuf::new().join("queries").join(language).join(filename));
-    std::fs::read_to_string(path)
 }

@@ -20,7 +20,11 @@ pub enum KeydoLoaderError {
     Config { source: config::ConfigError },
 
     #[snafu(transparent)]
-    Grammar { source: grammar::GrammarError },
+    GrammarRuntime { source: grammar::runtime::GrammarRuntimeError },
+
+    #[cfg(feature = "grammar-tools")]
+    #[snafu(transparent)]
+    GrammarTools { source: grammar::tools::GrammarToolsError },
 }
 
 static RUNTIME_DIRS: once_cell::sync::Lazy<Vec<PathBuf>> =

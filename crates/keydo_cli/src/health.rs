@@ -35,7 +35,7 @@ pub fn check() -> Result<(), HealthError> {
             .unwrap_or("<unknown>");
         let has_grammar = grammar_names.contains(id);
         let built = if has_grammar {
-            keydo_loader::grammar::grammar_library_path(id).exists()
+            keydo_loader::grammar::runtime::grammar_library_path(id).exists()
         } else {
             false
         };

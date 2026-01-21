@@ -157,7 +157,8 @@ impl LanguageData {
     ) -> Result<Option<SyntaxConfig>, SyntaxConfigError> {
         let name = &config.language_id;
         let parser_name = config.grammar.as_deref().unwrap_or(name);
-        let grammar = keydo_loader::grammar::get_language(parser_name).context(LoadGrammarSnafu)?;
+        let grammar =
+            keydo_loader::grammar::runtime::get_language(parser_name).context(LoadGrammarSnafu)?;
         let Some(grammar) = grammar else {
             tracing::info!(
                 "Skipping syntax config for '{name}' because the parser's shared library does not exist",
@@ -238,7 +239,7 @@ pub enum SyntaxLoaderError {
 pub enum SyntaxConfigError {
     #[snafu(display("Failed to load grammar"))]
     LoadGrammar {
-        source: keydo_loader::grammar::GrammarError,
+        source: keydo_loader::grammar::runtime::GrammarRuntimeError,
         #[snafu(implicit)]
         location: Location,
     },
@@ -475,7 +476,7 @@ pub(crate) fn generate_input_edits(old_text: RopeSlice, changeset: &ChangeSet) -
 }
 
 pub fn read_query(lang: &str, query_filename: &str) -> String {
-    keydo_loader::grammar::load_runtime_file(lang, query_filename).unwrap_or_default()
+    keydo_loader::grammar::runtime::load_runtime_file(lang, query_filename).unwrap_or_default()
 }
 
 #[derive(Debug)]
