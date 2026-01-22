@@ -2,7 +2,6 @@ use std::path::PathBuf;
 use std::path::{self};
 
 use clap::Parser;
-use clap::ValueEnum;
 use crossterm::event::KeyboardEnhancementFlags;
 use crossterm::event::PopKeyboardEnhancementFlags;
 use crossterm::event::PushKeyboardEnhancementFlags;
@@ -51,29 +50,27 @@ enum Error {
 const HELP_TEMPLATE: &str = "{bin} {version}\n\
 {about}\n\n\
 {usage-heading} {usage}\n\n\
-Arguments:\n\
-{tab}[FILES]...\n\n\
-Options:\n\
-{tab}--cmd <CMD>              [possible values: install, action, grammar, runtime, health]\n\
-{tab}-h, --help               Print help\n\
-{tab}-V, --version            Print version\n\n\
-Run (default):\n\
+Open files (default):\n\
+{tab}kdc [FILES]...\n\
 {tab}-s, --server <SERVER>\n\
 {tab}    --action <ACTION>\n\
 {tab}    --origin-window <WINDOW_ID>\n\n\
-Install:\n\
-{tab}--config <CONFIG>\n\n\
-Grammar:\n\
-{tab}--fetch\n\
-{tab}--build\n\
-{tab}--grammar-target <TARGET>\n\n\
-Runtime:\n\
-{tab}--cmd runtime\n\n\
-Action:\n\
-{tab}-s, --server <SERVER>\n\
-{tab}-w, --window <WINDOW>\n\
-{tab}    --action <ACTION>\n\
-{tab}    --origin-window <WINDOW_ID>\n\n\
+Install (setup config for first run):\n\
+{tab}kdc --install --config <PATH>\n\
+\n\
+Grammar (fetch/build tree-sitter grammars):\n\
+{tab}kdc --grammar --fetch\n\
+{tab}kdc --grammar --build --grammar-target <TARGET>\n\
+\n\
+Runtime (print runtime directories):\n\
+{tab}kdc --runtime\n\
+\n\
+Health (run diagnostics):\n\
+{tab}kdc --health\n\
+\n\
+Dispatch action (existing window):\n\
+{tab}kdc --action <ACTION> --server <SERVER> --window <WINDOW>\n\
+\n\
 {after-help}";
 
 #[derive(Parser, Debug)]
@@ -84,8 +81,17 @@ Action:\n\
     help_template = HELP_TEMPLATE
 )]
 struct Args {
-    #[arg(long, value_enum, value_name = "CMD")]
-    cmd: Option<CommandMode>,
+    #[arg(long)]
+    install: bool,
+
+    #[arg(long)]
+    grammar: bool,
+
+    #[arg(long)]
+    runtime: bool,
+
+    #[arg(long)]
+    health: bool,
 
     files: Vec<PathBuf>,
 
@@ -116,48 +122,49 @@ struct Args {
 
 impl Args {
     fn examples() -> &'static str {
-        "Examples:\n  kdc file.txt\n  kdc --cmd install --config ~/.config/keydo/\n  kdc --cmd grammar --fetch\n  kdc --cmd grammar --build --grammar-target rust\n  kdc --cmd runtime\n  kdc --cmd action --server 1 --window 2 --action \"open_file\"\n"
+        "Examples:\n  kdc file.txt\n  kdc --install --config ~/.config/keydo/\n  kdc --grammar --fetch\n  kdc --grammar --build --grammar-target rust\n  kdc --runtime\n  kdc --health\n  kdc --action \"open_file\" --server 1 --window 2\n"
     }
 }
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CommandMode {
+    Run,
     Install,
-    Action,
     Grammar,
     Runtime,
     Health,
+    ActionDispatch,
 }
 
 #[tokio::main]
 #[snafu::report]
 async fn main() -> Result<(), Error> {
-    init_logging();
     let args = Args::parse();
-    validate_args(&args)?;
+    let mode = validate_args(&args)?;
+    init_logging(mode);
 
-    match args.cmd {
-        Some(CommandMode::Install) => {
-            let config = args.config.as_ref().expect("validated config when using --cmd install");
+    match mode {
+        CommandMode::Install => {
+            let config = args.config.as_ref().expect("validated config when using --install");
             Ok(install::install(config)?)
         }
-        Some(CommandMode::Grammar) => {
+        CommandMode::Grammar => {
             if args.fetch {
                 Ok(grammar::fetch()?)
             } else {
                 Ok(grammar::build(args.grammar_target.clone())?)
             }
         }
-        Some(CommandMode::Runtime) => Ok(runtime::dirs()?),
-        Some(CommandMode::Health) => Ok(health::check()?),
-        Some(CommandMode::Action) => {
-            let server = args.server.expect("validated server when using --cmd action");
-            let window = args.window.expect("validated window when using --cmd action");
-            let command = args.action.clone().expect("validated action when using --cmd action");
+        CommandMode::Runtime => Ok(runtime::dirs()?),
+        CommandMode::Health => Ok(health::check()?),
+        CommandMode::ActionDispatch => {
+            let server = args.server.expect("validated server when using --action");
+            let window = args.window.expect("validated window when using --action");
+            let command = args.action.clone().expect("validated action when using --action");
             // TODO: Add a dispatch override flag when we decide how to expose it.
             Ok(run::dispatch_action_command_line(server, window, command).await?)
         }
-        None => run_command(&args).await,
+        CommandMode::Run => run_command(&args).await,
     }
 }
 
@@ -186,31 +193,70 @@ async fn run_command(args: &Args) -> Result<(), Error> {
     Ok(res?)
 }
 
-fn validate_args(args: &Args) -> Result<(), Error> {
-    if args.cmd.is_some() {
+fn validate_args(args: &Args) -> Result<CommandMode, Error> {
+    let mut mode_count = 0;
+    if args.install {
+        mode_count += 1;
+    }
+    if args.grammar {
+        mode_count += 1;
+    }
+    if args.runtime {
+        mode_count += 1;
+    }
+    if args.health {
+        mode_count += 1;
+    }
+    if args.window.is_some() {
+        mode_count += 1;
+    }
+
+    ensure!(
+        mode_count <= 1,
+        ParseSnafu { message: "Choose only one command mode flag.".to_string() }
+    );
+
+    let mode = if args.install {
+        CommandMode::Install
+    } else if args.grammar {
+        CommandMode::Grammar
+    } else if args.runtime {
+        CommandMode::Runtime
+    } else if args.health {
+        CommandMode::Health
+    } else if args.window.is_some() {
+        CommandMode::ActionDispatch
+    } else {
+        CommandMode::Run
+    };
+
+    if mode != CommandMode::Run {
         ensure!(
             args.files.is_empty(),
             ParseSnafu {
-                message: "Command modes do not accept file arguments. Omit files or drop --cmd."
-                    .to_string(),
+                message:
+                    "Command modes do not accept file arguments. Omit files or drop the mode flag."
+                        .to_string(),
             }
         );
     } else {
         ensure!(
             args.window.is_none() && args.config.is_none(),
-            ParseSnafu { message: "--window/--config require --cmd.".to_string() }
+            ParseSnafu { message: "--window/--config require a command mode flag.".to_string() }
         );
         ensure!(
             !args.fetch && !args.build && args.grammar_target.is_none(),
-            ParseSnafu { message: "--fetch/--build/--grammar-target require --cmd.".to_string() }
+            ParseSnafu {
+                message: "--fetch/--build/--grammar-target require --grammar.".to_string(),
+            }
         );
     }
 
-    match args.cmd {
-        Some(CommandMode::Install) => {
+    match mode {
+        CommandMode::Install => {
             ensure!(
                 args.config.is_some(),
-                ParseSnafu { message: "--cmd install requires --config <PATH>.".to_string() }
+                ParseSnafu { message: "--install requires --config <PATH>.".to_string() }
             );
             ensure!(
                 args.server.is_none() && args.origin_window.is_none() && args.action.is_none(),
@@ -221,16 +267,14 @@ fn validate_args(args: &Args) -> Result<(), Error> {
                 }
             );
             ensure!(
-                args.action.is_none() && args.window.is_none(),
-                ParseSnafu {
-                    message: "--action/--window are only valid with --cmd action.".to_string(),
-                }
+                args.window.is_none(),
+                ParseSnafu { message: "--window is not valid with --install.".to_string() }
             );
         }
-        Some(CommandMode::Grammar) => {
+        CommandMode::Grammar => {
             ensure!(
                 args.fetch || args.build,
-                ParseSnafu { message: "--cmd grammar requires --fetch or --build.".to_string() }
+                ParseSnafu { message: "--grammar requires --fetch or --build.".to_string() }
             );
             ensure!(
                 !(args.fetch && args.build),
@@ -263,16 +307,15 @@ fn validate_args(args: &Args) -> Result<(), Error> {
             ensure!(
                 args.action.is_none() && args.window.is_none() && args.config.is_none(),
                 ParseSnafu {
-                    message: "--action/--window/--config are not valid with --cmd grammar."
-                        .to_string(),
+                    message: "--action/--window/--config are not valid with --grammar.".to_string(),
                 }
             );
         }
-        Some(CommandMode::Runtime) => {
+        CommandMode::Runtime => {
             ensure!(
                 !args.fetch && !args.build && args.grammar_target.is_none(),
                 ParseSnafu {
-                    message: "--cmd runtime does not accept --fetch/--build/--grammar-target."
+                    message: "--runtime does not accept --fetch/--build/--grammar-target."
                         .to_string(),
                 }
             );
@@ -287,12 +330,11 @@ fn validate_args(args: &Args) -> Result<(), Error> {
             ensure!(
                 args.action.is_none() && args.window.is_none() && args.config.is_none(),
                 ParseSnafu {
-                    message: "--action/--window/--config are not valid with --cmd runtime."
-                        .to_string(),
+                    message: "--action/--window/--config are not valid with --runtime.".to_string(),
                 }
             );
         }
-        Some(CommandMode::Health) => {
+        CommandMode::Health => {
             ensure!(
                 args.server.is_none() && args.origin_window.is_none() && args.action.is_none(),
                 ParseSnafu {
@@ -309,22 +351,30 @@ fn validate_args(args: &Args) -> Result<(), Error> {
                     && !args.build
                     && args.grammar_target.is_none(),
                 ParseSnafu {
-                    message: "No other command flags are valid with --cmd health.".to_string(),
+                    message: "No other command flags are valid with --health.".to_string(),
                 }
             );
         }
-        Some(CommandMode::Action) => {
+        CommandMode::ActionDispatch => {
             ensure!(
                 args.server.is_some(),
-                ParseSnafu { message: "--cmd action requires --server <ID>.".to_string() }
+                ParseSnafu { message: "--action requires --server <ID>.".to_string() }
             );
             ensure!(
                 args.window.is_some(),
-                ParseSnafu { message: "--cmd action requires --window <ID>.".to_string() }
+                ParseSnafu { message: "--action requires --window <ID>.".to_string() }
             );
             ensure!(
                 args.action.is_some(),
-                ParseSnafu { message: "--cmd action requires --action <ACTION>.".to_string() }
+                ParseSnafu {
+                    message: "Dispatching actions requires --action <ACTION>.".to_string()
+                }
+            );
+            ensure!(
+                args.origin_window.is_none(),
+                ParseSnafu {
+                    message: "--origin-window is only valid for the default run.".to_string(),
+                }
             );
             ensure!(
                 args.config.is_none()
@@ -333,22 +383,24 @@ fn validate_args(args: &Args) -> Result<(), Error> {
                     && args.grammar_target.is_none(),
                 ParseSnafu {
                     message:
-                        "--config/--fetch/--build/--grammar-target are not valid with --cmd action."
+                        "--config/--fetch/--build/--grammar-target are not valid with --action."
                             .to_string(),
                 }
             );
         }
-        None => {}
+        CommandMode::Run => {}
     }
 
-    Ok(())
+    Ok(mode)
 }
 
-fn init_logging() {
+fn init_logging(mode: CommandMode) {
     let filter = std::env::var("KEYDO_LOG").unwrap_or_else(|_| "info".to_string());
-    let path = std::env::var("KEYDO_LOG_PATH")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| keydo_loader::config::default_log_path());
+    let explicit_log_path = std::env::var_os("KEYDO_LOG_PATH");
+    let path = match explicit_log_path.as_ref() {
+        Some(path) => PathBuf::from(path),
+        None => keydo_loader::config::default_log_path(),
+    };
     let mut env_filter = match EnvFilter::try_new(&filter) {
         Ok(filter) => filter,
         Err(err) => {
@@ -368,7 +420,9 @@ fn init_logging() {
                 .try_init();
         }
         Err(err) => {
-            eprintln!("Failed to open log file {:?}: {err:?}", path);
+            if mode != CommandMode::Run && explicit_log_path.is_some() {
+                eprintln!("Failed to open log file {:?}: {err:?}", path);
+            }
         }
     }
 }

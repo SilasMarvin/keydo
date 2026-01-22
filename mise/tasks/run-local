@@ -10,7 +10,7 @@ run-local <config> [--profile] [--server <id>] [-- <args...>]
 
 Behavior:
   1) cargo install --path crates/keydo_cli
-  2) kdc --cmd install --config <config>
+  2) kdc --install --config <config>
   3) kdc [--server <id>] <args...>
      If --server is provided, start keydo_user_instance --server <id> when needed
      and attach kdc to that server.
@@ -96,7 +96,7 @@ export KEYDO_LOG_PATH="${REPO_ROOT}/keydo.log"
 
 set -x
 cargo install --path crates/keydo_cli
-kdc --cmd install --config "${CONFIG}"
+kdc --install --config "${CONFIG}"
 
 if [[ -n "${SERVER_ID}" ]]; then
   SOCKET_DIR="${TMPDIR:-/tmp}"
