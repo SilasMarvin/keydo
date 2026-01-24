@@ -16,6 +16,14 @@ pub enum FaccessError {
         #[snafu(implicit)]
         location: Location,
     },
+
+    #[snafu(display("Failed to set permissions for {path:?}"))]
+    SetPermissions {
+        path: PathBuf,
+        source: std::io::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
 }
 
 pub async fn readonly(path: &Path) -> Result<bool, FaccessError> {
@@ -51,4 +59,11 @@ pub async fn hardlink_count(path: &Path) -> Result<u64, FaccessError> {
         let _ = metadata;
         Ok(2)
     }
+}
+
+pub fn copy_metadata(from: &Path, to: &Path) -> Result<(), FaccessError> {
+    let metadata = std::fs::metadata(from).context(MetadataSnafu { path: from.to_path_buf() })?;
+    std::fs::set_permissions(to, metadata.permissions())
+        .context(SetPermissionsSnafu { path: to.to_path_buf() })?;
+    Ok(())
 }

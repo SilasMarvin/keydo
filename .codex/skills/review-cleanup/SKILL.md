@@ -23,8 +23,8 @@ You are the final guardian of our codebase -- behave as such.
 ### 2. Clean up comments
 
 - Remove AI-added or redundant comments that restate the code.
-- Keep only comments that add non-obvious rationale or constraints.
-- Ensure remaining comments are accurate and current.
+- For inline-comments, keep only comments that add value and clarify ambiguity or confusing paths
+- Ensure new functions and structs have appropriate doc comments
 
 ### 3. Rust idioms and safety
 

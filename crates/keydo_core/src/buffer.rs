@@ -1,11 +1,15 @@
 use std::fs;
 use std::io;
+use std::io::Read;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use ahash::AHashMap;
+use encoding_rs as encoding;
 use parking_lot::RwLock;
 use ropey::Rope;
+use ropey::RopeBuilder;
 use snafu::ResultExt;
 use snafu::Snafu;
 use snafu::location;
@@ -45,6 +49,13 @@ impl KeydoEvent for SavedBuffer {
 
 #[derive(Debug, Snafu)]
 pub enum BufferBuilderError {
+    #[snafu(display("Path must be a regular file: {path:?}"))]
+    IrregularFile {
+        #[snafu(implicit)]
+        location: snafu::Location,
+        path: PathBuf,
+    },
+
     #[snafu(display("Error reading file: {url:?} - {source:?}"))]
     ReadingFile {
         #[snafu(implicit)]
@@ -68,6 +79,8 @@ pub struct Buffer {
     pub line_ending: LineEnding,
     pub exists: bool,
     pub last_saved_time: Option<SystemTime>,
+    pub encoding: &'static encoding::Encoding,
+    pub has_bom: bool,
     pub language: Option<LanguageState>,
 }
 
@@ -96,11 +109,21 @@ impl<'a> BufferBuilder<'a> {
                 location: location!(),
                 url: self.url.clone(),
             })?;
-        let (exists, rope) = match fs::read_to_string(path.clone()) {
-            Ok(res) => (true, Rope::from_str(&res)),
+        if let Ok(metadata) = fs::metadata(&path) {
+            if !metadata.is_file() {
+                return IrregularFileSnafu { path }.fail();
+            }
+        }
+
+        let (exists, rope, encoding, has_bom) = match fs::File::open(&path) {
+            Ok(mut file) => {
+                let (rope, info) = from_reader(&mut file, None)
+                    .with_context(|_| ReadingFileSnafu { url: self.url.clone() })?;
+                (true, rope, info.encoding, info.has_bom)
+            }
             Err(e) => {
                 if matches!(e.kind(), io::ErrorKind::NotFound) {
-                    (false, Rope::new())
+                    (false, Rope::new(), encoding::UTF_8, false)
                 } else {
                     return Err(e).with_context(|_| ReadingFileSnafu { url: self.url.clone() });
                 }
@@ -135,7 +158,17 @@ impl<'a> BufferBuilder<'a> {
             })
         });
 
-        Ok(Buffer { id, url: self.url, rope, line_ending, exists, last_saved_time, language })
+        Ok(Buffer {
+            id,
+            url: self.url,
+            rope,
+            line_ending,
+            exists,
+            last_saved_time,
+            encoding,
+            has_bom,
+            language,
+        })
     }
 }
 
@@ -143,4 +176,92 @@ impl Buffer {
     pub fn builder<'a>(url: Url) -> BufferBuilder<'a> {
         BufferBuilder { url, loader: None }
     }
+}
+
+const BUF_SIZE: usize = 8192;
+
+struct EncodingInfo {
+    encoding: &'static encoding::Encoding,
+    has_bom: bool,
+}
+
+/// Reads the first chunk from a Reader into the given buffer
+/// and detects the encoding.
+///
+/// By default, the encoding of the text is auto-detected by
+/// `encoding_rs` for_bom, and if it fails, from `chardetng`
+/// crate which requires sample data from the reader.
+/// As a manual override to this auto-detection is possible, the
+/// same data is read into `buf` to ensure symmetry in the upcoming
+/// loop.
+fn read_and_detect_encoding<R: Read + ?Sized>(
+    reader: &mut R,
+    encoding_override: Option<&'static encoding::Encoding>,
+    buf: &mut [u8],
+) -> Result<(EncodingInfo, encoding::Decoder, usize), io::Error> {
+    let read = reader.read(buf)?;
+    let is_empty = read == 0;
+    let (encoding, has_bom) = encoding_override
+        .map(|enc| (enc, false))
+        .or_else(|| encoding::Encoding::for_bom(buf).map(|(enc, _)| (enc, true)))
+        .unwrap_or_else(|| {
+            let mut detector = chardetng::EncodingDetector::new();
+            detector.feed(buf, is_empty);
+            (detector.guess(None, true), false)
+        });
+    Ok((EncodingInfo { encoding, has_bom }, encoding.new_decoder(), read))
+}
+
+/// Decodes a stream of bytes into UTF-8, returning a `Rope` and the
+/// encoding it was decoded as with BOM information. The optional `encoding`
+/// parameter can be used to override encoding auto-detection.
+fn from_reader<R: Read + ?Sized>(
+    reader: &mut R,
+    encoding_override: Option<&'static encoding::Encoding>,
+) -> Result<(Rope, EncodingInfo), io::Error> {
+    let mut buf = [0u8; BUF_SIZE];
+    let mut buf_out = [0u8; BUF_SIZE];
+    let mut builder = RopeBuilder::new();
+
+    let (info, mut decoder, read) = read_and_detect_encoding(reader, encoding_override, &mut buf)?;
+    let mut slice = &buf[..read];
+    let mut is_empty = read == 0;
+
+    let buf_str = unsafe { std::str::from_utf8_unchecked_mut(&mut buf_out[..]) };
+    let mut total_written = 0usize;
+    loop {
+        let mut total_read = 0usize;
+
+        loop {
+            let (result, read, written, ..) = decoder.decode_to_str(
+                &slice[total_read..],
+                &mut buf_str[total_written..],
+                is_empty,
+            );
+
+            total_read += read;
+            total_written += written;
+            match result {
+                encoding::CoderResult::InputEmpty => {
+                    break;
+                }
+                encoding::CoderResult::OutputFull => {
+                    builder.append(&buf_str[..total_written]);
+                    total_written = 0;
+                }
+            }
+        }
+
+        if is_empty {
+            reader.read(&mut buf)?;
+            builder.append(&buf_str[..total_written]);
+            break;
+        }
+
+        let read = reader.read(&mut buf)?;
+        slice = &buf[..read];
+        is_empty = read == 0;
+    }
+
+    Ok((builder.finish(), info))
 }

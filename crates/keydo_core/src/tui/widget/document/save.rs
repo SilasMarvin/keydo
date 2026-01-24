@@ -2,17 +2,19 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use encoding_rs as encoding;
 use parking_lot::RwLock;
 use ropey::Rope;
 use snafu::ResultExt;
 use snafu::Snafu;
 use snafu::location;
-use tokio::io::AsyncWriteExt;
 use url::Url;
 
 use crate::buffer::Buffer;
 use crate::buffer::SavedBuffer;
 use crate::dispatch::DispatchBus;
+
+const BUF_SIZE: usize = 8192;
 
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]
@@ -22,6 +24,13 @@ pub enum SaveBufferError {
         #[snafu(implicit)]
         location: snafu::Location,
         url: Url,
+    },
+
+    #[snafu(display("Parent directory does not exist for {path:?}"))]
+    ParentDirMissing {
+        #[snafu(implicit)]
+        location: snafu::Location,
+        path: PathBuf,
     },
 
     #[snafu(display("Failed to create parent directory for {path:?}"))]
@@ -120,13 +129,20 @@ pub enum SaveBufferError {
 }
 
 pub fn save_buffer(buffer: Arc<RwLock<Buffer>>, dispatch: DispatchBus) {
-    let (buffer_id, url, text, last_saved_time) = {
+    let (buffer_id, url, text, last_saved_time, encoding, has_bom) = {
         let guard = buffer.read();
-        (guard.id, guard.url.clone(), guard.rope.clone(), guard.last_saved_time)
+        (
+            guard.id,
+            guard.url.clone(),
+            guard.rope.clone(),
+            guard.last_saved_time,
+            guard.encoding,
+            guard.has_bom,
+        )
     };
 
     tokio::spawn(async move {
-        match save_buffer_impl(url, text, last_saved_time, false).await {
+        match save_buffer_impl(url, text, last_saved_time, encoding, has_bom, false).await {
             Ok(save_time) => {
                 let mut guard = buffer.write();
                 guard.exists = true;
@@ -144,6 +160,8 @@ async fn save_buffer_impl(
     url: Url,
     text: Rope,
     last_saved_time: Option<SystemTime>,
+    encoding: &'static encoding::Encoding,
+    has_bom: bool,
     force: bool,
 ) -> Result<SystemTime, SaveBufferError> {
     let mut path = url
@@ -164,9 +182,13 @@ async fn save_buffer_impl(
 
     if let Some(parent) = write_path.parent() {
         if tokio::fs::metadata(parent).await.is_err() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .context(CreateParentDirSnafu { path: parent.to_path_buf() })?;
+            if force {
+                tokio::fs::create_dir_all(parent)
+                    .await
+                    .context(CreateParentDirSnafu { path: parent.to_path_buf() })?;
+            } else {
+                return ParentDirMissingSnafu { path: parent.to_path_buf() }.fail();
+            }
         }
     }
 
@@ -237,7 +259,7 @@ async fn save_buffer_impl(
         let mut dst = tokio::fs::File::create(&write_path)
             .await
             .context(CreateFileSnafu { path: write_path.clone() })?;
-        dst.write_all(text.to_string().as_bytes())
+        to_writer(&mut dst, encoding, has_bom, &text)
             .await
             .context(WriteFileSnafu { path: write_path.clone() })?;
         dst.sync_all().await.context(SyncFileSnafu { path: write_path.clone() })?;
@@ -261,8 +283,10 @@ async fn save_buffer_impl(
         } else {
             let write_path = write_path.clone();
             let _ = tokio::task::spawn_blocking(move || {
-                if let Ok(metadata) = std::fs::metadata(&backup) {
-                    let _ = std::fs::set_permissions(&write_path, metadata.permissions());
+                if let Err(err) = keydo_stdx::faccess::copy_metadata(&backup, &write_path) {
+                    tracing::error!(
+                        "Failed to copy metadata from {backup:?} to {write_path:?}: {err:#}"
+                    );
                 }
                 let _ = std::fs::remove_file(backup);
             })
@@ -278,4 +302,61 @@ async fn save_buffer_impl(
     };
 
     Ok(save_time)
+}
+
+fn apply_bom(encoding: &'static encoding::Encoding, out: &mut [u8]) -> usize {
+    if encoding == encoding::UTF_8 {
+        out[..3].copy_from_slice(&[0xEF, 0xBB, 0xBF]);
+        3
+    } else if encoding == encoding::UTF_16LE {
+        out[..2].copy_from_slice(&[0xFF, 0xFE]);
+        2
+    } else if encoding == encoding::UTF_16BE {
+        out[..2].copy_from_slice(&[0xFE, 0xFF]);
+        2
+    } else {
+        0
+    }
+}
+
+/// Encodes the text inside `rope` into the given `encoding` and writes the
+/// encoded output into `writer.` As a `Rope` can only contain valid UTF-8,
+/// replacement characters may appear in the encoded text.
+async fn to_writer<W: tokio::io::AsyncWriteExt + Unpin + ?Sized>(
+    writer: &mut W,
+    encoding: &'static encoding::Encoding,
+    has_bom: bool,
+    rope: &Rope,
+) -> Result<(), std::io::Error> {
+    let iter = rope.chunks().filter(|chunk| !chunk.is_empty()).chain(std::iter::once(""));
+    let mut buf = [0u8; BUF_SIZE];
+    let mut total_written = if has_bom { apply_bom(encoding, &mut buf) } else { 0 };
+    let mut encoder = encoding.new_encoder();
+
+    for chunk in iter {
+        let is_empty = chunk.is_empty();
+        let mut total_read = 0usize;
+
+        loop {
+            let (result, read, written, ..) =
+                encoder.encode_from_utf8(&chunk[total_read..], &mut buf[total_written..], is_empty);
+            total_read += read;
+            total_written += written;
+            match result {
+                encoding::CoderResult::InputEmpty => break,
+                encoding::CoderResult::OutputFull => {
+                    writer.write_all(&buf[..total_written]).await?;
+                    total_written = 0;
+                }
+            }
+        }
+
+        if is_empty {
+            writer.write_all(&buf[..total_written]).await?;
+            writer.flush().await?;
+            break;
+        }
+    }
+
+    Ok(())
 }

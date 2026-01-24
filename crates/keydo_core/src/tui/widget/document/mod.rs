@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use encoding_rs as encoding;
 use keydo_stdx::rope::RopeSliceExt;
 use parking_lot::RwLock;
 use ratatui::buffer::Buffer as TuiBuffer;
@@ -93,6 +94,8 @@ impl Document {
             line_ending,
             exists: false,
             last_saved_time: None,
+            encoding: encoding::UTF_8,
+            has_bom: false,
             language: None,
         };
         Self::new(Arc::new(RwLock::new(buffer)))

@@ -30,6 +30,8 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 toml.workspace = true
 inventory.workspace = true
+encoding_rs.workspace = true
+chardetng.workspace = true
 tempfile = "3.23.0"
 globset = "0.4.16"
 regex-cursor.workspace = true
