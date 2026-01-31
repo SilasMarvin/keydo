@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::action::ActionRegistry;
-use crate::buffer::BufferMap;
+use crate::buffer::store::BufferStore;
 use crate::config::GlobalConfig;
 use crate::context::ExecutionContext;
 use crate::dispatch::DispatchBus;
@@ -16,7 +16,7 @@ use crate::workspace::WorkspaceSnapshot;
 /// A context passed to plugin event handlers.
 /// Provides read-only access to state and allows firing new events.
 pub struct PluginExecutionContext<'a> {
-    buffers: &'a mut BufferMap,
+    buffers: Arc<BufferStore>,
     config: Arc<GlobalConfig>,
     runtime: Arc<GlobalRuntime>,
     snapshot: WindowSnapshot,
@@ -31,7 +31,7 @@ pub struct PluginExecutionContext<'a> {
 impl<'a> PluginExecutionContext<'a> {
     pub fn new(
         window: &'a mut Window,
-        buffers: &'a mut BufferMap,
+        buffers: Arc<BufferStore>,
         config: Arc<GlobalConfig>,
         runtime: Arc<GlobalRuntime>,
         dispatch: DispatchBus,
@@ -62,12 +62,8 @@ impl ExecutionContext for PluginExecutionContext<'_> {
     where
         Self: 'a;
 
-    fn buffers(&self) -> &BufferMap {
-        self.buffers
-    }
-
-    fn buffers_mut(&mut self) -> &mut BufferMap {
-        self.buffers
+    fn buffers(&self) -> &Arc<BufferStore> {
+        &self.buffers
     }
 
     fn config(&self) -> &Arc<GlobalConfig> {
@@ -102,7 +98,7 @@ impl ExecutionContext for PluginExecutionContext<'_> {
         self.refresh_snapshot();
         ImmediateWindowOps::new(
             self.window,
-            self.buffers,
+            self.buffers.clone(),
             self.config.as_ref(),
             self.dispatch.clone(),
         )

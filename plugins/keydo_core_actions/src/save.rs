@@ -52,7 +52,7 @@ fn save_buffer(
 
 fn save_all(_payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
     let dispatch = ctx.dispatch().clone();
-    let buffers: Vec<_> = ctx.buffers().values().cloned().collect();
+    let buffers = ctx.buffers().values();
     for buffer in buffers {
         save::save_buffer(buffer, dispatch.clone());
     }

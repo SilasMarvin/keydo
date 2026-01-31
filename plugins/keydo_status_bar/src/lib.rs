@@ -1,5 +1,5 @@
 use keydo_core::buffer::BufferId;
-use keydo_core::buffer::ChangedActiveBuffer;
+use keydo_core::buffer::events::ChangedActiveBuffer;
 use keydo_core::context::ExecutionContext;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
@@ -36,7 +36,7 @@ impl StatusBarWidget {
         buffer_id: &BufferId,
         ctx: &mut InputContext,
     ) -> PluginResult {
-        if let Some(buffer_arc) = ctx.buffers().get(buffer_id) {
+        if let Some(buffer_arc) = ctx.buffers().get(*buffer_id) {
             let buffer = buffer_arc.read();
             if let Ok(path) = buffer.url.to_file_path() {
                 let root = ctx.workspace().active_root();

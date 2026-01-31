@@ -293,7 +293,7 @@ impl<T: ?Sized> Drop for RawBox<T> {
     }
 }
 
-/// Annotations that change that is displayed when the document is render.
+/// Annotations that change what is displayed when the document is rendered.
 /// Also commonly called virtual text.
 #[derive(Default)]
 pub struct TextAnnotations<'a> {

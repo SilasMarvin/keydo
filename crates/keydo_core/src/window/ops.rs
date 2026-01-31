@@ -1,8 +1,9 @@
 use std::any::TypeId;
 use std::marker::PhantomData;
+use std::sync::Arc;
 
-use crate::buffer::BufferId;
-use crate::buffer::BufferMap;
+use crate::buffer::store::BufferHandle;
+use crate::buffer::store::BufferStore;
 use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
 use crate::event::KeydoEvent;
@@ -70,7 +71,7 @@ pub trait WindowOps: Sized {
 
     fn set_focus<W: Focusable>(&mut self, handle: FocusHandle<W>) -> Result<(), WindowError>;
 
-    fn set_active_buffer(&mut self, buffer_id: BufferId);
+    fn set_active_buffer(&mut self, handle: BufferHandle);
 
     fn on<E: KeydoEvent>(&mut self) -> WindowEventBinder<'_, Self, E> {
         WindowEventBinder { ops: self, _marker: PhantomData }
@@ -93,7 +94,7 @@ pub trait WindowOps: Sized {
 
 pub struct ImmediateWindowOps<'a> {
     window: &'a mut Window,
-    buffers: &'a mut BufferMap,
+    buffers: Arc<BufferStore>,
     config: &'a GlobalConfig,
     dispatch: DispatchBus,
 }
@@ -101,7 +102,7 @@ pub struct ImmediateWindowOps<'a> {
 impl<'a> ImmediateWindowOps<'a> {
     pub fn new(
         window: &'a mut Window,
-        buffers: &'a mut BufferMap,
+        buffers: Arc<BufferStore>,
         config: &'a GlobalConfig,
         dispatch: DispatchBus,
     ) -> Self {
@@ -203,9 +204,12 @@ impl WindowOps for ImmediateWindowOps<'_> {
         self.window.set_focus(handle)
     }
 
-    fn set_active_buffer(&mut self, buffer_id: BufferId) {
-        if let Some(buffer) = self.buffers.get(&buffer_id).cloned() {
-            if let Err(e) = self.window.set_active_buffer(buffer, &self.dispatch, self.config) {
+    fn set_active_buffer(&mut self, handle: BufferHandle) {
+        let buffer_id = handle.id();
+        if let Some(buffer) = self.buffers.get(buffer_id) {
+            if let Err(e) =
+                self.window.set_active_buffer(buffer, handle, &self.dispatch, self.config)
+            {
                 tracing::error!("Error setting active buffer on window: {e:?}");
             }
         }
@@ -349,9 +353,9 @@ impl WindowOps for StagedWindowOps<'_> {
         Ok(())
     }
 
-    fn set_active_buffer(&mut self, buffer_id: BufferId) {
-        self.snapshot.active_buffer_id = Some(buffer_id);
-        self.commands.push(WindowCommand::SetActiveBuffer { buffer_id });
+    fn set_active_buffer(&mut self, handle: BufferHandle) {
+        self.snapshot.active_buffer_id = Some(handle.id());
+        self.commands.push(WindowCommand::SetActiveBuffer { handle });
     }
 
     fn register_listener(

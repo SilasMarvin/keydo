@@ -13,10 +13,15 @@ use keydo_core::config::GlobalConfig;
 use keydo_core::config::ThemeConfig;
 use keydo_core::keymap::LayerId;
 use keydo_core::keymap::default_leader_sequence;
+use keydo_core::mode::Mode;
 use keydo_core::multiplexer::CommandTemplate;
 use keydo_core::multiplexer::MultiplexerConfig;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_finder::FinderPlugin;
+use keydo_line_numbers::LineNumberConfig;
+use keydo_line_numbers::LineNumberPlugin;
+use keydo_line_numbers::RelativeConfig;
+use keydo_line_numbers::RelativeCurrentLine;
 use keydo_notification_toast::NotificationToastPlugin;
 use keydo_simple_movement::EditorNormal;
 use keydo_simple_movement::SimpleMovementFactory;
@@ -71,6 +76,21 @@ async fn main() -> Result<(), Error> {
 
     let command_palette = CommandPalettePlugin::new();
     builder.add_plugin(command_palette)?;
+
+    let line_numbers = LineNumberPlugin::new(LineNumberConfig::Hybrid {
+        relative: RelativeConfig {
+            // TODO: Should ModeId just be a TypeAlias so we don't have to call .into()
+            // Is there an even better way to do this?
+            //
+            // TODO: We really only want to disable visual on insert but that doesn't exist yet
+            enabled_modes: vec![EditorNormal::ID.into()],
+            disabled_modes: Vec::new(),
+            current_line: RelativeCurrentLine::Absolute,
+        },
+        show_on_virtual: false,
+        show_on_wrapped: false,
+    });
+    builder.add_plugin(line_numbers)?;
 
     //////////////////////////////////////////////////////////
     // Keymaps

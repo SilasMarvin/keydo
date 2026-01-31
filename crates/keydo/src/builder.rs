@@ -7,6 +7,7 @@ use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginWrapper;
 use keydo_core::plugin::RunnablePlugin;
+use keydo_core::tui::widget::document::gutter::GlobalGutterRegistry;
 use snafu::ResultExt;
 
 use crate::Error;
@@ -23,6 +24,7 @@ pub struct KeydoBuilder {
     keymaps: KeymapRegistry,
     logging: keydo_core::server::LoggingInfo,
     splash_factory: crate::SplashFactory,
+    gutters: Arc<GlobalGutterRegistry>,
 }
 
 impl KeydoBuilder {
@@ -39,6 +41,7 @@ impl KeydoBuilder {
             keymaps,
             logging,
             splash_factory,
+            gutters: Arc::new(GlobalGutterRegistry::new()),
         }
     }
 
@@ -52,6 +55,7 @@ impl KeydoBuilder {
             keymaps: Arc::new(self.keymaps),
             logging: self.logging,
             splash_factory: self.splash_factory,
+            gutters: self.gutters,
         }
     }
 
@@ -73,8 +77,12 @@ impl KeydoBuilder {
         let plugin_name = std::any::type_name::<P>();
 
         // 1. Create a registrar for this specific plugin type
-        let mut registrar =
-            PluginRegistrar::<P>::new(self.config.as_ref(), &mut self.actions, &mut self.keymaps);
+        let mut registrar = PluginRegistrar::<P>::new(
+            self.config.as_ref(),
+            &mut self.actions,
+            &mut self.keymaps,
+            Arc::clone(&self.gutters),
+        );
 
         // 1a. Register plugin actions collected via inventory before plugin setup so keymaps can
         // bind them.

@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use encoding_rs as encoding;
 use keydo_stdx::rope::RopeSliceExt;
 use parking_lot::RwLock;
 use ratatui::buffer::Buffer as TuiBuffer;
@@ -13,26 +12,29 @@ use url::Url;
 
 use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
-use crate::line_ending::NATIVE_LINE_ENDING;
-use crate::line_ending::auto_detect_line_ending;
 use crate::position::char_idx_at_visual_offset;
 use crate::position::visual_offset_from_anchor;
 use crate::position::visual_offset_from_block;
 use crate::selection::Selection;
 use crate::syntax::Highlighter;
-use crate::syntax::Loader;
 use crate::theme::Theme;
 use crate::tui::widget::RenderContext;
 use crate::tui::widget::Renderable;
 use crate::tui::widget::document::formatter::DocumentFormatter;
 use crate::tui::widget::document::formatter::GraphemeSource;
 use crate::tui::widget::document::formatter::TextFormat;
+use crate::tui::widget::document::gutter::GutterContext;
+use crate::tui::widget::document::gutter::GutterFrame;
+use crate::tui::widget::document::gutter::GutterItem;
+use crate::tui::widget::document::gutter::GutterLineContext;
+use crate::tui::widget::document::gutter::split_gutter_area;
 use crate::tui::widget::document::text_annotation::TextAnnotations;
 use crate::tui::widget::document::text_decorations::DecorationManager;
 use crate::tui::widget::document::text_renderer::GraphemeStyle;
 use crate::tui::widget::document::text_renderer::TextRenderer;
 
 pub mod formatter;
+pub mod gutter;
 pub mod save;
 pub mod text_annotation;
 pub mod text_decorations;
@@ -50,7 +52,7 @@ pub struct LinePos {
 }
 
 pub struct Document {
-    pub buffer: Arc<RwLock<crate::buffer::Buffer>>,
+    pub buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
     pub state: DocumentState,
     pub selection: Selection,
 }
@@ -71,7 +73,7 @@ pub struct DocumentState {
 }
 
 impl Document {
-    pub fn new(buffer: Arc<RwLock<crate::buffer::Buffer>>) -> Self {
+    pub fn new(buffer: Arc<RwLock<crate::buffer::core::Buffer>>) -> Self {
         Self {
             buffer,
             state: DocumentState {
@@ -86,18 +88,7 @@ impl Document {
 
     // TODO: Finalize this -- maybe axe it entirely? I'm not sure
     pub fn from_rope(url: Url, rope: Rope) -> Self {
-        let line_ending = auto_detect_line_ending(&rope).unwrap_or(NATIVE_LINE_ENDING);
-        let buffer = crate::buffer::Buffer {
-            id: rand::random(),
-            url,
-            rope,
-            line_ending,
-            exists: false,
-            last_saved_time: None,
-            encoding: encoding::UTF_8,
-            has_bom: false,
-            language: None,
-        };
+        let buffer = crate::buffer::core::Buffer::from_rope(url, rope);
         Self::new(Arc::new(RwLock::new(buffer)))
     }
 
@@ -152,37 +143,59 @@ impl Document {
         })
     }
 
-    pub fn render_with_config(
+    pub fn render_with_context(
         &mut self,
         area: Rect,
         buf: &mut TuiBuffer,
-        config: &GlobalConfig,
-        theme: &Theme,
-        loader: &Loader,
+        render_ctx: &RenderContext,
     ) {
+        let config = render_ctx.config();
+        let theme = render_ctx.runtime().theme();
+        let loader = render_ctx.runtime().syntax_loader();
         let buffer_guard = self.buffer.read();
         let rope = &buffer_guard.rope;
 
         let scrolloff = config.editor.scrolloff as usize;
 
         let doc = rope.slice(..);
-        let text_fmt = TextFormat::from_config(&config.editor, None, area.width, None);
+        let buffer_id = buffer_guard.id;
+        let width_ctx = GutterContext {
+            buffer_id,
+            rope: doc,
+            area,
+            text_area: area,
+            view_position: self.state.view_position,
+            doc_line_count: doc.len_lines(),
+            mode: render_ctx.snapshot().focused_widget.mode,
+        };
+        let mut gutter_frame = render_ctx.gutters().begin_frame(render_ctx, &width_ctx);
+        let gutter_width =
+            if area.width > 0 { gutter_frame.total_width().min(area.width) } else { 0 };
+        let (_gutter_area, text_area) = split_gutter_area(area, gutter_width);
+        let text_fmt = TextFormat::from_config(&config.editor, None, text_area.width, None);
         let annotations = TextAnnotations::default();
 
-        self.state.last_area = Some(area);
+        self.state.last_area = Some(text_area);
         self.state.tab_size = config.editor.indent_width.max(1);
         self.state.scrolloff = config.editor.scrolloff;
 
         let cursor = self.cursor_char(doc);
         let view_pos = self.state.view_position;
 
-        self.state.view_position =
-            updated_view_position(view_pos, cursor, doc, area, &text_fmt, &annotations, scrolloff);
+        self.state.view_position = updated_view_position(
+            view_pos,
+            cursor,
+            doc,
+            text_area,
+            &text_fmt,
+            &annotations,
+            scrolloff,
+        );
 
         let syntax_highlighter =
             buffer_guard.language.as_ref().and_then(|state| state.syntax.as_ref()).map(|syntax| {
                 let row = doc.char_to_line(view_pos.anchor.min(doc.len_chars()));
-                let range = viewport_byte_range(doc, row, area.height);
+                let range = viewport_byte_range(doc, row, text_area.height);
                 let range = range.start as u32..range.end as u32;
                 syntax.highlighter(doc, loader, range)
             });
@@ -192,16 +205,29 @@ impl Document {
             theme,
             &config.editor,
             crate::position::Position::new(view_pos.vertical_offset, view_pos.horizontal_offset),
-            area,
+            text_area,
         );
-        self.render_text(
+        let gutter_ctx = GutterContext {
+            buffer_id,
+            rope: doc,
             area,
+            text_area,
+            view_position: self.state.view_position,
+            doc_line_count: doc.len_lines(),
+            mode: render_ctx.snapshot().focused_widget.mode,
+        };
+        self.render_text(
+            text_area,
             text_renderer,
             doc,
             &text_fmt,
             &annotations,
             theme,
             syntax_highlighter,
+            render_ctx,
+            gutter_ctx,
+            gutter_width,
+            &mut gutter_frame,
         );
     }
 
@@ -218,12 +244,20 @@ impl Document {
         annotations: &TextAnnotations,
         theme: &Theme,
         syntax_highlighter: Option<Highlighter<'_>>,
+        render_ctx: &RenderContext,
+        gutter_ctx: GutterContext<'_>,
+        gutter_width: u16,
+        gutter_frame: &mut GutterFrame<'_>,
     ) {
         let view_pos = self.state.view_position;
         let row_off =
             visual_offset_from_block(doc, view_pos.anchor, view_pos.anchor, text_fmt, annotations)
                 .0
                 .row;
+        let (gutter_area, _text_area) = split_gutter_area(gutter_ctx.area, gutter_width);
+        let cursor_char = self.cursor_char(doc);
+        let cursor_doc_line = doc.char_to_line(cursor_char.min(doc.len_chars()));
+        let mut selection_cursor = SelectionCursor::new(self.selection.line_ranges(doc).collect());
 
         // TODO: Move this decorations manager. There should be some apply decorations or add
         // decorations option to widgets maybe? Or plugins? I'm not really sure but basically we
@@ -231,6 +265,8 @@ impl Document {
         let mut decorations = DecorationManager::default();
         let mut formatter =
             DocumentFormatter::new_at_prev_checkpoint(doc, text_fmt, annotations, view_pos.anchor);
+        let block_start = formatter.next_char_pos();
+        let cursor_in_range = cursor_char >= block_start;
         let mut syntax_highlighter =
             SyntaxHighlighter::new(syntax_highlighter, doc, theme, text_renderer.text_style);
 
@@ -241,6 +277,8 @@ impl Document {
         let mut is_in_indent_area = true;
         let mut last_line_indent_level = 0;
         let mut reached_view_top = false;
+        let mut cursor_found = false;
+        let mut pending_has_cursor = false;
 
         while let Some(mut grapheme) = formatter.next() {
             // skip any graphemes on visual lines before the block start
@@ -267,6 +305,20 @@ impl Document {
                 // initially there is no "previous" line (so doc_line is set to usize::MAX)
                 // in that case we don't need to draw indent guides/virtual text
                 if last_line_pos.doc_line != usize::MAX {
+                    render_gutter_line(
+                        &mut text_renderer,
+                        render_ctx,
+                        &gutter_ctx,
+                        &mut selection_cursor,
+                        pending_has_cursor,
+                        gutter_area,
+                        last_line_pos.doc_line,
+                        last_line_pos.visual_line as usize,
+                        false,
+                        last_line_pos.first_visual_line,
+                        cursor_doc_line,
+                        gutter_frame,
+                    );
                     // draw indent guides for the last line
                     text_renderer
                         .draw_indent_guides(last_line_indent_level, last_line_pos.visual_line);
@@ -277,12 +329,40 @@ impl Document {
                         last_line_end,
                     )
                 }
+                if last_line_pos.doc_line != usize::MAX {
+                    let prev_visual = last_line_pos.visual_line as usize;
+                    let next_visual = grapheme.visual_pos.row;
+                    if next_visual > prev_visual + 1 {
+                        for virtual_row in (prev_visual + 1)..next_visual {
+                            render_gutter_line(
+                                &mut text_renderer,
+                                render_ctx,
+                                &gutter_ctx,
+                                &mut selection_cursor,
+                                false,
+                                gutter_area,
+                                last_line_pos.doc_line,
+                                virtual_row,
+                                true,
+                                false,
+                                cursor_doc_line,
+                                gutter_frame,
+                            );
+                        }
+                    }
+                }
                 last_line_pos = LinePos {
                     first_visual_line: grapheme.line_idx != last_line_pos.doc_line,
                     doc_line: grapheme.line_idx,
                     visual_line: grapheme.visual_pos.row as u16,
                 };
+                pending_has_cursor = false;
                 decorations.decorate_line(&mut text_renderer, last_line_pos);
+            }
+
+            if cursor_in_range && !cursor_found && formatter.next_char_pos() > cursor_char {
+                pending_has_cursor = true;
+                cursor_found = true;
             }
 
             while grapheme.char_idx >= syntax_highlighter.pos {
@@ -317,8 +397,107 @@ impl Document {
             last_line_end = grapheme.visual_pos.col + grapheme_width;
         }
 
+        if last_line_pos.doc_line != usize::MAX {
+            render_gutter_line(
+                &mut text_renderer,
+                render_ctx,
+                &gutter_ctx,
+                &mut selection_cursor,
+                pending_has_cursor,
+                gutter_area,
+                last_line_pos.doc_line,
+                last_line_pos.visual_line as usize,
+                false,
+                last_line_pos.first_visual_line,
+                cursor_doc_line,
+                gutter_frame,
+            );
+        }
         text_renderer.draw_indent_guides(last_line_indent_level, last_line_pos.visual_line);
         decorations.render_virtual_lines(&mut text_renderer, last_line_pos, last_line_end);
+    }
+}
+
+fn render_gutter_line(
+    text_renderer: &mut TextRenderer<'_>,
+    render_ctx: &RenderContext,
+    gutter_ctx: &GutterContext<'_>,
+    selection_cursor: &mut SelectionCursor,
+    has_cursor: bool,
+    gutter_area: Rect,
+    doc_line: usize,
+    visual_row: usize,
+    is_virtual: bool,
+    is_first_visual_line: bool,
+    cursor_doc_line: usize,
+    gutter_frame: &mut GutterFrame<'_>,
+) {
+    let row_in_view = match visual_row.checked_sub(gutter_ctx.view_position.vertical_offset) {
+        Some(row) => row,
+        None => return,
+    };
+    if gutter_area.width == 0 {
+        return;
+    }
+    if row_in_view >= gutter_area.height as usize {
+        return;
+    }
+    let is_selected = selection_cursor.is_selected(doc_line);
+    let is_soft_wrapped = !is_virtual && !is_first_visual_line;
+    let line_ctx = GutterLineContext {
+        doc_line,
+        visual_line: row_in_view as u16,
+        is_virtual,
+        is_soft_wrapped,
+        is_first_visual_line,
+        has_cursor,
+        is_selected,
+        cursor_doc_line,
+    };
+
+    let mut items: Vec<GutterItem> = Vec::new();
+    gutter_frame.for_each_active_mut(|renderer| {
+        renderer.on_line(render_ctx, gutter_ctx, &line_ctx, &mut items);
+    });
+    if items.is_empty() {
+        return;
+    }
+    items.sort_by_key(|item| item.order);
+
+    let mut x = gutter_area.x;
+    let y = gutter_area.y + line_ctx.visual_line;
+    let mut remaining = gutter_area.width;
+    for item in items {
+        if remaining == 0 {
+            break;
+        }
+        let span_width = item.span.width() as u16;
+        let max_width = remaining.min(span_width);
+        let pos = text_renderer.draw_span_abs(x, y, &item.span, max_width);
+        let used = pos.0.saturating_sub(x);
+        remaining = remaining.saturating_sub(used);
+        x = pos.0;
+    }
+}
+
+struct SelectionCursor {
+    ranges: Vec<(usize, usize)>,
+    idx: usize,
+}
+
+impl SelectionCursor {
+    fn new(ranges: Vec<(usize, usize)>) -> Self {
+        Self { ranges, idx: 0 }
+    }
+
+    fn is_selected(&mut self, doc_line: usize) -> bool {
+        while let Some((_, end)) = self.ranges.get(self.idx) {
+            if doc_line < *end {
+                break;
+            }
+            self.idx += 1;
+        }
+        self.ranges.get(self.idx).is_some_and(|(start, end)| doc_line >= *start && doc_line < *end)
     }
 }
 
@@ -456,13 +635,7 @@ fn updated_view_position(
 
 impl Renderable for Document {
     fn render(&mut self, area: Rect, buf: &mut TuiBuffer, ctx: &RenderContext) {
-        self.render_with_config(
-            area,
-            buf,
-            ctx.config(),
-            ctx.runtime().theme(),
-            ctx.runtime().syntax_loader(),
-        );
+        self.render_with_context(area, buf, ctx);
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

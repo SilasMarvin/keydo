@@ -1,6 +1,6 @@
 use std::any::TypeId;
 
-use crate::buffer::BufferId;
+use crate::buffer::store::BufferHandle;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::FloatingFocusEntry;
 use crate::tui::widget::FloatingRenderEntry;
@@ -56,6 +56,6 @@ pub enum WindowCommand {
         widget_id: WidgetId,
     },
     SetActiveBuffer {
-        buffer_id: BufferId,
+        handle: BufferHandle,
     },
 }

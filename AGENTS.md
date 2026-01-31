@@ -59,3 +59,7 @@ We DO NOT CARE about backwards compatability. All code exists in this repo with 
 ## Configuration & Security Notes
 - Keep secrets out of the repo; load them via environment or local config files under `example_config/` copies that are gitignored.
 - Review `SPEC.md` before changing protocols or server interactions to keep client/server expectations aligned.
+
+# Rules
+
+Always use Context7 MCP when I need library/API documentation, code generation, setup or configuration steps without me having to explicitly ask.

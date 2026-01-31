@@ -21,8 +21,11 @@ use snafu::ensure;
 use snafu::location;
 
 use crate::buffer::BufferId;
-use crate::buffer::BufferMap;
-use crate::buffer::ChangedActiveBuffer;
+use crate::buffer::events::ChangedActiveBuffer;
+use crate::buffer::events::FocusedBuffer;
+use crate::buffer::events::UnfocusedBuffer;
+use crate::buffer::store::BufferHandle;
+use crate::buffer::store::BufferStore;
 use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
 use crate::dispatch::DispatchMessage;
@@ -218,6 +221,7 @@ pub struct Window {
     pub width: u16,
     pub height: u16,
     pub active_buffer_id: Option<BufferId>,
+    active_buffer_handle: Option<BufferHandle>,
     pub listeners: AHashMap<TypeId, Vec<(WidgetId, TypeId, Box<dyn RunnableEventListener>)>>,
     pub docked_widgets: IndexMap<WidgetId, DockedWidget, RandomState>,
     pub floating_widgets: IndexMap<WidgetId, FloatingWidget, RandomState>,
@@ -245,6 +249,7 @@ impl Window {
             width,
             height,
             active_buffer_id: None,
+            active_buffer_handle: None,
             listeners: AHashMap::default(),
             docked_widgets: IndexMap::default(),
             floating_widgets: IndexMap::default(),
@@ -314,7 +319,7 @@ impl Window {
     pub fn dispatch_widget_event(
         &mut self,
         event: &Event,
-        buffers: &mut BufferMap,
+        buffers: &Arc<BufferStore>,
         config: Arc<GlobalConfig>,
         runtime: Arc<GlobalRuntime>,
         dispatch: &DispatchBus,
@@ -326,7 +331,7 @@ impl Window {
         let snapshot = WindowSnapshot::new(self);
         let mut commands = Vec::new();
         let mut ctx = InputContext::new(
-            buffers,
+            buffers.clone(),
             snapshot,
             &mut commands,
             Arc::clone(&config),
@@ -394,7 +399,7 @@ impl Window {
     pub fn apply_commands(
         &mut self,
         commands: &mut Vec<WindowCommand>,
-        buffers: &mut BufferMap,
+        buffers: &Arc<BufferStore>,
         config: &GlobalConfig,
         dispatch: &DispatchBus,
     ) -> Result<(), WindowCommandError> {
@@ -445,9 +450,10 @@ impl Window {
                 WindowCommand::UnregisterListener { event_type, widget_id } => {
                     self.unregister_listener(event_type, widget_id);
                 }
-                WindowCommand::SetActiveBuffer { buffer_id } => {
-                    if let Some(buffer) = buffers.get(&buffer_id).cloned() {
-                        if let Err(err) = self.set_active_buffer(buffer, dispatch, config) {
+                WindowCommand::SetActiveBuffer { handle } => {
+                    let buffer_id = handle.id();
+                    if let Some(buffer) = buffers.get(buffer_id) {
+                        if let Err(err) = self.set_active_buffer(buffer, handle, dispatch, config) {
                             tracing::error!("Failed to set active buffer: {err:#}");
                             if error.is_none() {
                                 error = Some(WindowCommandError::SetActiveBuffer {
@@ -652,12 +658,18 @@ impl Window {
 
     pub fn set_active_buffer(
         &mut self,
-        buffer: Arc<RwLock<crate::buffer::Buffer>>,
+        buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
+        handle: BufferHandle,
         dispatch: &DispatchBus,
         config: &GlobalConfig,
     ) -> Result<(), WindowError> {
         let buffer_id = buffer.read().id;
+        let previous = self.active_buffer_id;
+        if previous == Some(buffer_id) {
+            return Ok(());
+        }
         self.active_buffer_id = Some(buffer_id);
+        self.active_buffer_handle = Some(handle);
 
         let widget_id = rand::random();
         let movement = config.editor_movement.create();
@@ -667,6 +679,10 @@ impl Window {
         self.set_main_widget(focus_id, entry);
         self.set_focus_existing(focus_id)?;
 
+        if let Some(previous) = previous {
+            dispatch.dispatch_event::<UnfocusedBuffer>(previous);
+        }
+        dispatch.dispatch_event::<FocusedBuffer>(buffer_id);
         dispatch.dispatch_event::<ChangedActiveBuffer>(buffer_id);
         Ok(())
     }
@@ -674,6 +690,7 @@ impl Window {
     pub fn set_main_widget(&mut self, focus_id: FocusId, widget: FocusEntry) {
         let old_main_id = self.main_widget.0;
         self.active_buffer_id = None;
+        self.active_buffer_handle = None;
         self.main_widget = (focus_id, widget);
         self.focus_replace(old_main_id, focus_id);
     }

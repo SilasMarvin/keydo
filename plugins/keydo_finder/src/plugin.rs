@@ -11,6 +11,7 @@ use keydo_core::window::WindowOps;
 use crate::actions::NextFinderMatch;
 use crate::actions::OpenFinderSelection;
 use crate::actions::PrevFinderMatch;
+use crate::preview::FinderRefresh;
 use crate::widget::FinderMode;
 use crate::widget::FinderOpenTarget;
 use crate::widget::FinderWidget;
@@ -46,6 +47,10 @@ impl FinderPlugin {
             refresh_dispatch,
         ));
         ctx.window_ops().set_focus(widget_handle)?;
+        ctx.window_ops()
+            .on::<FinderRefresh>()
+            .target_focus(widget_handle)
+            .call(FinderWidget::on_refresh);
         Ok(())
     }
 }

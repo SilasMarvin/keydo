@@ -10,8 +10,8 @@ use snafu::Snafu;
 use snafu::location;
 use url::Url;
 
-use crate::buffer::Buffer;
-use crate::buffer::SavedBuffer;
+use crate::buffer::core::Buffer;
+use crate::buffer::events::SavedBuffer;
 use crate::dispatch::DispatchBus;
 
 const BUF_SIZE: usize = 8192;

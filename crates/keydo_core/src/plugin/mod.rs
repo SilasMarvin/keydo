@@ -13,6 +13,7 @@ pub mod deps {
 use std::any::Any;
 use std::any::TypeId;
 use std::marker::PhantomData;
+use std::sync::Arc;
 
 use ahash::HashMap;
 use snafu::Location;
@@ -29,6 +30,8 @@ use crate::config::GlobalConfig;
 use crate::event::KeydoEvent;
 use crate::keymap::KeymapRegistry;
 use crate::plugin::context::PluginExecutionContext;
+use crate::tui::widget::document::gutter::GlobalGutterRegistry;
+use crate::tui::widget::document::gutter::GutterRenderer;
 
 pub struct PluginActionRegistration {
     pub plugin: TypeId,
@@ -123,6 +126,7 @@ pub struct PluginRegistrar<'a, P> {
     config: &'a GlobalConfig,
     pub(crate) actions: &'a mut ActionRegistryBuilder,
     keymaps: &'a mut KeymapRegistry,
+    gutters: Arc<GlobalGutterRegistry>,
     pub listeners: HashMap<
         TypeId,
         Vec<
@@ -159,11 +163,13 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         config: &'a GlobalConfig,
         actions: &'a mut ActionRegistryBuilder,
         keymaps: &'a mut KeymapRegistry,
+        gutters: Arc<GlobalGutterRegistry>,
     ) -> Self {
         Self {
             config,
             actions,
             keymaps,
+            gutters,
             listeners: HashMap::default(),
             action_handlers: HashMap::default(),
         }
@@ -175,6 +181,13 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
 
     pub fn keymaps_mut(&mut self) -> &mut KeymapRegistry {
         self.keymaps
+    }
+
+    pub fn register_gutter<R>(&mut self, renderer: R)
+    where
+        R: GutterRenderer + 'static,
+    {
+        self.gutters.register(Box::new(renderer));
     }
 
     pub fn register_inventory_actions(&mut self) -> PluginResult

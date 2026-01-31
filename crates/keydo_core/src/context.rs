@@ -1,12 +1,14 @@
 use std::sync::Arc;
 
-use parking_lot::RwLock;
+use ropey::Rope;
 use url::Url;
 
 use crate::action::ActionRegistry;
-use crate::buffer::Buffer;
-use crate::buffer::BufferBuilderError;
-use crate::buffer::OpenedBuffer;
+use crate::buffer::core::Buffer;
+use crate::buffer::core::BufferBuilderError;
+use crate::buffer::events::OpenedBuffer;
+use crate::buffer::store::BufferHandle;
+use crate::buffer::store::BufferStore;
 use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
 use crate::keymap::KeymapRegistry;
@@ -25,8 +27,7 @@ pub trait ExecutionContext {
     where
         Self: 'a;
 
-    fn buffers(&self) -> &crate::buffer::BufferMap;
-    fn buffers_mut(&mut self) -> &mut crate::buffer::BufferMap;
+    fn buffers(&self) -> &Arc<BufferStore>;
     fn config(&self) -> &Arc<GlobalConfig>;
     fn runtime(&self) -> &Arc<GlobalRuntime>;
     fn keymaps(&self) -> &Arc<KeymapRegistry>;
@@ -48,12 +49,31 @@ pub trait ExecutionContext {
 pub fn open_buffer_from_url<C: ExecutionContext>(
     ctx: &mut C,
     url: Url,
-) -> Result<crate::buffer::BufferId, BufferBuilderError> {
+) -> Result<BufferHandle, BufferBuilderError> {
     let buffer = Buffer::builder(url).with_loader(ctx.runtime().syntax_loader()).build()?;
-    let buffer_id = buffer.id;
-    let buffer_arc = Arc::new(RwLock::new(buffer));
-    ctx.buffers_mut().insert(buffer_id, Arc::clone(&buffer_arc));
+    insert_buffer(ctx, buffer, true)
+}
+
+pub fn open_buffer_from_text<C: ExecutionContext>(
+    ctx: &mut C,
+    url: Url,
+    text: &str,
+) -> Result<BufferHandle, BufferBuilderError> {
+    let rope = Rope::from_str(text);
+    let buffer = Buffer::from_rope_with_loader(url, rope, ctx.runtime().syntax_loader());
+    insert_buffer(ctx, buffer, true)
+}
+
+pub fn insert_buffer<C: ExecutionContext>(
+    ctx: &mut C,
+    buffer: Buffer,
+    set_active: bool,
+) -> Result<BufferHandle, BufferBuilderError> {
+    let buffer_handle = ctx.buffers().insert(buffer);
+    let buffer_id = buffer_handle.id();
     ctx.dispatch().dispatch_event::<OpenedBuffer>(buffer_id);
-    ctx.window_ops().set_active_buffer(buffer_id);
-    Ok(buffer_id)
+    if set_active {
+        ctx.window_ops().set_active_buffer(buffer_handle.clone());
+    }
+    Ok(buffer_handle)
 }

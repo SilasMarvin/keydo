@@ -1,9 +1,10 @@
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use ahash::AHashMap;
 use keydo_core::buffer::BufferId;
-use keydo_core::buffer::BufferMap;
+use keydo_core::buffer::store::BufferStore;
 use keydo_core::window::WindowSnapshot;
 use keydo_core::workspace::WorkspaceSnapshot;
 use keydo_loader::config::fallback_base_dir;
@@ -19,8 +20,8 @@ impl WorkspaceCache {
         Self { cwd, roots_by_path: AHashMap::new() }
     }
 
-    pub fn update_for_buffer_id(&mut self, buffers: &BufferMap, buffer_id: BufferId) {
-        let Some(buffer) = buffers.get(&buffer_id) else { return };
+    pub fn update_for_buffer_id(&mut self, buffers: &Arc<BufferStore>, buffer_id: BufferId) {
+        let Some(buffer) = buffers.get(buffer_id) else { return };
         let buffer = buffer.read();
         let Ok(path) = buffer.url.to_file_path() else { return };
         let _ = self.root_for_path(&path);
@@ -29,11 +30,11 @@ impl WorkspaceCache {
     pub fn snapshot_for_window(
         &mut self,
         window_snapshot: &WindowSnapshot,
-        buffers: &BufferMap,
+        buffers: &Arc<BufferStore>,
     ) -> WorkspaceSnapshot<'_> {
         let active_root = window_snapshot
             .active_buffer_id
-            .and_then(|buffer_id| buffers.get(&buffer_id))
+            .and_then(|buffer_id| buffers.get(buffer_id))
             .and_then(|buffer| buffer.read().url.to_file_path().ok())
             .map(|path| self.root_for_path(&path))
             .unwrap_or_else(|| self.cwd.clone());

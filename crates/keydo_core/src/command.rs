@@ -123,7 +123,8 @@ impl CommandExt for Command {
 
 fn active_buffer_path<C: ExecutionContext>(ctx: &mut C) -> Option<PathBuf> {
     let buffer_id = ctx.window().active_buffer_id?;
-    let buffer = ctx.buffers().get(&buffer_id)?.read();
+    let buffer_arc = ctx.buffers().get(buffer_id)?;
+    let buffer = buffer_arc.read();
     buffer.url.to_file_path().ok()
 }
 

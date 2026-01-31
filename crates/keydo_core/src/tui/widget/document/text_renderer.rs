@@ -5,6 +5,7 @@ use keydo_stdx::rect::RectExt;
 use ratatui::buffer::Buffer as RBuffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
+use ratatui::text::Span;
 use ropey::str_utils::char_to_byte_idx;
 
 use crate::config::EditorConfig;
@@ -238,6 +239,10 @@ impl<'a> TextRenderer<'a> {
             debug_assert!(self.surface.in_bounds(x, y));
             self.surface.set_string(x, y, &self.indent_guide_char, self.indent_guide_style);
         }
+    }
+
+    pub fn draw_span_abs(&mut self, x: u16, y: u16, span: &Span<'_>, max_width: u16) -> (u16, u16) {
+        self.surface.set_span(x, y, span, max_width)
     }
 
     pub fn set_string(&mut self, x: u16, y: u16, string: impl AsRef<str>, style: Style) {

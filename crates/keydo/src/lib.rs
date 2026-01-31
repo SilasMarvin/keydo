@@ -169,6 +169,7 @@ pub struct Keydo {
     keymaps: Arc<keydo_core::keymap::KeymapRegistry>,
     logging: LoggingInfo,
     splash_factory: SplashFactory,
+    gutters: Arc<keydo_core::tui::widget::document::gutter::GlobalGutterRegistry>,
 }
 
 impl Keydo {
@@ -196,6 +197,7 @@ impl Keydo {
             dispatch_sink,
             runtime,
             self.splash_factory,
+            self.gutters,
         );
         tokio::spawn(runner.run(runner_rx));
 

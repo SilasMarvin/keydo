@@ -5,9 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use ahash::AHashMap;
+use ahash::AHashSet;
 use encoding_rs as encoding;
-use parking_lot::RwLock;
 use ropey::Rope;
 use ropey::RopeBuilder;
 use snafu::ResultExt;
@@ -16,36 +15,13 @@ use snafu::location;
 use tree_house::Language;
 use url::Url;
 
-use crate::event::KeydoEvent;
+use super::BufferId;
 use crate::line_ending::LineEnding;
 use crate::line_ending::NATIVE_LINE_ENDING;
 use crate::line_ending::auto_detect_line_ending;
 use crate::syntax::Loader;
 use crate::syntax::Syntax;
 use crate::syntax::config::LanguageConfiguration;
-
-pub type BufferId = u64;
-
-/// A map of open buffers, keyed by their unique ID.
-pub type BufferMap = AHashMap<BufferId, Arc<RwLock<Buffer>>>;
-
-pub struct OpenedBuffer;
-
-impl KeydoEvent for OpenedBuffer {
-    type Payload = BufferId;
-}
-
-pub struct ChangedActiveBuffer;
-
-impl KeydoEvent for ChangedActiveBuffer {
-    type Payload = BufferId;
-}
-
-pub struct SavedBuffer;
-
-impl KeydoEvent for SavedBuffer {
-    type Payload = BufferId;
-}
 
 #[derive(Debug, Snafu)]
 pub enum BufferBuilderError {
@@ -73,7 +49,7 @@ pub enum BufferBuilderError {
 }
 
 pub struct Buffer {
-    pub id: u64,
+    pub id: BufferId,
     pub url: Url,
     pub rope: Rope,
     pub line_ending: LineEnding,
@@ -82,6 +58,7 @@ pub struct Buffer {
     pub encoding: &'static encoding::Encoding,
     pub has_bom: bool,
     pub language: Option<LanguageState>,
+    pub tags: AHashSet<&'static str>,
 }
 
 pub struct LanguageState {
@@ -93,6 +70,7 @@ pub struct LanguageState {
 pub struct BufferBuilder<'a> {
     url: Url,
     loader: Option<&'a Loader>,
+    tags: AHashSet<&'static str>,
 }
 
 impl<'a> BufferBuilder<'a> {
@@ -101,8 +79,13 @@ impl<'a> BufferBuilder<'a> {
         self
     }
 
+    pub fn with_tag(mut self, tag: &'static str) -> Self {
+        self.tags.insert(tag);
+        self
+    }
+
     pub fn build(self) -> Result<Buffer, BufferBuilderError> {
-        let id: u64 = rand::random();
+        let id: BufferId = rand::random();
 
         let path =
             self.url.to_file_path().map_err(|_| BufferBuilderError::ConvertingURLToFilePath {
@@ -168,13 +151,78 @@ impl<'a> BufferBuilder<'a> {
             encoding,
             has_bom,
             language,
+            tags: self.tags,
         })
     }
 }
 
 impl Buffer {
     pub fn builder<'a>(url: Url) -> BufferBuilder<'a> {
-        BufferBuilder { url, loader: None }
+        BufferBuilder { url, loader: None, tags: AHashSet::new() }
+    }
+
+    pub fn from_rope(url: Url, rope: Rope) -> Self {
+        let line_ending = auto_detect_line_ending(&rope).unwrap_or(NATIVE_LINE_ENDING);
+        Buffer {
+            id: rand::random(),
+            url,
+            rope,
+            line_ending,
+            exists: false,
+            last_saved_time: None,
+            encoding: encoding::UTF_8,
+            has_bom: false,
+            language: None,
+            tags: AHashSet::new(),
+        }
+    }
+
+    pub fn from_rope_with_loader(url: Url, rope: Rope, loader: &Loader) -> Self {
+        let line_ending = auto_detect_line_ending(&rope).unwrap_or(NATIVE_LINE_ENDING);
+        let language = if let Ok(path) = url.to_file_path() {
+            loader
+                .language_for_filename(&path)
+                .or_else(|| loader.language_for_shebang(rope.slice(..)))
+        } else {
+            loader.language_for_shebang(rope.slice(..))
+        };
+
+        let language = language.and_then(|language| {
+            let syntax = match Syntax::new(rope.slice(..), language, loader) {
+                Ok(syntax) => Some(syntax),
+                Err(err) => {
+                    tracing::error!("{err:?}");
+                    None
+                }
+            };
+
+            Some(LanguageState {
+                language,
+                config: Arc::clone(loader.language(language).config()),
+                syntax,
+            })
+        });
+
+        Buffer {
+            id: rand::random(),
+            url,
+            rope,
+            line_ending,
+            exists: false,
+            last_saved_time: None,
+            encoding: encoding::UTF_8,
+            has_bom: false,
+            language,
+            tags: AHashSet::new(),
+        }
+    }
+
+    pub fn insert_tag(&mut self, tag: &'static str) {
+        self.tags.insert(tag);
+    }
+
+    pub fn has_tag(&self, tag: &'static str) -> bool {
+        self.tags.contains(tag)
     }
 }
 
@@ -264,4 +312,29 @@ fn from_reader<R: Read + ?Sized>(
     }
 
     Ok((builder.finish(), info))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use ropey::Rope;
+    use url::Url;
+
+    use super::Buffer;
+    use crate::buffer::store::BufferStore;
+
+    #[test]
+    fn buffer_removed_after_last_handle_drop() {
+        let store = Arc::new(BufferStore::new());
+        let url = Url::parse("memory://buffer-store-test").expect("valid url");
+        let buffer = Buffer::from_rope(url, Rope::from_str("hello"));
+
+        let handle = store.insert(buffer);
+        let id = handle.id();
+        assert!(store.contains(id));
+
+        drop(handle);
+        assert!(!store.contains(id));
+    }
 }

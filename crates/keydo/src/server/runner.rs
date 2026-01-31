@@ -10,9 +10,9 @@ use keydo_core::action::ActionInvocation;
 use keydo_core::action::ActionRegistry;
 use keydo_core::action::ActionRequest;
 use keydo_core::buffer::BufferId;
-use keydo_core::buffer::BufferMap;
-use keydo_core::buffer::OpenedBuffer;
-use keydo_core::buffer::SavedBuffer;
+use keydo_core::buffer::events::OpenedBuffer;
+use keydo_core::buffer::events::SavedBuffer;
+use keydo_core::buffer::store::BufferStore;
 use keydo_core::config::GlobalConfig;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::dispatch::DispatchMessage;
@@ -35,6 +35,7 @@ use keydo_core::term::TerminalEvent;
 use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::RenderContext;
 use keydo_core::tui::widget::WidgetId;
+use keydo_core::tui::widget::document::gutter::GlobalGutterRegistry;
 use keydo_core::window::Window;
 use keydo_core::window::WindowCommandError;
 use keydo_core::window::WindowControl;
@@ -225,7 +226,7 @@ pub struct WindowState {
 }
 
 pub struct ServerRunner {
-    buffers: BufferMap,
+    buffers: Arc<BufferStore>,
     plugins: Vec<Box<dyn RunnablePlugin>>,
     config: Arc<GlobalConfig>,
     actions: Arc<ActionRegistry>,
@@ -236,6 +237,7 @@ pub struct ServerRunner {
     runtime: Arc<GlobalRuntime>,
     splash_factory: crate::SplashFactory,
     workspace_cache: WorkspaceCache,
+    gutters: Arc<GlobalGutterRegistry>,
 }
 
 impl ServerRunner {
@@ -250,9 +252,10 @@ impl ServerRunner {
         dispatch_sink: Arc<dyn DispatchSink>,
         runtime: Arc<GlobalRuntime>,
         splash_factory: crate::SplashFactory,
+        gutters: Arc<GlobalGutterRegistry>,
     ) -> Self {
         Self {
-            buffers: BufferMap::default(),
+            buffers: Arc::new(BufferStore::default()),
             plugins,
             config,
             actions,
@@ -263,6 +266,7 @@ impl ServerRunner {
             runtime,
             splash_factory,
             workspace_cache: WorkspaceCache::new(),
+            gutters,
         }
     }
 
@@ -503,7 +507,7 @@ impl ServerRunner {
                                 self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
                             let mut keybind_ctx = KeybindExecutionContext::new(
                                 &mut window_state.window,
-                                &mut self.buffers,
+                                self.buffers.clone(),
                                 Arc::clone(&self.config),
                                 Arc::clone(&self.runtime),
                                 dispatch.clone(),
@@ -533,7 +537,6 @@ impl ServerRunner {
         dispatch: &DispatchBus,
     ) -> Result<(), RunnerError> {
         self.update_workspace_cache_for_event(event);
-
         let window_state =
             self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
 
@@ -542,7 +545,7 @@ impl ServerRunner {
             self.workspace_cache.snapshot_for_window(&plugin_snapshot, &self.buffers);
         let mut plugin_ctx = PluginExecutionContext::new(
             &mut window_state.window,
-            &mut self.buffers,
+            self.buffers.clone(),
             Arc::clone(&self.config),
             Arc::clone(&self.runtime),
             dispatch.clone(),
@@ -578,7 +581,7 @@ impl ServerRunner {
             .window
             .dispatch_widget_event(
                 event,
-                &mut self.buffers,
+                &self.buffers,
                 Arc::clone(&self.config),
                 Arc::clone(&self.runtime),
                 dispatch,
@@ -624,7 +627,7 @@ impl ServerRunner {
                 self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
             let mut keybind_ctx = KeybindExecutionContext::new(
                 &mut window_state.window,
-                &mut self.buffers,
+                self.buffers.clone(),
                 Arc::clone(&self.config),
                 Arc::clone(&self.runtime),
                 dispatch.clone(),
@@ -653,7 +656,7 @@ impl ServerRunner {
                     self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
                 let mut plugin_ctx = PluginExecutionContext::new(
                     &mut window_state.window,
-                    &mut self.buffers,
+                    self.buffers.clone(),
                     Arc::clone(&self.config),
                     Arc::clone(&self.runtime),
                     dispatch.clone(),
@@ -727,7 +730,7 @@ impl ServerRunner {
                 let workspace_snapshot =
                     self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
                 let mut widget_ctx = InputContext::new(
-                    &mut self.buffers,
+                    self.buffers.clone(),
                     snapshot,
                     &mut commands,
                     Arc::clone(&self.config),
@@ -756,12 +759,7 @@ impl ServerRunner {
 
                 window_state
                     .window
-                    .apply_commands(
-                        &mut commands,
-                        &mut self.buffers,
-                        self.config.as_ref(),
-                        dispatch,
-                    )
+                    .apply_commands(&mut commands, &self.buffers, self.config.as_ref(), dispatch)
                     .context(WindowCommandsSnafu)?;
 
                 Ok(())
@@ -798,7 +796,13 @@ impl ServerRunner {
         let mut buffer = ratatui::buffer::Buffer::empty(area);
 
         let snapshot = WindowSnapshot::new(&window_state.window);
-        let render_ctx = RenderContext::new(&self.buffers, snapshot, &self.config, &self.runtime);
+        let render_ctx = RenderContext::new(
+            &self.buffers,
+            snapshot,
+            &self.config,
+            &self.runtime,
+            Arc::clone(&self.gutters),
+        );
         let cursor = window_state.window.render(&render_ctx, &mut buffer, area);
 
         Ok((buffer, cursor))

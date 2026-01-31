@@ -7,7 +7,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use crate::action::ActionRegistry;
-use crate::buffer::BufferMap;
+use crate::buffer::store::BufferStore;
 use crate::config::GlobalConfig;
 use crate::context::ExecutionContext;
 use crate::dispatch::DispatchBus;
@@ -18,6 +18,7 @@ use crate::runtime::GlobalRuntime;
 use crate::server::ServerSnapshot;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
+use crate::tui::widget::document::gutter::GlobalGutterRegistry;
 use crate::window::ActiveWidget;
 use crate::window::StagedWindowOps;
 use crate::window::WindowCommand;
@@ -36,7 +37,7 @@ pub mod splash;
 pub type WidgetId = u64;
 
 pub struct InputContext<'a> {
-    buffers: &'a mut BufferMap,
+    buffers: Arc<BufferStore>,
     snapshot: WindowSnapshot,
     commands: &'a mut Vec<WindowCommand>,
     dispatch: DispatchBus,
@@ -50,7 +51,7 @@ pub struct InputContext<'a> {
 
 impl<'a> InputContext<'a> {
     pub fn new(
-        buffers: &'a mut BufferMap,
+        buffers: Arc<BufferStore>,
         snapshot: WindowSnapshot,
         commands: &'a mut Vec<WindowCommand>,
         config: Arc<GlobalConfig>,
@@ -82,12 +83,8 @@ impl ExecutionContext for InputContext<'_> {
     where
         Self: 'a;
 
-    fn buffers(&self) -> &BufferMap {
-        self.buffers
-    }
-
-    fn buffers_mut(&mut self) -> &mut BufferMap {
-        self.buffers
+    fn buffers(&self) -> &Arc<BufferStore> {
+        &self.buffers
     }
 
     fn config(&self) -> &Arc<GlobalConfig> {
@@ -143,23 +140,25 @@ pub enum CurrentWidget {
 }
 
 pub struct RenderContext<'a> {
-    pub buffers: &'a BufferMap,
+    pub buffers: &'a Arc<BufferStore>,
     pub snapshot: WindowSnapshot,
     pub config: &'a Arc<GlobalConfig>,
     pub runtime: &'a Arc<GlobalRuntime>,
+    pub gutters: Arc<GlobalGutterRegistry>,
 }
 
 impl<'a> RenderContext<'a> {
     pub fn new(
-        buffers: &'a BufferMap,
+        buffers: &'a Arc<BufferStore>,
         snapshot: WindowSnapshot,
         config: &'a Arc<GlobalConfig>,
         runtime: &'a Arc<GlobalRuntime>,
+        gutters: Arc<GlobalGutterRegistry>,
     ) -> Self {
-        Self { buffers, snapshot, config, runtime }
+        Self { buffers, snapshot, config, runtime, gutters }
     }
 
-    pub fn buffers(&self) -> &BufferMap {
+    pub fn buffers(&self) -> &Arc<BufferStore> {
         self.buffers
     }
 
@@ -173,6 +172,10 @@ impl<'a> RenderContext<'a> {
 
     pub fn runtime(&self) -> &Arc<GlobalRuntime> {
         self.runtime
+    }
+
+    pub fn gutters(&self) -> &GlobalGutterRegistry {
+        &self.gutters
     }
 
     pub fn focused_widget(&self) -> &ActiveWidget {

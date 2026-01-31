@@ -14,6 +14,8 @@ use crate::tui::widget::RenderContext;
 use crate::tui::widget::Renderable;
 use crate::tui::widget::cursor::Cursor;
 use crate::tui::widget::document::Document;
+use crate::tui::widget::document::gutter::GutterContext;
+use crate::tui::widget::document::gutter::split_gutter_area;
 use crate::tui::widget::editor::movement::EditorInputContext;
 use crate::tui::widget::editor::movement::EditorMovement;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
@@ -52,7 +54,7 @@ pub struct Editor {
 
 impl Editor {
     pub fn new(
-        buffer: Arc<RwLock<crate::buffer::Buffer>>,
+        buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
         movement: Box<dyn EditorMovement>,
     ) -> Self {
         Self { document: Document::new(buffer), movement }
@@ -61,13 +63,7 @@ impl Editor {
 
 impl Renderable for Editor {
     fn render(&mut self, area: Rect, buf: &mut ratatui::buffer::Buffer, ctx: &RenderContext) {
-        self.document.render_with_config(
-            area,
-            buf,
-            ctx.config(),
-            ctx.runtime().theme(),
-            ctx.runtime().syntax_loader(),
-        );
+        self.document.render_with_context(area, buf, ctx);
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -81,7 +77,20 @@ impl Renderable for Editor {
 
 impl Focusable for Editor {
     fn cursor(&self, area: Rect, ctx: &RenderContext) -> Option<Cursor> {
-        let position = self.document.cursor_position(area, ctx.config())?;
+        let buffer_guard = self.document.buffer.read();
+        let rope = buffer_guard.rope.slice(..);
+        let width_ctx = GutterContext {
+            buffer_id: buffer_guard.id,
+            rope,
+            area,
+            text_area: area,
+            view_position: self.document.state.view_position,
+            doc_line_count: rope.len_lines(),
+            mode: ctx.snapshot().focused_widget.mode,
+        };
+        let gutter_width = ctx.gutters().begin_frame(ctx, &width_ctx).total_width().min(area.width);
+        let (_gutter_area, text_area) = split_gutter_area(area, gutter_width);
+        let position = self.document.cursor_position(text_area, ctx.config())?;
         let active = ctx.focused_widget();
         let style = self.movement.cursor_style(&active.mode);
 

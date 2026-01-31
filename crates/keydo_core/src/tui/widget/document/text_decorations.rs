@@ -37,6 +37,7 @@ pub trait Decoration {
     /// horizontal positions on the line (see [`Decoration::decorate_grapheme`]) first and
     /// use those positions` while rendering
     /// virtual text.
+    ///
     /// That means that setting the forground color
     /// here is (essentially) useless as the text color is overwritten by the
     /// rendered text. This -ofcourse- doesn't apply when rendering inside virtual lines

@@ -8,12 +8,16 @@ use clap::ValueEnum;
 use ignore::WalkBuilder;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::ParsedActionParams;
+use keydo_core::buffer::core::Buffer as KeydoBuffer;
+use keydo_core::buffer::store::BufferHandle;
+use keydo_core::buffer::tags;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::context::ExecutionContext;
+use keydo_core::context::insert_buffer;
 use keydo_core::mode::register_mode;
 use keydo_core::plugin::deps::anyhow;
-use keydo_core::plugin::deps::ratatui::buffer::Buffer;
+use keydo_core::plugin::deps::ratatui::buffer::Buffer as TuiBuffer;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::plugin::deps::ratatui::layout::Direction;
 use keydo_core::plugin::deps::ratatui::layout::Layout;
@@ -90,7 +94,7 @@ pub struct FinderWidget {
 }
 
 impl Renderable for FinderWidget {
-    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderContext) {
+    fn render(&mut self, area: Rect, buf: &mut TuiBuffer, ctx: &RenderContext) {
         self.refresh_pending.store(false, Ordering::Release);
         let _ = self.matcher.tick(10);
 
@@ -129,7 +133,6 @@ impl Renderable for FinderWidget {
 
         let selected_item = self.selected_item();
         self.update_preview_target(selected_item.as_ref());
-        self.apply_preview_updates();
 
         let mut preview_title = String::from("Preview");
         if let Some(path) = self.preview_target.as_ref() {
@@ -161,14 +164,9 @@ impl Renderable for FinderWidget {
             PreviewState::Error(message) => {
                 Paragraph::new(message.as_str()).render(preview_area, buf);
             }
-            PreviewState::Ready { document, .. } => {
-                document.render_with_config(
-                    preview_area,
-                    buf,
-                    ctx.config(),
-                    ctx.runtime().theme(),
-                    ctx.runtime().syntax_loader(),
-                );
+            PreviewState::Ready { document, handle, .. } => {
+                let _ = handle.id();
+                document.render_with_context(preview_area, buf, ctx);
             }
         }
     }
@@ -308,6 +306,11 @@ impl FinderWidget {
         Ok(())
     }
 
+    pub fn on_refresh(&mut self, _payload: &(), ctx: &mut InputContext<'_>) -> anyhow::Result<()> {
+        self.apply_preview_updates(ctx)?;
+        Ok(())
+    }
+
     pub fn select_next(
         &mut self,
         _widget_id: WidgetId,
@@ -380,27 +383,37 @@ impl FinderWidget {
         }
     }
 
-    fn apply_preview_updates(&mut self) {
+    fn apply_preview_updates(&mut self, ctx: &mut InputContext<'_>) -> anyhow::Result<()> {
         let result = self.preview_worker.take_latest();
         let Some(result) = result else {
-            return;
+            return Ok(());
         };
 
         if let Some(message) = result.error {
             self.preview = PreviewState::Error(message);
-            return;
+            return Ok(());
         }
 
         if result.binary {
             self.preview = PreviewState::Binary;
-            return;
+            return Ok(());
         }
 
         let rope = ropey::Rope::from_str(&result.text);
+        let path = self.preview_target.clone();
         let url =
-            Url::parse("memory://finder-preview").expect("preview URL is a valid absolute URL");
-        let document = Document::from_rope(url, rope);
-        self.preview = PreviewState::Ready { document, truncated: result.truncated };
+            path.as_ref().and_then(|path| Url::from_file_path(path).ok()).unwrap_or_else(|| {
+                Url::parse("memory://finder-preview").expect("preview URL is a valid absolute URL")
+            });
+        let mut buffer =
+            KeydoBuffer::from_rope_with_loader(url, rope, ctx.runtime().syntax_loader());
+        buffer.insert_tag(tags::PREVIEW);
+        let handle = insert_buffer(ctx, buffer, false)?;
+        let buffer_id = handle.id();
+        let buffer_arc = ctx.buffers().get(buffer_id).expect("preview buffer inserted");
+        let document = Document::new(buffer_arc);
+        self.preview = PreviewState::Ready { document, handle, truncated: result.truncated };
+        Ok(())
     }
 }
 
@@ -413,7 +426,7 @@ pub struct FinderItem {
 enum PreviewState {
     Idle,
     Loading,
-    Ready { document: Document, truncated: bool },
+    Ready { document: Document, handle: BufferHandle, truncated: bool },
     Binary,
     Error(String),
 }

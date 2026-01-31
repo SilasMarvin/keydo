@@ -5,6 +5,9 @@
 "ui.text.error" = { fg = "red" }
 "ui.text.muted" = { fg = "dark-grey" }
 
+"ui.linenr" = { fg = "dark-grey" }
+"ui.linenr.selected" = { fg = "white", modifiers = ["bold"] }
+
 "ui.notification" = { fg = "white", modifiers = ["bold"] }
 "ui.notification.text" = { fg = "white" }
 "ui.notification.info" = { fg = "white", modifiers = ["bold"] }
