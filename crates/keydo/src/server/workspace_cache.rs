@@ -23,8 +23,9 @@ impl WorkspaceCache {
     pub fn update_for_buffer_id(&mut self, buffers: &Arc<BufferStore>, buffer_id: BufferId) {
         let Some(buffer) = buffers.get(buffer_id) else { return };
         let buffer = buffer.read();
-        let Ok(path) = buffer.url.to_file_path() else { return };
-        let _ = self.root_for_path(&path);
+        if let keydo_core::buffer::core::BufferSource::File { path, .. } = &buffer.source {
+            let _ = self.root_for_path(path);
+        }
     }
 
     pub fn snapshot_for_window(
@@ -35,8 +36,12 @@ impl WorkspaceCache {
         let active_root = window_snapshot
             .active_buffer_id
             .and_then(|buffer_id| buffers.get(buffer_id))
-            .and_then(|buffer| buffer.read().url.to_file_path().ok())
-            .map(|path| self.root_for_path(&path))
+            .and_then(|buffer| match &buffer.read().source {
+                keydo_core::buffer::core::BufferSource::File { path, .. } => {
+                    Some(self.root_for_path(path))
+                }
+                keydo_core::buffer::core::BufferSource::Memory { .. } => None,
+            })
             .unwrap_or_else(|| self.cwd.clone());
 
         WorkspaceSnapshot::new(active_root, &self.roots_by_path)

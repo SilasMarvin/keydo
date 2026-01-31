@@ -21,7 +21,6 @@ use snafu::ensure;
 use snafu::location;
 
 use crate::buffer::BufferId;
-use crate::buffer::events::ChangedActiveBuffer;
 use crate::buffer::events::FocusedBuffer;
 use crate::buffer::events::UnfocusedBuffer;
 use crate::buffer::store::BufferHandle;
@@ -668,9 +667,6 @@ impl Window {
         if previous == Some(buffer_id) {
             return Ok(());
         }
-        self.active_buffer_id = Some(buffer_id);
-        self.active_buffer_handle = Some(handle);
-
         let widget_id = rand::random();
         let movement = config.editor_movement.create();
         let editor_mode = config.editor_movement.default_mode();
@@ -678,12 +674,13 @@ impl Window {
         let focus_id = FocusId::new(widget_id);
         self.set_main_widget(focus_id, entry);
         self.set_focus_existing(focus_id)?;
+        self.active_buffer_id = Some(buffer_id);
+        self.active_buffer_handle = Some(handle);
 
         if let Some(previous) = previous {
             dispatch.dispatch_event::<UnfocusedBuffer>(previous);
         }
         dispatch.dispatch_event::<FocusedBuffer>(buffer_id);
-        dispatch.dispatch_event::<ChangedActiveBuffer>(buffer_id);
         Ok(())
     }
 

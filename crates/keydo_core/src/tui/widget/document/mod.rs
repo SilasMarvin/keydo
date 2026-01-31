@@ -88,7 +88,10 @@ impl Document {
 
     // TODO: Finalize this -- maybe axe it entirely? I'm not sure
     pub fn from_rope(url: Url, rope: Rope) -> Self {
-        let buffer = crate::buffer::core::Buffer::from_rope(url, rope);
+        let buffer = crate::buffer::core::Buffer::builder()
+            .from_rope(url.to_string(), rope)
+            .build()
+            .expect("document buffer build");
         Self::new(Arc::new(RwLock::new(buffer)))
     }
 

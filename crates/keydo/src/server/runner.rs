@@ -439,7 +439,7 @@ impl ServerRunner {
         let dispatch = self.dispatch_bus(window_id);
         match message {
             DispatchMessage::Event(event) => {
-                tracing::info!("Dispatching event for window {window_id}: {:?}", event.event_type);
+                tracing::info!("Dispatching event for window {window_id}: {}", event.event_name);
                 self.process_event(window_id, &event, &dispatch)?;
             }
             DispatchMessage::Action(invocation) => {
@@ -507,7 +507,7 @@ impl ServerRunner {
                                 self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
                             let mut keybind_ctx = KeybindExecutionContext::new(
                                 &mut window_state.window,
-                                self.buffers.clone(),
+                                Arc::clone(&self.buffers),
                                 Arc::clone(&self.config),
                                 Arc::clone(&self.runtime),
                                 dispatch.clone(),
@@ -545,7 +545,7 @@ impl ServerRunner {
             self.workspace_cache.snapshot_for_window(&plugin_snapshot, &self.buffers);
         let mut plugin_ctx = PluginExecutionContext::new(
             &mut window_state.window,
-            self.buffers.clone(),
+            Arc::clone(&self.buffers),
             Arc::clone(&self.config),
             Arc::clone(&self.runtime),
             dispatch.clone(),

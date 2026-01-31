@@ -125,7 +125,10 @@ fn active_buffer_path<C: ExecutionContext>(ctx: &mut C) -> Option<PathBuf> {
     let buffer_id = ctx.window().active_buffer_id?;
     let buffer_arc = ctx.buffers().get(buffer_id)?;
     let buffer = buffer_arc.read();
-    buffer.url.to_file_path().ok()
+    match &buffer.source {
+        crate::buffer::core::BufferSource::File { path, .. } => Some(path.clone()),
+        crate::buffer::core::BufferSource::Memory { .. } => None,
+    }
 }
 
 fn command_to_script(command: &Command) -> Result<String, CommandError> {

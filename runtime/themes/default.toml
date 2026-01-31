@@ -3,9 +3,9 @@
 
 "ui.text.success" = { fg = "green" }
 "ui.text.error" = { fg = "red" }
-"ui.text.muted" = { fg = "dark-grey" }
+"ui.text.muted" = { fg = "dark-gray" }
 
-"ui.linenr" = { fg = "dark-grey" }
+"ui.linenr" = { fg = "dark-gray" }
 "ui.linenr.selected" = { fg = "white", modifiers = ["bold"] }
 
 "ui.notification" = { fg = "white", modifiers = ["bold"] }

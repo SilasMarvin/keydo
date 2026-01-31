@@ -1290,6 +1290,7 @@ dependencies = [
  "inventory",
  "keydo_loader",
  "keydo_stdx",
+ "memchr",
  "nonempty",
  "parking_lot",
  "rand 0.9.2",
@@ -1337,6 +1338,7 @@ name = "keydo_status_bar"
 version = "0.0.1"
 dependencies = [
  "keydo_core",
+ "tracing",
  "unicode-width",
 ]
 

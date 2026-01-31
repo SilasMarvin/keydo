@@ -1,5 +1,5 @@
 use keydo_core::buffer::BufferId;
-use keydo_core::buffer::events::ChangedActiveBuffer;
+use keydo_core::buffer::events::FocusedBuffer;
 use keydo_core::context::ExecutionContext;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
@@ -16,6 +16,7 @@ use keydo_core::tui::widget::Renderable;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
 use keydo_core::window::WindowOps;
+use tracing::error;
 use unicode_width::UnicodeWidthStr;
 
 /// The UI widget that renders the status bar.
@@ -38,13 +39,32 @@ impl StatusBarWidget {
     ) -> PluginResult {
         if let Some(buffer_arc) = ctx.buffers().get(*buffer_id) {
             let buffer = buffer_arc.read();
-            if let Ok(path) = buffer.url.to_file_path() {
-                let root = ctx.workspace().active_root();
-                let display_path = path.strip_prefix(root).unwrap_or(&path);
-                self.active_buffer_name = Some(display_path.display().to_string());
-            } else {
-                self.active_buffer_name = Some(buffer.url.to_string());
+            match &buffer.source {
+                keydo_core::buffer::core::BufferSource::File { path, .. } => {
+                    let root = ctx.workspace().active_root();
+                    let display_path = path.strip_prefix(root).unwrap_or(path);
+                    self.active_buffer_name = Some(display_path.display().to_string());
+                    error!(
+                        buffer_id = %buffer_id,
+                        file_path = %path.display(),
+                        display_path = %display_path.display(),
+                        "Status bar set active buffer name from file"
+                    );
+                }
+                keydo_core::buffer::core::BufferSource::Memory { name } => {
+                    self.active_buffer_name = Some(name.clone());
+                    error!(
+                        buffer_id = %buffer_id,
+                        name = %name,
+                        "Status bar set active buffer name from memory"
+                    );
+                }
             }
+        } else {
+            error!(
+                buffer_id = %buffer_id,
+                "Status bar failed to set active buffer name: buffer not found"
+            );
         }
         Ok(())
     }
@@ -106,7 +126,7 @@ impl StatusBarPlugin {
             ctx.window_ops().add_docked_render(widget, DockPosition::Bottom, 1, 100);
 
         ctx.window_ops()
-            .on::<ChangedActiveBuffer>()
+            .on::<FocusedBuffer>()
             .target_render(widget_handle)
             .call(StatusBarWidget::update_active_buffer_name);
 

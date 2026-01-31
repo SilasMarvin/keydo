@@ -1,12 +1,14 @@
 use std::fs;
 use std::io;
 use std::io::Read;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use ahash::AHashSet;
 use encoding_rs as encoding;
+use memchr::memchr_iter;
 use ropey::Rope;
 use ropey::RopeBuilder;
 use snafu::ResultExt;
@@ -32,15 +34,15 @@ pub enum BufferBuilderError {
         path: PathBuf,
     },
 
-    #[snafu(display("Error reading file: {url:?} - {source:?}"))]
+    #[snafu(display("Error reading file: {path:?} - {source:?}"))]
     ReadingFile {
         #[snafu(implicit)]
         location: snafu::Location,
         source: std::io::Error,
-        url: Url,
+        path: PathBuf,
     },
 
-    #[snafu(display("Error converting url: {url:?} to a local file path"))]
+    #[snafu(display("Error converting URL: {url:?} to a local file path"))]
     ConvertingURLToFilePath {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -50,10 +52,11 @@ pub enum BufferBuilderError {
 
 pub struct Buffer {
     pub id: BufferId,
-    pub url: Url,
+    pub source: BufferSource,
     pub rope: Rope,
     pub line_ending: LineEnding,
     pub exists: bool,
+    // TODO: Move last_saved_time to be under BufferSource::File ?
     pub last_saved_time: Option<SystemTime>,
     pub encoding: &'static encoding::Encoding,
     pub has_bom: bool,
@@ -67,13 +70,68 @@ pub struct LanguageState {
     pub syntax: Option<Syntax>,
 }
 
-pub struct BufferBuilder<'a> {
-    url: Url,
-    loader: Option<&'a Loader>,
-    tags: AHashSet<&'static str>,
+#[derive(Clone, Debug)]
+pub enum BufferSource {
+    File { path: PathBuf, load: FileLoad },
+    Memory { name: String },
 }
 
-impl<'a> BufferBuilder<'a> {
+#[derive(Clone, Debug)]
+pub enum FileLoad {
+    Complete,
+    Partial { line_range: Range<usize>, truncated: bool },
+    Streaming { received: usize },
+}
+
+pub struct UnsetSource;
+
+pub struct FileSource {
+    path: PathBuf,
+    load: FileLoad,
+}
+
+pub struct MemorySource {
+    name: String,
+    rope: Rope,
+}
+
+pub struct BufferBuilder<'a, S> {
+    loader: Option<&'a Loader>,
+    tags: AHashSet<&'static str>,
+    source: S,
+}
+
+impl<'a> BufferBuilder<'a, UnsetSource> {
+    pub fn new() -> Self {
+        Self { loader: None, tags: AHashSet::new(), source: UnsetSource }
+    }
+
+    pub fn from_file(self, path: PathBuf) -> BufferBuilder<'a, FileSource> {
+        BufferBuilder {
+            loader: self.loader,
+            tags: self.tags,
+            source: FileSource { path, load: FileLoad::Complete },
+        }
+    }
+
+    pub fn from_url(self, url: Url) -> Result<BufferBuilder<'a, FileSource>, BufferBuilderError> {
+        let path = url.to_file_path().map_err(|_| BufferBuilderError::ConvertingURLToFilePath {
+            location: location!(),
+            url,
+        })?;
+        Ok(self.from_file(path))
+    }
+
+    pub fn from_rope(self, name: impl Into<String>, rope: Rope) -> BufferBuilder<'a, MemorySource> {
+        BufferBuilder {
+            loader: self.loader,
+            tags: self.tags,
+            source: MemorySource { name: name.into(), rope },
+        }
+    }
+}
+
+impl<'a, S> BufferBuilder<'a, S> {
     pub fn with_loader(mut self, loader: &'a Loader) -> Self {
         self.loader = Some(loader);
         self
@@ -83,38 +141,54 @@ impl<'a> BufferBuilder<'a> {
         self.tags.insert(tag);
         self
     }
+}
+
+impl<'a> BufferBuilder<'a, FileSource> {
+    pub fn with_line_range(mut self, line_range: Range<usize>) -> Self {
+        self.source.load = FileLoad::Partial { line_range, truncated: false };
+        self
+    }
 
     pub fn build(self) -> Result<Buffer, BufferBuilderError> {
         let id: BufferId = rand::random();
+        let path = self.source.path;
 
-        let path =
-            self.url.to_file_path().map_err(|_| BufferBuilderError::ConvertingURLToFilePath {
-                location: location!(),
-                url: self.url.clone(),
-            })?;
         if let Ok(metadata) = fs::metadata(&path) {
             if !metadata.is_file() {
                 return IrregularFileSnafu { path }.fail();
             }
         }
 
+        let mut file_load = self.source.load;
         let (exists, rope, encoding, has_bom) = match fs::File::open(&path) {
             Ok(mut file) => {
-                let (rope, info) = from_reader(&mut file, None)
-                    .with_context(|_| ReadingFileSnafu { url: self.url.clone() })?;
+                let (rope, info, truncated) = match &mut file_load {
+                    FileLoad::Complete | FileLoad::Streaming { .. } => {
+                        let (rope, info) = from_reader(&mut file, None)
+                            .with_context(|_| ReadingFileSnafu { path: path.clone() })?;
+                        (rope, info, false)
+                    }
+                    FileLoad::Partial { line_range, truncated } => {
+                        let (rope, info, did_truncate) =
+                            from_reader_line_range(&mut file, None, line_range)
+                                .with_context(|_| ReadingFileSnafu { path: path.clone() })?;
+                        *truncated = did_truncate;
+                        (rope, info, did_truncate)
+                    }
+                };
+                let _ = truncated;
                 (true, rope, info.encoding, info.has_bom)
             }
             Err(e) => {
                 if matches!(e.kind(), io::ErrorKind::NotFound) {
                     (false, Rope::new(), encoding::UTF_8, false)
                 } else {
-                    return Err(e).with_context(|_| ReadingFileSnafu { url: self.url.clone() });
+                    return Err(e).with_context(|_| ReadingFileSnafu { path: path.clone() });
                 }
             }
         };
 
         let line_ending = auto_detect_line_ending(&rope).unwrap_or(NATIVE_LINE_ENDING);
-
         let last_saved_time = if exists {
             fs::metadata(&path).ok().and_then(|meta| meta.modified().ok())
         } else {
@@ -141,9 +215,11 @@ impl<'a> BufferBuilder<'a> {
             })
         });
 
+        let source = BufferSource::File { path, load: file_load };
+
         Ok(Buffer {
             id,
-            url: self.url,
+            source,
             rope,
             line_ending,
             exists,
@@ -156,38 +232,66 @@ impl<'a> BufferBuilder<'a> {
     }
 }
 
-impl Buffer {
-    pub fn builder<'a>(url: Url) -> BufferBuilder<'a> {
-        BufferBuilder { url, loader: None, tags: AHashSet::new() }
-    }
-
-    pub fn from_rope(url: Url, rope: Rope) -> Self {
+impl<'a> BufferBuilder<'a, MemorySource> {
+    pub fn build(self) -> Result<Buffer, BufferBuilderError> {
+        let id: BufferId = rand::random();
+        let name = self.source.name;
+        let rope = self.source.rope;
         let line_ending = auto_detect_line_ending(&rope).unwrap_or(NATIVE_LINE_ENDING);
-        Buffer {
-            id: rand::random(),
-            url,
+
+        let language = self.loader.and_then(|loader| {
+            let language = loader.language_for_shebang(rope.slice(..))?;
+            let syntax = match Syntax::new(rope.slice(..), language, loader) {
+                Ok(syntax) => Some(syntax),
+                Err(err) => {
+                    tracing::error!("{err:?}");
+                    None
+                }
+            };
+            Some(LanguageState {
+                language,
+                config: Arc::clone(loader.language(language).config()),
+                syntax,
+            })
+        });
+
+        let source = BufferSource::Memory { name };
+
+        Ok(Buffer {
+            id,
+            source,
             rope,
             line_ending,
             exists: false,
             last_saved_time: None,
             encoding: encoding::UTF_8,
             has_bom: false,
-            language: None,
-            tags: AHashSet::new(),
-        }
+            language,
+            tags: self.tags,
+        })
+    }
+}
+
+impl Buffer {
+    pub fn builder<'a>() -> BufferBuilder<'a, UnsetSource> {
+        BufferBuilder::new()
     }
 
-    pub fn from_rope_with_loader(url: Url, rope: Rope, loader: &Loader) -> Self {
+    pub fn from_rope_with_source(
+        source: BufferSource,
+        rope: Rope,
+        loader: Option<&Loader>,
+    ) -> Self {
         let line_ending = auto_detect_line_ending(&rope).unwrap_or(NATIVE_LINE_ENDING);
-        let language = if let Ok(path) = url.to_file_path() {
-            loader
-                .language_for_filename(&path)
-                .or_else(|| loader.language_for_shebang(rope.slice(..)))
-        } else {
-            loader.language_for_shebang(rope.slice(..))
-        };
+        let exists = matches!(source, BufferSource::File { .. });
+        let language = loader.and_then(|loader| {
+            let language = match &source {
+                BufferSource::File { path, .. } => loader
+                    .language_for_filename(path)
+                    .or_else(|| loader.language_for_shebang(rope.slice(..)))?,
+                BufferSource::Memory { .. } => loader.language_for_shebang(rope.slice(..))?,
+            };
 
-        let language = language.and_then(|language| {
             let syntax = match Syntax::new(rope.slice(..), language, loader) {
                 Ok(syntax) => Some(syntax),
                 Err(err) => {
@@ -205,10 +309,10 @@ impl Buffer {
 
         Buffer {
             id: rand::random(),
-            url,
+            source,
             rope,
             line_ending,
-            exists: false,
+            exists,
             last_saved_time: None,
             encoding: encoding::UTF_8,
             has_bom: false,
@@ -314,12 +418,119 @@ fn from_reader<R: Read + ?Sized>(
     Ok((builder.finish(), info))
 }
 
+/// Decodes a stream of bytes into UTF-8, returning only the requested line range.
+/// The returned bool indicates whether decoding stopped early because the end line was reached.
+fn from_reader_line_range<R: Read + ?Sized>(
+    reader: &mut R,
+    encoding_override: Option<&'static encoding::Encoding>,
+    line_range: &Range<usize>,
+) -> Result<(Rope, EncodingInfo, bool), io::Error> {
+    let mut buf = [0u8; BUF_SIZE];
+    let mut buf_out = [0u8; BUF_SIZE];
+    let mut builder = RopeBuilder::new();
+
+    let (info, mut decoder, read) = read_and_detect_encoding(reader, encoding_override, &mut buf)?;
+    let mut slice = &buf[..read];
+    let mut is_empty = read == 0;
+    let mut current_line = 0usize;
+    let mut truncated = false;
+
+    let buf_str = unsafe { std::str::from_utf8_unchecked_mut(&mut buf_out[..]) };
+    let mut total_written = 0usize;
+    'outer: loop {
+        let mut total_read = 0usize;
+
+        loop {
+            let (result, read, written, ..) = decoder.decode_to_str(
+                &slice[total_read..],
+                &mut buf_str[total_written..],
+                is_empty,
+            );
+
+            total_read += read;
+            total_written += written;
+            match result {
+                encoding::CoderResult::InputEmpty => {
+                    break;
+                }
+                encoding::CoderResult::OutputFull => {
+                    let segment = &buf_str[..total_written];
+                    if append_line_range_segment(
+                        segment,
+                        line_range,
+                        &mut current_line,
+                        &mut builder,
+                    ) {
+                        truncated = true;
+                        break 'outer;
+                    }
+                    total_written = 0;
+                }
+            }
+        }
+
+        if is_empty {
+            if total_written > 0 {
+                let segment = &buf_str[..total_written];
+                if append_line_range_segment(segment, line_range, &mut current_line, &mut builder) {
+                    truncated = true;
+                }
+            }
+            break;
+        }
+
+        if total_written > 0 {
+            let segment = &buf_str[..total_written];
+            if append_line_range_segment(segment, line_range, &mut current_line, &mut builder) {
+                truncated = true;
+                break;
+            }
+            total_written = 0;
+        }
+
+        let read = reader.read(&mut buf)?;
+        slice = &buf[..read];
+        is_empty = read == 0;
+    }
+
+    Ok((builder.finish(), info, truncated))
+}
+
+/// Appends the portion of a decoded segment that falls within the requested line range.
+/// Returns true once we've consumed the requested end line.
+fn append_line_range_segment(
+    segment: &str,
+    line_range: &Range<usize>,
+    current_line: &mut usize,
+    builder: &mut RopeBuilder,
+) -> bool {
+    let bytes = segment.as_bytes();
+    let mut start_idx = 0usize;
+    for idx in memchr_iter(b'\n', bytes) {
+        let end_idx = idx + 1;
+        if *current_line >= line_range.start && *current_line < line_range.end {
+            builder.append(&segment[start_idx..end_idx]);
+        }
+        *current_line += 1;
+        if *current_line >= line_range.end {
+            return true;
+        }
+        start_idx = end_idx;
+    }
+
+    if start_idx < segment.len() {
+        if *current_line >= line_range.start && *current_line < line_range.end {
+            builder.append(&segment[start_idx..]);
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use ropey::Rope;
-    use url::Url;
 
     use super::Buffer;
     use crate::buffer::store::BufferStore;
@@ -327,8 +538,10 @@ mod tests {
     #[test]
     fn buffer_removed_after_last_handle_drop() {
         let store = Arc::new(BufferStore::new());
-        let url = Url::parse("memory://buffer-store-test").expect("valid url");
-        let buffer = Buffer::from_rope(url, Rope::from_str("hello"));
+        let buffer = Buffer::builder()
+            .from_rope("buffer-store-test", Rope::from_str("hello"))
+            .build()
+            .expect("memory buffer build");
 
         let handle = store.insert(buffer);
         let id = handle.id();

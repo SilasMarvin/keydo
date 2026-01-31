@@ -50,7 +50,8 @@ pub fn open_buffer_from_url<C: ExecutionContext>(
     ctx: &mut C,
     url: Url,
 ) -> Result<BufferHandle, BufferBuilderError> {
-    let buffer = Buffer::builder(url).with_loader(ctx.runtime().syntax_loader()).build()?;
+    let buffer =
+        Buffer::builder().with_loader(ctx.runtime().syntax_loader()).from_url(url)?.build()?;
     insert_buffer(ctx, buffer, true)
 }
 
@@ -60,7 +61,10 @@ pub fn open_buffer_from_text<C: ExecutionContext>(
     text: &str,
 ) -> Result<BufferHandle, BufferBuilderError> {
     let rope = Rope::from_str(text);
-    let buffer = Buffer::from_rope_with_loader(url, rope, ctx.runtime().syntax_loader());
+    let buffer = Buffer::builder()
+        .with_loader(ctx.runtime().syntax_loader())
+        .from_rope(url.to_string(), rope)
+        .build()?;
     insert_buffer(ctx, buffer, true)
 }
 

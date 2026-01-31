@@ -7,12 +7,6 @@ impl KeydoEvent for OpenedBuffer {
     type Payload = BufferId;
 }
 
-pub struct ChangedActiveBuffer;
-
-impl KeydoEvent for ChangedActiveBuffer {
-    type Payload = BufferId;
-}
-
 pub struct FocusedBuffer;
 
 impl KeydoEvent for FocusedBuffer {

@@ -9,6 +9,8 @@ use ignore::WalkBuilder;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::ParsedActionParams;
 use keydo_core::buffer::core::Buffer as KeydoBuffer;
+use keydo_core::buffer::core::BufferSource;
+use keydo_core::buffer::core::FileLoad;
 use keydo_core::buffer::store::BufferHandle;
 use keydo_core::buffer::tags;
 use keydo_core::command::CommandExt;
@@ -50,7 +52,6 @@ use nucleo::pattern::CaseMatching;
 use nucleo::pattern::Normalization;
 use serde::Deserialize;
 use serde::Serialize;
-use url::Url;
 
 use crate::FINDER_MODE;
 use crate::preview::FinderRefresh;
@@ -401,12 +402,14 @@ impl FinderWidget {
 
         let rope = ropey::Rope::from_str(&result.text);
         let path = self.preview_target.clone();
-        let url =
-            path.as_ref().and_then(|path| Url::from_file_path(path).ok()).unwrap_or_else(|| {
-                Url::parse("memory://finder-preview").expect("preview URL is a valid absolute URL")
-            });
+        let line_range = 0..rope.len_lines();
+        let load = FileLoad::Partial { line_range, truncated: result.truncated };
+        let source = path
+            .as_ref()
+            .map(|path| BufferSource::File { path: path.clone(), load })
+            .unwrap_or_else(|| BufferSource::Memory { name: "preview".to_string() });
         let mut buffer =
-            KeydoBuffer::from_rope_with_loader(url, rope, ctx.runtime().syntax_loader());
+            KeydoBuffer::from_rope_with_source(source, rope, Some(ctx.runtime().syntax_loader()));
         buffer.insert_tag(tags::PREVIEW);
         let handle = insert_buffer(ctx, buffer, false)?;
         let buffer_id = handle.id();

@@ -32,6 +32,7 @@ toml.workspace = true
 inventory.workspace = true
 encoding_rs.workspace = true
 chardetng.workspace = true
+memchr = "2.7.4"
 tempfile = "3.23.0"
 globset = "0.4.16"
 regex-cursor.workspace = true

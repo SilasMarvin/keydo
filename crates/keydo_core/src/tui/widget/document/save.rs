@@ -7,8 +7,6 @@ use parking_lot::RwLock;
 use ropey::Rope;
 use snafu::ResultExt;
 use snafu::Snafu;
-use snafu::location;
-use url::Url;
 
 use crate::buffer::core::Buffer;
 use crate::buffer::events::SavedBuffer;
@@ -19,13 +17,6 @@ const BUF_SIZE: usize = 8192;
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]
 pub enum SaveBufferError {
-    #[snafu(display("Only file:// URLs are supported for saving: {url}"))]
-    InvalidUrl {
-        #[snafu(implicit)]
-        location: snafu::Location,
-        url: Url,
-    },
-
     #[snafu(display("Parent directory does not exist for {path:?}"))]
     ParentDirMissing {
         #[snafu(implicit)]
@@ -129,11 +120,14 @@ pub enum SaveBufferError {
 }
 
 pub fn save_buffer(buffer: Arc<RwLock<Buffer>>, dispatch: DispatchBus) {
-    let (buffer_id, url, text, last_saved_time, encoding, has_bom) = {
+    let (buffer_id, path, text, last_saved_time, encoding, has_bom) = {
         let guard = buffer.read();
         (
             guard.id,
-            guard.url.clone(),
+            match &guard.source {
+                crate::buffer::core::BufferSource::File { path, .. } => Some(path.clone()),
+                crate::buffer::core::BufferSource::Memory { .. } => None,
+            },
             guard.rope.clone(),
             guard.last_saved_time,
             guard.encoding,
@@ -142,7 +136,11 @@ pub fn save_buffer(buffer: Arc<RwLock<Buffer>>, dispatch: DispatchBus) {
     };
 
     tokio::spawn(async move {
-        match save_buffer_impl(url, text, last_saved_time, encoding, has_bom, false).await {
+        let Some(path) = path else {
+            tracing::warn!("Skipping save for non-file buffer {buffer_id}");
+            return;
+        };
+        match save_buffer_impl(path, text, last_saved_time, encoding, has_bom, false).await {
             Ok(save_time) => {
                 let mut guard = buffer.write();
                 guard.exists = true;
@@ -157,16 +155,14 @@ pub fn save_buffer(buffer: Arc<RwLock<Buffer>>, dispatch: DispatchBus) {
 }
 
 async fn save_buffer_impl(
-    url: Url,
+    path: PathBuf,
     text: Rope,
     last_saved_time: Option<SystemTime>,
     encoding: &'static encoding::Encoding,
     has_bom: bool,
     force: bool,
 ) -> Result<SystemTime, SaveBufferError> {
-    let mut path = url
-        .to_file_path()
-        .map_err(|_| SaveBufferError::InvalidUrl { location: location!(), url: url.clone() })?;
+    let mut path = path;
 
     if let Ok(canon) = tokio::fs::canonicalize(&path).await {
         path = canon;
