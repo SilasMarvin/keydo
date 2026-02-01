@@ -162,7 +162,7 @@ impl Renderable for FinderWidget {
             PreviewState::Error(message) => {
                 Paragraph::new(message.as_str()).render(preview_area, buf);
             }
-            PreviewState::Ready { document, handle, .. } => {
+            PreviewState::Ready { document, .. } => {
                 document.render_with_context(preview_area, buf, ctx);
             }
         }

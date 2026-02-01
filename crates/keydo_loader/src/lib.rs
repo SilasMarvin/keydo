@@ -183,9 +183,7 @@ pub fn merge_toml_values(left: toml::Value, right: toml::Value, merge_depth: usi
     use toml::Value;
 
     fn get_name(v: &Value) -> Option<&str> {
-        v.get("language_id")
-            .and_then(Value::as_str)
-            .or_else(|| v.get("name").and_then(Value::as_str))
+        v.get("name").and_then(Value::as_str)
     }
 
     match (left, right) {
@@ -290,7 +288,7 @@ mod merge_toml_tests {
     fn language_toml_map_merges() {
         const USER: &str = r#"
         [[language]]
-        language_id = "rust"
+        name = "rust"
         test = "bbb"
         indent = { tab_width = 4, unit = "    ", test = "aaa" }
         "#;
@@ -298,7 +296,7 @@ mod merge_toml_tests {
         let base: Value = toml::from_str(
             r#"
             [[language]]
-            language_id = "rust"
+            name = "rust"
             indent = { tab_width = 2, unit = "  " }
             "#,
         )
@@ -307,10 +305,8 @@ mod merge_toml_tests {
 
         let merged = merge_toml_values(base, user, 3);
         let languages = merged.get("language").unwrap().as_array().unwrap();
-        let rust = languages
-            .iter()
-            .find(|v| v.get("language_id").unwrap().as_str().unwrap() == "rust")
-            .unwrap();
+        let rust =
+            languages.iter().find(|v| v.get("name").unwrap().as_str().unwrap() == "rust").unwrap();
         let rust_indent = rust.get("indent").unwrap();
 
         // We changed tab-width and unit in indent so check them if they are the new values
@@ -325,14 +321,14 @@ mod merge_toml_tests {
     fn language_toml_nested_array_merges() {
         const USER: &str = r#"
         [[language]]
-        language_id = "rust"
+        name = "rust"
         tooling = { args = ["fmt"] }
         "#;
 
         let base: Value = toml::from_str(
             r#"
             [[language]]
-            language_id = "rust"
+            name = "rust"
             tooling = { command = "cargo", args = ["check"] }
             "#,
         )
@@ -341,10 +337,8 @@ mod merge_toml_tests {
 
         let merged = merge_toml_values(base, user, 3);
         let languages = merged.get("language").unwrap().as_array().unwrap();
-        let rust = languages
-            .iter()
-            .find(|v| v.get("language_id").unwrap().as_str().unwrap() == "rust")
-            .unwrap();
+        let rust =
+            languages.iter().find(|v| v.get("name").unwrap().as_str().unwrap() == "rust").unwrap();
         assert_eq!(
             rust.get("tooling").unwrap().get("args").unwrap().as_array().unwrap(),
             &vec![Value::String("fmt".into())]

@@ -155,7 +155,7 @@ impl LanguageData {
         config: &LanguageConfiguration,
         loader: &Loader,
     ) -> Result<Option<SyntaxConfig>, SyntaxConfigError> {
-        let name = &config.language_id;
+        let name = &config.name;
         let parser_name = config.grammar.as_deref().unwrap_or(name);
         let grammar =
             keydo_loader::grammar::runtime::get_language(parser_name).context(LoadGrammarSnafu)?;
@@ -294,9 +294,10 @@ impl Loader {
     }
 
     pub fn language_for_name(&self, name: impl PartialEq<String>) -> Option<Language> {
-        self.languages.iter().enumerate().find_map(|(idx, config)| {
-            (name == config.config.language_id).then_some(Language(idx as u32))
-        })
+        self.languages
+            .iter()
+            .enumerate()
+            .find_map(|(idx, config)| (name == config.config.name).then_some(Language(idx as u32)))
     }
 
     pub fn language_for_match(&self, text: RopeSlice) -> Option<Language> {

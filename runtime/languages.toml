@@ -1,5 +1,5 @@
 [[language]]
-language_id = "rust"
+name = "rust"
 scope = "source.rust"
 file_types = ["rs"]
 shebangs = ["rust"]

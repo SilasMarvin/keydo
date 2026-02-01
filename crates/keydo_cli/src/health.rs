@@ -28,11 +28,7 @@ pub fn check() -> Result<(), HealthError> {
     println!("{:-<24} {:-<12} {:-<10}", "", "", "");
 
     for entry in languages {
-        let id = entry
-            .get("language_id")
-            .and_then(Value::as_str)
-            .or_else(|| entry.get("name").and_then(Value::as_str))
-            .unwrap_or("<unknown>");
+        let id = entry.get("name").and_then(Value::as_str).unwrap_or("<unknown>");
         let has_grammar = grammar_names.contains(id);
         let built = if has_grammar {
             keydo_loader::grammar::runtime::grammar_library_path(id).exists()

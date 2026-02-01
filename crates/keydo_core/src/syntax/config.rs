@@ -18,7 +18,7 @@ pub struct Configuration {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct LanguageConfiguration {
-    pub language_id: String,
+    pub name: String,
     #[serde(default)]
     pub grammar: Option<String>,
     pub scope: String,
