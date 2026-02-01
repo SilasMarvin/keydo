@@ -8,11 +8,7 @@ use clap::ValueEnum;
 use ignore::WalkBuilder;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::ParsedActionParams;
-use keydo_core::buffer::core::Buffer as KeydoBuffer;
-use keydo_core::buffer::core::BufferSource;
-use keydo_core::buffer::core::FileLoad;
 use keydo_core::buffer::store::BufferHandle;
-use keydo_core::buffer::tags;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::context::ExecutionContext;
@@ -34,6 +30,7 @@ use keydo_core::plugin::deps::ratatui::widgets::ListState;
 use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::StatefulWidget;
 use keydo_core::plugin::deps::tracing;
+use keydo_core::runtime::GlobalRuntime;
 use keydo_core::tui::widget::Focusable;
 use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::RenderContext;
@@ -166,7 +163,6 @@ impl Renderable for FinderWidget {
                 Paragraph::new(message.as_str()).render(preview_area, buf);
             }
             PreviewState::Ready { document, handle, .. } => {
-                let _ = handle.id();
                 document.render_with_context(preview_area, buf, ctx);
             }
         }
@@ -220,6 +216,7 @@ impl FinderWidget {
         items: Vec<FinderItem>,
         root: std::path::PathBuf,
         refresh_dispatch: keydo_core::dispatch::DispatchBus,
+        runtime: Arc<GlobalRuntime>,
     ) -> Self {
         let refresh_pending = Arc::new(AtomicBool::new(false));
         let notify_pending = Arc::clone(&refresh_pending);
@@ -281,7 +278,7 @@ impl FinderWidget {
             selected: 0,
             preview: PreviewState::Idle,
             preview_target: None,
-            preview_worker: PreviewWorker::new(refresh_dispatch.clone()),
+            preview_worker: PreviewWorker::new(refresh_dispatch.clone(), Arc::clone(&runtime)),
             _refresh_dispatch: refresh_dispatch,
             refresh_pending,
         }
@@ -400,17 +397,11 @@ impl FinderWidget {
             return Ok(());
         }
 
-        let rope = ropey::Rope::from_str(&result.text);
-        let path = self.preview_target.clone();
-        let line_range = 0..rope.len_lines();
-        let load = FileLoad::Partial { line_range, truncated: result.truncated };
-        let source = path
-            .as_ref()
-            .map(|path| BufferSource::File { path: path.clone(), load })
-            .unwrap_or_else(|| BufferSource::Memory { name: "preview".to_string() });
-        let mut buffer =
-            KeydoBuffer::from_rope_with_source(source, rope, Some(ctx.runtime().syntax_loader()));
-        buffer.insert_tag(tags::PREVIEW);
+        let Some(buffer) = result.buffer else {
+            self.preview = PreviewState::Error("Preview unavailable.".to_string());
+            return Ok(());
+        };
+
         let handle = insert_buffer(ctx, buffer, false)?;
         let buffer_id = handle.id();
         let buffer_arc = ctx.buffers().get(buffer_id).expect("preview buffer inserted");

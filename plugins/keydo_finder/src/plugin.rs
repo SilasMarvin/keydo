@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::context::ExecutionContext;
@@ -40,12 +42,15 @@ impl FinderPlugin {
         let origin_window_id = ctx.window().origin.window_id;
         let refresh_dispatch = ctx.dispatch().clone();
         let root = ctx.workspace().active_root().clone();
-        let widget_handle = ctx.window_ops().set_main_focus::<FinderMode>(FinderWidget::new(
+        let finder_widget = FinderWidget::new(
             origin_window_id,
             Vec::new(),
             root,
             refresh_dispatch,
-        ));
+            Arc::clone(ctx.runtime()),
+        );
+
+        let widget_handle = ctx.window_ops().set_main_focus::<FinderMode>(finder_widget);
         ctx.window_ops().set_focus(widget_handle)?;
         ctx.window_ops()
             .on::<FinderRefresh>()

@@ -183,7 +183,9 @@ pub fn merge_toml_values(left: toml::Value, right: toml::Value, merge_depth: usi
     use toml::Value;
 
     fn get_name(v: &Value) -> Option<&str> {
-        v.get("name").and_then(Value::as_str)
+        v.get("language_id")
+            .and_then(Value::as_str)
+            .or_else(|| v.get("name").and_then(Value::as_str))
     }
 
     match (left, right) {

@@ -8,6 +8,7 @@ use std::time::SystemTime;
 
 use ahash::AHashSet;
 use encoding_rs as encoding;
+use memchr::memchr;
 use memchr::memchr_iter;
 use ropey::Rope;
 use ropey::RopeBuilder;
@@ -47,6 +48,13 @@ pub enum BufferBuilderError {
         #[snafu(implicit)]
         location: snafu::Location,
         url: Url,
+    },
+
+    #[snafu(display("Refusing to open binary file: {path:?}"))]
+    BinaryFile {
+        #[snafu(implicit)]
+        location: snafu::Location,
+        path: PathBuf,
     },
 }
 
@@ -88,6 +96,7 @@ pub struct UnsetSource;
 pub struct FileSource {
     path: PathBuf,
     load: FileLoad,
+    max_bytes: Option<usize>,
 }
 
 pub struct MemorySource {
@@ -110,7 +119,7 @@ impl<'a> BufferBuilder<'a, UnsetSource> {
         BufferBuilder {
             loader: self.loader,
             tags: self.tags,
-            source: FileSource { path, load: FileLoad::Complete },
+            source: FileSource { path, load: FileLoad::Complete, max_bytes: None },
         }
     }
 
@@ -149,6 +158,11 @@ impl<'a> BufferBuilder<'a, FileSource> {
         self
     }
 
+    pub fn with_max_bytes(mut self, max_bytes: usize) -> Self {
+        self.source.max_bytes = Some(max_bytes);
+        self
+    }
+
     pub fn build(self) -> Result<Buffer, BufferBuilderError> {
         let id: BufferId = rand::random();
         let path = self.source.path;
@@ -160,23 +174,28 @@ impl<'a> BufferBuilder<'a, FileSource> {
         }
 
         let mut file_load = self.source.load;
+        let max_bytes = self.source.max_bytes;
         let (exists, rope, encoding, has_bom) = match fs::File::open(&path) {
             Ok(mut file) => {
-                let (rope, info, truncated) = match &mut file_load {
+                let (rope, info, truncated, binary) = match &mut file_load {
                     FileLoad::Complete | FileLoad::Streaming { .. } => {
                         let (rope, info) = from_reader(&mut file, None)
                             .with_context(|_| ReadingFileSnafu { path: path.clone() })?;
-                        (rope, info, false)
+                        (rope, info, false, false)
                     }
                     FileLoad::Partial { line_range, truncated } => {
-                        let (rope, info, did_truncate) =
-                            from_reader_line_range(&mut file, None, line_range)
+                        let (rope, info, did_truncate, binary) =
+                            from_reader_line_range(&mut file, None, line_range, max_bytes)
                                 .with_context(|_| ReadingFileSnafu { path: path.clone() })?;
+                        if binary {
+                            return BinaryFileSnafu { path: path.clone() }.fail();
+                        }
                         *truncated = did_truncate;
-                        (rope, info, did_truncate)
+                        (rope, info, did_truncate, binary)
                     }
                 };
                 let _ = truncated;
+                let _ = binary;
                 (true, rope, info.encoding, info.has_bom)
             }
             Err(e) => {
@@ -350,8 +369,10 @@ fn read_and_detect_encoding<R: Read + ?Sized>(
     reader: &mut R,
     encoding_override: Option<&'static encoding::Encoding>,
     buf: &mut [u8],
+    max_bytes: Option<usize>,
 ) -> Result<(EncodingInfo, encoding::Decoder, usize), io::Error> {
-    let read = reader.read(buf)?;
+    let read_limit = max_bytes.map(|limit| limit.min(buf.len())).unwrap_or(buf.len());
+    let read = reader.read(&mut buf[..read_limit])?;
     let is_empty = read == 0;
     let (encoding, has_bom) = encoding_override
         .map(|enc| (enc, false))
@@ -375,7 +396,8 @@ fn from_reader<R: Read + ?Sized>(
     let mut buf_out = [0u8; BUF_SIZE];
     let mut builder = RopeBuilder::new();
 
-    let (info, mut decoder, read) = read_and_detect_encoding(reader, encoding_override, &mut buf)?;
+    let (info, mut decoder, read) =
+        read_and_detect_encoding(reader, encoding_override, &mut buf, None)?;
     let mut slice = &buf[..read];
     let mut is_empty = read == 0;
 
@@ -419,21 +441,28 @@ fn from_reader<R: Read + ?Sized>(
 }
 
 /// Decodes a stream of bytes into UTF-8, returning only the requested line range.
-/// The returned bool indicates whether decoding stopped early because the end line was reached.
+/// The returned bool indicates whether decoding stopped early because the end line or byte limit
+/// was reached.
 fn from_reader_line_range<R: Read + ?Sized>(
     reader: &mut R,
     encoding_override: Option<&'static encoding::Encoding>,
     line_range: &Range<usize>,
-) -> Result<(Rope, EncodingInfo, bool), io::Error> {
+    max_bytes: Option<usize>,
+) -> Result<(Rope, EncodingInfo, bool, bool), io::Error> {
     let mut buf = [0u8; BUF_SIZE];
     let mut buf_out = [0u8; BUF_SIZE];
     let mut builder = RopeBuilder::new();
 
-    let (info, mut decoder, read) = read_and_detect_encoding(reader, encoding_override, &mut buf)?;
+    let (info, mut decoder, read) =
+        read_and_detect_encoding(reader, encoding_override, &mut buf, max_bytes)?;
+    if memchr(0, &buf[..read]).is_some() {
+        return Ok((Rope::new(), info, false, true));
+    }
     let mut slice = &buf[..read];
     let mut is_empty = read == 0;
     let mut current_line = 0usize;
     let mut truncated = false;
+    let mut remaining = max_bytes.map(|limit| limit.saturating_sub(read));
 
     let buf_str = unsafe { std::str::from_utf8_unchecked_mut(&mut buf_out[..]) };
     let mut total_written = 0usize;
@@ -488,12 +517,33 @@ fn from_reader_line_range<R: Read + ?Sized>(
             total_written = 0;
         }
 
-        let read = reader.read(&mut buf)?;
+        if let Some(0) = remaining {
+            let mut probe = [0u8; 1];
+            match reader.read(&mut probe) {
+                Ok(0) => {}
+                Ok(_) | Err(_) => truncated = true,
+            }
+            break;
+        }
+
+        let read = match remaining {
+            Some(limit) => {
+                let read_len = buf.len().min(limit);
+                reader.read(&mut buf[..read_len])?
+            }
+            None => reader.read(&mut buf)?,
+        };
+        if let Some(limit) = remaining.as_mut() {
+            *limit = limit.saturating_sub(read);
+        }
+        if memchr(0, &buf[..read]).is_some() {
+            return Ok((Rope::new(), info, false, true));
+        }
         slice = &buf[..read];
         is_empty = read == 0;
     }
 
-    Ok((builder.finish(), info, truncated))
+    Ok((builder.finish(), info, truncated, false))
 }
 
 /// Appends the portion of a decoded segment that falls within the requested line range.
@@ -528,11 +578,16 @@ fn append_line_range_segment(
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
     use std::sync::Arc;
 
     use ropey::Rope;
+    use tempfile::NamedTempFile;
 
     use super::Buffer;
+    use super::BufferBuilderError;
+    use super::BufferSource;
+    use super::FileLoad;
     use crate::buffer::store::BufferStore;
 
     #[test]
@@ -549,5 +604,85 @@ mod tests {
 
         drop(handle);
         assert!(!store.contains(id));
+    }
+
+    #[test]
+    fn file_builder_line_range_extracts_slice() {
+        let mut file = NamedTempFile::new().expect("temp file");
+        write!(file, "line0\nline1\nline2\nline3\n").expect("write temp file");
+        let path = file.path().to_path_buf();
+
+        let buffer = Buffer::builder()
+            .from_file(path)
+            .with_line_range(1..3)
+            .build()
+            .expect("line range build");
+
+        assert_eq!(buffer.rope.to_string(), "line1\nline2\n");
+        match buffer.source {
+            BufferSource::File { load: FileLoad::Partial { line_range, truncated }, .. } => {
+                assert_eq!(line_range, 1..3);
+                assert!(truncated);
+            }
+            _ => panic!("expected file partial load"),
+        }
+    }
+
+    #[test]
+    fn file_builder_line_range_not_truncated_for_short_file() {
+        let mut file = NamedTempFile::new().expect("temp file");
+        write!(file, "line0\nline1\n").expect("write temp file");
+        let path = file.path().to_path_buf();
+
+        let buffer = Buffer::builder()
+            .from_file(path)
+            .with_line_range(0..10)
+            .build()
+            .expect("line range build");
+
+        assert_eq!(buffer.rope.to_string(), "line0\nline1\n");
+        match buffer.source {
+            BufferSource::File { load: FileLoad::Partial { truncated, .. }, .. } => {
+                assert!(!truncated);
+            }
+            _ => panic!("expected file partial load"),
+        }
+    }
+
+    #[test]
+    fn file_builder_max_bytes_truncates() {
+        let mut file = NamedTempFile::new().expect("temp file");
+        write!(file, "abcdefghijklmnopqrstuvwxyz").expect("write temp file");
+        let path = file.path().to_path_buf();
+
+        let buffer = Buffer::builder()
+            .from_file(path)
+            .with_line_range(0..100)
+            .with_max_bytes(8)
+            .build()
+            .expect("max bytes build");
+
+        assert!(buffer.rope.len_bytes() <= 8);
+        match buffer.source {
+            BufferSource::File { load: FileLoad::Partial { truncated, .. }, .. } => {
+                assert!(truncated);
+            }
+            _ => panic!("expected file partial load"),
+        }
+    }
+
+    #[test]
+    fn file_builder_detects_binary() {
+        let mut file = NamedTempFile::new().expect("temp file");
+        file.write_all(b"hello\0world").expect("write temp file");
+        let path = file.path().to_path_buf();
+
+        let err =
+            Buffer::builder().from_file(path).with_line_range(0..10).with_max_bytes(64).build();
+
+        match err {
+            Err(BufferBuilderError::BinaryFile { .. }) => {}
+            _ => panic!("expected binary file error"),
+        }
     }
 }
