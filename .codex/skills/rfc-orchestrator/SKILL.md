@@ -47,7 +47,7 @@ This is the default skill to create and finalize RFCs correctly.
   - no unresolved placeholders
   - no unresolved open questions
   - development-principles mini questionnaire is complete
-  - author attestation checkbox is checked
+  - author attestation checkbox is confirmed by the human author (user)
   - RFC is review-ready (`status: in_review`)
 
 ### 4. Adversarial review
@@ -74,6 +74,7 @@ This is the default skill to create and finalize RFCs correctly.
 - `DEFER` keeps RFC in `in_review`.
 - `REJECT` sets RFC to `rejected`.
 - `ACCEPT` sets RFC to `accepted`.
+- The agent must not self-check author-attestation checkboxes; only the human author can attest.
 
 ## Output Contract
 

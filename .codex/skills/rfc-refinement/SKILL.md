@@ -29,7 +29,7 @@ An RFC is review-ready only when all are true:
 - Invariants, testing plan, and risks are specific and verifiable.
 - `# Development Principles Alignment` references `docs/development-principles.md`.
 - The development-principles mini questionnaire is complete with one short sentence for each principle (1-5).
-- The development-principles checkbox is checked by the author:
+- The development-principles checkbox is checked by the human author (user), not by the agent:
   - `- [x] I reviewed the development principles and verified this RFC aligns with them.`
 
 ## Writing Specification
@@ -76,6 +76,8 @@ Question style:
 - Present concrete options when possible.
 - If content is review-ready but the author-attestation checkbox is not checked, ask the user
   to review and check it before setting `status: in_review`.
+- The agent must never check or toggle the author-attestation checkbox unless the user explicitly
+  instructs it to do so in that turn.
 
 ### 5. Apply final edits
 
@@ -84,7 +86,8 @@ Question style:
 - Ensure `# Open Questions` has no unresolved items (or is `None`).
 - Ensure the development-principles mini questionnaire includes one short sentence for each
   principle and is aligned with `docs/development-principles.md`.
-- If review-ready, set RFC frontmatter `status` to `in_review`.
+- Set RFC frontmatter `status` to `in_review` only after the user confirms they reviewed the
+  principles and wants the attestation treated as complete.
 
 ### 6. Report result
 
