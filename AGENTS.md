@@ -7,13 +7,20 @@
 
 # Overview
 
-This is a brand-new early-stage text-editor. 
+This is a brand-new early-stage text-editor. There are no users. All plugins, etc... are in this repo.
 
-Every decision we make will have massive impacts. Before writing any line of code we must ask ourselves:
-1. Is this the most correct way to achieve our goal?
-2. Are we building a robust platform for future work or will we regret our decision here later?
+Every decision we make will have massive impacts. Before writing any line of code we must ensure we follow our development principals:
 
-We DO NOT CARE about backwards compatability. All code exists in this repo with the only implementations being the `example_config` and `plugins`.
+1. Design for the ideal future state.
+   Do not preserve known-bad patterns; optimize for the architecture Keydo should become.
+2. Prioritize clean, maintainable design over backward compatibility.
+   In this phase, pay down design debt immediately instead of encoding it into stable interfaces.
+3. Default to generic, composable extension points.
+   Avoid one-off paths for specific widgets or plugins; build reusable primitives and plugin seams.
+4. Treat developer experience as a core requirement.
+   Keep APIs, events, and contracts explicit, consistent, and predictable across core and plugin surfaces.
+5. Make constraints and evolution paths explicit.
+   Document non-negotiable guarantees, where they are enforced, failure behavior, and how the design can evolve safely.
 
 # Repository Guidelines
 
