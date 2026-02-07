@@ -1,6 +1,7 @@
 use std::any::TypeId;
 
 use crate::buffer::store::BufferHandle;
+use crate::mode::ModeId;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::FloatingFocusEntry;
 use crate::tui::widget::FloatingRenderEntry;
@@ -44,6 +45,20 @@ pub enum WindowCommand {
     },
     SetFocus {
         focus_id: FocusId,
+    },
+    PushMode {
+        focus_id: FocusId,
+        widget_type: TypeId,
+        mode: ModeId,
+    },
+    SetMode {
+        focus_id: FocusId,
+        widget_type: TypeId,
+        mode: ModeId,
+    },
+    PopMode {
+        focus_id: FocusId,
+        widget_type: TypeId,
     },
     RegisterListener {
         event_type: TypeId,

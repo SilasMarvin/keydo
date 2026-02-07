@@ -1,7 +1,7 @@
 ---
 id: 0001
 title: "Plugin-Driven Widget Mode Transitions"
-status: draft
+status: accepted
 date: 2026-02-07
 reviewers: []
 ---
@@ -160,3 +160,5 @@ None.
 # Decision Log
 
 - 2026-02-07: RFC created and submitted for review.
+- 2026-02-07: Decision `ACCEPT`. ADR: `docs/adrs/0001-plugin-widget-mode-transitions-adr.md`.
+  Implementation is authorized to proceed.

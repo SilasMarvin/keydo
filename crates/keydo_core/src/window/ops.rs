@@ -2,11 +2,14 @@ use std::any::TypeId;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+use snafu::location;
+
 use crate::buffer::store::BufferHandle;
 use crate::buffer::store::BufferStore;
 use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
 use crate::event::KeydoEvent;
+use crate::mode::ModeId;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::Floatable;
 use crate::tui::widget::FloatingFocusEntry;
@@ -70,6 +73,23 @@ pub trait WindowOps: Sized {
     fn remove_widget(&mut self, widget_id: WidgetId);
 
     fn set_focus<W: Focusable>(&mut self, handle: FocusHandle<W>) -> Result<(), WindowError>;
+
+    fn push_mode<W: Focusable>(
+        &mut self,
+        handle: FocusHandle<W>,
+        mode: ModeId,
+    ) -> Result<(), WindowError>;
+
+    fn set_mode<W: Focusable>(
+        &mut self,
+        handle: FocusHandle<W>,
+        mode: ModeId,
+    ) -> Result<(), WindowError>;
+
+    fn pop_mode<W: Focusable>(
+        &mut self,
+        handle: FocusHandle<W>,
+    ) -> Result<Option<ModeId>, WindowError>;
 
     fn set_active_buffer(&mut self, handle: BufferHandle);
 
@@ -202,6 +222,29 @@ impl WindowOps for ImmediateWindowOps<'_> {
 
     fn set_focus<W: Focusable>(&mut self, handle: FocusHandle<W>) -> Result<(), WindowError> {
         self.window.set_focus(handle)
+    }
+
+    fn push_mode<W: Focusable>(
+        &mut self,
+        handle: FocusHandle<W>,
+        mode: ModeId,
+    ) -> Result<(), WindowError> {
+        self.window.push_mode(handle, mode)
+    }
+
+    fn set_mode<W: Focusable>(
+        &mut self,
+        handle: FocusHandle<W>,
+        mode: ModeId,
+    ) -> Result<(), WindowError> {
+        self.window.set_mode(handle, mode)
+    }
+
+    fn pop_mode<W: Focusable>(
+        &mut self,
+        handle: FocusHandle<W>,
+    ) -> Result<Option<ModeId>, WindowError> {
+        self.window.pop_mode(handle)
     }
 
     fn set_active_buffer(&mut self, handle: BufferHandle) {
@@ -351,6 +394,78 @@ impl WindowOps for StagedWindowOps<'_> {
             ActiveWidget { id: focus_id, widget_type: TypeId::of::<W>(), mode };
         self.commands.push(WindowCommand::SetFocus { focus_id: handle.id() });
         Ok(())
+    }
+
+    fn push_mode<W: Focusable>(
+        &mut self,
+        handle: FocusHandle<W>,
+        mode: ModeId,
+    ) -> Result<(), WindowError> {
+        let focus_id = handle.id();
+        let expected = handle.widget_type_id();
+        let Some(metadata) = crate::mode::mode_registry().get(mode) else {
+            return Err(WindowError::UnknownModeId { location: location!(), mode });
+        };
+        if metadata.widget_type != expected {
+            return Err(WindowError::IncompatibleModeWidget {
+                location: location!(),
+                mode,
+                expected_widget: expected,
+                actual_widget: metadata.widget_type,
+            });
+        }
+        if !self.snapshot.push_mode(focus_id, mode) {
+            return Err(WindowError::MissingFocusWidget {
+                location: location!(),
+                widget_id: focus_id.widget_id(),
+            });
+        }
+        self.commands.push(WindowCommand::PushMode { focus_id, widget_type: expected, mode });
+        Ok(())
+    }
+
+    fn set_mode<W: Focusable>(
+        &mut self,
+        handle: FocusHandle<W>,
+        mode: ModeId,
+    ) -> Result<(), WindowError> {
+        let focus_id = handle.id();
+        let expected = handle.widget_type_id();
+        let Some(metadata) = crate::mode::mode_registry().get(mode) else {
+            return Err(WindowError::UnknownModeId { location: location!(), mode });
+        };
+        if metadata.widget_type != expected {
+            return Err(WindowError::IncompatibleModeWidget {
+                location: location!(),
+                mode,
+                expected_widget: expected,
+                actual_widget: metadata.widget_type,
+            });
+        }
+        if !self.snapshot.set_mode(focus_id, mode) {
+            return Err(WindowError::MissingFocusWidget {
+                location: location!(),
+                widget_id: focus_id.widget_id(),
+            });
+        }
+        self.commands.push(WindowCommand::SetMode { focus_id, widget_type: expected, mode });
+        Ok(())
+    }
+
+    fn pop_mode<W: Focusable>(
+        &mut self,
+        handle: FocusHandle<W>,
+    ) -> Result<Option<ModeId>, WindowError> {
+        let focus_id = handle.id();
+        let expected = handle.widget_type_id();
+        let Some(popped) = self.snapshot.pop_mode(focus_id) else {
+            return Err(WindowError::MissingFocusWidget {
+                location: location!(),
+                widget_id: focus_id.widget_id(),
+            });
+        };
+        self.commands.push(WindowCommand::PopMode { focus_id, widget_type: expected });
+        Ok(popped)
     }
 
     fn set_active_buffer(&mut self, handle: BufferHandle) {

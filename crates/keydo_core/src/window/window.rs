@@ -32,6 +32,7 @@ use crate::dispatch::DispatchSink;
 use crate::event::Event;
 use crate::event::KeydoEvent;
 use crate::mode::ModeId;
+use crate::mode::mode_registry;
 use crate::runtime::GlobalRuntime;
 use crate::server::ServerSnapshot;
 use crate::term::InputResult;
@@ -108,6 +109,24 @@ pub enum WindowError {
         actual: TypeId,
     },
 
+    #[snafu(display("Unknown mode id {mode}"))]
+    UnknownModeId {
+        #[snafu(implicit)]
+        location: Location,
+        mode: ModeId,
+    },
+
+    #[snafu(display(
+        "Mode {mode} is registered for widget type {actual_widget:?}, expected {expected_widget:?}"
+    ))]
+    IncompatibleModeWidget {
+        #[snafu(implicit)]
+        location: Location,
+        mode: ModeId,
+        expected_widget: TypeId,
+        actual_widget: TypeId,
+    },
+
     #[snafu(display("Widget {widget_id:?} not found for pushing mode {mode}"))]
     MissingWidgetForMode {
         #[snafu(implicit)]
@@ -125,6 +144,13 @@ pub enum WindowCommandError {
         #[snafu(implicit)]
         location: Location,
         buffer_id: BufferId,
+        source: WindowError,
+    },
+
+    #[snafu(display("Failed to apply mode transition"))]
+    ModeTransition {
+        #[snafu(implicit)]
+        location: Location,
         source: WindowError,
     },
 }
@@ -438,6 +464,39 @@ impl Window {
                 WindowCommand::SetFocus { focus_id } => {
                     let _ = self.set_focus_existing(focus_id);
                 }
+                WindowCommand::PushMode { focus_id, widget_type, mode } => {
+                    if let Err(err) = self.push_mode_for(focus_id, widget_type, mode) {
+                        tracing::error!("Failed to push mode: {err:#}");
+                        if error.is_none() {
+                            error = Some(WindowCommandError::ModeTransition {
+                                location: location!(),
+                                source: err,
+                            });
+                        }
+                    }
+                }
+                WindowCommand::SetMode { focus_id, widget_type, mode } => {
+                    if let Err(err) = self.set_mode_for(focus_id, widget_type, mode) {
+                        tracing::error!("Failed to set mode: {err:#}");
+                        if error.is_none() {
+                            error = Some(WindowCommandError::ModeTransition {
+                                location: location!(),
+                                source: err,
+                            });
+                        }
+                    }
+                }
+                WindowCommand::PopMode { focus_id, widget_type } => {
+                    if let Err(err) = self.pop_mode_for(focus_id, widget_type) {
+                        tracing::error!("Failed to pop mode: {err:#}");
+                        if error.is_none() {
+                            error = Some(WindowCommandError::ModeTransition {
+                                location: location!(),
+                                source: err,
+                            });
+                        }
+                    }
+                }
                 WindowCommand::RegisterListener {
                     event_type,
                     widget_id,
@@ -736,26 +795,118 @@ impl Window {
         Ok(())
     }
 
-    pub fn push_mode<M: crate::mode::Mode>(
+    pub fn push_mode<W: Focusable>(
+        &mut self,
+        handle: FocusHandle<W>,
+        mode: ModeId,
+    ) -> Result<(), WindowError> {
+        self.push_mode_for(handle.id(), handle.widget_type_id(), mode)
+    }
+
+    pub fn set_mode<W: Focusable>(
+        &mut self,
+        handle: FocusHandle<W>,
+        mode: ModeId,
+    ) -> Result<(), WindowError> {
+        self.set_mode_for(handle.id(), handle.widget_type_id(), mode)
+    }
+
+    pub fn pop_mode<W: Focusable>(
+        &mut self,
+        handle: FocusHandle<W>,
+    ) -> Result<Option<ModeId>, WindowError> {
+        self.pop_mode_for(handle.id(), handle.widget_type_id())
+    }
+
+    pub fn push_mode_typed<M: crate::mode::Mode>(
         &mut self,
         handle: FocusHandle<M::Widget>,
     ) -> Result<(), WindowError> {
-        let widget_id = handle.id();
-        let Some(mut entry) = self.get_focus_entry_mut(widget_id) else {
-            return MissingWidgetForModeSnafu { widget_id: widget_id.widget_id(), mode: M::ID }
-                .fail();
+        self.push_mode(handle, ModeId::new(M::ID))
+    }
+
+    fn push_mode_for(
+        &mut self,
+        focus_id: FocusId,
+        expected: TypeId,
+        mode: ModeId,
+    ) -> Result<(), WindowError> {
+        self.validate_mode_for_widget(mode, expected)?;
+        let Some(mut entry) = self.get_focus_entry_mut(focus_id) else {
+            return MissingFocusWidgetSnafu { widget_id: focus_id.widget_id() }.fail();
         };
-        let expected = std::any::TypeId::of::<M::Widget>();
         ensure!(
             entry.widget_type() == expected,
             WrongWidgetTypeSnafu {
-                widget_id: widget_id.widget_id(),
-                mode: M::ID,
+                widget_id: focus_id.widget_id(),
+                mode: "push_mode",
                 expected,
                 actual: entry.widget_type()
             }
         );
-        entry.modes_mut().push(ModeId::new(M::ID));
+        entry.modes_mut().push(mode);
+        Ok(())
+    }
+
+    fn set_mode_for(
+        &mut self,
+        focus_id: FocusId,
+        expected: TypeId,
+        mode: ModeId,
+    ) -> Result<(), WindowError> {
+        self.validate_mode_for_widget(mode, expected)?;
+        let Some(mut entry) = self.get_focus_entry_mut(focus_id) else {
+            return MissingFocusWidgetSnafu { widget_id: focus_id.widget_id() }.fail();
+        };
+        ensure!(
+            entry.widget_type() == expected,
+            WrongWidgetTypeSnafu {
+                widget_id: focus_id.widget_id(),
+                mode: "set_mode",
+                expected,
+                actual: entry.widget_type()
+            }
+        );
+        entry.modes_mut().set(mode);
+        Ok(())
+    }
+
+    fn pop_mode_for(
+        &mut self,
+        focus_id: FocusId,
+        expected: TypeId,
+    ) -> Result<Option<ModeId>, WindowError> {
+        let Some(mut entry) = self.get_focus_entry_mut(focus_id) else {
+            return MissingFocusWidgetSnafu { widget_id: focus_id.widget_id() }.fail();
+        };
+        ensure!(
+            entry.widget_type() == expected,
+            WrongWidgetTypeSnafu {
+                widget_id: focus_id.widget_id(),
+                mode: "pop_mode",
+                expected,
+                actual: entry.widget_type()
+            }
+        );
+        Ok(entry.modes_mut().pop())
+    }
+
+    fn validate_mode_for_widget(
+        &self,
+        mode: ModeId,
+        widget_type: TypeId,
+    ) -> Result<(), WindowError> {
+        let Some(metadata) = mode_registry().get(mode) else {
+            return UnknownModeIdSnafu { mode }.fail();
+        };
+        ensure!(
+            metadata.widget_type == widget_type,
+            IncompatibleModeWidgetSnafu {
+                mode,
+                expected_widget: widget_type,
+                actual_widget: metadata.widget_type
+            }
+        );
         Ok(())
     }
 
@@ -921,5 +1072,112 @@ fn map_terminal_input(event: &crossterm::event::Event) -> Option<TerminalInput> 
         crossterm::event::Event::Mouse(m) => Some(TerminalInput::Mouse(*m)),
         crossterm::event::Event::Paste(data) => Some(TerminalInput::Paste(data.clone())),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+
+    use super::*;
+    use crate::dispatch::DispatchMessage;
+    use crate::dispatch::DispatchSink;
+    use crate::mode::register_mode;
+    use crate::tui::widget::RenderContext;
+    use crate::tui::widget::Renderable;
+    use crate::tui::widget::splash::SPLASH_MODE_ID;
+    use crate::tui::widget::splash::SplashBuilder;
+    use crate::tui::widget::splash::SplashWidget;
+
+    const SPLASH_ALT_MODE_ID: &str = "test.window.splash.alt";
+    const OTHER_WIDGET_MODE_ID: &str = "test.window.other.mode";
+
+    struct SplashAltMode;
+    register_mode! {
+        SplashAltMode {
+            const ID: &'static str = SPLASH_ALT_MODE_ID;
+            const TITLE: &'static str = "Splash Alt";
+            const DESCRIPTION: &'static str = "Alternate splash mode for window tests.";
+            type Widget = SplashWidget;
+        }
+    }
+
+    struct OtherWidget;
+
+    impl Renderable for OtherWidget {
+        fn render(&mut self, _area: Rect, _buf: &mut Buffer, _ctx: &RenderContext) {}
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    impl Focusable for OtherWidget {}
+
+    struct OtherWidgetMode;
+    register_mode! {
+        OtherWidgetMode {
+            const ID: &'static str = OTHER_WIDGET_MODE_ID;
+            const TITLE: &'static str = "Other";
+            const DESCRIPTION: &'static str = "Mode tied to a different widget type.";
+            type Widget = OtherWidget;
+        }
+    }
+
+    struct NoopDispatchSink;
+
+    impl DispatchSink for NoopDispatchSink {
+        fn dispatch(&self, _window_id: WindowId, _message: DispatchMessage) {}
+    }
+
+    fn make_window() -> Window {
+        Window::new(
+            100,
+            40,
+            SplashBuilder::new().build_entry(),
+            Arc::new(NoopDispatchSink),
+            None,
+            None,
+        )
+    }
+
+    #[test]
+    fn push_and_pop_mode_updates_active_mode() {
+        let mut window = make_window();
+        let handle = FocusHandle::<SplashWidget>::new(window.main_focus_id());
+
+        assert_eq!(window.get_active_mode(), ModeId::new(SPLASH_MODE_ID));
+        window.push_mode(handle, ModeId::new(SPLASH_ALT_MODE_ID)).unwrap();
+        assert_eq!(window.get_active_mode(), ModeId::new(SPLASH_ALT_MODE_ID));
+
+        let popped = window.pop_mode(handle).unwrap();
+        assert_eq!(popped, Some(ModeId::new(SPLASH_ALT_MODE_ID)));
+        assert_eq!(window.get_active_mode(), ModeId::new(SPLASH_MODE_ID));
+    }
+
+    #[test]
+    fn pop_mode_at_base_returns_none() {
+        let mut window = make_window();
+        let handle = FocusHandle::<SplashWidget>::new(window.main_focus_id());
+
+        let popped = window.pop_mode(handle).unwrap();
+        assert_eq!(popped, None);
+        assert_eq!(window.get_active_mode(), ModeId::new(SPLASH_MODE_ID));
+    }
+
+    #[test]
+    fn push_mode_rejects_incompatible_mode() {
+        let mut window = make_window();
+        let handle = FocusHandle::<SplashWidget>::new(window.main_focus_id());
+
+        let err = window.push_mode(handle, ModeId::new(OTHER_WIDGET_MODE_ID)).unwrap_err();
+        assert!(matches!(err, WindowError::IncompatibleModeWidget { .. }));
     }
 }

@@ -1,3 +1,4 @@
+use std::any::TypeId;
 use std::sync::OnceLock;
 
 use ahash::AHashMap;
@@ -63,6 +64,7 @@ pub struct ModeMetadata {
     pub id: ModeId,
     pub title: &'static str,
     pub description: &'static str,
+    pub widget_type: TypeId,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -77,6 +79,7 @@ impl ModeRegistration {
                 id: ModeId::new(M::ID),
                 title: M::TITLE,
                 description: M::DESCRIPTION,
+                widget_type: TypeId::of::<M::Widget>(),
             },
         }
     }
