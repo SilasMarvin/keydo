@@ -78,7 +78,7 @@ impl CommandExt for Command {
         ctx: &mut C,
     ) -> Result<&mut Self, CommandError> {
         let server_id = ctx.server_id();
-        let window_id = ctx.window().window_id;
+        let window_id = ctx.window().id;
         let origin_window_id = ctx.window().origin.window_id;
         let log_path = &ctx.server().logging.path;
         let log_path_str = os_to_string(log_path.as_os_str(), "KEYDO_LOG_PATH")?;

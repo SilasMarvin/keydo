@@ -35,7 +35,7 @@ fn close_window(
     params: &ParsedActionParams<CloseWindowArgs>,
     ctx: &mut PluginExecutionContext,
 ) -> PluginResult {
-    let window_id = params.params.window_id.unwrap_or(ctx.window().window_id);
+    let window_id = params.params.window_id.unwrap_or(ctx.window().id);
     ctx.dispatch().dispatch_server_action(ServerAction::CloseWindow { id: window_id });
     Ok(())
 }
