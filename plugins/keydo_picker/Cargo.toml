@@ -1,0 +1,9 @@
+[package]
+name = "keydo_picker"
+edition = "2024"
+version = "0.0.1"
+
+[dependencies]
+keydo_core = { path = "../../crates/keydo_core" }
+nucleo = "0.5.0"
+unicode-width = "0.2.0"

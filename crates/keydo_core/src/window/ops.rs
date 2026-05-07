@@ -547,6 +547,20 @@ impl<'ops, O: WindowOps, E: KeydoEvent> WindowEventBinder<'ops, O, E> {
             _marker: PhantomData,
         }
     }
+
+    /// Wire an event listener for a widget by its raw widget ID.
+    /// Use this when you have a `WidgetId` (u64) rather than a `FocusHandle<W>`.
+    pub fn target_focus_raw<W: Focusable>(
+        self,
+        widget_id: u64,
+    ) -> WindowEventBinderWithTarget<'ops, O, E, W> {
+        WindowEventBinderWithTarget {
+            ops: self.ops,
+            widget_id,
+            widget_type: TypeId::of::<W>(),
+            _marker: PhantomData,
+        }
+    }
 }
 
 pub struct WindowEventBinderWithTarget<'ops, O: WindowOps, E: KeydoEvent, W: Send + Sync + 'static>

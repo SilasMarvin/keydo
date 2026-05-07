@@ -1,0 +1,268 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use anyhow::Context as _;
+use keydo_core::action::ActionRequest;
+use keydo_core::action::KeydoAction;
+use keydo_core::action::WidgetTarget;
+use keydo_core::command::CommandExt;
+use keydo_core::command::LaunchMode;
+use keydo_core::context::ExecutionContext;
+use keydo_core::mode::register_mode;
+use keydo_core::notification::{Notification, UserNotification};
+use keydo_core::plugin::Plugin;
+use keydo_core::plugin::PluginRegistrar;
+use keydo_core::plugin::PluginResult;
+use keydo_core::plugin::context::PluginExecutionContext;
+use keydo_core::register_action;
+use keydo_core::register_widget_action_in;
+use keydo_core::window::WindowOps;
+use keydo_core_actions::OpenFile;
+use keydo_core_actions::OpenFileArgs;
+use keydo_picker::AcceptCallback;
+use keydo_picker::ColumnSpec;
+use keydo_picker::PickerConfig;
+use keydo_picker::PickerItem;
+use keydo_picker::PickerRow;
+use keydo_picker::PickerWidget;
+use keydo_picker::PreviewSource;
+use keydo_picker::QueryChangeCallback;
+
+use grep::regex::RegexMatcher;
+use grep::searcher::SearcherBuilder;
+use grep_searcher::sinks::UTF8;
+use ignore::WalkBuilder;
+
+// ── GrepItem ────────────────────────────────────────────────────────────────
+
+#[derive(Clone)]
+pub struct GrepItem {
+    path: PathBuf,
+    line_num: u64,
+    line_text: String,
+}
+
+impl PickerItem for GrepItem {
+    fn filter_text(&self) -> String {
+        format!("{}:{}", self.path.display(), self.line_text)
+    }
+
+    fn render_row(&self) -> PickerRow {
+        PickerRow::new()
+            .cell(self.path.display().to_string())
+            .cell(self.line_num.to_string())
+            .cell(&self.line_text)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+// ── Mode ────────────────────────────────────────────────────────────────────
+
+pub struct GrepPickerMode;
+
+register_mode! {
+     GrepPickerMode {
+        const ID: &'static str = "keydo_picker.grep";
+        const TITLE: &'static str = "Live Grep";
+        const DESCRIPTION: &'static str = "Live grep picker modal context.";
+        type Widget = PickerWidget<GrepItem>;
+    }
+}
+
+// ── Actions ─────────────────────────────────────────────────────────────────
+
+pub struct OpenLiveGrep;
+impl KeydoAction for OpenLiveGrep {
+    const ID: &'static str = "keydo_live_grep.open";
+    const TITLE: &'static str = "Open Live Grep";
+    const DESCRIPTION: &'static str = "Open the live grep picker in a floating pane.";
+    const CATEGORY: &'static str = "Live Grep";
+    type Params = ();
+    type Target = keydo_core::action::PluginTarget<LiveGrepPlugin>;
+}
+register_action!(OpenLiveGrep, LiveGrepPlugin::open);
+
+pub struct ShowLiveGrep;
+impl KeydoAction for ShowLiveGrep {
+    const ID: &'static str = "keydo_live_grep.show";
+    const TITLE: &'static str = "Show Live Grep";
+    const DESCRIPTION: &'static str = "Show the live grep picker in the current window.";
+    const CATEGORY: &'static str = "Live Grep";
+    const SEARCHABLE: bool = false;
+    type Params = ();
+    type Target = keydo_core::action::PluginTarget<LiveGrepPlugin>;
+}
+register_action!(ShowLiveGrep, LiveGrepPlugin::show);
+
+pub struct GrepAccept;
+impl KeydoAction for GrepAccept {
+    const ID: &'static str = "keydo_live_grep.accept";
+    const TITLE: &'static str = "Accept Grep Match";
+    const DESCRIPTION: &'static str = "Accept the selected grep match.";
+    const CATEGORY: &'static str = "Live Grep";
+    const SEARCHABLE: bool = false;
+    type Params = ();
+    type Target = WidgetTarget<PickerWidget<GrepItem>>;
+}
+register_widget_action_in!(GrepAccept, GrepPickerMode, PickerWidget::<GrepItem>::accept);
+
+pub struct GrepCancel;
+impl KeydoAction for GrepCancel {
+    const ID: &'static str = "keydo_live_grep.cancel";
+    const TITLE: &'static str = "Cancel Grep";
+    const DESCRIPTION: &'static str = "Cancel the picker.";
+    const CATEGORY: &'static str = "Live Grep";
+    const SEARCHABLE: bool = false;
+    type Params = ();
+    type Target = WidgetTarget<PickerWidget<GrepItem>>;
+}
+register_widget_action_in!(GrepCancel, GrepPickerMode, PickerWidget::<GrepItem>::cancel);
+
+pub struct GrepNext;
+impl KeydoAction for GrepNext {
+    const ID: &'static str = "keydo_live_grep.next";
+    const TITLE: &'static str = "Next Grep Match";
+    const DESCRIPTION: &'static str = "Move to next match.";
+    const CATEGORY: &'static str = "Live Grep";
+    const SEARCHABLE: bool = false;
+    type Params = ();
+    type Target = WidgetTarget<PickerWidget<GrepItem>>;
+}
+register_widget_action_in!(GrepNext, GrepPickerMode, PickerWidget::<GrepItem>::select_next);
+
+pub struct GrepPrev;
+impl KeydoAction for GrepPrev {
+    const ID: &'static str = "keydo_live_grep.prev";
+    const TITLE: &'static str = "Previous Grep Match";
+    const DESCRIPTION: &'static str = "Move to previous match.";
+    const CATEGORY: &'static str = "Live Grep";
+    const SEARCHABLE: bool = false;
+    type Params = ();
+    type Target = WidgetTarget<PickerWidget<GrepItem>>;
+}
+register_widget_action_in!(GrepPrev, GrepPickerMode, PickerWidget::<GrepItem>::select_prev);
+
+// ── Plugin ──────────────────────────────────────────────────────────────────
+
+pub struct LiveGrepPlugin;
+
+impl LiveGrepPlugin {
+    pub fn new() -> Self {
+        Self
+    }
+
+    fn open(&mut self, _: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
+        let mut command = std::process::Command::new("kdc");
+        command.arg("--action").arg("keydo_live_grep.show");
+        command.add_server_arg(ctx);
+        command.add_origin_window_arg(ctx);
+        command.run_in_pane(ctx, LaunchMode::Float)?;
+        Ok(())
+    }
+
+    fn show(&mut self, _: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
+        let root = ctx.workspace().active_root().clone();
+        let dispatch = ctx.dispatch().clone();
+
+        let config = PickerConfig {
+            title: "Live Grep".into(),
+            placeholder: "Enter search query…".into(),
+            columns: vec![
+                ColumnSpec {
+                    header: "File".into(),
+                    width: keydo_core::plugin::deps::ratatui::layout::Constraint::Percentage(40),
+                },
+                ColumnSpec {
+                    header: "Line".into(),
+                    width: keydo_core::plugin::deps::ratatui::layout::Constraint::Length(6),
+                },
+                ColumnSpec {
+                    header: "Match".into(),
+                    width: keydo_core::plugin::deps::ratatui::layout::Constraint::Percentage(60),
+                },
+            ],
+            preview: PreviewSource::None,
+            debounce_ms: 150,
+        };
+
+        let on_accept: AcceptCallback<GrepItem> = Box::new(move |item, _query, _widget_id, ctx| {
+            let absolute =
+                std::path::absolute(&item.path).context("Failed to resolve absolute path")?;
+
+            let request =
+                ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs { path: absolute })?;
+            if let Some(invocation) = request.resolve(ctx.action_registry())? {
+                let window_id = ctx.window().origin().window_id;
+                ctx.dispatch().dispatch_action_to(window_id, invocation);
+            }
+
+            Ok(())
+        });
+
+        let on_query_change: QueryChangeCallback<GrepItem> = Arc::new({
+            let root = root.clone();
+            let dispatch = dispatch.clone();
+            move |query, injector| {
+                if query.trim().is_empty() {
+                    return;
+                }
+                let matcher = match RegexMatcher::new(query) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        dispatch.dispatch_event::<UserNotification>(Notification::warning(
+                            format!("Invalid regex: {e}",),
+                        ));
+                        return;
+                    }
+                };
+                let mut searcher = SearcherBuilder::new().line_number(true).build();
+
+                for entry in WalkBuilder::new(&root).standard_filters(true).build().flatten() {
+                    if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
+                        continue;
+                    }
+                    let path = entry.path().to_path_buf();
+                    if let Err(e) = searcher.search_path(
+                        &matcher,
+                        &path,
+                        UTF8(|lnum, line| {
+                            injector.push(GrepItem {
+                                path: path.clone(),
+                                line_num: lnum,
+                                line_text: line.to_string(),
+                            });
+                            Ok(true)
+                        }),
+                    ) {
+                        tracing::error!("Failed to search {}: {e}", path.display());
+                    }
+                }
+            }
+        });
+
+        let (mut widget, _injector) = PickerWidget::new(config, on_accept, None, dispatch.clone());
+        widget.set_on_query_change(on_query_change);
+
+        let handle = ctx.window().set_main_focus::<GrepPickerMode>(widget);
+        let _ = ctx.window().set_focus(handle);
+        PickerWidget::<GrepItem>::register_refresh_listener(ctx, handle.id().widget_id());
+
+        Ok(())
+    }
+}
+
+impl Plugin for LiveGrepPlugin {
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+        let layer = registrar
+            .keymaps_mut()
+            .push_layer(keydo_core::keymap::LayerId::new("keydo_live_grep.defaults"), 10);
+        layer.bind::<GrepPickerMode>().action::<GrepAccept>().keys("Enter");
+        layer.bind::<GrepPickerMode>().action::<GrepCancel>().keys("Esc");
+        layer.bind::<GrepPickerMode>().action::<GrepNext>().keys("Down");
+        layer.bind::<GrepPickerMode>().action::<GrepPrev>().keys("Up");
+        Ok(())
+    }
+}

@@ -19,6 +19,7 @@ use keydo_core::multiplexer::MultiplexerConfig;
 use keydo_core_actions::CloseWindowArgs;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_finder::FinderPlugin;
+use keydo_live_grep::LiveGrepPlugin;
 use keydo_line_numbers::LineNumberConfig;
 use keydo_line_numbers::LineNumberPlugin;
 use keydo_line_numbers::RelativeConfig;
@@ -75,6 +76,9 @@ async fn main() -> Result<(), Error> {
     let finder = FinderPlugin::new();
     builder.add_plugin(finder)?;
 
+    let live_grep = LiveGrepPlugin::new();
+    builder.add_plugin(live_grep)?;
+
     let command_palette = CommandPalettePlugin::new();
     builder.add_plugin(command_palette)?;
 
@@ -126,6 +130,7 @@ async fn main() -> Result<(), Error> {
     layer.bind::<EditorNormal>().func(|_ctx| std::panic!()).keys("Ctrl+d");
 
     layer.bind::<EditorNormal>().action::<keydo_finder::OpenFinder>().keys("Leader f");
+    layer.bind::<EditorNormal>().action::<keydo_live_grep::OpenLiveGrep>().keys("Leader g");
     layer.bind::<EditorNormal>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
 
     //////////////////////////////////////////////////////////
