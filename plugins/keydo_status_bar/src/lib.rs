@@ -123,9 +123,9 @@ impl StatusBarPlugin {
     ) -> PluginResult {
         let widget = StatusBarWidget::with_context(ctx.server().id, *window_id);
         let widget_handle =
-            ctx.window_ops().add_docked_render(widget, DockPosition::Bottom, 1, 100);
+            ctx.window().add_docked_render(widget, DockPosition::Bottom, 1, 100);
 
-        ctx.window_ops()
+        ctx.window()
             .on::<FocusedBuffer>()
             .target_render(widget_handle)
             .call(StatusBarWidget::update_active_buffer_name);

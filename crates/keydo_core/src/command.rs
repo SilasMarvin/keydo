@@ -11,6 +11,7 @@ use snafu::Snafu;
 
 use crate::context::ExecutionContext;
 use crate::multiplexer::CommandTemplateVars;
+use crate::window::WindowOps;
 
 #[derive(Debug, Snafu)]
 pub enum CommandError {
@@ -56,10 +57,10 @@ pub trait CommandExt {
     ) -> Result<&mut Self, CommandError>;
 
     /// Adds `--server <id>` argument for spawning a kdc instance.
-    fn add_server_arg<C: ExecutionContext>(&mut self, ctx: &C) -> &mut Self;
+    fn add_server_arg<C: ExecutionContext>(&mut self, ctx: &mut C) -> &mut Self;
 
     /// Adds `--origin-window <id>` argument for spawning a kdc widget.
-    fn add_origin_window_arg<C: ExecutionContext>(&mut self, ctx: &C) -> &mut Self;
+    fn add_origin_window_arg<C: ExecutionContext>(&mut self, ctx: &mut C) -> &mut Self;
 
     /// Launches the command via the configured multiplexer.
     ///
@@ -78,8 +79,8 @@ impl CommandExt for Command {
         ctx: &mut C,
     ) -> Result<&mut Self, CommandError> {
         let server_id = ctx.server().id;
-        let window_id = ctx.window().id;
-        let origin_window_id = ctx.window().origin.window_id;
+        let window_id = ctx.window().id();
+        let origin_window_id = ctx.window().origin().window_id;
         let log_path = &ctx.server().logging.path;
         let log_path_str = os_to_string(log_path.as_os_str(), "KEYDO_LOG_PATH")?;
 
@@ -104,13 +105,13 @@ impl CommandExt for Command {
         Ok(self)
     }
 
-    fn add_server_arg<C: ExecutionContext>(&mut self, ctx: &C) -> &mut Self {
+    fn add_server_arg<C: ExecutionContext>(&mut self, ctx: &mut C) -> &mut Self {
         self.arg("--server").arg(ctx.server().id.to_string());
         self
     }
 
-    fn add_origin_window_arg<C: ExecutionContext>(&mut self, ctx: &C) -> &mut Self {
-        self.arg("--origin-window").arg(ctx.window().origin.window_id.to_string());
+    fn add_origin_window_arg<C: ExecutionContext>(&mut self, ctx: &mut C) -> &mut Self {
+        self.arg("--origin-window").arg(ctx.window().origin().window_id.to_string());
         self
     }
 
@@ -137,7 +138,7 @@ impl CommandExt for Command {
 }
 
 fn active_buffer_path<C: ExecutionContext>(ctx: &mut C) -> Option<PathBuf> {
-    let buffer_id = ctx.window().active_buffer_id?;
+    let buffer_id = ctx.window().active_buffer_id()?;
     let buffer_arc = ctx.buffers().get(buffer_id)?;
     let buffer = buffer_arc.read();
     match &buffer.source {

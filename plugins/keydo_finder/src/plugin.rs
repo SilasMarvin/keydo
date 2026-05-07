@@ -37,7 +37,7 @@ impl FinderPlugin {
     }
 
     pub fn show(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
-        let origin_window_id = ctx.window().origin.window_id;
+        let origin_window_id = ctx.window().origin().window_id;
         let refresh_dispatch = ctx.dispatch().clone();
         let root = ctx.workspace().active_root().clone();
         let finder_widget = FinderWidget::new(
@@ -48,9 +48,9 @@ impl FinderPlugin {
             Arc::clone(ctx.runtime()),
         );
 
-        let widget_handle = ctx.window_ops().set_main_focus::<FinderMode>(finder_widget);
-        ctx.window_ops().set_focus(widget_handle)?;
-        ctx.window_ops()
+        let widget_handle = ctx.window().set_main_focus::<FinderMode>(finder_widget);
+        ctx.window().set_focus(widget_handle)?;
+        ctx.window()
             .on::<FinderRefresh>()
             .target_focus(widget_handle)
             .call(FinderWidget::on_refresh);

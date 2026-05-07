@@ -99,10 +99,6 @@ impl ExecutionContext for InputContext<'_> {
         &self.keymaps
     }
 
-    fn window(&self) -> &WindowSnapshot {
-        &self.snapshot
-    }
-
     fn server(&self) -> &ServerSnapshot {
         &self.server_snapshot
     }
@@ -115,7 +111,7 @@ impl ExecutionContext for InputContext<'_> {
         // staged ops already mutate the local snapshot; nothing to refresh.
     }
 
-    fn window_ops(&mut self) -> Self::Ops<'_> {
+    fn window(&mut self) -> Self::Ops<'_> {
         StagedWindowOps::new(&mut self.snapshot, self.commands)
     }
 

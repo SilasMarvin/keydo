@@ -470,10 +470,6 @@ impl ExecutionContext for KeybindExecutionContext<'_> {
         &self.keymaps
     }
 
-    fn window(&self) -> &WindowSnapshot {
-        &self.snapshot
-    }
-
     fn server(&self) -> &ServerSnapshot {
         &self.server_snapshot
     }
@@ -486,7 +482,7 @@ impl ExecutionContext for KeybindExecutionContext<'_> {
         self.snapshot = WindowSnapshot::new(self.window);
     }
 
-    fn window_ops(&mut self) -> Self::Ops<'_> {
+    fn window(&mut self) -> Self::Ops<'_> {
         self.refresh_snapshot();
         crate::window::ImmediateWindowOps::new(
             self.window,

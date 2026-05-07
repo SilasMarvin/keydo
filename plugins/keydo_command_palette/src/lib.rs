@@ -261,11 +261,12 @@ impl CommandPaletteWidget {
         let request = ActionRequest::command_line(command_line);
         match request.resolve(ctx.action_registry()) {
             Ok(Some(invocation)) => {
-                ctx.dispatch().dispatch_action_to(ctx.window().origin.window_id, invocation);
-                ctx.window_ops().remove_widget(widget_id);
+                let window_id = ctx.window().origin().window_id;
+                ctx.dispatch().dispatch_action_to(window_id, invocation);
+                ctx.window().remove_widget(widget_id);
             }
             Ok(None) => {
-                ctx.window_ops().remove_widget(widget_id);
+                ctx.window().remove_widget(widget_id);
             }
             Err(err) => {
                 ctx.dispatch()
@@ -701,10 +702,11 @@ impl CommandPalettePlugin {
     }
 
     fn show(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
-        let origin_active = ctx.window().origin.active_widget.or(Some(ctx.window().focused_widget));
+        let origin_active =
+            ctx.window().origin().active_widget.or(Some(ctx.window().focused_widget().clone()));
         let widget = CommandPaletteWidget::new(ctx.action_registry(), ctx.keymaps(), origin_active);
-        let widget_handle = ctx.window_ops().set_main_focus::<CommandPaletteMode>(widget);
-        ctx.window_ops().set_focus(widget_handle)?;
+        let widget_handle = ctx.window().set_main_focus::<CommandPaletteMode>(widget);
+        ctx.window().set_focus(widget_handle)?;
         Ok(())
     }
 }

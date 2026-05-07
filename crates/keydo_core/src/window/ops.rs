@@ -6,6 +6,7 @@ use snafu::location;
 
 use crate::buffer::store::BufferHandle;
 use crate::buffer::store::BufferStore;
+use crate::buffer::BufferId;
 use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
 use crate::event::KeydoEvent;
@@ -22,9 +23,11 @@ use crate::tui::widget::WidgetId;
 use crate::window::ActiveWidget;
 use crate::window::FocusHandle;
 use crate::window::FocusId;
+use crate::window::OriginContext;
 use crate::window::RenderHandle;
 use crate::window::Window;
 use crate::window::WindowError;
+use crate::window::WindowId;
 use crate::window::commands::WindowCommand;
 use crate::window::listener::EventHandler;
 use crate::window::listener::EventListenerWrapper;
@@ -32,7 +35,27 @@ use crate::window::listener::RunnableEventListener;
 use crate::window::snapshot::WindowSnapshot;
 
 pub trait WindowOps: Sized {
-    fn snapshot(&self) -> WindowSnapshot;
+    fn snapshot(&self) -> &WindowSnapshot;
+
+    // Convenience getters delegating to snapshot
+    fn id(&self) -> WindowId {
+        self.snapshot().id
+    }
+    fn origin(&self) -> &OriginContext {
+        &self.snapshot().origin
+    }
+    fn window_size(&self) -> (u16, u16) {
+        self.snapshot().window_size
+    }
+    fn focused_widget(&self) -> &ActiveWidget {
+        &self.snapshot().focused_widget
+    }
+    fn main_widget(&self) -> &ActiveWidget {
+        &self.snapshot().main_widget
+    }
+    fn active_buffer_id(&self) -> Option<BufferId> {
+        self.snapshot().active_buffer_id
+    }
 
     fn add_docked_render<T: Renderable>(
         &mut self,
@@ -117,6 +140,7 @@ pub struct ImmediateWindowOps<'a> {
     buffers: Arc<BufferStore>,
     config: &'a GlobalConfig,
     dispatch: DispatchBus,
+    snapshot: WindowSnapshot,
 }
 
 impl<'a> ImmediateWindowOps<'a> {
@@ -126,13 +150,14 @@ impl<'a> ImmediateWindowOps<'a> {
         config: &'a GlobalConfig,
         dispatch: DispatchBus,
     ) -> Self {
-        Self { window, buffers, config, dispatch }
+        let snapshot = WindowSnapshot::new(window);
+        Self { window, buffers, config, dispatch, snapshot }
     }
 }
 
 impl WindowOps for ImmediateWindowOps<'_> {
-    fn snapshot(&self) -> WindowSnapshot {
-        WindowSnapshot::new(self.window)
+    fn snapshot(&self) -> &WindowSnapshot {
+        &self.snapshot
     }
 
     fn add_docked_render<T: Renderable>(
@@ -292,8 +317,8 @@ impl<'a> StagedWindowOps<'a> {
 }
 
 impl WindowOps for StagedWindowOps<'_> {
-    fn snapshot(&self) -> WindowSnapshot {
-        self.snapshot.clone()
+    fn snapshot(&self) -> &WindowSnapshot {
+        self.snapshot
     }
 
     fn add_docked_render<T: Renderable>(

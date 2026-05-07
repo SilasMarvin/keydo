@@ -291,7 +291,7 @@ impl FinderWidget {
         ctx: &mut InputContext<'_>,
     ) -> anyhow::Result<()> {
         let Some(item) = self.selected_item() else {
-            ctx.window_ops().remove_widget(widget_id);
+            ctx.window().remove_widget(widget_id);
             return Ok(());
         };
 
@@ -300,7 +300,7 @@ impl FinderWidget {
             FinderOpenTarget::NewPane => self.open_in_new_pane(ctx, &item)?,
         }
 
-        ctx.window_ops().remove_widget(widget_id);
+        ctx.window().remove_widget(widget_id);
         Ok(())
     }
 

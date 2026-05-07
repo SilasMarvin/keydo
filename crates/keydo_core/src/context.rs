@@ -15,7 +15,6 @@ use crate::keymap::KeymapRegistry;
 use crate::runtime::GlobalRuntime;
 use crate::server::ServerSnapshot;
 use crate::window::WindowOps;
-use crate::window::WindowSnapshot;
 use crate::workspace::WorkspaceSnapshot;
 
 /// Common runtime surface for all execution contexts (plugin, widget input, keybind).
@@ -29,11 +28,10 @@ pub trait ExecutionContext {
     fn config(&self) -> &Arc<GlobalConfig>;
     fn runtime(&self) -> &Arc<GlobalRuntime>;
     fn keymaps(&self) -> &Arc<KeymapRegistry>;
-    fn window(&self) -> &WindowSnapshot;
     fn server(&self) -> &ServerSnapshot;
     fn workspace(&self) -> &WorkspaceSnapshot<'_>;
     fn refresh_snapshot(&mut self);
-    fn window_ops(&mut self) -> Self::Ops<'_>;
+    fn window(&mut self) -> Self::Ops<'_>;
     fn dispatch(&self) -> &DispatchBus;
     fn action_registry(&self) -> &ActionRegistry;
 }
@@ -69,7 +67,7 @@ pub fn insert_buffer<C: ExecutionContext>(
     let buffer_id = buffer_handle.id();
     ctx.dispatch().dispatch_event::<OpenedBuffer>(buffer_id);
     if set_active {
-        ctx.window_ops().set_active_buffer(buffer_handle.clone());
+        ctx.window().set_active_buffer(buffer_handle.clone());
     }
     Ok(buffer_handle)
 }

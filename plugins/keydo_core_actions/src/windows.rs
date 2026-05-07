@@ -7,7 +7,7 @@ use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::register_action;
 use keydo_core::server::ServerAction;
-use keydo_core::window::WindowId;
+use keydo_core::window::{WindowId, WindowOps};
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -35,7 +35,7 @@ fn close_window(
     params: &ParsedActionParams<CloseWindowArgs>,
     ctx: &mut PluginExecutionContext,
 ) -> PluginResult {
-    let window_id = params.params.window_id.unwrap_or(ctx.window().id);
+    let window_id = params.params.window_id.unwrap_or(ctx.window().id());
     ctx.dispatch().dispatch_server_action(ServerAction::CloseWindow { id: window_id });
     Ok(())
 }
