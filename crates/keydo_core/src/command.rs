@@ -77,7 +77,7 @@ impl CommandExt for Command {
         &mut self,
         ctx: &mut C,
     ) -> Result<&mut Self, CommandError> {
-        let server_id = ctx.server_id();
+        let server_id = ctx.server().id;
         let window_id = ctx.window().id;
         let origin_window_id = ctx.window().origin.window_id;
         let log_path = &ctx.server().logging.path;
@@ -105,7 +105,7 @@ impl CommandExt for Command {
     }
 
     fn add_server_arg<C: ExecutionContext>(&mut self, ctx: &C) -> &mut Self {
-        self.arg("--server").arg(ctx.server_id().to_string());
+        self.arg("--server").arg(ctx.server().id.to_string());
         self
     }
 

@@ -121,7 +121,7 @@ impl StatusBarPlugin {
         window_id: &WindowId,
         ctx: &mut PluginExecutionContext,
     ) -> PluginResult {
-        let widget = StatusBarWidget::with_context(ctx.server_id(), *window_id);
+        let widget = StatusBarWidget::with_context(ctx.server().id, *window_id);
         let widget_handle =
             ctx.window_ops().add_docked_render(widget, DockPosition::Bottom, 1, 100);
 

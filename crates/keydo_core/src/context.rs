@@ -13,7 +13,6 @@ use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
 use crate::keymap::KeymapRegistry;
 use crate::runtime::GlobalRuntime;
-use crate::server::ServerId;
 use crate::server::ServerSnapshot;
 use crate::window::WindowOps;
 use crate::window::WindowSnapshot;
@@ -33,9 +32,6 @@ pub trait ExecutionContext {
     fn window(&self) -> &WindowSnapshot;
     fn server(&self) -> &ServerSnapshot;
     fn workspace(&self) -> &WorkspaceSnapshot<'_>;
-    fn server_id(&self) -> ServerId {
-        self.server().id
-    }
     fn refresh_snapshot(&mut self);
     fn window_ops(&mut self) -> Self::Ops<'_>;
     fn dispatch(&self) -> &DispatchBus;
