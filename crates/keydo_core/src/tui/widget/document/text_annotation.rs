@@ -98,6 +98,8 @@ impl OverlayHighlights {
         Self::Homogeneous { highlight, ranges: vec![range] }
     }
 
+    // TODO: Use or remove this
+    #[allow(dead_code)]
     fn is_empty(&self) -> bool {
         match self {
             Self::Homogeneous { ranges, .. } => ranges.is_empty(),

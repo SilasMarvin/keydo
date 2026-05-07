@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use crate::window::WindowId;
+
 pub type ServerId = u64;
 
 #[derive(Debug, Clone)]
@@ -24,4 +26,9 @@ impl ServerSnapshot {
     pub fn new(id: ServerId, logging: LoggingInfo) -> Self {
         Self { id, logging }
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ServerAction {
+    CloseWindow { id: WindowId },
 }

@@ -16,6 +16,7 @@ use keydo_core::keymap::default_leader_sequence;
 use keydo_core::mode::Mode;
 use keydo_core::multiplexer::CommandTemplate;
 use keydo_core::multiplexer::MultiplexerConfig;
+use keydo_core_actions::CloseWindowArgs;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_finder::FinderPlugin;
 use keydo_line_numbers::LineNumberConfig;
@@ -98,6 +99,18 @@ async fn main() -> Result<(), Error> {
     let layer = builder.keymaps_mut().push_layer(LayerId::new("user.keymap"), 100);
 
     //////////////////////////////////////////////////////////
+    // Close
+    //////////////////////////////////////////////////////////
+    //
+    // TODO: Allow .action when the payload implements Default
+    layer
+        .bind::<EditorNormal>()
+        .action_with_payload::<keydo_core_actions::CloseWindow, CloseWindowArgs>(CloseWindowArgs {
+            window_id: None,
+        })
+        .keys("Ctrl+q");
+
+    //////////////////////////////////////////////////////////
     // Keymaps: Editor UI
     //////////////////////////////////////////////////////////
     layer
@@ -108,11 +121,11 @@ async fn main() -> Result<(), Error> {
             command.run_in_pane(ctx, LaunchMode::Float)?;
             Ok(())
         })
-        .keys("Ctrl+e");
+        .keys("Leader e");
 
     layer.bind::<EditorNormal>().func(|_ctx| std::panic!()).keys("Ctrl+d");
 
-    layer.bind::<EditorNormal>().action::<keydo_finder::OpenFinder>().keys("Ctrl+g");
+    layer.bind::<EditorNormal>().action::<keydo_finder::OpenFinder>().keys("Leader f");
     layer.bind::<EditorNormal>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
 
     //////////////////////////////////////////////////////////

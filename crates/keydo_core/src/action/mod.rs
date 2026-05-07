@@ -186,6 +186,7 @@ pub enum ActionDispatchError {
     },
 }
 
+// TODO: Inline this as its only unsed once and is not a general purpose function
 pub fn resolve_dispatch(
     kind: &ActionKind,
     registered_default: Option<WidgetDispatch>,

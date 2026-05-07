@@ -30,6 +30,7 @@ use keydo_core::plugin::PluginDispatchError;
 use keydo_core::plugin::RunnablePlugin;
 use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::runtime::GlobalRuntime;
+use keydo_core::server::ServerAction;
 use keydo_core::server::ServerSnapshot;
 use keydo_core::term::TerminalEvent;
 use keydo_core::tui::widget::InputContext;
@@ -38,7 +39,6 @@ use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::document::gutter::GlobalGutterRegistry;
 use keydo_core::window::Window;
 use keydo_core::window::WindowCommandError;
-use keydo_core::window::WindowControl;
 use keydo_core::window::WindowEventDispatchError;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
@@ -452,9 +452,11 @@ impl ServerRunner {
                     return Err(err);
                 }
             }
-            DispatchMessage::WindowControl(control) => {
-                tracing::info!("Dispatching window control for window {window_id}: {control:?}");
-                self.handle_window_control(window_id, control).await?;
+            DispatchMessage::ServerAction(server_action) => {
+                tracing::info!(
+                    "Dispatching server action for window {window_id}: {server_action:?}"
+                );
+                self.handle_server_action(window_id, server_action).await?;
             }
         }
 
@@ -839,13 +841,13 @@ impl ServerRunner {
         Ok(())
     }
 
-    async fn handle_window_control(
+    async fn handle_server_action(
         &mut self,
-        window_id: WindowId,
-        control: WindowControl,
+        _origin_window_id: WindowId,
+        server_action: ServerAction,
     ) -> Result<(), RunnerError> {
-        match control {
-            WindowControl::CloseWindow => {
+        match server_action {
+            ServerAction::CloseWindow { id: window_id } => {
                 let client = self
                     .windows
                     .get(&window_id)

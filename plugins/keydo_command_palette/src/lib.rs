@@ -261,7 +261,7 @@ impl CommandPaletteWidget {
         let request = ActionRequest::command_line(command_line);
         match request.resolve(ctx.action_registry()) {
             Ok(Some(invocation)) => {
-                ctx.dispatch().dispatch_action_to(ctx.origin_window_id(), invocation);
+                ctx.dispatch().dispatch_action_to(ctx.window().origin.window_id, invocation);
                 ctx.window_ops().remove_widget(widget_id);
             }
             Ok(None) => {

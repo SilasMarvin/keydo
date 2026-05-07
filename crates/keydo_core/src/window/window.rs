@@ -54,7 +54,6 @@ use crate::tui::widget::editor::Editor;
 use crate::window::CursorRenderInfo;
 use crate::window::PrimaryCursor;
 use crate::window::WindowCommand;
-use crate::window::WindowControl;
 use crate::window::WindowSnapshot;
 use crate::window::listener::EventListenerError;
 use crate::window::listener::RunnableEventListener;
@@ -568,8 +567,12 @@ impl Window {
 
         // If we remove the main widget we close the window
         if widget_id == self.main_widget_id() {
-            self.dispatch_sink
-                .dispatch(self.id, DispatchMessage::WindowControl(WindowControl::CloseWindow));
+            self.dispatch_sink.dispatch(
+                self.id,
+                DispatchMessage::ServerAction(crate::server::ServerAction::CloseWindow {
+                    id: self.id,
+                }),
+            );
             true
         } else {
             let removed = self.docked_widgets.shift_remove(&widget_id).is_some()

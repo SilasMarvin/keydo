@@ -1,5 +1,8 @@
 experimental_monorepo_root = true
 
+[monorepo]
+config_roots = ["crates/*"]
+
 [tools]
 rust = "stable"
 

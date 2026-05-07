@@ -1,5 +1,6 @@
 mod buffers;
 mod save;
+mod windows;
 
 pub use buffers::OpenFile;
 pub use buffers::OpenFileArgs;
@@ -8,6 +9,8 @@ use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
 pub use save::SaveAll;
 pub use save::SaveBuffer;
+pub use windows::CloseWindow;
+pub use windows::CloseWindowArgs;
 
 pub struct CoreActionsPlugin;
 

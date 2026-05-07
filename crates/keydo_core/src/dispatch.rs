@@ -3,14 +3,14 @@ use std::sync::Arc;
 use crate::action::ActionInvocation;
 use crate::event::Event;
 use crate::event::KeydoEvent;
-use crate::window::WindowControl;
+use crate::server::ServerAction;
 use crate::window::WindowId;
 
 #[derive(Debug)]
 pub enum DispatchMessage {
     Event(Event),
     Action(ActionInvocation),
-    WindowControl(WindowControl),
+    ServerAction(ServerAction),
 }
 
 pub trait DispatchSink: Send + Sync {
@@ -47,8 +47,8 @@ impl DispatchBus {
         self.sink.dispatch(window_id, DispatchMessage::Action(invocation));
     }
 
-    pub fn request_close_window(&self) {
-        self.dispatch(DispatchMessage::WindowControl(WindowControl::CloseWindow));
+    pub fn dispatch_server_action(&self, action: ServerAction) {
+        self.dispatch(DispatchMessage::ServerAction(action));
     }
 
     fn dispatch(&self, message: DispatchMessage) {
