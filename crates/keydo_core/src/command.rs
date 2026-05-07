@@ -55,6 +55,12 @@ pub trait CommandExt {
         ctx: &mut C,
     ) -> Result<&mut Self, CommandError>;
 
+    /// Adds `--server <id>` argument for spawning a kdc instance.
+    fn add_server_arg<C: ExecutionContext>(&mut self, ctx: &C) -> &mut Self;
+
+    /// Adds `--origin-window <id>` argument for spawning a kdc widget.
+    fn add_origin_window_arg<C: ExecutionContext>(&mut self, ctx: &C) -> &mut Self;
+
     /// Launches the command via the configured multiplexer.
     ///
     /// The returned `Output` is from the multiplexer invocation, not the target process.
@@ -98,13 +104,22 @@ impl CommandExt for Command {
         Ok(self)
     }
 
+    fn add_server_arg<C: ExecutionContext>(&mut self, ctx: &C) -> &mut Self {
+        self.arg("--server").arg(ctx.server_id().to_string());
+        self
+    }
+
+    fn add_origin_window_arg<C: ExecutionContext>(&mut self, ctx: &C) -> &mut Self {
+        self.arg("--origin-window").arg(ctx.window().origin.window_id.to_string());
+        self
+    }
+
     fn run_in_pane<C: ExecutionContext>(
         mut self,
         ctx: &mut C,
         mode: LaunchMode,
     ) -> Result<Output, CommandError> {
         self.add_keydo_context(ctx)?;
-
         let script = command_to_script(&self)?;
         let mux_vars = CommandTemplateVars { script: &script };
         let command = match mode {

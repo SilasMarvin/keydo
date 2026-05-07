@@ -357,8 +357,7 @@ impl FinderWidget {
     ) -> anyhow::Result<()> {
         let mut command = std::process::Command::new("kdc");
         command.arg("run");
-        command.arg("--server");
-        command.arg(ctx.server_id().to_string());
+        command.add_server_arg(ctx);
         command.arg(item.path.as_os_str());
         command.run_in_pane(ctx, LaunchMode::NewPane)?;
         Ok(())

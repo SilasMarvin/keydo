@@ -692,12 +692,10 @@ impl CommandPalettePlugin {
 
     fn open(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
         let mut command = std::process::Command::new("kdc");
-        command.arg("--server");
-        command.arg(ctx.server_id().to_string());
-        command.arg("--origin-window");
-        command.arg(ctx.window().origin.window_id.to_string());
         command.arg("--action");
         command.arg("keydo_command_palette.show");
+        command.add_server_arg(ctx);
+        command.add_origin_window_arg(ctx);
         command.run_in_pane(ctx, LaunchMode::Float)?;
         Ok(())
     }
