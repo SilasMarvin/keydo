@@ -7,7 +7,8 @@ use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::register_action;
 use keydo_core::server::ServerAction;
-use keydo_core::window::{WindowId, WindowOps};
+use keydo_core::window::WindowId;
+use keydo_core::window::WindowOps;
 use serde::Deserialize;
 use serde::Serialize;
 

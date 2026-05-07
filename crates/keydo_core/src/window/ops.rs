@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use snafu::location;
 
+use crate::buffer::BufferId;
 use crate::buffer::store::BufferHandle;
 use crate::buffer::store::BufferStore;
-use crate::buffer::BufferId;
 use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
 use crate::event::KeydoEvent;
