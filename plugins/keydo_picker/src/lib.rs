@@ -297,7 +297,6 @@ impl<T: PickerItem, M: PickerMatcher<T>> Renderable for PickerWidget<M, T> {
         let snapshot = self.matcher.snapshot();
 
         let has_preview = !matches!(self.config.preview, PreviewSource::None);
-        let input_area = Self::input_area(area, has_preview);
 
         if has_preview {
             let outer = Layout::default()
@@ -310,7 +309,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> Renderable for PickerWidget<M, T> {
                 &snapshot,
                 self.selected,
                 &self.config,
-                input_area,
+                outer[0],
                 buf,
                 ctx,
             );
@@ -321,7 +320,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> Renderable for PickerWidget<M, T> {
                 &snapshot,
                 self.selected,
                 &self.config,
-                input_area,
+                area,
                 buf,
                 ctx,
             );
@@ -372,8 +371,8 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
             .constraints([Constraint::Length(1), Constraint::Min(1)])
             .split(area);
 
-        buf.set_style(layout[0], ctx.runtime().theme().get("ui.text.focus"));
         input.render(layout[0], buf, ctx);
+        buf.set_style(layout[0], ctx.runtime().theme().get("ui.text.focus"));
 
         let list_block = Block::default().borders(Borders::ALL).title(config.title.as_str());
         let list_area = list_block.inner(layout[1]);
