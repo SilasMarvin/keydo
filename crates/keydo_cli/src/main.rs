@@ -56,21 +56,16 @@ Open files (default):\n\
 {tab}    --action <ACTION>\n\
 {tab}    --origin-window <WINDOW_ID>\n\n\
 Install (setup config for first run):\n\
-{tab}kdc --install --config <PATH>\n\
-\n\
+{tab}kdc --install --config <PATH>\n\n\
 Grammar (fetch/build tree-sitter grammars):\n\
 {tab}kdc --grammar --fetch\n\
-{tab}kdc --grammar --build --grammar-target <TARGET>\n\
-\n\
+{tab}kdc --grammar --build\n\n\
 Runtime (print runtime directories):\n\
-{tab}kdc --runtime\n\
-\n\
+{tab}kdc --runtime\n\n\
 Health (run diagnostics):\n\
-{tab}kdc --health\n\
-\n\
+{tab}kdc --health\n\n\
 Dispatch action (existing window):\n\
-{tab}kdc --action <ACTION> --server <SERVER> --window <WINDOW>\n\
-\n\
+{tab}kdc --action <ACTION> --server <SERVER> --window <WINDOW>\n\n\
 {after-help}";
 
 #[derive(Parser, Debug)]
@@ -113,16 +108,13 @@ struct Args {
     #[arg(long)]
     build: bool,
 
-    #[arg(long, value_name = "TARGET")]
-    grammar_target: Option<String>,
-
     #[arg(short, long)]
     window: Option<u64>,
 }
 
 impl Args {
     fn examples() -> &'static str {
-        "Examples:\n  kdc file.txt\n  kdc --install --config ~/.config/keydo/\n  kdc --grammar --fetch\n  kdc --grammar --build --grammar-target rust\n  kdc --runtime\n  kdc --health\n  kdc --action \"open_file\" --server 1 --window 2\n"
+        "Examples:\n  kdc file.txt\n  kdc --install --config ~/.config/keydo/\n  kdc --grammar --fetch\n  kdc --grammar --build\n  kdc --runtime\n  kdc --health\n  kdc --action \"open_file\" --server 1 --window 2\n"
     }
 }
 
@@ -152,7 +144,7 @@ async fn main() -> Result<(), Error> {
             if args.fetch {
                 Ok(grammar::fetch()?)
             } else {
-                Ok(grammar::build(args.grammar_target.clone())?)
+                Ok(grammar::build()?)
             }
         }
         CommandMode::Runtime => Ok(runtime::dirs()?),
@@ -243,9 +235,9 @@ fn validate_args(args: &Args) -> Result<CommandMode, Error> {
             ParseSnafu { message: "--window/--config require a command mode flag.".to_string() }
         );
         ensure!(
-            !args.fetch && !args.build && args.grammar_target.is_none(),
+            !args.fetch && !args.build,
             ParseSnafu {
-                message: "--fetch/--build/--grammar-target require --grammar.".to_string(),
+                message: "--fetch/--build require --grammar.".to_string(),
             }
         );
     }
@@ -278,22 +270,6 @@ fn validate_args(args: &Args) -> Result<CommandMode, Error> {
                 !(args.fetch && args.build),
                 ParseSnafu { message: "--fetch and --build are mutually exclusive.".to_string() }
             );
-            if args.build {
-                ensure!(
-                    args.grammar_target.is_some(),
-                    ParseSnafu {
-                        message: "--build requires --grammar-target <TARGET>.".to_string(),
-                    }
-                );
-            }
-            if args.fetch {
-                ensure!(
-                    args.grammar_target.is_none(),
-                    ParseSnafu {
-                        message: "--grammar-target is only valid with --build.".to_string(),
-                    }
-                );
-            }
             ensure!(
                 args.server.is_none() && args.origin_window.is_none() && args.action.is_none(),
                 ParseSnafu {
@@ -311,10 +287,9 @@ fn validate_args(args: &Args) -> Result<CommandMode, Error> {
         }
         CommandMode::Runtime => {
             ensure!(
-                !args.fetch && !args.build && args.grammar_target.is_none(),
+                !args.fetch && !args.build,
                 ParseSnafu {
-                    message: "--runtime does not accept --fetch/--build/--grammar-target."
-                        .to_string(),
+                    message: "--runtime does not accept --fetch/--build.".to_string(),
                 }
             );
             ensure!(
@@ -346,8 +321,7 @@ fn validate_args(args: &Args) -> Result<CommandMode, Error> {
                     && args.window.is_none()
                     && args.config.is_none()
                     && !args.fetch
-                    && !args.build
-                    && args.grammar_target.is_none(),
+                    && !args.build,
                 ParseSnafu {
                     message: "No other command flags are valid with --health.".to_string(),
                 }
@@ -375,14 +349,9 @@ fn validate_args(args: &Args) -> Result<CommandMode, Error> {
                 }
             );
             ensure!(
-                args.config.is_none()
-                    && !args.fetch
-                    && !args.build
-                    && args.grammar_target.is_none(),
+                args.config.is_none() && !args.fetch && !args.build,
                 ParseSnafu {
-                    message:
-                        "--config/--fetch/--build/--grammar-target are not valid with --action."
-                            .to_string(),
+                    message: "--config/--fetch/--build are not valid with --action.".to_string(),
                 }
             );
         }

@@ -10,6 +10,6 @@ pub fn fetch() -> Result<(), GrammarError> {
     Ok(keydo_loader::grammar::tools::fetch_grammars()?)
 }
 
-pub fn build(target: Option<String>) -> Result<(), GrammarError> {
-    Ok(keydo_loader::grammar::tools::build_grammars(target)?)
+pub fn build() -> Result<(), GrammarError> {
+    Ok(keydo_loader::grammar::tools::build_grammars()?)
 }

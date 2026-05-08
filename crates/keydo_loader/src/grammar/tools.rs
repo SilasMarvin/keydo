@@ -233,12 +233,12 @@ pub fn fetch_grammars() -> Result<()> {
     Ok(())
 }
 
-pub fn build_grammars(target: Option<String>) -> Result<()> {
+pub fn build_grammars() -> Result<()> {
     ensure_git_is_available()?;
 
     let grammars = get_grammar_configs()?;
     println!("Building {} grammars", grammars.len());
-    let results = run_parallel(grammars, move |grammar| build_grammar(grammar, target.as_deref()));
+    let results = run_parallel(grammars, |grammar| build_grammar(grammar));
 
     let mut errors = Vec::new();
     let mut already_built = 0;
@@ -450,7 +450,7 @@ enum BuildStatus {
     Built,
 }
 
-fn build_grammar(grammar: GrammarConfiguration, target: Option<&str>) -> Result<BuildStatus> {
+fn build_grammar(grammar: GrammarConfiguration) -> Result<BuildStatus> {
     let grammar_dir = if let GrammarSource::Local { path } = &grammar.source {
         PathBuf::from(&path)
     } else {
@@ -471,13 +471,12 @@ fn build_grammar(grammar: GrammarConfiguration, target: Option<&str>) -> Result<
     }
     .join("src");
 
-    build_tree_sitter_library(&path, grammar, target)
+    build_tree_sitter_library(&path, grammar)
 }
 
 fn build_tree_sitter_library(
     src_path: &Path,
     grammar: GrammarConfiguration,
-    target: Option<&str>,
 ) -> Result<BuildStatus> {
     let header_path = src_path;
     let parser_path = src_path.join("parser.c");
@@ -517,7 +516,7 @@ fn build_tree_sitter_library(
         .opt_level(3)
         .cargo_metadata(false)
         .host(BUILD_TARGET)
-        .target(target.unwrap_or(BUILD_TARGET));
+        .target(BUILD_TARGET);
     let compiler = config.get_compiler();
     let mut command = Command::new(compiler.path());
     command.current_dir(src_path);
