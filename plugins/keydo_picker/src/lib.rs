@@ -211,6 +211,8 @@ impl<T: PickerItem, M: PickerMatcher<T> + PickerMatcherFactory<T>> PickerWidget<
         _: &(),
         ctx: &mut InputContext<'_>,
     ) -> PluginResult {
+        // Accept is intentionally a no-op when no item is selected (e.g., zero results).
+        // The widget is still removed to close the picker.
         let query = self.input.text();
         if let Some(entry) = self.selected_entry() {
             if let Some(cb) = self.on_accept.as_ref() {

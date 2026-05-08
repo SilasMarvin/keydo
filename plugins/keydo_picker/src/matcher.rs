@@ -2,10 +2,31 @@
 //!
 //! Provides a pluggable matching/filtering layer so the picker can work with
 //! different backends (nucleo fuzzy matching, simple lists, etc.).
+//!
+//! # Architecture
+//!
+//! - `PickerMatcher<T>`: The runtime interface for matching — snapshot(), tick(), restart(),
+//!   injector(), set_query()
+//! - `PickerMatcherFactory<T>`: Factory trait providing `new()` for PickerWidget
+//! - `MatcherInjector<T>`: Cloneable handle for pushing items into a matcher
+//! - `PickerSnapshot<T>`: Immutable snapshot of current matching results
+//!
+//! # Thread Safety
+//!
+//! All traits and types in this module are `Send + Sync`. The item type `T` must
+//! implement `PickerItem`, which requires `Send + Sync + 'static`.
+//!
+//! # Note on Module Coupling
+//!
+//! `matcher.rs` re-exports `PickerItem` from its parent crate (`lib.rs`) so that
+//! matcher implementations can reference it in their trait bounds. This is an
+//! intentional intra-crate dependency: `matcher.rs` is a module, not a sibling.
 
 use std::sync::Arc;
 
-// Re-export PickerItem so matchers can use it
+// Re-export PickerItem so matchers can use it in their impls.
+// This creates an intra-crate coupling where matcher.rs depends on lib.rs's PickerItem.
+// See module-level docs for rationale.
 pub use crate::PickerItem;
 
 // ── PickerEntry ────────────────────────────────────────────────────────────────
@@ -55,6 +76,12 @@ impl<T: 'static> Clone for MatcherInjector<T> {
 // ── PickerSnapshotInner ─────────────────────────────────────────────────────
 
 /// Boxed inner for PickerSnapshot - allows different implementations.
+///
+/// # Minimum Bounds
+///
+/// Implementors must require `T: Send + Sync` (matching the parent trait's bounds)
+/// and may require additional bounds as needed (e.g., `Clone` for `get_item` to return owned
+/// values).
 pub trait PickerSnapshotInner<T>: Send + Sync {
     fn matched_item_count(&self) -> usize;
     fn get_item(&self, idx: usize) -> Option<PickerEntry<T>>;
