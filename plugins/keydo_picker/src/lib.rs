@@ -151,6 +151,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         config: PickerConfig,
         on_accept: AcceptCallback<T>,
         on_cancel: Option<CancelCallback>,
+        on_query_change: Option<QueryChangeCallback<T>>,
         dispatch: DispatchBus,
     ) -> (Self, PickerInjector<T>) {
         let refresh_pending = Arc::new(AtomicBool::new(false));
@@ -179,7 +180,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
             selected: 0,
             on_accept: Some(on_accept),
             on_cancel,
-            on_query_change: None,
+            on_query_change,
             dispatch,
             debounce_gen: Arc::new(AtomicU64::new(0)),
             refresh_pending,
@@ -189,10 +190,6 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         };
 
         (widget, PickerInjector { inner: picker_injector })
-    }
-
-    pub fn set_on_query_change(&mut self, cb: QueryChangeCallback<T>) {
-        self.on_query_change = Some(cb);
     }
 
     /// Wire the `PickerRefresh` listener for this widget.

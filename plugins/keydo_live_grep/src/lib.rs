@@ -244,9 +244,8 @@ impl LiveGrepPlugin {
             }
         });
 
-        let (mut widget, _injector): (PickerWidget<NucleoMatcher<GrepItem>, GrepItem>, _) =
-            PickerWidget::new(config, on_accept, None, dispatch.clone());
-        widget.set_on_query_change(on_query_change);
+        let (widget, _injector): (PickerWidget<NucleoMatcher<GrepItem>, GrepItem>, _) =
+            PickerWidget::new(config, on_accept, None, Some(on_query_change), dispatch.clone());
 
         let handle = ctx.window().set_main_focus::<GrepPickerMode>(widget);
         let _ = ctx.window().set_focus(handle);
