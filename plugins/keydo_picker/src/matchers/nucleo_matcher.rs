@@ -23,7 +23,7 @@ pub(crate) struct NucleoInjectorInner<T> {
     inner: Injector<PickerEntry<T>>,
 }
 
-impl<T: PickerItem> MatcherInjectorInner<T> for NucleoInjectorInner<T> {
+impl<T: Send + Sync + PickerItem> MatcherInjectorInner<T> for NucleoInjectorInner<T> {
     fn push(&self, entry: PickerEntry<T>) {
         self.inner.push(entry, |e, cols| {
             cols[0] = e.item.filter_text().into();
@@ -41,7 +41,7 @@ pub(crate) struct NucleoSnapshotInner<T: Clone> {
     items: Vec<PickerEntry<T>>,
 }
 
-impl<T: Clone + PickerItem> PickerSnapshotInner<T> for NucleoSnapshotInner<T> {
+impl<T: Clone + PickerItem + Send + Sync> PickerSnapshotInner<T> for NucleoSnapshotInner<T> {
     fn matched_item_count(&self) -> usize {
         self.items.len()
     }
@@ -55,12 +55,15 @@ impl<T: Clone + PickerItem> PickerSnapshotInner<T> for NucleoSnapshotInner<T> {
 
 /// A matcher using nucleo for fuzzy filtering.
 /// User input is matched against `item.filter_text()` via nucleo's pattern engine.
+///
+/// Note: `T` must implement `PickerItem` (which includes `Send + Sync`) and `Clone`
+/// because nucleo clones items into its snapshot.
 pub struct NucleoMatcher<T: PickerItem + Clone> {
     inner: Nucleo<PickerEntry<T>>,
     injector: MatcherInjector<T>,
 }
 
-impl<T: PickerItem + Clone> PickerMatcherFactory<T> for NucleoMatcher<T> {
+impl<T: PickerItem + Clone + Send + Sync> PickerMatcherFactory<T> for NucleoMatcher<T> {
     fn new(notify: Arc<dyn Fn() + Send + Sync>) -> Self {
         let mut inner = Nucleo::new(Config::DEFAULT.match_paths(), notify, None, 1);
         inner.pattern.reparse(0, "", CaseMatching::Smart, Normalization::Smart, true);
@@ -72,7 +75,7 @@ impl<T: PickerItem + Clone> PickerMatcherFactory<T> for NucleoMatcher<T> {
     }
 }
 
-impl<T: PickerItem + Clone> PickerMatcher<T> for NucleoMatcher<T> {
+impl<T: PickerItem + Clone + Send + Sync> PickerMatcher<T> for NucleoMatcher<T> {
     fn snapshot(&self) -> PickerSnapshot<T> {
         let items: Vec<_> =
             self.inner.snapshot().matched_items(..).map(|m| m.data.clone()).collect();

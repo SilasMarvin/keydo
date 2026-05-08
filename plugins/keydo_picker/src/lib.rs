@@ -270,7 +270,11 @@ impl<T: PickerItem, M: PickerMatcher<T> + PickerMatcherFactory<T>> PickerWidget<
 
     fn selected_entry(&self) -> Option<PickerEntry<T>> {
         let snapshot = self.matcher.snapshot();
-        snapshot.get_item(self.selected)
+        let count = snapshot.matched_item_count();
+        if count == 0 {
+            return None;
+        }
+        snapshot.get_item(self.selected.min(count.saturating_sub(1)))
     }
 
     fn update_query(&mut self) {
@@ -279,6 +283,11 @@ impl<T: PickerItem, M: PickerMatcher<T> + PickerMatcherFactory<T>> PickerWidget<
     }
 
     fn handle_query_change(&mut self, query: String) {
+        // NOTE: restart() creates a new injector. Callers who stored a previous
+        // injector handle (from a prior query change) will no longer receive items.
+        // This is intentional — the on_query_change callback receives the fresh
+        // injector that items should be pushed through for this query cycle.
+        //
         // Nucleo's Injector is safe for concurrent pushes from any thread.
         // The callback below may push items from the debounce thread while nucleo reindexes.
         let new_injector = self.matcher.restart();
@@ -288,6 +297,8 @@ impl<T: PickerItem, M: PickerMatcher<T> + PickerMatcherFactory<T>> PickerWidget<
         if let Some(cb) = &self.on_query_change {
             let injector_clone = new_injector;
             cb(&query, &PickerInjector { inner: injector_clone });
+            // NOTE: Items pushed via the callback are buffered in nucleo.
+            // They will be indexed after the next render tick() call.
         }
     }
 }
@@ -398,7 +409,9 @@ impl<T: PickerItem, M: PickerMatcher<T> + PickerMatcherFactory<T>> PickerWidget<
         let preview_area = preview_block.inner(area);
         preview_block.render(area, buf);
 
-        let item = snapshot.get_item(selected);
+        let count = snapshot.matched_item_count();
+        let idx = if count == 0 { None } else { Some(selected.min(count.saturating_sub(1))) };
+        let item = idx.and_then(|i| snapshot.get_item(i));
         match item {
             Some(entry) => match &config.preview {
                 PreviewSource::Custom(f) => {
