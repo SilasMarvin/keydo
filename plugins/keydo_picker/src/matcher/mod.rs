@@ -18,17 +18,19 @@
 //!
 //! # Note on Module Coupling
 //!
-//! `matcher.rs` re-exports `PickerItem` from its parent crate (`lib.rs`) so that
+//! `matcher/mod.rs` re-exports `PickerItem` from its parent crate (`lib.rs`) so that
 //! matcher implementations can reference it in their trait bounds. This is an
-//! intentional intra-crate dependency: `matcher.rs` is a module, not a sibling.
+//! intentional intra-crate dependency.
 
-pub mod impls;
+pub mod noop_matcher;
+pub mod nucleo_matcher;
+
+pub use noop_matcher::NoOpMatcher;
+pub use nucleo_matcher::NucleoMatcher;
 
 use std::sync::Arc;
 
 // Re-export PickerItem so matchers can use it in their impls.
-// This creates an intra-crate coupling where matcher.rs depends on lib.rs's PickerItem.
-// See module-level docs for rationale.
 pub use crate::PickerItem;
 
 // ── PickerEntry ────────────────────────────────────────────────────────────────
@@ -136,3 +138,10 @@ pub trait PickerMatcher<T>: Send + Sync + 'static {
 pub trait PickerMatcherFactory<T>: PickerMatcher<T> {
     fn new(notify: Arc<dyn Fn() + Send + Sync>) -> Self;
 }
+
+// ── Type aliases for the two built-in matchers ────────────────────────────────
+
+use crate::PickerWidget;
+
+pub type NucleoPickerWidget<T> = PickerWidget<NucleoMatcher<T>, T>;
+pub type NoOpPickerWidget<T> = PickerWidget<NoOpMatcher<T>, T>;
