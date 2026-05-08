@@ -9,15 +9,7 @@ use std::time::Duration;
 use keydo_core::context::ExecutionContext;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
-use keydo_core::term::InputResult;
-use keydo_core::term::TerminalInput;
-use keydo_core::tui::widget::Focusable;
-use keydo_core::tui::widget::InputContext;
-use keydo_core::tui::widget::RenderContext;
-use keydo_core::tui::widget::Renderable;
-use keydo_core::tui::widget::WidgetId;
-use keydo_core::tui::widget::cursor::Cursor;
-use keydo_core::tui::widget::input_line::InputLine;
+use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
@@ -34,13 +26,29 @@ use keydo_core::plugin::deps::ratatui::widgets::ListState;
 use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::StatefulWidget;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
-use keydo_core::plugin::PluginResult;
+use keydo_core::term::InputResult;
+use keydo_core::term::TerminalInput;
+use keydo_core::tui::widget::Focusable;
+use keydo_core::tui::widget::InputContext;
+use keydo_core::tui::widget::RenderContext;
+use keydo_core::tui::widget::Renderable;
+use keydo_core::tui::widget::WidgetId;
+use keydo_core::tui::widget::cursor::Cursor;
+use keydo_core::tui::widget::input_line::InputLine;
 use keydo_core::window::WindowOps;
-use nucleo::Config;
-use nucleo::Injector;
-use nucleo::Nucleo;
-use nucleo::pattern::CaseMatching;
-use nucleo::pattern::Normalization;
+
+pub mod matcher;
+pub mod matchers;
+
+pub use matcher::MatcherInjector;
+pub use matcher::PickerEntry;
+pub use matcher::PickerMatcher;
+pub use matcher::PickerMatcherFactory;
+pub use matcher::PickerSnapshot;
+pub use matchers::NoOpMatcher;
+pub use matchers::NoOpPickerWidget;
+pub use matchers::NucleoMatcher;
+pub use matchers::NucleoPickerWidget;
 
 // ── PickerRefresh event ─────────────────────────────────────────────────────
 
@@ -85,7 +93,7 @@ pub struct ColumnSpec {
 
 pub enum PreviewSource {
     None,
-    Custom(Box<dyn Fn(&dyn PickerItem) -> Vec<Line<'static>> + Send + Sync>),
+    Custom(Box<dyn Fn(&dyn Any) -> Vec<Line<'static>> + Send + Sync>),
 }
 
 pub struct PickerConfig {
@@ -98,43 +106,37 @@ pub struct PickerConfig {
 
 // ── Callback types ──────────────────────────────────────────────────────────
 
-pub type AcceptCallback<T> = Box<dyn Fn(&T, &str, WidgetId, &mut InputContext<'_>) -> PluginResult + Send + Sync>;
-pub type CancelCallback = Box<dyn Fn(WidgetId, &mut InputContext<'_>) -> PluginResult + Send + Sync>;
+pub type AcceptCallback<T> =
+    Box<dyn Fn(&T, &str, WidgetId, &mut InputContext<'_>) -> PluginResult + Send + Sync>;
+pub type CancelCallback =
+    Box<dyn Fn(WidgetId, &mut InputContext<'_>) -> PluginResult + Send + Sync>;
 pub type QueryChangeCallback<T> = Arc<dyn Fn(&str, &PickerInjector<T>) + Send + Sync>;
-
-// ── Internal nucleo entry ───────────────────────────────────────────────────
-
-struct PickerEntry<T> {
-    item: T,
-}
 
 // ── PickerInjector ──────────────────────────────────────────────────────────
 
+/// Push items into the picker from any thread.
+/// Clone is cheap — all clones share the same underlying matcher injector.
+#[derive(Clone)]
 pub struct PickerInjector<T: PickerItem> {
-    inner: Injector<PickerEntry<T>>,
+    inner: MatcherInjector<T>,
 }
 
 impl<T: PickerItem> PickerInjector<T> {
     pub fn push(&self, item: T) {
-        let entry = PickerEntry { item };
-        self.inner.push(entry, |e, cols| {
-            cols[0] = e.item.filter_text().into();
-        });
-    }
-}
-
-impl<T: PickerItem> Clone for PickerInjector<T> {
-    fn clone(&self) -> Self {
-        Self { inner: self.inner.clone() }
+        self.inner.push(item);
     }
 }
 
 // ── PickerWidget ────────────────────────────────────────────────────────────
 
-pub struct PickerWidget<T: PickerItem> {
+pub struct PickerWidget<M, T>
+where
+    T: PickerItem,
+    M: PickerMatcher<T>,
+{
     config: PickerConfig,
     input: InputLine,
-    matcher: Nucleo<PickerEntry<T>>,
+    matcher: M,
     injector: PickerInjector<T>,
     selected: usize,
     on_accept: Option<AcceptCallback<T>>,
@@ -145,11 +147,10 @@ pub struct PickerWidget<T: PickerItem> {
     refresh_pending: Arc<AtomicBool>,
     pending_debounce_query: Arc<Mutex<Option<String>>>,
     last_handled_query: String,
-    /// Guards against debounce threads firing after widget is removed.
     alive: Arc<AtomicBool>,
 }
 
-impl<T: PickerItem> PickerWidget<T> {
+impl<T: PickerItem, M: PickerMatcher<T> + PickerMatcherFactory<T>> PickerWidget<M, T> {
     pub fn new(
         config: PickerConfig,
         on_accept: AcceptCallback<T>,
@@ -168,10 +169,9 @@ impl<T: PickerItem> PickerWidget<T> {
             })
         };
 
-        let mut matcher = Nucleo::new(Config::DEFAULT.match_paths(), notify, None, 1);
-        matcher.pattern.reparse(0, "", CaseMatching::Smart, Normalization::Smart, true);
-        let inner_injector = matcher.injector();
-        let injector = PickerInjector { inner: inner_injector };
+        let matcher = M::new(notify);
+        let injector = matcher.injector();
+        let picker_injector = injector.clone();
 
         let alive = Arc::new(AtomicBool::new(true));
 
@@ -179,7 +179,7 @@ impl<T: PickerItem> PickerWidget<T> {
             config,
             input: InputLine::new().with_prefix("› "),
             matcher,
-            injector: injector.clone(),
+            injector: PickerInjector { inner: picker_injector.clone() },
             selected: 0,
             on_accept: Some(on_accept),
             on_cancel,
@@ -192,7 +192,7 @@ impl<T: PickerItem> PickerWidget<T> {
             alive,
         };
 
-        (widget, injector)
+        (widget, PickerInjector { inner: picker_injector })
     }
 
     pub fn set_on_query_change(&mut self, cb: QueryChangeCallback<T>) {
@@ -205,7 +205,12 @@ impl<T: PickerItem> PickerWidget<T> {
         ctx.window().on::<PickerRefresh>().target_focus_raw::<Self>(handle).call(Self::on_refresh);
     }
 
-    pub fn accept(&mut self, widget_id: WidgetId, _: &(), ctx: &mut InputContext<'_>) -> PluginResult {
+    pub fn accept(
+        &mut self,
+        widget_id: WidgetId,
+        _: &(),
+        ctx: &mut InputContext<'_>,
+    ) -> PluginResult {
         let query = self.input.text();
         if let Some(entry) = self.selected_entry() {
             if let Some(cb) = self.on_accept.as_ref() {
@@ -217,7 +222,12 @@ impl<T: PickerItem> PickerWidget<T> {
         Ok(())
     }
 
-    pub fn cancel(&mut self, widget_id: WidgetId, _: &(), ctx: &mut InputContext<'_>) -> PluginResult {
+    pub fn cancel(
+        &mut self,
+        widget_id: WidgetId,
+        _: &(),
+        ctx: &mut InputContext<'_>,
+    ) -> PluginResult {
         if let Some(cb) = self.on_cancel.take() {
             cb(widget_id, ctx)?;
         }
@@ -227,7 +237,7 @@ impl<T: PickerItem> PickerWidget<T> {
     }
 
     pub fn select_next(&mut self, _: WidgetId, _: &(), _: &mut InputContext<'_>) -> PluginResult {
-        let max = self.matcher.snapshot().matched_item_count() as usize;
+        let max = self.matcher.snapshot().matched_item_count();
         if max == 0 {
             return Ok(());
         }
@@ -254,44 +264,41 @@ impl<T: PickerItem> PickerWidget<T> {
             }
         }
 
-        let _ = self.matcher.tick(10);
+        self.matcher.tick(10);
         Ok(())
     }
 
-    fn selected_entry(&self) -> Option<&PickerEntry<T>> {
+    fn selected_entry(&self) -> Option<PickerEntry<T>> {
         let snapshot = self.matcher.snapshot();
-        let count = snapshot.matched_item_count() as usize;
-        if self.selected >= count {
-            return None;
-        }
-        snapshot.matched_items((self.selected as u32)..).next().map(|m| m.data)
+        snapshot.get_item(self.selected)
     }
 
     fn update_query(&mut self) {
         let query = self.input.text();
-        self.matcher.pattern.reparse(0, &query, CaseMatching::Smart, Normalization::Smart, true);
+        self.matcher.set_query(&query);
     }
 
     fn handle_query_change(&mut self, query: String) {
         // Nucleo's Injector is safe for concurrent pushes from any thread.
         // The callback below may push items from the debounce thread while nucleo reindexes.
-        self.matcher.restart(true);
-        let new_inner = self.matcher.injector();
-        self.injector = PickerInjector { inner: new_inner };
+        let new_injector = self.matcher.restart();
+        self.injector = PickerInjector { inner: new_injector.clone() };
         self.selected = 0;
 
         if let Some(cb) = &self.on_query_change {
-            let injector_clone = self.injector.clone();
-            cb(&query, &injector_clone);
+            let injector_clone = new_injector;
+            cb(&query, &PickerInjector { inner: injector_clone });
         }
     }
 }
 
 // ── Renderable ──────────────────────────────────────────────────────────────
 
-impl<T: PickerItem> Renderable for PickerWidget<T> {
+impl<T: PickerItem, M: PickerMatcher<T> + PickerMatcherFactory<T>> Renderable
+    for PickerWidget<M, T>
+{
     fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderContext) {
-        let _ = self.matcher.tick(10);
+        self.matcher.tick(10);
         let snapshot = self.matcher.snapshot();
 
         let has_preview = !matches!(self.config.preview, PreviewSource::None);
@@ -302,10 +309,26 @@ impl<T: PickerItem> Renderable for PickerWidget<T> {
                 .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
                 .split(area);
 
-            Self::render_input_and_list(&mut self.input, &snapshot, self.selected, &self.config, outer[0], buf, ctx);
+            Self::render_input_and_list(
+                &mut self.input,
+                &snapshot,
+                self.selected,
+                &self.config,
+                outer[0],
+                buf,
+                ctx,
+            );
             Self::render_preview(&self.config, &snapshot, self.selected, outer[1], buf, ctx);
         } else {
-            Self::render_input_and_list(&mut self.input, &snapshot, self.selected, &self.config, area, buf, ctx);
+            Self::render_input_and_list(
+                &mut self.input,
+                &snapshot,
+                self.selected,
+                &self.config,
+                area,
+                buf,
+                ctx,
+            );
         }
     }
 
@@ -318,10 +341,10 @@ impl<T: PickerItem> Renderable for PickerWidget<T> {
     }
 }
 
-impl<T: PickerItem> PickerWidget<T> {
+impl<T: PickerItem, M: PickerMatcher<T> + PickerMatcherFactory<T>> PickerWidget<M, T> {
     fn render_input_and_list(
         input: &mut InputLine,
-        snapshot: &nucleo::Snapshot<PickerEntry<T>>,
+        snapshot: &PickerSnapshot<T>,
         selected: usize,
         config: &PickerConfig,
         area: Rect,
@@ -340,15 +363,19 @@ impl<T: PickerItem> PickerWidget<T> {
         let list_area = list_block.inner(layout[1]);
         list_block.render(layout[1], buf);
 
-        let items: Vec<ListItem> = snapshot.matched_items(0..).map(|m| {
-            let row = m.data.item.render_row();
-            let display = if row.cells.is_empty() {
-                m.data.item.filter_text()
-            } else {
-                row.cells.join("  ")
-            };
-            ListItem::new(display)
-        }).collect();
+        let count = snapshot.matched_item_count();
+        let items: Vec<ListItem> = (0..count)
+            .filter_map(|i| snapshot.get_item(i))
+            .map(|entry| {
+                let row = entry.item.render_row();
+                let display = if row.cells.is_empty() {
+                    entry.item.filter_text()
+                } else {
+                    row.cells.join("  ")
+                };
+                ListItem::new(display)
+            })
+            .collect();
 
         let mut state = ListState::default();
         if !items.is_empty() {
@@ -361,7 +388,7 @@ impl<T: PickerItem> PickerWidget<T> {
 
     fn render_preview(
         config: &PickerConfig,
-        snapshot: &nucleo::Snapshot<PickerEntry<T>>,
+        snapshot: &PickerSnapshot<T>,
         selected: usize,
         area: Rect,
         buf: &mut Buffer,
@@ -371,11 +398,11 @@ impl<T: PickerItem> PickerWidget<T> {
         let preview_area = preview_block.inner(area);
         preview_block.render(area, buf);
 
-        let item = snapshot.matched_items((selected as u32)..).next().map(|m| &m.data.item);
+        let item = snapshot.get_item(selected);
         match item {
-            Some(item) => match &config.preview {
+            Some(entry) => match &config.preview {
                 PreviewSource::Custom(f) => {
-                    let lines = f(item);
+                    let lines = f(entry.item.as_any());
                     Paragraph::new(lines).render(preview_area, buf);
                 }
                 PreviewSource::None => {}
@@ -389,7 +416,9 @@ impl<T: PickerItem> PickerWidget<T> {
 
 // ── Focusable ───────────────────────────────────────────────────────────────
 
-impl<T: PickerItem> Focusable for PickerWidget<T> {
+impl<T: PickerItem, M: PickerMatcher<T> + PickerMatcherFactory<T>> Focusable
+    for PickerWidget<M, T>
+{
     fn cursor(&self, area: Rect, ctx: &RenderContext) -> Option<Cursor> {
         let has_preview = !matches!(self.config.preview, PreviewSource::None);
         let input_area = if has_preview {
