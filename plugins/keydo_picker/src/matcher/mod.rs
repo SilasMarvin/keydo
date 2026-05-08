@@ -138,10 +138,3 @@ pub trait PickerMatcher<T>: Send + Sync + 'static {
 pub trait PickerMatcherFactory<T>: PickerMatcher<T> {
     fn new(notify: Arc<dyn Fn() + Send + Sync>) -> Self;
 }
-
-// ── Type aliases for the two built-in matchers ────────────────────────────────
-
-use crate::PickerWidget;
-
-pub type NucleoPickerWidget<T> = PickerWidget<NucleoMatcher<T>, T>;
-pub type NoOpPickerWidget<T> = PickerWidget<NoOpMatcher<T>, T>;

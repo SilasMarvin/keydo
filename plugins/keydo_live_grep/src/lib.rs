@@ -26,7 +26,8 @@ use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
 use keydo_picker::AcceptCallback;
 use keydo_picker::ColumnSpec;
-use keydo_picker::NucleoPickerWidget;
+use keydo_picker::NucleoMatcher;
+use keydo_picker::PickerWidget;
 use keydo_picker::PickerConfig;
 use keydo_picker::PickerItem;
 use keydo_picker::PickerRow;
@@ -68,7 +69,7 @@ register_mode! {
         const ID: &'static str = "keydo_picker.grep";
         const TITLE: &'static str = "Live Grep";
         const DESCRIPTION: &'static str = "Live grep picker modal context.";
-        type Widget = NucleoPickerWidget<GrepItem>;
+        type Widget = PickerWidget<NucleoMatcher<GrepItem>, GrepItem>;
     }
 }
 
@@ -105,9 +106,9 @@ impl KeydoAction for GrepAccept {
     const CATEGORY: &'static str = "Live Grep";
     const SEARCHABLE: bool = false;
     type Params = ();
-    type Target = WidgetTarget<NucleoPickerWidget<GrepItem>>;
+    type Target = WidgetTarget<PickerWidget<NucleoMatcher<GrepItem>, GrepItem>>;
 }
-register_widget_action_in!(GrepAccept, GrepPickerMode, NucleoPickerWidget::<GrepItem>::accept);
+register_widget_action_in!(GrepAccept, GrepPickerMode, PickerWidget::<NucleoMatcher<GrepItem>, GrepItem>::accept);
 
 pub struct GrepCancel;
 impl KeydoAction for GrepCancel {
@@ -117,9 +118,9 @@ impl KeydoAction for GrepCancel {
     const CATEGORY: &'static str = "Live Grep";
     const SEARCHABLE: bool = false;
     type Params = ();
-    type Target = WidgetTarget<NucleoPickerWidget<GrepItem>>;
+    type Target = WidgetTarget<PickerWidget<NucleoMatcher<GrepItem>, GrepItem>>;
 }
-register_widget_action_in!(GrepCancel, GrepPickerMode, NucleoPickerWidget::<GrepItem>::cancel);
+register_widget_action_in!(GrepCancel, GrepPickerMode, PickerWidget::<NucleoMatcher<GrepItem>, GrepItem>::cancel);
 
 pub struct GrepNext;
 impl KeydoAction for GrepNext {
@@ -129,9 +130,9 @@ impl KeydoAction for GrepNext {
     const CATEGORY: &'static str = "Live Grep";
     const SEARCHABLE: bool = false;
     type Params = ();
-    type Target = WidgetTarget<NucleoPickerWidget<GrepItem>>;
+    type Target = WidgetTarget<PickerWidget<NucleoMatcher<GrepItem>, GrepItem>>;
 }
-register_widget_action_in!(GrepNext, GrepPickerMode, NucleoPickerWidget::<GrepItem>::select_next);
+register_widget_action_in!(GrepNext, GrepPickerMode, PickerWidget::<NucleoMatcher<GrepItem>, GrepItem>::select_next);
 
 pub struct GrepPrev;
 impl KeydoAction for GrepPrev {
@@ -141,9 +142,9 @@ impl KeydoAction for GrepPrev {
     const CATEGORY: &'static str = "Live Grep";
     const SEARCHABLE: bool = false;
     type Params = ();
-    type Target = WidgetTarget<NucleoPickerWidget<GrepItem>>;
+    type Target = WidgetTarget<PickerWidget<NucleoMatcher<GrepItem>, GrepItem>>;
 }
-register_widget_action_in!(GrepPrev, GrepPickerMode, NucleoPickerWidget::<GrepItem>::select_prev);
+register_widget_action_in!(GrepPrev, GrepPickerMode, PickerWidget::<NucleoMatcher<GrepItem>, GrepItem>::select_prev);
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
 
@@ -243,13 +244,13 @@ impl LiveGrepPlugin {
             }
         });
 
-        let (mut widget, _injector) =
-            NucleoPickerWidget::new(config, on_accept, None, dispatch.clone());
+        let (mut widget, _injector): (PickerWidget<NucleoMatcher<GrepItem>, GrepItem>, _) =
+            PickerWidget::new(config, on_accept, None, dispatch.clone());
         widget.set_on_query_change(on_query_change);
 
         let handle = ctx.window().set_main_focus::<GrepPickerMode>(widget);
         let _ = ctx.window().set_focus(handle);
-        NucleoPickerWidget::<GrepItem>::register_refresh_listener(ctx, handle.id().widget_id());
+        PickerWidget::<NucleoMatcher<GrepItem>, GrepItem>::register_refresh_listener(ctx, handle.id().widget_id());
 
         Ok(())
     }

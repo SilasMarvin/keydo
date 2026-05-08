@@ -39,15 +39,13 @@ use keydo_core::window::WindowOps;
 
 pub mod matcher;
 
+pub use matcher::NucleoMatcher;
+pub use matcher::NoOpMatcher;
 pub use matcher::MatcherInjector;
 pub use matcher::PickerEntry;
 pub use matcher::PickerMatcher;
 pub use matcher::PickerMatcherFactory;
 pub use matcher::PickerSnapshot;
-pub use matcher::NoOpMatcher;
-pub use matcher::NoOpPickerWidget;
-pub use matcher::NucleoMatcher;
-pub use matcher::NucleoPickerWidget;
 
 // ── PickerRefresh event ─────────────────────────────────────────────────────
 
