@@ -10,7 +10,6 @@ use keydo_core::context::ExecutionContext;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
 use keydo_core::plugin::PluginResult;
-use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::plugin::deps::ratatui::layout::Direction;
@@ -192,11 +191,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         (widget, PickerInjector { inner: picker_injector })
     }
 
-    /// Wire the `PickerRefresh` listener for this widget.
-    /// Call this after `set_main_focus` returns the widget handle.
-    pub fn register_refresh_listener(ctx: &mut PluginExecutionContext, handle: u64) {
-        ctx.window().on::<PickerRefresh>().target_focus_raw::<Self>(handle).call(Self::on_refresh);
-    }
+    /// Handle a refresh event. Called by the event system.
 
     pub fn accept(
         &mut self,

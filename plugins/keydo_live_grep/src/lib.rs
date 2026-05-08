@@ -27,6 +27,7 @@ use keydo_core_actions::OpenFileArgs;
 use keydo_picker::AcceptCallback;
 use keydo_picker::ColumnSpec;
 use keydo_picker::NucleoMatcher;
+use keydo_picker::PickerRefresh;
 use keydo_picker::PickerWidget;
 use keydo_picker::PickerConfig;
 use keydo_picker::PickerItem;
@@ -249,7 +250,7 @@ impl LiveGrepPlugin {
 
         let handle = ctx.window().set_main_focus::<GrepPickerMode>(widget);
         let _ = ctx.window().set_focus(handle);
-        PickerWidget::<NucleoMatcher<GrepItem>, GrepItem>::register_refresh_listener(ctx, handle.id().widget_id());
+        ctx.window().on::<PickerRefresh>().target_focus(handle).call(PickerWidget::<NucleoMatcher<GrepItem>, GrepItem>::on_refresh);
 
         Ok(())
     }
