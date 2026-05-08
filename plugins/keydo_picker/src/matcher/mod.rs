@@ -58,7 +58,7 @@ pub trait PickerMatcher<T>: Send + Sync + 'static {
     fn new(notify: Arc<dyn Fn() + Send + Sync>) -> Self;
 
     /// Returns a snapshot of the current matching results.
-    fn snapshot(&self) -> Box<dyn PickerSnapshot<T>>;
+    fn snapshot(&self) -> Box<dyn PickerSnapshot<T> + '_>;
 
     /// Advances the matcher.
     /// Call once per render frame.

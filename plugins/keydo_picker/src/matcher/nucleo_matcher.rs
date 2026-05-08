@@ -30,17 +30,19 @@ impl<T: Send + Sync + PickerItem> MatcherInjector<T> for NucleoInjector<T> {
 
 // ── NucleoSnapshot ─────────────────────────────────────────────────────────
 
-pub struct NucleoSnapshot<T: Clone> {
-    items: Vec<T>,
+/// Wrapper around nucleo's snapshot that provides a zero-allocation
+/// interface for rendering only visible rows.
+pub struct NucleoSnapshot<'a, T: Send + Sync + 'static> {
+    inner: &'a nucleo::Snapshot<T>,
 }
 
-impl<T: Clone + PickerItem + Send + Sync> PickerSnapshot<T> for NucleoSnapshot<T> {
+impl<T: Clone + Send + Sync + PickerItem + 'static> PickerSnapshot<T> for NucleoSnapshot<'_, T> {
     fn matched_item_count(&self) -> usize {
-        self.items.len()
+        self.inner.matched_item_count() as usize
     }
 
     fn get_item(&self, idx: usize) -> Option<T> {
-        self.items.get(idx).cloned()
+        self.inner.get_matched_item(idx as u32).map(|item| (*item.data).clone())
     }
 }
 
@@ -62,11 +64,8 @@ impl<T: PickerItem + Clone + Send + Sync> PickerMatcher<T> for NucleoMatcher<T> 
         Self { inner }
     }
 
-    fn snapshot(&self) -> Box<dyn PickerSnapshot<T>> {
-        let items: Vec<_> =
-            self.inner.snapshot().matched_items(..).map(|m| m.data.clone()).collect();
-
-        Box::new(NucleoSnapshot { items })
+    fn snapshot(&self) -> Box<dyn PickerSnapshot<T> + '_> {
+        Box::new(NucleoSnapshot { inner: &self.inner.snapshot() })
     }
 
     fn tick(&mut self, timeout_ms: u64) {

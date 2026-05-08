@@ -302,13 +302,17 @@ impl<T: PickerItem, M: PickerMatcher<T>> Renderable for PickerWidget<M, T> {
                 .direction(Direction::Horizontal)
                 .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
                 .split(area);
+            let inner_layout = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Length(1), Constraint::Min(1)])
+                .split(outer[0]);
 
             Self::render_input_and_list(
                 &mut self.input,
                 &*snapshot,
                 self.selected,
                 &self.config,
-                outer[0],
+                inner_layout[0],
                 buf,
                 ctx,
             );
@@ -374,11 +378,21 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         buf.set_style(layout[0], ctx.runtime().theme().get("ui.text.focus"));
 
         let list_block = Block::default().borders(Borders::ALL).title(config.title.as_str());
-        let list_area = list_block.inner(layout[1]);
+        let list_inner = list_block.inner(layout[1]);
         list_block.render(layout[1], buf);
 
-        let count = snapshot.matched_item_count();
-        let items: Vec<ListItem> = (0..count)
+        // Virtualize: only render visible window centered around selected item
+        let list_height = list_inner.height as usize;
+        let total = snapshot.matched_item_count();
+
+        // Center selection in visible area
+        let half_height = list_height / 2;
+        let start = selected.saturating_sub(half_height);
+        let end = (start + list_height).min(total);
+        // Adjust start if end was clamped
+        let start = end.saturating_sub(list_height).max(0);
+
+        let items: Vec<ListItem> = (start..end)
             .filter_map(|i| snapshot.get_item(i))
             .map(|entry| {
                 let row = entry.render_row();
@@ -389,12 +403,11 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
             .collect();
 
         let mut state = ListState::default();
-        if !items.is_empty() {
-            let idx = selected.min(items.len().saturating_sub(1));
-            state.select(Some(idx));
+        if total > 0 {
+            state.select(Some(selected.saturating_sub(start)));
         }
         let list = List::new(items).highlight_style(Style::default().reversed());
-        StatefulWidget::render(list, list_area, buf, &mut state);
+        StatefulWidget::render(list, list_inner, buf, &mut state);
     }
 
     fn render_preview(
