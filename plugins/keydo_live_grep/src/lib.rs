@@ -1,5 +1,8 @@
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::thread;
 
 use anyhow::Context as _;
 use grep::regex::RegexMatcher;
@@ -12,6 +15,7 @@ use keydo_core::action::WidgetTarget;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::context::ExecutionContext;
+use keydo_core::dispatch::DispatchBus;
 use keydo_core::mode::register_mode;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
@@ -28,6 +32,7 @@ use keydo_picker::AcceptCallback;
 use keydo_picker::ColumnSpec;
 use keydo_picker::NucleoMatcher;
 use keydo_picker::PickerConfig;
+use keydo_picker::PickerInjector;
 use keydo_picker::PickerItem;
 use keydo_picker::PickerRefresh;
 use keydo_picker::PickerRow;
@@ -58,6 +63,109 @@ impl PickerItem for GrepItem {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+// ── GrepSearcher ────────────────────────────────────────────────────────────
+
+/// Manages a grep search that can be cancelled when a new query arrives.
+/// Stores the cancel flag and thread handle, allowing cancellation of in-progress searches.
+struct GrepSearcher {
+    /// Set to true when a new search starts, cancelling the old one.
+    cancel_flag: Arc<AtomicBool>,
+    /// Handle to the search thread, if one is running.
+    thread_handle: Option<thread::JoinHandle<()>>,
+}
+
+impl GrepSearcher {
+    fn new() -> Self {
+        Self {
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+            thread_handle: None,
+        }
+    }
+
+    /// Cancel any in-progress search.
+    fn cancel(&mut self) {
+        if let Some(handle) = self.thread_handle.take() {
+            self.cancel_flag.store(true, Ordering::Relaxed);
+            // Detach the thread - it will exit when it checks the flag
+            drop(handle);
+        }
+    }
+
+    /// Start a new search in a background thread, cancelling any previous one.
+    fn search(
+        &mut self,
+        root: PathBuf,
+        query: String,
+        injector: &PickerInjector<GrepItem>,
+        dispatch: DispatchBus,
+    ) {
+        // Cancel any existing search
+        self.cancel();
+
+        // Create fresh cancel flag for new search
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let cancel_flag_thread = Arc::clone(&cancel_flag);
+        let injector_clone = injector.clone();
+
+        // Spawn new search thread
+        let handle = thread::Builder::new()
+            .name("grep-search".into())
+            .spawn(move || {
+                let matcher = match RegexMatcher::new(&query) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        let _ = dispatch.dispatch_event::<UserNotification>(Notification::warning(
+                            format!("Invalid regex: {e}"),
+                        ));
+                        return;
+                    }
+                };
+
+                let mut searcher = SearcherBuilder::new().line_number(true).build();
+
+                for entry in
+                    WalkBuilder::new(&root).standard_filters(true).build().flatten()
+                {
+                    // Periodically check if cancelled
+                    if cancel_flag_thread.load(Ordering::Relaxed) {
+                        return;
+                    }
+
+                    if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
+                        continue;
+                    }
+
+                    let path = entry.path().to_path_buf();
+                    if let Err(e) = searcher.search_path(
+                        &matcher,
+                        &path,
+                        UTF8(|lnum, line| {
+                            injector_clone.push(GrepItem {
+                                path: path.clone(),
+                                line_num: lnum,
+                                line_text: line.to_string(),
+                            });
+                            Ok(true)
+                        }),
+                    ) {
+                        tracing::debug!("Search error in {}: {e}", path.display());
+                    }
+                }
+            })
+            .expect("failed to spawn grep thread");
+
+        self.cancel_flag = cancel_flag;
+        self.thread_handle = Some(handle);
+    }
+}
+
+impl Drop for GrepSearcher {
+    fn drop(&mut self) {
+        // Cancel search on drop to avoid dangling thread
+        self.cancel();
     }
 }
 
@@ -220,44 +328,25 @@ impl LiveGrepPlugin {
             Ok(())
         });
 
+        // Shared searcher - lives as long as the widget
+        let searcher = Arc::new(std::sync::Mutex::new(GrepSearcher::new()));
+
         let on_query_change: QueryChangeCallback<GrepItem> = Arc::new({
             let root = root.clone();
             let dispatch = dispatch.clone();
+            let searcher = Arc::clone(&searcher);
             move |query, injector| {
                 if query.trim().is_empty() {
+                    // Clear search on empty query
+                    searcher.lock().unwrap().cancel();
                     return;
                 }
-                let matcher = match RegexMatcher::new(query) {
-                    Ok(m) => m,
-                    Err(e) => {
-                        dispatch.dispatch_event::<UserNotification>(Notification::warning(
-                            format!("Invalid regex: {e}",),
-                        ));
-                        return;
-                    }
-                };
-                let mut searcher = SearcherBuilder::new().line_number(true).build();
 
-                for entry in WalkBuilder::new(&root).standard_filters(true).build().flatten() {
-                    if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
-                        continue;
-                    }
-                    let path = entry.path().to_path_buf();
-                    if let Err(e) = searcher.search_path(
-                        &matcher,
-                        &path,
-                        UTF8(|lnum, line| {
-                            injector.push(GrepItem {
-                                path: path.clone(),
-                                line_num: lnum,
-                                line_text: line.to_string(),
-                            });
-                            Ok(true)
-                        }),
-                    ) {
-                        tracing::error!("Failed to search {}: {e}", path.display());
-                    }
-                }
+                // Restart search (cancels previous) in a background thread
+                searcher
+                    .lock()
+                    .unwrap()
+                    .search(root.clone(), query.to_string(), injector, dispatch.clone());
             }
         });
 
