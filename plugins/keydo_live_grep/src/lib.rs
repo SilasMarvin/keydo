@@ -1,7 +1,7 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
 use std::thread;
 
 use anyhow::Context as _;
@@ -9,6 +9,7 @@ use grep::regex::RegexMatcher;
 use grep::searcher::SearcherBuilder;
 use grep_searcher::sinks::UTF8;
 use ignore::WalkBuilder;
+use ignore::WalkState;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::WidgetTarget;
@@ -79,10 +80,7 @@ struct GrepSearcher {
 
 impl GrepSearcher {
     fn new() -> Self {
-        Self {
-            cancel_flag: Arc::new(AtomicBool::new(false)),
-            thread_handle: None,
-        }
+        Self { cancel_flag: Arc::new(AtomicBool::new(false)), thread_handle: None }
     }
 
     /// Cancel any in-progress search.
@@ -94,7 +92,6 @@ impl GrepSearcher {
         }
     }
 
-    /// Start a new search in a background thread, cancelling any previous one.
     fn search(
         &mut self,
         root: PathBuf,
@@ -102,17 +99,14 @@ impl GrepSearcher {
         injector: &PickerInjector<GrepItem>,
         dispatch: DispatchBus,
     ) {
-        // Cancel any existing search
         self.cancel();
 
-        // Create fresh cancel flag for new search
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let cancel_flag_thread = Arc::clone(&cancel_flag);
-        let injector_clone = injector.clone();
+        let injector = injector.clone();
 
-        // Spawn new search thread
         let handle = thread::Builder::new()
-            .name("grep-search".into())
+            .name("keydo.grep-search".into())
             .spawn(move || {
                 let matcher = match RegexMatcher::new(&query) {
                     Ok(m) => m,
@@ -124,36 +118,57 @@ impl GrepSearcher {
                     }
                 };
 
-                let mut searcher = SearcherBuilder::new().line_number(true).build();
+                WalkBuilder::new(&root).standard_filters(true).build_parallel().run(|| {
+                    // Per-worker state. Built fresh because Searcher isn't Clone.
+                    let matcher = matcher.clone();
+                    let mut searcher = SearcherBuilder::new().line_number(true).build();
+                    let injector = injector.clone();
+                    let cancel_flag = cancel_flag_thread.clone();
 
-                for entry in
-                    WalkBuilder::new(&root).standard_filters(true).build().flatten()
-                {
-                    // Periodically check if cancelled
-                    if cancel_flag_thread.load(Ordering::Relaxed) {
-                        return;
-                    }
+                    Box::new(move |result: Result<ignore::DirEntry, ignore::Error>| {
+                        if cancel_flag.load(Ordering::Relaxed) {
+                            return WalkState::Quit;
+                        }
 
-                    if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
-                        continue;
-                    }
+                        let entry = match result {
+                            Ok(e) => e,
+                            Err(e) => {
+                                tracing::debug!("walk error: {e}");
+                                return WalkState::Continue;
+                            }
+                        };
 
-                    let path = entry.path().to_path_buf();
-                    if let Err(e) = searcher.search_path(
-                        &matcher,
-                        &path,
-                        UTF8(|lnum, line| {
-                            injector_clone.push(GrepItem {
-                                path: path.clone(),
-                                line_num: lnum,
-                                line_text: line.to_string(),
-                            });
-                            Ok(true)
-                        }),
-                    ) {
-                        tracing::debug!("Search error in {}: {e}", path.display());
-                    }
-                }
+                        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                            return WalkState::Continue;
+                        }
+
+                        let path = entry.path().to_path_buf();
+                        let res = searcher.search_path(
+                            &matcher,
+                            &path,
+                            UTF8(|lnum, line| {
+                                if cancel_flag.load(Ordering::Relaxed) {
+                                    return Ok(false); // bail out of this file
+                                }
+                                injector.push(GrepItem {
+                                    path: path.clone(),
+                                    line_num: lnum,
+                                    line_text: line.to_string(),
+                                });
+                                Ok(true)
+                            }),
+                        );
+
+                        if let Err(e) = res {
+                            tracing::debug!("search error in {}: {e}", path.display());
+                        }
+
+                        WalkState::Continue
+                    })
+                        as Box<
+                            dyn FnMut(Result<ignore::DirEntry, ignore::Error>) -> WalkState + Send,
+                        >
+                });
             })
             .expect("failed to spawn grep thread");
 
@@ -343,10 +358,12 @@ impl LiveGrepPlugin {
                 }
 
                 // Restart search (cancels previous) in a background thread
-                searcher
-                    .lock()
-                    .unwrap()
-                    .search(root.clone(), query.to_string(), injector, dispatch.clone());
+                searcher.lock().unwrap().search(
+                    root.clone(),
+                    query.to_string(),
+                    injector,
+                    dispatch.clone(),
+                );
             }
         });
 
