@@ -190,7 +190,7 @@ impl LanguageData {
             .get_or_init(|| {
                 Self::compile_syntax_config(&self.config, loader)
                     .map_err(|err| {
-                        tracing::error!("{err:#}");
+                        tracing::error!("Failed to compile syntax config: {err:?}");
                     })
                     .ok()
                     .flatten()

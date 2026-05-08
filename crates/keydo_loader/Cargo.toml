@@ -17,6 +17,7 @@ tempfile = { version = "3.23.0", optional = true }
 tree-house = { version = "0.3.0", default-features = false }
 directories.workspace = true
 dunce.workspace = true
+tracing.workspace = true
 
 [features]
 default = ["grammar-runtime"]

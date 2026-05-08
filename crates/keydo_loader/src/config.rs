@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::str::from_utf8;
+use tracing::info;
 
 use directories::ProjectDirs;
 use snafu::Location;
@@ -37,12 +38,14 @@ pub enum ConfigError {
 pub fn user_lang_config() -> Result<toml::Value, ConfigError> {
     let user_config = config_dir().join("languages.toml");
     let config = if user_config.exists() {
+        info!("Using user supplied language configuration: {user_config:?}");
         let contents = std::fs::read_to_string(&user_config)
             .context(ReadConfigSnafu { path: user_config.clone() })?;
         let user: toml::Value =
             toml::from_str(&contents).context(ParseConfigSnafu { path: user_config.clone() })?;
         crate::merge_toml_values(default_lang_config(), user, 3)
     } else {
+        info!("Falling back to default language configuration");
         default_lang_config()
     };
 
