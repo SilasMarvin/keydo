@@ -32,52 +32,19 @@ pub use nucleo_matcher::NucleoMatcher;
 // Re-export PickerItem so matchers can use it in their impls.
 pub use crate::PickerItem;
 
-// ── PickerEntry ────────────────────────────────────────────────────────────────
+// ── MatcherInjector ────────────────────────────────────────────────────────
 
-/// Wraps a user item with metadata needed for matching.
-/// Stored by the matcher's internal item stream.
-#[derive(Clone)]
-pub struct PickerEntry<T> {
-    pub item: T,
+/// Push items into a matcher from any thread.
+pub trait MatcherInjector<T>: Send + Sync + 'static {
+    fn push(&self, entry: T);
 }
 
-impl<T> PickerEntry<T> {
-    pub fn new(item: T) -> Self {
-        Self { item }
-    }
-}
+// ── PickerSnapshot ───────────────────────────────────────────────────────────
 
-// ── MatcherInjectorInner ────────────────────────────────────────────────────
-
-/// Boxed inner for MatcherInjector - allows different implementations.
-pub trait MatcherInjectorInner<T>: Send + Sync + 'static {
-    fn push(&self, entry: PickerEntry<T>);
-    fn clone_box(&self) -> Box<dyn MatcherInjectorInner<T>>;
-}
-
-/// Cloneable handle for pushing items into a matcher from any thread.
-pub struct MatcherInjector<T> {
-    pub(crate) inner: Box<dyn MatcherInjectorInner<T>>,
-}
-
-impl<T: 'static> MatcherInjector<T> {
-    pub fn push(&self, item: T) {
-        self.inner.push(PickerEntry::new(item));
-    }
-}
-
-impl<T: 'static> Clone for MatcherInjector<T> {
-    fn clone(&self) -> Self {
-        Self { inner: self.inner.clone_box() }
-    }
-}
-
-// ── PickerSnapshotInner ─────────────────────────────────────────────────────
-
-/// Boxed inner for PickerSnapshot - allows different implementations.
-pub trait PickerSnapshotInner<T>: Send + Sync {
+/// Immutable snapshot of matching results.
+pub trait PickerSnapshot<T>: Send + Sync {
     fn matched_item_count(&self) -> usize;
-    fn get_item(&self, idx: usize) -> Option<PickerEntry<T>>;
+    fn get_item(&self, idx: usize) -> Option<T>;
 }
 
 // ── PickerMatcher trait ────────────────────────────────────────────────────────
@@ -91,7 +58,7 @@ pub trait PickerMatcher<T>: Send + Sync + 'static {
     fn new(notify: Arc<dyn Fn() + Send + Sync>) -> Self;
 
     /// Returns a snapshot of the current matching results.
-    fn snapshot(&self) -> Box<dyn PickerSnapshotInner<T>>;
+    fn snapshot(&self) -> Box<dyn PickerSnapshot<T>>;
 
     /// Advances the matcher.
     /// Call once per render frame.
@@ -99,10 +66,10 @@ pub trait PickerMatcher<T>: Send + Sync + 'static {
 
     /// Restarts the item stream, clearing all prior items.
     /// Returns the new active injector.
-    fn restart(&mut self) -> MatcherInjector<T>;
+    fn restart(&mut self) -> Arc<dyn MatcherInjector<T>>;
 
     /// Returns the currently active injector.
-    fn injector(&self) -> MatcherInjector<T>;
+    fn injector(&self) -> Arc<dyn MatcherInjector<T>>;
 
     /// Number of total items currently held by the matcher.
     fn total_item_count(&self) -> usize;
@@ -111,3 +78,4 @@ pub trait PickerMatcher<T>: Send + Sync + 'static {
     /// For NoOp matchers, this is a no-op.
     fn set_query(&mut self, query: &str);
 }
+

@@ -41,9 +41,8 @@ pub mod matcher;
 pub use matcher::MatcherInjector;
 pub use matcher::NoOpMatcher;
 pub use matcher::NucleoMatcher;
-pub use matcher::PickerEntry;
 pub use matcher::PickerMatcher;
-pub use matcher::PickerSnapshotInner;
+pub use matcher::PickerSnapshot;
 
 // ── PickerRefresh event ─────────────────────────────────────────────────────
 
@@ -113,7 +112,7 @@ pub type QueryChangeCallback<T> = Arc<dyn Fn(&str, &PickerInjector<T>) + Send + 
 /// Clone is cheap — all clones share the same underlying matcher injector.
 #[derive(Clone)]
 pub struct PickerInjector<T: PickerItem> {
-    inner: MatcherInjector<T>,
+    inner: Arc<dyn MatcherInjector<T>>,
 }
 
 impl<T: PickerItem> PickerInjector<T> {
@@ -202,7 +201,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         let query = self.input.text();
         if let Some(entry) = self.selected_entry() {
             if let Some(cb) = self.on_accept.as_ref() {
-                cb(&entry.item, &query, widget_id, ctx)?;
+                cb(&entry, &query, widget_id, ctx)?;
             }
         }
         self.alive.store(false, Ordering::Release);
@@ -256,7 +255,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         Ok(())
     }
 
-    fn selected_entry(&self) -> Option<PickerEntry<T>> {
+    fn selected_entry(&self) -> Option<T> {
         let snapshot = self.matcher.snapshot();
         let count = snapshot.matched_item_count();
         if count == 0 {
@@ -359,7 +358,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
 
     fn render_input_and_list(
         input: &mut InputLine,
-        snapshot: &dyn PickerSnapshotInner<T>,
+        snapshot: &dyn PickerSnapshot<T>,
         selected: usize,
         config: &PickerConfig,
         area: Rect,
@@ -382,12 +381,9 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         let items: Vec<ListItem> = (0..count)
             .filter_map(|i| snapshot.get_item(i))
             .map(|entry| {
-                let row = entry.item.render_row();
-                let display = if row.cells.is_empty() {
-                    entry.item.filter_text()
-                } else {
-                    row.cells.join("  ")
-                };
+                let row = entry.render_row();
+                let display =
+                    if row.cells.is_empty() { entry.filter_text() } else { row.cells.join("  ") };
                 ListItem::new(display)
             })
             .collect();
@@ -403,7 +399,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
 
     fn render_preview(
         config: &PickerConfig,
-        snapshot: &dyn PickerSnapshotInner<T>,
+        snapshot: &dyn PickerSnapshot<T>,
         selected: usize,
         area: Rect,
         buf: &mut Buffer,
@@ -419,7 +415,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         match item {
             Some(entry) => match &config.preview {
                 PreviewSource::Custom(f) => {
-                    let lines = f(entry.item.as_any());
+                    let lines = f(entry.as_any());
                     Paragraph::new(lines).render(preview_area, buf);
                 }
                 PreviewSource::None => {}
