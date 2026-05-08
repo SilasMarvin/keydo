@@ -13,7 +13,6 @@ use crate::matcher::MatcherInjector;
 use crate::matcher::MatcherInjectorInner;
 use crate::matcher::PickerEntry;
 use crate::matcher::PickerMatcher;
-use crate::matcher::PickerMatcherFactory;
 use crate::matcher::PickerSnapshot;
 use crate::matcher::PickerSnapshotInner;
 
@@ -63,7 +62,7 @@ pub struct NucleoMatcher<T: PickerItem + Clone> {
     injector: MatcherInjector<T>,
 }
 
-impl<T: PickerItem + Clone + Send + Sync> PickerMatcherFactory<T> for NucleoMatcher<T> {
+impl<T: PickerItem + Clone + Send + Sync> PickerMatcher<T> for NucleoMatcher<T> {
     fn new(notify: Arc<dyn Fn() + Send + Sync>) -> Self {
         let mut inner = Nucleo::new(Config::DEFAULT.match_paths(), notify, None, 1);
         inner.pattern.reparse(0, "", CaseMatching::Smart, Normalization::Smart, true);
@@ -73,9 +72,7 @@ impl<T: PickerItem + Clone + Send + Sync> PickerMatcherFactory<T> for NucleoMatc
 
         Self { inner, injector }
     }
-}
 
-impl<T: PickerItem + Clone + Send + Sync> PickerMatcher<T> for NucleoMatcher<T> {
     fn snapshot(&self) -> PickerSnapshot<T> {
         let items: Vec<_> =
             self.inner.snapshot().matched_items(..).map(|m| m.data.clone()).collect();

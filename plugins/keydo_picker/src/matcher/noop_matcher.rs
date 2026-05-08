@@ -7,7 +7,6 @@ use crate::matcher::MatcherInjector;
 use crate::matcher::MatcherInjectorInner;
 use crate::matcher::PickerEntry;
 use crate::matcher::PickerMatcher;
-use crate::matcher::PickerMatcherFactory;
 use crate::matcher::PickerSnapshot;
 use crate::matcher::PickerSnapshotInner;
 
@@ -58,8 +57,7 @@ pub struct NoOpMatcher<T: Send + Sync + 'static> {
     injector: MatcherInjector<T>,
 }
 
-impl<T: Send + Sync + Clone + 'static> PickerMatcherFactory<T> for NoOpMatcher<T> {
-    #[allow(dead_code)]
+impl<T: Send + Sync + Clone + 'static> PickerMatcher<T> for NoOpMatcher<T> {
     fn new(_notify: Arc<dyn Fn() + Send + Sync>) -> Self {
         let items = Arc::new(Mutex::new(Vec::new()));
         let injector =
@@ -67,9 +65,7 @@ impl<T: Send + Sync + Clone + 'static> PickerMatcherFactory<T> for NoOpMatcher<T
 
         Self { items, injector }
     }
-}
 
-impl<T: Send + Sync + Clone + 'static> PickerMatcher<T> for NoOpMatcher<T> {
     fn snapshot(&self) -> PickerSnapshot<T> {
         PickerSnapshot {
             inner: Box::new(VecSnapshotInner { items: self.items.lock().unwrap().clone() }),

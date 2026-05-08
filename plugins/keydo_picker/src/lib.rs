@@ -44,7 +44,6 @@ pub use matcher::NoOpMatcher;
 pub use matcher::MatcherInjector;
 pub use matcher::PickerEntry;
 pub use matcher::PickerMatcher;
-pub use matcher::PickerMatcherFactory;
 pub use matcher::PickerSnapshot;
 
 // ── PickerRefresh event ─────────────────────────────────────────────────────
@@ -147,7 +146,7 @@ where
     alive: Arc<AtomicBool>,
 }
 
-impl<T: PickerItem, M: PickerMatcher<T> + PickerMatcherFactory<T>> PickerWidget<M, T> {
+impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
     pub fn new(
         config: PickerConfig,
         on_accept: AcceptCallback<T>,
@@ -304,8 +303,7 @@ impl<T: PickerItem, M: PickerMatcher<T> + PickerMatcherFactory<T>> PickerWidget<
 
 // ── Renderable ──────────────────────────────────────────────────────────────
 
-impl<T: PickerItem, M: PickerMatcher<T> + PickerMatcherFactory<T>> Renderable
-    for PickerWidget<M, T>
+impl<T: PickerItem, M: PickerMatcher<T>> Renderable for PickerWidget<M, T>
 {
     fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderContext) {
         self.matcher.tick(10);
@@ -351,7 +349,7 @@ impl<T: PickerItem, M: PickerMatcher<T> + PickerMatcherFactory<T>> Renderable
     }
 }
 
-impl<T: PickerItem, M: PickerMatcher<T> + PickerMatcherFactory<T>> PickerWidget<M, T> {
+impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
     fn render_input_and_list(
         input: &mut InputLine,
         snapshot: &PickerSnapshot<T>,
@@ -428,8 +426,7 @@ impl<T: PickerItem, M: PickerMatcher<T> + PickerMatcherFactory<T>> PickerWidget<
 
 // ── Focusable ───────────────────────────────────────────────────────────────
 
-impl<T: PickerItem, M: PickerMatcher<T> + PickerMatcherFactory<T>> Focusable
-    for PickerWidget<M, T>
+impl<T: PickerItem, M: PickerMatcher<T>> Focusable for PickerWidget<M, T>
 {
     fn cursor(&self, area: Rect, ctx: &RenderContext) -> Option<Cursor> {
         let has_preview = !matches!(self.config.preview, PreviewSource::None);

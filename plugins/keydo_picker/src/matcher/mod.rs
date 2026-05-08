@@ -5,9 +5,8 @@
 //!
 //! # Architecture
 //!
-//! - `PickerMatcher<T>`: The runtime interface for matching — snapshot(), tick(), restart(),
-//!   injector(), set_query()
-//! - `PickerMatcherFactory<T>`: Factory trait providing `new()` for PickerWidget
+//! - `PickerMatcher<T>`: The runtime interface for matching — new(), snapshot(), tick(),
+//!   restart(), injector(), set_query()
 //! - `MatcherInjector<T>`: Cloneable handle for pushing items into a matcher
 //! - `PickerSnapshot<T>`: Immutable snapshot of current matching results
 //!
@@ -112,6 +111,10 @@ impl<T> PickerSnapshot<T> {
 /// Implementations manage the item stream, tick behavior, query updates,
 /// and snapshot generation.
 pub trait PickerMatcher<T>: Send + Sync + 'static {
+    /// Create a new matcher instance.
+    /// `notify` is called when items are pushed so the matcher can trigger a refresh.
+    fn new(notify: Arc<dyn Fn() + Send + Sync>) -> Self;
+
     /// Returns a snapshot of the current matching results.
     fn snapshot(&self) -> PickerSnapshot<T>;
 
@@ -132,9 +135,4 @@ pub trait PickerMatcher<T>: Send + Sync + 'static {
     /// Updates the query pattern (for fuzzy matchers, re-parses nucleo pattern).
     /// For NoOp matchers, this is a no-op.
     fn set_query(&mut self, query: &str);
-}
-
-/// Factory trait for creating matcher instances.
-pub trait PickerMatcherFactory<T>: PickerMatcher<T> {
-    fn new(notify: Arc<dyn Fn() + Send + Sync>) -> Self;
 }
