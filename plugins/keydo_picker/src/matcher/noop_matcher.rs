@@ -7,7 +7,6 @@ use crate::matcher::MatcherInjector;
 use crate::matcher::MatcherInjectorInner;
 use crate::matcher::PickerEntry;
 use crate::matcher::PickerMatcher;
-use crate::matcher::PickerSnapshot;
 use crate::matcher::PickerSnapshotInner;
 
 // ── VecInjectorInner ─────────────────────────────────────────────────────────
@@ -66,10 +65,8 @@ impl<T: Send + Sync + Clone + 'static> PickerMatcher<T> for NoOpMatcher<T> {
         Self { items, injector }
     }
 
-    fn snapshot(&self) -> PickerSnapshot<T> {
-        PickerSnapshot {
-            inner: Box::new(VecSnapshotInner { items: self.items.lock().unwrap().clone() }),
-        }
+    fn snapshot(&self) -> Box<dyn PickerSnapshotInner<T>> {
+        Box::new(VecSnapshotInner { items: self.items.lock().unwrap().clone() })
     }
 
     fn tick(&mut self, _timeout_ms: u64) {

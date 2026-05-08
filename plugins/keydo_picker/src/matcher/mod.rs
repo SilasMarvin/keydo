@@ -75,30 +75,9 @@ impl<T: 'static> Clone for MatcherInjector<T> {
 // ── PickerSnapshotInner ─────────────────────────────────────────────────────
 
 /// Boxed inner for PickerSnapshot - allows different implementations.
-///
-/// # Minimum Bounds
-///
-/// Implementors must require `T: Send + Sync` (matching the parent trait's bounds)
-/// and may require additional bounds as needed (e.g., `Clone` for `get_item` to return owned
-/// values).
 pub trait PickerSnapshotInner<T>: Send + Sync {
     fn matched_item_count(&self) -> usize;
     fn get_item(&self, idx: usize) -> Option<PickerEntry<T>>;
-}
-
-/// Abstracted snapshot produced by the matcher.
-pub struct PickerSnapshot<T> {
-    pub(crate) inner: Box<dyn PickerSnapshotInner<T>>,
-}
-
-impl<T> PickerSnapshot<T> {
-    pub fn matched_item_count(&self) -> usize {
-        self.inner.matched_item_count()
-    }
-
-    pub fn get_item(&self, idx: usize) -> Option<PickerEntry<T>> {
-        self.inner.get_item(idx)
-    }
 }
 
 // ── PickerMatcher trait ────────────────────────────────────────────────────────
@@ -112,7 +91,7 @@ pub trait PickerMatcher<T>: Send + Sync + 'static {
     fn new(notify: Arc<dyn Fn() + Send + Sync>) -> Self;
 
     /// Returns a snapshot of the current matching results.
-    fn snapshot(&self) -> PickerSnapshot<T>;
+    fn snapshot(&self) -> Box<dyn PickerSnapshotInner<T>>;
 
     /// Advances the matcher.
     /// Call once per render frame.

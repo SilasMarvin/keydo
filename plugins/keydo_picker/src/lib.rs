@@ -43,7 +43,7 @@ pub use matcher::NoOpMatcher;
 pub use matcher::NucleoMatcher;
 pub use matcher::PickerEntry;
 pub use matcher::PickerMatcher;
-pub use matcher::PickerSnapshot;
+pub use matcher::PickerSnapshotInner;
 
 // ── PickerRefresh event ─────────────────────────────────────────────────────
 
@@ -306,18 +306,18 @@ impl<T: PickerItem, M: PickerMatcher<T>> Renderable for PickerWidget<M, T> {
 
             Self::render_input_and_list(
                 &mut self.input,
-                &snapshot,
+                &*snapshot,
                 self.selected,
                 &self.config,
                 outer[0],
                 buf,
                 ctx,
             );
-            Self::render_preview(&self.config, &snapshot, self.selected, outer[1], buf, ctx);
+            Self::render_preview(&self.config, &*snapshot, self.selected, outer[1], buf, ctx);
         } else {
             Self::render_input_and_list(
                 &mut self.input,
-                &snapshot,
+                &*snapshot,
                 self.selected,
                 &self.config,
                 area,
@@ -359,7 +359,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
 
     fn render_input_and_list(
         input: &mut InputLine,
-        snapshot: &PickerSnapshot<T>,
+        snapshot: &dyn PickerSnapshotInner<T>,
         selected: usize,
         config: &PickerConfig,
         area: Rect,
@@ -403,7 +403,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
 
     fn render_preview(
         config: &PickerConfig,
-        snapshot: &PickerSnapshot<T>,
+        snapshot: &dyn PickerSnapshotInner<T>,
         selected: usize,
         area: Rect,
         buf: &mut Buffer,
