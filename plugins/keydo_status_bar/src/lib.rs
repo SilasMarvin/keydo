@@ -44,20 +44,9 @@ impl StatusBarWidget {
                     let root = ctx.workspace().active_root();
                     let display_path = path.strip_prefix(root).unwrap_or(path);
                     self.active_buffer_name = Some(display_path.display().to_string());
-                    error!(
-                        buffer_id = %buffer_id,
-                        file_path = %path.display(),
-                        display_path = %display_path.display(),
-                        "Status bar set active buffer name from file"
-                    );
                 }
                 keydo_core::buffer::core::BufferSource::Memory { name } => {
                     self.active_buffer_name = Some(name.clone());
-                    error!(
-                        buffer_id = %buffer_id,
-                        name = %name,
-                        "Status bar set active buffer name from memory"
-                    );
                 }
             }
         } else {
