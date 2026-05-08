@@ -1,12 +1,13 @@
 //! Built-in matcher implementations.
 
-pub use super::matcher::PickerMatcherFactory;
-pub use super::matchers::noop_matcher::NoOpMatcher;
-pub use super::matchers::nucleo_matcher::NucleoMatcher;
+pub use super::PickerMatcherFactory;
 use crate::PickerWidget;
 
 pub mod noop_matcher;
 pub mod nucleo_matcher;
+
+pub use noop_matcher::NoOpMatcher;
+pub use nucleo_matcher::NucleoMatcher;
 
 // ── Type aliases for the two built-in matchers ────────────────────────────────
 

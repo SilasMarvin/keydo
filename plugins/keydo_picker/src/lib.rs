@@ -38,17 +38,16 @@ use keydo_core::tui::widget::input_line::InputLine;
 use keydo_core::window::WindowOps;
 
 pub mod matcher;
-pub mod matchers;
 
 pub use matcher::MatcherInjector;
 pub use matcher::PickerEntry;
 pub use matcher::PickerMatcher;
 pub use matcher::PickerMatcherFactory;
 pub use matcher::PickerSnapshot;
-pub use matchers::NoOpMatcher;
-pub use matchers::NoOpPickerWidget;
-pub use matchers::NucleoMatcher;
-pub use matchers::NucleoPickerWidget;
+pub use matcher::impls::NoOpMatcher;
+pub use matcher::impls::NoOpPickerWidget;
+pub use matcher::impls::NucleoMatcher;
+pub use matcher::impls::NucleoPickerWidget;
 
 // ── PickerRefresh event ─────────────────────────────────────────────────────
 

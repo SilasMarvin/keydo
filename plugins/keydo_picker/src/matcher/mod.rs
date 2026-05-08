@@ -22,6 +22,8 @@
 //! matcher implementations can reference it in their trait bounds. This is an
 //! intentional intra-crate dependency: `matcher.rs` is a module, not a sibling.
 
+pub mod impls;
+
 use std::sync::Arc;
 
 // Re-export PickerItem so matchers can use it in their impls.
