@@ -47,10 +47,6 @@ impl<T> PickerEntry<T> {
     }
 }
 
-// PickerEntry is Send + Sync whenever T is
-unsafe impl<T: Send + Sync> Send for PickerEntry<T> {}
-unsafe impl<T: Send + Sync> Sync for PickerEntry<T> {}
-
 // ── MatcherInjectorInner ────────────────────────────────────────────────────
 
 /// Boxed inner for MatcherInjector - allows different implementations.
@@ -118,7 +114,7 @@ pub trait PickerMatcher<T>: Send + Sync + 'static {
     /// Returns a snapshot of the current matching results.
     fn snapshot(&self) -> PickerSnapshot<T>;
 
-    /// Advances the matcher (tick for nucleo, no-op for NoOp).
+    /// Advances the matcher.
     /// Call once per render frame.
     fn tick(&mut self, timeout_ms: u64);
 

@@ -191,8 +191,6 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         (widget, PickerInjector { inner: picker_injector })
     }
 
-    /// Handle a refresh event. Called by the event system.
-
     pub fn accept(
         &mut self,
         widget_id: WidgetId,
@@ -287,8 +285,6 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         if let Some(cb) = &self.on_query_change {
             let injector_clone = new_injector;
             cb(&query, &PickerInjector { inner: injector_clone });
-            // NOTE: Items pushed via the callback are buffered in nucleo.
-            // They will be indexed after the next render tick() call.
         }
     }
 }
@@ -376,8 +372,8 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
             .constraints([Constraint::Length(1), Constraint::Min(1)])
             .split(area);
 
-        input.render(layout[0], buf, ctx);
         buf.set_style(layout[0], ctx.runtime().theme().get("ui.text.focus"));
+        input.render(layout[0], buf, ctx);
 
         let list_block = Block::default().borders(Borders::ALL).title(config.title.as_str());
         let list_area = list_block.inner(layout[1]);
