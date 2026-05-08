@@ -38,9 +38,9 @@ use keydo_core::window::WindowOps;
 
 pub mod matcher;
 
-pub use matcher::NucleoMatcher;
-pub use matcher::NoOpMatcher;
 pub use matcher::MatcherInjector;
+pub use matcher::NoOpMatcher;
+pub use matcher::NucleoMatcher;
 pub use matcher::PickerEntry;
 pub use matcher::PickerMatcher;
 pub use matcher::PickerSnapshot;
@@ -295,13 +295,13 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
 
 // ── Renderable ──────────────────────────────────────────────────────────────
 
-impl<T: PickerItem, M: PickerMatcher<T>> Renderable for PickerWidget<M, T>
-{
+impl<T: PickerItem, M: PickerMatcher<T>> Renderable for PickerWidget<M, T> {
     fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderContext) {
         self.matcher.tick(10);
         let snapshot = self.matcher.snapshot();
 
         let has_preview = !matches!(self.config.preview, PreviewSource::None);
+        let input_area = Self::input_area(area, has_preview);
 
         if has_preview {
             let outer = Layout::default()
@@ -314,7 +314,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> Renderable for PickerWidget<M, T>
                 &snapshot,
                 self.selected,
                 &self.config,
-                outer[0],
+                input_area,
                 buf,
                 ctx,
             );
@@ -325,7 +325,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> Renderable for PickerWidget<M, T>
                 &snapshot,
                 self.selected,
                 &self.config,
-                area,
+                input_area,
                 buf,
                 ctx,
             );
@@ -342,6 +342,26 @@ impl<T: PickerItem, M: PickerMatcher<T>> Renderable for PickerWidget<M, T>
 }
 
 impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
+    fn input_area(area: Rect, has_preview: bool) -> Rect {
+        if has_preview {
+            let outer = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
+                .split(area);
+            let left = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Length(1), Constraint::Min(1)])
+                .split(outer[0]);
+            left[0]
+        } else {
+            let layout = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Length(1), Constraint::Min(1)])
+                .split(area);
+            layout[0]
+        }
+    }
+
     fn render_input_and_list(
         input: &mut InputLine,
         snapshot: &PickerSnapshot<T>,
@@ -418,27 +438,10 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
 
 // ── Focusable ───────────────────────────────────────────────────────────────
 
-impl<T: PickerItem, M: PickerMatcher<T>> Focusable for PickerWidget<M, T>
-{
+impl<T: PickerItem, M: PickerMatcher<T>> Focusable for PickerWidget<M, T> {
     fn cursor(&self, area: Rect, ctx: &RenderContext) -> Option<Cursor> {
         let has_preview = !matches!(self.config.preview, PreviewSource::None);
-        let input_area = if has_preview {
-            let outer = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
-                .split(area);
-            let left = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([Constraint::Length(1), Constraint::Min(1)])
-                .split(outer[0]);
-            left[0]
-        } else {
-            let layout = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([Constraint::Length(1), Constraint::Min(1)])
-                .split(area);
-            layout[0]
-        };
+        let input_area = Self::input_area(area, has_preview);
         self.input.cursor(input_area, ctx)
     }
 

@@ -5,8 +5,8 @@
 //!
 //! # Architecture
 //!
-//! - `PickerMatcher<T>`: The runtime interface for matching — new(), snapshot(), tick(),
-//!   restart(), injector(), set_query()
+//! - `PickerMatcher<T>`: The runtime interface for matching — new(), snapshot(), tick(), restart(),
+//!   injector(), set_query()
 //! - `MatcherInjector<T>`: Cloneable handle for pushing items into a matcher
 //! - `PickerSnapshot<T>`: Immutable snapshot of current matching results
 //!
@@ -24,10 +24,10 @@
 pub mod noop_matcher;
 pub mod nucleo_matcher;
 
+use std::sync::Arc;
+
 pub use noop_matcher::NoOpMatcher;
 pub use nucleo_matcher::NucleoMatcher;
-
-use std::sync::Arc;
 
 // Re-export PickerItem so matchers can use it in their impls.
 pub use crate::PickerItem;
