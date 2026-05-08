@@ -1457,6 +1457,7 @@ version = "0.0.1"
 dependencies = [
  "keydo_core",
  "nucleo",
+ "parking_lot",
  "unicode-width",
 ]
 

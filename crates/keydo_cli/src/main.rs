@@ -184,9 +184,7 @@ async fn run_command(args: &Args) -> Result<(), Error> {
         Some(absolute_files)
     };
 
-    // TODO: Maybe see if Terminal::new or Terminal::with_options that ratatui exposes will
-    // allow setting the KeyboardEnhancementFlags
-    let _keyboard_guard = enable_keyboard_enhancements().ok();
+    let _tui_guard = enable_tui();
     let terminal = ratatui::init();
     let res = run::run(args.server, files, args.action.clone(), args.origin_window, terminal).await;
 
@@ -427,19 +425,23 @@ fn init_logging(mode: CommandMode) {
     }
 }
 
-struct KeyboardEnhancementGuard;
+struct TuiGuard;
 
-impl Drop for KeyboardEnhancementGuard {
+impl Drop for TuiGuard {
     fn drop(&mut self) {
         let _ = execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
+        // NOTE: ratatui::restore() handles:
+        // - Exiting alternate screen
+        // - Disabling raw mode
+        // - Restoring cursor visibility
+        // - Restoring original terminal state
+        let _ = ratatui::restore();
     }
 }
 
-fn enable_keyboard_enhancements() -> Result<KeyboardEnhancementGuard, Error> {
-    // NOTE: I'm not going to pretend that I fully understand the kitty keyboard protocol entirely
-    // and what flags we want set here. I don't believe we actually use the info from
-    // `REPORT_ALTERNATE_KEYS`` but it may be useful for some during debugging so I'll leave it
-    // for now.
+fn enable_tui() -> Result<TuiGuard, Error> {
+    // Push keyboard enhancement flags for kitty keyboard protocol support.
+    // These will be popped and terminal state restored in TuiGuard::drop.
     execute!(
         std::io::stdout(),
         PushKeyboardEnhancementFlags(
@@ -451,5 +453,5 @@ fn enable_keyboard_enhancements() -> Result<KeyboardEnhancementGuard, Error> {
         message: "Failed to enable keyboard enhancement flags".to_string(),
         source: Some(source.into()),
     })?;
-    Ok(KeyboardEnhancementGuard)
+    Ok(TuiGuard)
 }

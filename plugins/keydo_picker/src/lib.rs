@@ -1,7 +1,7 @@
 use std::any::Any;
-use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use parking_lot::Mutex;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -242,7 +242,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
     pub fn on_refresh(&mut self, _: &(), _: &mut InputContext<'_>) -> PluginResult {
         self.refresh_pending.store(false, Ordering::Release);
 
-        let pending = self.pending_debounce_query.lock().unwrap().take();
+        let pending = self.pending_debounce_query.lock().take();
         if let Some(query) = pending {
             if query != self.last_handled_query {
                 self.last_handled_query = query.clone();
@@ -453,7 +453,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> Focusable for PickerWidget<M, T> {
                 if debounce_ms == 0 {
                     self.handle_query_change(query);
                 } else {
-                    *pending.lock().unwrap() = Some(query);
+                    *pending.lock() = Some(query);
 
                     std::thread::spawn(move || {
                         std::thread::sleep(Duration::from_millis(debounce_ms));
