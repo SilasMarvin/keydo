@@ -1459,6 +1459,7 @@ dependencies = [
  "keydo_core",
  "nucleo",
  "parking_lot",
+ "tracing",
  "unicode-width",
 ]
 

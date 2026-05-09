@@ -4,14 +4,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::Receiver;
-use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use keydo_core::buffer::core::Buffer as BufferCore;
-use keydo_core::buffer::core::BufferBuilderError;
-use keydo_core::buffer::store::BufferHandle;
-use keydo_core::buffer::tags;
 use keydo_core::context::ExecutionContext;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
@@ -46,17 +40,21 @@ use keydo_core::window::WindowOps;
 use parking_lot::Mutex;
 
 pub mod matcher;
+pub mod preview;
 
 pub use matcher::MatcherInjector;
 pub use matcher::NoOpMatcher;
 pub use matcher::NucleoMatcher;
 pub use matcher::PickerMatcher;
 pub use matcher::PickerSnapshot;
+pub use preview::FilePreview;
+pub use preview::FilePreviewTarget;
+pub use preview::PreviewPathExtractor;
+pub use preview::PreviewResult;
+pub use preview::PreviewState;
+pub use preview::PreviewWorker;
 
 // ── Constants ───────────────────────────────────────────────────────────────
-
-const PREVIEW_MAX_BYTES: usize = 256 * 1024;
-const PREVIEW_MAX_LINES: usize = 400;
 
 // ── PickerRefresh event ─────────────────────────────────────────────────────
 
@@ -91,17 +89,6 @@ impl PickerRow {
         self
     }
 }
-
-// ── File Preview Types ───────────────────────────────────────────────────────
-
-/// Target for file preview rendering.
-pub struct FilePreviewTarget {
-    pub path: PathBuf,
-    pub center_line: Option<u64>,
-}
-
-/// Type alias for extracting a file preview target from a picker item.
-pub type PreviewPathExtractor<T> = Arc<dyn Fn(&T) -> Option<FilePreviewTarget> + Send + Sync>;
 
 // ── Configuration ───────────────────────────────────────────────────────────
 
@@ -146,181 +133,6 @@ impl<T: PickerItem> PickerInjector<T> {
     pub fn push(&self, item: T) {
         self.inner.push(item);
     }
-}
-
-// ── Preview state ───────────────────────────────────────────────────────────
-
-enum PreviewState {
-    Idle,
-    Loading,
-    Ready { document: Document, handle: BufferHandle, truncated: bool },
-    Binary,
-    Error(String),
-}
-
-struct PreviewResult {
-    generation: u64,
-    buffer: Option<BufferCore>,
-    truncated: bool,
-    binary: bool,
-    error: Option<String>,
-}
-
-impl PreviewResult {
-    fn error(generation: u64, message: String) -> Self {
-        Self { generation, buffer: None, truncated: false, binary: false, error: Some(message) }
-    }
-}
-
-struct PreviewShared {
-    current_generation: u64,
-    latest: Option<PreviewResult>,
-}
-
-impl PreviewShared {
-    fn new() -> Self {
-        Self { current_generation: 0, latest: None }
-    }
-}
-
-struct PreviewRequest {
-    path: PathBuf,
-    center_line: Option<u64>,
-    generation: u64,
-}
-
-struct PreviewWorker {
-    tx: Sender<PreviewRequest>,
-    generation: Arc<AtomicU64>,
-    shared: Arc<Mutex<PreviewShared>>,
-}
-
-impl PreviewWorker {
-    fn new(dispatch: DispatchBus, runtime: Arc<GlobalRuntime>) -> Self {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let generation = Arc::new(AtomicU64::new(0));
-        let shared = Arc::new(Mutex::new(PreviewShared::new()));
-        let generation_for_worker = Arc::clone(&generation);
-        let shared_for_worker = Arc::clone(&shared);
-        let runtime_for_worker = Arc::clone(&runtime);
-        std::thread::Builder::new()
-            .name("keydo.picker-preview".into())
-            .spawn(move || {
-                preview_worker_loop(
-                    rx,
-                    dispatch,
-                    generation_for_worker,
-                    shared_for_worker,
-                    runtime_for_worker,
-                );
-            })
-            .expect("failed to spawn preview worker");
-
-        Self { tx, generation, shared }
-    }
-
-    fn next_generation(&self) -> u64 {
-        let next = self.generation.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        let mut shared = self.shared.lock();
-        shared.current_generation = next;
-        shared.latest = None;
-        next
-    }
-
-    fn request_preview(&self, path: PathBuf, center_line: Option<u64>, generation: u64) {
-        let _ = self.tx.send(PreviewRequest { path, center_line, generation });
-    }
-
-    fn take_latest(&self) -> Option<PreviewResult> {
-        let mut shared = self.shared.lock();
-        shared.latest.take()
-    }
-}
-
-fn preview_worker_loop(
-    rx: Receiver<PreviewRequest>,
-    dispatch: DispatchBus,
-    generation: Arc<AtomicU64>,
-    shared: Arc<Mutex<PreviewShared>>,
-    runtime: Arc<GlobalRuntime>,
-) {
-    loop {
-        let mut request = match rx.recv() {
-            Ok(request) => request,
-            Err(_) => break,
-        };
-
-        // Skip stale requests
-        while let Ok(next) = rx.try_recv() {
-            request = next;
-        }
-
-        if generation.load(Ordering::Relaxed) != request.generation {
-            continue;
-        }
-
-        let result = load_preview(&request.path, request.generation, &generation, runtime.as_ref());
-        let Some(result) = result else {
-            continue;
-        };
-
-        if generation.load(Ordering::Relaxed) != result.generation {
-            continue;
-        }
-
-        let mut shared = shared.lock();
-        if result.generation != shared.current_generation {
-            continue;
-        }
-        shared.latest = Some(result);
-        drop(shared);
-        dispatch.dispatch_event::<PickerRefresh>(());
-    }
-}
-
-fn load_preview(
-    path: &PathBuf,
-    generation: u64,
-    generation_token: &AtomicU64,
-    runtime: &GlobalRuntime,
-) -> Option<PreviewResult> {
-    if generation_token.load(Ordering::Relaxed) != generation {
-        return None;
-    }
-
-    let line_range = 0..PREVIEW_MAX_LINES;
-    let buffer = match BufferCore::builder()
-        .with_loader(runtime.syntax_loader())
-        .with_tag(tags::PREVIEW)
-        .from_file(path.clone())
-        .with_line_range(line_range)
-        .with_max_bytes(PREVIEW_MAX_BYTES)
-        .build()
-    {
-        Ok(buffer) => buffer,
-        Err(BufferBuilderError::BinaryFile { .. }) => {
-            return Some(PreviewResult {
-                generation,
-                buffer: None,
-                truncated: false,
-                binary: true,
-                error: None,
-            });
-        }
-        Err(err) => {
-            return Some(PreviewResult::error(generation, format!("Failed to read file: {err}")));
-        }
-    };
-
-    let truncated: bool = match &buffer.source {
-        keydo_core::buffer::core::BufferSource::File {
-            load: keydo_core::buffer::core::FileLoad::Partial { truncated, .. },
-            ..
-        } => *truncated,
-        _ => false,
-    };
-
-    Some(PreviewResult { generation, buffer: Some(buffer), truncated, binary: false, error: None })
 }
 
 // ── PickerWidget ────────────────────────────────────────────────────────────
@@ -424,19 +236,21 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         Ok(())
     }
 
-    pub fn select_next(&mut self, _: WidgetId, _: &(), _: &mut InputContext<'_>) -> PluginResult {
+    pub fn select_next(&mut self, _: WidgetId, _: &(), ctx: &mut InputContext<'_>) -> PluginResult {
         let max = self.matcher.snapshot().matched_item_count();
         if max == 0 {
             return Ok(());
         }
         self.selected = (self.selected + 1).min(max.saturating_sub(1));
+        self.update_preview(ctx);
         Ok(())
     }
 
-    pub fn select_prev(&mut self, _: WidgetId, _: &(), _: &mut InputContext<'_>) -> PluginResult {
+    pub fn select_prev(&mut self, _: WidgetId, _: &(), ctx: &mut InputContext<'_>) -> PluginResult {
         if self.selected > 0 {
             self.selected -= 1;
         }
+        self.update_preview(ctx);
         Ok(())
     }
 
@@ -444,15 +258,22 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         self.refresh_pending.store(false, Ordering::Release);
 
         let pending = self.pending_debounce_query.lock().take();
+        let mut pending_query: Option<String> = None;
         if let Some(query) = pending {
             if query != self.last_handled_query {
                 self.last_handled_query = query.clone();
-                self.handle_query_change(query);
-                return Ok(());
+                pending_query = Some(query);
             }
         }
 
         self.matcher.tick(10);
+
+        // Must call handle_query_change BEFORE update_preview
+        // because matcher results depend on the new query
+        if let Some(query) = pending_query {
+            self.handle_query_change(query);
+        }
+
         self.update_preview(ctx);
         Ok(())
     }
@@ -494,37 +315,54 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         };
 
         let selected = self.selected_item();
+        tracing::info!("[PREVIEW] update_preview: selected={}", selected.is_some());
         let next_target =
             selected.as_ref().and_then(|item| extractor(item).map(|t| t.path.clone()));
 
-        if self.preview_target == next_target {
-            return;
-        }
+        if self.preview_target != next_target {
+            tracing::info!(
+                "[PREVIEW] update_preview: new target={:?}",
+                next_target.as_ref().map(|p| p.to_string_lossy())
+            );
+            self.preview_target = next_target.clone();
+            let generation = self.preview_worker.as_ref().map(|w| w.next_generation()).unwrap_or(0);
+            tracing::info!("[PREVIEW] update_preview: generated gen={}", generation);
 
-        self.preview_target = next_target.clone();
-        let generation = self.preview_worker.as_ref().map(|w| w.next_generation()).unwrap_or(0);
-
-        if let Some(path) = next_target {
-            self.preview_state = PreviewState::Loading;
-            if let Some(worker) = &self.preview_worker {
-                worker.request_preview(path, None, generation);
+            if let Some(path) = next_target {
+                self.preview_state = PreviewState::Loading;
+                if let Some(worker) = &self.preview_worker {
+                    worker.request_preview(path, generation);
+                } else {
+                    tracing::error!("[PREVIEW] update_preview: NO WORKER!");
+                }
+            } else {
+                self.preview_state = PreviewState::Idle;
             }
         } else {
-            self.preview_state = PreviewState::Idle;
+            tracing::info!("[PREVIEW] update_preview: target unchanged");
         }
 
+        // Always try to apply preview updates, even if target unchanged
+        // (worker may have completed since last call)
         self.apply_preview_updates(ctx);
     }
 
     fn apply_preview_updates(&mut self, ctx: &mut InputContext<'_>) {
         let Some(worker) = &self.preview_worker else {
+            tracing::error!("[PREVIEW] apply_preview_updates: no worker!");
             return;
         };
 
         let result = worker.take_latest();
         let Some(result) = result else {
+            tracing::info!(
+                "[PREVIEW] apply_preview_updates: take_latest returned None, state={:?}",
+                self.preview_state
+            );
             return;
         };
+
+        tracing::info!("[PREVIEW] apply_preview_updates: got result gen={}", result.generation);
 
         if let Some(message) = result.error {
             self.preview_state = PreviewState::Error(message);
