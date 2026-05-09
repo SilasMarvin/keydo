@@ -1,5 +1,7 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
+use ignore::WalkBuilder;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::context::ExecutionContext;
@@ -9,14 +11,21 @@ use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::window::WindowOps;
+use keydo_picker::ColumnSpec;
+use keydo_picker::FilePreviewTarget;
+use keydo_picker::PickerConfig;
+use keydo_picker::PickerInjector;
+use keydo_picker::PickerRefresh;
+use keydo_picker::PickerWidget;
+use keydo_picker::PreviewSource;
 
+use crate::actions::CancelFinder;
+use crate::actions::FinderPickerMode;
 use crate::actions::NextFinderMatch;
 use crate::actions::OpenFinderSelection;
 use crate::actions::PrevFinderMatch;
-use crate::preview::FinderRefresh;
-use crate::widget::FinderMode;
-use crate::widget::FinderOpenTarget;
-use crate::widget::FinderWidget;
+use crate::widget::FinderItem;
+use crate::widget::FinderPickerWidget;
 use crate::widget::OpenFinderSelectionArgs;
 
 pub struct FinderPlugin;
@@ -37,46 +46,88 @@ impl FinderPlugin {
     }
 
     pub fn show(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
-        let origin_window_id = ctx.window().origin().window_id;
-        let refresh_dispatch = ctx.dispatch().clone();
+        let dispatch = ctx.dispatch().clone();
         let root = ctx.workspace().active_root().clone();
-        let finder_widget = FinderWidget::new(
-            origin_window_id,
-            Vec::new(),
-            root,
-            refresh_dispatch,
-            Arc::clone(ctx.runtime()),
-        );
+        let runtime = Arc::clone(ctx.runtime());
 
-        let widget_handle = ctx.window().set_main_focus::<FinderMode>(finder_widget);
+        let config = PickerConfig {
+            title: "Files".into(),
+            placeholder: "Filter files…".into(),
+            columns: vec![ColumnSpec {
+                header: "Path".into(),
+                width: keydo_core::plugin::deps::ratatui::layout::Constraint::Percentage(100),
+            }],
+            preview: PreviewSource::FilePreview {
+                extractor: Arc::new(|item: &FinderItem| {
+                    Some(FilePreviewTarget { path: item.path.clone(), center_line: None })
+                }),
+            },
+            debounce_ms: 0,
+            recreate_injector_on_query_change: false,
+        };
+
+        let (widget, injector): (FinderPickerWidget, _) =
+            PickerWidget::new(config, None, None, dispatch.clone(), runtime);
+        spawn_file_walker(root, injector);
+
+        let widget_handle = ctx.window().set_main_focus::<FinderPickerMode>(widget);
         ctx.window().set_focus(widget_handle)?;
+
         ctx.window()
-            .on::<FinderRefresh>()
+            .on::<PickerRefresh>()
             .target_focus(widget_handle)
-            .call(FinderWidget::on_refresh);
+            .call(FinderPickerWidget::on_refresh);
+
         Ok(())
     }
 }
 
 impl Plugin for FinderPlugin {
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
-        // TODO: Figure out a consistent system for having default key bindings and allowing users
-        // to disable default key bindings.
         let layer = registrar.keymaps_mut().push_layer(LayerId::new("keydo_finder.defaults"), 10);
         layer
-            .bind::<FinderMode>()
+            .bind::<FinderPickerMode>()
             .action_with_payload::<OpenFinderSelection, _>(OpenFinderSelectionArgs {
-                target: FinderOpenTarget::Current,
+                target: crate::widget::FinderOpenTarget::Current,
             })
             .keys("Enter");
         layer
-            .bind::<FinderMode>()
+            .bind::<FinderPickerMode>()
             .action_with_payload::<OpenFinderSelection, _>(OpenFinderSelectionArgs {
-                target: FinderOpenTarget::NewPane,
+                target: crate::widget::FinderOpenTarget::NewPane,
             })
             .keys("Ctrl+v");
-        layer.bind::<FinderMode>().action::<NextFinderMatch>().keys("Down");
-        layer.bind::<FinderMode>().action::<PrevFinderMatch>().keys("Up");
+        layer.bind::<FinderPickerMode>().action::<NextFinderMatch>().keys("Down");
+        layer.bind::<FinderPickerMode>().action::<PrevFinderMatch>().keys("Up");
+        layer.bind::<FinderPickerMode>().action::<CancelFinder>().keys("Esc");
         Ok(())
     }
+}
+
+/// Spawn a file walker that populates the picker with files.
+fn spawn_file_walker(root: PathBuf, injector: PickerInjector<FinderItem>) {
+    let injector_clone = injector.clone();
+    std::thread::Builder::new()
+        .name("keydo.finder-walk".into())
+        .spawn(move || {
+            let walker = WalkBuilder::new(&root).standard_filters(true).build();
+            for entry in walker {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(err) => {
+                        tracing::warn!("Finder: ignore walk error: {err}");
+                        continue;
+                    }
+                };
+
+                if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                    continue;
+                }
+
+                let path = entry.path().to_path_buf();
+                let item = FinderItem::new(path);
+                injector_clone.push(item);
+            }
+        })
+        .expect("failed to spawn finder walker thread");
 }

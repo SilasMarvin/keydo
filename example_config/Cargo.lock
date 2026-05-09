@@ -1815,12 +1815,13 @@ dependencies = [
  "ignore",
  "keydo_core",
  "keydo_core_actions",
+ "keydo_picker",
  "memchr",
- "nucleo",
  "parking_lot",
  "ropey",
  "serde",
  "shlex",
+ "tracing",
  "url",
 ]
 

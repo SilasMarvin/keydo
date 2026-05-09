@@ -1,10 +1,8 @@
 mod actions;
 mod plugin;
-mod preview;
 mod widget;
 
-pub const FINDER_MODE: &str = "keydo_finder.finder";
-
+pub use actions::CancelFinder;
 pub use actions::NextFinderMatch;
 pub use actions::OpenFinder;
 pub use actions::OpenFinderSelection;

@@ -336,6 +336,7 @@ impl LiveGrepPlugin {
             ],
             preview: PreviewSource::None,
             debounce_ms: 150,
+            recreate_injector_on_query_change: true,
         };
 
         // Shared searcher - lives as long as the widget
@@ -363,7 +364,13 @@ impl LiveGrepPlugin {
         });
 
         let (widget, _injector): (PickerWidget<NucleoMatcher<GrepItem>, GrepItem>, _) =
-            PickerWidget::new(config, None, Some(on_query_change), dispatch.clone());
+            PickerWidget::new(
+                config,
+                None,
+                Some(on_query_change),
+                dispatch.clone(),
+                Arc::clone(ctx.runtime()),
+            );
 
         let handle = ctx.window().set_main_focus::<GrepPickerMode>(widget);
         let _ = ctx.window().set_focus(handle);
