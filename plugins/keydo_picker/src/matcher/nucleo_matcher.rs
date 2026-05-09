@@ -89,4 +89,3 @@ impl<T: PickerItem + Clone + Send + Sync> PickerMatcher<T> for NucleoMatcher<T> 
         self.inner.pattern.reparse(0, query, CaseMatching::Smart, Normalization::Smart, true);
     }
 }
-

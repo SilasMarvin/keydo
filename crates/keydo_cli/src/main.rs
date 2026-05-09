@@ -236,9 +236,7 @@ fn validate_args(args: &Args) -> Result<CommandMode, Error> {
         );
         ensure!(
             !args.fetch && !args.build,
-            ParseSnafu {
-                message: "--fetch/--build require --grammar.".to_string(),
-            }
+            ParseSnafu { message: "--fetch/--build require --grammar.".to_string() }
         );
     }
 
@@ -288,9 +286,7 @@ fn validate_args(args: &Args) -> Result<CommandMode, Error> {
         CommandMode::Runtime => {
             ensure!(
                 !args.fetch && !args.build,
-                ParseSnafu {
-                    message: "--runtime does not accept --fetch/--build.".to_string(),
-                }
+                ParseSnafu { message: "--runtime does not accept --fetch/--build.".to_string() }
             );
             ensure!(
                 args.server.is_none() && args.origin_window.is_none() && args.action.is_none(),

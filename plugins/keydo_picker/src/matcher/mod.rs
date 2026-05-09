@@ -78,4 +78,3 @@ pub trait PickerMatcher<T>: Send + Sync + 'static {
     /// For NoOp matchers, this is a no-op.
     fn set_query(&mut self, query: &str);
 }
-

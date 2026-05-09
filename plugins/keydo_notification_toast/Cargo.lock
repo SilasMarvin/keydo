@@ -1297,6 +1297,7 @@ dependencies = [
  "serde",
  "snafu",
  "toml",
+ "tracing",
  "tree-house",
 ]
 

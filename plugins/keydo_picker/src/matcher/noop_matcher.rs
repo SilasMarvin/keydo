@@ -75,4 +75,3 @@ impl<T: Send + Sync + Clone + 'static> PickerMatcher<T> for NoOpMatcher<T> {
         // No-op: no filtering based on query.
     }
 }
-

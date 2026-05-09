@@ -1,7 +1,6 @@
 use std::any::Any;
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use parking_lot::Mutex;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -35,6 +34,7 @@ use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::input_line::InputLine;
 use keydo_core::window::WindowOps;
+use parking_lot::Mutex;
 
 pub mod matcher;
 
@@ -133,7 +133,6 @@ where
     matcher: M,
     injector: PickerInjector<T>,
     selected: usize,
-    on_accept: Option<AcceptCallback<T>>,
     on_cancel: Option<CancelCallback>,
     on_query_change: Option<QueryChangeCallback<T>>,
     dispatch: DispatchBus,
@@ -147,7 +146,6 @@ where
 impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
     pub fn new(
         config: PickerConfig,
-        on_accept: AcceptCallback<T>,
         on_cancel: Option<CancelCallback>,
         on_query_change: Option<QueryChangeCallback<T>>,
         dispatch: DispatchBus,
@@ -176,7 +174,6 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
             matcher,
             injector: PickerInjector { inner: picker_injector.clone() },
             selected: 0,
-            on_accept: Some(on_accept),
             on_cancel,
             on_query_change,
             dispatch,
@@ -190,23 +187,9 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         (widget, PickerInjector { inner: picker_injector })
     }
 
-    pub fn accept(
-        &mut self,
-        widget_id: WidgetId,
-        _: &(),
-        ctx: &mut InputContext<'_>,
-    ) -> PluginResult {
-        // Accept is intentionally a no-op when no item is selected (e.g., zero results).
-        // The widget is still removed to close the picker.
-        let query = self.input.text();
-        if let Some(entry) = self.selected_entry() {
-            if let Some(cb) = self.on_accept.as_ref() {
-                cb(&entry, &query, widget_id, ctx)?;
-            }
-        }
+    /// Marks the widget as closed. Idempotent.
+    pub fn close(&self) {
         self.alive.store(false, Ordering::Release);
-        ctx.window().remove_widget(widget_id);
-        Ok(())
     }
 
     pub fn cancel(
@@ -255,7 +238,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         Ok(())
     }
 
-    fn selected_entry(&self) -> Option<T> {
+    pub fn selected_item(&self) -> Option<T> {
         let snapshot = self.matcher.snapshot();
         let count = snapshot.matched_item_count();
         if count == 0 {

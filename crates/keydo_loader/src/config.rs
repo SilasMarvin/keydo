@@ -1,11 +1,11 @@
 use std::path::PathBuf;
 use std::str::from_utf8;
-use tracing::info;
 
 use directories::ProjectDirs;
 use snafu::Location;
 use snafu::ResultExt;
 use snafu::Snafu;
+use tracing::info;
 
 /// Default built-in languages.toml.
 pub fn default_lang_config() -> toml::Value {
