@@ -1,5 +1,4 @@
 use std::any::Any;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
@@ -16,16 +15,13 @@ use keydo_core::plugin::deps::ratatui::layout::Direction;
 use keydo_core::plugin::deps::ratatui::layout::Layout;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::style::Style;
-use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::widgets::Block;
 use keydo_core::plugin::deps::ratatui::widgets::Borders;
 use keydo_core::plugin::deps::ratatui::widgets::List;
 use keydo_core::plugin::deps::ratatui::widgets::ListItem;
 use keydo_core::plugin::deps::ratatui::widgets::ListState;
-use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::StatefulWidget;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
-use keydo_core::runtime::GlobalRuntime;
 use keydo_core::term::InputResult;
 use keydo_core::term::TerminalInput;
 use keydo_core::tui::widget::Focusable;
@@ -34,7 +30,6 @@ use keydo_core::tui::widget::RenderContext;
 use keydo_core::tui::widget::Renderable;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::cursor::Cursor;
-use keydo_core::tui::widget::document::Document;
 use keydo_core::tui::widget::input_line::InputLine;
 use keydo_core::window::WindowOps;
 use parking_lot::Mutex;
@@ -47,32 +42,18 @@ pub use matcher::NoOpMatcher;
 pub use matcher::NucleoMatcher;
 pub use matcher::PickerMatcher;
 pub use matcher::PickerSnapshot;
-pub use preview::FilePreview;
-pub use preview::FilePreviewTarget;
-pub use preview::PreviewPathExtractor;
-pub use preview::PreviewResult;
-pub use preview::PreviewState;
-pub use preview::PreviewWorker;
-
-// ── Constants ───────────────────────────────────────────────────────────────
-
-// ── PickerRefresh event ─────────────────────────────────────────────────────
 
 pub struct PickerRefresh;
 impl KeydoEvent for PickerRefresh {
     type Payload = ();
 }
 
-// ── PickerItem trait ────────────────────────────────────────────────────────
-
 /// Anything that can appear in a picker list.
-pub trait PickerItem: Any + Send + Sync + 'static {
+pub trait PickerItem: Eq + Clone + PartialEq + Any + Send + Sync + 'static {
     fn filter_text(&self) -> String;
     fn render_row(&self) -> PickerRow;
     fn as_any(&self) -> &dyn Any;
 }
-
-// ── PickerRow builder ───────────────────────────────────────────────────────
 
 #[derive(Default)]
 pub struct PickerRow {
@@ -90,37 +71,33 @@ impl PickerRow {
     }
 }
 
-// ── Configuration ───────────────────────────────────────────────────────────
-
 pub struct ColumnSpec {
     pub header: String,
     pub width: Constraint,
 }
 
+pub trait PreviewWidget<T: PickerItem>: Renderable {
+    fn update_selected_item(&mut self, item: T);
+    fn apply_update(&mut self, _ctx: &mut InputContext) {}
+}
+
 pub enum PreviewSource<T: PickerItem> {
     None,
-    FilePreview { extractor: PreviewPathExtractor<T> },
-    Custom(Box<dyn Fn(&dyn Any) -> Vec<Line<'static>> + Send + Sync>),
+    Custom(Box<dyn PreviewWidget<T>>),
 }
 
 pub struct PickerConfig<T: PickerItem> {
     pub title: String,
     pub placeholder: String,
     pub columns: Vec<ColumnSpec>,
-    pub preview: PreviewSource<T>,
+    pub preview: Option<Box<dyn PreviewWidget<T>>>,
     pub debounce_ms: u64,
     pub recreate_injector_on_query_change: bool,
 }
 
-// ── Callback types ──────────────────────────────────────────────────────────
-
-pub type AcceptCallback<T> =
-    Box<dyn Fn(&T, &str, WidgetId, &mut InputContext<'_>) -> PluginResult + Send + Sync>;
 pub type CancelCallback =
     Box<dyn Fn(WidgetId, &mut InputContext<'_>) -> PluginResult + Send + Sync>;
 pub type QueryChangeCallback<T> = Arc<dyn Fn(&str, &PickerInjector<T>) + Send + Sync>;
-
-// ── PickerInjector ──────────────────────────────────────────────────────────
 
 /// Push items into the picker from any thread.
 /// Clone is cheap — all clones share the same underlying matcher injector.
@@ -146,7 +123,8 @@ where
     input: InputLine,
     matcher: M,
     injector: PickerInjector<T>,
-    selected: usize,
+    selected_index: usize,
+    last_selected_item: Option<T>,
     on_cancel: Option<CancelCallback>,
     on_query_change: Option<QueryChangeCallback<T>>,
     dispatch: DispatchBus,
@@ -155,10 +133,6 @@ where
     pending_debounce_query: Arc<Mutex<Option<String>>>,
     last_handled_query: String,
     alive: Arc<AtomicBool>,
-    // Preview state
-    preview_target: Option<PathBuf>,
-    preview_state: PreviewState,
-    preview_worker: Option<PreviewWorker>,
 }
 
 impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
@@ -167,7 +141,6 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         on_cancel: Option<CancelCallback>,
         on_query_change: Option<QueryChangeCallback<T>>,
         dispatch: DispatchBus,
-        runtime: Arc<GlobalRuntime>,
     ) -> (Self, PickerInjector<T>) {
         let refresh_pending = Arc::new(AtomicBool::new(false));
 
@@ -187,20 +160,13 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
 
         let alive = Arc::new(AtomicBool::new(true));
 
-        // Initialize preview worker if needed
-        let preview_worker = match &config.preview {
-            PreviewSource::FilePreview { .. } => {
-                Some(PreviewWorker::new(dispatch.clone(), Arc::clone(&runtime)))
-            }
-            _ => None,
-        };
-
         let widget = Self {
             config,
             input: InputLine::new().with_prefix("› "),
             matcher,
             injector: PickerInjector { inner: picker_injector.clone() },
-            selected: 0,
+            selected_index: 0,
+            last_selected_item: None,
             on_cancel,
             on_query_change,
             dispatch,
@@ -209,9 +175,6 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
             pending_debounce_query: Arc::new(Mutex::new(None)),
             last_handled_query: String::new(),
             alive,
-            preview_target: None,
-            preview_state: PreviewState::Idle,
-            preview_worker,
         };
 
         (widget, PickerInjector { inner: picker_injector })
@@ -241,14 +204,14 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         if max == 0 {
             return Ok(());
         }
-        self.selected = (self.selected + 1).min(max.saturating_sub(1));
+        self.selected_index = (self.selected_index + 1).min(max.saturating_sub(1));
         self.update_preview(ctx);
         Ok(())
     }
 
     pub fn select_prev(&mut self, _: WidgetId, _: &(), ctx: &mut InputContext<'_>) -> PluginResult {
-        if self.selected > 0 {
-            self.selected -= 1;
+        if self.selected_index > 0 {
+            self.selected_index -= 1;
         }
         self.update_preview(ctx);
         Ok(())
@@ -284,7 +247,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         if count == 0 {
             return None;
         }
-        snapshot.get_item(self.selected.min(count.saturating_sub(1)))
+        snapshot.get_item(self.selected_index.min(count.saturating_sub(1)))
     }
 
     fn update_query(&mut self) {
@@ -301,7 +264,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
             self.injector.inner.clone()
         };
 
-        self.selected = 0;
+        self.selected_index = 0;
 
         if let Some(cb) = &self.on_query_change {
             cb(&query, &PickerInjector { inner: injector });
@@ -309,125 +272,59 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
     }
 
     fn update_preview(&mut self, ctx: &mut InputContext<'_>) {
-        let extractor = match &self.config.preview {
-            PreviewSource::FilePreview { extractor } => extractor,
-            _ => return,
-        };
+        let maybe_item = self.selected_item();
+        let last_selected_item = self.last_selected_item.take();
 
-        let selected = self.selected_item();
-        tracing::info!("[PREVIEW] update_preview: selected={}", selected.is_some());
-        let next_target =
-            selected.as_ref().and_then(|item| extractor(item).map(|t| t.path.clone()));
-
-        if self.preview_target != next_target {
-            tracing::info!(
-                "[PREVIEW] update_preview: new target={:?}",
-                next_target.as_ref().map(|p| p.to_string_lossy())
-            );
-            self.preview_target = next_target.clone();
-            let generation = self.preview_worker.as_ref().map(|w| w.next_generation()).unwrap_or(0);
-            tracing::info!("[PREVIEW] update_preview: generated gen={}", generation);
-
-            if let Some(path) = next_target {
-                self.preview_state = PreviewState::Loading;
-                if let Some(worker) = &self.preview_worker {
-                    worker.request_preview(path, generation);
-                } else {
-                    tracing::error!("[PREVIEW] update_preview: NO WORKER!");
-                }
-            } else {
-                self.preview_state = PreviewState::Idle;
+        match (&mut self.config.preview, maybe_item, last_selected_item) {
+            (Some(widget), Some(item), Some(last_selected_item)) if item != last_selected_item => {
+                widget.update_selected_item(item);
             }
-        } else {
-            tracing::info!("[PREVIEW] update_preview: target unchanged");
-        }
-
-        // Always try to apply preview updates, even if target unchanged
-        // (worker may have completed since last call)
-        self.apply_preview_updates(ctx);
-    }
-
-    fn apply_preview_updates(&mut self, ctx: &mut InputContext<'_>) {
-        let Some(worker) = &self.preview_worker else {
-            tracing::error!("[PREVIEW] apply_preview_updates: no worker!");
-            return;
-        };
-
-        let result = worker.take_latest();
-        let Some(result) = result else {
-            tracing::info!(
-                "[PREVIEW] apply_preview_updates: take_latest returned None, state={:?}",
-                self.preview_state
-            );
-            return;
-        };
-
-        tracing::info!("[PREVIEW] apply_preview_updates: got result gen={}", result.generation);
-
-        if let Some(message) = result.error {
-            self.preview_state = PreviewState::Error(message);
-            return;
-        }
-
-        if result.binary {
-            self.preview_state = PreviewState::Binary;
-            return;
-        }
-
-        let Some(buffer) = result.buffer else {
-            self.preview_state = PreviewState::Error("Preview unavailable.".to_string());
-            return;
-        };
-
-        let handle = match keydo_core::context::insert_buffer(ctx, buffer, false) {
-            Ok(handle) => handle,
-            Err(e) => {
-                self.preview_state = PreviewState::Error(format!("Failed to insert buffer: {e}"));
-                return;
+            (Some(widget), Some(item), None) => {
+                widget.update_selected_item(item.clone());
+                self.last_selected_item = Some(item);
             }
-        };
+            (_, _, Some(last_selected_item)) => {
+                self.last_selected_item = Some(last_selected_item);
+            }
+            _ => (),
+        }
 
-        let buffer_id = handle.id();
-        let buffer_arc = ctx.buffers().get(buffer_id).expect("preview buffer inserted");
-        let document = Document::new(buffer_arc);
-        self.preview_state = PreviewState::Ready { document, handle, truncated: result.truncated };
+        if let Some(widget) = &mut self.config.preview {
+            widget.apply_update(ctx);
+        }
     }
 }
-
-// ── Renderable ──────────────────────────────────────────────────────────────
 
 impl<T: PickerItem, M: PickerMatcher<T>> Renderable for PickerWidget<M, T> {
     fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderContext) {
         self.matcher.tick(10);
         let snapshot = self.matcher.snapshot();
 
-        let has_preview = !matches!(self.config.preview, PreviewSource::None);
+        let (input_area, preview_area) = match &self.config.preview {
+            None => (area, None),
+            Some(_) => {
+                let chunks = Layout::default()
+                    .direction(Direction::Horizontal)
+                    .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
+                    .split(area);
+                (chunks[0], Some(chunks[1]))
+            }
+        };
 
-        if has_preview {
-            let outer = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
-                .split(area);
-            Self::render_input_and_list(
-                &mut self.input,
-                &*snapshot,
-                self.selected,
-                &self.config,
-                outer[0],
-                buf,
-                ctx,
-            );
-            Self::render_preview(&mut self.preview_state, outer[1], buf, ctx);
-        } else {
-            Self::render_input_and_list(
-                &mut self.input,
-                &*snapshot,
-                self.selected,
-                &self.config,
-                area,
-                buf,
-                ctx,
-            );
+        Self::render_input_and_list(
+            &mut self.input,
+            &*snapshot,
+            self.selected_index,
+            &self.config,
+            input_area,
+            buf,
+            ctx,
+        );
+
+        if let Some(preview_area) = preview_area
+            && let Some(preview_widget) = &mut self.config.preview
+        {
+            preview_widget.render(preview_area, buf, ctx);
         }
     }
 
@@ -510,49 +407,11 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         let list = List::new(items).highlight_style(Style::default().reversed());
         StatefulWidget::render(list, list_inner, buf, &mut state);
     }
-
-    fn render_preview(
-        preview_state: &mut PreviewState,
-        area: Rect,
-        buf: &mut Buffer,
-        ctx: &RenderContext,
-    ) {
-        let preview_block = Block::default().borders(Borders::ALL).title("Preview");
-        let preview_area = preview_block.inner(area);
-        preview_block.render(area, buf);
-
-        match preview_state {
-            PreviewState::Idle => {
-                Paragraph::new("No selection.").render(preview_area, buf);
-            }
-            PreviewState::Loading => {
-                Paragraph::new("Loading preview…").render(preview_area, buf);
-            }
-            PreviewState::Binary => {
-                Paragraph::new("Binary file (preview disabled).").render(preview_area, buf);
-            }
-            PreviewState::Error(message) => {
-                Paragraph::new(message.as_str()).render(preview_area, buf);
-            }
-            PreviewState::Ready { document, truncated, .. } => {
-                let mut title = "Preview".to_string();
-                if *truncated {
-                    title.push_str(" (truncated)");
-                }
-                let title_block = Block::default().title(title).borders(Borders::BOTTOM);
-                let title_area = Rect::new(area.x, area.y, area.width, 1);
-                title_block.render(title_area, buf);
-                document.render_with_context(preview_area, buf, ctx);
-            }
-        }
-    }
 }
-
-// ── Focusable ───────────────────────────────────────────────────────────────
 
 impl<T: PickerItem, M: PickerMatcher<T>> Focusable for PickerWidget<M, T> {
     fn cursor(&self, area: Rect, ctx: &RenderContext) -> Option<Cursor> {
-        let has_preview = !matches!(self.config.preview, PreviewSource::None);
+        let has_preview = !matches!(self.config.preview, None);
         let input_area = Self::input_area(area, has_preview);
         self.input.cursor(input_area, ctx)
     }
@@ -560,7 +419,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> Focusable for PickerWidget<M, T> {
     fn handle_input(&mut self, input: &TerminalInput, ctx: &mut InputContext) -> InputResult {
         if let InputResult::Handled = self.input.handle_input(input, ctx) {
             self.update_query();
-            self.selected = 0;
+            self.selected_index = 0;
 
             if self.on_query_change.is_some() {
                 let generation = self.debounce_gen.fetch_add(1, Ordering::Relaxed) + 1;

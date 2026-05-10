@@ -39,12 +39,12 @@ use keydo_picker::PickerItem;
 use keydo_picker::PickerRefresh;
 use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
-use keydo_picker::PreviewSource;
 use keydo_picker::QueryChangeCallback;
+use keydo_picker::preview::file::FilePreviewWidget;
 
 // ── GrepItem ────────────────────────────────────────────────────────────────
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct GrepItem {
     path: PathBuf,
     line_num: u64,
@@ -317,6 +317,7 @@ impl LiveGrepPlugin {
         let root = ctx.workspace().active_root().clone();
         let dispatch = ctx.dispatch().clone();
 
+        let preview = FilePreviewWidget::new(Box::new(|item: &GrepItem| item.path.clone()), &*ctx);
         let config = PickerConfig {
             title: "Live Grep".into(),
             placeholder: "Enter search query…".into(),
@@ -334,7 +335,7 @@ impl LiveGrepPlugin {
                     width: keydo_core::plugin::deps::ratatui::layout::Constraint::Percentage(60),
                 },
             ],
-            preview: PreviewSource::None,
+            preview: Some(Box::new(preview)),
             debounce_ms: 150,
             recreate_injector_on_query_change: true,
         };
@@ -364,13 +365,7 @@ impl LiveGrepPlugin {
         });
 
         let (widget, _injector): (PickerWidget<NucleoMatcher<GrepItem>, GrepItem>, _) =
-            PickerWidget::new(
-                config,
-                None,
-                Some(on_query_change),
-                dispatch.clone(),
-                Arc::clone(ctx.runtime()),
-            );
+            PickerWidget::new(config, None, Some(on_query_change), dispatch.clone());
 
         let handle = ctx.window().set_main_focus::<GrepPickerMode>(widget);
         let _ = ctx.window().set_focus(handle);

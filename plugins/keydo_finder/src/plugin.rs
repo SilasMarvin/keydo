@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use ignore::WalkBuilder;
 use keydo_core::command::CommandExt;
@@ -12,12 +11,11 @@ use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::window::WindowOps;
 use keydo_picker::ColumnSpec;
-use keydo_picker::FilePreviewTarget;
 use keydo_picker::PickerConfig;
 use keydo_picker::PickerInjector;
 use keydo_picker::PickerRefresh;
 use keydo_picker::PickerWidget;
-use keydo_picker::PreviewSource;
+use keydo_picker::preview::file::FilePreviewWidget;
 
 use crate::actions::CancelFinder;
 use crate::actions::FinderPickerMode;
@@ -48,8 +46,9 @@ impl FinderPlugin {
     pub fn show(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
         let dispatch = ctx.dispatch().clone();
         let root = ctx.workspace().active_root().clone();
-        let runtime = Arc::clone(ctx.runtime());
 
+        let preview =
+            FilePreviewWidget::new(Box::new(|item: &FinderItem| item.path().clone()), &*ctx);
         let config = PickerConfig {
             title: "Files".into(),
             placeholder: "Filter files…".into(),
@@ -57,22 +56,19 @@ impl FinderPlugin {
                 header: "Path".into(),
                 width: keydo_core::plugin::deps::ratatui::layout::Constraint::Percentage(100),
             }],
-            preview: PreviewSource::FilePreview {
-                extractor: Arc::new(|item: &FinderItem| {
-                    Some(FilePreviewTarget { path: item.path.clone(), center_line: None })
-                }),
-            },
+            preview: Some(Box::new(preview)),
             debounce_ms: 0,
             recreate_injector_on_query_change: false,
         };
 
         let (widget, injector): (FinderPickerWidget, _) =
-            PickerWidget::new(config, None, None, dispatch.clone(), runtime);
+            PickerWidget::new(config, None, None, dispatch.clone());
         spawn_file_walker(root, injector);
 
         let widget_handle = ctx.window().set_main_focus::<FinderPickerMode>(widget);
         ctx.window().set_focus(widget_handle)?;
 
+        // TODO: Remove the need to add this here -- the picker should handle this kind of thing
         ctx.window()
             .on::<PickerRefresh>()
             .target_focus(widget_handle)

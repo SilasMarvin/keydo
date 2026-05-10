@@ -16,7 +16,7 @@ use serde::Serialize;
 
 pub type FinderPickerWidget = PickerWidget<NucleoMatcher<FinderItem>, FinderItem>;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FinderItem {
     pub path: PathBuf,
     pub display: String,
