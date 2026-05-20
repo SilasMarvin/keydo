@@ -20,9 +20,11 @@ use keydo_core::plugin::deps::ratatui::widgets::Borders;
 use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::runtime::GlobalRuntime;
+use keydo_core::selection::Selection;
 use keydo_core::tui::widget::RenderContext;
 use keydo_core::tui::widget::Renderable;
 use keydo_core::tui::widget::document::Document;
+use keydo_core::tui::widget::document::builder::DocumentBuilder;
 
 use crate::PickerItem;
 use crate::PickerRefresh;
@@ -49,6 +51,7 @@ enum PreviewState {
 struct PreviewResult {
     generation: u64,
     buffer: Option<BufferCore>,
+    center_line: Option<usize>,
     truncated: bool,
     binary: bool,
     error: Option<String>,
@@ -56,7 +59,14 @@ struct PreviewResult {
 
 impl PreviewResult {
     fn error(generation: u64, message: String) -> Self {
-        Self { generation, buffer: None, truncated: false, binary: false, error: Some(message) }
+        Self {
+            generation,
+            buffer: None,
+            truncated: false,
+            center_line: None,
+            binary: false,
+            error: Some(message),
+        }
     }
 }
 
@@ -72,7 +82,7 @@ impl PreviewShared {
 }
 
 struct PreviewRequest {
-    path: PathBuf,
+    target: FileTarget,
     generation: u64,
 }
 
@@ -99,7 +109,8 @@ fn preview_worker_loop(
             continue;
         }
 
-        let result = load_preview(&request.path, request.generation, &generation, runtime.as_ref());
+        let result =
+            load_preview(request.target, request.generation, &generation, runtime.as_ref());
         let Some(result) = result else {
             continue;
         };
@@ -120,7 +131,7 @@ fn preview_worker_loop(
 }
 
 fn load_preview(
-    path: &PathBuf,
+    mut target: FileTarget,
     generation: u64,
     generation_token: &AtomicU64,
     runtime: &GlobalRuntime,
@@ -129,11 +140,19 @@ fn load_preview(
         return None;
     }
 
-    let line_range = 0..PREVIEW_MAX_LINES;
+    let line_range = if let Some(center_line) = target.center_line {
+        let half_of_max = PREVIEW_MAX_LINES / 2;
+        let start = center_line.checked_sub(half_of_max).unwrap_or(0);
+        let end = (start + PREVIEW_MAX_LINES).min(start + half_of_max);
+        start..end
+    } else {
+        0..PREVIEW_MAX_LINES
+    };
+
     let buffer = match BufferCore::builder()
         .with_loader(runtime.syntax_loader())
         .with_tag(tags::PREVIEW)
-        .from_file(path.clone())
+        .from_file(target.path.clone())
         .with_line_range(line_range)
         .with_max_bytes(PREVIEW_MAX_BYTES)
         .build()
@@ -144,6 +163,7 @@ fn load_preview(
                 generation,
                 buffer: None,
                 truncated: false,
+                center_line: None,
                 binary: true,
                 error: None,
             });
@@ -161,11 +181,29 @@ fn load_preview(
         _ => false,
     };
 
-    Some(PreviewResult { generation, buffer: Some(buffer), truncated, binary: false, error: None })
+    Some(PreviewResult {
+        generation,
+        buffer: Some(buffer),
+        center_line: target.center_line.take(),
+        truncated,
+        binary: false,
+        error: None,
+    })
+}
+
+pub struct FileTarget {
+    pub path: PathBuf,
+    pub center_line: Option<usize>,
+}
+
+impl FileTarget {
+    pub fn new(path: PathBuf, center_line: Option<usize>) -> Self {
+        Self { path, center_line }
+    }
 }
 
 pub struct FilePreviewWidget<T: PickerItem> {
-    item_to_path: Box<dyn Fn(&T) -> PathBuf + Send + Sync + 'static>,
+    item_to_file_target: Box<dyn Fn(&T) -> FileTarget + Send + Sync + 'static>,
     tx: Sender<PreviewRequest>,
     generation: Arc<AtomicU64>,
     shared: Arc<parking_lot::Mutex<PreviewShared>>,
@@ -174,7 +212,7 @@ pub struct FilePreviewWidget<T: PickerItem> {
 
 impl<T: PickerItem> FilePreviewWidget<T> {
     pub fn new(
-        item_to_path: Box<dyn Fn(&T) -> PathBuf + Send + Sync + 'static>,
+        item_to_file_target: Box<dyn Fn(&T) -> FileTarget + Send + Sync + 'static>,
         ctx: &PluginExecutionContext,
     ) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -198,7 +236,7 @@ impl<T: PickerItem> FilePreviewWidget<T> {
             })
             .expect("failed to spawn preview worker");
 
-        Self { tx, item_to_path, generation, shared, preview_state: PreviewState::Idle }
+        Self { tx, item_to_file_target, generation, shared, preview_state: PreviewState::Idle }
     }
 }
 
@@ -212,8 +250,8 @@ impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
             shared.latest = None;
         }
 
-        let path = (self.item_to_path)(&item);
-        self.tx.send(PreviewRequest { path, generation: next }).ok();
+        let target = (self.item_to_file_target)(&item);
+        self.tx.send(PreviewRequest { target, generation: next }).ok();
 
         self.preview_state = PreviewState::Loading;
     }
@@ -235,7 +273,20 @@ impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
                 };
                 let buffer_id = handle.id();
                 let buffer_arc = ctx.buffers().get(buffer_id).expect("preview buffer inserted");
-                let document = Document::new(buffer_arc);
+
+                let center_line_byte = if let Some(center_line) = result.center_line {
+                    buffer_arc.read().rope.try_line_to_byte(center_line).ok()
+                } else {
+                    None
+                };
+
+                let document = if let Some(center_line_byte) = center_line_byte {
+                    DocumentBuilder::new(buffer_arc)
+                        .selection(Selection::point(center_line_byte))
+                        .build()
+                } else {
+                    DocumentBuilder::new(buffer_arc).build()
+                };
                 self.preview_state =
                     PreviewState::Ready { document, _handle: handle, truncated: result.truncated };
             }

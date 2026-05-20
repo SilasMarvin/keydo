@@ -16,6 +16,7 @@ use keydo_picker::PickerInjector;
 use keydo_picker::PickerRefresh;
 use keydo_picker::PickerWidget;
 use keydo_picker::preview::file::FilePreviewWidget;
+use keydo_picker::preview::file::FileTarget;
 
 use crate::actions::CancelFinder;
 use crate::actions::FinderPickerMode;
@@ -47,8 +48,10 @@ impl FinderPlugin {
         let dispatch = ctx.dispatch().clone();
         let root = ctx.workspace().active_root().clone();
 
-        let preview =
-            FilePreviewWidget::new(Box::new(|item: &FinderItem| item.path().clone()), &*ctx);
+        let preview = FilePreviewWidget::new(
+            Box::new(|item: &FinderItem| FileTarget::new(item.path().clone(), None)),
+            &*ctx,
+        );
         let config = PickerConfig {
             title: "Files".into(),
             placeholder: "Filter files…".into(),

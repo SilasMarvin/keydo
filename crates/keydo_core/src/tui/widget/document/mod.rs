@@ -5,10 +5,8 @@ use parking_lot::RwLock;
 use ratatui::buffer::Buffer as TuiBuffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use ropey::Rope;
 use ropey::RopeSlice;
 use tree_house::highlighter::HighlightEvent;
-use url::Url;
 
 use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
@@ -33,6 +31,7 @@ use crate::tui::widget::document::text_decorations::DecorationManager;
 use crate::tui::widget::document::text_renderer::GraphemeStyle;
 use crate::tui::widget::document::text_renderer::TextRenderer;
 
+pub mod builder;
 pub mod formatter;
 pub mod gutter;
 pub mod save;
@@ -73,7 +72,7 @@ pub struct DocumentState {
 }
 
 impl Document {
-    pub fn new(buffer: Arc<RwLock<crate::buffer::core::Buffer>>) -> Self {
+    pub(super) fn new(buffer: Arc<RwLock<crate::buffer::core::Buffer>>) -> Self {
         Self {
             buffer,
             state: DocumentState {
@@ -84,15 +83,6 @@ impl Document {
             },
             selection: Selection::point(0),
         }
-    }
-
-    // TODO: Finalize this -- maybe axe it entirely? I'm not sure
-    pub fn from_rope(url: Url, rope: Rope) -> Self {
-        let buffer = crate::buffer::core::Buffer::builder()
-            .from_rope(url.to_string(), rope)
-            .build()
-            .expect("document buffer build");
-        Self::new(Arc::new(RwLock::new(buffer)))
     }
 
     pub fn save_buffer(&self, dispatch: DispatchBus) {
@@ -159,6 +149,8 @@ impl Document {
         let rope = &buffer_guard.rope;
 
         let scrolloff = config.editor.scrolloff as usize;
+
+        // TODO: Do some intial center and selection if that is configured
 
         let doc = rope.slice(..);
         let buffer_id = buffer_guard.id;
@@ -240,7 +232,7 @@ impl Document {
 
     fn render_text(
         &self,
-        area: Rect,
+        _area: Rect,
         mut text_renderer: TextRenderer,
         doc: RopeSlice<'_>,
         text_fmt: &TextFormat,
@@ -275,7 +267,6 @@ impl Document {
 
         let mut last_line_pos =
             LinePos { first_visual_line: false, doc_line: usize::MAX, visual_line: u16::MAX };
-        let _max_row = view_pos.vertical_offset + area.height as usize;
         let mut last_line_end = 0;
         let mut is_in_indent_area = true;
         let mut last_line_indent_level = 0;

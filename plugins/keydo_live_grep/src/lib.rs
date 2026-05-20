@@ -41,6 +41,7 @@ use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
 use keydo_picker::QueryChangeCallback;
 use keydo_picker::preview::file::FilePreviewWidget;
+use keydo_picker::preview::file::FileTarget;
 
 // ── GrepItem ────────────────────────────────────────────────────────────────
 
@@ -317,7 +318,12 @@ impl LiveGrepPlugin {
         let root = ctx.workspace().active_root().clone();
         let dispatch = ctx.dispatch().clone();
 
-        let preview = FilePreviewWidget::new(Box::new(|item: &GrepItem| item.path.clone()), &*ctx);
+        let preview = FilePreviewWidget::new(
+            Box::new(|item: &GrepItem| {
+                FileTarget::new(item.path.clone(), Some(item.line_num as usize))
+            }),
+            &*ctx,
+        );
         let config = PickerConfig {
             title: "Live Grep".into(),
             placeholder: "Enter search query…".into(),

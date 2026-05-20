@@ -14,6 +14,7 @@ use crate::tui::widget::RenderContext;
 use crate::tui::widget::Renderable;
 use crate::tui::widget::cursor::Cursor;
 use crate::tui::widget::document::Document;
+use crate::tui::widget::document::builder::DocumentBuilder;
 use crate::tui::widget::document::gutter::GutterContext;
 use crate::tui::widget::document::gutter::split_gutter_area;
 use crate::tui::widget::editor::movement::EditorInputContext;
@@ -57,7 +58,7 @@ impl Editor {
         buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
         movement: Box<dyn EditorMovement>,
     ) -> Self {
-        Self { document: Document::new(buffer), movement }
+        Self { document: DocumentBuilder::new(buffer).build(), movement }
     }
 }
 
