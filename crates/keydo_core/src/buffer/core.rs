@@ -296,6 +296,15 @@ impl Buffer {
         BufferBuilder::new()
     }
 
+    pub fn line_number_offset(&self) -> usize {
+        match &self.source {
+            BufferSource::File { load: FileLoad::Partial { line_range, .. }, .. } => {
+                line_range.start
+            }
+            _ => 0,
+        }
+    }
+
     pub fn from_rope_with_source(
         source: BufferSource,
         rope: Rope,

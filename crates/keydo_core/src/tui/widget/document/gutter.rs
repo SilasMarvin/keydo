@@ -117,6 +117,7 @@ pub struct GutterContext<'a> {
     pub text_area: Rect,
     pub view_position: ViewPosition,
     pub doc_line_count: usize,
+    pub line_number_offset: usize,
     pub mode: ModeId,
 }
 

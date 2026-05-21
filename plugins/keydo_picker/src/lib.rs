@@ -78,6 +78,7 @@ pub struct ColumnSpec {
 
 pub trait PreviewWidget<T: PickerItem>: Renderable {
     fn update_selected_item(&mut self, item: T);
+    fn clear(&mut self) {}
     fn apply_update(&mut self, _ctx: &mut InputContext) {}
 }
 
@@ -276,15 +277,19 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         let last_selected_item = self.last_selected_item.take();
 
         match (&mut self.config.preview, maybe_item, last_selected_item) {
-            (Some(widget), Some(item), Some(last_selected_item)) if item != last_selected_item => {
-                widget.update_selected_item(item);
+            (Some(widget), Some(item), Some(last)) if item != last => {
+                widget.update_selected_item(item.clone());
+                self.last_selected_item = Some(item);
             }
             (Some(widget), Some(item), None) => {
                 widget.update_selected_item(item.clone());
                 self.last_selected_item = Some(item);
             }
-            (_, _, Some(last_selected_item)) => {
-                self.last_selected_item = Some(last_selected_item);
+            (Some(widget), None, Some(_)) if self.input.text().is_empty() => {
+                widget.clear();
+            }
+            (_, _, Some(last)) => {
+                self.last_selected_item = Some(last);
             }
             _ => (),
         }

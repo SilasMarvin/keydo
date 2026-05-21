@@ -131,7 +131,7 @@ fn preview_worker_loop(
 }
 
 fn load_preview(
-    mut target: FileTarget,
+    target: FileTarget,
     generation: u64,
     generation_token: &AtomicU64,
     runtime: &GlobalRuntime,
@@ -142,12 +142,13 @@ fn load_preview(
 
     let line_range = if let Some(center_line) = target.center_line {
         let half_of_max = PREVIEW_MAX_LINES / 2;
-        let start = center_line.checked_sub(half_of_max).unwrap_or(0);
-        let end = (start + PREVIEW_MAX_LINES).min(start + half_of_max);
+        let start = center_line.saturating_sub(half_of_max);
+        let end = start + PREVIEW_MAX_LINES;
         start..end
     } else {
         0..PREVIEW_MAX_LINES
     };
+    let local_center_line = target.center_line.map(|src_line| src_line - line_range.start);
 
     let buffer = match BufferCore::builder()
         .with_loader(runtime.syntax_loader())
@@ -184,7 +185,7 @@ fn load_preview(
     Some(PreviewResult {
         generation,
         buffer: Some(buffer),
-        center_line: target.center_line.take(),
+        center_line: local_center_line,
         truncated,
         binary: false,
         error: None,
@@ -241,6 +242,15 @@ impl<T: PickerItem> FilePreviewWidget<T> {
 }
 
 impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
+    fn clear(&mut self) {
+        let next = self.generation.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let mut shared = self.shared.lock();
+        shared.current_generation = next;
+        shared.latest = None;
+        drop(shared);
+        self.preview_state = PreviewState::Idle;
+    }
+
     fn update_selected_item(&mut self, item: T) {
         let next = self.generation.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
 
@@ -274,15 +284,14 @@ impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
                 let buffer_id = handle.id();
                 let buffer_arc = ctx.buffers().get(buffer_id).expect("preview buffer inserted");
 
-                let center_line_byte = if let Some(center_line) = result.center_line {
-                    buffer_arc.read().rope.try_line_to_byte(center_line).ok()
-                } else {
-                    None
-                };
+                let center_line_char = result
+                    .center_line
+                    .and_then(|line| buffer_arc.read().rope.try_line_to_char(line).ok());
 
-                let document = if let Some(center_line_byte) = center_line_byte {
+                let document = if let Some(center_line_char) = center_line_char {
                     DocumentBuilder::new(buffer_arc)
-                        .selection(Selection::point(center_line_byte))
+                        .selection(Selection::point(center_line_char))
+                        .center_on_selection()
                         .build()
                 } else {
                     DocumentBuilder::new(buffer_arc).build()

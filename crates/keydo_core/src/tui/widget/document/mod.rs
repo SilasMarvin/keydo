@@ -11,6 +11,7 @@ use tree_house::highlighter::HighlightEvent;
 use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
 use crate::position::char_idx_at_visual_offset;
+use crate::position::softwrapped_dimensions;
 use crate::position::visual_offset_from_anchor;
 use crate::position::visual_offset_from_block;
 use crate::selection::Selection;
@@ -69,6 +70,7 @@ pub struct DocumentState {
     pub last_area: Option<Rect>,
     pub tab_size: u16,
     pub scrolloff: u16,
+    pub center_on_next_render: bool,
 }
 
 impl Document {
@@ -80,6 +82,7 @@ impl Document {
                 last_area: None,
                 tab_size: 4,
                 scrolloff: 3,
+                center_on_next_render: false,
             },
             selection: Selection::point(0),
         }
@@ -150,10 +153,9 @@ impl Document {
 
         let scrolloff = config.editor.scrolloff as usize;
 
-        // TODO: Do some intial center and selection if that is configured
-
         let doc = rope.slice(..);
         let buffer_id = buffer_guard.id;
+        let line_number_offset = buffer_guard.line_number_offset();
         let width_ctx = GutterContext {
             buffer_id,
             rope: doc,
@@ -161,6 +163,7 @@ impl Document {
             text_area: area,
             view_position: self.state.view_position,
             doc_line_count: doc.len_lines(),
+            line_number_offset,
             mode: render_ctx.snapshot().focused_widget.mode,
         };
         let mut gutter_frame = render_ctx.gutters().begin_frame(render_ctx, &width_ctx);
@@ -175,6 +178,13 @@ impl Document {
         self.state.scrolloff = config.editor.scrolloff;
 
         let cursor = self.cursor_char(doc);
+
+        if self.state.center_on_next_render {
+            self.state.center_on_next_render = false;
+            (self.state.view_position.anchor, self.state.view_position.vertical_offset) =
+                anchor_for_centered_cursor(doc, cursor, text_area.height, &text_fmt, &annotations);
+        }
+
         let view_pos = self.state.view_position;
 
         self.state.view_position = updated_view_position(
@@ -209,6 +219,7 @@ impl Document {
             text_area,
             view_position: self.state.view_position,
             doc_line_count: doc.len_lines(),
+            line_number_offset,
             mode: render_ctx.snapshot().focused_widget.mode,
         };
         self.render_text(
@@ -553,6 +564,29 @@ impl<'h, 'r, 't> SyntaxHighlighter<'h, 'r, 't> {
         self.style =
             highlights.fold(base, |acc, highlight| acc.patch(self.theme.highlight(highlight)));
         self.update_pos();
+    }
+}
+
+fn anchor_for_centered_cursor(
+    doc: RopeSlice<'_>,
+    cursor: usize,
+    area_height: u16,
+    text_fmt: &TextFormat,
+    annotations: &TextAnnotations,
+) -> (usize, usize) {
+    let height = area_height as usize;
+    let v_off = height as isize / 2;
+    let (centered_anchor, centered_voff) =
+        char_idx_at_visual_offset(doc, cursor, -v_off, 0, text_fmt, annotations);
+    let centered_top_row =
+        visual_offset_from_block(doc, 0, centered_anchor, text_fmt, annotations).0.row
+            + centered_voff;
+    let (total_rows, _) = softwrapped_dimensions(doc, text_fmt);
+    let max_top_row = total_rows.saturating_sub(height);
+    if centered_top_row > max_top_row {
+        char_idx_at_visual_offset(doc, 0, max_top_row as isize, 0, text_fmt, annotations)
+    } else {
+        (centered_anchor, centered_voff)
     }
 }
 

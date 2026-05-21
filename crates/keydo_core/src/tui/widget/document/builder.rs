@@ -8,16 +8,22 @@ use crate::tui::widget::document::Document;
 #[derive(Clone)]
 pub struct DocumentBuilder {
     selection: Option<Selection>,
+    center_on_selection: bool,
     buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
 }
 
 impl DocumentBuilder {
     pub fn new(buffer: Arc<RwLock<crate::buffer::core::Buffer>>) -> Self {
-        Self { selection: None, buffer }
+        Self { selection: None, center_on_selection: false, buffer }
     }
 
     pub fn selection(mut self, selection: Selection) -> Self {
         self.selection = Some(selection);
+        self
+    }
+
+    pub fn center_on_selection(mut self) -> Self {
+        self.center_on_selection = true;
         self
     }
 
@@ -26,6 +32,7 @@ impl DocumentBuilder {
         if let Some(selection) = self.selection.take() {
             document.selection = selection;
         }
+        document.state.center_on_next_render = self.center_on_selection;
         document
     }
 }

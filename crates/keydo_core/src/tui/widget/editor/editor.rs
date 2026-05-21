@@ -87,6 +87,7 @@ impl Focusable for Editor {
             text_area: area,
             view_position: self.document.state.view_position,
             doc_line_count: rope.len_lines(),
+            line_number_offset: buffer_guard.line_number_offset(),
             mode: ctx.snapshot().focused_widget.mode,
         };
         let gutter_width = ctx.gutters().begin_frame(ctx, &width_ctx).total_width().min(area.width);

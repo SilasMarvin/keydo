@@ -320,7 +320,7 @@ impl LiveGrepPlugin {
 
         let preview = FilePreviewWidget::new(
             Box::new(|item: &GrepItem| {
-                FileTarget::new(item.path.clone(), Some(item.line_num as usize))
+                FileTarget::new(item.path.clone(), Some((item.line_num as usize).saturating_sub(1)))
             }),
             &*ctx,
         );

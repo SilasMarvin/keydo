@@ -78,7 +78,7 @@ impl LineNumberGutter {
             LineNumberConfig::Absolute { .. } | LineNumberConfig::Hybrid { .. }
         ) || !relative_active
         {
-            return ctx.doc_line_count.max(1).to_string().len();
+            return (ctx.doc_line_count + ctx.line_number_offset).max(1).to_string().len();
         }
 
         let view_lines = ctx.text_area.height as usize;
@@ -116,22 +116,23 @@ impl GutterRenderer for LineNumberGutter {
         }
         let relative_active = self.relative_enabled_for_mode(gutter_ctx.mode);
         let digits = self.digit_width(gutter_ctx, relative_active);
+        let offset = gutter_ctx.line_number_offset;
         let number = match self.config {
-            LineNumberConfig::Absolute { .. } => line_ctx.doc_line + 1,
+            LineNumberConfig::Absolute { .. } => line_ctx.doc_line + 1 + offset,
             LineNumberConfig::Relative { .. } => {
                 if relative_active {
-                    self.relative_number(line_ctx)
+                    self.relative_number(line_ctx, offset)
                 } else {
-                    line_ctx.doc_line + 1
+                    line_ctx.doc_line + 1 + offset
                 }
             }
             LineNumberConfig::Hybrid { .. } => {
                 if line_ctx.has_cursor {
-                    self.current_line_value(line_ctx)
+                    self.current_line_value(line_ctx, offset)
                 } else if relative_active {
-                    self.relative_number(line_ctx)
+                    self.relative_number(line_ctx, offset)
                 } else {
-                    line_ctx.doc_line + 1
+                    line_ctx.doc_line + 1 + offset
                 }
             }
         };
@@ -146,21 +147,21 @@ impl GutterRenderer for LineNumberGutter {
 }
 
 impl LineNumberGutter {
-    fn current_line_value(&self, line_ctx: &GutterLineContext) -> usize {
+    fn current_line_value(&self, line_ctx: &GutterLineContext, offset: usize) -> usize {
         let current_line = match &self.config {
             LineNumberConfig::Relative { relative, .. }
             | LineNumberConfig::Hybrid { relative, .. } => relative.current_line,
-            LineNumberConfig::Absolute { .. } => return line_ctx.doc_line + 1,
+            LineNumberConfig::Absolute { .. } => return line_ctx.doc_line + 1 + offset,
         };
         match current_line {
-            RelativeCurrentLine::Absolute => line_ctx.doc_line + 1,
+            RelativeCurrentLine::Absolute => line_ctx.doc_line + 1 + offset,
             RelativeCurrentLine::Zero => 0,
         }
     }
 
-    fn relative_number(&self, line_ctx: &GutterLineContext) -> usize {
+    fn relative_number(&self, line_ctx: &GutterLineContext, offset: usize) -> usize {
         if line_ctx.has_cursor {
-            return self.current_line_value(line_ctx);
+            return self.current_line_value(line_ctx, offset);
         }
         line_ctx.doc_line.abs_diff(line_ctx.cursor_doc_line)
     }
