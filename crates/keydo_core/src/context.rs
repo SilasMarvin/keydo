@@ -12,7 +12,10 @@ use crate::buffer::store::BufferStore;
 use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
 use crate::keymap::KeymapRegistry;
+use crate::position::Position;
+use crate::position::pos_at_coords;
 use crate::runtime::GlobalRuntime;
+use crate::selection::Selection;
 use crate::server::ServerSnapshot;
 use crate::window::WindowOps;
 use crate::workspace::WorkspaceSnapshot;
@@ -43,6 +46,36 @@ pub fn open_buffer_from_url<C: ExecutionContext>(
     let buffer =
         Buffer::builder().with_loader(ctx.runtime().syntax_loader()).from_url(url)?.build()?;
     insert_buffer(ctx, buffer, true)
+}
+
+/// Open a buffer at a specific (1-based) line / column. If `line` is `None` this behaves
+/// identically to [`open_buffer_from_url`].
+pub fn open_buffer_from_url_at<C: ExecutionContext>(
+    ctx: &mut C,
+    url: Url,
+    line: Option<usize>,
+    column: Option<usize>,
+) -> Result<BufferHandle, BufferBuilderError> {
+    let buffer =
+        Buffer::builder().with_loader(ctx.runtime().syntax_loader()).from_url(url)?.build()?;
+    let Some(line) = line else {
+        return insert_buffer(ctx, buffer, true);
+    };
+
+    let handle = ctx.buffers().insert(buffer);
+    let buffer_id = handle.id();
+    ctx.dispatch().dispatch_event::<OpenedBuffer>(buffer_id);
+
+    let buffer_arc = ctx.buffers().get(buffer_id).expect("buffer just inserted");
+    let char_idx = {
+        let guard = buffer_arc.read();
+        let row = line.saturating_sub(1);
+        let col = column.unwrap_or(1).saturating_sub(1);
+        pos_at_coords(guard.rope.slice(..), Position::new(row, col), true)
+    };
+
+    ctx.window().set_active_buffer_with_selection(handle.clone(), Selection::point(char_idx));
+    Ok(handle)
 }
 
 pub fn open_buffer_from_text<C: ExecutionContext>(

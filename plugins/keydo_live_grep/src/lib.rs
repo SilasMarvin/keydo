@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use std::thread;
 
 use anyhow::Context as _;
+use grep::matcher::Matcher;
 use grep::regex::RegexMatcher;
 use grep::searcher::SearcherBuilder;
 use grep_searcher::sinks::UTF8;
@@ -29,6 +30,7 @@ use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::window::WindowOps;
+use keydo_core_actions::FilePosition;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
 use keydo_picker::ColumnSpec;
@@ -49,6 +51,7 @@ use keydo_picker::preview::file::FileTarget;
 pub struct GrepItem {
     path: PathBuf,
     line_num: u64,
+    col_num: u64,
     line_text: String,
 }
 
@@ -60,7 +63,7 @@ impl PickerItem for GrepItem {
     fn render_row(&self) -> PickerRow {
         PickerRow::new()
             .cell(self.path.display().to_string())
-            .cell(self.line_num.to_string())
+            .cell(format!("{}:{}", self.line_num, self.col_num))
             .cell(&self.line_text)
     }
 
@@ -152,9 +155,16 @@ impl GrepSearcher {
                                 if cancel_flag.load(Ordering::Relaxed) {
                                     return Ok(false); // bail out of this file
                                 }
+                                let col_num = matcher
+                                    .find(line.as_bytes())
+                                    .ok()
+                                    .flatten()
+                                    .map(|m| line[..m.start()].chars().count() as u64 + 1)
+                                    .unwrap_or(1);
                                 injector.push(GrepItem {
                                     path: path.clone(),
                                     line_num: lnum,
+                                    col_num,
                                     line_text: line.to_string(),
                                 });
                                 Ok(true)
@@ -333,8 +343,8 @@ impl LiveGrepPlugin {
                     width: keydo_core::plugin::deps::ratatui::layout::Constraint::Percentage(40),
                 },
                 ColumnSpec {
-                    header: "Line".into(),
-                    width: keydo_core::plugin::deps::ratatui::layout::Constraint::Length(6),
+                    header: "Line:Col".into(),
+                    width: keydo_core::plugin::deps::ratatui::layout::Constraint::Length(10),
                 },
                 ColumnSpec {
                     header: "Match".into(),
@@ -407,7 +417,13 @@ pub fn open_in_current(
     if let Some(item) = picker_widget.selected_item() {
         let absolute =
             std::path::absolute(&item.path).context("Failed to resolve absolute path")?;
-        let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs { path: absolute })?;
+        let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
+            path: absolute,
+            position: Some(FilePosition {
+                line: item.line_num as usize,
+                column: Some(item.col_num as usize),
+            }),
+        })?;
         if let Some(invocation) = request.resolve(ctx.action_registry())? {
             let window_id = ctx.window().origin().window_id;
             ctx.dispatch().dispatch_action_to(window_id, invocation);
@@ -427,9 +443,10 @@ pub fn open_in_new_pane(
 ) -> PluginResult {
     if let Some(item) = picker_widget.selected_item() {
         let mut command = std::process::Command::new("kdc");
-        command.arg("run");
         command.add_server_arg(ctx);
-        command.arg(item.path.as_os_str());
+        let mut file_arg = item.path.as_os_str().to_os_string();
+        file_arg.push(format!(":{}:{}", item.line_num, item.col_num));
+        command.arg(file_arg);
         command.run_in_pane(ctx, LaunchMode::NewPane)?;
     }
 

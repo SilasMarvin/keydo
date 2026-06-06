@@ -6,6 +6,7 @@ use ratatui::layout::Rect;
 use crate::context::ExecutionContext;
 use crate::input::apply_transaction;
 use crate::mode::ModeId;
+use crate::selection::Selection;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
 use crate::tui::widget::Focusable;
@@ -59,6 +60,16 @@ impl Editor {
         movement: Box<dyn EditorMovement>,
     ) -> Self {
         Self { document: DocumentBuilder::new(buffer).build(), movement }
+    }
+
+    pub fn with_selection(
+        buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
+        movement: Box<dyn EditorMovement>,
+        selection: Selection,
+    ) -> Self {
+        let document =
+            DocumentBuilder::new(buffer).selection(selection).center_on_selection().build();
+        Self { document, movement }
     }
 }
 

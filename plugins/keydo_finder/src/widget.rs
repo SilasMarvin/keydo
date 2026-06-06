@@ -79,6 +79,7 @@ pub fn open_selected(
             FinderOpenTarget::Current => {
                 let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
                     path: item.path().clone(),
+                    position: None,
                 })?;
                 if let Some(invocation) = request.resolve(ctx.action_registry())? {
                     ctx.dispatch().dispatch_action_to(origin_window_id, invocation);

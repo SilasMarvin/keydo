@@ -11,6 +11,7 @@ use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
 use crate::event::KeydoEvent;
 use crate::mode::ModeId;
+use crate::selection::Selection;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::Floatable;
 use crate::tui::widget::FloatingFocusEntry;
@@ -115,6 +116,8 @@ pub trait WindowOps: Sized {
     ) -> Result<Option<ModeId>, WindowError>;
 
     fn set_active_buffer(&mut self, handle: BufferHandle);
+
+    fn set_active_buffer_with_selection(&mut self, handle: BufferHandle, selection: Selection);
 
     fn on<E: KeydoEvent>(&mut self) -> WindowEventBinder<'_, Self, E> {
         WindowEventBinder { ops: self, _marker: PhantomData }
@@ -279,6 +282,21 @@ impl WindowOps for ImmediateWindowOps<'_> {
                 self.window.set_active_buffer(buffer, handle, &self.dispatch, self.config)
             {
                 tracing::error!("Error setting active buffer on window: {e:?}");
+            }
+        }
+    }
+
+    fn set_active_buffer_with_selection(&mut self, handle: BufferHandle, selection: Selection) {
+        let buffer_id = handle.id();
+        if let Some(buffer) = self.buffers.get(buffer_id) {
+            if let Err(e) = self.window.set_active_buffer_with_selection(
+                buffer,
+                handle,
+                selection,
+                &self.dispatch,
+                self.config,
+            ) {
+                tracing::error!("Error setting active buffer with selection on window: {e:?}");
             }
         }
     }
@@ -496,6 +514,11 @@ impl WindowOps for StagedWindowOps<'_> {
     fn set_active_buffer(&mut self, handle: BufferHandle) {
         self.snapshot.active_buffer_id = Some(handle.id());
         self.commands.push(WindowCommand::SetActiveBuffer { handle });
+    }
+
+    fn set_active_buffer_with_selection(&mut self, handle: BufferHandle, selection: Selection) {
+        self.snapshot.active_buffer_id = Some(handle.id());
+        self.commands.push(WindowCommand::SetActiveBufferWithSelection { handle, selection });
     }
 
     fn register_listener(

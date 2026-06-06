@@ -286,11 +286,12 @@ async fn get_client(server_id: u64, mode: ConnectMode) -> Result<KeydoServerClie
     }
 }
 
-fn workspace_root_for_files(files: Option<&[PathBuf]>) -> Result<PathBuf, RunError> {
+fn workspace_root_for_files(files: Option<&[OpenFileArgs]>) -> Result<PathBuf, RunError> {
     let root = match files {
         Some(files) if !files.is_empty() => {
             let mut resolved_root: Option<PathBuf> = None;
-            for path in files {
+            for file in files {
+                let path = &file.path;
                 let parent = if path.is_dir() {
                     path.as_path()
                 } else {
@@ -348,7 +349,7 @@ pub async fn dispatch_action_command_line(
 
 pub async fn run(
     server_id: Option<u64>,
-    files: Option<Vec<PathBuf>>,
+    files: Option<Vec<OpenFileArgs>>,
     action: Option<String>,
     origin_window_id: Option<u64>,
     mut terminal: Terminal<CrosstermBackend<Stdout>>,
@@ -415,8 +416,8 @@ pub async fn run(
     }
 
     if let Some(files) = files {
-        for path in files {
-            let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs { path })
+        for file_args in files {
+            let request = ActionRequest::typed_plugin::<OpenFile, _>(file_args)
                 .whatever_context("Failed to construct open file action request")?;
             if let ServerResponse::Err(e) = client
                 .dispatch_action(context::current(), window_id, request)

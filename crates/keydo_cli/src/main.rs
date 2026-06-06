@@ -88,7 +88,8 @@ struct Args {
     #[arg(long)]
     health: bool,
 
-    files: Vec<PathBuf>,
+    #[arg(value_parser = clap::value_parser!(keydo_core_actions::OpenFileArgs))]
+    files: Vec<keydo_core_actions::OpenFileArgs>,
 
     #[arg(short, long)]
     server: Option<u64>,
@@ -164,16 +165,18 @@ async fn run_command(args: &Args) -> Result<(), Error> {
     let files = if args.files.is_empty() {
         None
     } else {
-        let absolute_files = args
+        let parsed: Result<Vec<_>, Error> = args
             .files
             .iter()
-            .cloned()
-            .map(|val| {
-                path::absolute(&val)
-                    .with_whatever_context(|_| format!("Error creating absolute path for: {val:?}"))
+            .map(|file| {
+                let absolute = path::absolute(&file.path)
+                    .with_whatever_context::<_, String, Error>(|_| {
+                        format!("Error creating absolute path for: {:?}", file.path)
+                    })?;
+                Ok(keydo_core_actions::OpenFileArgs { path: absolute, position: file.position })
             })
-            .collect::<Result<Vec<_>, Error>>()?;
-        Some(absolute_files)
+            .collect();
+        Some(parsed?)
     };
 
     let _tui_guard = enable_tui();

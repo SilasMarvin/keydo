@@ -522,6 +522,23 @@ impl Window {
                         }
                     }
                 }
+                WindowCommand::SetActiveBufferWithSelection { handle, selection } => {
+                    let buffer_id = handle.id();
+                    if let Some(buffer) = buffers.get(buffer_id) {
+                        if let Err(err) = self.set_active_buffer_with_selection(
+                            buffer, handle, selection, dispatch, config,
+                        ) {
+                            tracing::error!("Failed to set active buffer with selection: {err:#}");
+                            if error.is_none() {
+                                error = Some(WindowCommandError::SetActiveBuffer {
+                                    location: location!(),
+                                    buffer_id,
+                                    source: err,
+                                });
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -724,6 +741,28 @@ impl Window {
         dispatch: &DispatchBus,
         config: &GlobalConfig,
     ) -> Result<(), WindowError> {
+        self.set_active_buffer_inner(buffer, handle, None, dispatch, config)
+    }
+
+    pub fn set_active_buffer_with_selection(
+        &mut self,
+        buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
+        handle: BufferHandle,
+        selection: crate::selection::Selection,
+        dispatch: &DispatchBus,
+        config: &GlobalConfig,
+    ) -> Result<(), WindowError> {
+        self.set_active_buffer_inner(buffer, handle, Some(selection), dispatch, config)
+    }
+
+    fn set_active_buffer_inner(
+        &mut self,
+        buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
+        handle: BufferHandle,
+        selection: Option<crate::selection::Selection>,
+        dispatch: &DispatchBus,
+        config: &GlobalConfig,
+    ) -> Result<(), WindowError> {
         let buffer_id = buffer.read().id;
         let previous = self.active_buffer_id;
         if previous == Some(buffer_id) {
@@ -732,7 +771,11 @@ impl Window {
         let widget_id = rand::random();
         let movement = config.editor_movement.create();
         let editor_mode = config.editor_movement.default_mode();
-        let entry = FocusEntry::new(Box::new(Editor::new(buffer, movement)), editor_mode);
+        let editor = match selection {
+            Some(sel) => Editor::with_selection(buffer, movement, sel),
+            None => Editor::new(buffer, movement),
+        };
+        let entry = FocusEntry::new(Box::new(editor), editor_mode);
         let focus_id = FocusId::new(widget_id);
         self.set_main_widget(focus_id, entry);
         self.set_focus_existing(focus_id)?;

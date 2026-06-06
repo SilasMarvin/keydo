@@ -2,6 +2,7 @@ mod buffers;
 mod save;
 mod windows;
 
+pub use buffers::FilePosition;
 pub use buffers::OpenFile;
 pub use buffers::OpenFileArgs;
 use keydo_core::plugin::Plugin;

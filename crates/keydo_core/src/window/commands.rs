@@ -2,6 +2,7 @@ use std::any::TypeId;
 
 use crate::buffer::store::BufferHandle;
 use crate::mode::ModeId;
+use crate::selection::Selection;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::FloatingFocusEntry;
 use crate::tui::widget::FloatingRenderEntry;
@@ -72,5 +73,9 @@ pub enum WindowCommand {
     },
     SetActiveBuffer {
         handle: BufferHandle,
+    },
+    SetActiveBufferWithSelection {
+        handle: BufferHandle,
+        selection: Selection,
     },
 }
