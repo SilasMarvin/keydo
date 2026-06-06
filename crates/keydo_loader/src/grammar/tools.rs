@@ -124,6 +124,14 @@ pub enum GrammarToolsError {
         #[snafu(implicit)]
         location: Location,
     },
+
+    #[snafu(display("Failed to create temporary path guard for {path:?}"))]
+    TempPathGuard {
+        path: PathBuf,
+        source: std::io::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
 }
 
 type Result<T> = std::result::Result<T, GrammarToolsError>;
@@ -557,7 +565,8 @@ fn build_tree_sitter_library(
                     }
                 );
                 command.arg(&object_file);
-                _path_guard = TempPath::from_path(object_file);
+                _path_guard = TempPath::try_from_path(&object_file)
+                    .context(TempPathGuardSnafu { path: object_file })?;
             }
         }
 
@@ -614,7 +623,8 @@ fn build_tree_sitter_library(
                 );
 
                 command.arg(&object_file);
-                _path_guard = TempPath::from_path(object_file);
+                _path_guard = TempPath::try_from_path(&object_file)
+                    .context(TempPathGuardSnafu { path: object_file })?;
             }
         }
         command.arg("-xc").arg("-std=c11").arg(parser_path);

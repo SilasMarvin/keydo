@@ -19,6 +19,7 @@ tokio = { workspace = true, features = ["fs", "io-util", "rt"] }
 url.workspace = true
 rand.workspace = true
 ratatui = { workspace = true, features = ["unstable-widget-ref", "unstable-rendered-line-info"] }
+ratatui-widgets = { workspace = true }
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["fmt"] }
 async-trait.workspace = true

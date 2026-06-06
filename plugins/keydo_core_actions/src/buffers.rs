@@ -41,10 +41,11 @@ pub struct OpenFileArgs {
 impl FromStr for OpenFileArgs {
     type Err = Infallible;
 
-    /// Parses `path[:LINE[:COLUMN]]`. LINE and COLUMN are 1-based; a zero or non-numeric trailing
-    /// segment is treated as literal path text, so `foo:42:0` opens the file `foo:42:0` and
-    /// `foo:bar:42` opens line 42 of `foo:bar`. Always succeeds — the entire input is at worst a
-    /// path with no position.
+    /// Parses `path[:LINE[:COLUMN]]`. LINE and COLUMN are 1-based; `0` is clamped to `1`
+    /// (the start of the line / column), matching Helix, so `foo:42:0` opens line 42, column 1
+    /// of `foo`. A non-numeric trailing segment is treated as literal path text, so `foo:bar:42`
+    /// opens line 42 of `foo:bar`. Always succeeds — the entire input is at worst a path with no
+    /// position.
     fn from_str(input: &str) -> Result<Self, Self::Err> {
         let mut remaining = input;
         let mut nums: Vec<usize> = Vec::new();
@@ -52,10 +53,7 @@ impl FromStr for OpenFileArgs {
             let Some(idx) = remaining.rfind(':') else { break };
             let suffix = &remaining[idx + 1..];
             let Ok(n) = suffix.parse::<usize>() else { break };
-            if n == 0 {
-                break;
-            }
-            nums.push(n);
+            nums.push(n.max(1));
             remaining = &remaining[..idx];
         }
         let (path_text, position) = match nums.as_slice() {
