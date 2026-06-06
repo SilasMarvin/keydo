@@ -41,7 +41,6 @@ enum PreviewState {
     Ready {
         document: Document,
         _handle: BufferHandle,
-        truncated: bool,
     },
     Binary,
     Error(String),
@@ -52,21 +51,13 @@ struct PreviewResult {
     generation: u64,
     buffer: Option<BufferCore>,
     center_line: Option<usize>,
-    truncated: bool,
     binary: bool,
     error: Option<String>,
 }
 
 impl PreviewResult {
     fn error(generation: u64, message: String) -> Self {
-        Self {
-            generation,
-            buffer: None,
-            truncated: false,
-            center_line: None,
-            binary: false,
-            error: Some(message),
-        }
+        Self { generation, buffer: None, center_line: None, binary: false, error: Some(message) }
     }
 }
 
@@ -163,7 +154,6 @@ fn load_preview(
             return Some(PreviewResult {
                 generation,
                 buffer: None,
-                truncated: false,
                 center_line: None,
                 binary: true,
                 error: None,
@@ -174,19 +164,10 @@ fn load_preview(
         }
     };
 
-    let truncated: bool = match &buffer.source {
-        keydo_core::buffer::core::BufferSource::File {
-            load: keydo_core::buffer::core::FileLoad::Partial { truncated, .. },
-            ..
-        } => *truncated,
-        _ => false,
-    };
-
     Some(PreviewResult {
         generation,
         buffer: Some(buffer),
         center_line: local_center_line,
-        truncated,
         binary: false,
         error: None,
     })
@@ -296,8 +277,7 @@ impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
                 } else {
                     DocumentBuilder::new(buffer_arc).build()
                 };
-                self.preview_state =
-                    PreviewState::Ready { document, _handle: handle, truncated: result.truncated };
+                self.preview_state = PreviewState::Ready { document, _handle: handle };
             }
         }
     }
@@ -314,7 +294,8 @@ impl<T: PickerItem> Renderable for FilePreviewWidget<T> {
                 Paragraph::new("No selection.").render(preview_area, buf);
             }
             PreviewState::Loading => {
-                Paragraph::new("Loading preview…").render(preview_area, buf);
+                // Intentionally render nothing: showing placeholder text here flashes between
+                // the selection change and the content arriving, which looks jerky.
             }
             PreviewState::Error(message) => {
                 Paragraph::new(message.as_str()).render(preview_area, buf);
@@ -322,14 +303,7 @@ impl<T: PickerItem> Renderable for FilePreviewWidget<T> {
             PreviewState::Binary => {
                 Paragraph::new("Binary file").render(preview_area, buf);
             }
-            PreviewState::Ready { document, truncated, .. } => {
-                let mut title = "Preview".to_string();
-                if *truncated {
-                    title.push_str(" (truncated)");
-                }
-                let title_block = Block::default().title(title).borders(Borders::BOTTOM);
-                let title_area = Rect::new(area.x, area.y, area.width, 1);
-                title_block.render(title_area, buf);
+            PreviewState::Ready { document, .. } => {
                 document.render_with_context(preview_area, buf, ctx);
             }
         }

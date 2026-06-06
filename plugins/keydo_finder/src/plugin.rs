@@ -55,10 +55,13 @@ impl FinderPlugin {
         let config = PickerConfig {
             title: "Files".into(),
             placeholder: "Filter files…".into(),
-            columns: vec![ColumnSpec {
-                header: "Path".into(),
-                width: keydo_core::plugin::deps::ratatui::layout::Constraint::Percentage(100),
-            }],
+            columns: vec![
+                ColumnSpec::new(
+                    "Path",
+                    keydo_core::plugin::deps::ratatui::layout::Constraint::Percentage(100),
+                )
+                .truncate_start(),
+            ],
             preview: Some(Box::new(preview)),
             debounce_ms: 0,
             recreate_injector_on_query_change: false,

@@ -49,7 +49,10 @@ use keydo_picker::preview::file::FileTarget;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct GrepItem {
+    /// Absolute path, used to open the file.
     path: PathBuf,
+    /// Path relative to the workspace root, used for display/filtering.
+    rel_path: PathBuf,
     line_num: u64,
     col_num: u64,
     line_text: String,
@@ -57,12 +60,12 @@ pub struct GrepItem {
 
 impl PickerItem for GrepItem {
     fn filter_text(&self) -> String {
-        format!("{}:{}", self.path.display(), self.line_text)
+        format!("{}:{}", self.rel_path.display(), self.line_text)
     }
 
     fn render_row(&self) -> PickerRow {
         PickerRow::new()
-            .cell(self.path.display().to_string())
+            .cell(self.rel_path.display().to_string())
             .cell(format!("{}:{}", self.line_num, self.col_num))
             .cell(&self.line_text)
     }
@@ -129,6 +132,7 @@ impl GrepSearcher {
                     let mut searcher = SearcherBuilder::new().line_number(true).build();
                     let injector = injector.clone();
                     let cancel_flag = cancel_flag_thread.clone();
+                    let root = root.clone();
 
                     Box::new(move |result: Result<ignore::DirEntry, ignore::Error>| {
                         if cancel_flag.load(Ordering::Relaxed) {
@@ -148,6 +152,7 @@ impl GrepSearcher {
                         }
 
                         let path = entry.path().to_path_buf();
+                        let rel_path = path.strip_prefix(&root).unwrap_or(&path).to_path_buf();
                         let res = searcher.search_path(
                             &matcher,
                             &path,
@@ -163,9 +168,10 @@ impl GrepSearcher {
                                     .unwrap_or(1);
                                 injector.push(GrepItem {
                                     path: path.clone(),
+                                    rel_path: rel_path.clone(),
                                     line_num: lnum,
                                     col_num,
-                                    line_text: line.to_string(),
+                                    line_text: line.trim_end_matches(['\r', '\n']).to_string(),
                                 });
                                 Ok(true)
                             }),
@@ -338,18 +344,19 @@ impl LiveGrepPlugin {
             title: "Live Grep".into(),
             placeholder: "Enter search query…".into(),
             columns: vec![
-                ColumnSpec {
-                    header: "File".into(),
-                    width: keydo_core::plugin::deps::ratatui::layout::Constraint::Percentage(40),
-                },
-                ColumnSpec {
-                    header: "Line:Col".into(),
-                    width: keydo_core::plugin::deps::ratatui::layout::Constraint::Length(10),
-                },
-                ColumnSpec {
-                    header: "Match".into(),
-                    width: keydo_core::plugin::deps::ratatui::layout::Constraint::Percentage(60),
-                },
+                ColumnSpec::new(
+                    "File",
+                    keydo_core::plugin::deps::ratatui::layout::Constraint::Percentage(40),
+                )
+                .truncate_start(),
+                ColumnSpec::new(
+                    "Line:Col",
+                    keydo_core::plugin::deps::ratatui::layout::Constraint::Length(9),
+                ),
+                ColumnSpec::new(
+                    "Match",
+                    keydo_core::plugin::deps::ratatui::layout::Constraint::Percentage(60),
+                ),
             ],
             preview: Some(Box::new(preview)),
             debounce_ms: 150,

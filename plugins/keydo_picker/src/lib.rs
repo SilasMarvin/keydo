@@ -33,6 +33,8 @@ use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::input_line::InputLine;
 use keydo_core::window::WindowOps;
 use parking_lot::Mutex;
+use unicode_width::UnicodeWidthChar;
+use unicode_width::UnicodeWidthStr;
 
 pub mod matcher;
 pub mod preview;
@@ -71,9 +73,115 @@ impl PickerRow {
     }
 }
 
+/// Which end of an over-long cell to cut when it doesn't fit its column.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum CellTruncate {
+    /// Drop the tail, append `…`. Good for free-form text.
+    #[default]
+    End,
+    /// Drop the head, prepend `…`. Good for paths so the file name stays visible.
+    Start,
+}
+
 pub struct ColumnSpec {
     pub header: String,
     pub width: Constraint,
+    pub truncate: CellTruncate,
+}
+
+impl ColumnSpec {
+    pub fn new(header: impl Into<String>, width: Constraint) -> Self {
+        Self { header: header.into(), width, truncate: CellTruncate::End }
+    }
+
+    /// Truncate this column from the start (keep the end visible) — useful for paths.
+    pub fn truncate_start(mut self) -> Self {
+        self.truncate = CellTruncate::Start;
+        self
+    }
+}
+
+/// Resolve the column constraints into concrete cell widths that sum to `total_width`,
+/// so every row lines up regardless of cell contents. Returns an empty vec when there are
+/// no columns (callers fall back to a plain join).
+fn resolve_column_widths(columns: &[ColumnSpec], total_width: u16) -> Vec<u16> {
+    if columns.is_empty() || total_width == 0 {
+        return Vec::new();
+    }
+    let constraints: Vec<Constraint> = columns.iter().map(|c| c.width).collect();
+    Layout::horizontal(constraints)
+        .split(Rect::new(0, 0, total_width, 1))
+        .iter()
+        .map(|rect| rect.width)
+        .collect()
+}
+
+/// Lay a row's cells into fixed-width columns, truncating (with `…`) and padding each cell so
+/// the columns align. All but the last column reserve one trailing space as a gutter.
+fn format_row(cells: &[String], columns: &[ColumnSpec], widths: &[u16]) -> String {
+    let mut out = String::new();
+    let last = widths.len().saturating_sub(1);
+    for (idx, &width) in widths.iter().enumerate() {
+        let width = width as usize;
+        if width == 0 {
+            continue;
+        }
+        let cell = cells.get(idx).map(String::as_str).unwrap_or("");
+        let truncate = columns.get(idx).map(|c| c.truncate).unwrap_or_default();
+        // Reserve a single-column gutter between columns (not after the last one).
+        let content_width = if idx == last { width } else { width.saturating_sub(1) };
+        let fitted = fit_cell(cell, content_width, truncate);
+        let used = UnicodeWidthStr::width(fitted.as_str());
+        out.push_str(&fitted);
+        out.extend(std::iter::repeat_n(' ', width.saturating_sub(used)));
+    }
+    out
+}
+
+/// Truncate `s` to at most `max_width` display columns, inserting `…` at the cut. A cell that
+/// already fits is returned unchanged.
+fn fit_cell(s: &str, max_width: usize, truncate: CellTruncate) -> String {
+    if UnicodeWidthStr::width(s) <= max_width {
+        return s.to_string();
+    }
+    if max_width == 0 {
+        return String::new();
+    }
+    if max_width == 1 {
+        return "…".to_string();
+    }
+    let budget = max_width - 1; // leave room for the ellipsis
+    match truncate {
+        CellTruncate::End => {
+            let mut width = 0;
+            let mut out = String::new();
+            for ch in s.chars() {
+                let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
+                if width + cw > budget {
+                    break;
+                }
+                width += cw;
+                out.push(ch);
+            }
+            out.push('…');
+            out
+        }
+        CellTruncate::Start => {
+            let mut width = 0;
+            let mut tail: Vec<char> = Vec::new();
+            for ch in s.chars().rev() {
+                let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
+                if width + cw > budget {
+                    break;
+                }
+                width += cw;
+                tail.push(ch);
+            }
+            let mut out = String::from("…");
+            out.extend(tail.into_iter().rev());
+            out
+        }
+    }
 }
 
 pub trait PreviewWidget<T: PickerItem>: Renderable {
@@ -395,12 +503,19 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         // Adjust start if end was clamped
         let start = end.saturating_sub(list_height).max(0);
 
+        let column_widths = resolve_column_widths(&config.columns, list_inner.width);
+
         let items: Vec<ListItem> = (start..end)
             .filter_map(|i| snapshot.get_item(i))
             .map(|entry| {
                 let row = entry.render_row();
-                let display =
-                    if row.cells.is_empty() { entry.filter_text() } else { row.cells.join("  ") };
+                let display = if row.cells.is_empty() {
+                    entry.filter_text()
+                } else if column_widths.is_empty() {
+                    row.cells.join("  ")
+                } else {
+                    format_row(&row.cells, &config.columns, &column_widths)
+                };
                 ListItem::new(display)
             })
             .collect();
