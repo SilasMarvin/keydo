@@ -21,7 +21,6 @@ use keydo_core::event::Event;
 use keydo_core::keymap::BindingInvocation;
 use keydo_core::keymap::KeyChord;
 use keydo_core::keymap::KeybindExecutionContext;
-use keydo_core::keymap::KeymapMatch;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::mode::ModeId;
 use keydo_core::notification::Notification;
@@ -65,6 +64,8 @@ use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::oneshot;
 use tokio_serde::formats::MessagePack;
 
+use crate::server::pending_keys::KeyOutcome;
+use crate::server::pending_keys::PendingKeys;
 use crate::server::workspace_cache::WorkspaceCache;
 
 #[derive(Debug, Snafu)]
@@ -220,7 +221,7 @@ pub enum ServerMsg {
 
 pub struct WindowState {
     pub window: Window,
-    pub pending_keys: Vec<KeyChord>,
+    pub pending_keys: PendingKeys,
     pub client: KeydoClientClient,
     pub last_buffer: Option<ratatui::buffer::Buffer>,
 }
@@ -393,7 +394,7 @@ impl ServerRunner {
 
         self.windows.insert(
             window_id,
-            WindowState { window, pending_keys: Vec::new(), client, last_buffer: None },
+            WindowState { window, pending_keys: PendingKeys::default(), client, last_buffer: None },
         );
         self.dispatch_bus(window_id).dispatch_event::<WindowOpened>(window_id);
 
@@ -447,9 +448,36 @@ impl ServerRunner {
                     "Dispatching action for window {window_id}: {}",
                     invocation.action.as_str()
                 );
-                if let Err(err) = self.dispatch_invocation(window_id, &invocation, &dispatch) {
-                    self.notify_error(window_id, format!("Action failed: {err}"));
-                    return Err(err);
+                self.run_action_invocation(window_id, &invocation, &dispatch)?;
+            }
+            DispatchMessage::Keybind(invocation) => {
+                tracing::info!("Dispatching keybind for window {window_id}: {invocation:?}");
+                match invocation {
+                    BindingInvocation::Action(invocation) => {
+                        self.run_action_invocation(window_id, &invocation, &dispatch)?;
+                    }
+                    BindingInvocation::Inline(handler) => {
+                        let window_state = self
+                            .windows
+                            .get_mut(&window_id)
+                            .context(UnknownWindowSnafu { window_id })?;
+                        let snapshot = WindowSnapshot::new(&window_state.window);
+                        let workspace_snapshot =
+                            self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
+                        let mut keybind_ctx = KeybindExecutionContext::new(
+                            &mut window_state.window,
+                            Arc::clone(&self.buffers),
+                            Arc::clone(&self.config),
+                            Arc::clone(&self.runtime),
+                            dispatch.clone(),
+                            self.actions.as_ref(),
+                            self.server_snapshot.clone(),
+                            Arc::clone(&self.keymaps),
+                            snapshot,
+                            workspace_snapshot,
+                        );
+                        handler(&mut keybind_ctx).context(InlineKeybindingSnafu)?;
+                    }
                 }
             }
             DispatchMessage::ServerAction(server_action) => {
@@ -460,6 +488,20 @@ impl ServerRunner {
             }
         }
 
+        Ok(())
+    }
+
+    /// Run an action invocation, surfacing failures to the user.
+    fn run_action_invocation(
+        &mut self,
+        window_id: WindowId,
+        invocation: &ActionInvocation,
+        dispatch: &DispatchBus,
+    ) -> Result<(), RunnerError> {
+        if let Err(err) = self.dispatch_invocation(window_id, invocation, dispatch) {
+            self.notify_error(window_id, format!("Action failed: {err}"));
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -490,38 +532,12 @@ impl ServerRunner {
             let active = window_state.window.focused_widget();
             let trie = self.keymaps.build_trie_for_mode(active.widget_type, &active.mode);
 
-            window_state.pending_keys.push(chord);
-            match trie.r#match(&window_state.pending_keys) {
-                KeymapMatch::NoMatch => {
-                    window_state.pending_keys.clear();
-                    dispatch.dispatch_event::<TerminalEvent>(term_event);
-                }
-                KeymapMatch::Prefix => {}
-                KeymapMatch::Exact { invocation } | KeymapMatch::ExactAndPrefix { invocation } => {
-                    window_state.pending_keys.clear();
-                    match invocation {
-                        BindingInvocation::Action(invocation) => {
-                            dispatch.dispatch_action(invocation.clone());
-                        }
-                        BindingInvocation::Inline(handler) => {
-                            let snapshot = WindowSnapshot::new(&window_state.window);
-                            let workspace_snapshot =
-                                self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
-                            let mut keybind_ctx = KeybindExecutionContext::new(
-                                &mut window_state.window,
-                                Arc::clone(&self.buffers),
-                                Arc::clone(&self.config),
-                                Arc::clone(&self.runtime),
-                                dispatch.clone(),
-                                self.actions.as_ref(),
-                                self.server_snapshot.clone(),
-                                Arc::clone(&self.keymaps),
-                                snapshot,
-                                workspace_snapshot,
-                            );
-                            handler(&mut keybind_ctx).context(InlineKeybindingSnafu)?;
-                        }
-                    }
+            // Replays and keybinds all go through the bus so they are
+            // processed in exactly the order the state machine resolved them.
+            for outcome in window_state.pending_keys.on_key(chord, term_event, &trie) {
+                match outcome {
+                    KeyOutcome::Replay(event) => dispatch.dispatch_event::<TerminalEvent>(event),
+                    KeyOutcome::Invoke(invocation) => dispatch.dispatch_keybind(invocation),
                 }
             }
 

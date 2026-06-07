@@ -11,6 +11,7 @@ use tokio::sync::oneshot;
 
 use crate::server::runner::ServerMsg;
 
+pub mod pending_keys;
 pub mod runner;
 pub mod workspace_cache;
 
