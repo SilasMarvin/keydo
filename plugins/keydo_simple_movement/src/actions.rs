@@ -2,6 +2,7 @@ use clap::Parser;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
 use keydo_core::action::WidgetTarget;
+use keydo_core::movement::Movement;
 use keydo_core::plugin::PluginResult;
 use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::InputContext;
@@ -43,7 +44,7 @@ pub fn move_line_down(
     payload: &ParsedActionParams<MoveLineDownPayload>,
     _ctx: &mut InputContext<'_>,
 ) -> PluginResult {
-    editor.move_line_down(payload.params.count, false);
+    editor.move_line_down(payload.params.count, Movement::Move);
     Ok(())
 }
 
@@ -78,7 +79,7 @@ pub fn move_line_up(
     payload: &ParsedActionParams<MoveLineUpPayload>,
     _ctx: &mut InputContext<'_>,
 ) -> PluginResult {
-    editor.move_line_up(payload.params.count, false);
+    editor.move_line_up(payload.params.count, Movement::Move);
     Ok(())
 }
 
@@ -113,7 +114,7 @@ pub fn move_char_left(
     payload: &ParsedActionParams<MoveCharPayload>,
     _ctx: &mut InputContext<'_>,
 ) -> PluginResult {
-    editor.move_char_left(payload.params.count, false);
+    editor.move_char_left(payload.params.count, Movement::Move);
     Ok(())
 }
 
@@ -136,6 +137,6 @@ pub fn move_char_right(
     payload: &ParsedActionParams<MoveCharPayload>,
     _ctx: &mut InputContext<'_>,
 ) -> PluginResult {
-    editor.move_char_right(payload.params.count, false);
+    editor.move_char_right(payload.params.count, Movement::Move);
     Ok(())
 }

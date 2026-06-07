@@ -65,7 +65,15 @@ impl KeyChord {
 
 impl From<KeyEvent> for KeyChord {
     fn from(event: KeyEvent) -> Self {
-        Self { code: event.code, modifiers: event.modifiers }
+        // Terminals report shifted characters both pre-shifted (e.g. 'W') and
+        // with the SHIFT modifier set. The char already encodes the shift, so
+        // drop the modifier to match parsed bindings ("W" parses with no
+        // modifiers; `parse_key_chord` rejects Shift+<char> outright).
+        let modifiers = match event.code {
+            KeyCode::Char(_) => event.modifiers - KeyModifiers::SHIFT,
+            _ => event.modifiers,
+        };
+        Self { code: event.code, modifiers }
     }
 }
 

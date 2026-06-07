@@ -6,6 +6,7 @@ use ratatui::layout::Rect;
 use crate::context::ExecutionContext;
 use crate::input::apply_transaction;
 use crate::mode::ModeId;
+use crate::runtime::GlobalRuntime;
 use crate::selection::Selection;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
@@ -23,6 +24,7 @@ use crate::tui::widget::editor::movement::EditorMovement;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
 use crate::tui::widget::editor::movement::EditorView;
 use crate::tui::widget::editor::movement::MovementOutcome;
+use crate::window::WindowOps;
 
 pub struct NoopEditorMovementFactory;
 
@@ -71,6 +73,36 @@ impl Editor {
             DocumentBuilder::new(buffer).selection(selection).center_on_selection().build();
         Self { document, movement }
     }
+
+    /// Apply a text edit to the underlying buffer, updating the selection and
+    /// the incremental syntax state. Used by the input path and by widget
+    /// actions that edit text.
+    ///
+    /// Takes the buffer's write lock internally: callers must not hold any
+    /// guard on `document.buffer` when calling this. Build the transaction in
+    /// a scope that drops its read guard first.
+    pub fn apply_edit(&mut self, txn: &crate::transaction::Transaction, runtime: &GlobalRuntime) {
+        let mut buffer_guard = self.document.buffer.write();
+        let edits =
+            buffer_guard.language.as_ref().and_then(|state| state.syntax.as_ref()).map(|_| {
+                crate::syntax::generate_input_edits(buffer_guard.rope.slice(..), txn.changes())
+            });
+
+        apply_transaction(&mut buffer_guard.rope, &mut self.document.selection, txn);
+
+        if let Some(edits) = edits {
+            let syntax = buffer_guard.language.as_mut().and_then(|state| state.syntax.take());
+            if let Some(mut syntax) = syntax {
+                let new_slice = buffer_guard.rope.slice(..);
+                if let Err(err) = syntax.update(new_slice, &edits, runtime.syntax_loader()) {
+                    tracing::error!("{err:?}");
+                }
+                if let Some(state) = buffer_guard.language.as_mut() {
+                    state.syntax = Some(syntax);
+                }
+            }
+        }
+    }
 }
 
 impl Renderable for Editor {
@@ -111,48 +143,21 @@ impl Focusable for Editor {
     }
 
     fn handle_input(&mut self, input: &TerminalInput, ctx: &mut InputContext) -> InputResult {
-        let mut buffer_guard = self.document.buffer.write();
+        let mode = ctx.window().focused_widget().mode;
         let outcome = {
+            let buffer_guard = self.document.buffer.read();
             let view = EditorView {
                 rope: &buffer_guard.rope,
                 selection: &self.document.selection,
                 line_ending: buffer_guard.line_ending,
             };
-            let input_ctx = EditorInputContext::new(ctx.config().as_ref());
+            let input_ctx = EditorInputContext::new(ctx.config().as_ref(), mode);
             self.movement.handle_input(input, view, &input_ctx)
         };
         let Some(outcome) = outcome else { return InputResult::Handled };
 
         match outcome {
-            MovementOutcome::Edit(txn) => {
-                let edits =
-                    buffer_guard.language.as_ref().and_then(|state| state.syntax.as_ref()).map(
-                        |_| {
-                            crate::syntax::generate_input_edits(
-                                buffer_guard.rope.slice(..),
-                                txn.changes(),
-                            )
-                        },
-                    );
-
-                apply_transaction(&mut buffer_guard.rope, &mut self.document.selection, &txn);
-
-                if let Some(edits) = edits {
-                    let syntax =
-                        buffer_guard.language.as_mut().and_then(|state| state.syntax.take());
-                    if let Some(mut syntax) = syntax {
-                        let new_slice = buffer_guard.rope.slice(..);
-                        if let Err(err) =
-                            syntax.update(new_slice, &edits, ctx.runtime().syntax_loader())
-                        {
-                            tracing::error!("{err:?}");
-                        }
-                        if let Some(state) = buffer_guard.language.as_mut() {
-                            state.syntax = Some(syntax);
-                        }
-                    }
-                }
-            }
+            MovementOutcome::Edit(txn) => self.apply_edit(&txn, ctx.runtime()),
             MovementOutcome::Move(selection) => {
                 self.document.selection = selection;
             }

@@ -1827,6 +1827,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "keydo_helix_movement"
+version = "0.0.1"
+dependencies = [
+ "keydo_core",
+ "serde",
+]
+
+[[package]]
 name = "keydo_line_numbers"
 version = "0.0.1"
 dependencies = [
@@ -1897,15 +1905,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "keydo_simple_movement"
-version = "0.0.1"
-dependencies = [
- "clap",
- "keydo_core",
- "serde",
-]
-
-[[package]]
 name = "keydo_status_bar"
 version = "0.0.1"
 dependencies = [
@@ -1938,10 +1937,10 @@ dependencies = [
  "keydo_core",
  "keydo_core_actions",
  "keydo_finder",
+ "keydo_helix_movement",
  "keydo_line_numbers",
  "keydo_live_grep",
  "keydo_notification_toast",
- "keydo_simple_movement",
  "keydo_status_bar",
  "tokio",
  "tracing",

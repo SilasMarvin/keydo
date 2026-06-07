@@ -19,18 +19,16 @@ use keydo_core::multiplexer::MultiplexerConfig;
 use keydo_core_actions::CloseWindowArgs;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_finder::FinderPlugin;
+use keydo_helix_movement::EditorInsert;
+use keydo_helix_movement::EditorNormal;
+use keydo_helix_movement::HelixMovementFactory;
+use keydo_helix_movement::HelixMovementPlugin;
 use keydo_line_numbers::LineNumberConfig;
 use keydo_line_numbers::LineNumberPlugin;
 use keydo_line_numbers::RelativeConfig;
 use keydo_line_numbers::RelativeCurrentLine;
 use keydo_live_grep::LiveGrepPlugin;
 use keydo_notification_toast::NotificationToastPlugin;
-use keydo_simple_movement::EditorNormal;
-use keydo_simple_movement::SimpleMovementFactory;
-use keydo_simple_movement::SimpleMovementPlugin;
-use keydo_simple_movement::actions::MoveCharPayload;
-use keydo_simple_movement::actions::MoveLineDownPayload;
-use keydo_simple_movement::actions::MoveLineUpPayload;
 use keydo_status_bar::StatusBarPlugin;
 
 #[tokio::main]
@@ -52,7 +50,7 @@ async fn main() -> Result<(), Error> {
     // Global Config
     //////////////////////////////////////////////////////////
     let config = GlobalConfig {
-        editor_movement: Arc::new(SimpleMovementFactory),
+        editor_movement: Arc::new(HelixMovementFactory),
         editor: EditorConfig::default(),
         leader: default_leader_sequence(),
         multiplexer: zellij_multiplexer,
@@ -65,7 +63,7 @@ async fn main() -> Result<(), Error> {
     let mut builder = Keydo::builder(config, LoggingConfig::from_env());
     builder.add_plugin(CoreActionsPlugin::new())?;
 
-    builder.add_plugin(SimpleMovementPlugin)?;
+    builder.add_plugin(HelixMovementPlugin)?;
 
     let sb = StatusBarPlugin::new();
     builder.add_plugin(sb)?;
@@ -87,9 +85,9 @@ async fn main() -> Result<(), Error> {
             // TODO: Should ModeId just be a TypeAlias so we don't have to call .into()
             // Is there an even better way to do this?
             //
-            // TODO: We really only want to disable visual on insert but that doesn't exist yet
-            enabled_modes: vec![EditorNormal::ID.into()],
-            disabled_modes: Vec::new(),
+            // Relative numbers everywhere except while inserting.
+            enabled_modes: Vec::new(),
+            disabled_modes: vec![EditorInsert::ID.into()],
             current_line: RelativeCurrentLine::Absolute,
         },
         show_on_virtual: false,
@@ -127,52 +125,13 @@ async fn main() -> Result<(), Error> {
         })
         .keys("Leader e");
 
-    layer.bind::<EditorNormal>().func(|_ctx| std::panic!()).keys("Ctrl+d");
-
     layer.bind::<EditorNormal>().action::<keydo_finder::OpenFinder>().keys("Leader f");
     layer.bind::<EditorNormal>().action::<keydo_live_grep::OpenLiveGrep>().keys("Leader g");
     layer.bind::<EditorNormal>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
 
-    //////////////////////////////////////////////////////////
-    // Keymaps: Movement
-    //////////////////////////////////////////////////////////
-    layer
-        .bind::<EditorNormal>()
-        .action_with_payload::<keydo_simple_movement::actions::MoveLineDown, MoveLineDownPayload>(
-            MoveLineDownPayload { count: 10 },
-        )
-        .keys("Ctrl+l");
-
-    //////////////////////////////////////////////////////////
-    // Keymaps: Arrow Keys
-    //////////////////////////////////////////////////////////
-    layer
-        .bind::<EditorNormal>()
-        .action_with_payload::<keydo_simple_movement::actions::MoveCharLeft, MoveCharPayload>(
-            MoveCharPayload { count: 1 },
-        )
-        .keys("Left");
-
-    layer
-        .bind::<EditorNormal>()
-        .action_with_payload::<keydo_simple_movement::actions::MoveCharRight, MoveCharPayload>(
-            MoveCharPayload { count: 1 },
-        )
-        .keys("Right");
-
-    layer
-        .bind::<EditorNormal>()
-        .action_with_payload::<keydo_simple_movement::actions::MoveLineUp, MoveLineUpPayload>(
-            MoveLineUpPayload { count: 1 },
-        )
-        .keys("Up");
-
-    layer
-        .bind::<EditorNormal>()
-        .action_with_payload::<keydo_simple_movement::actions::MoveLineDown, MoveLineDownPayload>(
-            MoveLineDownPayload { count: 1 },
-        )
-        .keys("Down");
+    // Movement bindings (hjkl, words, gotos, insert mode, ...) come from the
+    // helix movement plugin's default layer; rebind any of them here to
+    // override.
 
     builder.build().run().await
 }

@@ -39,14 +39,20 @@ pub struct EditorView<'a> {
 
 pub struct EditorInputContext<'a> {
     config: &'a GlobalConfig,
+    mode: ModeId,
 }
 
 impl<'a> EditorInputContext<'a> {
-    pub fn new(config: &'a GlobalConfig) -> Self {
-        Self { config }
+    pub fn new(config: &'a GlobalConfig, mode: ModeId) -> Self {
+        Self { config, mode }
     }
 
     pub fn config(&self) -> &'a GlobalConfig {
         self.config
+    }
+
+    /// The editor widget's active mode when this input arrived.
+    pub fn mode(&self) -> ModeId {
+        self.mode
     }
 }

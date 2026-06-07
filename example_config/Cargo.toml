@@ -12,7 +12,7 @@ keydo_command_palette = { path = "../plugins/keydo_command_palette" }
 keydo_finder = { path = "../plugins/keydo_finder" }
 keydo_live_grep = { path = "../plugins/keydo_live_grep" }
 keydo_line_numbers = { path = "../plugins/keydo_line_numbers" }
-keydo_simple_movement = { path = "../plugins/keydo_simple_movement" }
+keydo_helix_movement = { path = "../plugins/keydo_helix_movement" }
 keydo_notification_toast = { path = "../plugins/keydo_notification_toast" }
 keydo_status_bar = { path = "../plugins/keydo_status_bar" }
 

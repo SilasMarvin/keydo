@@ -233,6 +233,15 @@ pub struct ActiveWidget {
     pub mode: ModeId,
 }
 
+impl ActiveWidget {
+    /// Returns a typed handle to this widget if it is of type `W`. This lets
+    /// widget action handlers obtain a `FocusHandle` for their own widget
+    pub fn typed<W: Focusable>(&self) -> Option<ActiveHandle<W>> {
+        (self.widget_type == TypeId::of::<W>())
+            .then(|| ActiveHandle { handle: FocusHandle::new(self.id), mode: self.mode })
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ActiveHandle<T: Focusable> {
     pub handle: FocusHandle<T>,

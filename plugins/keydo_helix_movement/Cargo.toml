@@ -1,0 +1,9 @@
+[package]
+name = "keydo_helix_movement"
+edition = "2024"
+version = "0.0.1"
+
+[dependencies]
+keydo_core = { path = "../../crates/keydo_core" }
+
+serde = { version = "1.0.228", features = ["derive"] }
