@@ -1,7 +1,7 @@
 //! Helix-style modal movement for the keydo editor.
 //!
 //! This plugin provides:
-//! - `EditorNormal` and `EditorInsert` modes for the editor widget.
+//! - `EditorNormal`, `EditorSelect`, and `EditorInsert` modes for the editor widget.
 //! - Widget actions wrapping the editor's built-in movements.
 //! - A default keymap layer with helix-style bindings (overridable by higher-priority user layers).
 //! - [`HelixMovementFactory`], the `EditorMovement` provider that handles insert-mode text input
@@ -57,6 +57,17 @@ register_mode! {
     }
 }
 
+pub struct EditorSelect;
+
+register_mode! {
+    EditorSelect {
+        const ID: &'static str = "keydo_helix_movement.editor.select";
+        const TITLE: &'static str = "Select";
+        const DESCRIPTION: &'static str = "Extend selections while moving.";
+        type Widget = Editor;
+    }
+}
+
 pub struct HelixMovementFactory;
 
 impl EditorMovementFactory for HelixMovementFactory {
@@ -69,14 +80,9 @@ impl EditorMovementFactory for HelixMovementFactory {
     }
 }
 
+#[derive(Default)]
 pub struct HelixMovement {
     mapper: TextInputMapper,
-}
-
-impl Default for HelixMovement {
-    fn default() -> Self {
-        Self { mapper: TextInputMapper::default() }
-    }
 }
 
 impl EditorMovement for HelixMovement {
@@ -150,22 +156,72 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<MovePrevLongWordStart>().keys("B");
     layer.bind::<EditorNormal>().action::<MoveNextLongWordEnd>().keys("E");
 
+    // Movement: paragraphs.
+    layer.bind::<EditorNormal>().action::<MoveNextParagraph>().keys("] p");
+    layer.bind::<EditorNormal>().action::<MovePrevParagraph>().keys("[ p");
+
     // Goto: lines and the document.
-    layer.bind::<EditorNormal>().action::<MoveLineStart>().keys("g h");
-    layer.bind::<EditorNormal>().action::<MoveLineStart>().keys("Home");
-    layer.bind::<EditorNormal>().action::<MoveLineEnd>().keys("g l");
-    layer.bind::<EditorNormal>().action::<MoveLineEnd>().keys("End");
-    layer.bind::<EditorNormal>().action::<MoveFirstNonWhitespace>().keys("g s");
+    layer.bind::<EditorNormal>().action::<GotoLineStart>().keys("g h");
+    layer.bind::<EditorNormal>().action::<GotoLineStart>().keys("Home");
+    layer.bind::<EditorNormal>().action::<GotoLineEnd>().keys("g l");
+    layer.bind::<EditorNormal>().action::<GotoLineEnd>().keys("End");
+    layer.bind::<EditorNormal>().action::<GotoFirstNonWhitespace>().keys("g s");
     layer.bind::<EditorNormal>().action::<GotoFileStart>().keys("g g");
-    layer.bind::<EditorNormal>().action::<GotoFileEnd>().keys("g e");
+    layer.bind::<EditorNormal>().action::<GotoLastLine>().keys("g e");
+
+    // Goto: textual (non-visual) line movement.
+    layer.bind::<EditorNormal>().action::<MoveLineDown>().keys("g j");
+    layer.bind::<EditorNormal>().action::<MoveLineUp>().keys("g k");
+
+    // Goto: the viewport.
+    layer.bind::<EditorNormal>().action::<GotoWindowTop>().keys("g t");
+    layer.bind::<EditorNormal>().action::<GotoWindowCenter>().keys("g c");
+    layer.bind::<EditorNormal>().action::<GotoWindowBottom>().keys("g b");
+
+    // Match: the bracket under the cursor.
+    layer.bind::<EditorNormal>().action::<GotoMatchingBracket>().keys("m m");
 
     // Movement: pages.
-    layer.bind::<EditorNormal>().action::<HalfPageUp>().keys("Ctrl+u");
-    layer.bind::<EditorNormal>().action::<HalfPageDown>().keys("Ctrl+d");
+    layer.bind::<EditorNormal>().action::<MoveHalfPageUp>().keys("Ctrl+u");
+    layer.bind::<EditorNormal>().action::<MoveHalfPageDown>().keys("Ctrl+d");
+    layer.bind::<EditorNormal>().action::<MovePageUp>().keys("Ctrl+b");
+    layer.bind::<EditorNormal>().action::<MovePageUp>().keys("PageUp");
+    layer.bind::<EditorNormal>().action::<MovePageDown>().keys("Ctrl+f");
+    layer.bind::<EditorNormal>().action::<MovePageDown>().keys("PageDown");
+
+    // View: alignment and scrolling.
+    layer.bind::<EditorNormal>().action::<AlignViewCenter>().keys("z z");
+    layer.bind::<EditorNormal>().action::<AlignViewCenter>().keys("z c");
+    layer.bind::<EditorNormal>().action::<AlignViewTop>().keys("z t");
+    layer.bind::<EditorNormal>().action::<AlignViewBottom>().keys("z b");
+    layer.bind::<EditorNormal>().action::<AlignViewMiddle>().keys("z m");
+    layer.bind::<EditorNormal>().action::<ScrollDown>().keys("z j");
+    layer.bind::<EditorNormal>().action::<ScrollDown>().keys("z Down");
+    layer.bind::<EditorNormal>().action::<ScrollUp>().keys("z k");
+    layer.bind::<EditorNormal>().action::<ScrollUp>().keys("z Up");
+    layer.bind::<EditorNormal>().action::<MovePageUp>().keys("z Ctrl+b");
+    layer.bind::<EditorNormal>().action::<MovePageUp>().keys("z PageUp");
+    layer.bind::<EditorNormal>().action::<MovePageDown>().keys("z Ctrl+f");
+    layer.bind::<EditorNormal>().action::<MovePageDown>().keys("z PageDown");
+    layer.bind::<EditorNormal>().action::<MoveHalfPageUp>().keys("z Ctrl+u");
+    layer.bind::<EditorNormal>().action::<MoveHalfPageDown>().keys("z Ctrl+d");
 
     // Selection manipulation.
     layer.bind::<EditorNormal>().action::<ExtendLineBelow>().keys("x");
+    layer.bind::<EditorNormal>().action::<ExtendToLineBounds>().keys("X");
+    layer.bind::<EditorNormal>().action::<ShrinkToLineBounds>().keys("Alt+x");
     layer.bind::<EditorNormal>().action::<CollapseSelection>().keys(";");
+    layer.bind::<EditorNormal>().action::<FlipSelections>().keys("Alt+;");
+    layer.bind::<EditorNormal>().action::<EnsureSelectionsForward>().keys("Alt+:");
+    layer.bind::<EditorNormal>().action::<SelectAll>().keys("%");
+    layer.bind::<EditorNormal>().action::<TrimSelections>().keys("_");
+    layer.bind::<EditorNormal>().action::<KeepPrimarySelection>().keys(",");
+    layer.bind::<EditorNormal>().action::<RemovePrimarySelection>().keys("Alt+,");
+    layer.bind::<EditorNormal>().action::<RotateSelectionsBackward>().keys("(");
+    layer.bind::<EditorNormal>().action::<RotateSelectionsForward>().keys(")");
+    layer.bind::<EditorNormal>().action::<MergeSelections>().keys("Alt+-");
+    layer.bind::<EditorNormal>().action::<MergeConsecutiveSelections>().keys("Alt+_");
+    layer.bind::<EditorNormal>().action::<SplitSelectionOnNewline>().keys("Alt+s");
 
     // Edits.
     layer.bind::<EditorNormal>().action::<DeleteSelection>().keys("d");
@@ -175,11 +231,126 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<InsertAfter>().keys("a");
     layer.bind::<EditorNormal>().action::<OpenBelow>().keys("o");
     layer.bind::<EditorNormal>().action::<OpenAbove>().keys("O");
+    layer.bind::<EditorNormal>().action::<EnterSelectMode>().keys("v");
     layer.bind::<EditorInsert>().action::<ExitInsertMode>().keys("Esc");
 
-    // Arrow movement stays available while inserting.
+    // Select mode: the same motions, but they extend the selection.
+    layer.bind::<EditorSelect>().action::<ExitSelectMode>().keys("v");
+    layer.bind::<EditorSelect>().action::<ExitSelectMode>().keys("Esc");
+
+    layer.bind::<EditorSelect>().action::<ExtendCharLeft>().keys("h");
+    layer.bind::<EditorSelect>().action::<ExtendCharLeft>().keys("Left");
+    layer.bind::<EditorSelect>().action::<ExtendCharRight>().keys("l");
+    layer.bind::<EditorSelect>().action::<ExtendCharRight>().keys("Right");
+    layer.bind::<EditorSelect>().action::<ExtendLineUp>().keys("k");
+    layer.bind::<EditorSelect>().action::<ExtendLineUp>().keys("Up");
+    layer.bind::<EditorSelect>().action::<ExtendLineDown>().keys("j");
+    layer.bind::<EditorSelect>().action::<ExtendLineDown>().keys("Down");
+
+    layer.bind::<EditorSelect>().action::<ExtendNextWordStart>().keys("w");
+    layer.bind::<EditorSelect>().action::<ExtendPrevWordStart>().keys("b");
+    layer.bind::<EditorSelect>().action::<ExtendNextWordEnd>().keys("e");
+    layer.bind::<EditorSelect>().action::<ExtendNextLongWordStart>().keys("W");
+    layer.bind::<EditorSelect>().action::<ExtendPrevLongWordStart>().keys("B");
+    layer.bind::<EditorSelect>().action::<ExtendNextLongWordEnd>().keys("E");
+
+    layer.bind::<EditorSelect>().action::<ExtendNextParagraph>().keys("] p");
+    layer.bind::<EditorSelect>().action::<ExtendPrevParagraph>().keys("[ p");
+
+    layer.bind::<EditorSelect>().action::<ExtendLineStart>().keys("g h");
+    layer.bind::<EditorSelect>().action::<ExtendLineStart>().keys("Home");
+    layer.bind::<EditorSelect>().action::<ExtendLineEnd>().keys("g l");
+    layer.bind::<EditorSelect>().action::<ExtendLineEnd>().keys("End");
+    layer.bind::<EditorSelect>().action::<ExtendFirstNonWhitespace>().keys("g s");
+    layer.bind::<EditorSelect>().action::<ExtendFileStart>().keys("g g");
+    layer.bind::<EditorSelect>().action::<ExtendLastLine>().keys("g e");
+    layer.bind::<EditorSelect>().action::<ExtendLineDown>().keys("g j");
+    layer.bind::<EditorSelect>().action::<ExtendLineUp>().keys("g k");
+    layer.bind::<EditorSelect>().action::<ExtendWindowTop>().keys("g t");
+    layer.bind::<EditorSelect>().action::<ExtendWindowCenter>().keys("g c");
+    layer.bind::<EditorSelect>().action::<ExtendWindowBottom>().keys("g b");
+    layer.bind::<EditorSelect>().action::<ExtendMatchingBracket>().keys("m m");
+
+    layer.bind::<EditorSelect>().action::<ExtendHalfPageUp>().keys("Ctrl+u");
+    layer.bind::<EditorSelect>().action::<ExtendHalfPageDown>().keys("Ctrl+d");
+    layer.bind::<EditorSelect>().action::<ExtendPageUp>().keys("Ctrl+b");
+    layer.bind::<EditorSelect>().action::<ExtendPageUp>().keys("PageUp");
+    layer.bind::<EditorSelect>().action::<ExtendPageDown>().keys("Ctrl+f");
+    layer.bind::<EditorSelect>().action::<ExtendPageDown>().keys("PageDown");
+
+    layer.bind::<EditorSelect>().action::<AlignViewCenter>().keys("z z");
+    layer.bind::<EditorSelect>().action::<AlignViewCenter>().keys("z c");
+    layer.bind::<EditorSelect>().action::<AlignViewTop>().keys("z t");
+    layer.bind::<EditorSelect>().action::<AlignViewBottom>().keys("z b");
+    layer.bind::<EditorSelect>().action::<AlignViewMiddle>().keys("z m");
+    layer.bind::<EditorSelect>().action::<ExtendScrollDown>().keys("z j");
+    layer.bind::<EditorSelect>().action::<ExtendScrollDown>().keys("z Down");
+    layer.bind::<EditorSelect>().action::<ExtendScrollUp>().keys("z k");
+    layer.bind::<EditorSelect>().action::<ExtendScrollUp>().keys("z Up");
+    layer.bind::<EditorSelect>().action::<ExtendPageUp>().keys("z Ctrl+b");
+    layer.bind::<EditorSelect>().action::<ExtendPageUp>().keys("z PageUp");
+    layer.bind::<EditorSelect>().action::<ExtendPageDown>().keys("z Ctrl+f");
+    layer.bind::<EditorSelect>().action::<ExtendPageDown>().keys("z PageDown");
+    layer.bind::<EditorSelect>().action::<ExtendHalfPageUp>().keys("z Ctrl+u");
+    layer.bind::<EditorSelect>().action::<ExtendHalfPageDown>().keys("z Ctrl+d");
+
+    layer.bind::<EditorSelect>().action::<ExtendLineBelow>().keys("x");
+    layer.bind::<EditorSelect>().action::<ExtendToLineBounds>().keys("X");
+    layer.bind::<EditorSelect>().action::<ShrinkToLineBounds>().keys("Alt+x");
+    layer.bind::<EditorSelect>().action::<CollapseSelection>().keys(";");
+    layer.bind::<EditorSelect>().action::<FlipSelections>().keys("Alt+;");
+    layer.bind::<EditorSelect>().action::<EnsureSelectionsForward>().keys("Alt+:");
+    layer.bind::<EditorSelect>().action::<SelectAll>().keys("%");
+    layer.bind::<EditorSelect>().action::<TrimSelections>().keys("_");
+    layer.bind::<EditorSelect>().action::<KeepPrimarySelection>().keys(",");
+    layer.bind::<EditorSelect>().action::<RemovePrimarySelection>().keys("Alt+,");
+    layer.bind::<EditorSelect>().action::<RotateSelectionsBackward>().keys("(");
+    layer.bind::<EditorSelect>().action::<RotateSelectionsForward>().keys(")");
+    layer.bind::<EditorSelect>().action::<MergeSelections>().keys("Alt+-");
+    layer.bind::<EditorSelect>().action::<MergeConsecutiveSelections>().keys("Alt+_");
+    layer.bind::<EditorSelect>().action::<SplitSelectionOnNewline>().keys("Alt+s");
+
+    layer.bind::<EditorSelect>().action::<DeleteSelection>().keys("d");
+    layer.bind::<EditorSelect>().action::<InsertBefore>().keys("i");
+    layer.bind::<EditorSelect>().action::<InsertAfter>().keys("a");
+    layer.bind::<EditorSelect>().action::<OpenBelow>().keys("o");
+    layer.bind::<EditorSelect>().action::<OpenAbove>().keys("O");
+
+    // Movement keys stay available while inserting.
     layer.bind::<EditorInsert>().action::<MoveCharLeft>().keys("Left");
     layer.bind::<EditorInsert>().action::<MoveCharRight>().keys("Right");
     layer.bind::<EditorInsert>().action::<MoveLineUp>().keys("Up");
     layer.bind::<EditorInsert>().action::<MoveLineDown>().keys("Down");
+    layer.bind::<EditorInsert>().action::<GotoLineStart>().keys("Home");
+    layer.bind::<EditorInsert>().action::<GotoLineEndNewline>().keys("End");
+    layer.bind::<EditorInsert>().action::<MovePageUp>().keys("PageUp");
+    layer.bind::<EditorInsert>().action::<MovePageDown>().keys("PageDown");
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// Every default binding parses (`KeySequence`'s `From<&str>` panics on
+    /// a malformed chord) and no two bindings in the same mode claim the
+    /// same key sequence.
+    #[test]
+    fn default_keymap_installs_without_conflicts() {
+        let mut keymaps = KeymapRegistry::new();
+        install_default_keymap(&mut keymaps);
+
+        let layer = &keymaps.layers()[0];
+        assert_eq!(layer.priority, DEFAULT_LAYER_PRIORITY);
+        assert!(!layer.bindings.is_empty());
+
+        let mut seen = std::collections::HashSet::new();
+        for binding in &layer.bindings {
+            assert!(
+                seen.insert((binding.mode, format!("{:?}", binding.sequence))),
+                "duplicate binding for {:?} in mode {:?}",
+                binding.sequence,
+                binding.mode,
+            );
+        }
+    }
 }

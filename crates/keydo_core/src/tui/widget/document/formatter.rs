@@ -23,6 +23,7 @@ use tree_house::highlighter::Highlight;
 use unicode_segmentation::Graphemes;
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::buffer::core::Buffer;
 use crate::config::EditorConfig;
 use crate::graphemes::Grapheme;
 use crate::graphemes::GraphemeStr;
@@ -173,6 +174,20 @@ impl Default for TextFormat {
 }
 
 impl TextFormat {
+    /// [`TextFormat::from_config`] for a buffer, applying the buffer
+    /// language's editor-config overrides on top of the global config.
+    /// All viewport layout for a buffer must go through here so every
+    /// call site agrees on the override.
+    pub fn for_buffer(
+        buffer: &Buffer,
+        config: &EditorConfig,
+        viewport_width: u16,
+        wrap_indicator_highlight: Option<Highlight>,
+    ) -> Self {
+        let language_config = buffer.language.as_ref().map(|state| &state.config.editor);
+        Self::from_config(config, language_config, viewport_width, wrap_indicator_highlight)
+    }
+
     pub fn from_config(
         config: &EditorConfig,
         language_config: Option<&EditorConfigOverride>,
@@ -530,6 +545,9 @@ impl<'t> Iterator for DocumentFormatter<'t> {
 
 #[cfg(test)]
 mod tests {
+    use crate::config::EditorConfig;
+    use crate::syntax::EditorConfigOverride;
+    use crate::syntax::SoftWrapConfigOverride;
     use crate::tui::widget::document::formatter::DocumentFormatter;
     use crate::tui::widget::document::formatter::TextFormat;
     use crate::tui::widget::document::text_annotation::InlineAnnotation;
@@ -717,5 +735,22 @@ mod tests {
             .collect_to_str(),
             "fooo  bar "
         );
+    }
+
+    #[test]
+    fn from_config_applies_language_overrides() {
+        let config = EditorConfig::default();
+        let fmt = TextFormat::from_config(&config, None, 80, None);
+        assert!(!fmt.soft_wrap);
+        assert_eq!(fmt.tab_width, config.indent_width);
+
+        let language_config = EditorConfigOverride {
+            tab_width: Some(2),
+            soft_wrap: Some(SoftWrapConfigOverride { enable: Some(true), ..Default::default() }),
+            ..Default::default()
+        };
+        let fmt = TextFormat::from_config(&config, Some(&language_config), 80, None);
+        assert!(fmt.soft_wrap);
+        assert_eq!(fmt.tab_width, 2);
     }
 }

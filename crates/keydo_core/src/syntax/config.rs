@@ -1,6 +1,8 @@
 use regex_cursor::engines::meta;
 use serde::Deserialize;
 
+use crate::syntax::EditorConfigOverride;
+
 fn deserialize_regex<'de, D>(deserializer: D) -> Result<Option<meta::Regex>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -29,6 +31,9 @@ pub struct LanguageConfiguration {
 
     #[serde(default, skip_serializing, deserialize_with = "deserialize_regex")]
     pub injection_regex: Option<meta::Regex>,
+
+    #[serde(default)]
+    pub editor: EditorConfigOverride,
 }
 
 #[derive(Clone, Debug, Deserialize)]

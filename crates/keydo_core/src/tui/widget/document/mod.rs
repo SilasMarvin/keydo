@@ -64,13 +64,21 @@ pub struct ViewPosition {
     pub vertical_offset: usize,
 }
 
+/// Where in the viewport to place the cursor's line when realigning the view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewAlign {
+    Top,
+    Center,
+    Bottom,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct DocumentState {
     pub view_position: ViewPosition,
     pub last_area: Option<Rect>,
     pub tab_size: u16,
     pub scrolloff: u16,
-    pub center_on_next_render: bool,
+    pub align_on_next_render: Option<ViewAlign>,
 }
 
 impl Document {
@@ -82,7 +90,7 @@ impl Document {
                 last_area: None,
                 tab_size: 4,
                 scrolloff: 3,
-                center_on_next_render: false,
+                align_on_next_render: None,
             },
             selection: Selection::point(0),
         }
@@ -105,7 +113,7 @@ impl Document {
         let rope = &buffer_guard.rope;
         let doc = rope.slice(..);
 
-        let text_fmt = TextFormat::from_config(&config.editor, None, area.width, None);
+        let text_fmt = TextFormat::for_buffer(&buffer_guard, &config.editor, area.width, None);
         let annotations = TextAnnotations::default();
         let view_pos = self.state.view_position;
         let cursor = self.cursor_char(doc);
@@ -170,7 +178,7 @@ impl Document {
         let gutter_width =
             if area.width > 0 { gutter_frame.total_width().min(area.width) } else { 0 };
         let (_gutter_area, text_area) = split_gutter_area(area, gutter_width);
-        let text_fmt = TextFormat::from_config(&config.editor, None, text_area.width, None);
+        let text_fmt = TextFormat::for_buffer(&buffer_guard, &config.editor, text_area.width, None);
         let annotations = TextAnnotations::default();
 
         self.state.last_area = Some(text_area);
@@ -179,10 +187,17 @@ impl Document {
 
         let cursor = self.cursor_char(doc);
 
-        if self.state.center_on_next_render {
-            self.state.center_on_next_render = false;
+        if let Some(align) = self.state.align_on_next_render.take() {
             (self.state.view_position.anchor, self.state.view_position.vertical_offset) =
-                anchor_for_centered_cursor(doc, cursor, text_area.height, &text_fmt, &annotations);
+                anchor_for_aligned_cursor(
+                    doc,
+                    cursor,
+                    text_area.height,
+                    align,
+                    scrolloff,
+                    &text_fmt,
+                    &annotations,
+                );
         }
 
         let view_pos = self.state.view_position;
@@ -567,26 +582,36 @@ impl<'h, 'r, 't> SyntaxHighlighter<'h, 'r, 't> {
     }
 }
 
-fn anchor_for_centered_cursor(
+/// View anchor that puts the cursor's visual line at the requested viewport
+/// position. Top/Bottom keep the cursor `scrolloff` lines inside the viewport
+/// so [`updated_view_position`] doesn't immediately re-anchor, and the view
+/// never scrolls past the end of the document.
+fn anchor_for_aligned_cursor(
     doc: RopeSlice<'_>,
     cursor: usize,
     area_height: u16,
+    align: ViewAlign,
+    scrolloff: usize,
     text_fmt: &TextFormat,
     annotations: &TextAnnotations,
 ) -> (usize, usize) {
     let height = area_height as usize;
-    let v_off = height as isize / 2;
-    let (centered_anchor, centered_voff) =
+    let v_off = match align {
+        ViewAlign::Top => scrolloff.min(height.saturating_sub(1) / 2),
+        ViewAlign::Center => height / 2,
+        ViewAlign::Bottom => height.saturating_sub(1).saturating_sub(scrolloff.min(height / 2)),
+    } as isize;
+    let (aligned_anchor, aligned_voff) =
         char_idx_at_visual_offset(doc, cursor, -v_off, 0, text_fmt, annotations);
-    let centered_top_row =
-        visual_offset_from_block(doc, 0, centered_anchor, text_fmt, annotations).0.row
-            + centered_voff;
+    let aligned_top_row =
+        visual_offset_from_block(doc, 0, aligned_anchor, text_fmt, annotations).0.row
+            + aligned_voff;
     let (total_rows, _) = softwrapped_dimensions(doc, text_fmt);
     let max_top_row = total_rows.saturating_sub(height);
-    if centered_top_row > max_top_row {
+    if aligned_top_row > max_top_row {
         char_idx_at_visual_offset(doc, 0, max_top_row as isize, 0, text_fmt, annotations)
     } else {
-        (centered_anchor, centered_voff)
+        (aligned_anchor, aligned_voff)
     }
 }
 
@@ -672,5 +697,54 @@ impl Renderable for Document {
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use ropey::Rope;
+
+    use super::*;
+
+    /// Anchor + vertical offset for a height-10 viewport, scrolloff 2,
+    /// no soft wrap.
+    fn aligned(doc: &Rope, cursor_line: usize, align: ViewAlign) -> (usize, usize) {
+        let slice = doc.slice(..);
+        anchor_for_aligned_cursor(
+            slice,
+            slice.line_to_char(cursor_line),
+            10,
+            align,
+            2,
+            &TextFormat::default(),
+            &TextAnnotations::default(),
+        )
+    }
+
+    #[test]
+    fn test_anchor_for_aligned_cursor() {
+        let doc: Rope = (0..30).map(|i| format!("line {i}\n")).collect::<String>().into();
+        let line = |i: usize| doc.slice(..).line_to_char(i);
+
+        // Top/Bottom keep the cursor scrolloff rows inside the viewport;
+        // Center puts it on row height / 2.
+        assert_eq!(aligned(&doc, 15, ViewAlign::Top), (line(13), 0));
+        assert_eq!(aligned(&doc, 15, ViewAlign::Center), (line(10), 0));
+        assert_eq!(aligned(&doc, 15, ViewAlign::Bottom), (line(8), 0));
+
+        // Near the start of the document the anchor saturates at line 0.
+        assert_eq!(aligned(&doc, 3, ViewAlign::Center), (0, 0));
+
+        // Near the end the anchor clamps so the view never scrolls past the
+        // last line: max top row = 31 rows - 10 = 21.
+        assert_eq!(aligned(&doc, 29, ViewAlign::Top), (line(21), 0));
+    }
+
+    #[test]
+    fn test_anchor_for_aligned_cursor_short_doc() {
+        // A document shorter than the viewport never scrolls.
+        let doc = Rope::from("one\ntwo\nthree\n");
+        assert_eq!(aligned(&doc, 2, ViewAlign::Center), (0, 0));
+        assert_eq!(aligned(&doc, 2, ViewAlign::Bottom), (0, 0));
     }
 }

@@ -3,6 +3,19 @@
 //! These are the building blocks for editor movement commands. They are kept
 //! free of any widget or buffer state so they can be unit tested against
 //! plain rope fixtures. The word-motion logic is ported from helix-core.
+//!
+//! # Naming
+//!
+//! - `move_*` is a relative displacement: the destination is measured from the current cursor
+//!   (chars, lines, words, paragraphs, pages). Repeating one keeps moving, and a count multiplies
+//!   it.
+//! - `goto_*` is an absolute landmark: the destination is a fixed place (line start/end, file
+//!   start, last line, matching bracket) no matter where the cursor is. A count is meaningless.
+//! - `extend_*`/`shrink_*`/`collapse_*` reshape the selection rather than move the cursor.
+//!
+//! The same prefixes carry through the `Editor` wrappers and the movement
+//! plugins' action names, with `align_*`/`scroll_*` added there for
+//! operations that move the viewport instead of the cursor.
 
 use keydo_stdx::rope::RopeSliceExt;
 use ropey::RopeSlice;
@@ -108,6 +121,100 @@ pub fn move_prev_long_word_end(slice: RopeSlice, range: Range, count: usize) -> 
     word_move(slice, range, count, WordMotionTarget::PrevLongWordEnd)
 }
 
+/// Whether the line is blank (contains only line-ending characters).
+fn rope_is_line_ending(line: RopeSlice) -> bool {
+    line.chars().all(char_is_line_ending)
+}
+
+/// Move to the start of the previous paragraph (ported from helix-core).
+/// Paragraphs are separated by blank lines.
+pub fn move_prev_paragraph(
+    slice: RopeSlice,
+    range: Range,
+    count: usize,
+    behaviour: Movement,
+) -> Range {
+    let mut line = range.cursor_line(slice);
+    let first_char = slice.line_to_char(line) == range.cursor(slice);
+    let prev_line_empty = rope_is_line_ending(slice.line(line.saturating_sub(1)));
+    let curr_line_empty = rope_is_line_ending(slice.line(line));
+    let prev_empty_to_line = prev_line_empty && !curr_line_empty;
+
+    // Skip the character before the paragraph boundary.
+    if prev_empty_to_line && !first_char {
+        line += 1;
+    }
+    let mut lines = slice.lines_at(line);
+    lines.reverse();
+    let mut lines = lines.map(rope_is_line_ending).peekable();
+    let mut last_line = line;
+    for _ in 0..count {
+        while lines.next_if(|&e| e).is_some() {
+            line -= 1;
+        }
+        while lines.next_if(|&e| !e).is_some() {
+            line -= 1;
+        }
+        if line == last_line {
+            break;
+        }
+        last_line = line;
+    }
+
+    let head = slice.line_to_char(line);
+    let anchor = if behaviour == Movement::Move {
+        // Exclude the first character after the paragraph boundary.
+        if prev_empty_to_line && first_char { range.cursor(slice) } else { range.head }
+    } else {
+        range.put_cursor(slice, head, true).anchor
+    };
+    Range::new(anchor, head)
+}
+
+/// Move to the start of the next paragraph (ported from helix-core).
+/// Paragraphs are separated by blank lines.
+pub fn move_next_paragraph(
+    slice: RopeSlice,
+    range: Range,
+    count: usize,
+    behaviour: Movement,
+) -> Range {
+    let mut line = range.cursor_line(slice);
+    let last_char =
+        prev_grapheme_boundary(slice, slice.line_to_char(line + 1)) == range.cursor(slice);
+    let curr_line_empty = rope_is_line_ending(slice.line(line));
+    let next_line_empty =
+        rope_is_line_ending(slice.line(slice.len_lines().saturating_sub(1).min(line + 1)));
+    let curr_empty_to_line = curr_line_empty && !next_line_empty;
+
+    // Skip the character after the paragraph boundary.
+    if curr_empty_to_line && last_char {
+        line += 1;
+    }
+    let mut lines = slice.lines_at(line).map(rope_is_line_ending).peekable();
+    let mut last_line = line;
+    for _ in 0..count {
+        while lines.next_if(|&e| !e).is_some() {
+            line += 1;
+        }
+        while lines.next_if(|&e| e).is_some() {
+            line += 1;
+        }
+        if line == last_line {
+            break;
+        }
+        last_line = line;
+    }
+
+    let head = slice.line_to_char(line);
+    let anchor = if behaviour == Movement::Move {
+        if curr_empty_to_line && last_char { range.head } else { range.cursor(slice) }
+    } else {
+        range.put_cursor(slice, head, true).anchor
+    };
+    Range::new(anchor, head)
+}
+
 /// Move the cursor to the first column of the line it is on.
 pub fn goto_line_start(slice: RopeSlice, range: Range, behaviour: Movement) -> Range {
     let line = range.cursor_line(slice);
@@ -122,6 +229,14 @@ pub fn goto_line_end(slice: RopeSlice, range: Range, behaviour: Movement) -> Ran
     let line_start = slice.line_to_char(line);
     let pos = prev_grapheme_boundary(slice, line_ending::line_end_char_index(&slice, line))
         .max(line_start);
+    range.put_cursor(slice, pos, behaviour == Movement::Extend)
+}
+
+/// Move the cursor one past the last grapheme of the line (onto the line
+/// ending). Insert-mode `End` semantics.
+pub fn goto_line_end_newline(slice: RopeSlice, range: Range, behaviour: Movement) -> Range {
+    let line = range.cursor_line(slice);
+    let pos = line_ending::line_end_char_index(&slice, line);
     range.put_cursor(slice, pos, behaviour == Movement::Extend)
 }
 
@@ -153,6 +268,58 @@ pub fn goto_last_line(slice: RopeSlice, range: Range, behaviour: Movement) -> Ra
     range.put_cursor(slice, pos, behaviour == Movement::Extend)
 }
 
+/// Bracket pairs recognized by [`goto_matching_bracket`].
+const BRACKETS: [(char, char); 9] = [
+    ('(', ')'),
+    ('{', '}'),
+    ('[', ']'),
+    ('<', '>'),
+    ('\u{2018}', '\u{2019}'), // ‘ ’
+    ('\u{201C}', '\u{201D}'), // “ ”
+    ('\u{00AB}', '\u{00BB}'), // « »
+    ('\u{300C}', '\u{300D}'), // 「 」
+    ('\u{FF08}', '\u{FF09}'), // （ ）
+];
+
+/// Cap on how far the bracket scan looks, so a pathological document can't
+/// stall input handling (same limit as helix).
+const BRACKET_MATCH_LIMIT: usize = 16384;
+
+/// Plaintext scan for the bracket matching the one at `pos`, counting
+/// nesting depth. Returns `None` if `pos` is not on a bracket or no match
+/// is found within [`BRACKET_MATCH_LIMIT`] characters.
+fn find_matching_bracket(slice: RopeSlice, pos: usize) -> Option<usize> {
+    let bracket = slice.get_char(pos)?;
+    let (open, close) =
+        BRACKETS.iter().find(|(open, close)| *open == bracket || *close == bracket)?;
+    let forward = bracket == *open;
+    let other = if forward { *close } else { *open };
+
+    let mut chars = slice.chars_at(if forward { pos + 1 } else { pos });
+    let mut depth = 1usize;
+    for i in 0..BRACKET_MATCH_LIMIT {
+        let candidate = if forward { chars.next() } else { chars.prev() }?;
+        if candidate == bracket {
+            depth += 1;
+        } else if candidate == other {
+            depth -= 1;
+            if depth == 0 {
+                return Some(if forward { pos + i + 1 } else { pos - i - 1 });
+            }
+        }
+    }
+    None
+}
+
+/// Move the cursor to the bracket matching the one under it. No-op when the
+/// cursor is not on a bracket or the match is not found.
+pub fn goto_matching_bracket(slice: RopeSlice, range: Range, behaviour: Movement) -> Range {
+    match find_matching_bracket(slice, range.cursor(slice)) {
+        Some(pos) => range.put_cursor(slice, pos, behaviour == Movement::Extend),
+        None => range,
+    }
+}
+
 /// Select the full line(s) the range covers, line ending included. If the
 /// range already covers exactly those lines, extend it by one more line.
 pub fn extend_line_below(slice: RopeSlice, range: Range) -> Range {
@@ -170,6 +337,59 @@ pub fn extend_line_below(slice: RopeSlice, range: Range) -> Range {
 /// Collapse the range to a point at its block cursor.
 pub fn collapse_selection(slice: RopeSlice, range: Range) -> Range {
     Range::point(range.cursor(slice))
+}
+
+/// Extend the range to cover the full lines it touches, line endings
+/// included, preserving its direction.
+pub fn extend_to_line_bounds(slice: RopeSlice, range: Range) -> Range {
+    let (start_line, end_line) = range.line_range(slice);
+    let start = slice.line_to_char(start_line);
+    let end = slice.line_to_char((end_line + 1).min(slice.len_lines()));
+    Range::new(start, end).with_direction(range.direction())
+}
+
+/// Shrink the range to line boundaries inside it: partially-covered lines at
+/// either end are dropped. Single-line ranges are left untouched.
+pub fn shrink_to_line_bounds(slice: RopeSlice, range: Range) -> Range {
+    let (start_line, end_line) = range.line_range(slice);
+    if start_line == end_line {
+        return range;
+    }
+
+    let mut start = slice.line_to_char(start_line);
+    // A partially-covered first line is dropped from the selection.
+    if start != range.from() {
+        start = slice.line_to_char((start_line + 1).min(slice.len_lines()));
+    }
+    // The end sits one past the covered lines' line ending; if the last line
+    // is only partially covered, drop it.
+    let mut end = slice.line_to_char((end_line + 1).min(slice.len_lines()));
+    if end != range.to() {
+        end = slice.line_to_char(end_line);
+    }
+
+    Range::new(start, end).with_direction(range.direction())
+}
+
+/// Index of the first char at or after `pos` that fails `fun`, or `None` if
+/// every char through the end of the document matches.
+pub fn skip_while<F>(slice: RopeSlice, pos: usize, fun: F) -> Option<usize>
+where
+    F: Fn(char) -> bool,
+{
+    let mut chars = slice.chars_at(pos).enumerate();
+    chars.find_map(|(i, c)| if !fun(c) { Some(pos + i) } else { None })
+}
+
+/// Index one past the last char before `pos` that fails `fun`, scanning
+/// backwards, or `None` if every char back to the document start matches.
+pub fn backwards_skip_while<F>(slice: RopeSlice, pos: usize, fun: F) -> Option<usize>
+where
+    F: Fn(char) -> bool,
+{
+    let mut chars_starting_from_next = slice.chars_at(pos);
+    let mut backwards = std::iter::from_fn(|| chars_starting_from_next.prev()).enumerate();
+    backwards.find_map(|(i, c)| if !fun(c) { Some(pos.saturating_sub(i)) } else { None })
 }
 
 fn word_move(slice: RopeSlice, range: Range, count: usize, target: WordMotionTarget) -> Range {
@@ -545,5 +765,110 @@ mod tests {
         let collapsed = collapse_selection(slice, range);
         assert!(collapsed.is_empty());
         assert_eq!(collapsed.head, range.cursor(slice));
+    }
+
+    #[test]
+    fn extend_to_line_bounds_covers_full_lines() {
+        let rope = Rope::from("one\ntwo\nthree\n");
+        let slice = rope.slice(..);
+
+        // "wo" inside "two".
+        let range = extend_to_line_bounds(slice, Range::new(5, 7));
+        assert_eq!((range.from(), range.to()), (4, 8));
+
+        // Direction is preserved for backwards ranges.
+        let range = extend_to_line_bounds(slice, Range::new(7, 5));
+        assert_eq!((range.from(), range.to()), (4, 8));
+        assert_eq!(range.direction(), Direction::Backward);
+    }
+
+    #[test]
+    fn shrink_to_line_bounds_drops_partial_lines() {
+        let rope = Rope::from("one\ntwo\nthree\n");
+        let slice = rope.slice(..);
+
+        // From inside "one" to past "two"'s line ending: the partial first
+        // line is dropped, "two\n" remains.
+        let range = shrink_to_line_bounds(slice, Range::new(1, 8));
+        assert_eq!((range.from(), range.to()), (4, 8));
+
+        // From the start of "one" to inside "three": the partial last line
+        // is dropped.
+        let range = shrink_to_line_bounds(slice, Range::new(0, 10));
+        assert_eq!((range.from(), range.to()), (0, 8));
+
+        // A single-line range is left untouched.
+        let range = shrink_to_line_bounds(slice, Range::new(5, 7));
+        assert_eq!((range.from(), range.to()), (5, 7));
+    }
+
+    #[test]
+    fn next_paragraph_selects_to_next_paragraph_start() {
+        let rope = Rope::from("one\n\ntwo\n");
+        let slice = rope.slice(..);
+
+        let range = move_next_paragraph(slice, Range::point(0), 1, Movement::Move);
+        // Selects "one\n\n" with the head at the start of "two".
+        assert_eq!((range.anchor, range.head), (0, 5));
+
+        // Clamps at the end of the document.
+        let range = move_next_paragraph(slice, range, 5, Movement::Move);
+        assert_eq!(range.head, slice.len_chars());
+    }
+
+    #[test]
+    fn prev_paragraph_moves_to_paragraph_start() {
+        let rope = Rope::from("one\n\ntwo words\n");
+        let slice = rope.slice(..);
+
+        // Cursor on 'w' of "words".
+        let range = move_prev_paragraph(slice, Range::point(9), 1, Movement::Move);
+        assert_eq!(range.head, 5);
+
+        // A second application crosses the blank line to the file start.
+        let range = move_prev_paragraph(slice, range, 1, Movement::Move);
+        assert_eq!(range.head, 0);
+    }
+
+    #[test]
+    fn goto_line_end_newline_lands_on_line_ending() {
+        let rope = Rope::from("first\nsecond\n");
+        let slice = rope.slice(..);
+
+        // Cursor on 'c' of "second"; End lands on the '\n' after "second".
+        let range = goto_line_end_newline(slice, Range::point(8), Movement::Move);
+        assert_eq!(range.cursor(slice), 12);
+    }
+
+    #[test]
+    fn matching_bracket_jumps_both_ways_and_nests() {
+        let rope = Rope::from("fn foo(bar, (baz))");
+        let slice = rope.slice(..);
+
+        // Outer '(' at 6 jumps to the outer ')' at 17.
+        let range = goto_matching_bracket(slice, Range::point(6), Movement::Move);
+        assert_eq!(range.cursor(slice), 17);
+        // ...and back.
+        let range = goto_matching_bracket(slice, range, Movement::Move);
+        assert_eq!(range.cursor(slice), 6);
+
+        // Inner '(' at 12 jumps to the inner ')' at 16.
+        let range = goto_matching_bracket(slice, Range::point(12), Movement::Move);
+        assert_eq!(range.cursor(slice), 16);
+
+        // Not on a bracket: no-op.
+        let range = goto_matching_bracket(slice, Range::point(0), Movement::Move);
+        assert_eq!(range.cursor(slice), 0);
+    }
+
+    #[test]
+    fn skip_while_finds_first_non_matching_char() {
+        let rope = Rope::from("  ab  ");
+        let slice = rope.slice(..);
+
+        assert_eq!(skip_while(slice, 0, |c| c.is_whitespace()), Some(2));
+        assert_eq!(backwards_skip_while(slice, slice.len_chars(), |c| c.is_whitespace()), Some(4));
+        // Everything matches: no boundary found.
+        assert_eq!(skip_while(slice, 4, |c| c.is_whitespace()), None);
     }
 }

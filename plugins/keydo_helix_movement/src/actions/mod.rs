@@ -1,0 +1,55 @@
+//! Widget actions for helix-style movement.
+//!
+//! Every action targets the editor widget and is registered for all editor
+//! modes (the mode-gating happens in the keymap layer), so users can rebind
+//! any of them in whichever mode they like.
+
+pub mod edit;
+pub mod extend;
+pub mod modes;
+pub mod movement;
+pub mod selection;
+pub mod view;
+
+pub use edit::*;
+pub use extend::*;
+pub use modes::*;
+pub use movement::*;
+pub use selection::*;
+pub use view::*;
+
+/// Define a unit-payload editor action, register it for all editor modes,
+/// and handle it with the inline body. The handler returns `Ok(())` after
+/// the body runs, so fallible calls in the body use `?`.
+#[rustfmt::skip] // rustfmt mis-indents the `register_widget_action_in!` statement.
+macro_rules! editor_action {
+    ($action:ident, $id:literal, $title:literal, $desc:literal, $category:literal,
+     |$editor:ident, $ctx:ident| $body:expr) => {
+        pub struct $action;
+
+        impl ::keydo_core::action::KeydoAction for $action {
+            const ID: &'static str = $id;
+            const TITLE: &'static str = $title;
+            const DESCRIPTION: &'static str = $desc;
+            const CATEGORY: &'static str = $category;
+            type Params = ();
+            type Target =
+                ::keydo_core::action::WidgetTarget<::keydo_core::tui::widget::editor::Editor>;
+        }
+
+        const _: () = {
+            fn handler(
+                $editor: &mut ::keydo_core::tui::widget::editor::Editor,
+                _widget_id: ::keydo_core::tui::widget::WidgetId,
+                _payload: &(),
+                $ctx: &mut ::keydo_core::tui::widget::InputContext<'_>,
+            ) -> ::keydo_core::plugin::PluginResult {
+                $body;
+                Ok(())
+            }
+            ::keydo_core::register_widget_action_in!($action, *, handler);
+        };
+    };
+}
+
+pub(crate) use editor_action;

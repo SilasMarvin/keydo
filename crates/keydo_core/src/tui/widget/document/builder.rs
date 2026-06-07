@@ -4,6 +4,7 @@ use parking_lot::RwLock;
 
 use crate::selection::Selection;
 use crate::tui::widget::document::Document;
+use crate::tui::widget::document::ViewAlign;
 
 #[derive(Clone)]
 pub struct DocumentBuilder {
@@ -32,7 +33,7 @@ impl DocumentBuilder {
         if let Some(selection) = self.selection.take() {
             document.selection = selection;
         }
-        document.state.center_on_next_render = self.center_on_selection;
+        document.state.align_on_next_render = self.center_on_selection.then_some(ViewAlign::Center);
         document
     }
 }

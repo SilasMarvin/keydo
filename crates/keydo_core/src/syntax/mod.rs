@@ -10,6 +10,7 @@ use std::time::Duration;
 use Operation::*;
 use keydo_stdx::rope::RopeSliceExt;
 use ropey::RopeSlice;
+use serde::Deserialize;
 use snafu::Location;
 use snafu::ResultExt;
 use snafu::Snafu;
@@ -43,7 +44,8 @@ pub enum HighlightEvent {
 /// Optional overrides for language-specific editor behavior.
 ///
 /// Fields mirror [`crate::config::EditorConfig`]; use `None` to inherit the global value.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
 pub struct EditorConfigOverride {
     /// Override `EditorConfig::indent_with_tabs`.
     pub indent_with_tabs: Option<bool>,
@@ -56,7 +58,8 @@ pub struct EditorConfigOverride {
 }
 
 /// Optional overrides for [`crate::config::SoftWrapConfig`].
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
 pub struct SoftWrapConfigOverride {
     /// Override `SoftWrapConfig::enable`.
     pub enable: Option<bool>,
@@ -68,12 +71,6 @@ pub struct SoftWrapConfigOverride {
     pub wrap_indicator: Option<String>,
     /// Override `SoftWrapConfig::wrap_at_text_width`.
     pub wrap_at_text_width: Option<bool>,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct LanguageConfig {
-    /// Per-language overrides for [`crate::config::EditorConfig`].
-    pub editor: EditorConfigOverride,
 }
 
 #[derive(Debug, Snafu)]

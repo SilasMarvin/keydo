@@ -761,6 +761,35 @@ pub fn select_on_matches(
     None
 }
 
+/// Trim surrounding whitespace from every range, preserving each range's
+/// direction. Ranges that are empty or all whitespace are dropped; returns
+/// `None` if that drops every range. The primary stays on a range that
+/// overlaps the old primary, falling back to the last range.
+pub fn trim_selections(text: RopeSlice, selection: &Selection) -> Option<Selection> {
+    let ranges: SmallVec<[Range; 1]> = selection
+        .iter()
+        .filter_map(|range| {
+            if range.is_empty() || range.slice(text).chars().all(|ch| ch.is_whitespace()) {
+                return None;
+            }
+            let mut start = range.from();
+            let mut end = range.to();
+            start =
+                crate::movement::skip_while(text, start, |x| x.is_whitespace()).unwrap_or(start);
+            end = crate::movement::backwards_skip_while(text, end, |x| x.is_whitespace())
+                .unwrap_or(end);
+            Some(Range::new(start, end).with_direction(range.direction()))
+        })
+        .collect();
+
+    if ranges.is_empty() {
+        return None;
+    }
+    let primary = selection.primary();
+    let idx = ranges.iter().position(|range| range.overlaps(&primary)).unwrap_or(ranges.len() - 1);
+    Some(Selection::new(ranges, idx))
+}
+
 pub fn split_on_newline(text: RopeSlice, selection: &Selection) -> Selection {
     let mut result = SmallVec::with_capacity(selection.len());
 
@@ -1247,6 +1276,35 @@ mod test {
             result.fragments(text.slice(..)).collect::<Vec<_>>(),
             &["", "abcd", "efg", "rs", "xyz"]
         );
+    }
+
+    #[test]
+    fn test_trim_selections() {
+        let text = Rope::from("  hello  world  ");
+        let slice = text.slice(..);
+
+        // Surrounding whitespace is trimmed; internal whitespace is kept.
+        let selection = Selection::single(0, 16);
+        let result = trim_selections(slice, &selection).unwrap();
+        assert_eq!(result.ranges(), &[Range::new(2, 14)]);
+
+        // Range direction is preserved.
+        let selection = Selection::single(16, 0);
+        let result = trim_selections(slice, &selection).unwrap();
+        assert_eq!(result.ranges(), &[Range::new(14, 2)]);
+
+        // Empty and all-whitespace ranges are dropped; dropping every range
+        // yields None.
+        assert!(trim_selections(slice, &Selection::single(0, 2)).is_none());
+        assert!(trim_selections(slice, &Selection::point(4)).is_none());
+
+        // Whitespace-only ranges are dropped from multi-range selections and
+        // the primary follows an overlapping survivor.
+        let selection =
+            Selection::new(smallvec![Range::new(0, 7), Range::new(7, 9), Range::new(9, 16)], 2);
+        let result = trim_selections(slice, &selection).unwrap();
+        assert_eq!(result.ranges(), &[Range::new(2, 7), Range::new(9, 14)]);
+        assert_eq!(result.primary_index(), 1);
     }
 
     #[test]

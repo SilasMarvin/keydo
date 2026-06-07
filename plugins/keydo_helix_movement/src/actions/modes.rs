@@ -1,0 +1,141 @@
+//! Mode-change actions: entering and leaving insert and select mode.
+
+use keydo_core::context::ExecutionContext;
+use keydo_core::graphemes::next_grapheme_boundary;
+use keydo_core::graphemes::prev_grapheme_boundary;
+use keydo_core::mode::Mode;
+use keydo_core::mode::ModeId;
+use keydo_core::plugin::PluginResult;
+use keydo_core::selection::Range;
+use keydo_core::tui::widget::InputContext;
+use keydo_core::tui::widget::editor::Editor;
+use keydo_core::window::WindowOps;
+
+use super::editor_action;
+use crate::EditorInsert;
+use crate::EditorNormal;
+use crate::EditorSelect;
+
+/// Set the focused editor widget's mode.
+fn set_editor_mode(ctx: &mut InputContext<'_>, mode: ModeId) -> PluginResult {
+    let Some(active) = ctx.window().focused_widget().typed::<Editor>() else {
+        return Ok(());
+    };
+    ctx.window().set_mode(active.handle, mode)?;
+    Ok(())
+}
+
+/// Drop back to normal mode if the focused editor is in select mode.
+/// Like helix, edits such as deleting the selection leave select mode.
+pub(crate) fn exit_select_mode_if_active(ctx: &mut InputContext<'_>) -> PluginResult {
+    let Some(active) = ctx.window().focused_widget().typed::<Editor>() else {
+        return Ok(());
+    };
+    if active.mode == EditorSelect::ID.into() {
+        ctx.window().set_mode(active.handle, EditorNormal::ID.into())?;
+    }
+    Ok(())
+}
+
+editor_action!(
+    InsertBefore,
+    "keydo_helix_movement.insert_before",
+    "Insert Before",
+    "Enter insert mode before the selection.",
+    "Modes",
+    |editor, ctx| {
+        editor.document.selection =
+            editor.document.selection.clone().transform(|range| Range::point(range.from()));
+        set_editor_mode(ctx, EditorInsert::ID.into())?;
+    }
+);
+
+editor_action!(
+    InsertAfter,
+    "keydo_helix_movement.insert_after",
+    "Insert After",
+    "Enter insert mode after the selection.",
+    "Modes",
+    |editor, ctx| {
+        let selection = {
+            let buffer_guard = editor.document.buffer.read();
+            let slice = buffer_guard.rope.slice(..);
+            editor.document.selection.clone().transform(|range| {
+                // For a bare cursor, "after" means past the grapheme under it.
+                let pos = if range.is_empty() {
+                    next_grapheme_boundary(slice, range.from())
+                } else {
+                    range.to()
+                };
+                Range::point(pos)
+            })
+        };
+        editor.document.selection = selection;
+        set_editor_mode(ctx, EditorInsert::ID.into())?;
+    }
+);
+
+editor_action!(
+    OpenBelow,
+    "keydo_helix_movement.open_below",
+    "Open Line Below",
+    "Insert a new line below the cursor and enter insert mode.",
+    "Modes",
+    |editor, ctx| {
+        editor.open_line_below(ctx.runtime());
+        set_editor_mode(ctx, EditorInsert::ID.into())?;
+    }
+);
+
+editor_action!(
+    OpenAbove,
+    "keydo_helix_movement.open_above",
+    "Open Line Above",
+    "Insert a new line above the cursor and enter insert mode.",
+    "Modes",
+    |editor, ctx| {
+        editor.open_line_above(ctx.runtime());
+        set_editor_mode(ctx, EditorInsert::ID.into())?;
+    }
+);
+
+editor_action!(
+    ExitInsertMode,
+    "keydo_helix_movement.exit_insert_mode",
+    "Exit Insert Mode",
+    "Return to normal mode.",
+    "Modes",
+    |editor, ctx| {
+        // Like helix, leaving insert mode moves the cursor one grapheme left,
+        // without crossing the start of the line.
+        let selection = {
+            let buffer_guard = editor.document.buffer.read();
+            let slice = buffer_guard.rope.slice(..);
+            editor.document.selection.clone().transform(|range| {
+                let pos = range.cursor(slice);
+                let line_start = slice.line_to_char(slice.char_to_line(pos));
+                Range::point(prev_grapheme_boundary(slice, pos).max(line_start))
+            })
+        };
+        editor.document.selection = selection;
+        set_editor_mode(ctx, EditorNormal::ID.into())?;
+    }
+);
+
+editor_action!(
+    EnterSelectMode,
+    "keydo_helix_movement.enter_select_mode",
+    "Enter Select Mode",
+    "Enter select mode: movements extend the selection.",
+    "Modes",
+    |_editor, ctx| set_editor_mode(ctx, EditorSelect::ID.into())?
+);
+
+editor_action!(
+    ExitSelectMode,
+    "keydo_helix_movement.exit_select_mode",
+    "Exit Select Mode",
+    "Return to normal mode, keeping the selection.",
+    "Modes",
+    |_editor, ctx| set_editor_mode(ctx, EditorNormal::ID.into())?
+);
