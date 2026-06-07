@@ -143,6 +143,13 @@ impl Focusable for Editor {
     }
 
     fn handle_input(&mut self, input: &TerminalInput, ctx: &mut InputContext) -> InputResult {
+        // TODO: This is the wrong mode source for mouse input. Keys always
+        // target the focused widget, but Window::handle_input routes mouse
+        // events to the widget under the cursor after refocusing it, while
+        // this snapshot predates that -- so on a mouse event this mode can
+        // belong to a different widget. Harmless while the movement handlers
+        // ignore mouse input, but if mouse selection lands the mode should be
+        // threaded per-target from the dispatch site instead.
         let mode = ctx.window().focused_widget().mode;
         let outcome = {
             let buffer_guard = self.document.buffer.read();
