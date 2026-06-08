@@ -10,6 +10,7 @@ use crate::buffer::store::BufferStore;
 use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
 use crate::event::KeydoEvent;
+use crate::keymap::PendingKeysSnapshot;
 use crate::mode::ModeId;
 use crate::selection::Selection;
 use crate::tui::widget::DockPosition;
@@ -152,8 +153,9 @@ impl<'a> ImmediateWindowOps<'a> {
         buffers: Arc<BufferStore>,
         config: &'a GlobalConfig,
         dispatch: DispatchBus,
+        pending_keys: PendingKeysSnapshot,
     ) -> Self {
-        let snapshot = WindowSnapshot::new(window);
+        let snapshot = WindowSnapshot::new(window, pending_keys);
         Self { window, buffers, config, dispatch, snapshot }
     }
 }

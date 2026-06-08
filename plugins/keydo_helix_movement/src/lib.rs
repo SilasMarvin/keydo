@@ -42,6 +42,7 @@ register_mode! {
         const ID: &'static str = "keydo_helix_movement.editor.normal";
         const TITLE: &'static str = "Normal";
         const DESCRIPTION: &'static str = "Navigate and manipulate selections.";
+        const COUNTS: bool = true;
         type Widget = Editor;
     }
 }
@@ -64,6 +65,7 @@ register_mode! {
         const ID: &'static str = "keydo_helix_movement.editor.select";
         const TITLE: &'static str = "Select";
         const DESCRIPTION: &'static str = "Extend selections while moving.";
+        const COUNTS: bool = true;
         type Widget = Editor;
     }
 }
@@ -168,6 +170,8 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<GotoFirstNonWhitespace>().keys("g s");
     layer.bind::<EditorNormal>().action::<GotoFileStart>().keys("g g");
     layer.bind::<EditorNormal>().action::<GotoLastLine>().keys("g e");
+    layer.bind::<EditorNormal>().action::<GotoLine>().keys("G");
+    layer.bind::<EditorNormal>().action::<GotoColumn>().keys("g |");
 
     // Goto: textual (non-visual) line movement.
     layer.bind::<EditorNormal>().action::<MoveLineDown>().keys("g j");
@@ -264,6 +268,8 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorSelect>().action::<ExtendFirstNonWhitespace>().keys("g s");
     layer.bind::<EditorSelect>().action::<ExtendFileStart>().keys("g g");
     layer.bind::<EditorSelect>().action::<ExtendLastLine>().keys("g e");
+    layer.bind::<EditorSelect>().action::<ExtendLine>().keys("G");
+    layer.bind::<EditorSelect>().action::<ExtendColumn>().keys("g |");
     layer.bind::<EditorSelect>().action::<ExtendLineDown>().keys("g j");
     layer.bind::<EditorSelect>().action::<ExtendLineUp>().keys("g k");
     layer.bind::<EditorSelect>().action::<ExtendWindowTop>().keys("g t");

@@ -11,7 +11,7 @@ Legend:
 - 🔴 blocked on a subsystem keydo doesn't have yet (LSP, VCS diff)
 
 Known cross-cutting blockers (from v1 deferred scope):
-1. **Count prefixes** (`3w`, `G`, `g|`) — runner's pending-keys loop has no numeric-prefix support. Also note TODO.md #5: the pending-keys state machine needs the replay fix + extraction before growing it.
+1. ~~**Count prefixes** (`3w`, `G`, `g|`)~~ — DONE: `PendingKeys` accumulates counts in modes that opt in (`Mode::COUNTS`); the firing snapshot (keys + count) rides `DispatchMessage::Keybind` into `ExecutionContext::pending_keys()`.
 2. **Pending-char input** (`f`/`t`/`F`/`T`, and `r`) — a one-key "argument" doesn't fit the keymap trie; needs a pending-input state in the runner or movement handler.
 3. **Select mode** (`v`) — `move_horizontally`/`move_vertically`/gotos already take `Movement::Extend`, but word motions don't; needs an `EditorSelect` mode + extend variants/transform.
 4. **Regex prompt UI** — `s`, `S`, `K`, `Alt-K` need an interactive prompt widget.
@@ -40,7 +40,7 @@ Known cross-cutting blockers (from v1 deferred scope):
 - [ ] `Alt-.` — repeat_last_motion — 🟠 needs last-motion memory; depends on f/t/m/[/] existing first
 - [x] `Home` — goto_line_start
 - [x] `End` — goto_line_end
-- [ ] `G` — goto_line `<n>` — 🟠 blocker 1 (count prefix)
+- [x] `G` — goto_line `<n>` (no count: last line)
 - [x] `Ctrl-b`/`PageUp` — page_up — 🟢 same shape as existing half-page (use `last_area.height`)
 - [x] `Ctrl-f`/`PageDown` — page_down — 🟢
 - [x] `Ctrl-u` — page_cursor_half_up — ⚠️ fidelity: helix moves cursor **and scrolls the view**; keydo only moves the cursor (scrolloff catches up). Probably fine; revisit with view mode.
@@ -55,12 +55,12 @@ Known cross-cutting blockers (from v1 deferred scope):
 
 ## Goto mode (`g` prefix)
 
-- [x] `gg` — goto_file_start (count variant blocked on blocker 1)
+- [x] `gg` — goto_file_start (`<n>gg` goes to line n)
 - [x] `ge` — goto_last_line
 - [x] `gh` — goto_line_start
 - [x] `gl` — goto_line_end
 - [x] `gs` — goto_first_nonwhitespace
-- [ ] `g|` — goto_column — 🟠 blocker 1 (count prefix); degenerate no-count case duplicates `gh`
+- [x] `g|` — goto_column
 - [x] `gt` — goto_window_top — 🟢 `view_position.anchor` + `vertical_offset` + `last_area` all exist on document state; pure fn + wrapper
 - [x] `gc` — goto_window_center — 🟢
 - [x] `gb` — goto_window_bottom — 🟢
@@ -153,7 +153,7 @@ Out of scope for this plugin (edits, not movement): `J`, `Alt-J`, `Ctrl-c`, `sel
 2. **View mode** (`z`): one core primitive (view_position control) unlocks ten bindings. Decide on sticky `Z` separately.
 3. **Select mode** (`v`): extend variants — biggest UX win; pairs with TODO.md #3 (render selections).
 4. **Pending-char input** (`f`/`t`/`F`/`T`): runner state-machine work; do after TODO.md #5's refactor, not before.
-5. **Count prefixes** (`G`, `g|`, `3w`): same runner area as 4 — possibly one design covering both.
+5. ~~**Count prefixes** (`G`, `g|`, `3w`)~~ — done.
 6. **mm bracket-scan fallback**, then TS navigation (blocker 6) for the full match/unimpaired/syntax-node set.
 7. **Jumplist** (`Ctrl-i`/`Ctrl-o`, `ga`/`gm`), prompt UI (`s`/`S`/`K`), `gw` labels — independent infra projects, order by appetite.
 

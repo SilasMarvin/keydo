@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use ahash::AHashMap;
@@ -46,6 +47,44 @@ impl std::fmt::Display for LayerId {
 pub struct KeyChord {
     pub code: KeyCode,
     pub modifiers: KeyModifiers,
+}
+
+/// The inverse of [`parse_key_chord`]: `Ctrl+Alt+x`, `PageUp`, `g`.
+impl std::fmt::Display for KeyChord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (modifier, name) in [
+            (KeyModifiers::CONTROL, "Ctrl"),
+            (KeyModifiers::ALT, "Alt"),
+            (KeyModifiers::SHIFT, "Shift"),
+            (KeyModifiers::SUPER, "Super"),
+            (KeyModifiers::HYPER, "Hyper"),
+            (KeyModifiers::META, "Meta"),
+        ] {
+            if self.modifiers.contains(modifier) {
+                write!(f, "{name}+")?;
+            }
+        }
+        match self.code {
+            KeyCode::Char(' ') => write!(f, "Space"),
+            KeyCode::Char(c) => write!(f, "{c}"),
+            KeyCode::F(n) => write!(f, "F{n}"),
+            KeyCode::Enter => write!(f, "Enter"),
+            KeyCode::Esc => write!(f, "Esc"),
+            KeyCode::Tab => write!(f, "Tab"),
+            KeyCode::Backspace => write!(f, "Backspace"),
+            KeyCode::Delete => write!(f, "Delete"),
+            KeyCode::Insert => write!(f, "Insert"),
+            KeyCode::Home => write!(f, "Home"),
+            KeyCode::End => write!(f, "End"),
+            KeyCode::PageUp => write!(f, "PageUp"),
+            KeyCode::PageDown => write!(f, "PageDown"),
+            KeyCode::Left => write!(f, "Left"),
+            KeyCode::Right => write!(f, "Right"),
+            KeyCode::Up => write!(f, "Up"),
+            KeyCode::Down => write!(f, "Down"),
+            code => write!(f, "{code:?}"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -373,6 +412,38 @@ impl ParamsSource {
     }
 }
 
+/// A snapshot of the pending-key machine at the moment it was taken — a
+/// plain copy, not a live view, so it can lag the machine by design. On a
+/// keybind's execution context the snapshot is from the instant the
+/// binding fired
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PendingKeysSnapshot {
+    /// The chord sequence that resolved (for a fired keybind: the keys
+    /// that matched it).
+    pub keys: Vec<KeyChord>,
+    /// The count prefix typed before the sequence (`3w`).
+    pub count: Option<NonZeroUsize>,
+}
+
+impl PendingKeysSnapshot {
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty() && self.count.is_none()
+    }
+}
+
+/// vim's `showcmd` shape: the count then the chords, `3g`.
+impl std::fmt::Display for PendingKeysSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(count) = self.count {
+            write!(f, "{count}")?;
+        }
+        for key in &self.keys {
+            write!(f, "{key}")?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub enum BindingInvocation {
     Action(ActionInvocation),
@@ -487,7 +558,10 @@ impl ExecutionContext for KeybindExecutionContext<'_> {
     }
 
     fn refresh_snapshot(&mut self) {
-        self.snapshot = WindowSnapshot::new(self.window);
+        // The pending-key context survives the refresh: it describes what
+        // fired this execution, not the window's current state.
+        let pending_keys = std::mem::take(&mut self.snapshot.pending_keys);
+        self.snapshot = WindowSnapshot::new(self.window, pending_keys);
     }
 
     fn window(&mut self) -> Self::Ops<'_> {
@@ -497,6 +571,7 @@ impl ExecutionContext for KeybindExecutionContext<'_> {
             self.buffers.clone(),
             self.config.as_ref(),
             self.dispatch.clone(),
+            self.snapshot.pending_keys.clone(),
         )
     }
 
@@ -506,6 +581,10 @@ impl ExecutionContext for KeybindExecutionContext<'_> {
 
     fn action_registry(&self) -> &ActionRegistry {
         self.action_registry
+    }
+
+    fn snapshot(&self) -> &WindowSnapshot {
+        &self.snapshot
     }
 }
 
@@ -859,6 +938,26 @@ mod tests {
         assert!(chord.modifiers.contains(KeyModifiers::CONTROL));
         assert!(chord.modifiers.contains(KeyModifiers::ALT));
         assert!(chord.modifiers.contains(KeyModifiers::SHIFT));
+    }
+
+    #[test]
+    fn key_chord_display_round_trips_through_parse() {
+        for token in ["g", "W", "Ctrl+u", "Ctrl+Alt+Tab", "PageUp", "Space", "F5", "|"] {
+            let chord = parse_key_chord(token).expect("chord parses");
+            assert_eq!(chord.to_string(), token);
+            assert_eq!(parse_key_chord(&chord.to_string()).unwrap(), chord);
+        }
+    }
+
+    #[test]
+    fn pending_keys_snapshot_displays_count_then_keys() {
+        let snapshot = PendingKeysSnapshot {
+            keys: vec![parse_key_chord("g").unwrap()],
+            count: std::num::NonZeroUsize::new(3),
+        };
+        assert_eq!(snapshot.to_string(), "3g");
+        assert!(!snapshot.is_empty());
+        assert!(PendingKeysSnapshot::default().is_empty());
     }
 
     #[test]

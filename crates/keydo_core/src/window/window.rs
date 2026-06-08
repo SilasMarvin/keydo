@@ -361,7 +361,9 @@ impl Window {
         workspace_snapshot: WorkspaceSnapshot<'_>,
         keymaps: Arc<crate::keymap::KeymapRegistry>,
     ) -> Result<(), WindowEventDispatchError> {
-        let snapshot = WindowSnapshot::new(self);
+        // Raw input dispatch has no pending-key machinery in reach; the
+        // runner-built contexts carry the real state.
+        let snapshot = WindowSnapshot::new(self, crate::keymap::PendingKeysSnapshot::default());
         let mut commands = Vec::new();
         let mut ctx = InputContext::new(
             buffers.clone(),

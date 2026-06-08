@@ -10,7 +10,8 @@
 //!   (chars, lines, words, paragraphs, pages). Repeating one keeps moving, and a count multiplies
 //!   it.
 //! - `goto_*` is an absolute landmark: the destination is a fixed place (line start/end, file
-//!   start, last line, matching bracket) no matter where the cursor is. A count is meaningless.
+//!   start, last line, matching bracket) no matter where the cursor is. A count never repeats a
+//!   goto; where one applies (`goto_line`, `goto_column`) it selects the landmark instead.
 //! - `extend_*`/`shrink_*`/`collapse_*` reshape the selection rather than move the cursor.
 //!
 //! The same prefixes carry through the `Editor` wrappers and the movement
@@ -258,14 +259,35 @@ pub fn goto_file_start(slice: RopeSlice, range: Range, behaviour: Movement) -> R
 
 /// Move the cursor to the start of the last (non-blank) line of the document.
 pub fn goto_last_line(slice: RopeSlice, range: Range, behaviour: Movement) -> Range {
-    let line_idx = if slice.line(slice.len_lines() - 1).len_chars() == 0 {
-        // If the last line is blank, don't jump to it.
+    let pos = slice.line_to_char(last_nonblank_line(slice));
+    range.put_cursor(slice, pos, behaviour == Movement::Extend)
+}
+
+/// Move the cursor to the start of 1-based `line`, clamped to the last
+/// (non-blank) line of the document.
+pub fn goto_line(slice: RopeSlice, range: Range, line: usize, behaviour: Movement) -> Range {
+    let line = line.saturating_sub(1).min(last_nonblank_line(slice));
+    let pos = slice.line_to_char(line);
+    range.put_cursor(slice, pos, behaviour == Movement::Extend)
+}
+
+/// Move the cursor to 1-based `column` on its line, clamped to the line
+/// ending.
+pub fn goto_column(slice: RopeSlice, range: Range, column: usize, behaviour: Movement) -> Range {
+    let line = range.cursor_line(slice);
+    let line_start = slice.line_to_char(line);
+    let line_end = line_ending::line_end_char_index(&slice, line);
+    let pos = nth_next_grapheme_boundary(slice, line_start, column.saturating_sub(1)).min(line_end);
+    range.put_cursor(slice, pos, behaviour == Movement::Extend)
+}
+
+/// Index of the last line of the document, skipping a blank final line.
+fn last_nonblank_line(slice: RopeSlice) -> usize {
+    if slice.line(slice.len_lines() - 1).len_chars() == 0 {
         slice.len_lines().saturating_sub(2)
     } else {
         slice.len_lines() - 1
-    };
-    let pos = slice.line_to_char(line_idx);
-    range.put_cursor(slice, pos, behaviour == Movement::Extend)
+    }
 }
 
 /// Bracket pairs recognized by [`goto_matching_bracket`].
@@ -859,6 +881,33 @@ mod tests {
         // Not on a bracket: no-op.
         let range = goto_matching_bracket(slice, Range::point(0), Movement::Move);
         assert_eq!(range.cursor(slice), 0);
+    }
+
+    #[test]
+    fn goto_line_is_one_based_and_clamps() {
+        let rope = Rope::from("one\ntwo\nthree\n");
+        let slice = rope.slice(..);
+
+        let range = goto_line(slice, Range::point(0), 2, Movement::Move);
+        assert_eq!(range.cursor(slice), 4);
+        // Past the end: clamps to the last non-blank line.
+        let range = goto_line(slice, Range::point(0), 99, Movement::Move);
+        assert_eq!(range.cursor(slice), 8);
+        // 0 behaves like 1.
+        let range = goto_line(slice, Range::point(8), 0, Movement::Move);
+        assert_eq!(range.cursor(slice), 0);
+    }
+
+    #[test]
+    fn goto_column_is_one_based_and_clamps() {
+        let rope = Rope::from("hello\nworld\n");
+        let slice = rope.slice(..);
+
+        let range = goto_column(slice, Range::point(1), 4, Movement::Move);
+        assert_eq!(range.cursor(slice), 3);
+        // Clamps to the line ending.
+        let range = goto_column(slice, Range::point(1), 99, Movement::Move);
+        assert_eq!(range.cursor(slice), 5);
     }
 
     #[test]

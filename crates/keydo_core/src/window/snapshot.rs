@@ -1,6 +1,7 @@
 use ahash::AHashMap;
 
 use crate::buffer::BufferId;
+use crate::keymap::PendingKeysSnapshot;
 use crate::mode::ModeId;
 use crate::mode::ModeStack;
 use crate::tui::widget::DockedEntry;
@@ -18,13 +19,14 @@ pub struct WindowSnapshot {
     pub focused_widget: ActiveWidget,
     pub main_widget: ActiveWidget,
     pub active_buffer_id: Option<BufferId>,
+    pub pending_keys: PendingKeysSnapshot,
     focusable_modes: AHashMap<FocusId, ModeStack>,
 }
 
 // TODO: This focusable_modes AHashMap is cope for a larger problem where we have stale updates
 // when working with staged operations.
 impl WindowSnapshot {
-    pub fn new(window: &Window) -> Self {
+    pub fn new(window: &Window, pending_keys: PendingKeysSnapshot) -> Self {
         let focused_widget = window.focused_widget();
         let main_widget = window.main_widget_info();
         let mut focusable_modes = AHashMap::default();
@@ -49,6 +51,7 @@ impl WindowSnapshot {
             focused_widget,
             main_widget,
             active_buffer_id: window.active_buffer_id,
+            pending_keys,
             focusable_modes,
         }
     }

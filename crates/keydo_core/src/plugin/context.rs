@@ -87,7 +87,10 @@ impl ExecutionContext for PluginExecutionContext<'_> {
     }
 
     fn refresh_snapshot(&mut self) {
-        self.snapshot = WindowSnapshot::new(self.window);
+        // The pending-key context survives the refresh: it describes what
+        // fired this execution, not the window's current state.
+        let pending_keys = std::mem::take(&mut self.snapshot.pending_keys);
+        self.snapshot = WindowSnapshot::new(self.window, pending_keys);
     }
 
     fn window(&mut self) -> Self::Ops<'_> {
@@ -97,6 +100,7 @@ impl ExecutionContext for PluginExecutionContext<'_> {
             self.buffers.clone(),
             self.config.as_ref(),
             self.dispatch.clone(),
+            self.snapshot.pending_keys.clone(),
         )
     }
 
@@ -106,5 +110,9 @@ impl ExecutionContext for PluginExecutionContext<'_> {
 
     fn action_registry(&self) -> &ActionRegistry {
         self.action_registry
+    }
+
+    fn snapshot(&self) -> &WindowSnapshot {
+        &self.snapshot
     }
 }

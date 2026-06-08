@@ -166,6 +166,14 @@ impl Editor {
         self.transform_selection(|doc, range| movement::goto_last_line(doc, range, behaviour));
     }
 
+    pub fn goto_line(&mut self, line: usize, behaviour: Movement) {
+        self.transform_selection(|doc, range| movement::goto_line(doc, range, line, behaviour));
+    }
+
+    pub fn goto_column(&mut self, column: usize, behaviour: Movement) {
+        self.transform_selection(|doc, range| movement::goto_column(doc, range, column, behaviour));
+    }
+
     /// Number of lines in half of the most recently rendered viewport.
     fn half_page_lines(&self) -> u16 {
         self.document.state.last_area.map(|area| (area.height / 2).max(1)).unwrap_or(10)

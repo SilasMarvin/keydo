@@ -60,9 +60,9 @@ impl StatusBarWidget {
 }
 
 impl Renderable for StatusBarWidget {
-    fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &RenderContext) {
+    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderContext) {
         // TODO: Make this look way nicer lol
-        let mode = _ctx.snapshot().focused_widget.mode;
+        let mode = ctx.snapshot().focused_widget.mode;
         let status_line_text = match &self.active_buffer_name {
             Some(name) => format!("{} | {name}", mode.title()),
             None => mode.title().to_string(),
@@ -70,22 +70,30 @@ impl Renderable for StatusBarWidget {
         let left = Paragraph::new(status_line_text);
         left.render(area, buf);
 
+        // Right side: the pending keys being typed (vim's showcmd), then
+        // the server/window debug info.
+        let mut right_parts = Vec::new();
+        let pending = &ctx.snapshot().pending_keys;
+        if !pending.is_empty() {
+            right_parts.push(pending.to_string());
+        }
         if let Some(server_id) = self.server_id {
-            let right_text = match self.window_id {
+            right_parts.push(match self.window_id {
                 Some(window_id) => format!("srv:{server_id} win:{window_id}"),
                 None => format!("srv:{server_id}"),
+            });
+        }
+        let right_text = right_parts.join("  ");
+        let right_width = UnicodeWidthStr::width(right_text.as_str()) as u16;
+        if right_width > 0 && right_width <= area.width {
+            let right_area = Rect {
+                x: area.x + area.width.saturating_sub(right_width),
+                y: area.y,
+                width: right_width,
+                height: area.height,
             };
-            let right_width = UnicodeWidthStr::width(right_text.as_str()) as u16;
-            if right_width > 0 && right_width <= area.width {
-                let right_area = Rect {
-                    x: area.x + area.width.saturating_sub(right_width),
-                    y: area.y,
-                    width: right_width,
-                    height: area.height,
-                };
-                let right = Paragraph::new(right_text);
-                right.render(right_area, buf);
-            }
+            let right = Paragraph::new(right_text);
+            right.render(right_area, buf);
         }
     }
 

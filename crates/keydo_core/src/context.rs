@@ -18,6 +18,7 @@ use crate::runtime::GlobalRuntime;
 use crate::selection::Selection;
 use crate::server::ServerSnapshot;
 use crate::window::WindowOps;
+use crate::window::WindowSnapshot;
 use crate::workspace::WorkspaceSnapshot;
 
 /// Common runtime surface for all execution contexts (plugin, widget input, keybind).
@@ -37,6 +38,7 @@ pub trait ExecutionContext {
     fn window(&mut self) -> Self::Ops<'_>;
     fn dispatch(&self) -> &DispatchBus;
     fn action_registry(&self) -> &ActionRegistry;
+    fn snapshot(&self) -> &WindowSnapshot;
 }
 
 pub fn open_buffer_from_url<C: ExecutionContext>(

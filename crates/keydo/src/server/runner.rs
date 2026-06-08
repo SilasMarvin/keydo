@@ -22,6 +22,7 @@ use keydo_core::keymap::BindingInvocation;
 use keydo_core::keymap::KeyChord;
 use keydo_core::keymap::KeybindExecutionContext;
 use keydo_core::keymap::KeymapRegistry;
+use keydo_core::keymap::PendingKeysSnapshot;
 use keydo_core::mode::ModeId;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
@@ -448,20 +449,30 @@ impl ServerRunner {
                     "Dispatching action for window {window_id}: {}",
                     invocation.action.as_str()
                 );
-                self.run_action_invocation(window_id, &invocation, &dispatch)?;
+                self.run_action_invocation(
+                    window_id,
+                    &invocation,
+                    PendingKeysSnapshot::default(),
+                    &dispatch,
+                )?;
             }
-            DispatchMessage::Keybind(invocation) => {
+            DispatchMessage::Keybind { invocation, pending_keys } => {
                 tracing::info!("Dispatching keybind for window {window_id}: {invocation:?}");
                 match invocation {
                     BindingInvocation::Action(invocation) => {
-                        self.run_action_invocation(window_id, &invocation, &dispatch)?;
+                        self.run_action_invocation(
+                            window_id,
+                            &invocation,
+                            pending_keys,
+                            &dispatch,
+                        )?;
                     }
                     BindingInvocation::Inline(handler) => {
                         let window_state = self
                             .windows
                             .get_mut(&window_id)
                             .context(UnknownWindowSnafu { window_id })?;
-                        let snapshot = WindowSnapshot::new(&window_state.window);
+                        let snapshot = WindowSnapshot::new(&window_state.window, pending_keys);
                         let workspace_snapshot =
                             self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
                         let mut keybind_ctx = KeybindExecutionContext::new(
@@ -496,9 +507,10 @@ impl ServerRunner {
         &mut self,
         window_id: WindowId,
         invocation: &ActionInvocation,
+        pending_keys: PendingKeysSnapshot,
         dispatch: &DispatchBus,
     ) -> Result<(), RunnerError> {
-        if let Err(err) = self.dispatch_invocation(window_id, invocation, dispatch) {
+        if let Err(err) = self.dispatch_invocation(window_id, invocation, pending_keys, dispatch) {
             self.notify_error(window_id, format!("Action failed: {err}"));
             return Err(err);
         }
@@ -530,14 +542,19 @@ impl ServerRunner {
                 self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
 
             let active = window_state.window.focused_widget();
-            let trie = self.keymaps.build_trie_for_mode(active.widget_type, &active.mode);
+            let mode = active.mode;
+            let counts = mode.counts();
+            let trie = self.keymaps.build_trie_for_mode(active.widget_type, &mode);
 
             // Replays and keybinds all go through the bus so they are
             // processed in exactly the order the state machine resolved them.
-            for outcome in window_state.pending_keys.on_key(chord, term_event, &trie) {
+            for outcome in window_state.pending_keys.on_key(chord, term_event, &trie, mode, counts)
+            {
                 match outcome {
                     KeyOutcome::Replay(event) => dispatch.dispatch_event::<TerminalEvent>(event),
-                    KeyOutcome::Invoke(invocation) => dispatch.dispatch_keybind(invocation),
+                    KeyOutcome::Invoke { invocation, pending_keys } => {
+                        dispatch.dispatch_keybind(invocation, pending_keys);
+                    }
                 }
             }
 
@@ -558,7 +575,8 @@ impl ServerRunner {
         let window_state =
             self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
 
-        let plugin_snapshot = WindowSnapshot::new(&window_state.window);
+        let plugin_snapshot =
+            WindowSnapshot::new(&window_state.window, window_state.pending_keys.snapshot());
         let plugin_workspace_snapshot =
             self.workspace_cache.snapshot_for_window(&plugin_snapshot, &self.buffers);
         let mut plugin_ctx = PluginExecutionContext::new(
@@ -592,7 +610,8 @@ impl ServerRunner {
             }
         }
 
-        let widget_snapshot = WindowSnapshot::new(&window_state.window);
+        let widget_snapshot =
+            WindowSnapshot::new(&window_state.window, window_state.pending_keys.snapshot());
         let widget_workspace_snapshot =
             self.workspace_cache.snapshot_for_window(&widget_snapshot, &self.buffers);
         window_state
@@ -629,6 +648,7 @@ impl ServerRunner {
         &mut self,
         window_id: WindowId,
         invocation: &ActionInvocation,
+        pending_keys: PendingKeysSnapshot,
         dispatch: &DispatchBus,
     ) -> Result<(), RunnerError> {
         let registered = self
@@ -640,7 +660,7 @@ impl ServerRunner {
             self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
 
         let payload = {
-            let snapshot = WindowSnapshot::new(&window_state.window);
+            let snapshot = WindowSnapshot::new(&window_state.window, pending_keys.clone());
             let workspace_snapshot =
                 self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
             let mut keybind_ctx = KeybindExecutionContext::new(
@@ -669,7 +689,7 @@ impl ServerRunner {
 
         match &registered.kind {
             keydo_core::action::ActionKind::Plugin => {
-                let snapshot = WindowSnapshot::new(&window_state.window);
+                let snapshot = WindowSnapshot::new(&window_state.window, pending_keys.clone());
                 let workspace_snapshot =
                     self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
                 let mut plugin_ctx = PluginExecutionContext::new(
@@ -743,7 +763,7 @@ impl ServerRunner {
                     }
                 );
 
-                let snapshot = WindowSnapshot::new(&window_state.window);
+                let snapshot = WindowSnapshot::new(&window_state.window, pending_keys);
                 let mut commands = Vec::new();
                 let workspace_snapshot =
                     self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
@@ -813,7 +833,8 @@ impl ServerRunner {
         };
         let mut buffer = ratatui::buffer::Buffer::empty(area);
 
-        let snapshot = WindowSnapshot::new(&window_state.window);
+        let snapshot =
+            WindowSnapshot::new(&window_state.window, window_state.pending_keys.snapshot());
         let render_ctx = RenderContext::new(
             &self.buffers,
             snapshot,

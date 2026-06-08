@@ -122,6 +122,10 @@ impl ExecutionContext for InputContext<'_> {
     fn action_registry(&self) -> &ActionRegistry {
         self.action_registry
     }
+
+    fn snapshot(&self) -> &WindowSnapshot {
+        &self.snapshot
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

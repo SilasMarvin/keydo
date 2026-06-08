@@ -43,6 +43,16 @@ impl ModeId {
         report_missing_mode(self);
         "unknown"
     }
+
+    /// Whether digit keys accumulate a count prefix in this mode.
+    pub fn counts(self) -> bool {
+        let registry = mode_registry();
+        if let Some(metadata) = registry.get(self) {
+            return metadata.counts;
+        }
+        report_missing_mode(self);
+        false
+    }
 }
 
 impl From<&'static str> for ModeId {
@@ -56,6 +66,10 @@ pub trait Mode: Send + Sync + 'static {
     const ID: &'static str;
     const TITLE: &'static str;
     const DESCRIPTION: &'static str;
+    /// Whether digit keys accumulate a count prefix (`3w`) instead of being
+    /// matched and replayed like any other key. Must stay off for modes
+    /// where digits are text input.
+    const COUNTS: bool = false;
     type Widget: Focusable;
 }
 
@@ -64,6 +78,7 @@ pub struct ModeMetadata {
     pub id: ModeId,
     pub title: &'static str,
     pub description: &'static str,
+    pub counts: bool,
     pub widget_type: TypeId,
 }
 
@@ -79,6 +94,7 @@ impl ModeRegistration {
                 id: ModeId::new(M::ID),
                 title: M::TITLE,
                 description: M::DESCRIPTION,
+                counts: M::COUNTS,
                 widget_type: TypeId::of::<M::Widget>(),
             },
         }
@@ -133,6 +149,7 @@ macro_rules! register_mode {
             const ID: $id_ty:ty = $id:expr;
             const TITLE: $title_ty:ty = $title:expr;
             const DESCRIPTION: $desc_ty:ty = $desc:expr;
+            $(const COUNTS: $counts_ty:ty = $counts:expr;)?
             type Widget = $widget:ty;
         }
     ) => {
@@ -140,6 +157,7 @@ macro_rules! register_mode {
             const ID: $id_ty = $id;
             const TITLE: $title_ty = $title;
             const DESCRIPTION: $desc_ty = $desc;
+            $(const COUNTS: $counts_ty = $counts;)?
             type Widget = $widget;
         }
 
