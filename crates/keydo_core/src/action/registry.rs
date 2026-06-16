@@ -146,7 +146,7 @@ pub struct WidgetActionHandler(
                 crate::tui::widget::WidgetId,
                 &(dyn std::any::Any + Send + Sync),
                 &mut crate::tui::widget::InputContext<'_>,
-            ) -> anyhow::Result<()>
+            ) -> crate::action::WidgetActionResult
             + Send
             + Sync,
     >,
@@ -165,7 +165,7 @@ impl std::ops::Deref for WidgetActionHandler {
                 crate::tui::widget::WidgetId,
                 &(dyn std::any::Any + Send + Sync),
                 &mut crate::tui::widget::InputContext<'_>,
-            ) -> anyhow::Result<()>
+            ) -> crate::action::WidgetActionResult
             + Send
             + Sync,
     >;
@@ -269,14 +269,13 @@ impl ActionRegistryBuilder {
         Ok(())
     }
 
-    pub fn register_widget_action<A>(
-        &mut self,
-        handler: WidgetActionHandler,
-        bindings: Vec<WidgetActionBinding>,
-    ) -> Result<(), ActionRegistryError>
+    /// Validate a widget action's bindings and reserve its id.
+    fn validate_bound_action<A>(
+        &self,
+        bindings: &[WidgetActionBinding],
+    ) -> Result<ActionId, ActionRegistryError>
     where
         A: KeydoAction,
-        A::Target: WidgetTargetOf,
     {
         let id = ActionId::new(A::ID);
         if self.actions.contains_key(&id) {
@@ -297,7 +296,7 @@ impl ActionRegistryBuilder {
         }
 
         let widget_type = bindings[0].widget_type;
-        for ctx in &bindings {
+        for ctx in bindings {
             if ctx.widget_type != widget_type {
                 return Err(ActionRegistryError::Register {
                     source: RegisterActionError::ConflictingWidgetType {
@@ -309,7 +308,7 @@ impl ActionRegistryBuilder {
         }
 
         let mut seen = HashSet::new();
-        for ctx in &bindings {
+        for ctx in bindings {
             if !seen.insert((ctx.mode, ctx.widget_type)) {
                 return Err(ActionRegistryError::Register {
                     source: RegisterActionError::DuplicateWidgetBinding {
@@ -320,6 +319,20 @@ impl ActionRegistryBuilder {
                 });
             }
         }
+
+        Ok(id)
+    }
+
+    pub fn register_widget_action<A>(
+        &mut self,
+        handler: WidgetActionHandler,
+        bindings: Vec<WidgetActionBinding>,
+    ) -> Result<(), ActionRegistryError>
+    where
+        A: KeydoAction,
+        A::Target: WidgetTargetOf,
+    {
+        let id = self.validate_bound_action::<A>(&bindings)?;
 
         let action = RegisteredAction {
             id,
@@ -563,7 +576,9 @@ mod tests {
 
     #[test]
     fn any_mode_binding_allows_keymap_validation() {
-        let handler = WidgetActionHandler(Arc::new(|_, _, _, _| Ok(())));
+        let handler = WidgetActionHandler(Arc::new(|_, _, _, _| {
+            Ok(crate::action::WidgetActionOutcome::Done)
+        }));
         let mut builder = ActionRegistryBuilder::new();
         builder
             .register_widget_action::<TestAction>(

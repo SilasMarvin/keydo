@@ -185,6 +185,12 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     // Match: the bracket under the cursor.
     layer.bind::<EditorNormal>().action::<GotoMatchingBracket>().keys("m m");
 
+    // Find/till char: each claims the keystream, so the next key is the target.
+    layer.bind::<EditorNormal>().action::<FindNextChar>().keys("f");
+    layer.bind::<EditorNormal>().action::<FindPrevChar>().keys("F");
+    layer.bind::<EditorNormal>().action::<FindTillChar>().keys("t");
+    layer.bind::<EditorNormal>().action::<TillPrevChar>().keys("T");
+
     // Movement: pages.
     layer.bind::<EditorNormal>().action::<MoveHalfPageUp>().keys("Ctrl+u");
     layer.bind::<EditorNormal>().action::<MoveHalfPageDown>().keys("Ctrl+d");

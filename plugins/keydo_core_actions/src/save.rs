@@ -1,10 +1,12 @@
 use keydo_core::action::KeydoAction;
+use keydo_core::action::PluginActionOutcome;
+use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
+use keydo_core::action::WidgetActionOutcome;
+use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::ExecutionContext;
-use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::context::PluginExecutionContext;
-use keydo_core::plugin::deps::anyhow;
 use keydo_core::register_action;
 use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::InputContext;
@@ -45,16 +47,16 @@ fn save_buffer(
     _widget_id: WidgetId,
     _payload: &(),
     ctx: &mut InputContext<'_>,
-) -> anyhow::Result<()> {
+) -> WidgetActionResult {
     editor.document.save_buffer(ctx.dispatch().clone());
-    Ok(())
+    Ok(WidgetActionOutcome::Done)
 }
 
-fn save_all(_payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
+fn save_all(_payload: &(), ctx: &mut PluginExecutionContext) -> PluginActionResult {
     let dispatch = ctx.dispatch().clone();
     let buffers = ctx.buffers().values();
     for buffer in buffers {
         save::save_buffer(buffer, dispatch.clone());
     }
-    Ok(())
+    Ok(PluginActionOutcome::Done)
 }

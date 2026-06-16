@@ -9,6 +9,7 @@ use keydo_core::action::ActionId;
 use keydo_core::action::ActionInvocation;
 use keydo_core::action::ActionRegistry;
 use keydo_core::action::ActionRequest;
+use keydo_core::action::WidgetDispatch;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::OpenedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
@@ -33,10 +34,13 @@ use keydo_core::runtime::GlobalRuntime;
 use keydo_core::server::ServerAction;
 use keydo_core::server::ServerSnapshot;
 use keydo_core::term::TerminalEvent;
+use keydo_core::tui::widget::Flow;
 use keydo_core::tui::widget::InputContext;
+use keydo_core::tui::widget::KeyClaim;
 use keydo_core::tui::widget::RenderContext;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::document::gutter::GlobalGutterRegistry;
+use keydo_core::window::ActiveWidget;
 use keydo_core::window::Window;
 use keydo_core::window::WindowCommandError;
 use keydo_core::window::WindowEventDispatchError;
@@ -225,6 +229,11 @@ pub struct WindowState {
     pub pending_keys: PendingKeys,
     pub client: KeydoClientClient,
     pub last_buffer: Option<ratatui::buffer::Buffer>,
+    /// A handler that has claimed the keystream (installed by an action that
+    /// returned [`keydo_core::action::WidgetActionOutcome::ClaimKeys`]). While
+    /// present, every key is routed straight to it, bypassing the keymap, until
+    /// it returns [`Flow::Done`].
+    pub active_claim: Option<KeyClaim>,
 }
 
 pub struct ServerRunner {
@@ -395,7 +404,13 @@ impl ServerRunner {
 
         self.windows.insert(
             window_id,
-            WindowState { window, pending_keys: PendingKeys::default(), client, last_buffer: None },
+            WindowState {
+                window,
+                pending_keys: PendingKeys::default(),
+                client,
+                last_buffer: None,
+                active_claim: None,
+            },
         );
         self.dispatch_bus(window_id).dispatch_event::<WindowOpened>(window_id);
 
@@ -456,41 +471,6 @@ impl ServerRunner {
                     &dispatch,
                 )?;
             }
-            DispatchMessage::Keybind { invocation, pending_keys } => {
-                tracing::info!("Dispatching keybind for window {window_id}: {invocation:?}");
-                match invocation {
-                    BindingInvocation::Action(invocation) => {
-                        self.run_action_invocation(
-                            window_id,
-                            &invocation,
-                            pending_keys,
-                            &dispatch,
-                        )?;
-                    }
-                    BindingInvocation::Inline(handler) => {
-                        let window_state = self
-                            .windows
-                            .get_mut(&window_id)
-                            .context(UnknownWindowSnafu { window_id })?;
-                        let snapshot = WindowSnapshot::new(&window_state.window, pending_keys);
-                        let workspace_snapshot =
-                            self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
-                        let mut keybind_ctx = KeybindExecutionContext::new(
-                            &mut window_state.window,
-                            Arc::clone(&self.buffers),
-                            Arc::clone(&self.config),
-                            Arc::clone(&self.runtime),
-                            dispatch.clone(),
-                            self.actions.as_ref(),
-                            self.server_snapshot.clone(),
-                            Arc::clone(&self.keymaps),
-                            snapshot,
-                            workspace_snapshot,
-                        );
-                        handler(&mut keybind_ctx).context(InlineKeybindingSnafu)?;
-                    }
-                }
-            }
             DispatchMessage::ServerAction(server_action) => {
                 tracing::info!(
                     "Dispatching server action for window {window_id}: {server_action:?}"
@@ -528,7 +508,7 @@ impl ServerRunner {
                 self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
             window_state.window.width = width;
             window_state.window.height = height;
-            dispatch.dispatch_event::<TerminalEvent>(term_event);
+            self.process_event(window_id, &Event::new::<TerminalEvent>(term_event), &dispatch)?;
             return Ok(());
         }
 
@@ -537,32 +517,88 @@ impl ServerRunner {
             _ => None,
         };
 
-        if let Some(chord) = chord {
+        let Some(chord) = chord else {
+            self.process_event(window_id, &Event::new::<TerminalEvent>(term_event), &dispatch)?;
+            return Ok(());
+        };
+
+        // A handler that has claimed the keystream gets every key directly,
+        // before the keymap sees it. Routed here (synchronously) so its verdict
+        // resolves before the next key is interpreted.
+        if self.windows.get(&window_id).is_some_and(|w| w.active_claim.is_some()) {
+            self.run_active_claim(window_id, chord, &dispatch)?;
+            return Ok(());
+        }
+
+        let outcomes = {
             let window_state =
                 self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
-
             let active = window_state.window.focused_widget();
             let mode = active.mode;
             let counts = mode.counts();
             let trie = self.keymaps.build_trie_for_mode(active.widget_type, &mode);
+            window_state.pending_keys.on_key(chord, term_event, &trie, mode, counts)
+        };
 
-            // Replays and keybinds all go through the bus so they are
-            // processed in exactly the order the state machine resolved them.
-            for outcome in window_state.pending_keys.on_key(chord, term_event, &trie, mode, counts)
-            {
-                match outcome {
-                    KeyOutcome::Replay(event) => dispatch.dispatch_event::<TerminalEvent>(event),
-                    KeyOutcome::Invoke { invocation, pending_keys } => {
-                        dispatch.dispatch_keybind(invocation, pending_keys);
-                    }
+        // Every effect derived from this key — keybind invokes and raw replays —
+        // runs synchronously, in exactly the order the state machine resolved
+        // them, so it lands before the next key is interpreted. Per outcome we
+        // log-and-continue on failure rather than `?`-propagating: a single
+        // failed outcome must not swallow the remaining outcomes from the same
+        // `on_key` result (e.g. a failed invoke followed by a trailing replay).
+        for outcome in outcomes {
+            let result = match outcome {
+                KeyOutcome::Replay(event) => {
+                    self.process_event(window_id, &Event::new::<TerminalEvent>(event), &dispatch)
                 }
+                KeyOutcome::Invoke { invocation, pending_keys } => {
+                    self.run_keybind(window_id, invocation, pending_keys, &dispatch)
+                }
+            };
+            if let Err(err) = result {
+                tracing::error!("Input outcome failed for window {window_id}: {err}");
             }
-
-            return Ok(());
         }
 
-        dispatch.dispatch_event::<TerminalEvent>(term_event);
         Ok(())
+    }
+
+    /// Run a resolved keybinding synchronously: an [`BindingInvocation::Action`]
+    /// via [`Self::run_action_invocation`], or an [`BindingInvocation::Inline`]
+    /// handler via a [`KeybindExecutionContext`]. Called from `handle_term` so
+    /// every key-derived effect runs in input order before the next key.
+    fn run_keybind(
+        &mut self,
+        window_id: WindowId,
+        invocation: BindingInvocation,
+        pending_keys: PendingKeysSnapshot,
+        dispatch: &DispatchBus,
+    ) -> Result<(), RunnerError> {
+        match invocation {
+            BindingInvocation::Action(invocation) => {
+                self.run_action_invocation(window_id, &invocation, pending_keys, dispatch)
+            }
+            BindingInvocation::Inline(handler) => {
+                let window_state =
+                    self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
+                let snapshot = WindowSnapshot::new(&window_state.window, pending_keys);
+                let workspace_snapshot =
+                    self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
+                let mut keybind_ctx = KeybindExecutionContext::new(
+                    &mut window_state.window,
+                    Arc::clone(&self.buffers),
+                    Arc::clone(&self.config),
+                    Arc::clone(&self.runtime),
+                    dispatch.clone(),
+                    self.actions.as_ref(),
+                    self.server_snapshot.clone(),
+                    Arc::clone(&self.keymaps),
+                    snapshot,
+                    workspace_snapshot,
+                );
+                handler(&mut keybind_ctx).context(InlineKeybindingSnafu)
+            }
+        }
     }
 
     fn process_event(
@@ -644,6 +680,18 @@ impl ServerRunner {
         self.workspace_cache.update_for_buffer_id(&self.buffers, *buffer_id);
     }
 
+    /// Resolve which widget an action targets from its dispatch strategy.
+    fn resolve_dispatch_target(window: &Window, dispatch: WidgetDispatch) -> ActiveWidget {
+        match dispatch {
+            WidgetDispatch::Focused => window.focused_widget(),
+            WidgetDispatch::Main => {
+                let id = window.main_focus_id();
+                window.active_widget(id)
+            }
+            WidgetDispatch::FocusStackMostRecent => window.focus_stack_most_recent(),
+        }
+    }
+
     fn dispatch_invocation(
         &mut self,
         window_id: WindowId,
@@ -692,44 +740,60 @@ impl ServerRunner {
                 let snapshot = WindowSnapshot::new(&window_state.window, pending_keys.clone());
                 let workspace_snapshot =
                     self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
-                let mut plugin_ctx = PluginExecutionContext::new(
-                    &mut window_state.window,
-                    self.buffers.clone(),
-                    Arc::clone(&self.config),
-                    Arc::clone(&self.runtime),
-                    dispatch.clone(),
-                    self.actions.as_ref(),
-                    Arc::clone(&self.keymaps),
-                    self.server_snapshot.clone(),
-                    snapshot,
-                    workspace_snapshot,
-                );
 
-                for plugin in self.plugins.iter_mut() {
-                    match plugin.handle_action(
-                        &invocation.action,
-                        payload.as_ref(),
-                        &mut plugin_ctx,
-                    ) {
-                        Ok(true) => return Ok(()),
-                        Ok(false) => {}
-                        Err(err) => match err {
-                            PluginDispatchError::ActionHandlerFailed { source, .. } => {
-                                return Err(RunnerError::PluginAction {
-                                    action: invocation.action,
-                                    source,
-                                    location: location!(),
-                                });
+                // The first plugin to handle the action wins; capture its outcome
+                // and break so `plugin_ctx`'s borrow of `window_state.window` ends.
+                let mut handled: Option<keydo_core::action::PluginActionOutcome> = None;
+                {
+                    let mut plugin_ctx = PluginExecutionContext::new(
+                        &mut window_state.window,
+                        self.buffers.clone(),
+                        Arc::clone(&self.config),
+                        Arc::clone(&self.runtime),
+                        dispatch.clone(),
+                        self.actions.as_ref(),
+                        Arc::clone(&self.keymaps),
+                        self.server_snapshot.clone(),
+                        snapshot,
+                        workspace_snapshot,
+                    );
+
+                    for plugin in self.plugins.iter_mut() {
+                        match plugin.handle_action(
+                            &invocation.action,
+                            payload.as_ref(),
+                            &mut plugin_ctx,
+                        ) {
+                            Ok(Some(outcome)) => {
+                                handled = Some(outcome);
+                                break;
                             }
-                            _ => {
-                                tracing::error!("Plugin action dispatch failed: {err}");
-                                return Err(RunnerError::PluginDispatch {
-                                    source: err,
-                                    location: location!(),
-                                });
-                            }
-                        },
+                            Ok(None) => {}
+                            Err(err) => match err {
+                                PluginDispatchError::ActionHandlerFailed { source, .. } => {
+                                    return Err(RunnerError::PluginAction {
+                                        action: invocation.action,
+                                        source,
+                                        location: location!(),
+                                    });
+                                }
+                                _ => {
+                                    tracing::error!("Plugin action dispatch failed: {err}");
+                                    return Err(RunnerError::PluginDispatch {
+                                        source: err,
+                                        location: location!(),
+                                    });
+                                }
+                            },
+                        }
                     }
+                }
+
+                // A plugin outcome carries no widget claim, so there is nothing
+                // to apply today. The exhaustive match (no `_` arm) forces this
+                // to be revisited when a new `PluginActionOutcome` variant lands.
+                match handled {
+                    None | Some(keydo_core::action::PluginActionOutcome::Done) => {}
                 }
 
                 Ok(())
@@ -738,18 +802,7 @@ impl ServerRunner {
                 let widget_dispatch = invocation
                     .dispatch
                     .context(MissingDispatchSnafu { action: invocation.action })?;
-                let target = match widget_dispatch {
-                    keydo_core::action::WidgetDispatch::Focused => {
-                        window_state.window.focused_widget()
-                    }
-                    keydo_core::action::WidgetDispatch::Main => {
-                        let id = window_state.window.main_focus_id();
-                        window_state.window.active_widget(id)
-                    }
-                    keydo_core::action::WidgetDispatch::FocusStackMostRecent => {
-                        window_state.window.focus_stack_most_recent()
-                    }
-                };
+                let target = Self::resolve_dispatch_target(&window_state.window, widget_dispatch);
 
                 ensure!(
                     bindings.iter().any(|ctx| {
@@ -787,7 +840,7 @@ impl ServerRunner {
                     },
                 )?;
 
-                (handler)(
+                let outcome = (handler)(
                     entry.widget_mut(),
                     target.id.widget_id(),
                     payload.as_ref(),
@@ -800,9 +853,86 @@ impl ServerRunner {
                     .apply_commands(&mut commands, &self.buffers, self.config.as_ref(), dispatch)
                     .context(WindowCommandsSnafu)?;
 
+                Self::apply_action_outcome(window_state, outcome);
+
                 Ok(())
             }
         }
+    }
+
+    /// Apply a [`WidgetActionOutcome`] returned by a widget handler. The only
+    /// follow-up is installing a keystream claim. The claim is sound: every
+    /// key-derived effect runs synchronously in `handle_term`, so it always
+    /// lands before the next key. (Plugin handlers return a separate
+    /// [`keydo_core::action::PluginActionOutcome`], which cannot claim keys.)
+    fn apply_action_outcome(
+        window_state: &mut WindowState,
+        outcome: keydo_core::action::WidgetActionOutcome,
+    ) {
+        match outcome {
+            keydo_core::action::WidgetActionOutcome::Done => {}
+            keydo_core::action::WidgetActionOutcome::ClaimKeys(claim) => {
+                window_state.active_claim = Some(claim);
+            }
+        }
+    }
+
+    /// Hand one key to the window's active keystream claim. Mirrors the widget
+    /// arm of [`Self::dispatch_invocation`]: resolves the focused widget, builds
+    /// a fresh [`InputContext`], and runs the claim against `&mut` that widget —
+    /// the claim mutates it directly, synchronously, in input order (exactly
+    /// like an ordinary keybind invoke). The claim is kept only if it returns
+    /// [`Flow::Continue`]; [`Flow::Done`] drops it, returning the keystream to
+    /// the keymap on the next key.
+    fn run_active_claim(
+        &mut self,
+        window_id: WindowId,
+        chord: KeyChord,
+        dispatch: &DispatchBus,
+    ) -> Result<(), RunnerError> {
+        let window_state =
+            self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
+        let Some(mut claim) = window_state.active_claim.take() else { return Ok(()) };
+
+        let target = window_state.window.focused_widget();
+        let snapshot =
+            WindowSnapshot::new(&window_state.window, window_state.pending_keys.snapshot());
+        let mut commands = Vec::new();
+        let workspace_snapshot = self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
+        let mut ctx = InputContext::new(
+            self.buffers.clone(),
+            snapshot,
+            &mut commands,
+            Arc::clone(&self.config),
+            Arc::clone(&self.runtime),
+            dispatch.clone(),
+            self.actions.as_ref(),
+            self.server_snapshot.clone(),
+            workspace_snapshot,
+            Arc::clone(&self.keymaps),
+        );
+
+        let Some(mut entry) = window_state.window.get_focus_entry_mut(target.id) else {
+            tracing::warn!(
+                window_id,
+                widget_id = target.id.widget_id(),
+                "active claim dropped: focused widget vanished before the next key"
+            );
+            return Ok(());
+        };
+
+        let flow = claim(entry.widget_mut(), target.id.widget_id(), &mut ctx, chord);
+
+        window_state
+            .window
+            .apply_commands(&mut commands, &self.buffers, self.config.as_ref(), dispatch)
+            .context(WindowCommandsSnafu)?;
+
+        if flow == Flow::Continue {
+            window_state.active_claim = Some(claim);
+        }
+
+        Ok(())
     }
 
     fn dispatch_bus(&self, window_id: WindowId) -> DispatchBus {

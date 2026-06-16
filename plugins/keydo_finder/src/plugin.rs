@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
 use ignore::WalkBuilder;
+use keydo_core::action::PluginActionOutcome;
+use keydo_core::action::PluginActionResult;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::context::ExecutionContext;
@@ -34,17 +36,17 @@ impl FinderPlugin {
         Self
     }
 
-    pub fn open(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
+    pub fn open(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginActionResult {
         let mut command = std::process::Command::new("kdc");
         command.arg("--action");
         command.arg("keydo_finder.show");
         command.add_server_arg(ctx);
         command.add_origin_window_arg(ctx);
         command.run_in_pane(ctx, LaunchMode::Float)?;
-        Ok(())
+        Ok(PluginActionOutcome::Done)
     }
 
-    pub fn show(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
+    pub fn show(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginActionResult {
         let dispatch = ctx.dispatch().clone();
         let root = ctx.workspace().active_root().clone();
 
@@ -80,7 +82,7 @@ impl FinderPlugin {
             .target_focus(widget_handle)
             .call(FinderPickerWidget::on_refresh);
 
-        Ok(())
+        Ok(PluginActionOutcome::Done)
     }
 }
 
