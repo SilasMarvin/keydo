@@ -200,10 +200,10 @@ impl Document {
                 );
         }
 
-        let view_pos = self.state.view_position;
+        let prev_view_pos = self.state.view_position;
 
         self.state.view_position = updated_view_position(
-            view_pos,
+            prev_view_pos,
             cursor,
             doc,
             text_area,
@@ -211,6 +211,9 @@ impl Document {
             &annotations,
             scrolloff,
         );
+
+        // Use the freshly-updated view position for everything below
+        let view_pos = self.state.view_position;
 
         let syntax_highlighter =
             buffer_guard.language.as_ref().and_then(|state| state.syntax.as_ref()).map(|syntax| {
