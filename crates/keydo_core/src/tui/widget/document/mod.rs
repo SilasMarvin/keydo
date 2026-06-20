@@ -6,7 +6,6 @@ use ratatui::buffer::Buffer as TuiBuffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ropey::RopeSlice;
-use tree_house::highlighter::HighlightEvent;
 
 use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
@@ -15,6 +14,7 @@ use crate::position::softwrapped_dimensions;
 use crate::position::visual_offset_from_anchor;
 use crate::position::visual_offset_from_block;
 use crate::selection::Selection;
+use crate::syntax::HighlightEvent;
 use crate::syntax::Highlighter;
 use crate::theme::Theme;
 use crate::tui::widget::RenderContext;

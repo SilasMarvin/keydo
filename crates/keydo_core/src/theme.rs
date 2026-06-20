@@ -18,9 +18,9 @@ use snafu::Snafu;
 use toml::Value;
 use toml::map::Map;
 use tracing::warn;
-use tree_house::highlighter::Highlight;
 
 use crate::config::GlobalConfig;
+use crate::syntax::Highlight;
 
 pub static DEFAULT_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
     let bytes = include_bytes!("../../../runtime/themes/default.toml");

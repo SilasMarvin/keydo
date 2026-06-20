@@ -6,10 +6,9 @@ use std::ops::Range;
 use std::ops::{self};
 use std::ptr::NonNull;
 
-use tree_house::highlighter::Highlight;
-
 use crate::Tendril;
 use crate::position::Position;
+use crate::syntax::Highlight;
 use crate::tui::widget::document::formatter::FormattedGrapheme;
 
 /// An inline annotation is continuous text shown

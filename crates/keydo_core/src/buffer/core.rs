@@ -15,13 +15,13 @@ use ropey::RopeBuilder;
 use snafu::ResultExt;
 use snafu::Snafu;
 use snafu::location;
-use tree_house::Language;
 use url::Url;
 
 use super::BufferId;
 use crate::line_ending::LineEnding;
 use crate::line_ending::NATIVE_LINE_ENDING;
 use crate::line_ending::auto_detect_line_ending;
+use crate::syntax::Language;
 use crate::syntax::Loader;
 use crate::syntax::Syntax;
 use crate::syntax::config::LanguageConfiguration;
