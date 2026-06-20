@@ -158,28 +158,28 @@ impl Editor {
         });
     }
 
-    /// `f`: move every cursor to the `count`th next occurrence of `ch`.
+    /// Move every cursor to the `count`th next occurrence of `ch`, landing on it.
     pub fn find_next_char(&mut self, ch: char, count: u16, behaviour: Movement) {
         self.transform_selection(|doc, range| {
             movement::find_next_char(doc, range, ch, count as usize, behaviour)
         });
     }
 
-    /// `F`: move every cursor to the `count`th previous occurrence of `ch`.
+    /// Move every cursor to the `count`th previous occurrence of `ch`, landing on it.
     pub fn find_prev_char(&mut self, ch: char, count: u16, behaviour: Movement) {
         self.transform_selection(|doc, range| {
             movement::find_prev_char(doc, range, ch, count as usize, behaviour)
         });
     }
 
-    /// `t`: move every cursor to just before the `count`th next `ch`.
+    /// Move every cursor to just before the `count`th next occurrence of `ch`.
     pub fn find_till_char(&mut self, ch: char, count: u16, behaviour: Movement) {
         self.transform_selection(|doc, range| {
             movement::find_till_char(doc, range, ch, count as usize, behaviour)
         });
     }
 
-    /// `T`: move every cursor to just after the `count`th previous `ch`.
+    /// Move every cursor to just after the `count`th previous occurrence of `ch`.
     pub fn till_prev_char(&mut self, ch: char, count: u16, behaviour: Movement) {
         self.transform_selection(|doc, range| {
             movement::till_prev_char(doc, range, ch, count as usize, behaviour)

@@ -13,6 +13,11 @@ pub const VERSION_AND_GIT_HASH: &str = match option_env!("KEYDO_VERSION_AND_GIT_
     None => "dev",
 };
 
+/// Absolute path to the `runtime/` directory in the keydo source tree this binary
+/// was built from, baked in at build time (see `build.rs`). `None` when the build
+/// could not locate it (e.g. a vendored source tree without `runtime/`).
+pub const SOURCE_RUNTIME_DIR: Option<&str> = option_env!("KEYDO_SOURCE_RUNTIME");
+
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]
 pub enum KeydoLoaderError {
@@ -118,6 +123,16 @@ fn find_runtime_file(rel_path: &Path) -> Option<PathBuf> {
         let path = rt_dir.join(rel_path);
         if path.exists() { Some(path) } else { None }
     })
+}
+
+/// Resolve a runtime-relative path to the first existing file across the
+/// runtime directories, or `None` if it exists in none of them.
+///
+/// Unlike [`runtime_file`], this never invents a fallback path, so it is the
+/// honest way to ask "is this runtime asset actually reachable?" (e.g. health
+/// checks).
+pub fn find_existing_runtime_file(rel_path: impl AsRef<Path>) -> Option<PathBuf> {
+    find_runtime_file(rel_path.as_ref())
 }
 
 /// Find file with path relative to runtime directory

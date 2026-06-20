@@ -77,9 +77,16 @@ pub fn widget_claim<W: Focusable>(
     + Send
     + 'static,
 ) -> KeyClaim {
-    Box::new(move |widget, _id, ctx, chord| match widget.as_any_mut().downcast_mut::<W>() {
+    Box::new(move |widget, id, ctx, chord| match widget.as_any_mut().downcast_mut::<W>() {
         Some(w) => f(w, ctx, chord),
-        None => Flow::Done,
+        None => {
+            tracing::debug!(
+                widget_id = id,
+                expected = std::any::type_name::<W>(),
+                "key claim released: focus moved to a different widget type before the next key"
+            );
+            Flow::Done
+        }
     })
 }
 

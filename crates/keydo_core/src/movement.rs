@@ -427,7 +427,7 @@ fn find_char(
     base.put_cursor(slice, pos, true)
 }
 
-/// `f`: move to the `n`th next occurrence of `ch`, landing on it.
+/// Move to the `n`th next occurrence of `ch`, landing on it.
 pub fn find_next_char(
     slice: RopeSlice,
     range: Range,
@@ -438,7 +438,7 @@ pub fn find_next_char(
     find_char(slice, range, ch, n, true, Direction::Forward, behaviour)
 }
 
-/// `F`: move to the `n`th previous occurrence of `ch`, landing on it.
+/// Move to the `n`th previous occurrence of `ch`, landing on it.
 pub fn find_prev_char(
     slice: RopeSlice,
     range: Range,
@@ -449,7 +449,7 @@ pub fn find_prev_char(
     find_char(slice, range, ch, n, true, Direction::Backward, behaviour)
 }
 
-/// `t`: move to just before the `n`th next occurrence of `ch`.
+/// Move to just before the `n`th next occurrence of `ch`.
 pub fn find_till_char(
     slice: RopeSlice,
     range: Range,
@@ -460,7 +460,7 @@ pub fn find_till_char(
     find_char(slice, range, ch, n, false, Direction::Forward, behaviour)
 }
 
-/// `T`: move to just after the `n`th previous occurrence of `ch`.
+/// Move to just after the `n`th previous occurrence of `ch`.
 pub fn till_prev_char(
     slice: RopeSlice,
     range: Range,

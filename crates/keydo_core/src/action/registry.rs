@@ -269,13 +269,14 @@ impl ActionRegistryBuilder {
         Ok(())
     }
 
-    /// Validate a widget action's bindings and reserve its id.
-    fn validate_bound_action<A>(
-        &self,
-        bindings: &[WidgetActionBinding],
-    ) -> Result<ActionId, ActionRegistryError>
+    pub fn register_widget_action<A>(
+        &mut self,
+        handler: WidgetActionHandler,
+        bindings: Vec<WidgetActionBinding>,
+    ) -> Result<(), ActionRegistryError>
     where
         A: KeydoAction,
+        A::Target: WidgetTargetOf,
     {
         let id = ActionId::new(A::ID);
         if self.actions.contains_key(&id) {
@@ -296,7 +297,7 @@ impl ActionRegistryBuilder {
         }
 
         let widget_type = bindings[0].widget_type;
-        for ctx in bindings {
+        for ctx in &bindings {
             if ctx.widget_type != widget_type {
                 return Err(ActionRegistryError::Register {
                     source: RegisterActionError::ConflictingWidgetType {
@@ -308,7 +309,7 @@ impl ActionRegistryBuilder {
         }
 
         let mut seen = HashSet::new();
-        for ctx in bindings {
+        for ctx in &bindings {
             if !seen.insert((ctx.mode, ctx.widget_type)) {
                 return Err(ActionRegistryError::Register {
                     source: RegisterActionError::DuplicateWidgetBinding {
@@ -319,20 +320,6 @@ impl ActionRegistryBuilder {
                 });
             }
         }
-
-        Ok(id)
-    }
-
-    pub fn register_widget_action<A>(
-        &mut self,
-        handler: WidgetActionHandler,
-        bindings: Vec<WidgetActionBinding>,
-    ) -> Result<(), ActionRegistryError>
-    where
-        A: KeydoAction,
-        A::Target: WidgetTargetOf,
-    {
-        let id = self.validate_bound_action::<A>(&bindings)?;
 
         let action = RegisteredAction {
             id,

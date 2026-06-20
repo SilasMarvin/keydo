@@ -35,26 +35,10 @@ pub use crate::register_widget_action_in;
 use crate::tui::widget::KeyClaim;
 
 /// What a successful **widget** action handler tells the runner to do next.
-///
-/// Most actions just perform their effect and are finished — they return
-/// [`WidgetActionOutcome::Done`]. A widget action can instead claim the
-/// keystream so that subsequent keys are routed to its handler (`f`/`t`) before
-/// the keymap sees them, by returning [`WidgetActionOutcome::ClaimKeys`]. The
-/// runner installs the claim after the action's own effects are applied.
-///
-/// Claiming is sound because every effect derived from a key press — including
-/// a keybind invoke that returns `ClaimKeys` — runs synchronously, in input
-/// order, inside `handle_term`, so the claim lands before the next key is
-/// interpreted against the keymap.
-///
-/// Plugin actions use a separate [`PluginActionOutcome`]: a [`KeyClaim`] is a
-/// *widget* claim (it mutates the focused widget), so it is intentionally
-/// inexpressible from the plugin path.
 pub enum WidgetActionOutcome {
     /// The handler finished; nothing more to do.
     Done,
     /// Claim the keystream with this handler until it returns
-    /// [`crate::tui::widget::Flow::Done`].
     ClaimKeys(KeyClaim),
 }
 
@@ -62,20 +46,12 @@ pub enum WidgetActionOutcome {
 pub type WidgetActionResult = anyhow::Result<WidgetActionOutcome>;
 
 /// What a successful **plugin** action handler tells the runner to do next.
-///
-/// Plugin actions have no widget to claim, so unlike [`WidgetActionOutcome`]
-/// this carries no `ClaimKeys`. Today the only outcome is `Done`; new plugin
-/// capabilities are added here as variants (a future plugin keystream claim
-/// would be a `ClaimKeys` carrying a *plugin* claim, never the widget
-/// [`KeyClaim`]).
 pub enum PluginActionOutcome {
     /// The handler finished; nothing more to do.
     Done,
 }
 
 /// Result of a plugin action handler: a [`PluginActionOutcome`] on success.
-/// Contrast [`crate::plugin::PluginResult`] (`Result<()>`), still used by event
-/// handlers, which produce no outcome.
 pub type PluginActionResult = anyhow::Result<PluginActionOutcome>;
 
 mod invocation;
@@ -165,8 +141,6 @@ pub type ActionParamsDecoder =
     fn(serde_json::Value) -> Result<ParamsSource, crate::action::metadata::ActionParamsError>;
 
 // Metadata for actions is provided via associated constants to keep registration boilerplate small.
-//
-// TODO: Make everything here not-optional besides maybe payload?
 pub trait KeydoAction: Send + Sync + 'static {
     const ID: &'static str;
     const TITLE: &'static str;

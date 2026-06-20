@@ -229,10 +229,6 @@ pub struct WindowState {
     pub pending_keys: PendingKeys,
     pub client: KeydoClientClient,
     pub last_buffer: Option<ratatui::buffer::Buffer>,
-    /// A handler that has claimed the keystream (installed by an action that
-    /// returned [`keydo_core::action::WidgetActionOutcome::ClaimKeys`]). While
-    /// present, every key is routed straight to it, bypassing the keymap, until
-    /// it returns [`Flow::Done`].
     pub active_claim: Option<KeyClaim>,
 }
 
@@ -522,9 +518,6 @@ impl ServerRunner {
             return Ok(());
         };
 
-        // A handler that has claimed the keystream gets every key directly,
-        // before the keymap sees it. Routed here (synchronously) so its verdict
-        // resolves before the next key is interpreted.
         if self.windows.get(&window_id).is_some_and(|w| w.active_claim.is_some()) {
             self.run_active_claim(window_id, chord, &dispatch)?;
             return Ok(());
@@ -540,12 +533,6 @@ impl ServerRunner {
             window_state.pending_keys.on_key(chord, term_event, &trie, mode, counts)
         };
 
-        // Every effect derived from this key — keybind invokes and raw replays —
-        // runs synchronously, in exactly the order the state machine resolved
-        // them, so it lands before the next key is interpreted. Per outcome we
-        // log-and-continue on failure rather than `?`-propagating: a single
-        // failed outcome must not swallow the remaining outcomes from the same
-        // `on_key` result (e.g. a failed invoke followed by a trailing replay).
         for outcome in outcomes {
             let result = match outcome {
                 KeyOutcome::Replay(event) => {
@@ -563,10 +550,6 @@ impl ServerRunner {
         Ok(())
     }
 
-    /// Run a resolved keybinding synchronously: an [`BindingInvocation::Action`]
-    /// via [`Self::run_action_invocation`], or an [`BindingInvocation::Inline`]
-    /// handler via a [`KeybindExecutionContext`]. Called from `handle_term` so
-    /// every key-derived effect runs in input order before the next key.
     fn run_keybind(
         &mut self,
         window_id: WindowId,
@@ -860,11 +843,6 @@ impl ServerRunner {
         }
     }
 
-    /// Apply a [`WidgetActionOutcome`] returned by a widget handler. The only
-    /// follow-up is installing a keystream claim. The claim is sound: every
-    /// key-derived effect runs synchronously in `handle_term`, so it always
-    /// lands before the next key. (Plugin handlers return a separate
-    /// [`keydo_core::action::PluginActionOutcome`], which cannot claim keys.)
     fn apply_action_outcome(
         window_state: &mut WindowState,
         outcome: keydo_core::action::WidgetActionOutcome,
@@ -877,13 +855,6 @@ impl ServerRunner {
         }
     }
 
-    /// Hand one key to the window's active keystream claim. Mirrors the widget
-    /// arm of [`Self::dispatch_invocation`]: resolves the focused widget, builds
-    /// a fresh [`InputContext`], and runs the claim against `&mut` that widget —
-    /// the claim mutates it directly, synchronously, in input order (exactly
-    /// like an ordinary keybind invoke). The claim is kept only if it returns
-    /// [`Flow::Continue`]; [`Flow::Done`] drops it, returning the keystream to
-    /// the keymap on the next key.
     fn run_active_claim(
         &mut self,
         window_id: WindowId,
