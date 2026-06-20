@@ -280,6 +280,19 @@ impl Document {
         let cursor_doc_line = doc.char_to_line(cursor_char.min(doc.len_chars()));
         let mut selection_cursor = SelectionCursor::new(self.selection.line_ranges(doc).collect());
 
+        // Selection background styling. `ui.selection.primary` falls back to `ui.selection`.
+        let selection_style = theme.try_get("ui.selection");
+        let primary_selection_style = theme.try_get("ui.selection.primary").or(selection_style);
+        let primary_idx = self.selection.primary_index();
+        let mut selection_style_cursor = SelectionStyleCursor::new(
+            self.selection
+                .ranges()
+                .iter()
+                .enumerate()
+                .map(|(i, range)| (range.from(), range.to(), i == primary_idx))
+                .collect(),
+        );
+
         // TODO: Move this decorations manager. There should be some apply decorations or add
         // decorations option to widgets maybe? Or plugins? I'm not really sure but basically we
         // want some way to let plugins add decorations
@@ -397,10 +410,12 @@ impl Document {
                 }
                 GraphemeStyle { syntax_style: style, overlay_style: Style::default() }
             } else {
-                GraphemeStyle {
-                    syntax_style: syntax_highlighter.style,
-                    overlay_style: Style::default(),
-                }
+                let overlay_style = match selection_style_cursor.style_for(grapheme.char_idx) {
+                    Some(true) => primary_selection_style.unwrap_or_default(),
+                    Some(false) => selection_style.unwrap_or_default(),
+                    None => Style::default(),
+                };
+                GraphemeStyle { syntax_style: syntax_highlighter.style, overlay_style }
             };
 
             decorations.decorate_grapheme(&mut text_renderer, &grapheme);
@@ -518,6 +533,35 @@ impl SelectionCursor {
             self.idx += 1;
         }
         self.ranges.get(self.idx).is_some_and(|(start, end)| doc_line >= *start && doc_line < *end)
+    }
+}
+
+/// Advances through a selection's normalized (sorted, non-overlapping) char ranges to style
+/// selected graphemes. Like [`SelectionCursor`] but over character positions rather than lines,
+/// and it reports whether the matched range is the primary one so callers can style it distinctly.
+struct SelectionStyleCursor {
+    /// `(from, to, is_primary)` per range, exclusive on `to`. Empty (point) ranges never match.
+    ranges: Vec<(usize, usize, bool)>,
+    idx: usize,
+}
+
+impl SelectionStyleCursor {
+    fn new(ranges: Vec<(usize, usize, bool)>) -> Self {
+        Self { ranges, idx: 0 }
+    }
+
+    /// Returns `Some(is_primary)` if `char_idx` falls within a selection range. Assumes
+    /// `char_idx` is non-decreasing across calls (as graphemes are rendered front to back).
+    fn style_for(&mut self, char_idx: usize) -> Option<bool> {
+        while let Some(&(_, to, _)) = self.ranges.get(self.idx) {
+            if char_idx < to {
+                break;
+            }
+            self.idx += 1;
+        }
+        self.ranges.get(self.idx).and_then(|&(from, to, is_primary)| {
+            (char_idx >= from && char_idx < to).then_some(is_primary)
+        })
     }
 }
 
