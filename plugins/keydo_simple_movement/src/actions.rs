@@ -44,7 +44,7 @@ pub fn move_line_down(
     _widget_id: WidgetId,
     payload: &ParsedActionParams<MoveLineDownPayload>,
     _ctx: &mut InputContext<'_>,
-) -> WidgetActionResult {
+) -> WidgetActionResult<Editor> {
     editor.move_line_down(payload.params.count, Movement::Move);
     Ok(WidgetActionOutcome::Done)
 }
@@ -79,7 +79,7 @@ pub fn move_line_up(
     _widget_id: WidgetId,
     payload: &ParsedActionParams<MoveLineUpPayload>,
     _ctx: &mut InputContext<'_>,
-) -> WidgetActionResult {
+) -> WidgetActionResult<Editor> {
     editor.move_line_up(payload.params.count, Movement::Move);
     Ok(WidgetActionOutcome::Done)
 }
@@ -114,7 +114,7 @@ pub fn move_char_left(
     _widget_id: WidgetId,
     payload: &ParsedActionParams<MoveCharPayload>,
     _ctx: &mut InputContext<'_>,
-) -> WidgetActionResult {
+) -> WidgetActionResult<Editor> {
     editor.move_char_left(payload.params.count, Movement::Move);
     Ok(WidgetActionOutcome::Done)
 }
@@ -137,7 +137,7 @@ pub fn move_char_right(
     _widget_id: WidgetId,
     payload: &ParsedActionParams<MoveCharPayload>,
     _ctx: &mut InputContext<'_>,
-) -> WidgetActionResult {
+) -> WidgetActionResult<Editor> {
     editor.move_char_right(payload.params.count, Movement::Move);
     Ok(WidgetActionOutcome::Done)
 }

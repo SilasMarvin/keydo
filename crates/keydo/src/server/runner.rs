@@ -844,11 +844,11 @@ impl ServerRunner {
 
     fn apply_action_outcome(
         window_state: &mut WindowState,
-        outcome: keydo_core::action::WidgetActionOutcome,
+        outcome: keydo_core::action::ErasedWidgetActionOutcome,
     ) {
         match outcome {
-            keydo_core::action::WidgetActionOutcome::Done => {}
-            keydo_core::action::WidgetActionOutcome::ClaimKeys(claim) => {
+            keydo_core::action::ErasedWidgetActionOutcome::Done => {}
+            keydo_core::action::ErasedWidgetActionOutcome::ClaimKeys(claim) => {
                 window_state.active_claim = Some(claim);
             }
         }

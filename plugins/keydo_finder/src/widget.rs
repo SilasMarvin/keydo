@@ -72,7 +72,7 @@ pub fn open_selected(
     widget_id: WidgetId,
     payload: &ParsedActionParams<OpenFinderSelectionArgs>,
     ctx: &mut InputContext<'_>,
-) -> WidgetActionResult {
+) -> WidgetActionResult<FinderPickerWidget> {
     let origin_window_id = ctx.window().origin().window_id;
 
     if let Some(item) = picker_widget.selected_item() {

@@ -301,7 +301,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         widget_id: WidgetId,
         _: &(),
         ctx: &mut InputContext<'_>,
-    ) -> WidgetActionResult {
+    ) -> WidgetActionResult<Self> {
         if let Some(cb) = self.on_cancel.take() {
             cb(widget_id, ctx)?;
         }
@@ -315,7 +315,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         _: WidgetId,
         _: &(),
         ctx: &mut InputContext<'_>,
-    ) -> WidgetActionResult {
+    ) -> WidgetActionResult<Self> {
         let max = self.matcher.snapshot().matched_item_count();
         if max == 0 {
             return Ok(WidgetActionOutcome::Done);
@@ -330,7 +330,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         _: WidgetId,
         _: &(),
         ctx: &mut InputContext<'_>,
-    ) -> WidgetActionResult {
+    ) -> WidgetActionResult<Self> {
         if self.selected_index > 0 {
             self.selected_index -= 1;
         }

@@ -424,7 +424,7 @@ pub fn open_in_current(
     widget_id: WidgetId,
     _: &(),
     ctx: &mut InputContext<'_>,
-) -> WidgetActionResult {
+) -> WidgetActionResult<PickerWidget<NucleoMatcher<GrepItem>, GrepItem>> {
     if let Some(item) = picker_widget.selected_item() {
         let absolute =
             std::path::absolute(&item.path).context("Failed to resolve absolute path")?;
@@ -451,7 +451,7 @@ pub fn open_in_new_pane(
     widget_id: WidgetId,
     _: &(),
     ctx: &mut InputContext<'_>,
-) -> WidgetActionResult {
+) -> WidgetActionResult<PickerWidget<NucleoMatcher<GrepItem>, GrepItem>> {
     if let Some(item) = picker_widget.selected_item() {
         let mut command = std::process::Command::new("kdc");
         command.add_server_arg(ctx);

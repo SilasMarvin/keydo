@@ -25,7 +25,6 @@ use keydo_core::tui::widget::Flow;
 use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::editor::Editor;
-use keydo_core::tui::widget::widget_claim;
 
 use super::count;
 
@@ -49,16 +48,16 @@ const _: () = {
         _id: WidgetId,
         _params: &(),
         ctx: &mut InputContext<'_>,
-    ) -> WidgetActionResult {
+    ) -> WidgetActionResult<Editor> {
         let count = count(ctx);
-        Ok(WidgetActionOutcome::ClaimKeys(widget_claim::<Editor>(move |editor, _ctx, chord| {
+        Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, _ctx, chord| {
             if let KeyCode::Char(ch) = chord.code
                 && chord.modifiers.is_empty()
             {
                 editor.find_next_char(ch, count, Movement::Move);
             }
             Flow::Done
-        })))
+        }))
     }
     register_widget_action_in!(FindNextChar, *, handler);
 };
@@ -84,16 +83,16 @@ const _: () = {
         _id: WidgetId,
         _params: &(),
         ctx: &mut InputContext<'_>,
-    ) -> WidgetActionResult {
+    ) -> WidgetActionResult<Editor> {
         let count = count(ctx);
-        Ok(WidgetActionOutcome::ClaimKeys(widget_claim::<Editor>(move |editor, _ctx, chord| {
+        Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, _ctx, chord| {
             if let KeyCode::Char(ch) = chord.code
                 && chord.modifiers.is_empty()
             {
                 editor.find_prev_char(ch, count, Movement::Move);
             }
             Flow::Done
-        })))
+        }))
     }
     register_widget_action_in!(FindPrevChar, *, handler);
 };
@@ -119,16 +118,16 @@ const _: () = {
         _id: WidgetId,
         _params: &(),
         ctx: &mut InputContext<'_>,
-    ) -> WidgetActionResult {
+    ) -> WidgetActionResult<Editor> {
         let count = count(ctx);
-        Ok(WidgetActionOutcome::ClaimKeys(widget_claim::<Editor>(move |editor, _ctx, chord| {
+        Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, _ctx, chord| {
             if let KeyCode::Char(ch) = chord.code
                 && chord.modifiers.is_empty()
             {
                 editor.find_till_char(ch, count, Movement::Move);
             }
             Flow::Done
-        })))
+        }))
     }
     register_widget_action_in!(FindTillChar, *, handler);
 };
@@ -154,16 +153,16 @@ const _: () = {
         _id: WidgetId,
         _params: &(),
         ctx: &mut InputContext<'_>,
-    ) -> WidgetActionResult {
+    ) -> WidgetActionResult<Editor> {
         let count = count(ctx);
-        Ok(WidgetActionOutcome::ClaimKeys(widget_claim::<Editor>(move |editor, _ctx, chord| {
+        Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, _ctx, chord| {
             if let KeyCode::Char(ch) = chord.code
                 && chord.modifiers.is_empty()
             {
                 editor.till_prev_char(ch, count, Movement::Move);
             }
             Flow::Done
-        })))
+        }))
     }
     register_widget_action_in!(TillPrevChar, *, handler);
 };

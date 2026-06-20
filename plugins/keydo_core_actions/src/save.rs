@@ -47,7 +47,7 @@ fn save_buffer(
     _widget_id: WidgetId,
     _payload: &(),
     ctx: &mut InputContext<'_>,
-) -> WidgetActionResult {
+) -> WidgetActionResult<Editor> {
     editor.document.save_buffer(ctx.dispatch().clone());
     Ok(WidgetActionOutcome::Done)
 }

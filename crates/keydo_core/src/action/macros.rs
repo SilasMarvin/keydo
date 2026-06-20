@@ -45,7 +45,12 @@ macro_rules! register_widget_action_in {
                                         <$action as $crate::action::KeydoAction>::ID
                                     ));
                                 };
-                                $handler(widget, widget_id, payload, ctx)
+                                // Pin the handler's outcome to the action's target widget so a
+                                // mismatched return type is a compile error, then erase for the runner.
+                                let outcome: $crate::action::WidgetActionOutcome<
+                                    <<$action as $crate::action::KeydoAction>::Target as $crate::action::WidgetTargetOf>::Widget,
+                                > = $handler(widget, widget_id, payload, ctx)?;
+                                Ok(outcome.erase())
                             },
                         ));
 
@@ -103,7 +108,12 @@ macro_rules! register_widget_action_in {
                                         <$action as $crate::action::KeydoAction>::ID
                                     ));
                                 };
-                                $handler(widget, widget_id, payload, ctx)
+                                // Pin the handler's outcome to the action's target widget so a
+                                // mismatched return type is a compile error, then erase for the runner.
+                                let outcome: $crate::action::WidgetActionOutcome<
+                                    <<$action as $crate::action::KeydoAction>::Target as $crate::action::WidgetTargetOf>::Widget,
+                                > = $handler(widget, widget_id, payload, ctx)?;
+                                Ok(outcome.erase())
                             },
                         ));
 

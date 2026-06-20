@@ -146,7 +146,7 @@ pub struct WidgetActionHandler(
                 crate::tui::widget::WidgetId,
                 &(dyn std::any::Any + Send + Sync),
                 &mut crate::tui::widget::InputContext<'_>,
-            ) -> crate::action::WidgetActionResult
+            ) -> anyhow::Result<crate::action::ErasedWidgetActionOutcome>
             + Send
             + Sync,
     >,
@@ -165,7 +165,7 @@ impl std::ops::Deref for WidgetActionHandler {
                 crate::tui::widget::WidgetId,
                 &(dyn std::any::Any + Send + Sync),
                 &mut crate::tui::widget::InputContext<'_>,
-            ) -> crate::action::WidgetActionResult
+            ) -> anyhow::Result<crate::action::ErasedWidgetActionOutcome>
             + Send
             + Sync,
     >;
@@ -564,7 +564,7 @@ mod tests {
     #[test]
     fn any_mode_binding_allows_keymap_validation() {
         let handler = WidgetActionHandler(Arc::new(|_, _, _, _| {
-            Ok(crate::action::WidgetActionOutcome::Done)
+            Ok(crate::action::ErasedWidgetActionOutcome::Done)
         }));
         let mut builder = ActionRegistryBuilder::new();
         builder

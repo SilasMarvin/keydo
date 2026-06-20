@@ -48,7 +48,7 @@ macro_rules! editor_action {
                 _widget_id: ::keydo_core::tui::widget::WidgetId,
                 _payload: &(),
                 $ctx: &mut ::keydo_core::tui::widget::InputContext<'_>,
-            ) -> ::keydo_core::action::WidgetActionResult {
+            ) -> ::keydo_core::action::WidgetActionResult<::keydo_core::tui::widget::editor::Editor> {
                 $body;
                 Ok(::keydo_core::action::WidgetActionOutcome::Done)
             }

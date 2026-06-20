@@ -253,7 +253,7 @@ impl CommandPaletteWidget {
         widget_id: WidgetId,
         _payload: &(),
         ctx: &mut InputContext<'_>,
-    ) -> WidgetActionResult {
+    ) -> WidgetActionResult<Self> {
         let Some(action_id) = self.selected_action_id() else {
             ctx.dispatch()
                 .dispatch_event::<UserNotification>(Notification::error("No command to run."));
@@ -284,7 +284,7 @@ impl CommandPaletteWidget {
         _widget_id: WidgetId,
         _payload: &(),
         _ctx: &mut InputContext<'_>,
-    ) -> WidgetActionResult {
+    ) -> WidgetActionResult<Self> {
         let max = self.matches.len();
         if max == 0 {
             return Ok(WidgetActionOutcome::Done);
@@ -298,7 +298,7 @@ impl CommandPaletteWidget {
         _widget_id: WidgetId,
         _payload: &(),
         _ctx: &mut InputContext<'_>,
-    ) -> WidgetActionResult {
+    ) -> WidgetActionResult<Self> {
         if self.selected > 0 {
             self.selected -= 1;
         }
@@ -310,7 +310,7 @@ impl CommandPaletteWidget {
         _widget_id: WidgetId,
         _payload: &(),
         ctx: &mut InputContext<'_>,
-    ) -> WidgetActionResult {
+    ) -> WidgetActionResult<Self> {
         if self.apply_tab_completion() {
             self.update_matches(ctx.action_registry());
             self.selected = 0;
