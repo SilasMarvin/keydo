@@ -48,14 +48,7 @@ pub enum Flow {
 
 /// A handler that has claimed the keystream: it is handed each subsequent key
 /// synchronously (before the next key is interpreted against the keymap) and
-/// returns a [`Flow`] verdict. It mirrors a widget action handler — it receives
-/// `&mut dyn Focusable` (the focused widget) plus a fresh per-key
-/// [`InputContext`] and may mutate the widget **directly**: the runner runs the
-/// claim synchronously, in input order, so its mutation stays correctly ordered
-/// against every other key (exactly like an ordinary keybind invoke). An action
-/// installs one by returning [`crate::action::WidgetActionOutcome::ClaimKeys`].
-/// `f`/`t` claim a single key (do the move, then [`Flow::Done`]); a multi-key
-/// interaction keeps claiming by returning [`Flow::Continue`].
+/// returns a [`Flow`] verdict.
 ///
 /// Build one with [`widget_claim`] to operate on a concrete widget type.
 pub type KeyClaim = Box<

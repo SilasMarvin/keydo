@@ -663,7 +663,6 @@ impl ServerRunner {
         self.workspace_cache.update_for_buffer_id(&self.buffers, *buffer_id);
     }
 
-    /// Resolve which widget an action targets from its dispatch strategy.
     fn resolve_dispatch_target(window: &Window, dispatch: WidgetDispatch) -> ActiveWidget {
         match dispatch {
             WidgetDispatch::Focused => window.focused_widget(),
