@@ -9,6 +9,7 @@ use keydo_core::tui::widget::InputContext;
 
 pub mod edit;
 pub mod extend;
+pub mod find_char;
 pub mod modes;
 pub mod movement;
 pub mod selection;
@@ -16,6 +17,7 @@ pub mod view;
 
 pub use edit::*;
 pub use extend::*;
+pub use find_char::*;
 pub use modes::*;
 pub use movement::*;
 pub use selection::*;
@@ -46,9 +48,9 @@ macro_rules! editor_action {
                 _widget_id: ::keydo_core::tui::widget::WidgetId,
                 _payload: &(),
                 $ctx: &mut ::keydo_core::tui::widget::InputContext<'_>,
-            ) -> ::keydo_core::plugin::PluginResult {
+            ) -> ::keydo_core::action::WidgetActionResult<::keydo_core::tui::widget::editor::Editor> {
                 $body;
-                Ok(())
+                Ok(::keydo_core::action::WidgetActionOutcome::Done)
             }
             ::keydo_core::register_widget_action_in!($action, *, handler);
         };

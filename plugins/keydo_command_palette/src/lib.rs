@@ -5,7 +5,11 @@ use keydo_core::action::ActionKind;
 use keydo_core::action::ActionRegistry;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
+use keydo_core::action::PluginActionOutcome;
+use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
+use keydo_core::action::WidgetActionOutcome;
+use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
@@ -22,7 +26,6 @@ use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::context::PluginExecutionContext;
-use keydo_core::plugin::deps::anyhow;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::plugin::deps::ratatui::layout::Direction;
@@ -250,11 +253,11 @@ impl CommandPaletteWidget {
         widget_id: WidgetId,
         _payload: &(),
         ctx: &mut InputContext<'_>,
-    ) -> anyhow::Result<()> {
+    ) -> WidgetActionResult<Self> {
         let Some(action_id) = self.selected_action_id() else {
             ctx.dispatch()
                 .dispatch_event::<UserNotification>(Notification::error("No command to run."));
-            return Ok(());
+            return Ok(WidgetActionOutcome::Done);
         };
 
         let command_line = self.command_line_for_action(&action_id);
@@ -273,7 +276,7 @@ impl CommandPaletteWidget {
                     .dispatch_event::<UserNotification>(Notification::error(err.to_string()));
             }
         }
-        Ok(())
+        Ok(WidgetActionOutcome::Done)
     }
 
     fn select_next(
@@ -281,13 +284,13 @@ impl CommandPaletteWidget {
         _widget_id: WidgetId,
         _payload: &(),
         _ctx: &mut InputContext<'_>,
-    ) -> anyhow::Result<()> {
+    ) -> WidgetActionResult<Self> {
         let max = self.matches.len();
         if max == 0 {
-            return Ok(());
+            return Ok(WidgetActionOutcome::Done);
         }
         self.selected = (self.selected + 1).min(max.saturating_sub(1));
-        Ok(())
+        Ok(WidgetActionOutcome::Done)
     }
 
     fn select_prev(
@@ -295,11 +298,11 @@ impl CommandPaletteWidget {
         _widget_id: WidgetId,
         _payload: &(),
         _ctx: &mut InputContext<'_>,
-    ) -> anyhow::Result<()> {
+    ) -> WidgetActionResult<Self> {
         if self.selected > 0 {
             self.selected -= 1;
         }
-        Ok(())
+        Ok(WidgetActionOutcome::Done)
     }
 
     fn complete(
@@ -307,12 +310,12 @@ impl CommandPaletteWidget {
         _widget_id: WidgetId,
         _payload: &(),
         ctx: &mut InputContext<'_>,
-    ) -> anyhow::Result<()> {
+    ) -> WidgetActionResult<Self> {
         if self.apply_tab_completion() {
             self.update_matches(ctx.action_registry());
             self.selected = 0;
         }
-        Ok(())
+        Ok(WidgetActionOutcome::Done)
     }
 
     fn selected_action(&self) -> Option<&ActionEntry> {
@@ -691,23 +694,23 @@ impl CommandPalettePlugin {
         Self
     }
 
-    fn open(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
+    fn open(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginActionResult {
         let mut command = std::process::Command::new("kdc");
         command.arg("--action");
         command.arg("keydo_command_palette.show");
         command.add_server_arg(ctx);
         command.add_origin_window_arg(ctx);
         command.run_in_pane(ctx, LaunchMode::Float)?;
-        Ok(())
+        Ok(PluginActionOutcome::Done)
     }
 
-    fn show(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
+    fn show(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginActionResult {
         let origin_active =
             ctx.window().origin().active_widget.or(Some(ctx.window().focused_widget().clone()));
         let widget = CommandPaletteWidget::new(ctx.action_registry(), ctx.keymaps(), origin_active);
         let widget_handle = ctx.window().set_main_focus::<CommandPaletteMode>(widget);
         ctx.window().set_focus(widget_handle)?;
-        Ok(())
+        Ok(PluginActionOutcome::Done)
     }
 }
 

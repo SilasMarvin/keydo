@@ -36,6 +36,53 @@ pub mod splash;
 
 pub type WidgetId = u64;
 
+/// An action's verdict after being handed one claimed key: whether to keep
+/// claiming the keystream or release it. Returned by a [`KeyClaim`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Flow {
+    /// Hand me the next key too — the interaction is not finished.
+    Continue,
+    /// The interaction is done; release the keystream back to the keymap.
+    Done,
+}
+
+/// A handler that has claimed the keystream: it is handed each subsequent key
+/// synchronously (before the next key is interpreted against the keymap) and
+/// returns a [`Flow`] verdict.
+///
+/// Build one with [`widget_claim`] to operate on a concrete widget type.
+pub type KeyClaim = Box<
+    dyn for<'a> FnMut(
+            &mut dyn Focusable,
+            WidgetId,
+            &mut InputContext<'a>,
+            crate::keymap::KeyChord,
+        ) -> Flow
+        + Send,
+>;
+
+/// Build a [`KeyClaim`] that operates on a concrete focused widget type `W`,
+/// mirroring a widget action handler: the closure receives `&mut W` and may
+/// mutate it directly. If the focused widget is no longer a `W` when the next
+/// key arrives (focus changed), the claim releases with [`Flow::Done`].
+pub fn widget_claim<W: Focusable>(
+    mut f: impl for<'a> FnMut(&mut W, &mut InputContext<'a>, crate::keymap::KeyChord) -> Flow
+    + Send
+    + 'static,
+) -> KeyClaim {
+    Box::new(move |widget, id, ctx, chord| match widget.as_any_mut().downcast_mut::<W>() {
+        Some(w) => f(w, ctx, chord),
+        None => {
+            tracing::debug!(
+                widget_id = id,
+                expected = std::any::type_name::<W>(),
+                "key claim released: focus moved to a different widget type before the next key"
+            );
+            Flow::Done
+        }
+    })
+}
+
 pub struct InputContext<'a> {
     buffers: Arc<BufferStore>,
     snapshot: WindowSnapshot,

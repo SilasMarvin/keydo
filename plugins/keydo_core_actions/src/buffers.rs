@@ -6,9 +6,10 @@ use clap::Args;
 use clap::Parser;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
+use keydo_core::action::PluginActionOutcome;
+use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::context::open_buffer_from_url_at;
-use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::plugin::deps::anyhow;
 use keydo_core::plugin::deps::anyhow::Context as _;
@@ -80,14 +81,14 @@ register_action!(OpenFile, open_file);
 fn open_file(
     params: &ParsedActionParams<OpenFileArgs>,
     ctx: &mut PluginExecutionContext,
-) -> PluginResult {
+) -> PluginActionResult {
     let url = parse_open_url(&params.params)?;
     let (line, column) = match params.params.position {
         Some(pos) => (Some(pos.line), pos.column),
         None => (None, None),
     };
     open_buffer_from_url_at(ctx, url, line, column)?;
-    Ok(())
+    Ok(PluginActionOutcome::Done)
 }
 
 fn parse_open_url(params: &OpenFileArgs) -> anyhow::Result<Url> {

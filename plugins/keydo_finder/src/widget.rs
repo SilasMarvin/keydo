@@ -3,8 +3,9 @@ use std::path::PathBuf;
 use clap::Parser;
 use clap::ValueEnum;
 use keydo_core::action::ParsedActionParams;
+use keydo_core::action::WidgetActionOutcome;
+use keydo_core::action::WidgetActionResult;
 use keydo_core::context::ExecutionContext;
-use keydo_core::plugin::PluginResult;
 use keydo_core::tui::widget::InputContext;
 use keydo_core::window::WindowOps;
 use keydo_picker::NucleoMatcher;
@@ -71,7 +72,7 @@ pub fn open_selected(
     widget_id: WidgetId,
     payload: &ParsedActionParams<OpenFinderSelectionArgs>,
     ctx: &mut InputContext<'_>,
-) -> PluginResult {
+) -> WidgetActionResult<FinderPickerWidget> {
     let origin_window_id = ctx.window().origin().window_id;
 
     if let Some(item) = picker_widget.selected_item() {
@@ -97,5 +98,5 @@ pub fn open_selected(
 
     picker_widget.close();
     ctx.window().remove_widget(widget_id);
-    Ok(())
+    Ok(WidgetActionOutcome::Done)
 }

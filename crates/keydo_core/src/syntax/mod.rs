@@ -163,6 +163,14 @@ impl LanguageData {
             return Ok(None);
         };
         let highlight_query_text = read_query(name, "highlights.scm");
+        if highlight_query_text.trim().is_empty() {
+            tracing::warn!(
+                "no highlight queries for '{name}': the grammar loaded but \
+                 queries/{name}/highlights.scm was not found (or is empty) in any runtime dir \
+                 {:?} — syntax highlighting will be disabled for this language",
+                keydo_loader::runtime_dirs(),
+            );
+        }
         let injection_query_text = read_query(name, "injections.scm");
         let local_query_text = read_query(name, "locals.scm");
         let config = SyntaxConfig::new(
@@ -474,7 +482,16 @@ pub(crate) fn generate_input_edits(old_text: RopeSlice, changeset: &ChangeSet) -
 }
 
 pub fn read_query(lang: &str, query_filename: &str) -> String {
-    keydo_loader::grammar::runtime::load_runtime_file(lang, query_filename).unwrap_or_default()
+    match keydo_loader::grammar::runtime::load_runtime_file(lang, query_filename) {
+        Ok(text) => text,
+        // A missing file is normal for optional queries (injections/locals) and is
+        // surfaced for highlights by the caller; only louder IO failures are worth a log here.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => {
+            tracing::warn!("failed to read queries/{lang}/{query_filename}: {err}");
+            String::new()
+        }
+    }
 }
 
 #[derive(Debug)]

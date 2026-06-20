@@ -308,21 +308,21 @@ fn parse_key_code(token: &str) -> Result<KeyCode, ParseKeySequenceError> {
         "Down" => KeyCode::Down,
         "Space" => KeyCode::Char(' '),
         _ => {
+            // `F` followed by digits is a function key (`F5`); a bare `F` (or
+            // `F` + non-digits) falls through to the single-char branch so the
+            // character `F` stays bindable.
             if let Some(rest) = normalized.strip_prefix('F') {
-                if rest.is_empty() {
-                    return Err(ParseKeySequenceError::InvalidFunctionKey {
-                        token: token.to_string(),
-                    });
+                if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+                    let n = rest.parse::<u8>().map_err(|_| {
+                        ParseKeySequenceError::InvalidFunctionKey { token: token.to_string() }
+                    })?;
+                    if !(1..=24).contains(&n) {
+                        return Err(ParseKeySequenceError::InvalidFunctionKey {
+                            token: token.to_string(),
+                        });
+                    }
+                    return Ok(KeyCode::F(n));
                 }
-                let n = rest.parse::<u8>().map_err(|_| {
-                    ParseKeySequenceError::InvalidFunctionKey { token: token.to_string() }
-                })?;
-                if !(1..=24).contains(&n) {
-                    return Err(ParseKeySequenceError::InvalidFunctionKey {
-                        token: token.to_string(),
-                    });
-                }
-                return Ok(KeyCode::F(n));
             }
 
             let mut chars = normalized.chars();
@@ -1041,6 +1041,9 @@ mod tests {
             Err(ParseKeySequenceError::InvalidFunctionKey { .. })
         ));
         assert!(matches!(parse_key_code("f1"), Err(ParseKeySequenceError::InvalidKey { .. })));
+        // A bare `F` is the character, not a function key.
+        assert_eq!(parse_key_code("F").unwrap(), KeyCode::Char('F'));
+        assert!(matches!(parse_key_code("Fx"), Err(ParseKeySequenceError::InvalidKey { .. })));
     }
 
     #[test]

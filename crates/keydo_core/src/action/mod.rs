@@ -28,10 +28,66 @@ use snafu::Snafu;
 use snafu::ensure;
 
 use crate::Tendril;
+use crate::keymap::KeyChord;
 use crate::keymap::ParamsSource;
 use crate::mode::Mode;
 pub use crate::register_action;
 pub use crate::register_widget_action_in;
+use crate::tui::widget::Flow;
+use crate::tui::widget::Focusable;
+use crate::tui::widget::InputContext;
+use crate::tui::widget::KeyClaim;
+use crate::tui::widget::widget_claim;
+
+/// What a successful **widget** action handler tells the runner to do next.
+pub enum WidgetActionOutcome<W: Focusable> {
+    /// The handler finished; nothing more to do.
+    Done,
+    /// Claim the keystream: the closure is handed each subsequent key (with the
+    /// focused `&mut W`) until it returns [`Flow::Done`]. Build it with
+    /// [`claim`](Self::claim).
+    ClaimKeys(Box<dyn for<'a> FnMut(&mut W, &mut InputContext<'a>, KeyChord) -> Flow + Send>),
+}
+
+impl<W: Focusable> WidgetActionOutcome<W> {
+    /// Claim the keystream with a closure operating on the focused `&mut W`.
+    /// Releases automatically (with [`Flow::Done`]) if focus moves to a
+    /// different widget type before the next key.
+    pub fn claim(
+        f: impl for<'a> FnMut(&mut W, &mut InputContext<'a>, KeyChord) -> Flow + Send + 'static,
+    ) -> Self {
+        Self::ClaimKeys(Box::new(f))
+    }
+
+    /// Erase the widget type for the runner. The downcast that the developer
+    pub fn erase(self) -> ErasedWidgetActionOutcome {
+        match self {
+            Self::Done => ErasedWidgetActionOutcome::Done,
+            Self::ClaimKeys(f) => ErasedWidgetActionOutcome::ClaimKeys(widget_claim::<W>(f)),
+        }
+    }
+}
+
+/// Type-erased [`WidgetActionOutcome`] as stored and applied by the runner,
+/// which is agnostic to the concrete widget type.
+pub enum ErasedWidgetActionOutcome {
+    /// The handler finished; nothing more to do.
+    Done,
+    /// Claim the keystream with this handler until it returns [`Flow::Done`].
+    ClaimKeys(KeyClaim),
+}
+
+/// Result of a widget action handler: a [`WidgetActionOutcome`] on success.
+pub type WidgetActionResult<W> = anyhow::Result<WidgetActionOutcome<W>>;
+
+/// What a successful **plugin** action handler tells the runner to do next.
+pub enum PluginActionOutcome {
+    /// The handler finished; nothing more to do.
+    Done,
+}
+
+/// Result of a plugin action handler: a [`PluginActionOutcome`] on success.
+pub type PluginActionResult = anyhow::Result<PluginActionOutcome>;
 
 mod invocation;
 mod macros;
@@ -120,8 +176,6 @@ pub type ActionParamsDecoder =
     fn(serde_json::Value) -> Result<ParamsSource, crate::action::metadata::ActionParamsError>;
 
 // Metadata for actions is provided via associated constants to keep registration boilerplate small.
-//
-// TODO: Make everything here not-optional besides maybe payload?
 pub trait KeydoAction: Send + Sync + 'static {
     const ID: &'static str;
     const TITLE: &'static str;

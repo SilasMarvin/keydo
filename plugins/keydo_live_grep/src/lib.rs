@@ -13,6 +13,10 @@ use ignore::WalkBuilder;
 use ignore::WalkState;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
+use keydo_core::action::PluginActionOutcome;
+use keydo_core::action::PluginActionResult;
+use keydo_core::action::WidgetActionOutcome;
+use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
@@ -321,16 +325,16 @@ impl LiveGrepPlugin {
         Self
     }
 
-    fn open(&mut self, _: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
+    fn open(&mut self, _: &(), ctx: &mut PluginExecutionContext) -> PluginActionResult {
         let mut command = std::process::Command::new("kdc");
         command.arg("--action").arg("keydo_live_grep.show");
         command.add_server_arg(ctx);
         command.add_origin_window_arg(ctx);
         command.run_in_pane(ctx, LaunchMode::Float)?;
-        Ok(())
+        Ok(PluginActionOutcome::Done)
     }
 
-    fn show(&mut self, _: &(), ctx: &mut PluginExecutionContext) -> PluginResult {
+    fn show(&mut self, _: &(), ctx: &mut PluginExecutionContext) -> PluginActionResult {
         let root = ctx.workspace().active_root().clone();
         let dispatch = ctx.dispatch().clone();
 
@@ -397,7 +401,7 @@ impl LiveGrepPlugin {
             .target_focus(handle)
             .call(PickerWidget::<NucleoMatcher<GrepItem>, GrepItem>::on_refresh);
 
-        Ok(())
+        Ok(PluginActionOutcome::Done)
     }
 }
 
@@ -420,7 +424,7 @@ pub fn open_in_current(
     widget_id: WidgetId,
     _: &(),
     ctx: &mut InputContext<'_>,
-) -> PluginResult {
+) -> WidgetActionResult<PickerWidget<NucleoMatcher<GrepItem>, GrepItem>> {
     if let Some(item) = picker_widget.selected_item() {
         let absolute =
             std::path::absolute(&item.path).context("Failed to resolve absolute path")?;
@@ -439,7 +443,7 @@ pub fn open_in_current(
 
     picker_widget.close();
     ctx.window().remove_widget(widget_id);
-    Ok(())
+    Ok(WidgetActionOutcome::Done)
 }
 
 pub fn open_in_new_pane(
@@ -447,7 +451,7 @@ pub fn open_in_new_pane(
     widget_id: WidgetId,
     _: &(),
     ctx: &mut InputContext<'_>,
-) -> PluginResult {
+) -> WidgetActionResult<PickerWidget<NucleoMatcher<GrepItem>, GrepItem>> {
     if let Some(item) = picker_widget.selected_item() {
         let mut command = std::process::Command::new("kdc");
         command.add_server_arg(ctx);
@@ -459,5 +463,5 @@ pub fn open_in_new_pane(
 
     picker_widget.close();
     ctx.window().remove_widget(widget_id);
-    Ok(())
+    Ok(WidgetActionOutcome::Done)
 }

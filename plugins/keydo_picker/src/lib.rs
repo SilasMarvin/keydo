@@ -5,6 +5,8 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use keydo_core::action::WidgetActionOutcome;
+use keydo_core::action::WidgetActionResult;
 use keydo_core::context::ExecutionContext;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
@@ -299,31 +301,41 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         widget_id: WidgetId,
         _: &(),
         ctx: &mut InputContext<'_>,
-    ) -> PluginResult {
+    ) -> WidgetActionResult<Self> {
         if let Some(cb) = self.on_cancel.take() {
             cb(widget_id, ctx)?;
         }
         self.alive.store(false, Ordering::Release);
         ctx.window().remove_widget(widget_id);
-        Ok(())
+        Ok(WidgetActionOutcome::Done)
     }
 
-    pub fn select_next(&mut self, _: WidgetId, _: &(), ctx: &mut InputContext<'_>) -> PluginResult {
+    pub fn select_next(
+        &mut self,
+        _: WidgetId,
+        _: &(),
+        ctx: &mut InputContext<'_>,
+    ) -> WidgetActionResult<Self> {
         let max = self.matcher.snapshot().matched_item_count();
         if max == 0 {
-            return Ok(());
+            return Ok(WidgetActionOutcome::Done);
         }
         self.selected_index = (self.selected_index + 1).min(max.saturating_sub(1));
         self.update_preview(ctx);
-        Ok(())
+        Ok(WidgetActionOutcome::Done)
     }
 
-    pub fn select_prev(&mut self, _: WidgetId, _: &(), ctx: &mut InputContext<'_>) -> PluginResult {
+    pub fn select_prev(
+        &mut self,
+        _: WidgetId,
+        _: &(),
+        ctx: &mut InputContext<'_>,
+    ) -> WidgetActionResult<Self> {
         if self.selected_index > 0 {
             self.selected_index -= 1;
         }
         self.update_preview(ctx);
-        Ok(())
+        Ok(WidgetActionOutcome::Done)
     }
 
     pub fn on_refresh(&mut self, _: &(), ctx: &mut InputContext<'_>) -> PluginResult {

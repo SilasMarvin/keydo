@@ -3,8 +3,6 @@ use std::sync::Arc;
 use crate::action::ActionInvocation;
 use crate::event::Event;
 use crate::event::KeydoEvent;
-use crate::keymap::BindingInvocation;
-use crate::keymap::PendingKeysSnapshot;
 use crate::server::ServerAction;
 use crate::window::WindowId;
 
@@ -12,7 +10,6 @@ use crate::window::WindowId;
 pub enum DispatchMessage {
     Event(Event),
     Action(ActionInvocation),
-    Keybind { invocation: BindingInvocation, pending_keys: PendingKeysSnapshot },
     ServerAction(ServerAction),
 }
 
@@ -48,14 +45,6 @@ impl DispatchBus {
 
     pub fn dispatch_action_to(&self, window_id: WindowId, invocation: ActionInvocation) {
         self.sink.dispatch(window_id, DispatchMessage::Action(invocation));
-    }
-
-    pub fn dispatch_keybind(
-        &self,
-        invocation: BindingInvocation,
-        pending_keys: PendingKeysSnapshot,
-    ) {
-        self.dispatch(DispatchMessage::Keybind { invocation, pending_keys });
     }
 
     pub fn dispatch_server_action(&self, action: ServerAction) {

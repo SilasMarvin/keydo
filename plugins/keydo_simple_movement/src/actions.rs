@@ -1,9 +1,10 @@
 use clap::Parser;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
+use keydo_core::action::WidgetActionOutcome;
+use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::movement::Movement;
-use keydo_core::plugin::PluginResult;
 use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::WidgetId;
@@ -43,9 +44,9 @@ pub fn move_line_down(
     _widget_id: WidgetId,
     payload: &ParsedActionParams<MoveLineDownPayload>,
     _ctx: &mut InputContext<'_>,
-) -> PluginResult {
+) -> WidgetActionResult<Editor> {
     editor.move_line_down(payload.params.count, Movement::Move);
-    Ok(())
+    Ok(WidgetActionOutcome::Done)
 }
 
 pub struct MoveLineUp;
@@ -78,9 +79,9 @@ pub fn move_line_up(
     _widget_id: WidgetId,
     payload: &ParsedActionParams<MoveLineUpPayload>,
     _ctx: &mut InputContext<'_>,
-) -> PluginResult {
+) -> WidgetActionResult<Editor> {
     editor.move_line_up(payload.params.count, Movement::Move);
-    Ok(())
+    Ok(WidgetActionOutcome::Done)
 }
 
 pub struct MoveCharLeft;
@@ -113,9 +114,9 @@ pub fn move_char_left(
     _widget_id: WidgetId,
     payload: &ParsedActionParams<MoveCharPayload>,
     _ctx: &mut InputContext<'_>,
-) -> PluginResult {
+) -> WidgetActionResult<Editor> {
     editor.move_char_left(payload.params.count, Movement::Move);
-    Ok(())
+    Ok(WidgetActionOutcome::Done)
 }
 
 pub struct MoveCharRight;
@@ -136,7 +137,7 @@ pub fn move_char_right(
     _widget_id: WidgetId,
     payload: &ParsedActionParams<MoveCharPayload>,
     _ctx: &mut InputContext<'_>,
-) -> PluginResult {
+) -> WidgetActionResult<Editor> {
     editor.move_char_right(payload.params.count, Movement::Move);
-    Ok(())
+    Ok(WidgetActionOutcome::Done)
 }

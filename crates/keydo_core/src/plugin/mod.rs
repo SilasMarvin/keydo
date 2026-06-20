@@ -25,6 +25,8 @@ use crate::action::ActionId;
 use crate::action::ActionRegistryBuilder;
 use crate::action::ActionRegistryError;
 use crate::action::KeydoAction;
+use crate::action::PluginActionOutcome;
+use crate::action::PluginActionResult;
 use crate::action::PluginTargetOf;
 use crate::config::GlobalConfig;
 use crate::event::KeydoEvent;
@@ -150,7 +152,7 @@ pub struct PluginRegistrar<'a, P> {
                         &mut P,
                         &(dyn Any + Send + Sync),
                         &mut PluginExecutionContext,
-                    ) -> Result<(), PluginDispatchError>
+                    ) -> Result<PluginActionOutcome, PluginDispatchError>
                     + Send
                     + Sync,
             >,
@@ -282,7 +284,8 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         let trampoline = Box::new(
             move |plugin: &mut P,
                   payload: &(dyn Any + Send + Sync),
-                  ctx: &mut PluginExecutionContext| {
+                  ctx: &mut PluginExecutionContext|
+                  -> Result<PluginActionOutcome, PluginDispatchError> {
                 let Some(payload) = payload.downcast_ref::<A::Params>() else {
                     return Err(PluginDispatchError::ActionPayloadMismatch {
                         action_id,
@@ -401,7 +404,7 @@ pub trait ActionHandler<P, A: KeydoAction, M>: Send + Sync {
         plugin: &mut P,
         payload: &A::Params,
         ctx: &mut PluginExecutionContext,
-    ) -> PluginResult;
+    ) -> PluginActionResult;
 }
 
 pub struct StatelessAction;
@@ -412,14 +415,14 @@ pub struct StatefulActionWithContext;
 impl<P, A, F> ActionHandler<P, A, StatelessAction> for F
 where
     A: KeydoAction,
-    F: Fn(&A::Params) -> PluginResult + Send + Sync,
+    F: Fn(&A::Params) -> PluginActionResult + Send + Sync,
 {
     fn call(
         &self,
         _plugin: &mut P,
         payload: &A::Params,
         _ctx: &mut PluginExecutionContext,
-    ) -> PluginResult {
+    ) -> PluginActionResult {
         (self)(payload)
     }
 }
@@ -427,14 +430,14 @@ where
 impl<P, A, F> ActionHandler<P, A, StatefulAction> for F
 where
     A: KeydoAction,
-    F: Fn(&mut P, &A::Params) -> PluginResult + Send + Sync,
+    F: Fn(&mut P, &A::Params) -> PluginActionResult + Send + Sync,
 {
     fn call(
         &self,
         plugin: &mut P,
         payload: &A::Params,
         _ctx: &mut PluginExecutionContext,
-    ) -> PluginResult {
+    ) -> PluginActionResult {
         (self)(plugin, payload)
     }
 }
@@ -442,14 +445,14 @@ where
 impl<P, A, F> ActionHandler<P, A, StatelessActionWithContext> for F
 where
     A: KeydoAction,
-    F: Fn(&A::Params, &mut PluginExecutionContext) -> PluginResult + Send + Sync,
+    F: Fn(&A::Params, &mut PluginExecutionContext) -> PluginActionResult + Send + Sync,
 {
     fn call(
         &self,
         _plugin: &mut P,
         payload: &A::Params,
         ctx: &mut PluginExecutionContext,
-    ) -> PluginResult {
+    ) -> PluginActionResult {
         (self)(payload, ctx)
     }
 }
@@ -457,14 +460,14 @@ where
 impl<P, A, F> ActionHandler<P, A, StatefulActionWithContext> for F
 where
     A: KeydoAction,
-    F: Fn(&mut P, &A::Params, &mut PluginExecutionContext) -> PluginResult + Send + Sync,
+    F: Fn(&mut P, &A::Params, &mut PluginExecutionContext) -> PluginActionResult + Send + Sync,
 {
     fn call(
         &self,
         plugin: &mut P,
         payload: &A::Params,
         ctx: &mut PluginExecutionContext,
-    ) -> PluginResult {
+    ) -> PluginActionResult {
         (self)(plugin, payload, ctx)
     }
 }
@@ -480,12 +483,15 @@ pub trait RunnablePlugin: Send + Sync + 'static {
         ctx: &mut PluginExecutionContext,
     ) -> Result<(), PluginDispatchError>;
 
+    /// Returns `Ok(None)` if this plugin has no handler for `action_id`
+    /// (the caller should try the next plugin), or `Ok(Some(outcome))` if it
+    /// handled the action.
     fn handle_action(
         &mut self,
         action_id: &ActionId,
         payload: &(dyn Any + Send + Sync),
         ctx: &mut PluginExecutionContext,
-    ) -> Result<bool, PluginDispatchError>;
+    ) -> Result<Option<PluginActionOutcome>, PluginDispatchError>;
 }
 
 /// Wraps a concrete plugin instance and its listeners.
@@ -515,7 +521,7 @@ pub struct PluginWrapper<P: Plugin> {
                         &mut P,
                         &(dyn Any + Send + Sync),
                         &mut PluginExecutionContext,
-                    ) -> Result<(), PluginDispatchError>
+                    ) -> Result<PluginActionOutcome, PluginDispatchError>
                     + Send
                     + Sync,
             >,
@@ -543,11 +549,11 @@ impl<P: Plugin> RunnablePlugin for PluginWrapper<P> {
         action_id: &ActionId,
         payload: &(dyn Any + Send + Sync),
         ctx: &mut PluginExecutionContext,
-    ) -> Result<bool, PluginDispatchError> {
+    ) -> Result<Option<PluginActionOutcome>, PluginDispatchError> {
         let Some((_payload_type, handler)) = self.action_handlers.get(action_id) else {
-            return Ok(false);
+            return Ok(None);
         };
-        (handler)(&mut self.instance, payload, ctx)?;
-        Ok(true)
+        let outcome = (handler)(&mut self.instance, payload, ctx)?;
+        Ok(Some(outcome))
     }
 }
