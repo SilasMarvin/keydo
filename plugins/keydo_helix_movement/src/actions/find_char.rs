@@ -9,6 +9,11 @@
 //! stays correctly ordered against surrounding keys). The count prefix (`3f`) is
 //! captured at trigger time and moved into the claim.
 //!
+//! Each motion comes in two flavors: a normal-mode `Find*`/`Till*` that moves
+//! the cursor ([`Movement::Move`]) and a select-mode `Extend*` that keeps the
+//! anchor and extends the selection ([`Movement::Extend`]). The flavor is fixed
+//! at the binding (one action type per mode), mirroring the rest of the keymap.
+//!
 //! Only a bare character is a valid target. A modified chord (`Ctrl+c`, which
 //! arrives as `Char('c')` since only Shift is folded into the char) or a
 //! non-char key (`Esc`) cancels, like vim's `f<Esc>`. One key resolves a find
@@ -28,141 +33,120 @@ use keydo_core::tui::widget::editor::Editor;
 
 use super::count;
 
-// ---- Find Next Char (`f`) ----
+/// Defines a find-char trigger action: it claims the keystream, then applies the
+/// `$method` editor motion to the next bare char with the given `$behaviour`.
+macro_rules! find_char_action {
+    ($action:ident, $id:literal, $title:literal, $desc:literal, $behaviour:expr, $method:ident) => {
+        #[doc = $desc]
+        pub struct $action;
 
-/// Claims the keystream and moves to the next occurrence of the next char typed.
-pub struct FindNextChar;
+        impl KeydoAction for $action {
+            const ID: &'static str = $id;
+            const TITLE: &'static str = $title;
+            const DESCRIPTION: &'static str = $desc;
+            const CATEGORY: &'static str = "Movement";
+            type Params = ();
+            type Target = WidgetTarget<Editor>;
+        }
 
-impl KeydoAction for FindNextChar {
-    const ID: &'static str = "keydo_helix_movement.find_next_char";
-    const TITLE: &'static str = "Find Next Char";
-    const DESCRIPTION: &'static str = "Move to the next occurrence of the next character typed.";
-    const CATEGORY: &'static str = "Movement";
-    type Params = ();
-    type Target = WidgetTarget<Editor>;
+        const _: () = {
+            fn handler(
+                _editor: &mut Editor,
+                _id: WidgetId,
+                _params: &(),
+                ctx: &mut InputContext<'_>,
+            ) -> WidgetActionResult<Editor> {
+                let count = count(ctx);
+                Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, _ctx, chord| {
+                    if let KeyCode::Char(ch) = chord.code
+                        && chord.modifiers.is_empty()
+                    {
+                        editor.$method(ch, count, $behaviour);
+                    }
+                    Flow::Done
+                }))
+            }
+    register_widget_action_in!($action, *, handler);
+        };
+    };
 }
 
-const _: () = {
-    fn handler(
-        _editor: &mut Editor,
-        _id: WidgetId,
-        _params: &(),
-        ctx: &mut InputContext<'_>,
-    ) -> WidgetActionResult<Editor> {
-        let count = count(ctx);
-        Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, _ctx, chord| {
-            if let KeyCode::Char(ch) = chord.code
-                && chord.modifiers.is_empty()
-            {
-                editor.find_next_char(ch, count, Movement::Move);
-            }
-            Flow::Done
-        }))
-    }
-    register_widget_action_in!(FindNextChar, *, handler);
-};
+// ---- Find Next Char (`f`) ----
+
+find_char_action!(
+    FindNextChar,
+    "keydo_helix_movement.find_next_char",
+    "Find Next Char",
+    "Move to the next occurrence of the next character typed.",
+    Movement::Move,
+    find_next_char
+);
+
+find_char_action!(
+    ExtendFindNextChar,
+    "keydo_helix_movement.extend_find_next_char",
+    "Extend To Next Char",
+    "Extend the selection to the next occurrence of the next character typed.",
+    Movement::Extend,
+    find_next_char
+);
 
 // ---- Find Previous Char (`F`) ----
 
-/// Claims the keystream and moves to the previous occurrence of the next char.
-pub struct FindPrevChar;
+find_char_action!(
+    FindPrevChar,
+    "keydo_helix_movement.find_prev_char",
+    "Find Previous Char",
+    "Move to the previous occurrence of the next character typed.",
+    Movement::Move,
+    find_prev_char
+);
 
-impl KeydoAction for FindPrevChar {
-    const ID: &'static str = "keydo_helix_movement.find_prev_char";
-    const TITLE: &'static str = "Find Previous Char";
-    const DESCRIPTION: &'static str =
-        "Move to the previous occurrence of the next character typed.";
-    const CATEGORY: &'static str = "Movement";
-    type Params = ();
-    type Target = WidgetTarget<Editor>;
-}
-
-const _: () = {
-    fn handler(
-        _editor: &mut Editor,
-        _id: WidgetId,
-        _params: &(),
-        ctx: &mut InputContext<'_>,
-    ) -> WidgetActionResult<Editor> {
-        let count = count(ctx);
-        Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, _ctx, chord| {
-            if let KeyCode::Char(ch) = chord.code
-                && chord.modifiers.is_empty()
-            {
-                editor.find_prev_char(ch, count, Movement::Move);
-            }
-            Flow::Done
-        }))
-    }
-    register_widget_action_in!(FindPrevChar, *, handler);
-};
+find_char_action!(
+    ExtendFindPrevChar,
+    "keydo_helix_movement.extend_find_prev_char",
+    "Extend To Previous Char",
+    "Extend the selection to the previous occurrence of the next character typed.",
+    Movement::Extend,
+    find_prev_char
+);
 
 // ---- Find Till Char (`t`) ----
 
-/// Claims the keystream and moves to just before the next occurrence of the char.
-pub struct FindTillChar;
+find_char_action!(
+    FindTillChar,
+    "keydo_helix_movement.find_till_char",
+    "Find Till Char",
+    "Move to just before the next occurrence of the next character typed.",
+    Movement::Move,
+    find_till_char
+);
 
-impl KeydoAction for FindTillChar {
-    const ID: &'static str = "keydo_helix_movement.find_till_char";
-    const TITLE: &'static str = "Find Till Char";
-    const DESCRIPTION: &'static str =
-        "Move to just before the next occurrence of the next character typed.";
-    const CATEGORY: &'static str = "Movement";
-    type Params = ();
-    type Target = WidgetTarget<Editor>;
-}
-
-const _: () = {
-    fn handler(
-        _editor: &mut Editor,
-        _id: WidgetId,
-        _params: &(),
-        ctx: &mut InputContext<'_>,
-    ) -> WidgetActionResult<Editor> {
-        let count = count(ctx);
-        Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, _ctx, chord| {
-            if let KeyCode::Char(ch) = chord.code
-                && chord.modifiers.is_empty()
-            {
-                editor.find_till_char(ch, count, Movement::Move);
-            }
-            Flow::Done
-        }))
-    }
-    register_widget_action_in!(FindTillChar, *, handler);
-};
+find_char_action!(
+    ExtendFindTillChar,
+    "keydo_helix_movement.extend_find_till_char",
+    "Extend Till Char",
+    "Extend the selection to just before the next occurrence of the next character typed.",
+    Movement::Extend,
+    find_till_char
+);
 
 // ---- Till Previous Char (`T`) ----
 
-/// Claims the keystream and moves to just after the previous occurrence of the char.
-pub struct TillPrevChar;
+find_char_action!(
+    TillPrevChar,
+    "keydo_helix_movement.till_prev_char",
+    "Till Previous Char",
+    "Move to just after the previous occurrence of the next character typed.",
+    Movement::Move,
+    till_prev_char
+);
 
-impl KeydoAction for TillPrevChar {
-    const ID: &'static str = "keydo_helix_movement.till_prev_char";
-    const TITLE: &'static str = "Till Previous Char";
-    const DESCRIPTION: &'static str =
-        "Move to just after the previous occurrence of the next character typed.";
-    const CATEGORY: &'static str = "Movement";
-    type Params = ();
-    type Target = WidgetTarget<Editor>;
-}
-
-const _: () = {
-    fn handler(
-        _editor: &mut Editor,
-        _id: WidgetId,
-        _params: &(),
-        ctx: &mut InputContext<'_>,
-    ) -> WidgetActionResult<Editor> {
-        let count = count(ctx);
-        Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, _ctx, chord| {
-            if let KeyCode::Char(ch) = chord.code
-                && chord.modifiers.is_empty()
-            {
-                editor.till_prev_char(ch, count, Movement::Move);
-            }
-            Flow::Done
-        }))
-    }
-    register_widget_action_in!(TillPrevChar, *, handler);
-};
+find_char_action!(
+    ExtendTillPrevChar,
+    "keydo_helix_movement.extend_till_prev_char",
+    "Extend Till Previous Char",
+    "Extend the selection to just after the previous occurrence of the next character typed.",
+    Movement::Extend,
+    till_prev_char
+);

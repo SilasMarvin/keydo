@@ -267,6 +267,12 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorSelect>().action::<ExtendNextParagraph>().keys("] p");
     layer.bind::<EditorSelect>().action::<ExtendPrevParagraph>().keys("[ p");
 
+    // Find/till char: same keystream claim, but extend the selection.
+    layer.bind::<EditorSelect>().action::<ExtendFindNextChar>().keys("f");
+    layer.bind::<EditorSelect>().action::<ExtendFindPrevChar>().keys("F");
+    layer.bind::<EditorSelect>().action::<ExtendFindTillChar>().keys("t");
+    layer.bind::<EditorSelect>().action::<ExtendTillPrevChar>().keys("T");
+
     layer.bind::<EditorSelect>().action::<ExtendLineStart>().keys("g h");
     layer.bind::<EditorSelect>().action::<ExtendLineStart>().keys("Home");
     layer.bind::<EditorSelect>().action::<ExtendLineEnd>().keys("g l");
