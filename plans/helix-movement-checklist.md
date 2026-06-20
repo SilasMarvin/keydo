@@ -12,7 +12,7 @@ Legend:
 
 Known cross-cutting blockers (from v1 deferred scope):
 1. ~~**Count prefixes** (`3w`, `G`, `g|`)~~ — DONE: `PendingKeys` accumulates counts in modes that opt in (`Mode::COUNTS`); the firing snapshot (keys + count) rides `DispatchMessage::Keybind` into `ExecutionContext::pending_keys()`.
-2. **Pending-char input** (`f`/`t`/`F`/`T`, and `r`) — a one-key "argument" doesn't fit the keymap trie; needs a pending-input state in the runner or movement handler.
+2. ~~**Pending-char input** (`f`/`t`/`F`/`T`)~~ — DONE via the **key-claim** mechanism: an action returns `WidgetActionOutcome::claim(closure)`; the runner routes subsequent keys straight to the closure (bypassing the keymap trie) until it returns `Flow::Done`. `Flow::Continue` keeps the claim alive for multi-key capture. See `WidgetActionOutcome`/`KeyClaim` (`action/mod.rs`, `tui/widget/mod.rs`) and `runner.rs::run_active_claim`. Still pending: `r` (replace) is an edit, not movement.
 3. **Select mode** (`v`) — `move_horizontally`/`move_vertically`/gotos already take `Movement::Extend`, but word motions don't; needs an `EditorSelect` mode + extend variants/transform.
 4. **Regex prompt UI** — `s`, `S`, `K`, `Alt-K` need an interactive prompt widget.
 5. **Jumplist** — `Ctrl-i`/`Ctrl-o`, `ga`, `gm`, `g.` need jump/file history infra.
@@ -33,11 +33,11 @@ Known cross-cutting blockers (from v1 deferred scope):
 - [x] `B` — move_prev_long_word_start
 - [x] `E` — move_next_long_word_end
 - [x] (unbound in helix) move_prev_word_end / move_prev_long_word_end — 🟢 pure fns already exist in `movement.rs`; just need `Editor` wrappers + actions if we want them rebindable
-- [ ] `f` — find_next_char — 🟠 blocker 2 (pending-char input)
-- [ ] `F` — find_prev_char — 🟠 blocker 2
-- [ ] `t` — find_till_char — 🟠 blocker 2
-- [ ] `T` — till_prev_char — 🟠 blocker 2
-- [ ] `Alt-.` — repeat_last_motion — 🟠 needs last-motion memory; depends on f/t/m/[/] existing first
+- [x] `f` — find_next_char — via key-claim (blocker 2 resolved); normal + extend variants
+- [x] `F` — find_prev_char — via key-claim; normal + extend variants
+- [x] `t` — find_till_char — via key-claim; normal + extend variants
+- [x] `T` — till_prev_char — via key-claim; normal + extend variants
+- [ ] `Alt-.` — repeat_last_motion — 🟠 needs last-motion memory; f/t now exist, so this is unblocked (just needs the memory slot + a "last motion" recorder)
 - [x] `Home` — goto_line_start
 - [x] `End` — goto_line_end
 - [x] `G` — goto_line `<n>` (no count: last line)
@@ -152,7 +152,7 @@ Out of scope for this plugin (edits, not movement): `J`, `Alt-J`, `Ctrl-c`, `sel
 1. **🟢 batch, no blockers** (~1 PR): page_up/page_down, `X`, `Alt-x`, `Alt-;`, `Alt-:`, `%`, `_`, `,`, `Alt-,`, `Alt--`, `Alt-_`, `Alt-s`, `(`/`)`, `gj`/`gk`, `gt`/`gc`/`gb`, `]p`/`[p`, insert-mode Home/PageUp/PageDown, prev_word_end wrappers.
 2. **View mode** (`z`): one core primitive (view_position control) unlocks ten bindings. Decide on sticky `Z` separately.
 3. **Select mode** (`v`): extend variants — biggest UX win; pairs with TODO.md #3 (render selections).
-4. **Pending-char input** (`f`/`t`/`F`/`T`): runner state-machine work; do after TODO.md #5's refactor, not before.
+4. ~~**Pending-char input** (`f`/`t`/`F`/`T`)~~ — DONE via the key-claim mechanism (see blocker 2 above).
 5. ~~**Count prefixes** (`G`, `g|`, `3w`)~~ — done.
 6. **mm bracket-scan fallback**, then TS navigation (blocker 6) for the full match/unimpaired/syntax-node set.
 7. **Jumplist** (`Ctrl-i`/`Ctrl-o`, `ga`/`gm`), prompt UI (`s`/`S`/`K`), `gw` labels — independent infra projects, order by appetite.
