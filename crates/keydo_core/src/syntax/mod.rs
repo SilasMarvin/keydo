@@ -29,10 +29,7 @@ pub mod config;
 
 // Single source of truth for the tree-sitter / tree-house types that surface in keydo_core's
 // public API. Re-exported here so plugins — and the rest of keydo_core — name them via
-// `keydo_core::syntax::*` rather than depending on `tree-house` directly: its version must stay
-// locked to ours, and these come from `tree-house-bindings` (tree-house's renamed `tree_sitter`),
-// not the crates.io `tree-sitter` crate keydo_core also pulls in — the `Node` types differ. Keep
-// ALL tree-house re-exports in this block; do not `pub use tree_house::*` from anywhere else.
+// `keydo_core::syntax::*` rather than depending on `tree-house` directly
 pub use tree_house::Language;
 pub use tree_house::TreeCursor;
 pub use tree_house::highlighter::Highlight;

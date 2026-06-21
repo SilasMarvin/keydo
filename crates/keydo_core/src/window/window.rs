@@ -31,6 +31,8 @@ use crate::dispatch::DispatchMessage;
 use crate::dispatch::DispatchSink;
 use crate::event::Event;
 use crate::event::KeydoEvent;
+use crate::extensions::Extensible;
+use crate::extensions::Extensions;
 use crate::mode::ModeId;
 use crate::mode::mode_registry;
 use crate::runtime::GlobalRuntime;
@@ -262,6 +264,19 @@ pub struct Window {
     focus_stack: NonEmpty<FocusId>,
     pub widget_rects: IndexMap<WidgetId, Rect, RandomState>,
     dispatch_sink: Arc<dyn DispatchSink>,
+    /// Per-window plugin state, keyed by type (the natural scope for window-local
+    /// data like the jumplist). See [`Extensions`].
+    extensions: Extensions,
+}
+
+impl Extensible for Window {
+    fn extensions(&self) -> &Extensions {
+        &self.extensions
+    }
+
+    fn extensions_mut(&mut self) -> &mut Extensions {
+        &mut self.extensions
+    }
 }
 
 impl Window {
@@ -290,6 +305,7 @@ impl Window {
             focus_stack: NonEmpty::new(focus_id),
             widget_rects: IndexMap::default(),
             dispatch_sink,
+            extensions: Extensions::new(),
         }
     }
 
@@ -1162,6 +1178,7 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
     struct OtherWidget;
 
     impl Renderable for OtherWidget {

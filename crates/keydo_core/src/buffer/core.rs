@@ -18,6 +18,8 @@ use snafu::location;
 use url::Url;
 
 use super::BufferId;
+use crate::extensions::Extensible;
+use crate::extensions::Extensions;
 use crate::line_ending::LineEnding;
 use crate::line_ending::NATIVE_LINE_ENDING;
 use crate::line_ending::auto_detect_line_ending;
@@ -70,6 +72,17 @@ pub struct Buffer {
     pub has_bom: bool,
     pub language: Option<LanguageState>,
     pub tags: AHashSet<&'static str>,
+    extensions: Extensions,
+}
+
+impl Extensible for Buffer {
+    fn extensions(&self) -> &Extensions {
+        &self.extensions
+    }
+
+    fn extensions_mut(&mut self) -> &mut Extensions {
+        &mut self.extensions
+    }
 }
 
 pub struct LanguageState {
@@ -247,6 +260,7 @@ impl<'a> BufferBuilder<'a, FileSource> {
             has_bom,
             language,
             tags: self.tags,
+            extensions: Extensions::new(),
         })
     }
 }
@@ -287,6 +301,7 @@ impl<'a> BufferBuilder<'a, MemorySource> {
             has_bom: false,
             language,
             tags: self.tags,
+            extensions: Extensions::new(),
         })
     }
 }
@@ -346,6 +361,7 @@ impl Buffer {
             has_bom: false,
             language,
             tags: AHashSet::new(),
+            extensions: Extensions::new(),
         }
     }
 

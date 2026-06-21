@@ -515,6 +515,7 @@ mod tests {
     use crate::tui::widget::RenderContext;
     use crate::tui::widget::Renderable;
 
+    #[derive(Default)]
     struct TestWidget;
 
     impl Renderable for TestWidget {

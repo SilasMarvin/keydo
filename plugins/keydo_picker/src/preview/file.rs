@@ -218,7 +218,13 @@ impl<T: PickerItem> FilePreviewWidget<T> {
             })
             .expect("failed to spawn preview worker");
 
-        Self { tx, item_to_file_target, generation, shared, preview_state: PreviewState::Idle }
+        Self {
+            tx,
+            item_to_file_target,
+            generation,
+            shared,
+            preview_state: PreviewState::Idle,
+        }
     }
 }
 

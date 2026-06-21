@@ -233,6 +233,16 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<MergeConsecutiveSelections>().keys("Alt+_");
     layer.bind::<EditorNormal>().action::<SplitSelectionOnNewline>().keys("Alt+s");
 
+    // Syntax-tree selection.
+    layer.bind::<EditorNormal>().action::<ExpandSelection>().keys("Alt+o");
+    layer.bind::<EditorNormal>().action::<ExpandSelection>().keys("Alt+Up");
+    layer.bind::<EditorNormal>().action::<ShrinkSelection>().keys("Alt+i");
+    layer.bind::<EditorNormal>().action::<ShrinkSelection>().keys("Alt+Down");
+    layer.bind::<EditorNormal>().action::<SelectNextSibling>().keys("Alt+n");
+    layer.bind::<EditorNormal>().action::<SelectNextSibling>().keys("Alt+Right");
+    layer.bind::<EditorNormal>().action::<SelectPrevSibling>().keys("Alt+p");
+    layer.bind::<EditorNormal>().action::<SelectPrevSibling>().keys("Alt+Left");
+
     // Edits.
     layer.bind::<EditorNormal>().action::<DeleteSelection>().keys("d");
 
@@ -327,6 +337,15 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorSelect>().action::<MergeSelections>().keys("Alt+-");
     layer.bind::<EditorSelect>().action::<MergeConsecutiveSelections>().keys("Alt+_");
     layer.bind::<EditorSelect>().action::<SplitSelectionOnNewline>().keys("Alt+s");
+
+    layer.bind::<EditorSelect>().action::<ExpandSelection>().keys("Alt+o");
+    layer.bind::<EditorSelect>().action::<ExpandSelection>().keys("Alt+Up");
+    layer.bind::<EditorSelect>().action::<ShrinkSelection>().keys("Alt+i");
+    layer.bind::<EditorSelect>().action::<ShrinkSelection>().keys("Alt+Down");
+    layer.bind::<EditorSelect>().action::<SelectNextSibling>().keys("Alt+n");
+    layer.bind::<EditorSelect>().action::<SelectNextSibling>().keys("Alt+Right");
+    layer.bind::<EditorSelect>().action::<SelectPrevSibling>().keys("Alt+p");
+    layer.bind::<EditorSelect>().action::<SelectPrevSibling>().keys("Alt+Left");
 
     layer.bind::<EditorSelect>().action::<DeleteSelection>().keys("d");
     layer.bind::<EditorSelect>().action::<InsertBefore>().keys("i");

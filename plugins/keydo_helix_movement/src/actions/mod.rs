@@ -13,6 +13,7 @@ pub mod find_char;
 pub mod modes;
 pub mod movement;
 pub mod selection;
+pub mod syntax;
 pub mod view;
 
 pub use edit::*;
@@ -21,6 +22,7 @@ pub use find_char::*;
 pub use modes::*;
 pub use movement::*;
 pub use selection::*;
+pub use syntax::*;
 pub use view::*;
 
 /// Define a unit-payload editor action, register it for all editor modes,

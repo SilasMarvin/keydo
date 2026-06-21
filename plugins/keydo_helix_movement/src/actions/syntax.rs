@@ -1,0 +1,133 @@
+//! Tree-sitter selection actions: grow/shrink the selection to syntax nodes
+//! and step between siblings.
+//!
+//! These compose two core primitives — the pure `keydo_core::object` transforms
+//! and the per-widget extension bag — with no syntax-specific state in core. The
+//! expand/shrink history lives in [`ExpandHistory`], which this plugin stashes in
+//! the document's [`Extensions`](keydo_core::extensions::Extensions) keyed by its
+//! own type.
+//!
+//! Each is a single action used in both normal and select mode — selecting a
+//! node replaces the selection outright, so there is no separate extend variant
+//! the way the cursor motions have.
+
+use keydo_core::extensions::Extensible;
+use keydo_core::object;
+use keydo_core::selection::Selection;
+use keydo_core::tui::widget::editor::Editor;
+
+use super::editor_action;
+
+/// Per-editor stack of selections grown past by [`ExpandSelection`], so
+/// [`ShrinkSelection`] can retrace the exact path back down. Stored in the
+/// editor's extension bag — core has no knowledge of it.
+#[derive(Default)]
+struct ExpandHistory {
+    stack: Vec<Selection>,
+}
+
+editor_action!(
+    ExpandSelection,
+    "keydo_helix_movement.expand_selection",
+    "Expand Selection",
+    "Grow the selection to the surrounding syntax node.",
+    "Selection",
+    |editor, _ctx| expand_selection(editor)
+);
+
+editor_action!(
+    ShrinkSelection,
+    "keydo_helix_movement.shrink_selection",
+    "Shrink Selection",
+    "Shrink the selection back toward the cursor along the expansion path.",
+    "Selection",
+    |editor, _ctx| shrink_selection(editor)
+);
+
+editor_action!(
+    SelectNextSibling,
+    "keydo_helix_movement.select_next_sibling",
+    "Select Next Sibling",
+    "Move the selection to the next sibling syntax node.",
+    "Selection",
+    |editor, _ctx| select_sibling(editor, true)
+);
+
+editor_action!(
+    SelectPrevSibling,
+    "keydo_helix_movement.select_prev_sibling",
+    "Select Previous Sibling",
+    "Move the selection to the previous sibling syntax node.",
+    "Selection",
+    |editor, _ctx| select_sibling(editor, false)
+);
+
+/// Grow the selection to the surrounding node, remembering the prior selection
+/// for [`shrink_selection`]. No-op without a parsed syntax tree.
+fn expand_selection(editor: &mut Editor) {
+    let current = editor.document.selection.clone();
+    let expanded = {
+        let buffer = editor.document.buffer.read();
+        let Some(syntax) = buffer.language.as_ref().and_then(|state| state.syntax.as_ref()) else {
+            return;
+        };
+        object::expand_selection(syntax, buffer.rope.slice(..), current.clone())
+    };
+
+    if expanded != current {
+        editor.document.extensions_mut().get_or_default::<ExpandHistory>().stack.push(current);
+        editor.document.selection = expanded;
+    }
+}
+
+/// Shrink the selection back toward the cursor. Retraces the expansion history
+/// while the remembered selection still sits inside the current one; once the
+/// user has moved off that path, falls back to selecting the first child.
+fn shrink_selection(editor: &mut Editor) {
+    let current = editor.document.selection.clone();
+
+    let restored = {
+        let history = editor.document.extensions_mut().get_or_default::<ExpandHistory>();
+        match history.stack.last() {
+            Some(prev) if current.contains(prev) => history.stack.pop(),
+            // The current selection left the expansion path: the history is stale.
+            Some(_) => {
+                history.stack.clear();
+                None
+            }
+            None => None,
+        }
+    };
+    if let Some(prev) = restored {
+        editor.document.selection = prev;
+        return;
+    }
+
+    let shrunk = {
+        let buffer = editor.document.buffer.read();
+        let Some(syntax) = buffer.language.as_ref().and_then(|state| state.syntax.as_ref()) else {
+            return;
+        };
+        object::shrink_selection(syntax, buffer.rope.slice(..), current)
+    };
+    editor.document.selection = shrunk;
+}
+
+/// Move the selection to its next/previous sibling node. No-op without a parsed
+/// syntax tree.
+fn select_sibling(editor: &mut Editor, forward: bool) {
+    let current = editor.document.selection.clone();
+    let sibling = {
+        let buffer = editor.document.buffer.read();
+        let Some(syntax) = buffer.language.as_ref().and_then(|state| state.syntax.as_ref()) else {
+            return;
+        };
+        let slice = buffer.rope.slice(..);
+        if forward {
+            object::select_next_sibling(syntax, slice, current)
+        } else {
+            object::select_prev_sibling(syntax, slice, current)
+        }
+    };
+    editor.document.selection = sibling;
+}

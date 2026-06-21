@@ -9,6 +9,8 @@ use ropey::RopeSlice;
 
 use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
+use crate::extensions::Extensible;
+use crate::extensions::Extensions;
 use crate::position::char_idx_at_visual_offset;
 use crate::position::softwrapped_dimensions;
 use crate::position::visual_offset_from_anchor;
@@ -55,6 +57,7 @@ pub struct Document {
     pub buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
     pub state: DocumentState,
     pub selection: Selection,
+    extensions: Extensions,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -93,6 +96,7 @@ impl Document {
                 align_on_next_render: None,
             },
             selection: Selection::point(0),
+            extensions: Extensions::new(),
         }
     }
 
@@ -744,6 +748,16 @@ impl Renderable for Document {
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+}
+
+impl Extensible for Document {
+    fn extensions(&self) -> &Extensions {
+        &self.extensions
+    }
+
+    fn extensions_mut(&mut self) -> &mut Extensions {
+        &mut self.extensions
     }
 }
 
