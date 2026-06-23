@@ -11,6 +11,18 @@
 "ui.selection" = { bg = "dark-gray" }
 "ui.selection.primary" = { bg = "blue" }
 
+# Status line.
+#  - `ui.statusline`            the bar background / neutral section style.
+#  - `ui.statusline.mode`       generic accent for the mode block
+#  - `ui.statusline.mode.insert` / `.mode.select`  the two near-universal modal
+#                               states, so modal editors (vim/helix-style) get
+#                               distinct colors out of the box.
+# A bar should resolve its mode block as `ui.statusline.mode.<mode>` → `ui.statusline.mode`
+"ui.statusline" = { fg = "white", bg = "dark-gray" }
+"ui.statusline.mode" = { fg = "black", bg = "blue", modifiers = ["bold"] }
+"ui.statusline.mode.insert" = { fg = "black", bg = "green", modifiers = ["bold"] }
+"ui.statusline.mode.select" = { fg = "black", bg = "magenta", modifiers = ["bold"] }
+
 "ui.notification" = { fg = "white", modifiers = ["bold"] }
 "ui.notification.text" = { fg = "white" }
 "ui.notification.info" = { fg = "white", modifiers = ["bold"] }

@@ -935,12 +935,14 @@ impl ServerRunner {
 
         let snapshot =
             WindowSnapshot::new(&window_state.window, window_state.pending_keys.snapshot());
+        let workspace = self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
         let render_ctx = RenderContext::new(
             &self.buffers,
             snapshot,
             &self.config,
             &self.runtime,
             Arc::clone(&self.gutters),
+            workspace,
         );
         let cursor = window_state.window.render(&render_ctx, &mut buffer, area);
 

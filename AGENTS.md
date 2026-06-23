@@ -26,7 +26,7 @@ Every decision we make will have massive impacts. Before writing any line of cod
 
 ## Project Structure & Module Organization
 - `crates/` holds workspace members: `keydo_core`, `keydo_server_common`, `keydo_stdx`, `keydo`, `keydo_loader` and `keydo_cli`. Keep shared types in common crates.
-- `plugins/` contains optional crates (e.g., `keydo_simple_movement`, `keydo_status_bar`) built outside the workspace; invoke with `--manifest-path`.
+- `plugins/` contains optional crates (e.g., `keydo_simple_movement`, `keydo_status_line`) built outside the workspace; invoke with `--manifest-path`.
 - `example_config/` default config and is excluded from the workspace.
 - Ignore `target/` in commits.
 

@@ -1,9 +1,7 @@
 [package]
-name = "keydo_status_bar"
+name = "keydo_status_line"
 edition = "2024"
 version = "0.0.1"
 
 [dependencies]
 keydo_core = { path = "../../crates/keydo_core" }
-tracing = "0.1"
-unicode-width = "0.2.0"

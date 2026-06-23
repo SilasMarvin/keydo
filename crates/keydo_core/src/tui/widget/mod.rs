@@ -192,6 +192,7 @@ pub struct RenderContext<'a> {
     pub config: &'a Arc<GlobalConfig>,
     pub runtime: &'a Arc<GlobalRuntime>,
     pub gutters: Arc<GlobalGutterRegistry>,
+    pub workspace: WorkspaceSnapshot<'a>,
 }
 
 impl<'a> RenderContext<'a> {
@@ -201,8 +202,9 @@ impl<'a> RenderContext<'a> {
         config: &'a Arc<GlobalConfig>,
         runtime: &'a Arc<GlobalRuntime>,
         gutters: Arc<GlobalGutterRegistry>,
+        workspace: WorkspaceSnapshot<'a>,
     ) -> Self {
-        Self { buffers, snapshot, config, runtime, gutters }
+        Self { buffers, snapshot, config, runtime, gutters, workspace }
     }
 
     pub fn buffers(&self) -> &Arc<BufferStore> {
@@ -223,6 +225,10 @@ impl<'a> RenderContext<'a> {
 
     pub fn gutters(&self) -> &GlobalGutterRegistry {
         &self.gutters
+    }
+
+    pub fn workspace(&self) -> &WorkspaceSnapshot<'a> {
+        &self.workspace
     }
 
     pub fn focused_widget(&self) -> &ActiveWidget {

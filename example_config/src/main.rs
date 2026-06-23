@@ -16,9 +16,14 @@ use keydo_core::keymap::default_leader_sequence;
 use keydo_core::mode::Mode;
 use keydo_core::multiplexer::CommandTemplate;
 use keydo_core::multiplexer::MultiplexerConfig;
+use keydo_core::plugin::deps::ratatui::style::Style;
+use keydo_core::plugin::deps::ratatui::text::Line;
+use keydo_core::plugin::deps::ratatui::text::Span;
+use keydo_core::tui::widget::RenderContext;
 use keydo_core_actions::CloseWindowArgs;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_finder::FinderPlugin;
+use keydo_git::GitPlugin;
 use keydo_helix_movement::EditorInsert;
 use keydo_helix_movement::EditorNormal;
 use keydo_helix_movement::HelixMovementFactory;
@@ -29,7 +34,11 @@ use keydo_line_numbers::RelativeConfig;
 use keydo_line_numbers::RelativeCurrentLine;
 use keydo_live_grep::LiveGrepPlugin;
 use keydo_notification_toast::NotificationToastPlugin;
-use keydo_status_bar::StatusBarPlugin;
+use keydo_status_line::Segment;
+use keydo_status_line::StatusLinePlugin;
+use keydo_status_line::file_name_text;
+use keydo_status_line::mode_text;
+use keydo_status_line::pending_keys_text;
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
@@ -65,8 +74,7 @@ async fn main() -> Result<(), Error> {
 
     builder.add_plugin(HelixMovementPlugin)?;
 
-    let sb = StatusBarPlugin::new();
-    builder.add_plugin(sb)?;
+    builder.add_plugin(GitPlugin::new())?;
 
     let toast = NotificationToastPlugin::new(Duration::from_secs(3), 3);
     builder.add_plugin(toast)?;
@@ -94,6 +102,18 @@ async fn main() -> Result<(), Error> {
         show_on_wrapped: false,
     });
     builder.add_plugin(line_numbers)?;
+
+    //////////////////////////////////////////////////////////
+    // StatusLine
+    //////////////////////////////////////////////////////////
+
+    // Basic version: the shipped default. Uncomment to use it as-is.
+    //
+    // let sb = StatusLinePlugin::default().right(keydo_git::branch());
+    // builder.add_plugin(sb)?;
+
+    // Fancy version
+    builder.add_plugin(fancy_status_line())?;
 
     //////////////////////////////////////////////////////////
     // Keymaps
@@ -134,4 +154,67 @@ async fn main() -> Result<(), Error> {
     // override.
 
     builder.build().run().await
+}
+
+//////////////////////////////////////////////////////////
+// Status line: my fancy powerline build
+//////////////////////////////////////////////////////////
+
+const SEP_RIGHT: &str = "";
+const SEP_LEFT: &str = "";
+const GIT_ICON: &str = "";
+
+/// The mode block's style, resolved from the theme
+fn mode_style(ctx: &RenderContext<'_>) -> Style {
+    let theme = ctx.runtime().theme();
+    let scope = format!("ui.statusline.mode.{}", mode_text(ctx).to_lowercase());
+    theme
+        .try_get_exact(&scope)
+        .or_else(|| theme.try_get_exact("ui.statusline.mode"))
+        .unwrap_or_default()
+}
+
+/// A powerline separator glyph that carries `block`'s background as its
+/// foreground over `behind`'s background — the trick that makes the wedge read
+/// as a continuation of the block it borders.
+fn separator(glyph: &'static str, block: Style, behind: Style) -> Span<'static> {
+    Span::styled(glyph, Style { fg: block.bg, bg: behind.bg, ..Style::default() })
+}
+
+fn fancy_status_line() -> StatusLinePlugin {
+    let mode_block = Segment::new(|ctx| {
+        let mode = mode_style(ctx);
+        let section = ctx.runtime().theme().get("ui.statusline");
+        let label = mode_text(ctx).to_uppercase();
+        Some(Line::from(vec![
+            Span::styled(format!(" {label} "), mode),
+            separator(SEP_RIGHT, mode, section),
+        ]))
+    });
+
+    let file_block = Segment::new(|ctx| {
+        let section = ctx.runtime().theme().get("ui.statusline");
+        let name = file_name_text(ctx).unwrap_or_else(|| "[no name]".to_string());
+        Some(Line::from(vec![
+            Span::styled(format!(" {name} "), section),
+            separator(SEP_RIGHT, section, Style::default()),
+        ]))
+    });
+
+    let git_block = Segment::new(|ctx| {
+        let section = ctx.runtime().theme().get("ui.statusline");
+        let branch = keydo_git::branch_text(ctx)?;
+        Some(Line::from(vec![
+            separator(SEP_LEFT, section, Style::default()),
+            Span::styled(format!(" {GIT_ICON} {branch} "), section),
+        ]))
+    });
+
+    let keys = Segment::new(|ctx| {
+        let keys = pending_keys_text(ctx);
+        (!keys.is_empty())
+            .then(|| Line::from(Span::styled(keys, ctx.runtime().theme().get("ui.text.muted"))))
+    });
+
+    StatusLinePlugin::new().left(mode_block).left(file_block).center(keys).right(git_block)
 }

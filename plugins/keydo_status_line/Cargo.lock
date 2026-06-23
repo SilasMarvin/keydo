@@ -1145,12 +1145,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "keydo_status_bar"
+name = "keydo_status_line"
 version = "0.0.1"
 dependencies = [
  "keydo_core",
- "tracing",
- "unicode-width",
 ]
 
 [[package]]

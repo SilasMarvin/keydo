@@ -19,7 +19,7 @@ pub struct Cursor {
 
 impl Cursor {
     pub fn new(primary: Position) -> Self {
-        Self { primary, extras: Vec::new(), style: CursorStyle::Block, blink: true }
+        Self { primary, extras: Vec::new(), style: CursorStyle::Block, blink: false }
     }
 
     pub fn style(mut self, style: CursorStyle) -> Self {

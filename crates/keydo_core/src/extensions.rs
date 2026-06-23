@@ -6,10 +6,11 @@
 //! crate and call [`Extensions::get`] with the shared type — the `TypeId` is the contract.
 //!
 //! The bag is a *mechanism*, not a single scope. Plugin state has several natural lifetimes, and
-//! the bag is co-located on the owner of each: a per-view widget ([`Document`](crate::tui::widget::document::Document)),
-//! the shared per-buffer [`Buffer`](crate::buffer::core::Buffer), and the per-window
-//! [`Window`](crate::window::Window). Each such owner implements [`Extensible`]; co-locating ties
-//! the state's lifetime to its owner (it drops when the owner drops) and keeps borrows natural.
+//! the bag is co-located on the owner of each: a per-view widget
+//! ([`Document`](crate::tui::widget::document::Document)), the shared per-buffer
+//! [`Buffer`](crate::buffer::core::Buffer), and the per-window [`Window`](crate::window::Window).
+//! Each such owner implements [`Extensible`]; co-locating ties the state's lifetime to its owner
+//! (it drops when the owner drops) and keeps borrows natural.
 
 use std::any::Any;
 use std::any::TypeId;

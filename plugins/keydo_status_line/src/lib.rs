@@ -1,0 +1,268 @@
+//! A composable status line.
+
+use std::sync::Arc;
+
+use keydo_core::buffer::core::BufferSource;
+use keydo_core::context::ExecutionContext;
+use keydo_core::plugin::Plugin;
+use keydo_core::plugin::PluginRegistrar;
+use keydo_core::plugin::PluginResult;
+use keydo_core::plugin::context::PluginExecutionContext;
+use keydo_core::plugin::deps::ratatui::buffer::Buffer;
+use keydo_core::plugin::deps::ratatui::layout::Rect;
+use keydo_core::plugin::deps::ratatui::text::Line;
+use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
+use keydo_core::plugin::deps::ratatui::widgets::Widget;
+use keydo_core::tui::widget::DockPosition;
+use keydo_core::tui::widget::RenderContext;
+use keydo_core::tui::widget::Renderable;
+use keydo_core::window::WindowId;
+use keydo_core::window::WindowOpened;
+use keydo_core::window::WindowOps;
+
+/// The boxed render function backing a [`Segment`].
+type SegmentFn = Box<dyn Fn(&RenderContext<'_>) -> Option<Line<'static>> + Send + Sync>;
+
+/// One piece of the status line: a function of the render context producing styled
+/// text, or `None` to render nothing this frame. A `&str`/`String`/`Line` coerces
+/// into a constant segment, so literals (separators, spacing) sit alongside dynamic
+/// segments with no ceremony.
+pub struct Segment(SegmentFn);
+
+impl Segment {
+    pub fn new(
+        f: impl Fn(&RenderContext<'_>) -> Option<Line<'static>> + Send + Sync + 'static,
+    ) -> Self {
+        Self(Box::new(f))
+    }
+
+    fn render(&self, ctx: &RenderContext<'_>) -> Option<Line<'static>> {
+        (self.0)(ctx)
+    }
+}
+
+impl From<&str> for Segment {
+    fn from(text: &str) -> Self {
+        let text = text.to_owned();
+        Segment::new(move |_| Some(Line::from(text.clone())))
+    }
+}
+
+impl From<String> for Segment {
+    fn from(text: String) -> Self {
+        Segment::new(move |_| Some(Line::from(text.clone())))
+    }
+}
+
+impl From<Line<'static>> for Segment {
+    fn from(line: Line<'static>) -> Self {
+        Segment::new(move |_| Some(line.clone()))
+    }
+}
+
+// Two tiers: `*_text` returns the raw datum to style yourself; the zero-arg
+// segment fns (`mode`, `file_name`, ...) are the unstyled defaults.
+
+/// The focused widget's mode title (e.g. `Normal`).
+pub fn mode_text(ctx: &RenderContext<'_>) -> &'static str {
+    ctx.snapshot().focused_widget.mode.title()
+}
+
+/// The focused buffer's name: the path relative to the active workspace root
+/// (e.g. `src/main.rs`), or the buffer name for scratch buffers. `None` when
+/// there is no active buffer. The raw datum behind [`file_name`].
+pub fn file_name_text(ctx: &RenderContext<'_>) -> Option<String> {
+    let buffer_id = ctx.snapshot().active_buffer_id?;
+    let buffer_arc = ctx.buffers().get(buffer_id)?;
+    let buffer = buffer_arc.read();
+    let name = match &buffer.source {
+        BufferSource::File { path, .. } => {
+            let root = ctx.workspace().active_root();
+            path.strip_prefix(root).unwrap_or(path).display().to_string()
+        }
+        BufferSource::Memory { name } => name.clone(),
+    };
+    Some(name)
+}
+
+/// The keys typed so far in a multi-key sequence, empty when idle
+pub fn pending_keys_text(ctx: &RenderContext<'_>) -> String {
+    ctx.snapshot().pending_keys.to_string()
+}
+
+/// The builtin mode indicator (e.g. `Normal`), unstyled.
+pub fn mode() -> Segment {
+    Segment::new(|ctx| Some(Line::from(mode_text(ctx))))
+}
+
+/// The builtin file-name indicator for the focused buffer, unstyled.
+pub fn file_name() -> Segment {
+    Segment::new(|ctx| file_name_text(ctx).map(Line::from))
+}
+
+/// The builtin pending-keys indicator, unstyled — nothing when idle.
+pub fn pending_keys() -> Segment {
+    Segment::new(|ctx| {
+        let pending = pending_keys_text(ctx);
+        (!pending.is_empty()).then(|| Line::from(pending))
+    })
+}
+
+#[derive(Clone, Copy)]
+enum Region {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Default)]
+struct StatusLineLayout {
+    left: Vec<Segment>,
+    center: Vec<Segment>,
+    right: Vec<Segment>,
+}
+
+impl StatusLineLayout {
+    fn region_mut(&mut self, region: Region) -> &mut Vec<Segment> {
+        match region {
+            Region::Left => &mut self.left,
+            Region::Center => &mut self.center,
+            Region::Right => &mut self.right,
+        }
+    }
+}
+
+/// Concatenate a region's segments into a single line, dropping the ones that
+/// render nothing this frame.
+fn line_for(segments: &[Segment], ctx: &RenderContext<'_>) -> Line<'static> {
+    let mut spans = Vec::new();
+    for segment in segments {
+        if let Some(line) = segment.render(ctx) {
+            spans.extend(line.spans);
+        }
+    }
+    Line::from(spans)
+}
+
+struct StatusLineWidget {
+    layout: Arc<StatusLineLayout>,
+}
+
+impl Renderable for StatusLineWidget {
+    /// Lay out the three regions with a fixed priority so they never overwrite
+    /// one another on a narrow terminal: the right region is anchored to the
+    /// right edge and kept whole, the left region takes all the space up to it
+    /// (hard-clipped if it would overflow), and the center is drawn only if it
+    /// fits in the gap that's actually left between them — otherwise it's
+    /// dropped. Smart truncation of an individual segment (e.g. a long path) is
+    /// the segment's job, not the layout's; here we only guarantee no overlap.
+    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderContext) {
+        if area.width == 0 {
+            return;
+        }
+
+        let left = line_for(&self.layout.left, ctx);
+        let center = line_for(&self.layout.center, ctx);
+        let right = line_for(&self.layout.right, ctx);
+
+        // Right: anchored to the right edge, kept whole (clamped to the line).
+        let right_width = (right.width() as u16).min(area.width);
+        let right_x = area.x + area.width - right_width;
+
+        // Left: everything up to where right begins; Paragraph clips to the rect.
+        let left_budget = area.width - right_width;
+        let left_width = (left.width() as u16).min(left_budget);
+        if left_width > 0 {
+            Paragraph::new(left).render(Rect { width: left_budget, ..area }, buf);
+        }
+        if right_width > 0 {
+            Paragraph::new(right).render(Rect { x: right_x, width: right_width, ..area }, buf);
+        }
+
+        // Center: only when it fits the residual gap between left's end and
+        // right's start; centered in the whole line, then nudged to stay inside
+        // the gap so it can't collide.
+        let center_width = center.width() as u16;
+        if center_width > 0 {
+            let gap_start = area.x + left_width;
+            if right_x > gap_start && center_width <= right_x - gap_start {
+                let ideal_x = area.x + (area.width - center_width) / 2;
+                let x = ideal_x.clamp(gap_start, right_x - center_width);
+                Paragraph::new(center).render(Rect { x, width: center_width, ..area }, buf);
+            }
+        }
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+pub struct StatusLinePlugin {
+    /// The layout under construction. Owned by value while the user composes the
+    /// line in their config; frozen into [`Self::shared`] the first time a window
+    /// opens.
+    layout: StatusLineLayout,
+    /// The shared, render-side copy. Built lazily on first window open and reused
+    /// for every subsequent window — segments aren't `Clone`, so all windows
+    /// share one immutable layout behind an `Arc`.
+    shared: Option<Arc<StatusLineLayout>>,
+}
+
+impl StatusLinePlugin {
+    /// An empty line — you place every segment yourself.
+    pub fn new() -> Self {
+        Self { layout: StatusLineLayout::default(), shared: None }
+    }
+
+    /// Append a segment (or literal string) to the left region.
+    pub fn left(self, segment: impl Into<Segment>) -> Self {
+        self.push(Region::Left, segment)
+    }
+
+    /// Append a segment (or literal string) to the center region.
+    pub fn center(self, segment: impl Into<Segment>) -> Self {
+        self.push(Region::Center, segment)
+    }
+
+    /// Append a segment (or literal string) to the right region.
+    pub fn right(self, segment: impl Into<Segment>) -> Self {
+        self.push(Region::Right, segment)
+    }
+
+    fn push(mut self, region: Region, segment: impl Into<Segment>) -> Self {
+        self.layout.region_mut(region).push(segment.into());
+        self
+    }
+
+    fn on_window_opened(
+        &mut self,
+        _window_id: &WindowId,
+        ctx: &mut PluginExecutionContext,
+    ) -> PluginResult {
+        // Freeze the configured layout into the shared copy on first use, then
+        // hand every window a clone of that `Arc`.
+        let shared = self.shared.get_or_insert_with(|| Arc::new(std::mem::take(&mut self.layout)));
+        let widget = StatusLineWidget { layout: Arc::clone(shared) };
+        ctx.window().add_docked_render(widget, DockPosition::Bottom, 1, 100);
+        Ok(())
+    }
+}
+
+impl Default for StatusLinePlugin {
+    /// The sane default: mode and file name on the left, pending keys on the right.
+    fn default() -> Self {
+        Self::new().left(mode()).left(" | ").left(file_name()).right(pending_keys())
+    }
+}
+
+impl Plugin for StatusLinePlugin {
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+        registrar.on::<WindowOpened>().call(Self::on_window_opened);
+        Ok(())
+    }
+}

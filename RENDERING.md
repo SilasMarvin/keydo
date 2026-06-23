@@ -15,7 +15,7 @@ Rendering in keydo is widget-driven. Every widget implements `Renderable` and re
 At runtime the UI layer composes widgets and calls their `render` methods. The editor path is:
 `Editor::render` -> `Document::render_with_config` -> `Document::render_text`. The document widget
 is therefore the main renderer for buffer content, but the same `Renderable` contract is used by
-other widgets (input line, status bar, etc.).
+other widgets (input line, status line, etc.).
 
 This matters because the document rendering code is *just another widget*; it doesn’t own the
 overall terminal frame and should never rely on global coordinates or side effects outside the
