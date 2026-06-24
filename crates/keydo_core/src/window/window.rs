@@ -534,6 +534,12 @@ impl Window {
                 WindowCommand::UnregisterListener { event_type, widget_id } => {
                     self.unregister_listener(event_type, widget_id);
                 }
+                WindowCommand::WithWidget { widget_id, f } => {
+                    match self.widget_any_mut(widget_id) {
+                        Some(any) => f(any),
+                        None => tracing::debug!(widget_id, "reach: target widget not found"),
+                    }
+                }
                 WindowCommand::SetActiveBuffer { handle } => {
                     let buffer_id = handle.id();
                     if let Some(buffer) = buffers.get(buffer_id) {
@@ -643,6 +649,21 @@ impl Window {
             }
             removed
         }
+    }
+
+    /// Resolve a widget by id to its inner `&mut dyn Any`, across docked,
+    /// floating, and the main widget. Backs the `WithWidget` reach command.
+    pub(crate) fn widget_any_mut(&mut self, widget_id: WidgetId) -> Option<&mut dyn std::any::Any> {
+        if let Some(docked) = self.docked_widgets.get_mut(&widget_id) {
+            return Some(docked.widget.as_any_mut());
+        }
+        if let Some(floating) = self.floating_widgets.get_mut(&widget_id) {
+            return Some(floating.widget.as_any_mut());
+        }
+        if self.main_widget.0.widget_id() == widget_id {
+            return Some(self.main_widget.1.as_any_mut());
+        }
+        None
     }
 
     pub fn get_docket_widget_mut<'a>(
@@ -1220,6 +1241,57 @@ mod tests {
             None,
             None,
         )
+    }
+
+    #[derive(Default)]
+    struct Counter {
+        hits: u32,
+    }
+
+    impl Renderable for Counter {
+        fn render(&mut self, _area: Rect, _buf: &mut Buffer, _ctx: &RenderContext) {}
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    #[test]
+    fn widget_any_mut_resolves_docked_and_main_and_misses_gone() {
+        use crate::tui::widget::DockPosition;
+        use crate::tui::widget::DockedEntry;
+        use crate::tui::widget::RenderEntry;
+
+        let mut window = make_window();
+
+        // A docked render widget is resolvable and downcasts to its concrete type.
+        let docked_id: WidgetId = 4242;
+        window.add_docked_widget_with_id(
+            docked_id,
+            DockedEntry::Render(RenderEntry::new(Box::new(Counter::default()))),
+            DockPosition::Bottom,
+            1,
+            50,
+        );
+        window
+            .widget_any_mut(docked_id)
+            .and_then(|any| any.downcast_mut::<Counter>())
+            .expect("docked widget resolves")
+            .hits += 1;
+        assert_eq!(
+            window.widget_any_mut(docked_id).unwrap().downcast_ref::<Counter>().unwrap().hits,
+            1,
+            "mutation through widget_any_mut persists"
+        );
+
+        // The main widget is resolvable by its id.
+        let main_id = window.main_widget_id();
+        assert!(window.widget_any_mut(main_id).is_some(), "main widget resolves");
+
+        // A widget that was never added (or was removed) resolves to None.
+        assert!(window.widget_any_mut(9999).is_none(), "unknown id is a no-op target");
     }
 
     #[test]

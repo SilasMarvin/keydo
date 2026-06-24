@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::any::TypeId;
 
 use crate::buffer::store::BufferHandle;
@@ -78,4 +79,15 @@ pub enum WindowCommand {
         handle: BufferHandle,
         selection: Selection,
     },
+    /// Imperative reach: run a closure against a widget addressed by id. The
+    /// closure receives the widget's `&mut dyn Any` (downcast happens in the
+    /// typed `with_focus`/`with_render` wrappers). Deferred and write-only —
+    /// it cannot return a value. No-op if the target id no longer resolves.
+    WithWidget {
+        widget_id: WidgetId,
+        f: ReachFn,
+    },
 }
+
+/// A type-erased, write-only reach closure: see [`WindowCommand::WithWidget`].
+pub type ReachFn = Box<dyn FnOnce(&mut dyn Any) + Send>;

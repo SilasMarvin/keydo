@@ -2280,6 +2280,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "keydo_buffer_search"
+version = "0.0.1"
+dependencies = [
+ "keydo_core",
+ "keydo_helix_movement",
+ "keydo_stdx",
+ "regex",
+ "ropey",
+]
+
+[[package]]
 name = "keydo_command_palette"
 version = "0.0.1"
 dependencies = [
@@ -2475,6 +2486,7 @@ version = "0.0.1"
 dependencies = [
  "crossterm 0.29.0",
  "keydo",
+ "keydo_buffer_search",
  "keydo_command_palette",
  "keydo_core",
  "keydo_core_actions",

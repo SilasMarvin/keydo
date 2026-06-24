@@ -5,6 +5,7 @@ use std::time::Duration;
 use keydo::Error;
 use keydo::Keydo;
 use keydo::LoggingConfig;
+use keydo_buffer_search::BufferSearchPlugin;
 use keydo_command_palette::CommandPalettePlugin;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
@@ -73,6 +74,11 @@ async fn main() -> Result<(), Error> {
     builder.add_plugin(CoreActionsPlugin::new())?;
 
     builder.add_plugin(HelixMovementPlugin)?;
+
+    // Helix-style buffer search. Installs its own default layer binding `/`, `?`
+    // (open the search prompt) and `n`/`N` (next/prev match; extend in select
+    // mode), so nothing is needed in the user keymap section below.
+    builder.add_plugin(BufferSearchPlugin)?;
 
     builder.add_plugin(GitPlugin::new())?;
 

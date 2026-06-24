@@ -30,11 +30,43 @@ use crate::window::RenderHandle;
 use crate::window::Window;
 use crate::window::WindowError;
 use crate::window::WindowId;
+use crate::window::commands::ReachFn;
 use crate::window::commands::WindowCommand;
 use crate::window::listener::EventHandler;
 use crate::window::listener::EventListenerWrapper;
 use crate::window::listener::RunnableEventListener;
 use crate::window::snapshot::WindowSnapshot;
+
+/// Downcast a resolved widget to `W` and apply the reach closure, or log and
+/// drop it on a type mismatch. The single place the `with_focus`/`with_render`
+/// downcast lives, shared by the staged and immediate paths.
+fn apply_reach<W: 'static>(any: &mut dyn std::any::Any, f: impl FnOnce(&mut W)) {
+    match any.downcast_mut::<W>() {
+        Some(w) => f(w),
+        None => {
+            tracing::debug!(
+                expected = std::any::type_name::<W>(),
+                "reach: widget is not the expected type"
+            )
+        }
+    }
+}
+
+/// Box a typed reach closure into the type-erased form `WithWidget` carries.
+/// Used by the staged path, where the widget is resolved later at apply time.
+fn boxed_reach<W: 'static>(f: impl FnOnce(&mut W) + Send + 'static) -> ReachFn {
+    Box::new(move |any| apply_reach(any, f))
+}
+
+/// Immediate path: resolve, downcast, and apply in one shot. A `None` widget
+/// (already gone) is a silent no-op — the documented contract.
+fn downcast_apply<W: 'static>(any: Option<&mut dyn std::any::Any>, f: impl FnOnce(&mut W)) {
+    if let Some(any) = any {
+        apply_reach(any, f);
+    } else {
+        tracing::debug!("reach: target widget not found");
+    }
+}
 
 pub trait WindowOps: Sized {
     fn snapshot(&self) -> &WindowSnapshot;
@@ -98,6 +130,25 @@ pub trait WindowOps: Sized {
     fn remove_widget(&mut self, widget_id: WidgetId);
 
     fn set_focus<W: Focusable>(&mut self, handle: FocusHandle<W>) -> Result<(), WindowError>;
+
+    /// Imperative reach: run `f` against the focusable widget addressed by
+    /// `handle`. Write-only — `f` cannot return a value. Deferred on the staged
+    /// path (the `InputContext`/widget path most callers see, where `f` runs
+    /// when commands are applied); immediate on `ImmediateWindowOps`. A no-op if
+    /// the widget is gone or its type no longer matches `W`. Get a handle to a
+    /// widget you didn't create from a snapshot's `ActiveWidget::typed::<W>()`.
+    fn with_focus<W: Focusable>(
+        &mut self,
+        handle: FocusHandle<W>,
+        f: impl FnOnce(&mut W) + Send + 'static,
+    );
+
+    /// Imperative reach against a render-only widget. See [`WindowOps::with_focus`].
+    fn with_render<W: Renderable>(
+        &mut self,
+        handle: RenderHandle<W>,
+        f: impl FnOnce(&mut W) + Send + 'static,
+    );
 
     fn push_mode<W: Focusable>(
         &mut self,
@@ -252,6 +303,22 @@ impl WindowOps for ImmediateWindowOps<'_> {
 
     fn set_focus<W: Focusable>(&mut self, handle: FocusHandle<W>) -> Result<(), WindowError> {
         self.window.set_focus(handle)
+    }
+
+    fn with_focus<W: Focusable>(
+        &mut self,
+        handle: FocusHandle<W>,
+        f: impl FnOnce(&mut W) + Send + 'static,
+    ) {
+        downcast_apply(self.window.widget_any_mut(handle.id().widget_id()), f);
+    }
+
+    fn with_render<W: Renderable>(
+        &mut self,
+        handle: RenderHandle<W>,
+        f: impl FnOnce(&mut W) + Send + 'static,
+    ) {
+        downcast_apply(self.window.widget_any_mut(handle.id()), f);
     }
 
     fn push_mode<W: Focusable>(
@@ -427,6 +494,25 @@ impl WindowOps for StagedWindowOps<'_> {
     fn remove_widget(&mut self, widget_id: WidgetId) {
         self.commands.push(WindowCommand::RemoveWidget { widget_id });
         self.snapshot.remove_mode(FocusId::new(widget_id));
+    }
+
+    fn with_focus<W: Focusable>(
+        &mut self,
+        handle: FocusHandle<W>,
+        f: impl FnOnce(&mut W) + Send + 'static,
+    ) {
+        self.commands.push(WindowCommand::WithWidget {
+            widget_id: handle.id().widget_id(),
+            f: boxed_reach(f),
+        });
+    }
+
+    fn with_render<W: Renderable>(
+        &mut self,
+        handle: RenderHandle<W>,
+        f: impl FnOnce(&mut W) + Send + 'static,
+    ) {
+        self.commands.push(WindowCommand::WithWidget { widget_id: handle.id(), f: boxed_reach(f) });
     }
 
     fn set_focus<W: Focusable>(&mut self, handle: FocusHandle<W>) -> Result<(), WindowError> {
