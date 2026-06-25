@@ -76,6 +76,18 @@ editor_action!(
 );
 
 editor_action!(
+    ChangeSelection,
+    "keydo_helix_movement.change_selection",
+    "Change Selection",
+    "Delete the section and enter insert mode.",
+    "Modes",
+    |editor, ctx| {
+        editor.delete_selection(ctx.runtime());
+        set_editor_mode(ctx, EditorInsert::ID.into())?;
+    }
+);
+
+editor_action!(
     OpenBelow,
     "keydo_helix_movement.open_below",
     "Open Line Below",
