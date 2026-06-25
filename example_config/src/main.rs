@@ -12,8 +12,8 @@ use keydo_core::command::LaunchMode;
 use keydo_core::config::EditorConfig;
 use keydo_core::config::GlobalConfig;
 use keydo_core::config::ThemeConfig;
+use keydo_core::keymap::KeySequence;
 use keydo_core::keymap::LayerId;
-use keydo_core::keymap::default_leader_sequence;
 use keydo_core::mode::Mode;
 use keydo_core::multiplexer::CommandTemplate;
 use keydo_core::multiplexer::MultiplexerConfig;
@@ -62,7 +62,7 @@ async fn main() -> Result<(), Error> {
     let config = GlobalConfig {
         editor_movement: Arc::new(HelixMovementFactory),
         editor: EditorConfig::default(),
-        leader: default_leader_sequence(),
+        leader: KeySequence::char(' '),
         multiplexer: zellij_multiplexer,
         theme: ThemeConfig::default(),
     };

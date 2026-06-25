@@ -124,6 +124,13 @@ impl KeySequence {
         Self(chords.into().into_iter().map(KeySequenceToken::Chord).collect())
     }
 
+    pub fn char(char: char) -> Self {
+        Self(vec![KeySequenceToken::Chord(KeyChord {
+            code: KeyCode::Char(char),
+            modifiers: KeyModifiers::NONE,
+        })])
+    }
+
     pub fn parse(input: &str) -> Result<Self, ParseKeySequenceError> {
         let mut chords = Vec::new();
         for token in input.split_whitespace() {
@@ -651,6 +658,8 @@ impl KeymapRegistry {
             .collect();
         layers.sort_by(|a, b| binding_precedence_cmp(a, b));
 
+        tracing::error!("THE LEADER: `{:?}`", self.leader);
+
         let mut trie = KeymapTrie::default();
         for layer in layers {
             for binding in &layer.bindings {
@@ -661,6 +670,13 @@ impl KeymapRegistry {
                 trie.insert(&sequence, binding.invocation.clone());
             }
         }
+
+        for node in trie.root.children.keys() {
+            if matches!(node.code, KeyCode::Char(' ')) {
+                tracing::error!("FOUND IT: {:?}", node);
+            }
+        }
+
         trie
     }
 }
