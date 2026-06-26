@@ -170,7 +170,7 @@ pub struct Keydo {
     actions: Arc<keydo_core::action::ActionRegistry>,
     keymaps: Arc<keydo_core::keymap::KeymapRegistry>,
     logging: LoggingInfo,
-    splash_factory: SplashFactory,
+    splash_factory: Option<SplashFactory>,
     gutters: Arc<keydo_core::tui::widget::document::gutter::GlobalGutterRegistry>,
 }
 

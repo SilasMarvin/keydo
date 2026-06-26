@@ -35,6 +35,8 @@ use keydo_line_numbers::RelativeConfig;
 use keydo_line_numbers::RelativeCurrentLine;
 use keydo_live_grep::LiveGrepPlugin;
 use keydo_notification_toast::NotificationToastPlugin;
+use keydo_splash::Splash;
+use keydo_splash::build_splash_factory;
 use keydo_status_line::Segment;
 use keydo_status_line::StatusLinePlugin;
 use keydo_status_line::file_name_text;
@@ -109,6 +111,13 @@ async fn main() -> Result<(), Error> {
     });
     builder.add_plugin(line_numbers)?;
 
+    // Set a fun splash screen -- see it by running: `kdc` with no file to open
+    //
+    // TODO: Create a configure splash helper that:
+    // 1. Builds the spash factory with the appropriate actions shown
+    // 2. Sets the appropriate keybindings
+    builder.set_splash_factory(build_splash_factory);
+
     //////////////////////////////////////////////////////////
     // StatusLine
     //////////////////////////////////////////////////////////
@@ -125,6 +134,25 @@ async fn main() -> Result<(), Error> {
     // Keymaps
     //////////////////////////////////////////////////////////
     let layer = builder.keymaps_mut().push_layer(LayerId::new("user.keymap"), 100);
+
+    // Splash
+    layer.bind::<Splash>().action::<keydo_finder::OpenFinder>().keys("f");
+    layer.bind::<Splash>().action::<keydo_live_grep::OpenLiveGrep>().keys("g");
+    layer
+        .bind::<Splash>()
+        .func(|ctx| {
+            let mut command = Command::new("yazi");
+            command.env("KEYDO_YAZI_CONTEXT", "picker");
+            command.run_in_pane(ctx, LaunchMode::Float)?;
+            Ok(())
+        })
+        .keys("e");
+    layer
+        .bind::<Splash>()
+        .action_with_payload::<keydo_core_actions::CloseWindow, CloseWindowArgs>(CloseWindowArgs {
+            window_id: None,
+        })
+        .keys("q");
 
     //////////////////////////////////////////////////////////
     // Close

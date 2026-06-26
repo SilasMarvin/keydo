@@ -24,21 +24,6 @@ impl BufferExt for Buffer {
     /// Tells whether the global (x, y) coordinates are inside the Buffer's area.
     ///
     /// Global coordinates are offset by the Buffer's area offset (`x`/`y`).
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use helix_tui::buffer::Buffer;
-    /// # use helix_view::graphics::Rect;
-    /// let rect = Rect::new(200, 100, 10, 10);
-    /// let buffer = Buffer::empty(rect);
-    /// // Global coordinates inside the Buffer's area
-    /// assert!(buffer.in_bounds(209, 100));
-    /// // Global coordinates outside the Buffer's area
-    /// assert!(!buffer.in_bounds(210, 100));
-    /// ```
-    ///
-    /// Global coordinates are offset by the Buffer's area offset (`x`/`y`).
     fn in_bounds(&self, x: u16, y: u16) -> bool {
         x >= self.area.left()
             && x < self.area.right()

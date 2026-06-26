@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use keydo_core::Tendril;
 use keydo_core::action::ActionId;
 use keydo_core::action::ActionKind;
 use keydo_core::action::ActionRegistry;
@@ -179,9 +180,9 @@ struct CommandPaletteWidget {
 #[derive(Debug, Clone)]
 struct ActionEntry {
     id: String,
-    title: Option<String>,
-    category: Option<String>,
-    args_help: Option<String>,
+    title: Tendril,
+    category: Tendril,
+    args_help: Option<Tendril>,
     bindings: Vec<BindingInfo>,
     is_plugin: bool,
 }
@@ -455,15 +456,16 @@ impl ActionEntry {
         let bindings = bindings_for_action(&action.id, keymaps);
         ActionEntry {
             id: action.id.0.to_string(),
-            title: action.metadata.title.as_ref().map(|t| t.to_string()),
-            category: action.metadata.category.as_ref().map(|t| t.to_string()),
-            args_help: action.args_help.full.as_ref().map(|h| h.to_string()),
+            title: action.metadata.title.clone(),
+            category: action.metadata.category.clone(),
+            args_help: action.args_help.full.clone(),
             bindings,
             is_plugin,
         }
     }
 }
 
+// TODO: Update this to use the keydo_picker
 impl Renderable for CommandPaletteWidget {
     fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderContext) {
         let outer = Layout::default()
@@ -500,7 +502,7 @@ impl Renderable for CommandPaletteWidget {
             .filter_map(|index| self.all_actions.get(*index))
             .map(|entry| {
                 let icon = if entry.is_plugin { "P" } else { "W" };
-                let title = entry.title.as_deref().unwrap_or(entry.id.as_str());
+                let title = entry.title.as_str();
                 let id = entry.id.as_str();
                 let title_trim = truncate_to_width(title, title_width);
                 let id_trim = truncate_to_width(id, id_width);
@@ -535,8 +537,8 @@ impl Renderable for CommandPaletteWidget {
 
         let (info_title, meta_lines, help_text, bindings) =
             if let Some(info) = self.selected_action() {
-                let title = info.title.as_deref().unwrap_or(info.id.as_str());
-                let category = info.category.as_deref().unwrap_or("Uncategorized");
+                let title = info.title.as_str();
+                let category = info.category.as_str();
                 let action_type = if info.is_plugin { "Plugin" } else { "Widget" };
 
                 let lines = vec![

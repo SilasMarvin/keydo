@@ -2460,6 +2460,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "keydo_splash"
+version = "0.0.1"
+dependencies = [
+ "keydo_core",
+]
+
+[[package]]
 name = "keydo_status_line"
 version = "0.0.1"
 dependencies = [
@@ -2496,6 +2503,7 @@ dependencies = [
  "keydo_line_numbers",
  "keydo_live_grep",
  "keydo_notification_toast",
+ "keydo_splash",
  "keydo_status_line",
  "tokio",
  "tracing",

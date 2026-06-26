@@ -1,3 +1,4 @@
+use std::any::TypeId;
 use std::cmp::Ordering;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -21,6 +22,7 @@ use crate::dispatch::DispatchBus;
 use crate::mode::Mode;
 use crate::mode::ModeId;
 use crate::server::ServerSnapshot;
+use crate::tui::widget::Renderable;
 use crate::window::WindowSnapshot;
 use crate::workspace::WorkspaceSnapshot;
 
@@ -648,6 +650,10 @@ impl KeymapRegistry {
         self.leader = chords;
     }
 
+    pub fn build_trie_for_widget_and_mode<T: Renderable>(&self, mode: &ModeId) -> KeymapTrie {
+        self.build_trie_for_mode(TypeId::of::<T>(), mode)
+    }
+
     pub fn build_trie_for_mode(&self, widget_type: std::any::TypeId, mode: &ModeId) -> KeymapTrie {
         let mut layers: Vec<&KeymapLayer> = self
             .layers
@@ -658,8 +664,6 @@ impl KeymapRegistry {
             .collect();
         layers.sort_by(|a, b| binding_precedence_cmp(a, b));
 
-        tracing::error!("THE LEADER: `{:?}`", self.leader);
-
         let mut trie = KeymapTrie::default();
         for layer in layers {
             for binding in &layer.bindings {
@@ -668,12 +672,6 @@ impl KeymapRegistry {
                 }
                 let sequence = binding.sequence.expand_with_leader(&self.leader);
                 trie.insert(&sequence, binding.invocation.clone());
-            }
-        }
-
-        for node in trie.root.children.keys() {
-            if matches!(node.code, KeyCode::Char(' ')) {
-                tracing::error!("FOUND IT: {:?}", node);
             }
         }
 
@@ -922,6 +920,22 @@ impl KeymapTrie {
             node = node.children.entry(chord.clone()).or_default();
         }
         node.invocation = Some(invocation);
+    }
+
+    pub fn flatten(&self) -> Vec<(Vec<KeyChord>, BindingInvocation)> {
+        let mut flat = vec![];
+        let mut stack: Vec<(Vec<KeyChord>, &TrieNode)> = vec![(vec![], &self.root)];
+
+        while let Some((prefix, item)) = stack.pop() {
+            if let Some(binding_invocation) = &item.invocation {
+                flat.push((prefix.clone(), binding_invocation.clone()));
+            }
+            for (chord, node) in &item.children {
+                stack.push((prefix.clone().into_iter().chain([chord.clone()]).collect(), node));
+            }
+        }
+
+        flat
     }
 
     pub fn r#match<'a>(&'a self, prefix: &[KeyChord]) -> KeymapMatch<'a> {

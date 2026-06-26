@@ -345,13 +345,9 @@ impl WindowOps for ImmediateWindowOps<'_> {
     }
 
     fn set_active_buffer(&mut self, handle: BufferHandle) {
-        let buffer_id = handle.id();
-        if let Some(buffer) = self.buffers.get(buffer_id) {
-            if let Err(e) =
-                self.window.set_active_buffer(buffer, handle, &self.dispatch, self.config)
-            {
-                tracing::error!("Error setting active buffer on window: {e:?}");
-            }
+        let buffer = self.buffers.get_from_handle(&handle);
+        if let Err(e) = self.window.set_active_buffer(buffer, handle, &self.dispatch, self.config) {
+            tracing::error!("Error setting active buffer on window: {e:?}");
         }
     }
 

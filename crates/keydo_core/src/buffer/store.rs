@@ -32,6 +32,10 @@ impl BufferStore {
         self.buffers.read().get(&id).cloned()
     }
 
+    pub fn get_from_handle(&self, buffer_handle: &BufferHandle) -> Arc<RwLock<Buffer>> {
+        Arc::clone(self.buffers.read().get(&buffer_handle.id()).expect("It is impossible (theoretically) to have a BufferHandle that does not resolve to a buffer"))
+    }
+
     pub fn lease(self: &Arc<Self>, id: BufferId) -> Option<BufferHandle> {
         if !self.contains(id) {
             return None;

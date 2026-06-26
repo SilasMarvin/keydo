@@ -90,14 +90,14 @@ pub enum ActionRegistryError {
         action: ActionId,
     },
 
-    #[snafu(display("Failed to parse action params"))]
+    #[snafu(display("Failed to parse action params: {source}"))]
     ParseParams {
         #[snafu(implicit)]
         location: Location,
         source: ActionParamsError,
     },
 
-    #[snafu(display("Failed to build action search index"))]
+    #[snafu(display("Failed to build action search index: {source}"))]
     BuildSearch {
         #[snafu(implicit)]
         location: Location,

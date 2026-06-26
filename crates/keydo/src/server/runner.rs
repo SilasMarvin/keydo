@@ -11,6 +11,7 @@ use keydo_core::action::ActionRegistry;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::WidgetDispatch;
 use keydo_core::buffer::BufferId;
+use keydo_core::buffer::core::BufferBuilder;
 use keydo_core::buffer::events::OpenedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::buffer::store::BufferStore;
@@ -242,7 +243,7 @@ pub struct ServerRunner {
     windows: AHashMap<WindowId, WindowState>,
     dispatch_sink: Arc<dyn DispatchSink>,
     runtime: Arc<GlobalRuntime>,
-    splash_factory: crate::SplashFactory,
+    splash_factory: Option<crate::SplashFactory>,
     workspace_cache: WorkspaceCache,
     gutters: Arc<GlobalGutterRegistry>,
 }
@@ -258,7 +259,7 @@ impl ServerRunner {
         server_snapshot: ServerSnapshot,
         dispatch_sink: Arc<dyn DispatchSink>,
         runtime: Arc<GlobalRuntime>,
-        splash_factory: crate::SplashFactory,
+        splash_factory: Option<crate::SplashFactory>,
         gutters: Arc<GlobalGutterRegistry>,
     ) -> Self {
         Self {
@@ -387,17 +388,41 @@ impl ServerRunner {
             },
             None => None,
         };
-        let main_widget = (self.splash_factory.as_ref())();
-        let window = Window::new(
-            width,
-            height,
-            main_widget,
-            Arc::clone(&self.dispatch_sink),
-            origin_window_id,
-            origin_active_widget,
-        );
-        let window_id = window.id;
 
+        let window = if let Some(splash_factory) = self.splash_factory.as_ref() {
+            let main_widget = (splash_factory)();
+            Window::new(
+                width,
+                height,
+                main_widget,
+                Arc::clone(&self.dispatch_sink),
+                origin_window_id,
+                origin_active_widget,
+            )
+        } else {
+            let buffer = match BufferBuilder::new().scratch("scratch").build() {
+                Ok(buffer) => buffer,
+                Err(err) => {
+                    tracing::error!("Creating scratch buffer: {err:?}");
+                    return ServerResponse::Err("Error creating scratch buffer".to_string());
+                }
+            };
+            let buffer_handle = self.buffers.insert(buffer);
+            let buffer = self.buffers.get_from_handle(&buffer_handle);
+
+            Window::new_with_active_buffer(
+                width,
+                height,
+                buffer,
+                buffer_handle,
+                Arc::clone(&self.dispatch_sink),
+                origin_window_id,
+                origin_active_widget,
+                &self.config,
+            )
+        };
+
+        let window_id = window.id;
         self.windows.insert(
             window_id,
             WindowState {
@@ -942,6 +967,8 @@ impl ServerRunner {
             &self.config,
             &self.runtime,
             Arc::clone(&self.gutters),
+            Arc::clone(&self.actions),
+            Arc::clone(&self.keymaps),
             workspace,
         );
         let cursor = window_state.window.render(&render_ctx, &mut buffer, area);

@@ -20,6 +20,7 @@ use snafu::Snafu;
 use snafu::ensure;
 use snafu::location;
 
+use crate::buffer;
 use crate::buffer::BufferId;
 use crate::buffer::events::FocusedBuffer;
 use crate::buffer::events::UnfocusedBuffer;
@@ -255,6 +256,7 @@ pub struct Window {
     pub origin: OriginContext,
     pub width: u16,
     pub height: u16,
+    // TODO: Remove active_buffer_id and only keep active_buffer_handle
     pub active_buffer_id: Option<BufferId>,
     active_buffer_handle: Option<BufferHandle>,
     pub listeners: AHashMap<TypeId, Vec<(WidgetId, TypeId, Box<dyn RunnableEventListener>)>>,
@@ -302,6 +304,44 @@ impl Window {
             docked_widgets: IndexMap::default(),
             floating_widgets: IndexMap::default(),
             main_widget: (focus_id, main_widget),
+            focus_stack: NonEmpty::new(focus_id),
+            widget_rects: IndexMap::default(),
+            dispatch_sink,
+            extensions: Extensions::new(),
+        }
+    }
+
+    pub fn new_with_active_buffer(
+        width: u16,
+        height: u16,
+        buffer: Arc<RwLock<buffer::core::Buffer>>,
+        buffer_handle: BufferHandle,
+        dispatch_sink: Arc<dyn DispatchSink>,
+        origin_window_id: Option<WindowId>,
+        origin_active_widget: Option<ActiveWidget>,
+        config: &GlobalConfig,
+    ) -> Self {
+        let id = rand::random();
+
+        let movement = config.editor_movement.create();
+        let editor_mode = config.editor_movement.default_mode();
+        let editor = Editor::new(buffer, movement);
+        let entry = FocusEntry::new(Box::new(editor), editor_mode);
+
+        let widget_id = rand::random();
+        let focus_id = FocusId::new(widget_id);
+
+        Self {
+            id,
+            origin: OriginContext::new(origin_window_id.unwrap_or(id), origin_active_widget),
+            width,
+            height,
+            active_buffer_id: Some(buffer_handle.id()),
+            active_buffer_handle: Some(buffer_handle),
+            listeners: AHashMap::default(),
+            docked_widgets: IndexMap::default(),
+            floating_widgets: IndexMap::default(),
+            main_widget: (focus_id, entry),
             focus_stack: NonEmpty::new(focus_id),
             widget_rects: IndexMap::default(),
             dispatch_sink,
@@ -542,33 +582,31 @@ impl Window {
                 }
                 WindowCommand::SetActiveBuffer { handle } => {
                     let buffer_id = handle.id();
-                    if let Some(buffer) = buffers.get(buffer_id) {
-                        if let Err(err) = self.set_active_buffer(buffer, handle, dispatch, config) {
-                            tracing::error!("Failed to set active buffer: {err:#}");
-                            if error.is_none() {
-                                error = Some(WindowCommandError::SetActiveBuffer {
-                                    location: location!(),
-                                    buffer_id,
-                                    source: err,
-                                });
-                            }
+                    let buffer = buffers.get_from_handle(&handle);
+                    if let Err(err) = self.set_active_buffer(buffer, handle, dispatch, config) {
+                        tracing::error!("Failed to set active buffer: {err:#}");
+                        if error.is_none() {
+                            error = Some(WindowCommandError::SetActiveBuffer {
+                                location: location!(),
+                                buffer_id,
+                                source: err,
+                            });
                         }
                     }
                 }
                 WindowCommand::SetActiveBufferWithSelection { handle, selection } => {
                     let buffer_id = handle.id();
-                    if let Some(buffer) = buffers.get(buffer_id) {
-                        if let Err(err) = self.set_active_buffer_with_selection(
-                            buffer, handle, selection, dispatch, config,
-                        ) {
-                            tracing::error!("Failed to set active buffer with selection: {err:#}");
-                            if error.is_none() {
-                                error = Some(WindowCommandError::SetActiveBuffer {
-                                    location: location!(),
-                                    buffer_id,
-                                    source: err,
-                                });
-                            }
+                    let buffer = buffers.get_from_handle(&handle);
+                    if let Err(err) = self.set_active_buffer_with_selection(
+                        buffer, handle, selection, dispatch, config,
+                    ) {
+                        tracing::error!("Failed to set active buffer with selection: {err:#}");
+                        if error.is_none() {
+                            error = Some(WindowCommandError::SetActiveBuffer {
+                                location: location!(),
+                                buffer_id,
+                                source: err,
+                            });
                         }
                     }
                 }
@@ -837,6 +875,8 @@ impl Window {
         Ok(())
     }
 
+    // TODO: This is kind of a footgun -- a user may set an Editor or something to this when they
+    // should be going through the set active buffer methods
     pub fn set_main_widget(&mut self, focus_id: FocusId, widget: FocusEntry) {
         let old_main_id = self.main_widget.0;
         self.active_buffer_id = None;
@@ -1182,22 +1222,9 @@ mod tests {
     use crate::mode::register_mode;
     use crate::tui::widget::RenderContext;
     use crate::tui::widget::Renderable;
-    use crate::tui::widget::splash::SPLASH_MODE_ID;
-    use crate::tui::widget::splash::SplashBuilder;
-    use crate::tui::widget::splash::SplashWidget;
 
-    const SPLASH_ALT_MODE_ID: &str = "test.window.splash.alt";
     const OTHER_WIDGET_MODE_ID: &str = "test.window.other.mode";
-
-    struct SplashAltMode;
-    register_mode! {
-        SplashAltMode {
-            const ID: &'static str = SPLASH_ALT_MODE_ID;
-            const TITLE: &'static str = "Splash Alt";
-            const DESCRIPTION: &'static str = "Alternate splash mode for window tests.";
-            type Widget = SplashWidget;
-        }
-    }
+    const OTHER_WIDGET_ALT_MODE_ID: &str = "test.window.other.mode.alt";
 
     #[derive(Default)]
     struct OtherWidget;
@@ -1226,6 +1253,45 @@ mod tests {
         }
     }
 
+    struct OtherWidgetAltMode;
+    register_mode! {
+        OtherWidgetAltMode {
+            const ID: &'static str = OTHER_WIDGET_ALT_MODE_ID;
+            const TITLE: &'static str = "Other";
+            const DESCRIPTION: &'static str = "Mode tied to a different widget type.";
+            type Widget = OtherWidget;
+        }
+    }
+
+    #[derive(Default)]
+    struct Widget2;
+
+    impl Renderable for Widget2 {
+        fn render(&mut self, _area: Rect, _buf: &mut Buffer, _ctx: &RenderContext) {}
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    impl Focusable for Widget2 {}
+
+    const WIDGET2_MODE: &str = "test.widget2.mode";
+
+    struct Widget2Mode;
+    register_mode! {
+        Widget2Mode {
+            const ID: &'static str = WIDGET2_MODE;
+            const TITLE: &'static str = "Other";
+            const DESCRIPTION: &'static str = "Filler.";
+            type Widget = Widget2;
+        }
+    }
+
     struct NoopDispatchSink;
 
     impl DispatchSink for NoopDispatchSink {
@@ -1236,7 +1302,7 @@ mod tests {
         Window::new(
             100,
             40,
-            SplashBuilder::new().build_entry(),
+            FocusEntry::new(Box::new(OtherWidget), OTHER_WIDGET_MODE_ID.into()),
             Arc::new(NoopDispatchSink),
             None,
             None,
@@ -1297,33 +1363,33 @@ mod tests {
     #[test]
     fn push_and_pop_mode_updates_active_mode() {
         let mut window = make_window();
-        let handle = FocusHandle::<SplashWidget>::new(window.main_focus_id());
+        let handle = FocusHandle::<OtherWidget>::new(window.main_focus_id());
 
-        assert_eq!(window.get_active_mode(), ModeId::new(SPLASH_MODE_ID));
-        window.push_mode(handle, ModeId::new(SPLASH_ALT_MODE_ID)).unwrap();
-        assert_eq!(window.get_active_mode(), ModeId::new(SPLASH_ALT_MODE_ID));
+        assert_eq!(window.get_active_mode(), ModeId::new(OTHER_WIDGET_MODE_ID));
+        window.push_mode(handle, ModeId::new(OTHER_WIDGET_ALT_MODE_ID)).unwrap();
+        assert_eq!(window.get_active_mode(), ModeId::new(OTHER_WIDGET_ALT_MODE_ID));
 
         let popped = window.pop_mode(handle).unwrap();
-        assert_eq!(popped, Some(ModeId::new(SPLASH_ALT_MODE_ID)));
-        assert_eq!(window.get_active_mode(), ModeId::new(SPLASH_MODE_ID));
+        assert_eq!(popped, Some(ModeId::new(OTHER_WIDGET_ALT_MODE_ID)));
+        assert_eq!(window.get_active_mode(), ModeId::new(OTHER_WIDGET_MODE_ID));
     }
 
     #[test]
     fn pop_mode_at_base_returns_none() {
         let mut window = make_window();
-        let handle = FocusHandle::<SplashWidget>::new(window.main_focus_id());
+        let handle = FocusHandle::<OtherWidget>::new(window.main_focus_id());
 
         let popped = window.pop_mode(handle).unwrap();
         assert_eq!(popped, None);
-        assert_eq!(window.get_active_mode(), ModeId::new(SPLASH_MODE_ID));
+        assert_eq!(window.get_active_mode(), ModeId::new(OTHER_WIDGET_MODE_ID));
     }
 
     #[test]
     fn push_mode_rejects_incompatible_mode() {
         let mut window = make_window();
-        let handle = FocusHandle::<SplashWidget>::new(window.main_focus_id());
+        let handle = FocusHandle::<OtherWidget>::new(window.main_focus_id());
 
-        let err = window.push_mode(handle, ModeId::new(OTHER_WIDGET_MODE_ID)).unwrap_err();
+        let err = window.push_mode(handle, ModeId::new(WIDGET2_MODE)).unwrap_err();
         assert!(matches!(err, WindowError::IncompatibleModeWidget { .. }));
     }
 }

@@ -28,9 +28,9 @@ impl std::borrow::Borrow<str> for ActionId {
 
 #[derive(Debug, Clone, Default)]
 pub struct ActionMetadata {
-    pub title: Option<Tendril>,
-    pub description: Option<Tendril>,
-    pub category: Option<Tendril>,
+    pub title: Tendril,
+    pub description: Tendril,
+    pub category: Tendril,
 }
 
 impl ActionMetadata {
@@ -39,18 +39,14 @@ impl ActionMetadata {
         let description = A::DESCRIPTION.trim();
         let category = A::CATEGORY.trim();
 
-        Self {
-            title: (!title.is_empty()).then(|| title.into()),
-            description: (!description.is_empty()).then(|| description.into()),
-            category: (!category.is_empty()).then(|| category.into()),
-        }
+        Self { title: title.into(), description: description.into(), category: category.into() }
     }
 }
 
 #[derive(Snafu, Debug)]
 #[snafu(visibility(pub))]
 pub enum ActionParamsError {
-    #[snafu(display("Failed to parse action params"))]
+    #[snafu(display("Failed to parse action params: {source}"))]
     Parse {
         #[snafu(implicit)]
         location: Location,
@@ -58,7 +54,7 @@ pub enum ActionParamsError {
         source: Box<dyn std::error::Error + Send + Sync + 'static>,
     },
 
-    #[snafu(display("Failed to decode action params"))]
+    #[snafu(display("Failed to decode action params: {source}"))]
     Decode {
         #[snafu(implicit)]
         location: Location,
