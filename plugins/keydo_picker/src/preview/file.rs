@@ -37,7 +37,8 @@ const PREVIEW_MAX_LINES: usize = 400;
 enum PreviewState {
     #[default]
     Idle,
-    Loading,
+    NoMatches,
+    Loading(u64),
     Ready {
         document: Document,
         _handle: BufferHandle,
@@ -223,32 +224,41 @@ impl<T: PickerItem> FilePreviewWidget<T> {
 }
 
 impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
-    fn clear(&mut self) {
-        let next = self.generation.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        let mut shared = self.shared.lock();
-        shared.current_generation = next;
-        shared.latest = None;
-        drop(shared);
-        self.preview_state = PreviewState::Idle;
-    }
+    fn update_selected_item(&mut self, item: Option<T>, query: &str) {
+        match item {
+            Some(item) => {
+                let next = self.generation.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
 
-    fn update_selected_item(&mut self, item: T) {
-        let next = self.generation.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+                {
+                    let mut shared = self.shared.lock();
+                    shared.current_generation = next;
+                    shared.latest = None;
+                }
 
-        {
-            let mut shared = self.shared.lock();
-            shared.current_generation = next;
-            shared.latest = None;
+                let target = (self.item_to_file_target)(&item);
+                self.tx.send(PreviewRequest { target, generation: next }).ok();
+
+                self.preview_state = PreviewState::Loading(next);
+            }
+            None => {
+                if query.is_empty() {
+                    self.preview_state = PreviewState::Idle;
+                } else {
+                    self.preview_state = PreviewState::NoMatches;
+                }
+            }
         }
-
-        let target = (self.item_to_file_target)(&item);
-        self.tx.send(PreviewRequest { target, generation: next }).ok();
-
-        self.preview_state = PreviewState::Loading;
     }
 
     fn apply_update(&mut self, ctx: &mut keydo_core::tui::widget::InputContext) {
-        if let Some(result) = self.shared.lock().latest.take() {
+        let generation = match self.preview_state {
+            PreviewState::Loading(generation) => generation,
+            _ => return,
+        };
+
+        if let Some(result) = self.shared.lock().latest.take()
+            && result.generation == generation
+        {
             if result.binary {
                 self.preview_state = PreviewState::Binary;
             } else if let Some(error) = result.error {
@@ -293,7 +303,10 @@ impl<T: PickerItem> Renderable for FilePreviewWidget<T> {
             PreviewState::Idle => {
                 Paragraph::new("No selection.").render(preview_area, buf);
             }
-            PreviewState::Loading => {
+            PreviewState::NoMatches => {
+                Paragraph::new("No matches.").render(preview_area, buf);
+            }
+            PreviewState::Loading(_) => {
                 // Intentionally render nothing: showing placeholder text here flashes between
                 // the selection change and the content arriving, which looks jerky.
             }

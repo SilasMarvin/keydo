@@ -51,6 +51,8 @@ pub fn install(path: &Path) -> Result<(), InstallError> {
         .arg(path)
         .arg("--target-dir")
         .arg(&target_dir)
+        // TODO: Locked and offline configurable parameters that can be passed
+        .arg("--locked")
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .output()

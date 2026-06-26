@@ -39,7 +39,6 @@ impl SplashWidget {
 }
 
 impl Renderable for SplashWidget {
-    // TODO: Make this smarter and able to render more or less actions depending on the screen size
     fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderContext) {
         if area.width == 0 || area.height == 0 {
             return;
@@ -102,14 +101,12 @@ impl Renderable for SplashWidget {
                             + COLUMN_SPACING
                             + longest_action_keybinding_length,
                     ),
-                    Constraint::Length(total_actions as u16),
+                    Constraint::Length(total_actions as u16 * 2 - 1),
                 );
-                // let list = List::new(actions).direction(ListDirection::BottomToTop);
                 let widths = [
                     Constraint::Length(longest_action_name_length),
                     Constraint::Length(longest_action_keybinding_length),
                 ];
-
                 let action_rows = actions
                     .into_iter()
                     .map(|(action, binding)| Row::new([Cell::from(action), Cell::from(binding)]));

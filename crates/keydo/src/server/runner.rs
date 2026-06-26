@@ -214,6 +214,8 @@ pub enum ServerMsg {
         origin_window_id: Option<WindowId>,
         reply: oneshot::Sender<ServerResponse<WindowId>>,
     },
+    /// Close a window
+    CloseWindow { window_id: WindowId },
     /// Client-side input or terminal events destined for a specific window.
     ClientEvent { window_id: WindowId, event: ClientEvent },
     /// RPC-originated action request. Resolved and validated by the runner before dispatch.
@@ -311,6 +313,9 @@ impl ServerRunner {
                             .handle_init(width, height, callback_socket, origin_window_id)
                             .await;
                         let _ = reply.send(response);
+                    }
+                    ServerMsg::CloseWindow { window_id } => {
+                        self.windows.remove(&window_id);
                     }
                     ServerMsg::ClientEvent { window_id, event } => {
                         let span =

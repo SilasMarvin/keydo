@@ -7,7 +7,6 @@ use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginWrapper;
 use keydo_core::plugin::RunnablePlugin;
-use keydo_core::tui::widget::FocusEntry;
 use keydo_core::tui::widget::document::gutter::GlobalGutterRegistry;
 use snafu::ResultExt;
 

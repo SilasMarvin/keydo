@@ -375,9 +375,9 @@ impl LiveGrepPlugin {
             let dispatch = dispatch.clone();
             let searcher = Arc::clone(&searcher);
             move |query, injector| {
+                searcher.lock().unwrap().cancel();
+
                 if query.trim().is_empty() {
-                    // Clear search on empty query
-                    searcher.lock().unwrap().cancel();
                     return;
                 }
 

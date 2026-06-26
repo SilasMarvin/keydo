@@ -1,4 +1,6 @@
-//! Nucleo-based fuzzy matcher.
+//! Nucleo-based fuzzy matcher
+
+// TODO: Update the matching system so we can use reparse in the nucleo crate for better perf
 
 use std::sync::Arc;
 

@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
@@ -222,7 +223,9 @@ impl Keydo {
                     let state_clone = connection_guard_state.clone();
 
 
-                    let local_keydo_server = KeydoServerHandle::new(runner_tx.clone());
+                    let window_id = Arc::new(OnceLock::new());
+                    let local_keydo_server = KeydoServerHandle::new(runner_tx.clone(), Arc::clone(&window_id));
+                    let local_runner_tx = runner_tx.clone();
 
                     tokio::spawn(async move {
                         let _guard = ConnectionGuard { state: state_clone };
@@ -241,6 +244,11 @@ impl Keydo {
                                 tokio::spawn(response);
                             })
                             .await;
+
+
+                        if let Some(window_id) = window_id.get() {
+                            let _ = local_runner_tx.send(server::runner::ServerMsg::CloseWindow { window_id: *window_id });
+                        }
                     });
                 }
 
