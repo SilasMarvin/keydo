@@ -420,8 +420,7 @@ fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// Wrap an escaped fragment in `\b` on whichever ends abut a word character —
-/// Helix's `*` "detect word boundaries" rule.
+/// Wrap an escaped fragment in `\b` on whichever ends abut a word character
 fn word_bounded(escaped: &str, raw: &str) -> String {
     let mut out = String::new();
     if raw.chars().next().is_some_and(is_word_char) {

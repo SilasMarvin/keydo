@@ -15,6 +15,7 @@ use crate::position::char_idx_at_visual_offset;
 use crate::position::softwrapped_dimensions;
 use crate::position::visual_offset_from_anchor;
 use crate::position::visual_offset_from_block;
+use crate::selection::Range;
 use crate::selection::Selection;
 use crate::syntax::HighlightEvent;
 use crate::syntax::Highlighter;
@@ -267,7 +268,7 @@ impl Document {
         &self,
         _area: Rect,
         mut text_renderer: TextRenderer,
-        doc: RopeSlice<'_>,
+        doc: RopeSlice,
         text_fmt: &TextFormat,
         annotations: &TextAnnotations,
         theme: &Theme,
@@ -289,6 +290,7 @@ impl Document {
 
         // Selection background styling. `ui.selection.primary` falls back to `ui.selection`.
         let selection_style = theme.try_get("ui.selection");
+        let selection_secondary_cursor_style = theme.try_get("ui.cursor.secondary");
         let primary_selection_style = theme.try_get("ui.selection.primary").or(selection_style);
         let primary_idx = self.selection.primary_index();
         let mut selection_style_cursor = SelectionStyleCursor::new(
@@ -296,7 +298,7 @@ impl Document {
                 .ranges()
                 .iter()
                 .enumerate()
-                .map(|(i, range)| (range.from(), range.to(), i == primary_idx))
+                .map(|(i, range)| (range.clone(), i == primary_idx))
                 .collect(),
         );
 
@@ -417,9 +419,10 @@ impl Document {
                 }
                 GraphemeStyle { syntax_style: style, overlay_style: Style::default() }
             } else {
-                let overlay_style = match selection_style_cursor.style_for(grapheme.char_idx) {
-                    Some(true) => primary_selection_style.unwrap_or_default(),
-                    Some(false) => selection_style.unwrap_or_default(),
+                let overlay_style = match selection_style_cursor.style_for(grapheme.char_idx, doc) {
+                    Some((_, true)) => primary_selection_style.unwrap_or_default(),
+                    Some((true, false)) => selection_secondary_cursor_style.unwrap_or_default(),
+                    Some((_, false)) => selection_style.unwrap_or_default(),
                     None => Style::default(),
                 };
                 GraphemeStyle { syntax_style: syntax_highlighter.style, overlay_style }
@@ -544,30 +547,28 @@ impl SelectionCursor {
 }
 
 /// Advances through a selection's normalized (sorted, non-overlapping) char ranges to style
-/// selected graphemes. Like [`SelectionCursor`] but over character positions rather than lines,
-/// and it reports whether the matched range is the primary one so callers can style it distinctly.
+/// selected graphemes. Like [`SelectionCursor`] but over character positions rather than lines
 struct SelectionStyleCursor {
-    /// `(from, to, is_primary)` per range, exclusive on `to`. Empty (point) ranges never match.
-    ranges: Vec<(usize, usize, bool)>,
+    ranges: Vec<(Range, bool)>,
     idx: usize,
 }
 
 impl SelectionStyleCursor {
-    fn new(ranges: Vec<(usize, usize, bool)>) -> Self {
+    fn new(ranges: Vec<(Range, bool)>) -> Self {
         Self { ranges, idx: 0 }
     }
 
-    /// Returns `Some(is_primary)` if `char_idx` falls within a selection range. Assumes
+    /// Returns `Some(is_cursor, is_primary)` if `char_idx` falls within a selection range. Assumes
     /// `char_idx` is non-decreasing across calls (as graphemes are rendered front to back).
-    fn style_for(&mut self, char_idx: usize) -> Option<bool> {
-        while let Some(&(_, to, _)) = self.ranges.get(self.idx) {
-            if char_idx < to {
+    fn style_for(&mut self, char_idx: usize, text: RopeSlice) -> Option<(bool, bool)> {
+        while let Some(&(range, _)) = self.ranges.get(self.idx) {
+            if char_idx < range.to() || range.contains(char_idx) {
                 break;
             }
             self.idx += 1;
         }
-        self.ranges.get(self.idx).and_then(|&(from, to, is_primary)| {
-            (char_idx >= from && char_idx < to).then_some(is_primary)
+        self.ranges.get(self.idx).and_then(|&(range, is_primary)| {
+            (range.contains(char_idx)).then_some((range.cursor(text) == char_idx, is_primary))
         })
     }
 }

@@ -54,7 +54,7 @@ use crate::transaction::ChangeSet;
 ///
 /// By convention, user-facing ranges are considered to have
 /// a block cursor on the head-side of the range that spans a
-/// single grapheme inward from the range's edge.  There are a
+/// single grapheme inward from the range's edge. There are a
 /// variety of helper methods on `Range` for working in terms of
 /// that block cursor, all of which have `cursor` in their name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,7 +164,7 @@ impl Range {
     }
 
     pub fn contains(&self, pos: usize) -> bool {
-        self.from() <= pos && pos < self.to()
+        (self.from() <= pos && pos < self.to()) || (self.from() == self.to() && self.to() == pos)
     }
 
     /// Map a range through a set of changes. Returns a new range representing
@@ -303,7 +303,7 @@ impl Range {
     /// both zero-width and at the end of the `RopeSlice`.
     ///
     /// If the input range is grapheme-boundary aligned, the returned range
-    /// will also be.  Specifically, if the head needs to shift to achieve
+    /// will also be. Specifically, if the head needs to shift to achieve
     /// the minimum width, it will shift to the next grapheme boundary.
     #[must_use]
     #[inline]
@@ -943,6 +943,9 @@ mod test {
         assert!(!range.contains(9));
         assert!(range.contains(7));
         assert!(range.contains(6));
+
+        let range = Range::new(9, 9);
+        assert!(range.contains(9));
     }
 
     #[test]

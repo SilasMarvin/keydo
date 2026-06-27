@@ -9,3 +9,6 @@
 9. Allow for inline actions to have valid registry metadata so they can be discoverable via search, etc...
 10. Fix error: `buffer areas must have the same x, y, and width: prev=Rect { x: 0, y: 0, width: 113, height: 68 }, next=Rect { x: 0, y: 0, width: 227, height: 68 }` when resizing window rapidly
 11. Move all crates and plugins to parking_lot
+12. Rename keydo_finder to keydo_file_search
+13. Evaluate range, selection, etc... that we took in from Helix -- what do we want to leave, what do we want to remove. Do we want things like `ensure_invariants`?
+14. Move some items not directly related to search out of the search plugin and into helix movement plugin (or wherver they belong) if they exist there otherwise remove -- we don't need new fancy search things

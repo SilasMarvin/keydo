@@ -1,7 +1,6 @@
 /// Metadata for rendering cursors on the client.
 ///
-/// TODO: Decide whether to include all cursors (primary + extras) here, and how to
-///       represent colors when/if the client takes over painting instead of the server.
+/// The client only draws the primary cursor, secondary cursors are drawn manually
 use serde::Deserialize;
 use serde::Serialize;
 
