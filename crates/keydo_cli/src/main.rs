@@ -71,7 +71,7 @@ Dispatch action (existing window):\n\
 #[derive(Parser, Debug)]
 #[command(
     version,
-    about = "Keydo is a non-opinionated modern text editor.",
+    about = "Keydo is a modern configurable text editor.",
     after_help = Args::examples(),
     help_template = HELP_TEMPLATE
 )]

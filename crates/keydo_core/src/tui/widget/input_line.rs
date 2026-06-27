@@ -71,7 +71,7 @@ impl InputLine {
     }
 
     pub fn text(&self) -> String {
-        self.text.as_str()
+        self.text.to_string()
     }
 
     pub fn set_text(&mut self, value: impl AsRef<str>) {
@@ -113,7 +113,7 @@ impl InputLine {
             return;
         }
 
-        let text = self.text.as_str();
+        let text = self.text.to_string();
         let line = f(LineRenderParams { text: text.as_str(), available_width: available });
         let line_area = Rect { x: x0 + prompt_width, y, width: available, height: 1 };
         line.render(line_area, buf);
@@ -140,7 +140,7 @@ impl InputLine {
             return;
         }
 
-        let text = self.text.as_str();
+        let text = self.text.to_string();
         let truncated = truncate_to_width(&text, available as usize);
         buf.set_string(x0 + prompt_width, y, truncated.as_str(), Style::default());
     }

@@ -26,7 +26,7 @@ pub struct OpenFile;
 #[derive(Debug, Clone, Copy, Args, Serialize, Deserialize)]
 #[group(requires = "line", multiple = true)]
 pub struct FilePosition {
-    #[arg(long)]
+    #[arg(long, default_value_t = 0)]
     pub line: usize,
     #[arg(long)]
     pub column: Option<usize>,

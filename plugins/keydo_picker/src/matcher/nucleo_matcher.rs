@@ -1,4 +1,4 @@
-//! Nucleo-based fuzzy matcher.
+//! Nucleo-based fuzzy matcher
 
 use std::sync::Arc;
 
@@ -55,13 +55,14 @@ impl<T: Clone + Send + Sync + PickerItem + 'static> PickerSnapshot<T> for Nucleo
 /// because nucleo clones items into its snapshot.
 pub struct NucleoMatcher<T: PickerItem + Clone> {
     inner: Nucleo<T>,
+    last_query: String,
 }
 
 impl<T: PickerItem + Clone + Send + Sync> PickerMatcher<T> for NucleoMatcher<T> {
     fn new(notify: Arc<dyn Fn() + Send + Sync>) -> Self {
         let mut inner = Nucleo::new(Config::DEFAULT.match_paths(), notify, None, 1);
         inner.pattern.reparse(0, "", CaseMatching::Smart, Normalization::Smart, true);
-        Self { inner }
+        Self { inner, last_query: String::new() }
     }
 
     fn snapshot(&self) -> Box<dyn PickerSnapshot<T> + '_> {
@@ -86,6 +87,13 @@ impl<T: PickerItem + Clone + Send + Sync> PickerMatcher<T> for NucleoMatcher<T> 
     }
 
     fn set_query(&mut self, query: &str) {
-        self.inner.pattern.reparse(0, query, CaseMatching::Smart, Normalization::Smart, true);
+        self.inner.pattern.reparse(
+            0,
+            query,
+            CaseMatching::Smart,
+            Normalization::Smart,
+            query.starts_with(&self.last_query),
+        );
+        self.last_query = query.to_string();
     }
 }

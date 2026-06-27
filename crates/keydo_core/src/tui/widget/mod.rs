@@ -29,7 +29,6 @@ pub mod cursor;
 pub mod document;
 pub mod editor;
 pub mod input_line;
-pub mod splash;
 
 // TODO: add an events mod with Closed, Opened (or better names if possible)
 // These will be broadcasted from the window automatically
@@ -192,6 +191,8 @@ pub struct RenderContext<'a> {
     pub config: &'a Arc<GlobalConfig>,
     pub runtime: &'a Arc<GlobalRuntime>,
     pub gutters: Arc<GlobalGutterRegistry>,
+    pub actions: Arc<ActionRegistry>,
+    pub keymaps: Arc<KeymapRegistry>,
     pub workspace: WorkspaceSnapshot<'a>,
 }
 
@@ -202,9 +203,20 @@ impl<'a> RenderContext<'a> {
         config: &'a Arc<GlobalConfig>,
         runtime: &'a Arc<GlobalRuntime>,
         gutters: Arc<GlobalGutterRegistry>,
+        action_registry: Arc<ActionRegistry>,
+        keymaps: Arc<KeymapRegistry>,
         workspace: WorkspaceSnapshot<'a>,
     ) -> Self {
-        Self { buffers, snapshot, config, runtime, gutters, workspace }
+        Self {
+            buffers,
+            snapshot,
+            config,
+            runtime,
+            gutters,
+            workspace,
+            actions: action_registry,
+            keymaps,
+        }
     }
 
     pub fn buffers(&self) -> &Arc<BufferStore> {
@@ -233,6 +245,14 @@ impl<'a> RenderContext<'a> {
 
     pub fn focused_widget(&self) -> &ActiveWidget {
         &self.snapshot.focused_widget
+    }
+
+    pub fn action_registry(&self) -> &Arc<ActionRegistry> {
+        &self.actions
+    }
+
+    pub fn keymaps(&self) -> &Arc<KeymapRegistry> {
+        &self.keymaps
     }
 }
 

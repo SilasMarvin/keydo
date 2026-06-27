@@ -23,7 +23,7 @@ pub struct KeydoBuilder {
     actions: ActionRegistryBuilder,
     keymaps: KeymapRegistry,
     logging: keydo_core::server::LoggingInfo,
-    splash_factory: crate::SplashFactory,
+    splash_factory: Option<crate::SplashFactory>,
     gutters: Arc<GlobalGutterRegistry>,
 }
 
@@ -32,15 +32,13 @@ impl KeydoBuilder {
         let logging = logging.install();
         let mut keymaps = KeymapRegistry::new();
         keymaps.set_leader(config.leader.clone());
-        let splash_builder = keydo_core::tui::widget::splash::SplashBuilder::new();
-        let splash_factory = std::sync::Arc::new(move || splash_builder.build_entry());
         Self {
             plugins: Vec::new(),
             config: Arc::new(config),
             actions: ActionRegistryBuilder::new(),
             keymaps,
             logging,
-            splash_factory,
+            splash_factory: None,
             gutters: Arc::new(GlobalGutterRegistry::new()),
         }
     }
@@ -109,7 +107,7 @@ impl KeydoBuilder {
     where
         F: Fn() -> keydo_core::tui::widget::FocusEntry + Send + Sync + 'static,
     {
-        self.splash_factory = Arc::new(factory);
+        self.splash_factory = Some(Arc::new(factory));
         self
     }
 }

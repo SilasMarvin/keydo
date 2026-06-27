@@ -22,8 +22,8 @@ pub struct KeydoServerHandle {
 }
 
 impl KeydoServerHandle {
-    pub fn new(tx: mpsc::UnboundedSender<ServerMsg>) -> Self {
-        Self { tx, window_id: Arc::new(OnceLock::new()) }
+    pub fn new(tx: mpsc::UnboundedSender<ServerMsg>, window_id: Arc<OnceLock<WindowId>>) -> Self {
+        Self { tx, window_id }
     }
 
     fn window_id(&self) -> Result<WindowId, ServerResponse<()>> {

@@ -5,14 +5,15 @@ use std::time::Duration;
 use keydo::Error;
 use keydo::Keydo;
 use keydo::LoggingConfig;
+use keydo_buffer_search::BufferSearchPlugin;
 use keydo_command_palette::CommandPalettePlugin;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::config::EditorConfig;
 use keydo_core::config::GlobalConfig;
 use keydo_core::config::ThemeConfig;
+use keydo_core::keymap::KeySequence;
 use keydo_core::keymap::LayerId;
-use keydo_core::keymap::default_leader_sequence;
 use keydo_core::mode::Mode;
 use keydo_core::multiplexer::CommandTemplate;
 use keydo_core::multiplexer::MultiplexerConfig;
@@ -34,6 +35,8 @@ use keydo_line_numbers::RelativeConfig;
 use keydo_line_numbers::RelativeCurrentLine;
 use keydo_live_grep::LiveGrepPlugin;
 use keydo_notification_toast::NotificationToastPlugin;
+use keydo_splash::Splash;
+use keydo_splash::build_splash_factory;
 use keydo_status_line::Segment;
 use keydo_status_line::StatusLinePlugin;
 use keydo_status_line::file_name_text;
@@ -61,7 +64,7 @@ async fn main() -> Result<(), Error> {
     let config = GlobalConfig {
         editor_movement: Arc::new(HelixMovementFactory),
         editor: EditorConfig::default(),
-        leader: default_leader_sequence(),
+        leader: KeySequence::char(' '),
         multiplexer: zellij_multiplexer,
         theme: ThemeConfig::default(),
     };
@@ -73,6 +76,11 @@ async fn main() -> Result<(), Error> {
     builder.add_plugin(CoreActionsPlugin::new())?;
 
     builder.add_plugin(HelixMovementPlugin)?;
+
+    // Helix-style buffer search. Installs its own default layer binding `/`, `?`
+    // (open the search prompt) and `n`/`N` (next/prev match; extend in select
+    // mode), so nothing is needed in the user keymap section below.
+    builder.add_plugin(BufferSearchPlugin)?;
 
     builder.add_plugin(GitPlugin::new())?;
 
@@ -103,6 +111,13 @@ async fn main() -> Result<(), Error> {
     });
     builder.add_plugin(line_numbers)?;
 
+    // Set a fun splash screen -- see it by running: `kdc` with no file to open
+    //
+    // TODO: Create a configure splash helper that:
+    // 1. Builds the spash factory with the appropriate actions shown
+    // 2. Sets the appropriate keybindings
+    builder.set_splash_factory(build_splash_factory);
+
     //////////////////////////////////////////////////////////
     // StatusLine
     //////////////////////////////////////////////////////////
@@ -119,6 +134,25 @@ async fn main() -> Result<(), Error> {
     // Keymaps
     //////////////////////////////////////////////////////////
     let layer = builder.keymaps_mut().push_layer(LayerId::new("user.keymap"), 100);
+
+    // Splash
+    layer.bind::<Splash>().action::<keydo_finder::OpenFinder>().keys("f");
+    layer.bind::<Splash>().action::<keydo_live_grep::OpenLiveGrep>().keys("g");
+    layer
+        .bind::<Splash>()
+        .func(|ctx| {
+            let mut command = Command::new("yazi");
+            command.env("KEYDO_YAZI_CONTEXT", "picker");
+            command.run_in_pane(ctx, LaunchMode::Float)?;
+            Ok(())
+        })
+        .keys("e");
+    layer
+        .bind::<Splash>()
+        .action_with_payload::<keydo_core_actions::CloseWindow, CloseWindowArgs>(CloseWindowArgs {
+            window_id: None,
+        })
+        .keys("q");
 
     //////////////////////////////////////////////////////////
     // Close

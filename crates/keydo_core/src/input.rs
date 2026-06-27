@@ -171,7 +171,7 @@ impl TextState {
         Self { rope, selection }
     }
 
-    pub fn as_str(&self) -> String {
+    pub fn to_string(&self) -> String {
         self.rope.to_string()
     }
 
@@ -286,7 +286,7 @@ mod tests {
         let mut state = TextState::from_str("a👍");
         let config = EditorConfig::default();
         assert!(state.apply_intent(&TextIntent::Backspace, (&config).into()));
-        assert_eq!(state.as_str(), "a");
+        assert_eq!(state.to_string(), "a");
         assert_eq!(state.selection.primary().cursor(state.rope.slice(..)), 1);
     }
 

@@ -187,8 +187,7 @@ fn fit_cell(s: &str, max_width: usize, truncate: CellTruncate) -> String {
 }
 
 pub trait PreviewWidget<T: PickerItem>: Renderable {
-    fn update_selected_item(&mut self, item: T);
-    fn clear(&mut self) {}
+    fn update_selected_item(&mut self, item: Option<T>, query: &str);
     fn apply_update(&mut self, _ctx: &mut InputContext) {}
 }
 
@@ -340,6 +339,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
 
     pub fn on_refresh(&mut self, _: &(), ctx: &mut InputContext<'_>) -> PluginResult {
         self.refresh_pending.store(false, Ordering::Release);
+        self.matcher.tick(0);
 
         let pending = self.pending_debounce_query.lock().take();
         let mut pending_query: Option<String> = None;
@@ -350,10 +350,6 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
             }
         }
 
-        self.matcher.tick(10);
-
-        // Must call handle_query_change BEFORE update_preview
-        // because matcher results depend on the new query
         if let Some(query) = pending_query {
             self.handle_query_change(query);
         }
@@ -374,6 +370,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
     fn update_query(&mut self) {
         let query = self.input.text();
         self.matcher.set_query(&query);
+        self.dispatch.dispatch_event::<PickerRefresh>(());
     }
 
     fn handle_query_change(&mut self, query: String) {
@@ -397,19 +394,21 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         let last_selected_item = self.last_selected_item.take();
 
         match (&mut self.config.preview, maybe_item, last_selected_item) {
-            (Some(widget), Some(item), Some(last)) if item != last => {
-                widget.update_selected_item(item.clone());
-                self.last_selected_item = Some(item);
+            (Some(widget), Some(item), Some(last)) => {
+                if item != last {
+                    widget.update_selected_item(Some(item.clone()), &self.input.text());
+                    self.last_selected_item = Some(item);
+                } else {
+                    self.last_selected_item = Some(last);
+                }
             }
             (Some(widget), Some(item), None) => {
-                widget.update_selected_item(item.clone());
+                widget.update_selected_item(Some(item.clone()), &self.input.text());
                 self.last_selected_item = Some(item);
             }
-            (Some(widget), None, Some(_)) if self.input.text().is_empty() => {
-                widget.clear();
-            }
-            (_, _, Some(last)) => {
-                self.last_selected_item = Some(last);
+            (Some(widget), None, Some(_)) => {
+                widget.update_selected_item(None, &self.input.text());
+                self.last_selected_item = None;
             }
             _ => (),
         }
@@ -422,7 +421,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
 
 impl<T: PickerItem, M: PickerMatcher<T>> Renderable for PickerWidget<M, T> {
     fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderContext) {
-        self.matcher.tick(10);
+        self.matcher.tick(0);
         let snapshot = self.matcher.snapshot();
 
         let (input_area, preview_area) = match &self.config.preview {

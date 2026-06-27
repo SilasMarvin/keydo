@@ -1,0 +1,15 @@
+[package]
+name = "keydo_buffer_search"
+edition = "2024"
+version = "0.0.1"
+
+[dependencies]
+keydo_core = { path = "../../crates/keydo_core" }
+keydo_stdx = { path = "../../crates/keydo_stdx" }
+keydo_helix_movement = { path = "../keydo_helix_movement" }
+
+ropey = "1.6.1"
+regex = "1.12.2"
+
+[dev-dependencies]
+keydo = { path = "../../crates/keydo" }

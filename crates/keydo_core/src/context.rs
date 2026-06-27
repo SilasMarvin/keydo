@@ -37,6 +37,7 @@ pub trait ExecutionContext {
     fn refresh_snapshot(&mut self);
     fn window(&mut self) -> Self::Ops<'_>;
     fn dispatch(&self) -> &DispatchBus;
+    // TODO: Change to actions
     fn action_registry(&self) -> &ActionRegistry;
     fn snapshot(&self) -> &WindowSnapshot;
 }
@@ -65,10 +66,9 @@ pub fn open_buffer_from_url_at<C: ExecutionContext>(
     };
 
     let handle = ctx.buffers().insert(buffer);
-    let buffer_id = handle.id();
-    ctx.dispatch().dispatch_event::<OpenedBuffer>(buffer_id);
+    ctx.dispatch().dispatch_event::<OpenedBuffer>(handle.id());
 
-    let buffer_arc = ctx.buffers().get(buffer_id).expect("buffer just inserted");
+    let buffer_arc = ctx.buffers().get_from_handle(&handle);
     let char_idx = {
         let guard = buffer_arc.read();
         let row = line.saturating_sub(1);

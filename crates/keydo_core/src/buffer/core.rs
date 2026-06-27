@@ -151,6 +151,14 @@ impl<'a> BufferBuilder<'a, UnsetSource> {
             source: MemorySource { name: name.into(), rope },
         }
     }
+
+    pub fn scratch(self, name: impl Into<String>) -> BufferBuilder<'a, MemorySource> {
+        BufferBuilder {
+            loader: self.loader,
+            tags: self.tags,
+            source: MemorySource { name: name.into(), rope: Rope::new() },
+        }
+    }
 }
 
 impl<'a, S> BufferBuilder<'a, S> {

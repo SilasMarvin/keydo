@@ -11,6 +11,8 @@
 "ui.selection" = { bg = "dark-gray" }
 "ui.selection.primary" = { bg = "blue" }
 
+"ui.cursor.secondary" = { bg = "red" }
+
 # Status line.
 #  - `ui.statusline`            the bar background / neutral section style.
 #  - `ui.statusline.mode`       generic accent for the mode block

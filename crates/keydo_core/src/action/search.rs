@@ -148,9 +148,9 @@ impl ActionSearch {
             if !action.searchable {
                 continue;
             }
-            let title = action.metadata.title.as_deref().unwrap_or("");
-            let description = action.metadata.description.as_deref().unwrap_or("");
-            let category = action.metadata.category.as_deref().unwrap_or("");
+            let title = action.metadata.title.as_str();
+            let description = action.metadata.description.as_str();
+            let category = action.metadata.category.as_str();
             let usage: &str = action.args_help.usage.as_ref();
             let full_help: &str = action.args_help.full.as_deref().unwrap_or("");
             let short_id = action.id.0.rsplit('.').next().unwrap_or(action.id.0);

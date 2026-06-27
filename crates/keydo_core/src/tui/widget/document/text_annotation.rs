@@ -41,7 +41,7 @@ impl InlineAnnotation {
 /// `aX͎̊͢͜͝͡bc`
 ///
 /// ```
-/// use helix_core::text_annotations::Overlay;
+/// use keydo_core::tui::widget::document::text_annotation::Overlay;
 ///
 /// // replaces a
 /// Overlay::new(0, "X");
@@ -56,7 +56,7 @@ impl InlineAnnotation {
 /// The following examples are invalid uses
 ///
 /// ```
-/// use helix_core::text_annotations::Overlay;
+/// use keydo_core::tui::widget::document::text_annotation::Overlay;
 ///
 /// // overlay is not aligned at grapheme boundary
 /// Overlay::new(3, "x");

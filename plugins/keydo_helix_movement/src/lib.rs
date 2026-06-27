@@ -248,6 +248,7 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
 
     // Mode changes.
     layer.bind::<EditorNormal>().action::<InsertBefore>().keys("i");
+    layer.bind::<EditorNormal>().action::<ChangeSelection>().keys("c");
     layer.bind::<EditorNormal>().action::<InsertAfter>().keys("a");
     layer.bind::<EditorNormal>().action::<OpenBelow>().keys("o");
     layer.bind::<EditorNormal>().action::<OpenAbove>().keys("O");
@@ -348,6 +349,7 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorSelect>().action::<SelectPrevSibling>().keys("Alt+Left");
 
     layer.bind::<EditorSelect>().action::<DeleteSelection>().keys("d");
+    layer.bind::<EditorSelect>().action::<ChangeSelection>().keys("c");
     layer.bind::<EditorSelect>().action::<InsertBefore>().keys("i");
     layer.bind::<EditorSelect>().action::<InsertAfter>().keys("a");
     layer.bind::<EditorSelect>().action::<OpenBelow>().keys("o");
