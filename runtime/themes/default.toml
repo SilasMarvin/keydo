@@ -13,6 +13,9 @@
 
 "ui.cursor.secondary" = { bg = "red" }
 
+"ui.splash.header" = { fg = "red", modifiers = ["bold"] }
+"ui.splash.positive" = { fg = "blue", modifiers = ["bold"] }
+
 # Status line.
 #  - `ui.statusline`            the bar background / neutral section style.
 #  - `ui.statusline.mode`       generic accent for the mode block

@@ -5,6 +5,7 @@ use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::plugin::deps::ratatui::layout::Direction;
 use keydo_core::plugin::deps::ratatui::layout::Layout;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
+use keydo_core::plugin::deps::ratatui::text::Text;
 use keydo_core::plugin::deps::ratatui::widgets::Cell;
 use keydo_core::plugin::deps::ratatui::widgets::Row;
 use keydo_core::plugin::deps::ratatui::widgets::Table;
@@ -17,6 +18,15 @@ use keydo_core::tui::widget::Renderable;
 
 const INLINE_ACTION_TITLE: &str = "Inline Action";
 const COLUMN_SPACING: u16 = 5;
+
+const HEADER_TEXT: &str = r#":::    ::: :::::::::: :::   ::: :::::::::   ::::::::  
+:+:   :+:  :+:        :+:   :+: :+:    :+: :+:    :+: 
++:+  +:+   +:+         +:+ +:+  +:+    +:+ +:+    +:+ 
++#++:++    +#++:++#     +#++:   +#+    +:+ +#+    +:+ 
++#+  +#+   +#+           +#+    +#+    +#+ +#+    +#+ 
+#+#   #+#  #+#           #+#    #+#    #+# #+#    #+# 
+###    ### ##########    ###    #########   ########  "#;
+const POSITIVE_TEXT: &str = "[ build something awesome ]";
 
 pub const SPLASH_MODE_ID: &str = "keydo_splash.splash";
 
@@ -80,6 +90,21 @@ impl Renderable for SplashWidget {
 
         let header_section = outer_layout[0];
         let actions_section = outer_layout[1];
+
+        let header_text = Text::styled(HEADER_TEXT, ctx.runtime().theme().get("ui.splash.header"));
+        let positive_text =
+            Text::styled(POSITIVE_TEXT, ctx.runtime().theme().get("ui.splash.positive"));
+        let header_section_area = header_section.centered_vertically(Constraint::Length(
+            header_text.lines.iter().count() as u16 + positive_text.lines.iter().count() as u16 + 2,
+        ));
+        let header_section_areas = Layout::vertical([
+            Constraint::Length(header_text.lines.iter().count() as u16),
+            Constraint::Length(2),
+            Constraint::Length(positive_text.lines.iter().count() as u16),
+        ])
+        .split(header_section_area);
+        header_text.centered().render(header_section_areas[0], buf);
+        positive_text.centered().render(header_section_areas[2], buf);
 
         let total_actions = actions.len().min(8);
         let maybe_longest_action_name_length = actions
