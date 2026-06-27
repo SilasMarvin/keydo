@@ -396,6 +396,8 @@ impl LiveGrepPlugin {
 
         let handle = ctx.window().set_main_focus::<GrepPickerMode>(widget);
         let _ = ctx.window().set_focus(handle);
+
+        // TODO: Remove the need to add this here -- the picker should handle this kind of thing
         ctx.window()
             .on::<PickerRefresh>()
             .target_focus(handle)

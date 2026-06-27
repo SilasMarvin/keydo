@@ -68,7 +68,7 @@ fn downcast_apply<W: 'static>(any: Option<&mut dyn std::any::Any>, f: impl FnOnc
     }
 }
 
-pub trait WindowOps: Sized {
+pub trait WindowOps {
     fn snapshot(&self) -> &WindowSnapshot;
 
     // Convenience getters delegating to snapshot
@@ -171,7 +171,10 @@ pub trait WindowOps: Sized {
 
     fn set_active_buffer_with_selection(&mut self, handle: BufferHandle, selection: Selection);
 
-    fn on<E: KeydoEvent>(&mut self) -> WindowEventBinder<'_, Self, E> {
+    fn on<E: KeydoEvent>(&mut self) -> WindowEventBinder<'_, Self, E>
+    where
+        Self: Sized,
+    {
         WindowEventBinder { ops: self, _marker: PhantomData }
     }
 
@@ -625,7 +628,7 @@ impl WindowOps for StagedWindowOps<'_> {
     }
 }
 
-pub struct WindowEventBinder<'ops, O: WindowOps, E: KeydoEvent> {
+pub struct WindowEventBinder<'ops, O: WindowOps + Sized, E: KeydoEvent> {
     ops: &'ops mut O,
     _marker: PhantomData<E>,
 }

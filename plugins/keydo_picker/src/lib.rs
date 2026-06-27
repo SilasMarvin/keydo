@@ -339,6 +339,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
 
     pub fn on_refresh(&mut self, _: &(), ctx: &mut InputContext<'_>) -> PluginResult {
         self.refresh_pending.store(false, Ordering::Release);
+        self.matcher.tick(0);
 
         let pending = self.pending_debounce_query.lock().take();
         let mut pending_query: Option<String> = None;
@@ -369,6 +370,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
     fn update_query(&mut self) {
         let query = self.input.text();
         self.matcher.set_query(&query);
+        self.dispatch.dispatch_event::<PickerRefresh>(());
     }
 
     fn handle_query_change(&mut self, query: String) {
@@ -388,8 +390,6 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
     }
 
     fn update_preview(&mut self, ctx: &mut InputContext<'_>) {
-        self.matcher.tick(0);
-
         let maybe_item = self.selected_item();
         let last_selected_item = self.last_selected_item.take();
 
