@@ -267,15 +267,17 @@ async fn get_client(server_id: u64, mode: ConnectMode) -> Result<KeydoServerClie
 
                 spawn_detached_keydo_server(server_id).context(SpawningKeydoUserInstanceSnafu)?;
 
-                // Wait for socket to appear
+                // Attemp to connect to socket with some safe retry level
                 let mut wait_attempts = 0;
-                while !socket_path.exists() && wait_attempts < 20 {
-                    tokio::time::sleep(Duration::from_millis(wait_attempts * 2)).await;
+                let conn = loop {
+                    match (wait_attempts > 24, UnixStream::connect(&socket_path).await) {
+                        (true, Err(e)) => return Err(e).context(ConnectingToUnixStreamSnafu),
+                        (_, Ok(conn)) => break conn,
+                        _ => (),
+                    }
                     wait_attempts += 1;
-                }
-
-                let conn =
-                    UnixStream::connect(&socket_path).await.context(ConnectingToUnixStreamSnafu)?;
+                    tokio::time::sleep(Duration::from_millis(wait_attempts * 2)).await;
+                };
                 Ok(KeydoServerClient::new(
                     client::Config::default(),
                     serde_transport::new(codec_builder.new_framed(conn), MessagePack::default()),
