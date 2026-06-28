@@ -30,6 +30,7 @@ use crate::graphemes::nth_next_grapheme_boundary;
 use crate::graphemes::nth_prev_grapheme_boundary;
 use crate::graphemes::prev_grapheme_boundary;
 use crate::line_ending;
+use crate::position::Position;
 use crate::position::char_idx_at_visual_block_offset;
 use crate::position::char_idx_at_visual_offset;
 use crate::position::visual_offset_from_block;
@@ -68,11 +69,11 @@ pub fn move_horizontally(
 
 /// Move the cursor `count` text lines up or down.
 ///
-/// Writes [`Range::old_visual_position`] after every jump so the next jump
-/// restores the visual column on wider target lines. The cursor clamps to
-/// the line's last grapheme on shorter targets but the requested column
-/// survives. Does not cross soft-wrap boundaries — see
-/// [`move_vertically_visual`] for the visual-line counterpart.
+/// Writes the requested visual column to [`Range::old_visual_position`] after
+/// every jump so the next jump restores the visual column on wider target
+/// lines. The cursor clamps to the line's last grapheme on shorter targets
+/// but the requested column survives. Does not cross soft-wrap boundaries —
+/// see [`move_vertically_visual`] for the visual-line counterpart.
 pub fn move_vertically(
     slice: RopeSlice,
     range: Range,
@@ -94,9 +95,8 @@ pub fn move_vertically(
     let line_start = slice.line_to_char(line_idx);
     let visual_pos = visual_offset_from_block(slice, line_start, pos, text_fmt, annotations).0;
 
-    let (mut new_row, new_col) =
-        range.old_visual_position.map_or((visual_pos.row as u32, visual_pos.col as u32), |pos| pos);
-    new_row = new_row.max(visual_pos.row as u32);
+    let mut new = range.old_visual_position.unwrap_or(visual_pos);
+    new.row = new.row.max(visual_pos.row);
 
     let mut new_line_idx = match dir {
         Direction::Forward => line_idx.saturating_add(count),
@@ -117,8 +117,8 @@ pub fn move_vertically(
     let (new_pos, _) = char_idx_at_visual_block_offset(
         line,
         new_line_start,
-        new_row as usize,
-        new_col as usize,
+        new.row,
+        new.col,
         text_fmt,
         annotations,
     );
@@ -129,9 +129,9 @@ pub fn move_vertically(
         return range;
     }
 
-    let mut new_range = range.put_cursor(slice, new_pos, behaviour == Movement::Extend);
-    new_range.old_visual_position = Some((new_row, new_col));
-    new_range
+    let mut result = range.put_cursor(slice, new_pos, behaviour == Movement::Extend);
+    result.old_visual_position = Some(new);
+    result
 }
 
 /// Move the cursor `count` visual lines up or down, crossing soft-wrap
@@ -152,20 +152,14 @@ pub fn move_vertically_visual(
 
     let pos = range.cursor(slice);
     let (visual_pos, block_off) = visual_offset_from_block(slice, pos, pos, text_fmt, annotations);
-    let new_col = range.old_visual_position.map_or(visual_pos.col as u32, |(_, col)| col);
+    let new_col = range.old_visual_position.map_or(visual_pos.col, |p| p.col);
 
     let row_off = match dir {
         Direction::Forward => count as isize + visual_pos.row as isize,
         Direction::Backward => -(count as isize) + visual_pos.row as isize,
     };
-    let (mut new_pos, virtual_rows) = char_idx_at_visual_offset(
-        slice,
-        block_off,
-        row_off,
-        new_col as usize,
-        text_fmt,
-        annotations,
-    );
+    let (mut new_pos, virtual_rows) =
+        char_idx_at_visual_offset(slice, block_off, row_off, new_col, text_fmt, annotations);
     // Step over virtual rows so a forward jump lands on the next real text
     // line instead of the empty row above it.
     if dir == Direction::Forward {
@@ -176,9 +170,9 @@ pub fn move_vertically_visual(
         return range;
     }
 
-    let mut new_range = range.put_cursor(slice, new_pos, behaviour == Movement::Extend);
-    new_range.old_visual_position = Some((0, new_col));
-    new_range
+    let mut result = range.put_cursor(slice, new_pos, behaviour == Movement::Extend);
+    result.old_visual_position = Some(Position::new(0, new_col));
+    result
 }
 
 pub fn move_next_word_start(slice: RopeSlice, range: Range, count: usize) -> Range {
@@ -860,7 +854,7 @@ mod tests {
         // The cursor clamps to the end of the shorter "hi", but the stored
         // sticky column survives — the next jump to a wider line restores it.
         assert_eq!(range.cursor(slice), slice.line_to_char(1) + 2);
-        assert_eq!(range.old_visual_position, Some((0, 3)));
+        assert_eq!(range.old_visual_position, Some(Position { row: 0, col: 3 }));
 
         let range = move_vertically(
             slice,
@@ -930,7 +924,7 @@ mod tests {
             &mut annotations,
         );
         assert_eq!(range.cursor(slice), slice.line_to_char(2) + 5);
-        assert_eq!(range.old_visual_position, Some((0, 8)));
+        assert_eq!(range.old_visual_position, Some(Position { row: 0, col: 8 }));
 
         // Down 1: "is merely alphabetic" is wider → col 8 restored.
         range = move_vertically(
@@ -957,8 +951,9 @@ mod tests {
         assert_eq!(range.cursor(slice), slice.line_to_char(0) + 8);
     }
 
-    /// A horizontal jump clears the sticky column so the next vertical move
-    /// starts fresh from the new cursor column.
+    /// A horizontal jump clears `old_visual_position` (via `put_cursor`'s
+    /// `Range::new`/`Range::point`) so the next vertical motion starts fresh
+    /// from the cursor's new column.
     #[test]
     fn vertical_move_uses_current_column_after_horizontal_jump() {
         let rope = Rope::from("hello\nhi\nworld\n");
@@ -986,9 +981,9 @@ mod tests {
             &text_fmt,
             &mut annotations,
         );
-        assert_eq!(range.old_visual_position, Some((0, 4)));
+        assert_eq!(range.old_visual_position, Some(Position { row: 0, col: 4 }));
 
-        // Horizontal jump clears `old_visual_position` via `put_cursor`.
+        // Horizontal jump clears the sticky col (put_cursor → Range::point).
         range = move_horizontally(slice, range, Direction::Backward, 1, Movement::Move);
         assert_eq!(range.old_visual_position, None);
 
@@ -1006,7 +1001,7 @@ mod tests {
             &mut annotations,
         );
         assert_eq!(range.cursor(slice), slice.line_to_char(3));
-        assert_eq!(range.old_visual_position, Some((0, 3)));
+        assert_eq!(range.old_visual_position, Some(Position { row: 0, col: 3 }));
     }
 
     /// Extend keeps the anchor and still stores the sticky column for the next jump.
@@ -1034,7 +1029,7 @@ mod tests {
         assert_eq!(range.cursor(slice), slice.line_to_char(1) + 2);
         // Sticky column tracks the *requested* column (4), not the clamped one
         // (2) — the next jump restores it when the target line is wider.
-        assert_eq!(range.old_visual_position, Some((0, 4)));
+        assert_eq!(range.old_visual_position, Some(Position { row: 0, col: 4 }));
     }
 
     /// `move_vertically_visual` falls back to `move_vertically` when soft-wrap
@@ -1046,11 +1041,18 @@ mod tests {
         let text_fmt = TextFormat::default();
         assert!(!text_fmt.soft_wrap);
 
-        let mut a = TextAnnotations::default();
-        let mut b = TextAnnotations::default();
+        let mut a_annot = TextAnnotations::default();
+        let mut b_annot = TextAnnotations::default();
         let range = Range::point(4);
-        let lhs =
-            move_vertically(slice, range, Direction::Forward, 1, Movement::Move, &text_fmt, &mut a);
+        let lhs = move_vertically(
+            slice,
+            range,
+            Direction::Forward,
+            1,
+            Movement::Move,
+            &text_fmt,
+            &mut a_annot,
+        );
         let rhs = move_vertically_visual(
             slice,
             range,
@@ -1058,7 +1060,7 @@ mod tests {
             1,
             Movement::Move,
             &text_fmt,
-            &mut b,
+            &mut b_annot,
         );
         assert_eq!(lhs, rhs);
     }

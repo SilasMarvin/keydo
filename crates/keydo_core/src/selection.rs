@@ -19,6 +19,7 @@ use crate::graphemes::next_grapheme_boundary;
 use crate::graphemes::prev_grapheme_boundary;
 use crate::line_ending::get_line_ending;
 use crate::movement::Direction;
+use crate::position::Position;
 use crate::syntax::Node;
 use crate::transaction::Assoc;
 use crate::transaction::ChangeSet;
@@ -63,9 +64,14 @@ pub struct Range {
     pub anchor: usize,
     /// The head of the range, moved when extending.
     pub head: usize,
-    /// The previous visual offset (softwrapped lines and columns) from
-    /// the start of the line
-    pub old_visual_position: Option<(u32, u32)>,
+    /// Visual (row, column) at the previous vertical jump. Written by
+    /// [`crate::movement::move_vertically`] and
+    /// [`crate::movement::move_vertically_visual`] so the next vertical
+    /// jump can restore the requested column on a wider target line.
+    /// Cleared by anything that moves the cursor (`put_cursor`,
+    /// `Range::extend`, `Range::merge`, `Range::map`, `Selection::map_no_normalize`);
+    /// preserved by `flip` and `min_width_1`, which don't really move it.
+    pub old_visual_position: Option<Position>,
 }
 
 impl Into<keydo_stdx::range::Range> for Range {
@@ -333,7 +339,12 @@ impl Range {
     ///
     /// This follows "1-width" semantics, and therefore does a combination of anchor
     /// and head moves to behave as if both the front and back of the range are 1-width
-    /// blocks
+    /// blocks.
+    ///
+    /// Clears [`Range::old_visual_position`] because the cursor has moved:
+    /// the sticky column only survives vertical jumps. Movement code that
+    /// wants to preserve or update the sticky column must set it again
+    /// after calling `put_cursor`.
     ///
     /// This method assumes that the range and `char_idx` are already properly
     /// grapheme-aligned.
@@ -505,10 +516,7 @@ impl Selection {
     #[must_use]
     /// Constructs a selection holding a single range.
     pub fn single(anchor: usize, head: usize) -> Self {
-        Self {
-            ranges: smallvec![Range { anchor, head, old_visual_position: None }],
-            primary_index: 0,
-        }
+        Self { ranges: smallvec![Range::new(anchor, head)], primary_index: 0 }
     }
 
     /// Constructs a selection holding a single cursor.
