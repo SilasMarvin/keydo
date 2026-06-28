@@ -71,7 +71,8 @@ impl ActionSearch {
     /// 5) short-id prefix (last segment, exact prefix) — snake_case friendly.
     /// 6) short-id fuzzy — typo tolerance for short ids.
     /// 7) short-id ngram match for typo tolerance.
-    /// 8) token prefix on tokenized id — catches prefixes like "fi" -> "finder".
+    /// 8) token prefix on tokenized id — catches prefixes like "fi" -> "file" in
+    ///    "keydo_file_search".
     /// 9) parsed content across text fields.
     /// Plus: shorter ids get a tiny bonus via `id_len` fast field.
     ///
@@ -227,7 +228,7 @@ impl ActionSearch {
         // 5) Prefix on id_short_raw (last segment), snake_case friendly.
         // 6) Fuzzy on id_short_raw to allow small typos.
         // 7) short-id ngram match for typo tolerance.
-        // 8) Token-level prefix on id_text to catch tokenized ids (keydo finder).
+        // 8) Token-level prefix on id_text to catch tokenized ids (keydo file_search).
         // 9) General parsed content query across title/desc/etc.
         let mut clauses: Vec<Box<dyn Query>> = Vec::with_capacity(9);
 
@@ -338,11 +339,11 @@ mod tests {
 
     impl Plugin for TestPlugin {}
 
-    struct ActFinder;
-    impl KeydoAction for ActFinder {
-        const ID: &'static str = "keydo_finder.open";
-        const TITLE: &'static str = "Open Finder";
-        const DESCRIPTION: &'static str = "Open the finder panel";
+    struct ActFileSearch;
+    impl KeydoAction for ActFileSearch {
+        const ID: &'static str = "keydo_file_search.open";
+        const TITLE: &'static str = "Open File Search";
+        const DESCRIPTION: &'static str = "Open the file search panel";
         const CATEGORY: &'static str = "navigation";
         type Params = ();
         type Target = PluginTarget<TestPlugin>;
@@ -377,7 +378,7 @@ mod tests {
     }
     fn registry() -> ActionRegistry {
         let mut builder = ActionRegistryBuilder::new();
-        builder.register_plugin_action::<ActFinder>().unwrap();
+        builder.register_plugin_action::<ActFileSearch>().unwrap();
         builder.register_plugin_action::<ActCommand>().unwrap();
         builder.register_plugin_action::<ActMove>().unwrap();
         builder.register_plugin_action::<ActHidden>().unwrap();
@@ -402,32 +403,32 @@ mod tests {
             "keydo_fi results: {:?}",
             res_fi.iter().map(|r| (r.action.id.0, r.score)).collect::<Vec<_>>()
         );
-        assert_eq!(res_fi.first().map(|r| r.action.id.0), Some("keydo_finder.open"));
-        assert_eq!(top_id(&reg, "keydo_"), Some("keydo_finder.open"));
-        assert_eq!(top_id(&reg, "k"), Some("keydo_finder.open"));
+        assert_eq!(res_fi.first().map(|r| r.action.id.0), Some("keydo_file_search.open"));
+        assert_eq!(top_id(&reg, "keydo_"), Some("keydo_file_search.open"));
+        assert_eq!(top_id(&reg, "k"), Some("keydo_file_search.open"));
     }
 
     #[test]
     fn fuzzy_matches_raw_id() {
         let reg = registry();
-        assert_eq!(top_id(&reg, "keydo_finde"), Some("keydo_finder.open"));
+        assert_eq!(top_id(&reg, "keydo_file"), Some("keydo_file_search.open"));
     }
 
     #[test]
     fn content_matches_still_work() {
         let reg = registry();
-        assert_eq!(top_id(&reg, "find"), Some("keydo_finder.open"));
+        assert_eq!(top_id(&reg, "file"), Some("keydo_file_search.open"));
     }
 
     #[test]
-    fn short_prefix_prefers_finder() {
+    fn short_prefix_prefers_file_search() {
         let reg = registry();
         let results = reg.search_actions("fi", 3).unwrap();
         println!(
             "fi results: {:?}",
             results.iter().map(|r| (r.action.id.0, r.score)).collect::<Vec<_>>()
         );
-        assert_eq!(results.first().map(|r| r.action.id.0), Some("keydo_finder.open"));
+        assert_eq!(results.first().map(|r| r.action.id.0), Some("keydo_file_search.open"));
     }
 
     #[test]

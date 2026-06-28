@@ -15,15 +15,15 @@ use keydo_picker::PickerWidget;
 use serde::Deserialize;
 use serde::Serialize;
 
-pub type FinderPickerWidget = PickerWidget<NucleoMatcher<FinderItem>, FinderItem>;
+pub type FileSearchPickerWidget = PickerWidget<NucleoMatcher<FileSearchItem>, FileSearchItem>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FinderItem {
+pub struct FileSearchItem {
     pub path: PathBuf,
     pub display: String,
 }
 
-impl FinderItem {
+impl FileSearchItem {
     pub fn new(path: PathBuf) -> Self {
         let display = path.to_string_lossy().to_string();
         Self { path, display }
@@ -34,7 +34,7 @@ impl FinderItem {
     }
 }
 
-impl PickerItem for FinderItem {
+impl PickerItem for FileSearchItem {
     fn filter_text(&self) -> String {
         self.display.clone()
     }
@@ -56,28 +56,28 @@ use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, ValueEnum)]
-pub enum FinderOpenTarget {
+pub enum FileSearchOpenTarget {
     Current,
     NewPane,
 }
 
 #[derive(Debug, Parser, Serialize, Deserialize)]
-pub struct OpenFinderSelectionArgs {
+pub struct OpenFileSearchSelectionArgs {
     #[arg(long, value_enum)]
-    pub target: FinderOpenTarget,
+    pub target: FileSearchOpenTarget,
 }
 
 pub fn open_selected(
-    picker_widget: &mut FinderPickerWidget,
+    picker_widget: &mut FileSearchPickerWidget,
     widget_id: WidgetId,
-    payload: &ParsedActionParams<OpenFinderSelectionArgs>,
+    payload: &ParsedActionParams<OpenFileSearchSelectionArgs>,
     ctx: &mut InputContext<'_>,
-) -> WidgetActionResult<FinderPickerWidget> {
+) -> WidgetActionResult<FileSearchPickerWidget> {
     let origin_window_id = ctx.window().origin().window_id;
 
     if let Some(item) = picker_widget.selected_item() {
         match payload.params.target {
-            FinderOpenTarget::Current => {
+            FileSearchOpenTarget::Current => {
                 let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
                     path: item.path().clone(),
                     position: None,
@@ -86,7 +86,7 @@ pub fn open_selected(
                     ctx.dispatch().dispatch_action_to(origin_window_id, invocation);
                 }
             }
-            FinderOpenTarget::NewPane => {
+            FileSearchOpenTarget::NewPane => {
                 let mut command = std::process::Command::new("kdc");
                 command.arg("run");
                 command.add_server_arg(ctx);

@@ -23,7 +23,7 @@ use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::tui::widget::RenderContext;
 use keydo_core_actions::CloseWindowArgs;
 use keydo_core_actions::CoreActionsPlugin;
-use keydo_finder::FinderPlugin;
+use keydo_file_search::FileSearchPlugin;
 use keydo_git::GitPlugin;
 use keydo_helix_movement::EditorInsert;
 use keydo_helix_movement::EditorNormal;
@@ -87,8 +87,8 @@ async fn main() -> Result<(), Error> {
     let toast = NotificationToastPlugin::new(Duration::from_secs(3), 3);
     builder.add_plugin(toast)?;
 
-    let finder = FinderPlugin::new();
-    builder.add_plugin(finder)?;
+    let file_search = FileSearchPlugin::new();
+    builder.add_plugin(file_search)?;
 
     let live_grep = LiveGrepPlugin::new();
     builder.add_plugin(live_grep)?;
@@ -136,7 +136,7 @@ async fn main() -> Result<(), Error> {
     let layer = builder.keymaps_mut().push_layer(LayerId::new("user.keymap"), 100);
 
     // Splash
-    layer.bind::<Splash>().action::<keydo_finder::OpenFinder>().keys("f");
+    layer.bind::<Splash>().action::<keydo_file_search::OpenFileSearch>().keys("f");
     layer.bind::<Splash>().action::<keydo_live_grep::OpenLiveGrep>().keys("g");
     layer
         .bind::<Splash>()
@@ -179,7 +179,7 @@ async fn main() -> Result<(), Error> {
         })
         .keys("Leader e");
 
-    layer.bind::<EditorNormal>().action::<keydo_finder::OpenFinder>().keys("Leader f");
+    layer.bind::<EditorNormal>().action::<keydo_file_search::OpenFileSearch>().keys("Leader f");
     layer.bind::<EditorNormal>().action::<keydo_live_grep::OpenLiveGrep>().keys("Leader g");
     layer.bind::<EditorNormal>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
 

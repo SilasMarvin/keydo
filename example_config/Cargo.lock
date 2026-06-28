@@ -2354,7 +2354,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "keydo_finder"
+name = "keydo_file_search"
 version = "0.0.1"
 dependencies = [
  "clap",
@@ -2497,7 +2497,7 @@ dependencies = [
  "keydo_command_palette",
  "keydo_core",
  "keydo_core_actions",
- "keydo_finder",
+ "keydo_file_search",
  "keydo_git",
  "keydo_helix_movement",
  "keydo_line_numbers",
