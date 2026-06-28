@@ -181,9 +181,25 @@ pub struct WidgetRenderInfo {
     pub widget_type: TypeId,
 }
 
+impl WidgetRenderInfo {
+    pub fn new(id: WidgetId, widget_type: TypeId) -> Self {
+        Self { id, widget_type }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum CurrentWidget {
     Render(WidgetRenderInfo),
     Focus(ActiveWidget),
+}
+
+impl CurrentWidget {
+    fn get_mode(&self) -> Option<ModeId> {
+        match &self {
+            CurrentWidget::Render(_) => None,
+            CurrentWidget::Focus(active_widget) => Some(active_widget.mode),
+        }
+    }
 }
 
 pub struct RenderContext<'a> {
@@ -242,10 +258,6 @@ impl<'a> RenderContext<'a> {
 
     pub fn workspace(&self) -> &WorkspaceSnapshot<'a> {
         &self.workspace
-    }
-
-    pub fn focused_widget(&self) -> &ActiveWidget {
-        &self.snapshot.focused_widget
     }
 
     pub fn action_registry(&self) -> &Arc<ActionRegistry> {
@@ -532,8 +544,25 @@ impl FloatingEntry {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct CurrentWidgetRenderContext {
+    pub widget: CurrentWidget,
+}
+
+impl CurrentWidgetRenderContext {
+    pub fn new(widget: CurrentWidget) -> Self {
+        Self { widget }
+    }
+}
+
 pub trait Renderable: Any + Send + Sync + 'static {
-    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderContext);
+    fn render(
+        &mut self,
+        area: Rect,
+        buf: &mut Buffer,
+        render_context: &RenderContext,
+        current_widget_context: CurrentWidgetRenderContext,
+    );
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }

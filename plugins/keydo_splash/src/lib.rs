@@ -11,6 +11,7 @@ use keydo_core::plugin::deps::ratatui::widgets::Row;
 use keydo_core::plugin::deps::ratatui::widgets::Table;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::register_mode;
+use keydo_core::tui::widget::CurrentWidgetRenderContext;
 use keydo_core::tui::widget::FocusEntry;
 use keydo_core::tui::widget::Focusable;
 use keydo_core::tui::widget::RenderContext;
@@ -49,7 +50,13 @@ impl SplashWidget {
 }
 
 impl Renderable for SplashWidget {
-    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderContext) {
+    fn render(
+        &mut self,
+        area: Rect,
+        buf: &mut Buffer,
+        ctx: &RenderContext,
+        _current_widget_context: CurrentWidgetRenderContext,
+    ) {
         if area.width == 0 || area.height == 0 {
             return;
         }

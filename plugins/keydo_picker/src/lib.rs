@@ -26,6 +26,7 @@ use keydo_core::plugin::deps::ratatui::widgets::StatefulWidget;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::term::InputResult;
 use keydo_core::term::TerminalInput;
+use keydo_core::tui::widget::CurrentWidgetRenderContext;
 use keydo_core::tui::widget::Focusable;
 use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::RenderContext;
@@ -420,7 +421,13 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
 }
 
 impl<T: PickerItem, M: PickerMatcher<T>> Renderable for PickerWidget<M, T> {
-    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderContext) {
+    fn render(
+        &mut self,
+        area: Rect,
+        buf: &mut Buffer,
+        ctx: &RenderContext,
+        current_widget_context: CurrentWidgetRenderContext,
+    ) {
         self.matcher.tick(0);
         let snapshot = self.matcher.snapshot();
 
@@ -443,12 +450,13 @@ impl<T: PickerItem, M: PickerMatcher<T>> Renderable for PickerWidget<M, T> {
             input_area,
             buf,
             ctx,
+            current_widget_context.clone(),
         );
 
         if let Some(preview_area) = preview_area
             && let Some(preview_widget) = &mut self.config.preview
         {
-            preview_widget.render(preview_area, buf, ctx);
+            preview_widget.render(preview_area, buf, ctx, current_widget_context);
         }
     }
 
@@ -490,13 +498,14 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         area: Rect,
         buf: &mut Buffer,
         ctx: &RenderContext,
+        current_widget_context: CurrentWidgetRenderContext,
     ) {
         let layout = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Length(1), Constraint::Min(1)])
             .split(area);
 
-        input.render(layout[0], buf, ctx);
+        input.render(layout[0], buf, ctx, current_widget_context);
         buf.set_style(layout[0], ctx.runtime().theme().get("ui.text.focus"));
 
         let list_block = Block::default().borders(Borders::ALL).title(config.title.as_str());

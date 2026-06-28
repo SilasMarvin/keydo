@@ -10,6 +10,7 @@ use crate::runtime::GlobalRuntime;
 use crate::selection::Selection;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
+use crate::tui::widget::CurrentWidgetRenderContext;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::InputContext;
 use crate::tui::widget::RenderContext;
@@ -106,14 +107,19 @@ impl Editor {
 }
 
 impl Renderable for Editor {
-    fn render(&mut self, area: Rect, buf: &mut ratatui::buffer::Buffer, ctx: &RenderContext) {
-        let maybe_active_editor_mode =
-            if let Some(active_handle) = ctx.snapshot().main_widget.typed::<Editor>() {
-                Some(self.movement.cursor_style(&active_handle.mode))
-            } else {
-                None
-            };
-        self.document.render_with_context(area, buf, ctx, maybe_active_editor_mode);
+    fn render(
+        &mut self,
+        area: Rect,
+        buf: &mut ratatui::buffer::Buffer,
+        ctx: &RenderContext,
+        current_widget_context: CurrentWidgetRenderContext,
+    ) {
+        self.document.render_with_context(
+            area,
+            buf,
+            ctx,
+            current_widget_context.widget.get_mode().map(|mode| self.movement.cursor_style(&mode)),
+        );
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -142,7 +148,7 @@ impl Focusable for Editor {
         let gutter_width = ctx.gutters().begin_frame(ctx, &width_ctx).total_width().min(area.width);
         let (_gutter_area, text_area) = split_gutter_area(area, gutter_width);
         let position = self.document.cursor_position(text_area, ctx.config())?;
-        let active = ctx.focused_widget();
+        let active = ctx.snapshot().focused_widget;
         let style = self.movement.cursor_style(&active.mode);
 
         Some(Cursor::new(position).style(style))
