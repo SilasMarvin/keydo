@@ -317,7 +317,7 @@ impl<T: PickerItem> Renderable for FilePreviewWidget<T> {
                 Paragraph::new("Binary file").render(preview_area, buf);
             }
             PreviewState::Ready { document, .. } => {
-                document.render_with_context(preview_area, buf, ctx);
+                document.render_with_context(preview_area, buf, ctx, None);
             }
         }
     }

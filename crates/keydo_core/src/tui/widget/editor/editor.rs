@@ -107,7 +107,13 @@ impl Editor {
 
 impl Renderable for Editor {
     fn render(&mut self, area: Rect, buf: &mut ratatui::buffer::Buffer, ctx: &RenderContext) {
-        self.document.render_with_context(area, buf, ctx);
+        let maybe_active_editor_mode =
+            if let Some(active_handle) = ctx.snapshot().main_widget.typed::<Editor>() {
+                Some(self.movement.cursor_style(&active_handle.mode))
+            } else {
+                None
+            };
+        self.document.render_with_context(area, buf, ctx, maybe_active_editor_mode);
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

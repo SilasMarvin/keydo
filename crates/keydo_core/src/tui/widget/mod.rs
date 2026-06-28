@@ -33,6 +33,7 @@ pub mod input_line;
 // TODO: add an events mod with Closed, Opened (or better names if possible)
 // These will be broadcasted from the window automatically
 
+// TODO: Should this be a Struct wrapper instead of type alias?
 pub type WidgetId = u64;
 
 /// An action's verdict after being handed one claimed key: whether to keep

@@ -22,6 +22,7 @@ use crate::syntax::Highlighter;
 use crate::theme::Theme;
 use crate::tui::widget::RenderContext;
 use crate::tui::widget::Renderable;
+use crate::tui::widget::cursor::CursorStyle;
 use crate::tui::widget::document::formatter::DocumentFormatter;
 use crate::tui::widget::document::formatter::GraphemeSource;
 use crate::tui::widget::document::formatter::TextFormat;
@@ -157,6 +158,7 @@ impl Document {
         area: Rect,
         buf: &mut TuiBuffer,
         render_ctx: &RenderContext,
+        cursor_style: Option<CursorStyle>,
     ) {
         let config = render_ctx.config();
         let theme = render_ctx.runtime().theme();
@@ -256,6 +258,7 @@ impl Document {
             render_ctx,
             gutter_ctx,
             gutter_width,
+            cursor_style,
             &mut gutter_frame,
         );
     }
@@ -276,6 +279,7 @@ impl Document {
         render_ctx: &RenderContext,
         gutter_ctx: GutterContext<'_>,
         gutter_width: u16,
+        cursor_style: Option<CursorStyle>,
         gutter_frame: &mut GutterFrame<'_>,
     ) {
         let view_pos = self.state.view_position;
@@ -420,7 +424,12 @@ impl Document {
                 GraphemeStyle { syntax_style: style, overlay_style: Style::default() }
             } else {
                 let overlay_style = match selection_style_cursor.style_for(grapheme.char_idx, doc) {
-                    Some((_, true)) => primary_selection_style.unwrap_or_default(),
+                    Some((_, true)) => match cursor_style {
+                        Some(CursorStyle::Bar) => Style::default(),
+                        Some(CursorStyle::Block) => primary_selection_style.unwrap_or_default(),
+                        Some(CursorStyle::Underline) => primary_selection_style.unwrap_or_default(),
+                        None => Style::default(),
+                    },
                     Some((true, false)) => selection_secondary_cursor_style.unwrap_or_default(),
                     Some((_, false)) => selection_style.unwrap_or_default(),
                     None => Style::default(),
@@ -740,7 +749,7 @@ fn updated_view_position(
 
 impl Renderable for Document {
     fn render(&mut self, area: Rect, buf: &mut TuiBuffer, ctx: &RenderContext) {
-        self.render_with_context(area, buf, ctx);
+        self.render_with_context(area, buf, ctx, None);
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
