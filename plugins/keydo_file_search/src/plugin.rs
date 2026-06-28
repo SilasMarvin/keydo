@@ -20,18 +20,18 @@ use keydo_picker::PickerWidget;
 use keydo_picker::preview::file::FilePreviewWidget;
 use keydo_picker::preview::file::FileTarget;
 
-use crate::actions::CancelFinder;
-use crate::actions::FinderPickerMode;
-use crate::actions::NextFinderMatch;
-use crate::actions::OpenFinderSelection;
-use crate::actions::PrevFinderMatch;
-use crate::widget::FinderItem;
-use crate::widget::FinderPickerWidget;
-use crate::widget::OpenFinderSelectionArgs;
+use crate::actions::CancelFileSearch;
+use crate::actions::FileSearchPickerMode;
+use crate::actions::NextFileSearchMatch;
+use crate::actions::OpenFileSearchSelection;
+use crate::actions::PrevFileSearchMatch;
+use crate::widget::FileSearchItem;
+use crate::widget::FileSearchPickerWidget;
+use crate::widget::OpenFileSearchSelectionArgs;
 
-pub struct FinderPlugin;
+pub struct FileSearchPlugin;
 
-impl FinderPlugin {
+impl FileSearchPlugin {
     pub fn new() -> Self {
         Self
     }
@@ -39,7 +39,7 @@ impl FinderPlugin {
     pub fn open(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginActionResult {
         let mut command = std::process::Command::new("kdc");
         command.arg("--action");
-        command.arg("keydo_finder.show");
+        command.arg("keydo_file_search.show");
         command.add_server_arg(ctx);
         command.add_origin_window_arg(ctx);
         command.run_in_pane(ctx, LaunchMode::Float)?;
@@ -51,7 +51,7 @@ impl FinderPlugin {
         let root = ctx.workspace().active_root().clone();
 
         let preview = FilePreviewWidget::new(
-            Box::new(|item: &FinderItem| FileTarget::new(item.path().clone(), None)),
+            Box::new(|item: &FileSearchItem| FileTarget::new(item.path().clone(), None)),
             &*ctx,
         );
         let config = PickerConfig {
@@ -69,57 +69,58 @@ impl FinderPlugin {
             recreate_injector_on_query_change: false,
         };
 
-        let (widget, injector): (FinderPickerWidget, _) =
+        let (widget, injector): (FileSearchPickerWidget, _) =
             PickerWidget::new(config, None, None, dispatch.clone());
         spawn_file_walker(root, injector);
 
-        let widget_handle = ctx.window().set_main_focus::<FinderPickerMode>(widget);
+        let widget_handle = ctx.window().set_main_focus::<FileSearchPickerMode>(widget);
         ctx.window().set_focus(widget_handle)?;
 
         // TODO: Remove the need to add this here -- the picker should handle this kind of thing
         ctx.window()
             .on::<PickerRefresh>()
             .target_focus(widget_handle)
-            .call(FinderPickerWidget::on_refresh);
+            .call(FileSearchPickerWidget::on_refresh);
 
         Ok(PluginActionOutcome::Done)
     }
 }
 
-impl Plugin for FinderPlugin {
+impl Plugin for FileSearchPlugin {
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
-        let layer = registrar.keymaps_mut().push_layer(LayerId::new("keydo_finder.defaults"), 10);
+        let layer =
+            registrar.keymaps_mut().push_layer(LayerId::new("keydo_file_search.defaults"), 10);
         layer
-            .bind::<FinderPickerMode>()
-            .action_with_payload::<OpenFinderSelection, _>(OpenFinderSelectionArgs {
-                target: crate::widget::FinderOpenTarget::Current,
+            .bind::<FileSearchPickerMode>()
+            .action_with_payload::<OpenFileSearchSelection, _>(OpenFileSearchSelectionArgs {
+                target: crate::widget::FileSearchOpenTarget::Current,
             })
             .keys("Enter");
         layer
-            .bind::<FinderPickerMode>()
-            .action_with_payload::<OpenFinderSelection, _>(OpenFinderSelectionArgs {
-                target: crate::widget::FinderOpenTarget::NewPane,
+            .bind::<FileSearchPickerMode>()
+            .action_with_payload::<OpenFileSearchSelection, _>(OpenFileSearchSelectionArgs {
+                target: crate::widget::FileSearchOpenTarget::NewPane,
             })
             .keys("Ctrl+v");
-        layer.bind::<FinderPickerMode>().action::<NextFinderMatch>().keys("Down");
-        layer.bind::<FinderPickerMode>().action::<PrevFinderMatch>().keys("Up");
-        layer.bind::<FinderPickerMode>().action::<CancelFinder>().keys("Esc");
+        layer.bind::<FileSearchPickerMode>().action::<NextFileSearchMatch>().keys("Down");
+        layer.bind::<FileSearchPickerMode>().action::<PrevFileSearchMatch>().keys("Up");
+        layer.bind::<FileSearchPickerMode>().action::<CancelFileSearch>().keys("Esc");
         Ok(())
     }
 }
 
 /// Spawn a file walker that populates the picker with files.
-fn spawn_file_walker(root: PathBuf, injector: PickerInjector<FinderItem>) {
+fn spawn_file_walker(root: PathBuf, injector: PickerInjector<FileSearchItem>) {
     let injector_clone = injector.clone();
     std::thread::Builder::new()
-        .name("keydo.finder-walk".into())
+        .name("keydo.file-search-walk".into())
         .spawn(move || {
             let walker = WalkBuilder::new(&root).standard_filters(true).build();
             for entry in walker {
                 let entry = match entry {
                     Ok(entry) => entry,
                     Err(err) => {
-                        tracing::warn!("Finder: ignore walk error: {err}");
+                        tracing::warn!("File search: ignore walk error: {err}");
                         continue;
                     }
                 };
@@ -129,9 +130,9 @@ fn spawn_file_walker(root: PathBuf, injector: PickerInjector<FinderItem>) {
                 }
 
                 let path = entry.path().to_path_buf();
-                let item = FinderItem::new(path);
+                let item = FileSearchItem::new(path);
                 injector_clone.push(item);
             }
         })
-        .expect("failed to spawn finder walker thread");
+        .expect("failed to spawn file search walker thread");
 }

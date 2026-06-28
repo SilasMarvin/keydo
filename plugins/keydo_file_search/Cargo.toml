@@ -1,5 +1,5 @@
 [package]
-name = "keydo_finder"
+name = "keydo_file_search"
 edition = "2024"
 version = "0.0.1"
 

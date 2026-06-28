@@ -14,13 +14,9 @@
 
 8. Move all crates and plugins to parking_lot
 
-9. Rename keydo_finder to keydo_file_search
+9. Move some items not directly related to search out of the search plugin and into helix movement plugin (or wherver they belong) if they exist there otherwise remove -- we don't need new fancy search things
 
-10. Evaluate range, selection, etc... that we took in from Helix -- what do we want to leave, what do we want to remove. Do we want things like `ensure_invariants`?
-
-11. Move some items not directly related to search out of the search plugin and into helix movement plugin (or wherver they belong) if they exist there otherwise remove -- we don't need new fancy search things
-
-12. Add some kind of WidgetContext that we pass into render and input handling? So the widget knows who it is / has its id? -- this needs to be thought out more
+10. Add some kind of WidgetContext that we pass into render and input handling? So the widget knows who it is / has its id? -- this needs to be thought out more
 -- It might replace: 
     ```        
         let maybe_active_editor_mode =
