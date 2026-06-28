@@ -14,7 +14,7 @@
 
 8. Allow for inline actions to have valid registry metadata so they can be discoverable via search, etc...
 
-9. Move all crates and plugins to parking_lot
+9. ~~Move all crates and plugins to parking_lot~~ Done in #6
 
 10. Rename keydo_finder to keydo_file_search
 
