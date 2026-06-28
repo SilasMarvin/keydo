@@ -66,25 +66,13 @@ pub fn move_horizontally(
     range.put_cursor(slice, new_pos, behaviour == Movement::Extend)
 }
 
-/// Move the cursor `count` text lines up or down, preserving the visual
-/// column across shorter target lines via [`Range::old_visual_position`].
+/// Move the cursor `count` text lines up or down.
 ///
-/// This is the helix-faithful port of `helix-core::movement::move_vertically`:
-/// every jump stores the (visual row, visual col) it landed on, and the next
-/// jump restores the column. When the target line is shorter than the stored
-/// column the cursor clamps to the line's last grapheme, but the column
-/// survives — moving to a wider line later restores it.
-///
-/// The visual-aware path uses [`visual_offset_from_block`] and
-/// [`char_idx_at_visual_block_offset`], so wide characters and tabs round-trip
-/// correctly even though the default config has soft-wrap disabled (with
-/// `soft_wrap = false`, visual rows == text rows within a single line and
-/// visual cols track grapheme width).
-///
-/// Soft-wrap boundaries are **not** crossed here — for that, see
-/// [`move_vertically_visual`]. `gj`/`gk` (helix's textual line motion) bind
-/// to this function deliberately so they always skip one logical line per
-/// press regardless of soft-wrap.
+/// Writes [`Range::old_visual_position`] after every jump so the next jump
+/// restores the visual column on wider target lines. The cursor clamps to
+/// the line's last grapheme on shorter targets but the requested column
+/// survives. Does not cross soft-wrap boundaries — see
+/// [`move_vertically_visual`] for the visual-line counterpart.
 pub fn move_vertically(
     slice: RopeSlice,
     range: Range,
@@ -97,39 +85,26 @@ pub fn move_vertically(
     if count == 0 {
         return range;
     }
-
-    // Virtual-text line annotations would otherwise trap the cursor on a
-    // line that doesn't exist in the buffer. Helix clears them on every
-    // vertical jump; mirror that here.
+    // Drop virtual lines so the formatter doesn't strand the cursor on a
+    // row that doesn't exist in the buffer.
     annotations.clear_line_annotations();
 
     let pos = range.cursor(slice);
     let line_idx = slice.char_to_line(pos);
     let line_start = slice.line_to_char(line_idx);
-
-    // Visual coordinates of the cursor within its current text line.
-    // When soft-wrap is off, `visual_pos.row` is always 0 and `visual_pos.col`
-    // tracks grapheme width.
     let visual_pos = visual_offset_from_block(slice, line_start, pos, text_fmt, annotations).0;
 
-    // Resolve the target (row, col). Prefer the sticky column from the
-    // previous vertical jump; otherwise snapshot the current cursor. The row
-    // floor at `visual_pos.row` keeps us from aiming above where the cursor
-    // actually is — relevant when soft-wrap splits a line into multiple rows.
     let (mut new_row, new_col) =
         range.old_visual_position.map_or((visual_pos.row as u32, visual_pos.col as u32), |pos| pos);
     new_row = new_row.max(visual_pos.row as u32);
-
-    let line_idx = slice.char_to_line(pos);
 
     let mut new_line_idx = match dir {
         Direction::Forward => line_idx.saturating_add(count),
         Direction::Backward => line_idx.saturating_sub(count),
     };
 
-    // Slice off the target line's terminator. `char_idx_at_visual_block_offset`
-    // returns a one-past-the-end index when it reaches the slice's end; without
-    // this trim it would happily spill onto the next block on the last line.
+    // Trim the target line's terminator so the visual-row search doesn't
+    // spill onto the next block on the last line.
     let line = if new_line_idx >= slice.len_lines() - 1 {
         new_line_idx = slice.len_lines() - 1;
         slice
@@ -139,7 +114,6 @@ pub fn move_vertically(
     };
 
     let new_line_start = line.line_to_char(new_line_idx);
-
     let (new_pos, _) = char_idx_at_visual_block_offset(
         line,
         new_line_start,
@@ -149,9 +123,8 @@ pub fn move_vertically(
         annotations,
     );
 
-    // Helix avoids extending the selection past the end of a blank line,
-    // matching the intuition that extending into whitespace shouldn't drag
-    // the anchor through line endings.
+    // Extending the selection past the end of a blank line is a no-op so
+    // the anchor doesn't get dragged through line endings.
     if behaviour == Movement::Extend && slice.line(new_line_idx).len_chars() == 0 {
         return range;
     }
@@ -161,14 +134,8 @@ pub fn move_vertically(
     new_range
 }
 
-/// Like [`move_vertically`], but with full soft-wrap awareness. When soft-wrap
-/// is disabled this is identical to [`move_vertically`] and the visual row is
-/// always 0. With soft-wrap on, `count` is interpreted as a visual-row delta,
-/// so one `j` moves to the next visible row even if that means landing on a
-/// continuation of the same logical line.
-///
-/// `j`/`k` (helix's visual-line motion) bind to this function. Helix binds
-/// `gj`/`gk` to [`move_vertically`] so they always skip one logical line.
+/// Move the cursor `count` visual lines up or down, crossing soft-wrap
+/// boundaries. Falls back to [`move_vertically`] when soft-wrap is disabled.
 pub fn move_vertically_visual(
     slice: RopeSlice,
     range: Range,
@@ -184,26 +151,13 @@ pub fn move_vertically_visual(
     annotations.clear_line_annotations();
 
     let pos = range.cursor(slice);
-
-    // `visual_offset_from_block` returns the position relative to the start
-    // of the *block* (text line + any preceding soft-wrap continuations).
-    // `block_off` is the char index of the block start, which we use as the
-    // anchor for the visual-row search so we don't re-traverse the block.
     let (visual_pos, block_off) = visual_offset_from_block(slice, pos, pos, text_fmt, annotations);
-
-    // In visual-line coordinates the sticky column is just `col` — the row
-    // coordinate is the visual-row delta from the block start, which we
-    // recompute from scratch each jump because soft-wrap changes it.
     let new_col = range.old_visual_position.map_or(visual_pos.col as u32, |(_, col)| col);
 
-    let mut row_off = match dir {
-        Direction::Forward => count as isize,
-        Direction::Backward => -(count as isize),
+    let row_off = match dir {
+        Direction::Forward => count as isize + visual_pos.row as isize,
+        Direction::Backward => -(count as isize) + visual_pos.row as isize,
     };
-
-    // Compute the visual offset relative to the block start to avoid
-    // traversing the block twice.
-    row_off += visual_pos.row as isize;
     let (mut new_pos, virtual_rows) = char_idx_at_visual_offset(
         slice,
         block_off,
@@ -212,8 +166,8 @@ pub fn move_vertically_visual(
         text_fmt,
         annotations,
     );
-    // Skip over virtual-line rows so forward jumps don't strand the cursor
-    // on the empty row above the next real text line.
+    // Step over virtual rows so a forward jump lands on the next real text
+    // line instead of the empty row above it.
     if dir == Direction::Forward {
         new_pos += (virtual_rows != 0) as usize;
     }

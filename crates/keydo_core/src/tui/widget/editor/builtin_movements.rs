@@ -45,6 +45,27 @@ impl Editor {
         self.document.selection = selection;
     }
 
+    /// Apply a transform to every range in the selection that needs a
+    /// shared `TextFormat` (built once from editor state) and a fresh
+    /// `TextAnnotations` per range.
+    fn transform_with_text_fmt<F>(&mut self, config: &EditorConfig, mut f: F)
+    where
+        F: FnMut(RopeSlice<'_>, Range, &TextFormat, &mut TextAnnotations<'_>) -> Range,
+    {
+        let buffer_guard = self.document.buffer.read();
+        let slice = buffer_guard.rope.slice(..);
+        let text_fmt = match self.document.state.last_area {
+            Some(area) => TextFormat::for_buffer(&buffer_guard, config, area.width, None),
+            None => TextFormat::default(),
+        };
+        let selection = self.document.selection.clone().transform(|range| {
+            let mut annotations = TextAnnotations::default();
+            f(slice, range, &text_fmt, &mut annotations)
+        });
+        drop(buffer_guard);
+        self.document.selection = selection;
+    }
+
     pub fn move_char_left(&mut self, count: u16, behaviour: Movement) {
         self.transform_selection(|doc, range| {
             movement::move_horizontally(doc, range, Direction::Backward, count as usize, behaviour)
@@ -57,108 +78,73 @@ impl Editor {
         });
     }
 
+    /// Move the cursor `count` text lines up, preserving the column across
+    /// shorter lines. Does not cross soft-wrap boundaries.
     pub fn move_line_up(&mut self, count: u16, behaviour: Movement, config: &EditorConfig) {
-        self.vertical_motion(
-            count,
-            behaviour,
-            config,
-            |slice, range, dir, n, b, text_fmt, annotations| {
-                movement::move_vertically(slice, range, dir, n, b, text_fmt, annotations)
-            },
-            Direction::Backward,
-        );
+        self.transform_with_text_fmt(config, |doc, range, text_fmt, annotations| {
+            movement::move_vertically(
+                doc,
+                range,
+                Direction::Backward,
+                count as usize,
+                behaviour,
+                text_fmt,
+                annotations,
+            )
+        });
     }
 
+    /// Move the cursor `count` text lines down, preserving the column across
+    /// shorter lines. Does not cross soft-wrap boundaries.
     pub fn move_line_down(&mut self, count: u16, behaviour: Movement, config: &EditorConfig) {
-        self.vertical_motion(
-            count,
-            behaviour,
-            config,
-            |slice, range, dir, n, b, text_fmt, annotations| {
-                movement::move_vertically(slice, range, dir, n, b, text_fmt, annotations)
-            },
-            Direction::Forward,
-        );
+        self.transform_with_text_fmt(config, |doc, range, text_fmt, annotations| {
+            movement::move_vertically(
+                doc,
+                range,
+                Direction::Forward,
+                count as usize,
+                behaviour,
+                text_fmt,
+                annotations,
+            )
+        });
     }
 
-    /// Move the cursor `count` visual lines up. Preserves the column across
-    /// shorter lines (helix `j`/`k` semantics, with full soft-wrap awareness).
+    /// Move the cursor `count` visual lines up, preserving the column across
+    /// shorter lines and crossing soft-wrap boundaries.
     pub fn move_visual_line_up(&mut self, count: u16, behaviour: Movement, config: &EditorConfig) {
-        self.vertical_motion(
-            count,
-            behaviour,
-            config,
-            |slice, range, dir, n, b, text_fmt, annotations| {
-                movement::move_vertically_visual(slice, range, dir, n, b, text_fmt, annotations)
-            },
-            Direction::Backward,
-        );
+        self.transform_with_text_fmt(config, |doc, range, text_fmt, annotations| {
+            movement::move_vertically_visual(
+                doc,
+                range,
+                Direction::Backward,
+                count as usize,
+                behaviour,
+                text_fmt,
+                annotations,
+            )
+        });
     }
 
-    /// Move the cursor `count` visual lines down. Preserves the column across
-    /// shorter lines (helix `j`/`k` semantics, with full soft-wrap awareness).
+    /// Move the cursor `count` visual lines down, preserving the column
+    /// across shorter lines and crossing soft-wrap boundaries.
     pub fn move_visual_line_down(
         &mut self,
         count: u16,
         behaviour: Movement,
         config: &EditorConfig,
     ) {
-        self.vertical_motion(
-            count,
-            behaviour,
-            config,
-            |slice, range, dir, n, b, text_fmt, annotations| {
-                movement::move_vertically_visual(slice, range, dir, n, b, text_fmt, annotations)
-            },
-            Direction::Forward,
-        );
-    }
-
-    /// Shared body for vertical motions that need a `TextFormat` and
-    /// `TextAnnotations`. We can't reuse [`transform_selection`](Self::transform_selection)
-    /// because its closure signature is `FnMut(RopeSlice, Range) -> Range`
-    /// and `move_vertically*` takes a `&mut TextAnnotations`. Instead we
-    /// iterate the ranges manually and build a fresh `Selection`. The
-    /// annotations are reset per range so multi-cursor selections can't leak
-    /// state (e.g. cleared line annotations) between cursors — an empty
-    /// `TextAnnotations` is essentially free to construct.
-    fn vertical_motion<F>(
-        &mut self,
-        count: u16,
-        behaviour: Movement,
-        config: &EditorConfig,
-        motion: F,
-        dir: Direction,
-    ) where
-        F: Fn(
-            RopeSlice<'_>,
-            Range,
-            Direction,
-            usize,
-            Movement,
-            &TextFormat,
-            &mut TextAnnotations<'_>,
-        ) -> Range,
-    {
-        let buffer_guard = self.document.buffer.read();
-        let slice = buffer_guard.rope.slice(..);
-        let text_fmt = match self.document.state.last_area {
-            Some(area) => TextFormat::for_buffer(&buffer_guard, config, area.width, None),
-            None => TextFormat::default(),
-        };
-        let ranges: SmallVec<[Range; 1]> = self
-            .document
-            .selection
-            .ranges()
-            .iter()
-            .map(|range| {
-                let mut annotations = TextAnnotations::default();
-                motion(slice, *range, dir, count as usize, behaviour, &text_fmt, &mut annotations)
-            })
-            .collect();
-        let primary_index = self.document.selection.primary_index();
-        drop(buffer_guard);
-        self.document.selection = Selection::new(ranges, primary_index);
+        self.transform_with_text_fmt(config, |doc, range, text_fmt, annotations| {
+            movement::move_vertically_visual(
+                doc,
+                range,
+                Direction::Forward,
+                count as usize,
+                behaviour,
+                text_fmt,
+                annotations,
+            )
+        });
     }
 
     /// Apply a word motion to every range in the selection. With
