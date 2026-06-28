@@ -145,10 +145,10 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<MoveCharLeft>().keys("Left");
     layer.bind::<EditorNormal>().action::<MoveCharRight>().keys("l");
     layer.bind::<EditorNormal>().action::<MoveCharRight>().keys("Right");
-    layer.bind::<EditorNormal>().action::<MoveLineUp>().keys("k");
-    layer.bind::<EditorNormal>().action::<MoveLineUp>().keys("Up");
-    layer.bind::<EditorNormal>().action::<MoveLineDown>().keys("j");
-    layer.bind::<EditorNormal>().action::<MoveLineDown>().keys("Down");
+    layer.bind::<EditorNormal>().action::<MoveVisualLineUp>().keys("k");
+    layer.bind::<EditorNormal>().action::<MoveVisualLineUp>().keys("Up");
+    layer.bind::<EditorNormal>().action::<MoveVisualLineDown>().keys("j");
+    layer.bind::<EditorNormal>().action::<MoveVisualLineDown>().keys("Down");
 
     // Movement: words.
     layer.bind::<EditorNormal>().action::<MoveNextWordStart>().keys("w");
@@ -263,10 +263,10 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorSelect>().action::<ExtendCharLeft>().keys("Left");
     layer.bind::<EditorSelect>().action::<ExtendCharRight>().keys("l");
     layer.bind::<EditorSelect>().action::<ExtendCharRight>().keys("Right");
-    layer.bind::<EditorSelect>().action::<ExtendLineUp>().keys("k");
-    layer.bind::<EditorSelect>().action::<ExtendLineUp>().keys("Up");
-    layer.bind::<EditorSelect>().action::<ExtendLineDown>().keys("j");
-    layer.bind::<EditorSelect>().action::<ExtendLineDown>().keys("Down");
+    layer.bind::<EditorSelect>().action::<ExtendVisualLineUp>().keys("k");
+    layer.bind::<EditorSelect>().action::<ExtendVisualLineUp>().keys("Up");
+    layer.bind::<EditorSelect>().action::<ExtendVisualLineDown>().keys("j");
+    layer.bind::<EditorSelect>().action::<ExtendVisualLineDown>().keys("Down");
 
     layer.bind::<EditorSelect>().action::<ExtendNextWordStart>().keys("w");
     layer.bind::<EditorSelect>().action::<ExtendPrevWordStart>().keys("b");

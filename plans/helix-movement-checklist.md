@@ -24,8 +24,8 @@ Known cross-cutting blockers (from v1 deferred scope):
 
 - [x] `h`/`Left` — move_char_left
 - [x] `l`/`Right` — move_char_right
-- [x] `j`/`Down` — move_visual_line_down — ⚠️ fidelity gap: keydo's `move_vertically` is **textual** (char-column), helix's `j` is visual-line and sticky-column. TODO.md #4 (old_visual_position) covers the sticky column; visual-line movement needs the document formatter's soft-wrap awareness.
-- [x] `k`/`Up` — move_visual_line_up — same gap as `j`
+- [x] `j`/`Down` — move_visual_line_down — helix-faithful visual-line + sticky-column port (`Range::old_visual_position` + `char_idx_at_visual_block_offset`); full soft-wrap awareness via `move_vertically_visual`.
+- [x] `k`/`Up` — move_visual_line_up — same as `j`
 - [x] `w` — move_next_word_start
 - [x] `b` — move_prev_word_start
 - [x] `e` — move_next_word_end
