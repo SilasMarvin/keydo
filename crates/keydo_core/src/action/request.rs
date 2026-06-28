@@ -114,7 +114,7 @@ impl ActionRequest {
                 let registered = registry
                     .get(&action_id)
                     .ok_or(ActionRequestError::MissingRegistration { action: action_id })?;
-                if !matches!(registered.kind(), ActionKind::Plugin { .. }) {
+                if !registered.kind().is_plugin() {
                     return Err(ActionRequestError::NotPlugin { action: request.action });
                 }
                 let params = (registered.decode_params)(request.params)

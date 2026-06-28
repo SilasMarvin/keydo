@@ -482,6 +482,15 @@ where
 
 /// A trait object safe interface for the engine to hold plugins.
 pub trait RunnablePlugin: Send + Sync + 'static {
+    /// Stable identity of the wrapped plugin type.
+    ///
+    /// Used by the runner to build its `ActionId -> plugin index` dispatch
+    /// table at construction: the registry stores each `ActionKind::Plugin`'s
+    /// owner as a [`TypeId`], and the runner translates that to a slot in its
+    /// plugin list via this method. Implementors return `TypeId::of::<P>()`
+    /// for their concrete plugin type `P`.
+    fn type_id(&self) -> TypeId;
+
     fn handle_event(
         &mut self,
         event_type: TypeId,
@@ -540,6 +549,10 @@ pub struct PluginWrapper<P: Plugin> {
 }
 
 impl<P: Plugin> RunnablePlugin for PluginWrapper<P> {
+    fn type_id(&self) -> TypeId {
+        TypeId::of::<P>()
+    }
+
     fn handle_event(
         &mut self,
         event_type: TypeId,
@@ -560,29 +573,17 @@ impl<P: Plugin> RunnablePlugin for PluginWrapper<P> {
         payload: &(dyn Any + Send + Sync),
         ctx: &mut PluginExecutionContext,
     ) -> Result<PluginActionOutcome, PluginDispatchError> {
-        // The runner only calls handle_action for actions this wrapper owns
-        // (it builds the ActionId -> plugin index from registry metadata at
-        // construction). The inner lookup is therefore guaranteed to hit in
-        // healthy builds; we use a `debug_assert!` so a misroute in a debug
-        // build surfaces a clear panic rather than silently doing nothing,
-        // but release builds skip the check (the dispatch-index invariant
-        // is enforced at startup in `ServerRunner::new`).
-        debug_assert!(
-            self.action_handlers.contains_key(action_id),
-            "handle_action called for an action this plugin does not own: {action_id:?}",
-        );
-        let Some((_payload_type, handler)) = self.action_handlers.get(action_id) else {
-            // Unreachable under the dispatch-index invariant (see
-            // `ServerRunner::build_plugin_action_index`). Surface a structured
-            // error instead of panicking in release builds.
-            return Err(PluginDispatchError::ActionHandlerFailed {
-                action_id: *action_id,
-                source: anyhow::anyhow!(
-                    "handle_action called for an action this plugin does not own: {action_id:?}",
-                ),
-                location: location!(),
-            });
-        };
+        // The runner only calls `handle_action` for actions this wrapper owns
+        // (it builds the `ActionId -> plugin index` from registry metadata at
+        // construction). The inner lookup is therefore guaranteed to hit; if
+        // it doesn't, the runner has a bug and we want a panic with a
+        // backtrace, not a structured error a caller cannot act on.
+        let (_payload_type, handler) = self.action_handlers.get(action_id).unwrap_or_else(|| {
+            unreachable!(
+                "handle_action called for an action this plugin does not own: {action_id:?}; \
+                 this is a ServerRunner::new invariant violation"
+            )
+        });
         (handler)(&mut self.instance, payload, ctx)
     }
 }

@@ -175,10 +175,6 @@ impl Drop for ConnectionGuard {
 
 pub struct Keydo {
     plugins: Vec<Box<dyn RunnablePlugin>>,
-    /// Parallel to [`Self::plugins`]: the [`TypeId`] of each loaded plugin.
-    /// Forwarded to [`ServerRunner::new`] so the runner can translate an
-    /// action's owning plugin type into a plugin-list index.
-    plugin_type_ids: Vec<TypeId>,
     config: Arc<GlobalConfig>,
     actions: Arc<keydo_core::action::ActionRegistry>,
     keymaps: Arc<keydo_core::keymap::KeymapRegistry>,
@@ -205,7 +201,6 @@ impl Keydo {
         );
         let runner = ServerRunner::new(
             self.plugins,
-            self.plugin_type_ids,
             self.config,
             self.actions,
             self.keymaps,

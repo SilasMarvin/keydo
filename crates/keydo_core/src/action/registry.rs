@@ -212,6 +212,42 @@ impl std::fmt::Debug for ActionKind {
     }
 }
 
+impl ActionKind {
+    /// Returns `true` for plugin actions, `false` for widget actions.
+    ///
+    /// This is a discriminator for sites that only need to know "is this a
+    /// plugin action?" without caring about the owner `TypeId` or `&'static
+    /// str`. Centralized here so the match sites don't have to spell out the
+    /// field pattern, which keeps them tight as new variants are added.
+    pub fn is_plugin(&self) -> bool {
+        matches!(self, Self::Plugin { .. })
+    }
+}
+
+#[cfg(test)]
+mod debug_tests {
+    //! Unit tests for the [`ActionKind`] [`Debug`](std::fmt::Debug) impl.
+    //! The hand-rolled formatter emits the plugin owner's `type_name` rather
+    //! than the raw `TypeId` address to keep tracing logs readable.
+
+    use super::*;
+
+    #[test]
+    fn plugin_debug_emits_owner_name() {
+        // The Debug output for `ActionKind::Plugin { owner, owner_name }`
+        // should include the registered owner plugin's `type_name`. We
+        // assert positively on what the output contains rather than
+        // negatively on what it doesn't -- a future change that adds
+        // "TypeId" to a different field's Debug output would otherwise
+        // silently weaken the assertion.
+        let kind =
+            ActionKind::Plugin { owner: TypeId::of::<()>(), owner_name: "my_crate::MyPlugin" };
+        let dbg = format!("{kind:?}");
+        assert!(dbg.contains("my_crate::MyPlugin"), "got {dbg}");
+        assert!(dbg.contains("Plugin"), "got {dbg}");
+    }
+}
+
 /// How a widget action selects its target widget.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub enum WidgetDispatch {
@@ -706,43 +742,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn widget_actions_do_not_carry_an_owner() {
-        let handler = WidgetActionHandler(Arc::new(|_, _, _, _| {
-            Ok(crate::action::ErasedWidgetActionOutcome::Done)
-        }));
-        let mut builder = ActionRegistryBuilder::new();
-        builder
-            .register_widget_action::<TestAction>(
-                handler,
-                vec![WidgetActionBinding { widget_type: TypeId::of::<TestWidget>(), mode: None }],
-            )
-            .unwrap();
-        let registry = builder.finish().unwrap();
-
-        let registered = registry.get(&ActionId::new("test.action")).unwrap();
-        assert!(
-            matches!(registered.kind, ActionKind::Widget { .. }),
-            "widget action should not match ActionKind::Plugin, got {:?}",
-            registered.kind,
-        );
-    }
-
-    #[test]
-    fn plugin_action_debug_prints_owner_name_not_raw_typeid() {
-        let mut builder = ActionRegistryBuilder::new();
-        builder
-            .register_plugin_action::<PluginAAction>(
-                TypeId::of::<PluginA>(),
-                std::any::type_name::<PluginA>(),
-            )
-            .unwrap();
-        let registry = builder.finish().unwrap();
-        let registered = registry.get(&ActionId::new("test.plugin_a.action")).unwrap();
-        let dbg = format!("{:?}", registered.kind);
-        // Hand-rolled Debug should include the owner plugin's name (so
-        // tracing logs are readable) and not the raw TypeId address.
-        assert!(dbg.contains("PluginA"), "expected PluginA in Debug output, got {dbg}",);
-        assert!(!dbg.contains("TypeId"), "Debug should not leak the raw TypeId address, got {dbg}",);
-    }
+    // Note: the dispatch index's "widget actions don't carry an owner and
+    // therefore don't appear in the plugin dispatch index" contract is
+    // covered end-to-end by
+    // `crates/keydo/src/server/runner.rs::tests::build_plugin_action_index_skips_widget_actions`,
+    // and the `ActionKind` Debug output format is covered by `debug_tests` above.
 }

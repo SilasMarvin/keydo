@@ -1,7 +1,6 @@
 use std::any::TypeId;
 use std::sync::Arc;
 
-use ahash::AHashSet;
 use keydo_core::action::ActionRegistryBuilder;
 use keydo_core::config::GlobalConfig;
 use keydo_core::keymap::KeymapRegistry;
@@ -29,13 +28,6 @@ use crate::PluginSetupSnafu;
 /// `TypeId -> plugin index` table built in [`ServerRunner::new`] is a 1:1 map.
 pub struct KeydoBuilder {
     plugins: Vec<Box<dyn RunnablePlugin>>,
-    /// Plugin type IDs parallel to [`Self::plugins`], in registration order.
-    /// Used by [`ServerRunner::new`] to translate an action's owner
-    /// [`TypeId`] into an index into [`Self::plugins`].
-    plugin_type_ids: Vec<TypeId>,
-    /// Set form of [`Self::plugin_type_ids`] used to enforce the
-    /// one-plugin-per-type invariant in [`add_plugin`](Self::add_plugin).
-    seen_plugin_type_ids: AHashSet<TypeId>,
     config: Arc<GlobalConfig>,
     actions: ActionRegistryBuilder,
     keymaps: KeymapRegistry,
@@ -51,8 +43,6 @@ impl KeydoBuilder {
         keymaps.set_leader(config.leader.clone());
         Self {
             plugins: Vec::new(),
-            plugin_type_ids: Vec::new(),
-            seen_plugin_type_ids: AHashSet::default(),
             config: Arc::new(config),
             actions: ActionRegistryBuilder::new(),
             keymaps,
@@ -67,7 +57,6 @@ impl KeydoBuilder {
 
         Keydo {
             plugins: self.plugins,
-            plugin_type_ids: self.plugin_type_ids,
             config: self.config,
             actions: Arc::new(actions),
             keymaps: Arc::new(self.keymaps),
@@ -92,7 +81,7 @@ impl KeydoBuilder {
     /// runner's dispatch index unambiguous.
     pub fn add_plugin<P: Plugin>(&mut self, mut plugin: P) -> Result<&mut Self, Error> {
         let type_id = TypeId::of::<P>();
-        if !self.seen_plugin_type_ids.insert(type_id) {
+        if self.plugins.iter().any(|p| p.type_id() == type_id) {
             return Err(Error::DuplicatePluginType { type_id, location: snafu::location!() });
         }
 
@@ -128,12 +117,10 @@ impl KeydoBuilder {
             action_handlers: registrar.action_handlers,
         };
 
-        // 4. Store type-erased version alongside the owning TypeId so the
-        //    runner can build its ActionId -> plugin index at construction.
-        let plugin_idx = self.plugins.len();
+        // 4. Store the type-erased wrapper. The runner will discover the plugin's `TypeId` via
+        //    `RunnablePlugin::type_id()` when it builds the dispatch table -- nothing parallel to
+        //    maintain here.
         self.plugins.push(Box::new(wrapper));
-        self.plugin_type_ids.push(type_id);
-        debug_assert_eq!(plugin_idx + 1, self.plugin_type_ids.len());
         Ok(self)
     }
 
@@ -150,9 +137,9 @@ impl KeydoBuilder {
 mod tests {
     //! Tests for [`KeydoBuilder::add_plugin`] invariants.
     //!
-    //! The builder collects plugin [`TypeId`]s parallel to the plugin list
-    //! and uses them to build [`ServerRunner`]'s `ActionId -> plugin` dispatch
-    //! index. The duplicate-plugin-type guard keeps that table unambiguous.
+    //! The duplicate-plugin-type guard keeps the runner's
+    //! `TypeId -> plugin index` table unambiguous: two plugins of the same
+    //! type cannot share a slot, so the mapping is 1:1.
 
     use std::sync::Arc;
 
@@ -203,18 +190,11 @@ mod tests {
         let _ = type_id;
 
         // The first plugin must still be present: a failed second add_plugin
-        // must not partially mutate the builder state (this guards against a
-        // future refactor accidentally pushing into plugin_type_ids before
-        // the seen_plugin_type_ids check, for example).
+        // must not partially mutate the builder state.
         assert_eq!(
             builder.plugins.len(),
             1,
             "first plugin should remain after a rejected duplicate",
-        );
-        assert_eq!(
-            builder.plugin_type_ids.len(),
-            1,
-            "plugin_type_ids should remain in sync with plugins",
         );
     }
 }
