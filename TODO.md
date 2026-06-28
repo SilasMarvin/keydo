@@ -12,11 +12,9 @@
 
 7. Allow for inline actions to have valid registry metadata so they can be discoverable via search, etc...
 
-8. Move all crates and plugins to parking_lot
+8. Move some items not directly related to search out of the search plugin and into helix movement plugin (or wherver they belong) if they exist there otherwise remove -- we don't need new fancy search things
 
-9. Move some items not directly related to search out of the search plugin and into helix movement plugin (or wherver they belong) if they exist there otherwise remove -- we don't need new fancy search things
-
-10. Add some kind of WidgetContext that we pass into render and input handling? So the widget knows who it is / has its id? -- this needs to be thought out more
+9. Add some kind of WidgetContext that we pass into render and input handling? So the widget knows who it is / has its id? -- this needs to be thought out more
 -- It might replace: 
     ```        
         let maybe_active_editor_mode =
