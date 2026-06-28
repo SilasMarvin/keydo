@@ -13,6 +13,7 @@ use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
+use keydo_core::tui::widget::CurrentWidgetRenderContext;
 use keydo_core::tui::widget::DockPosition;
 use keydo_core::tui::widget::RenderContext;
 use keydo_core::tui::widget::Renderable;
@@ -156,7 +157,13 @@ impl Renderable for StatusLineWidget {
     /// fits in the gap that's actually left between them — otherwise it's
     /// dropped. Smart truncation of an individual segment (e.g. a long path) is
     /// the segment's job, not the layout's; here we only guarantee no overlap.
-    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderContext) {
+    fn render(
+        &mut self,
+        area: Rect,
+        buf: &mut Buffer,
+        ctx: &RenderContext,
+        _current_widget_context: CurrentWidgetRenderContext,
+    ) {
         if area.width == 0 {
             return;
         }

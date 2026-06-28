@@ -41,6 +41,8 @@ use crate::server::ServerSnapshot;
 use crate::term::InputResult;
 use crate::term::TerminalEvent;
 use crate::term::TerminalInput;
+use crate::tui::widget::CurrentWidget;
+use crate::tui::widget::CurrentWidgetRenderContext;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::DockedEntry;
 use crate::tui::widget::DockedWidget;
@@ -53,6 +55,7 @@ use crate::tui::widget::Focusable;
 use crate::tui::widget::InputContext;
 use crate::tui::widget::RenderContext;
 use crate::tui::widget::WidgetId;
+use crate::tui::widget::WidgetRenderInfo;
 use crate::tui::widget::editor::Editor;
 use crate::window::CursorRenderInfo;
 use crate::window::PrimaryCursor;
@@ -237,6 +240,10 @@ pub struct ActiveWidget {
 }
 
 impl ActiveWidget {
+    pub fn new(id: FocusId, widget_type: TypeId, mode: ModeId) -> Self {
+        Self { id, widget_type, mode }
+    }
+
     /// Returns a typed handle to this widget if it is of type `W`. This lets
     /// widget action handlers obtain a `FocusHandle` for their own widget
     pub fn typed<W: Focusable>(&self) -> Option<ActiveHandle<W>> {
@@ -1140,16 +1147,32 @@ impl Window {
             };
             match widget {
                 DockedEntry::Render(entry) => {
-                    entry.widget.render(rect, buffer, render_ctx);
+                    let render_context = CurrentWidgetRenderContext::new(CurrentWidget::Render(
+                        WidgetRenderInfo::new(id, entry.widget_type),
+                    ));
+                    entry.widget.render(rect, buffer, render_ctx, render_context);
                 }
                 DockedEntry::Focus(entry) => {
-                    entry.widget.render(rect, buffer, render_ctx);
+                    let widget_render_context =
+                        CurrentWidgetRenderContext::new(CurrentWidget::Focus(ActiveWidget::new(
+                            FocusId(id),
+                            entry.widget_type,
+                            entry.modes.current(),
+                        )));
+                    entry.widget.render(rect, buffer, render_ctx, widget_render_context);
                 }
             }
             self.widget_rects.insert(id, rect);
         }
 
-        self.main_widget.1.widget.render(remaining_area, buffer, render_ctx);
+        let main_widget_render_context =
+            { CurrentWidgetRenderContext::new(CurrentWidget::Focus(self.main_widget_info())) };
+        self.main_widget.1.widget.render(
+            remaining_area,
+            buffer,
+            render_ctx,
+            main_widget_render_context,
+        );
         self.widget_rects.insert(self.main_widget_id(), remaining_area);
 
         let mut floating_ids: Vec<(WidgetId, u8)> =
@@ -1165,10 +1188,19 @@ impl Window {
             Clear.render(rect, buffer);
             match &mut fw.widget {
                 FloatingEntry::Render(entry) => {
-                    entry.widget.render(rect, buffer, render_ctx);
+                    let widget_render_context = CurrentWidgetRenderContext::new(
+                        CurrentWidget::Render(WidgetRenderInfo::new(id, entry.widget_type)),
+                    );
+                    entry.widget.render(rect, buffer, render_ctx, widget_render_context);
                 }
                 FloatingEntry::Focus(entry) => {
-                    entry.widget.render(rect, buffer, render_ctx);
+                    let widget_render_context =
+                        CurrentWidgetRenderContext::new(CurrentWidget::Focus(ActiveWidget::new(
+                            FocusId(id),
+                            entry.widget_type,
+                            entry.modes.current(),
+                        )));
+                    entry.widget.render(rect, buffer, render_ctx, widget_render_context);
                 }
             }
             self.widget_rects.insert(id, rect);
@@ -1230,7 +1262,14 @@ mod tests {
     struct OtherWidget;
 
     impl Renderable for OtherWidget {
-        fn render(&mut self, _area: Rect, _buf: &mut Buffer, _ctx: &RenderContext) {}
+        fn render(
+            &mut self,
+            _area: Rect,
+            _buf: &mut Buffer,
+            _ctx: &RenderContext,
+            _current_widget_context: CurrentWidgetRenderContext,
+        ) {
+        }
 
         fn as_any(&self) -> &dyn std::any::Any {
             self
@@ -1267,7 +1306,14 @@ mod tests {
     struct Widget2;
 
     impl Renderable for Widget2 {
-        fn render(&mut self, _area: Rect, _buf: &mut Buffer, _ctx: &RenderContext) {}
+        fn render(
+            &mut self,
+            _area: Rect,
+            _buf: &mut Buffer,
+            _ctx: &RenderContext,
+            _current_widget_context: CurrentWidgetRenderContext,
+        ) {
+        }
 
         fn as_any(&self) -> &dyn std::any::Any {
             self
@@ -1315,7 +1361,14 @@ mod tests {
     }
 
     impl Renderable for Counter {
-        fn render(&mut self, _area: Rect, _buf: &mut Buffer, _ctx: &RenderContext) {}
+        fn render(
+            &mut self,
+            _area: Rect,
+            _buf: &mut Buffer,
+            _ctx: &RenderContext,
+            _current_widget_context: CurrentWidgetRenderContext,
+        ) {
+        }
         fn as_any(&self) -> &dyn std::any::Any {
             self
         }
