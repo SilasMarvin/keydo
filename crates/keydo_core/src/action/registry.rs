@@ -175,10 +175,41 @@ impl std::ops::Deref for WidgetActionHandler {
     }
 }
 
-#[derive(Debug)]
+/// Discriminates how an action is dispatched at runtime.
+///
+/// `Plugin` actions are owned by a single [`Plugin`](crate::plugin::Plugin)
+/// instance — see [`crate::plugin::PluginActionRegistration`]. The owner is
+/// identified by its [`TypeId`] and a human-readable name captured at
+/// registration time so debug logs do not have to render a raw address.
+///
+/// **Invariant** for the `Plugin` variant: `owner_name` must be
+/// `std::any::type_name::<T>()` for the concrete plugin type `T` whose
+/// [`TypeId`] equals `owner`. Constructing this variant directly (bypassing
+/// [`ActionRegistryBuilder::register_plugin_action`]) violates that invariant;
+/// production code paths flow the owner `TypeId` and the type name together
+/// from [`crate::plugin::PluginRegistrar::register_typed_action`].
+///
+/// `Widget` actions are scoped to one or more `(widget_type, mode)` bindings
+/// and are dispatched against the focused widget.
 pub enum ActionKind {
-    Plugin,
+    Plugin { owner: TypeId, owner_name: &'static str },
     Widget { handler: WidgetActionHandler, bindings: Vec<WidgetActionBinding> },
+}
+
+impl std::fmt::Debug for ActionKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            // Only the human-readable name is emitted: the `owner` TypeId is
+            // a stable runtime identity used for dispatch, not for log
+            // readability, and its printed address is noise.
+            Self::Plugin { owner_name, .. } => f.debug_tuple("Plugin").field(owner_name).finish(),
+            Self::Widget { handler, bindings } => f
+                .debug_struct("Widget")
+                .field("handler", handler)
+                .field("bindings", bindings)
+                .finish(),
+        }
+    }
 }
 
 /// How a widget action selects its target widget.
@@ -239,7 +270,24 @@ impl ActionRegistryBuilder {
         }
     }
 
-    pub fn register_plugin_action<A>(&mut self) -> Result<(), ActionRegistryError>
+    /// Register an action owned by a [`Plugin`](crate::plugin::Plugin) of type `P`.
+    ///
+    /// `owner` and `owner_name` identify the plugin type. They flow from
+    /// [`crate::plugin::PluginRegistrar::register_typed_action`], which knows
+    /// the plugin type statically via its generic parameter `P`. The runner
+    /// uses these to build a direct `ActionId -> plugin` dispatch index
+    /// without iterating every loaded plugin at runtime.
+    ///
+    /// # Panics-free guarantee
+    ///
+    /// Action IDs are globally unique (this method rejects duplicates with
+    /// [`RegisterActionError::DuplicateActionId`]), so the owning plugin for
+    /// any registered plugin action can be looked up unambiguously.
+    pub fn register_plugin_action<A>(
+        &mut self,
+        owner: TypeId,
+        owner_name: &'static str,
+    ) -> Result<(), ActionRegistryError>
     where
         A: crate::action::KeydoAction,
         A::Target: PluginTargetOf,
@@ -261,7 +309,7 @@ impl ActionRegistryBuilder {
             parse_params: parse_params_for_action::<A>,
             decode_params: decode_params_for_action::<A>,
             args_help: <A::Params as ActionParams>::help(),
-            kind: ActionKind::Plugin,
+            kind: ActionKind::Plugin { owner, owner_name },
             searchable: A::SEARCHABLE,
             dispatch: None,
         };
@@ -584,5 +632,117 @@ mod tests {
             .keys("a");
 
         registry.validate_keymaps(&keymaps).unwrap();
+    }
+
+    // --- ActionKind::Plugin owner tracking (TODO #6 dispatch index) ---
+
+    use crate::action::ActionId;
+    use crate::action::ActionKind;
+    use crate::action::PluginTarget;
+    use crate::plugin::Plugin;
+
+    /// A fake plugin used to exercise the owner TypeId plumbing on
+    /// `ActionKind::Plugin`. Distinct `TypeId`s let us confirm that the
+    /// registry stores the owner we passed in (not some default).
+    struct PluginA;
+    impl Plugin for PluginA {}
+
+    struct PluginB;
+    impl Plugin for PluginB {}
+
+    struct PluginAAction;
+    impl KeydoAction for PluginAAction {
+        const ID: &'static str = "test.plugin_a.action";
+        const TITLE: &'static str = "Plugin A Action";
+        const DESCRIPTION: &'static str = "Owned by PluginA";
+        const CATEGORY: &'static str = "test";
+        type Params = ();
+        type Target = PluginTarget<PluginA>;
+    }
+
+    struct PluginBAction;
+    impl KeydoAction for PluginBAction {
+        const ID: &'static str = "test.plugin_b.action";
+        const TITLE: &'static str = "Plugin B Action";
+        const DESCRIPTION: &'static str = "Owned by PluginB";
+        const CATEGORY: &'static str = "test";
+        type Params = ();
+        type Target = PluginTarget<PluginB>;
+    }
+
+    #[test]
+    fn register_plugin_action_stores_owner_type_id_and_name() {
+        let mut builder = ActionRegistryBuilder::new();
+        builder
+            .register_plugin_action::<PluginAAction>(
+                TypeId::of::<PluginA>(),
+                std::any::type_name::<PluginA>(),
+            )
+            .unwrap();
+        builder
+            .register_plugin_action::<PluginBAction>(
+                TypeId::of::<PluginB>(),
+                std::any::type_name::<PluginB>(),
+            )
+            .unwrap();
+        let registry = builder.finish().unwrap();
+
+        let a = registry.get(&ActionId::new("test.plugin_a.action")).unwrap();
+        match &a.kind {
+            ActionKind::Plugin { owner, owner_name } => {
+                assert_eq!(*owner, TypeId::of::<PluginA>());
+                assert!(owner_name.contains("PluginA"), "got {owner_name:?}");
+            }
+            other => panic!("expected Plugin, got {other:?}"),
+        }
+
+        let b = registry.get(&ActionId::new("test.plugin_b.action")).unwrap();
+        match &b.kind {
+            ActionKind::Plugin { owner, owner_name } => {
+                assert_eq!(*owner, TypeId::of::<PluginB>());
+                assert!(owner_name.contains("PluginB"), "got {owner_name:?}");
+            }
+            other => panic!("expected Plugin, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn widget_actions_do_not_carry_an_owner() {
+        let handler = WidgetActionHandler(Arc::new(|_, _, _, _| {
+            Ok(crate::action::ErasedWidgetActionOutcome::Done)
+        }));
+        let mut builder = ActionRegistryBuilder::new();
+        builder
+            .register_widget_action::<TestAction>(
+                handler,
+                vec![WidgetActionBinding { widget_type: TypeId::of::<TestWidget>(), mode: None }],
+            )
+            .unwrap();
+        let registry = builder.finish().unwrap();
+
+        let registered = registry.get(&ActionId::new("test.action")).unwrap();
+        assert!(
+            matches!(registered.kind, ActionKind::Widget { .. }),
+            "widget action should not match ActionKind::Plugin, got {:?}",
+            registered.kind,
+        );
+    }
+
+    #[test]
+    fn plugin_action_debug_prints_owner_name_not_raw_typeid() {
+        let mut builder = ActionRegistryBuilder::new();
+        builder
+            .register_plugin_action::<PluginAAction>(
+                TypeId::of::<PluginA>(),
+                std::any::type_name::<PluginA>(),
+            )
+            .unwrap();
+        let registry = builder.finish().unwrap();
+        let registered = registry.get(&ActionId::new("test.plugin_a.action")).unwrap();
+        let dbg = format!("{:?}", registered.kind);
+        // Hand-rolled Debug should include the owner plugin's name (so
+        // tracing logs are readable) and not the raw TypeId address.
+        assert!(dbg.contains("PluginA"), "expected PluginA in Debug output, got {dbg}",);
+        assert!(!dbg.contains("TypeId"), "Debug should not leak the raw TypeId address, got {dbg}",);
     }
 }

@@ -11,6 +11,7 @@ pub use registry::ActionRegistry;
 pub use registry::ActionRegistryBuilder;
 pub use registry::ActionRegistryError;
 pub use registry::KeymapValidationError;
+pub use registry::RegisterActionError;
 pub use registry::RegisteredAction;
 pub use registry::WidgetActionBinding;
 pub use registry::WidgetActionHandler;
@@ -247,7 +248,7 @@ pub fn resolve_dispatch(
     override_dispatch: Option<WidgetDispatch>,
 ) -> Result<Option<WidgetDispatch>, ActionDispatchError> {
     match kind {
-        ActionKind::Plugin => {
+        ActionKind::Plugin { .. } => {
             ensure!(override_dispatch.is_none(), InvalidPluginOverrideSnafu);
             Ok(None)
         }

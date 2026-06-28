@@ -277,7 +277,13 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         A::Target: PluginTargetOf,
         H: ActionHandler<P, A, M> + 'static,
     {
-        self.actions.register_plugin_action::<A>().context(ActionRegistrySnafu)?;
+        // The owning plugin type is known statically here (it's the generic
+        // parameter `P` of this registrar). Flow it into the registry so the
+        // runner can build a direct ActionId -> plugin dispatch index at
+        // construction time without consulting every loaded plugin at runtime.
+        let owner = TypeId::of::<P>();
+        let owner_name = std::any::type_name::<P>();
+        self.actions.register_plugin_action::<A>(owner, owner_name).context(ActionRegistrySnafu)?;
 
         let action_id = ActionId::new(A::ID);
         let params_type = std::any::TypeId::of::<A::Params>();
@@ -483,15 +489,19 @@ pub trait RunnablePlugin: Send + Sync + 'static {
         ctx: &mut PluginExecutionContext,
     ) -> Result<(), PluginDispatchError>;
 
-    /// Returns `Ok(None)` if this plugin has no handler for `action_id`
-    /// (the caller should try the next plugin), or `Ok(Some(outcome))` if it
-    /// handled the action.
+    /// Handle a plugin action.
+    ///
+    /// The runner dispatches plugin actions directly to the owning plugin
+    /// (using the `ActionId -> plugin index` table it builds at construction),
+    /// so this method is only ever called with an action id the wrapper
+    /// registered for. Returning `Ok(outcome)` is the success path; an `Err`
+    /// propagates the failure to the runner's error reporting.
     fn handle_action(
         &mut self,
         action_id: &ActionId,
         payload: &(dyn Any + Send + Sync),
         ctx: &mut PluginExecutionContext,
-    ) -> Result<Option<PluginActionOutcome>, PluginDispatchError>;
+    ) -> Result<PluginActionOutcome, PluginDispatchError>;
 }
 
 /// Wraps a concrete plugin instance and its listeners.
@@ -549,11 +559,151 @@ impl<P: Plugin> RunnablePlugin for PluginWrapper<P> {
         action_id: &ActionId,
         payload: &(dyn Any + Send + Sync),
         ctx: &mut PluginExecutionContext,
-    ) -> Result<Option<PluginActionOutcome>, PluginDispatchError> {
+    ) -> Result<PluginActionOutcome, PluginDispatchError> {
+        // The runner only calls handle_action for actions this wrapper owns
+        // (it builds the ActionId -> plugin index from registry metadata at
+        // construction). The inner lookup is therefore guaranteed to hit in
+        // healthy builds; we use a `debug_assert!` so a misroute in a debug
+        // build surfaces a clear panic rather than silently doing nothing,
+        // but release builds skip the check (the dispatch-index invariant
+        // is enforced at startup in `ServerRunner::new`).
+        debug_assert!(
+            self.action_handlers.contains_key(action_id),
+            "handle_action called for an action this plugin does not own: {action_id:?}",
+        );
         let Some((_payload_type, handler)) = self.action_handlers.get(action_id) else {
-            return Ok(None);
+            // Unreachable under the dispatch-index invariant (see
+            // `ServerRunner::build_plugin_action_index`). Surface a structured
+            // error instead of panicking in release builds.
+            return Err(PluginDispatchError::ActionHandlerFailed {
+                action_id: *action_id,
+                source: anyhow::anyhow!(
+                    "handle_action called for an action this plugin does not own: {action_id:?}",
+                ),
+                location: location!(),
+            });
         };
-        let outcome = (handler)(&mut self.instance, payload, ctx)?;
-        Ok(Some(outcome))
+        (handler)(&mut self.instance, payload, ctx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! End-to-end tests for the plugin-registration path that flows the
+    //! owning plugin's `TypeId` into the registry (TODO #6 dispatch index).
+    //!
+    //! These exercise `PluginRegistrar::register_typed_action` against a
+    //! real `ActionRegistryBuilder` and assert that the resulting registry
+    //! stores the registrar's plugin type as the action's owner. They are
+    //! the linchpin test for the runner's dispatch-index invariant: if this
+    //! passes, the runner can map `ActionId -> owner TypeId` reliably.
+
+    use std::any::TypeId;
+    use std::sync::Arc;
+
+    use crate::action::ActionId;
+    use crate::action::ActionKind;
+    use crate::action::ActionRegistry;
+    use crate::action::ActionRegistryBuilder;
+    use crate::action::KeydoAction;
+    use crate::action::PluginActionOutcome;
+    use crate::action::PluginActionResult;
+    use crate::action::PluginTarget;
+    use crate::keymap::KeymapRegistry;
+    use crate::plugin::Plugin;
+    use crate::plugin::PluginRegistrar;
+    use crate::plugin::context::PluginExecutionContext;
+
+    struct CountingPlugin;
+    impl Plugin for CountingPlugin {}
+
+    struct CountingAction;
+    impl KeydoAction for CountingAction {
+        const ID: &'static str = "test.counting.action";
+        const TITLE: &'static str = "Counting Action";
+        const DESCRIPTION: &'static str = "Owned by CountingPlugin.";
+        const CATEGORY: &'static str = "test";
+        type Params = ();
+        type Target = PluginTarget<CountingPlugin>;
+    }
+
+    // A trivial config so we can build a registrar without the full
+    // builder machinery. `register_typed_action` does not read the config;
+    // it just needs to exist so the registrar's lifetime parameters check.
+    fn keydo_core_config() -> crate::config::GlobalConfig {
+        crate::config::GlobalConfig {
+            editor_movement: Arc::new(crate::tui::widget::editor::NoopEditorMovementFactory),
+            editor: crate::config::EditorConfig::default(),
+            leader: crate::keymap::default_leader_sequence(),
+            multiplexer: crate::multiplexer::MultiplexerConfig::new(
+                crate::multiplexer::CommandTemplate { program: "true", args: &["{script}"] },
+                crate::multiplexer::CommandTemplate { program: "true", args: &["{script}"] },
+            )
+            .expect("multiplexer config"),
+            theme: crate::config::ThemeConfig::default(),
+        }
+    }
+
+    fn register_counting_into(builder: &mut ActionRegistryBuilder) {
+        let config = keydo_core_config();
+        let mut keymaps = KeymapRegistry::new();
+        let gutters = Arc::new(crate::tui::widget::document::gutter::GlobalGutterRegistry::new());
+        let mut registrar =
+            PluginRegistrar::<CountingPlugin>::new(&config, builder, &mut keymaps, gutters);
+        registrar
+            .register_typed_action::<CountingAction, _, _>(
+                |_plugin: &mut CountingPlugin,
+                 _payload: &(),
+                 _ctx: &mut PluginExecutionContext|
+                 -> PluginActionResult { Ok(PluginActionOutcome::Done) },
+            )
+            .unwrap();
+        drop(registrar);
+    }
+
+    #[test]
+    fn register_typed_action_stores_owning_plugin_type_id() {
+        let mut builder = ActionRegistryBuilder::new();
+        register_counting_into(&mut builder);
+        let registry: ActionRegistry = builder.finish().unwrap();
+
+        let registered = registry.get(&ActionId::new("test.counting.action")).unwrap();
+        match &registered.kind {
+            ActionKind::Plugin { owner, owner_name } => {
+                assert_eq!(
+                    *owner,
+                    TypeId::of::<CountingPlugin>(),
+                    "registry should store the registrar's plugin TypeId as the owner",
+                );
+                assert!(
+                    owner_name.contains("CountingPlugin"),
+                    "owner_name should include the plugin's type name, got {owner_name:?}",
+                );
+            }
+            other => panic!("expected Plugin kind, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn register_typed_action_rejects_duplicate_action_id() {
+        // The registry already rejects duplicate action ids; this test pins
+        // that behaviour for the plugin-action path so the dispatch index
+        // can rely on 1:1 ownership.
+        let mut builder = ActionRegistryBuilder::new();
+        register_counting_into(&mut builder);
+
+        let result = builder.register_plugin_action::<CountingAction>(
+            TypeId::of::<CountingPlugin>(),
+            std::any::type_name::<CountingPlugin>(),
+        );
+        assert!(
+            matches!(
+                result,
+                Err(crate::action::ActionRegistryError::Register {
+                    source: crate::action::RegisterActionError::DuplicateActionId { .. },
+                })
+            ),
+            "second register_plugin_action for the same id should fail with DuplicateActionId, got {result:?}",
+        );
     }
 }
