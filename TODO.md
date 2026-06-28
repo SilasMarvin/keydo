@@ -16,7 +16,7 @@
 
 9. Move all crates and plugins to parking_lot
 
-10. Rename keydo_finder to keydo_file_search
+10. ~~Rename keydo_finder to keydo_file_search~~ Done in #7
 
 11. Evaluate range, selection, etc... that we took in from Helix -- what do we want to leave, what do we want to remove. Do we want things like `ensure_invariants`?
 
