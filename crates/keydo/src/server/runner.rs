@@ -763,44 +763,40 @@ impl ServerRunner {
                 let workspace_snapshot =
                     self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
 
-                // Scope `plugin_ctx` so its `&mut self.windows` borrow ends before
-                // we touch `self` again.
-                let outcome = {
-                    let mut plugin_ctx = PluginExecutionContext::new(
-                        &mut window_state.window,
-                        self.buffers.clone(),
-                        Arc::clone(&self.config),
-                        Arc::clone(&self.runtime),
-                        dispatch.clone(),
-                        self.actions.as_ref(),
-                        Arc::clone(&self.keymaps),
-                        self.server_snapshot.clone(),
-                        snapshot,
-                        workspace_snapshot,
-                    );
+                let mut plugin_ctx = PluginExecutionContext::new(
+                    &mut window_state.window,
+                    self.buffers.clone(),
+                    Arc::clone(&self.config),
+                    Arc::clone(&self.runtime),
+                    dispatch.clone(),
+                    self.actions.as_ref(),
+                    Arc::clone(&self.keymaps),
+                    self.server_snapshot.clone(),
+                    snapshot,
+                    workspace_snapshot,
+                );
 
-                    let plugin = &mut self.plugins.plugins_mut()[plugin_idx];
-                    plugin
-                        .handle_action(&invocation.action, payload.as_ref(), &mut plugin_ctx)
-                        .map_err(|err| match err {
-                            PluginDispatchError::ActionHandlerFailed { source, .. } => {
-                                RunnerError::PluginAction {
-                                    action: invocation.action,
-                                    source,
-                                    location: location!(),
-                                }
+                let plugin = &mut self.plugins.plugins_mut()[plugin_idx];
+                plugin
+                    .handle_action(&invocation.action, payload.as_ref(), &mut plugin_ctx)
+                    .map_err(|err| match err {
+                        PluginDispatchError::ActionHandlerFailed { source, .. } => {
+                            RunnerError::PluginAction {
+                                action: invocation.action,
+                                source,
+                                location: location!(),
                             }
-                            _ => {
-                                tracing::error!("Plugin action dispatch failed: {err}");
-                                RunnerError::PluginDispatch { source: err, location: location!() }
-                            }
-                        })?
-                };
+                        }
+                        _ => {
+                            tracing::error!("Plugin action dispatch failed: {err}");
+                            RunnerError::PluginDispatch { source: err, location: location!() }
+                        }
+                    })?;
 
-                match outcome {
-                    keydo_core::action::PluginActionOutcome::Done => {}
-                }
-
+                // end of `dispatch_plugin_action` — if `PluginActionOutcome`
+                // ever gains a variant, this is the call site to update, and
+                // re-check `PluginRegistry::new`'s invariant on action
+                // outcomes (handle the new variant or fail loud).
                 Ok(())
             }
             keydo_core::action::ActionKind::Widget { handler, bindings } => {
