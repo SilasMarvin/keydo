@@ -41,6 +41,8 @@ fn plugin_registers_and_builds() {
     builder.add_plugin(BufferSearchPlugin).expect("buffer search plugin registers");
 
     // build() finalizes the action registry (search index, etc.); a duplicate
-    // action id or other registration conflict surfaces here.
-    let _ = builder.build();
+    // action id or other registration conflict surfaces here. It also
+    // validates that every registered plugin action has a loaded owner
+    // plugin, so the test asserts on the `Ok` variant.
+    let _ = builder.build().expect("builder finalizes successfully");
 }

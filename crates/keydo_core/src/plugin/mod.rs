@@ -574,14 +574,16 @@ impl<P: Plugin> RunnablePlugin for PluginWrapper<P> {
         ctx: &mut PluginExecutionContext,
     ) -> Result<PluginActionOutcome, PluginDispatchError> {
         // The runner only calls `handle_action` for actions this wrapper owns
-        // (it builds the `ActionId -> plugin index` from registry metadata at
-        // construction). The inner lookup is therefore guaranteed to hit; if
-        // it doesn't, the runner has a bug and we want a panic with a
-        // backtrace, not a structured error a caller cannot act on.
+        // -- it consults the `ActionId -> plugin index` table built in
+        // `ServerRunner::new` from registry metadata, and `KeydoBuilder::build`
+        // validates that every plugin action's owner is loaded before
+        // constructing the runner. The inner lookup is therefore guaranteed to
+        // hit; if it doesn't, the dispatch index is corrupted and we want a
+        // panic with a backtrace, not a structured error a caller cannot act on.
         let (_payload_type, handler) = self.action_handlers.get(action_id).unwrap_or_else(|| {
             unreachable!(
                 "handle_action called for an action this plugin does not own: {action_id:?}; \
-                 this is a ServerRunner::new invariant violation"
+                 this is a KeydoBuilder::build invariant violation"
             )
         });
         (handler)(&mut self.instance, payload, ctx)

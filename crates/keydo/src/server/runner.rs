@@ -263,13 +263,12 @@ pub struct ServerRunner {
 /// [`RunnablePlugin::type_id`]. The returned map is `O(actions)` to build
 /// (one pass over the registry) and `O(1)` to query at dispatch time.
 ///
-/// # Panics
-///
-/// Panics if any [`ActionKind::Plugin`] action in `actions` is owned by a
-/// [`TypeId`] that does not match any loaded plugin in `plugins`. This is a
-/// build/configuration bug (the registry was told a plugin owns an action,
-/// but the plugin wasn't actually loaded) — failing loudly at startup is
-/// preferable to a confusing dispatch-time failure.
+/// Caller is responsible for ensuring every registered plugin action's
+/// owner is loaded -- [`crate::KeydoBuilder::build`] does this and returns
+/// [`crate::Error::MissingPluginForAction`] otherwise. If the invariant is
+/// violated, the offending action is silently omitted from the index; the
+/// defensive `.expect()` at the dispatch site surfaces the bug rather than
+/// silently misrouting.
 fn build_plugin_action_index(
     plugins: &[Box<dyn RunnablePlugin>],
     actions: &ActionRegistry,
@@ -283,16 +282,10 @@ fn build_plugin_action_index(
 
     let mut plugin_action_index: AHashMap<ActionId, usize> = AHashMap::new();
     for registered in actions.actions() {
-        if let keydo_core::action::ActionKind::Plugin { owner, owner_name } = &registered.kind {
-            let plugin_idx = type_id_to_index.get(owner).copied().unwrap_or_else(|| {
-                panic!(
-                    "ServerRunner::new: registered plugin action {:?} (owner: {}) \
-                     has no loaded plugin of TypeId {:?}. Add the owning plugin \
-                         via KeydoBuilder::add_plugin before building.",
-                    registered.id, owner_name, owner,
-                )
-            });
-            plugin_action_index.insert(registered.id, plugin_idx);
+        if let keydo_core::action::ActionKind::Plugin { owner, .. } = &registered.kind {
+            if let Some(idx) = type_id_to_index.get(owner).copied() {
+                plugin_action_index.insert(registered.id, idx);
+            }
         }
     }
     plugin_action_index
@@ -306,11 +299,11 @@ impl ServerRunner {
     /// Builds the `ActionId -> plugin index` dispatch table once from each
     /// plugin's [`RunnablePlugin::type_id`].
     ///
-    /// # Panics
-    ///
-    /// Panics if any [`ActionKind::Plugin`] action in `actions` is owned by a
-    /// [`TypeId`] that does not match any loaded plugin in `plugins`. See
-    /// [`build_plugin_action_index`] for the rationale.
+    /// This constructor assumes its caller has already validated the
+    /// "every registered plugin action's owner is loaded" invariant. The
+    /// standard path is [`crate::KeydoBuilder::build`], which performs that
+    /// validation and returns [`crate::Error::MissingPluginForAction`] on
+    /// failure before reaching this constructor.
     pub fn new(
         plugins: Vec<Box<dyn RunnablePlugin>>,
         config: Arc<GlobalConfig>,
@@ -810,11 +803,16 @@ impl ServerRunner {
 
         match &registered.kind {
             keydo_core::action::ActionKind::Plugin { .. } => {
-                // Direct dispatch: `plugin_action_index` was built at construction.
+                // Direct dispatch: `plugin_action_index` is built at construction
+                // and `KeydoBuilder::build` validates that every plugin action's
+                // owner is loaded before reaching `ServerRunner::new`. This
+                // `.expect` is therefore defensive -- a missing entry here means
+                // the runner was constructed without going through `build`, or
+                // the index was corrupted after construction.
                 let plugin_idx = self.plugin_action_index.get(&invocation.action).copied().expect(
                     "plugin action index missing for a registered ActionKind::Plugin \
-                         action; ServerRunner::new must validate that every registered \
-                         plugin action's owner is loaded",
+                     action; KeydoBuilder::build must validate that every registered \
+                     plugin action's owner is loaded",
                 );
 
                 let snapshot = WindowSnapshot::new(&window_state.window, pending_keys);
@@ -1356,15 +1354,24 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "has no loaded plugin")]
-    fn build_plugin_action_index_panics_when_owner_is_missing() {
+    fn build_plugin_action_index_omits_actions_with_missing_owners() {
         // Register a plugin action for OtherFakePlugin but load only
-        // FakePlugin -- this is the startup misconfiguration the panic
-        // exists to surface.
+        // FakePlugin -- this is the misconfiguration that the build-time
+        // validator (`KeydoBuilder::build`) surfaces. The index helper
+        // itself is infallible and simply omits the offending action; the
+        // dispatch site defends against the omission with an `.expect`
+        // that documents `build` as the validator.
         let registry = registry_with_two_plugin_actions();
         let plugins: Vec<Box<dyn RunnablePlugin>> = vec![Box::new(FakePlugin)];
 
-        let _ = super::build_plugin_action_index(&plugins, &registry);
+        let index = super::build_plugin_action_index(&plugins, &registry);
+
+        assert_eq!(index.len(), 1, "only the loaded owner's action should be indexed",);
+        assert!(index.contains_key(&ActionId::new("test.fake.action")));
+        assert!(
+            !index.contains_key(&ActionId::new("test.other.action")),
+            "actions whose owner plugin isn't loaded must be absent from the index",
+        );
     }
 
     #[test]

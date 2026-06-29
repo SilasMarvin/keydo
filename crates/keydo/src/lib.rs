@@ -7,6 +7,8 @@ use std::sync::atomic::Ordering;
 
 use clap::Parser;
 use futures::StreamExt;
+use keydo_core::action::ActionId;
+use keydo_core::action::ActionRegistryError;
 use keydo_core::action::KeymapValidationError;
 use keydo_core::config::GlobalConfig;
 use keydo_core::logging::ComponentFormatter;
@@ -65,8 +67,27 @@ pub enum Error {
         type_id: TypeId,
     },
 
+    /// A registered plugin action has no loaded owner plugin.
+    ///
+    /// Surfaced from [`crate::builder::KeydoBuilder::build`] when the action
+    /// registry contains an `ActionKind::Plugin` entry whose owner `TypeId`
+    /// is not present in the loaded plugins list. This is a configuration
+    /// error: the owning plugin must be registered via
+    /// [`crate::builder::KeydoBuilder::add_plugin`] before building. The
+    /// error reports every offending action so the user can fix them all in
+    /// one pass.
+    #[snafu(display("Registered plugin action(s) have no loaded owner plugin: {missing:?}"))]
+    MissingPluginForAction {
+        #[snafu(implicit)]
+        location: snafu::Location,
+        missing: Vec<MissingPluginOwner>,
+    },
+
     #[snafu(transparent)]
     KeymapValidation { source: KeymapValidationError },
+
+    #[snafu(transparent)]
+    ActionRegistry { source: ActionRegistryError },
 
     #[snafu(transparent)]
     Multiplexer { source: MultiplexerError },
@@ -80,6 +101,20 @@ pub enum Error {
         #[snafu(source(from(Box<dyn std::error::Error>, Some)))]
         source: Option<Box<dyn std::error::Error>>,
     },
+}
+
+/// One offending entry inside [`Error::MissingPluginForAction`].
+///
+/// Lists a single `ActionKind::Plugin` whose owner plugin is not in the
+/// loaded plugins list. `Debug`-formatting produces a compact
+/// `action_id (owner owner_name)` representation so the aggregated error
+/// message reads as a list of human-readable entries rather than a flat
+/// `TypeId(0x...)` dump.
+#[derive(Debug, Clone)]
+pub struct MissingPluginOwner {
+    pub action_id: ActionId,
+    pub type_id: TypeId,
+    pub owner_name: &'static str,
 }
 
 pub type KeydoResult<T> = Result<T, Error>;
