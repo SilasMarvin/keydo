@@ -1,0 +1,354 @@
+//! The plugin registrar: every plugin is given a `PluginRegistrar<'_, P>` for
+//! the duration of its `setup` callback. The registrar owns the typed maps of
+//! listeners and action handlers; the runner consumes the type-erased version
+//! in `PluginWrapper<P>` (see `super::wrapper`).
+
+use std::any::Any;
+use std::any::TypeId;
+use std::marker::PhantomData;
+use std::sync::Arc;
+
+use ahash::HashMap;
+use snafu::ResultExt;
+use snafu::location;
+
+use crate::action::ActionId;
+use crate::action::ActionRegistryBuilder;
+use crate::action::KeydoAction;
+use crate::action::PluginActionOutcome;
+use crate::action::PluginTargetOf;
+use crate::config::GlobalConfig;
+use crate::event::KeydoEvent;
+use crate::keymap::KeymapRegistry;
+use crate::plugin::context::PluginExecutionContext;
+use crate::plugin::handler::ActionHandler;
+use crate::plugin::handler::EventHandler;
+use crate::plugin::Plugin;
+use crate::plugin::PluginActionRegistration;
+use crate::plugin::PluginDispatchError;
+use crate::plugin::PluginResult;
+use crate::tui::widget::document::gutter::GlobalGutterRegistry;
+use crate::tui::widget::document::gutter::GutterRenderer;
+
+/// Helper struct used to chain event registration via
+/// `registrar.on::<Event>().call(handler)`.
+pub struct EventBinder<'r, 's, P, E> {
+    pub registrar: &'r mut PluginRegistrar<'s, P>,
+    _marker: PhantomData<E>,
+}
+
+impl<'r, 's, P: Plugin, E: KeydoEvent> EventBinder<'r, 's, P, E> {
+    /// Registers the specific handler for this event.
+    ///
+    /// The handler can be a closure or function with one of four signatures:
+    /// 1. `fn(payload: &E::Payload)`
+    /// 2. `fn(plugin: &mut P, payload: &E::Payload)`
+    /// 3. `fn(payload: &E::Payload, ctx: &mut PluginExecutionContext)`
+    /// 4. `fn(plugin: &mut P, payload: &E::Payload, ctx: &mut PluginExecutionContext)`
+    pub fn call<H, M>(self, handler: H)
+    where
+        H: EventHandler<P, E, M> + 'static,
+        E::Payload: Send + Sync + 'static,
+    {
+        self.registrar.register_handler::<E, H, M>(handler);
+    }
+}
+
+/// Manages event subscriptions for a specific Plugin type `P`.
+pub struct PluginRegistrar<'a, P> {
+    config: &'a GlobalConfig,
+    pub(crate) actions: &'a mut ActionRegistryBuilder,
+    keymaps: &'a mut KeymapRegistry,
+    gutters: Arc<GlobalGutterRegistry>,
+    pub listeners: HashMap<
+        TypeId,
+        Vec<
+            Box<
+                dyn Fn(
+                        &mut P,
+                        &(dyn Any + Send + Sync),
+                        &mut PluginExecutionContext,
+                    ) -> Result<(), PluginDispatchError>
+                    + Send
+                    + Sync,
+            >,
+        >,
+    >,
+    pub action_handlers: HashMap<
+        ActionId,
+        (
+            std::any::TypeId,
+            Box<
+                dyn Fn(
+                        &mut P,
+                        &(dyn Any + Send + Sync),
+                        &mut PluginExecutionContext,
+                    ) -> Result<PluginActionOutcome, PluginDispatchError>
+                    + Send
+                    + Sync,
+            >,
+        ),
+    >,
+}
+
+impl<'a, P: Plugin> PluginRegistrar<'a, P> {
+    pub fn new(
+        config: &'a GlobalConfig,
+        actions: &'a mut ActionRegistryBuilder,
+        keymaps: &'a mut KeymapRegistry,
+        gutters: Arc<GlobalGutterRegistry>,
+    ) -> Self {
+        Self {
+            config,
+            actions,
+            keymaps,
+            gutters,
+            listeners: HashMap::default(),
+            action_handlers: HashMap::default(),
+        }
+    }
+
+    pub fn config(&self) -> &'a GlobalConfig {
+        self.config
+    }
+
+    pub fn keymaps_mut(&mut self) -> &mut KeymapRegistry {
+        self.keymaps
+    }
+
+    pub fn register_gutter<R>(&mut self, renderer: R)
+    where
+        R: GutterRenderer + 'static,
+    {
+        self.gutters.register(Box::new(renderer));
+    }
+
+    pub fn register_inventory_actions(&mut self) -> PluginResult
+    where
+        P: 'static,
+    {
+        let ptr = self as *mut PluginRegistrar<'a, P> as *mut ();
+        for registration in crate::plugin::__inventory::iter::<PluginActionRegistration>() {
+            if registration.plugin == TypeId::of::<P>() {
+                (registration.register)(ptr)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn register_action<A, H, M>(&mut self, handler: H) -> PluginResult
+    where
+        A: KeydoAction,
+        A::Target: PluginTargetOf,
+        H: ActionHandler<P, A, M> + 'static,
+    {
+        self.register_typed_action::<A, H, M>(handler)
+    }
+
+    /// Selects an event type to listen for.
+    ///
+    /// # Example
+    /// registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
+    /// ```
+    pub fn on<'r, E: KeydoEvent>(&'r mut self) -> EventBinder<'r, 'a, P, E> {
+        EventBinder { registrar: self, _marker: PhantomData }
+    }
+
+    /// Internal helper to register the actual handler logic.
+    fn register_handler<E, H, M>(&mut self, handler: H)
+    where
+        E: KeydoEvent,
+        E::Payload: Send + Sync + 'static,
+        H: EventHandler<P, E, M> + 'static,
+    {
+        let event_type = TypeId::of::<E>();
+
+        // The "Trampoline":
+        // 1. Accepts generic `dyn Any` from the engine.
+        // 2. Downcasts it to the concrete `E::Payload`.
+        // 3. Passes it along with the `PluginExecutionContext` to the user's strongly-typed
+        //    handler.
+        let trampoline = Box::new(
+            move |plugin: &mut P,
+                  any_payload: &(dyn Any + Send + Sync),
+                  ctx: &mut PluginExecutionContext| {
+                if let Some(payload) = any_payload.downcast_ref::<E::Payload>() {
+                    handler.call(plugin, payload, ctx).map_err(|source| {
+                        PluginDispatchError::EventHandlerFailed {
+                            event_type,
+                            source,
+                            location: location!(),
+                        }
+                    })
+                } else {
+                    tracing::error!("Payload type mismatch for event {:?}", event_type);
+                    Ok(())
+                }
+            },
+        );
+
+        self.listeners.entry(event_type).or_default().push(trampoline);
+    }
+
+    pub fn register_typed_action<A, H, M>(&mut self, handler: H) -> PluginResult
+    where
+        A: KeydoAction,
+        A::Target: PluginTargetOf,
+        H: ActionHandler<P, A, M> + 'static,
+    {
+        self.register_typed_action_internal::<A, H, M>(handler).map_err(|err| err.into())
+    }
+
+    fn register_typed_action_internal<A, H, M>(
+        &mut self,
+        handler: H,
+    ) -> Result<(), PluginDispatchError>
+    where
+        A: KeydoAction,
+        A::Target: PluginTargetOf,
+        H: ActionHandler<P, A, M> + 'static,
+    {
+        // `P` is the registrar's plugin type; `register_plugin_action` derives
+        // `<A::Target as PluginTargetOf>::Plugin` statically, which equals `P`.
+        self.actions.register_plugin_action::<A>().context(crate::plugin::ActionRegistrySnafu)?;
+
+        let action_id = ActionId::new(A::ID);
+        let params_type = std::any::TypeId::of::<A::Params>();
+        let trampoline = Box::new(
+            move |plugin: &mut P,
+                  payload: &(dyn Any + Send + Sync),
+                  ctx: &mut PluginExecutionContext|
+                  -> Result<PluginActionOutcome, PluginDispatchError> {
+                let Some(payload) = payload.downcast_ref::<A::Params>() else {
+                    return Err(PluginDispatchError::ActionPayloadMismatch {
+                        action_id,
+                        expected: params_type,
+                        actual: payload.type_id(),
+                        location: location!(),
+                    });
+                };
+                handler.call(plugin, payload, ctx).map_err(|source| {
+                    PluginDispatchError::ActionHandlerFailed {
+                        action_id,
+                        source,
+                        location: location!(),
+                    }
+                })
+            },
+        );
+
+        let prev = self.action_handlers.insert(action_id, (params_type, trampoline));
+        if prev.is_some() {
+            return Err(PluginDispatchError::DuplicateActionHandler {
+                action_id,
+                location: location!(),
+            });
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::any::TypeId;
+    use std::sync::Arc;
+
+    use crate::action::ActionId;
+    use crate::action::ActionRegistry;
+    use crate::action::ActionRegistryBuilder;
+    use crate::action::KeydoAction;
+    use crate::action::PluginActionOutcome;
+    use crate::action::PluginActionResult;
+    use crate::action::PluginTarget;
+    use crate::keymap::KeymapRegistry;
+    use crate::plugin::Plugin;
+    use crate::plugin::PluginRegistrar;
+
+    use crate::action::ActionKind;
+    use crate::plugin::context::PluginExecutionContext;
+
+    struct CountingPlugin;
+    impl Plugin for CountingPlugin {}
+
+    struct CountingAction;
+    impl KeydoAction for CountingAction {
+        const ID: &'static str = "test.counting.action";
+        const TITLE: &'static str = "Counting Action";
+        const DESCRIPTION: &'static str = "Owned by CountingPlugin.";
+        const CATEGORY: &'static str = "test";
+        type Params = ();
+        type Target = PluginTarget<CountingPlugin>;
+    }
+
+    // A trivial config so the registrar's lifetime parameters check.
+    fn keydo_core_config() -> crate::config::GlobalConfig {
+        crate::config::GlobalConfig {
+            editor_movement: Arc::new(crate::tui::widget::editor::NoopEditorMovementFactory),
+            editor: crate::config::EditorConfig::default(),
+            leader: crate::keymap::default_leader_sequence(),
+            multiplexer: crate::multiplexer::MultiplexerConfig::new(
+                crate::multiplexer::CommandTemplate { program: "true", args: &["{script}"] },
+                crate::multiplexer::CommandTemplate { program: "true", args: &["{script}"] },
+            )
+            .expect("multiplexer config"),
+            theme: crate::config::ThemeConfig::default(),
+        }
+    }
+
+    fn register_counting_into(builder: &mut ActionRegistryBuilder) {
+        let config = keydo_core_config();
+        let mut keymaps = KeymapRegistry::new();
+        let gutters = Arc::new(crate::tui::widget::document::gutter::GlobalGutterRegistry::new());
+        let mut registrar =
+            PluginRegistrar::<CountingPlugin>::new(&config, builder, &mut keymaps, gutters);
+        registrar
+            .register_typed_action::<CountingAction, _, _>(
+                |_plugin: &mut CountingPlugin,
+                 _payload: &(),
+                 _ctx: &mut PluginExecutionContext|
+                 -> PluginActionResult { Ok(PluginActionOutcome::Done) },
+            )
+            .unwrap();
+        drop(registrar);
+    }
+
+    #[test]
+    fn register_typed_action_stores_owning_plugin_type_id() {
+        let mut builder = ActionRegistryBuilder::new();
+        register_counting_into(&mut builder);
+        let registry: ActionRegistry = builder.finish().unwrap();
+
+        let registered = registry.get(&ActionId::new("test.counting.action")).unwrap();
+        match &registered.kind {
+            ActionKind::Plugin { owner, owner_name } => {
+                assert_eq!(
+                    *owner,
+                    TypeId::of::<CountingPlugin>(),
+                    "registry should store the registrar's plugin TypeId as the owner",
+                );
+                assert!(
+                    owner_name.contains("CountingPlugin"),
+                    "owner_name should include the plugin's type name, got {owner_name:?}",
+                );
+            }
+            other => panic!("expected Plugin kind, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn register_typed_action_rejects_duplicate_action_id() {
+        let mut builder = ActionRegistryBuilder::new();
+        register_counting_into(&mut builder);
+
+        let result = builder.register_plugin_action::<CountingAction>();
+        assert!(
+            matches!(
+                result,
+                Err(crate::action::ActionRegistryError::Register {
+                    source: crate::action::RegisterActionError::DuplicateActionId { .. },
+                })
+            ),
+            "second register_plugin_action for the same id should fail with DuplicateActionId, got {result:?}",
+        );
+    }
+}
