@@ -22,14 +22,14 @@ Both `helix-movement-checklist.md` and `TODO.md` call this out explicitly; the c
 ## Hard Requirements
 
 1. `j`/`k`/`Down`/`Up` (normal mode) and their `EditorSelect` extend counterparts preserve the visual column across shorter lines using `Range.old_visual_position`.
-2. `gj`/`gk` (and `g`-prefixed equivalents in select mode) keep the current text-line-only behavior: every jump clamps the column to the target line's end (i.e. the existing `target_start + col.min(target_len)` semantics).
-3. The pure function in `keydo_core::movement` matches helix's `move_vertically`/`move_vertically_visual` API: takes `(slice, range, dir, count, behaviour, &TextFormat, &mut TextAnnotations)`, returns a `Range` with `old_visual_position` populated.
-4. Soft-wrap on: `j`/`k` use `move_vertically_visual` (matches `char_idx_at_visual_offset`), so a vertical jump moves by the requested visual-row delta through any soft-wrap boundary. `gj`/`gk` continue to use `move_vertically` (visual-column sticky, no soft-wrap awareness — i.e. one logical line per jump).
-5. Soft-wrap off: both paths produce identical results (the visual-aware path falls back to text-line + sticky-column).
+2. `gj`/`gk` (and `g`-prefixed equivalents in select mode) honor the same sticky-column rule as `j`/`k` — the cursor remembers the requested column and restores it on wider target lines. The difference between the two bindings is **soft-wrap awareness**: `j`/`k` count visual rows (so a soft-wrapped continuation is its own row); `gj`/`gk` always count one logical line per jump regardless of soft-wrap.
+3. The pure function in `keydo_core::movement::vertical` is a single `move_vertically(slice, range, dir, count, behaviour, &TextFormat, &mut TextAnnotations, mode)` that returns a `Range` with `old_visual_position` populated; `mode` selects between text-line (`Textual`) and visual-line (`Visual`) counting.
+4. Soft-wrap on: `j`/`k` use `Visual` mode and `char_idx_at_visual_offset`, so a vertical jump moves by the requested visual-row delta through any soft-wrap boundary. `gj`/`gk` use `Textual` mode and stay on logical lines.
+5. Soft-wrap off: `Visual` mode delegates to the same `Textual` code path (visual rows and logical lines coincide).
 6. Horizontal movement, goto-line-start/end, goto-column, word motions, and `Range::map` continue to clear `old_visual_position`. This is already what `put_cursor`/`Range::new` do, so no extra plumbing is needed; the new vertical movement must set it explicitly after each call.
-7. `Editor::move_line_up/down` and the new `Editor::move_visual_line_up/down` accept a `&EditorConfig` parameter and build the `TextFormat` and `TextAnnotations` from editor state (matching the pattern in `goto_window`, `scroll_view`, `align_view_middle`).
-8. When `last_area` is `None` (e.g. before the first render), `move_line_*`/`move_visual_line_*` fall back to `TextFormat::default()` so the action is still well-defined.
-9. All current movement tests (`crates/keydo_core/src/movement.rs::tests`) keep passing with the new signatures. New tests cover: sticky-column restoration across a single shorter line, multi-jump chains (j, j, j from a wider starting line to a shorter then a wider), backwards jumps restoring the column, count-prefixed jumps (e.g. `3j` then `k` from a clamped position), behavior at the last line, and soft-wrap interaction for `move_vertically_visual`.
+7. `Editor::move_vertical(count, dir, mode, behaviour, config)` accepts a `&EditorConfig` parameter and builds the `TextFormat` and `TextAnnotations` from editor state (matching the pattern in `goto_window`, `scroll_view`, `align_view_middle`).
+8. When `last_area` is `None` (e.g. before the first render), `Editor::move_vertical` falls back to `TextFormat::default()` so the action is still well-defined.
+9. All current movement tests (`crates/keydo_core/src/movement::tests`) keep passing with the new signatures. New tests cover: sticky-column restoration across a single shorter line, multi-jump chains (j, j, j from a wider starting line to a shorter then a wider), backwards jumps restoring the column, count-prefixed jumps (e.g. `3j` then `k` from a clamped position), behavior at the last line, and soft-wrap interaction for `Visual` mode.
 
 ## Success Criteria
 
@@ -39,8 +39,8 @@ Both `helix-movement-checklist.md` and `TODO.md` call this out explicitly; the c
    - Input: `"hello\nhi\nworld\n"`, cursor at char 3 (second `l` of `hello`), three `j` presses.
    - Output: lands on the `w` of `world` (line 2, col 3) — column preserved across the shorter `hi` line.
 4. A second focused unit test mirrors helix's `vertical_moves_jumping_column` (wider→shorter→wider line pattern with `Multiline`/`text sample`/`which`/`is merely alphabetic`).
-5. A unit test confirms `move_vertically` (the `gj`/`gk` path) does **not** preserve the column — it clamps every jump (current behavior).
-6. `Editor::move_visual_line_up/down` round-trip tests against a small `Editor` fixture using the existing `editor(...)` helper.
+5. A unit test confirms `move_vertically` with `Textual` mode (`gj`/`gk`) clamps the cursor to the target line on shorter targets but **preserves** the sticky column across jumps (matching helix); the only behavior it does not match `Visual` mode on is soft-wrap awareness, exercised separately by the soft-wrap tests.
+6. `Editor::move_vertical` round-trip tests against a small `Editor` fixture using the existing `editor(...)` helper, for both `Textual` and `Visual` modes.
 7. `helix-movement-checklist.md` is updated to mark `j`/`k`/`Down`/`Up` (both `Move` and `Extend` flavors) as fully done and `gj`/`gk` as the textual counterpart.
 8. `TODO.md` item #4 is removed.
 

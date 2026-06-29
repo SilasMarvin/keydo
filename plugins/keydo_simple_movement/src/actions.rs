@@ -5,7 +5,9 @@ use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::ExecutionContext;
+use keydo_core::movement::Direction;
 use keydo_core::movement::Movement;
+use keydo_core::movement::vertical::VerticalMode;
 use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::WidgetId;
@@ -46,7 +48,13 @@ pub fn move_line_down(
     payload: &ParsedActionParams<MoveLineDownPayload>,
     ctx: &mut InputContext<'_>,
 ) -> WidgetActionResult<Editor> {
-    editor.move_line_down(payload.params.count, Movement::Move, &ctx.config().editor);
+    editor.move_vertical(
+        payload.params.count,
+        Direction::Forward,
+        VerticalMode::Textual,
+        Movement::Move,
+        &ctx.config().editor,
+    );
     Ok(WidgetActionOutcome::Done)
 }
 
@@ -81,7 +89,13 @@ pub fn move_line_up(
     payload: &ParsedActionParams<MoveLineUpPayload>,
     ctx: &mut InputContext<'_>,
 ) -> WidgetActionResult<Editor> {
-    editor.move_line_up(payload.params.count, Movement::Move, &ctx.config().editor);
+    editor.move_vertical(
+        payload.params.count,
+        Direction::Backward,
+        VerticalMode::Textual,
+        Movement::Move,
+        &ctx.config().editor,
+    );
     Ok(WidgetActionOutcome::Done)
 }
 

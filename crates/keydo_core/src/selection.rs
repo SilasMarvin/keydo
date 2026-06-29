@@ -91,6 +91,14 @@ impl Range {
         Self::new(head, head)
     }
 
+    /// Range with a pre-set [`Range::old_visual_position`]. Vertical motion
+    /// is the only thing that should construct a range with a non-`None`
+    /// sticky column, so it goes through here to keep that field's
+    /// construction rules in one place.
+    pub fn with_visual_position(anchor: usize, head: usize, visual_pos: Position) -> Self {
+        Self { anchor, head, old_visual_position: Some(visual_pos) }
+    }
+
     pub fn from_node(node: Node, text: RopeSlice, direction: Direction) -> Self {
         let from = text.byte_to_char(node.start_byte() as usize);
         let to = text.byte_to_char(node.end_byte() as usize);
