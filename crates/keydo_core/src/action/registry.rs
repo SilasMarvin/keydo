@@ -203,6 +203,10 @@ impl ActionKind {
     pub fn is_plugin(&self) -> bool {
         matches!(self, Self::Plugin { .. })
     }
+
+    pub fn is_widget(&self) -> bool {
+        matches!(self, Self::Widget { .. })
+    }
 }
 
 #[cfg(test)]
@@ -254,12 +258,6 @@ pub struct RegisteredAction {
     // is found. When dispatching actions, we allow for optionally specifying the dispatch method
     // defaulting to this default
     pub dispatch: Option<WidgetDispatch>,
-}
-
-impl RegisteredAction {
-    pub fn kind(&self) -> &ActionKind {
-        &self.kind
-    }
 }
 
 pub struct ActionRegistryBuilder {

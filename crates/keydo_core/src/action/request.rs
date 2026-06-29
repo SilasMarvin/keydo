@@ -5,7 +5,6 @@ use snafu::ResultExt;
 use snafu::Snafu;
 
 use crate::action::ActionInvocation;
-use crate::action::ActionKind;
 use crate::action::ActionRegistry;
 use crate::action::KeydoAction;
 use crate::action::WidgetTargetOf;
@@ -114,7 +113,7 @@ impl ActionRequest {
                 let registered = registry
                     .get(&action_id)
                     .ok_or(ActionRequestError::MissingRegistration { action: action_id })?;
-                if !registered.kind().is_plugin() {
+                if !registered.kind.is_plugin() {
                     return Err(ActionRequestError::NotPlugin { action: request.action });
                 }
                 let params = (registered.decode_params)(request.params)
@@ -129,7 +128,7 @@ impl ActionRequest {
                 let registered = registry
                     .get(&action_id)
                     .ok_or(ActionRequestError::MissingRegistration { action: action_id })?;
-                if !matches!(registered.kind(), ActionKind::Widget { .. }) {
+                if !registered.kind.is_widget() {
                     return Err(ActionRequestError::NotWidget { action: request.action });
                 }
                 let params = (registered.decode_params)(request.params)
@@ -139,7 +138,7 @@ impl ActionRequest {
             }
         };
 
-        invocation.dispatch = resolve_dispatch(registered.kind(), registered.dispatch, None)
+        invocation.dispatch = resolve_dispatch(&registered.kind, registered.dispatch, None)
             .context(ResolveDispatchSnafu)?;
         Ok(Some(invocation))
     }
