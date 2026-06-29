@@ -1,4 +1,5 @@
 use std::any::TypeId;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use keydo_core::action::ActionRegistryBuilder;
@@ -26,6 +27,9 @@ use crate::PluginSetupSnafu;
 ///   [`build`](Self::build) runs; otherwise [`Error::MissingPluginForAction`] lists every offender.
 pub struct KeydoBuilder {
     plugins: Vec<Box<dyn RunnablePlugin>>,
+    /// `TypeId`s we've already accepted via [`add_plugin`](Self::add_plugin).
+    /// Backs the `DuplicatePluginType` invariant in O(1) per check.
+    seen_plugin_types: HashSet<TypeId>,
     config: Arc<GlobalConfig>,
     actions: ActionRegistryBuilder,
     keymaps: KeymapRegistry,
@@ -41,6 +45,7 @@ impl KeydoBuilder {
         keymaps.set_leader(config.leader.clone());
         Self {
             plugins: Vec::new(),
+            seen_plugin_types: HashSet::new(),
             config: Arc::new(config),
             actions: ActionRegistryBuilder::new(),
             keymaps,
@@ -84,7 +89,7 @@ impl KeydoBuilder {
     /// [`Error::DuplicatePluginType`].
     pub fn add_plugin<P: Plugin>(&mut self, mut plugin: P) -> Result<&mut Self, Error> {
         let type_id = TypeId::of::<P>();
-        if self.plugins.iter().any(|p| p.type_id() == type_id) {
+        if !self.seen_plugin_types.insert(type_id) {
             return Err(Error::DuplicatePluginType { type_id, location: snafu::location!() });
         }
 
