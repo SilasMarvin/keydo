@@ -67,15 +67,9 @@ pub enum Error {
         type_id: TypeId,
     },
 
-    /// A registered plugin action has no loaded owner plugin.
-    ///
-    /// Surfaced from [`crate::builder::KeydoBuilder::build`] when the action
-    /// registry contains an `ActionKind::Plugin` entry whose owner `TypeId`
-    /// is not present in the loaded plugins list. This is a configuration
-    /// error: the owning plugin must be registered via
-    /// [`crate::builder::KeydoBuilder::add_plugin`] before building. The
-    /// error reports every offending action so the user can fix them all in
-    /// one pass.
+    /// Surfaced by [`crate::builder::KeydoBuilder::build`] when an
+    /// `ActionKind::Plugin` entry's owner `TypeId` is not present in the
+    /// loaded plugins list.
     #[snafu(display("Registered plugin action(s) have no loaded owner plugin: {missing:?}"))]
     MissingPluginForAction {
         #[snafu(implicit)]
@@ -104,12 +98,6 @@ pub enum Error {
 }
 
 /// One offending entry inside [`Error::MissingPluginForAction`].
-///
-/// Lists a single `ActionKind::Plugin` whose owner plugin is not in the
-/// loaded plugins list. `Debug`-formatting produces a compact
-/// `action_id (owner owner_name)` representation so the aggregated error
-/// message reads as a list of human-readable entries rather than a flat
-/// `TypeId(0x...)` dump.
 #[derive(Debug, Clone)]
 pub struct MissingPluginOwner {
     pub action_id: ActionId,

@@ -175,22 +175,12 @@ impl std::ops::Deref for WidgetActionHandler {
     }
 }
 
-/// Discriminates how an action is dispatched at runtime.
-///
 /// `Plugin` actions are owned by a single [`Plugin`](crate::plugin::Plugin)
-/// instance — see [`crate::plugin::PluginActionRegistration`]. The owner is
-/// identified by its [`TypeId`] and a human-readable name captured at
-/// registration time so debug logs do not have to render a raw address.
-///
-/// **Invariant** for the `Plugin` variant: `owner_name` must be
-/// `std::any::type_name::<T>()` for the concrete plugin type `T` whose
-/// [`TypeId`] equals `owner`. Constructing this variant directly (bypassing
-/// [`ActionRegistryBuilder::register_plugin_action`]) violates that invariant;
-/// production code paths flow the owner `TypeId` and the type name together
-/// from [`crate::plugin::PluginRegistrar::register_typed_action`].
-///
-/// `Widget` actions are scoped to one or more `(widget_type, mode)` bindings
-/// and are dispatched against the focused widget.
+/// identified by its [`TypeId`]. The `owner_name` of `Plugin` variants is
+/// always `std::any::type_name::<T>()` for the concrete `T` whose
+/// [`TypeId`] matches `owner`; bypassing
+/// [`ActionRegistryBuilder::register_plugin_action`] violates that
+/// invariant.
 pub enum ActionKind {
     Plugin { owner: TypeId, owner_name: &'static str },
     Widget { handler: WidgetActionHandler, bindings: Vec<WidgetActionBinding> },
@@ -199,9 +189,6 @@ pub enum ActionKind {
 impl std::fmt::Debug for ActionKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            // Only the human-readable name is emitted: the `owner` TypeId is
-            // a stable runtime identity used for dispatch, not for log
-            // readability, and its printed address is noise.
             Self::Plugin { owner_name, .. } => f.debug_tuple("Plugin").field(owner_name).finish(),
             Self::Widget { handler, bindings } => f
                 .debug_struct("Widget")
@@ -213,12 +200,6 @@ impl std::fmt::Debug for ActionKind {
 }
 
 impl ActionKind {
-    /// Returns `true` for plugin actions, `false` for widget actions.
-    ///
-    /// This is a discriminator for sites that only need to know "is this a
-    /// plugin action?" without caring about the owner `TypeId` or `&'static
-    /// str`. Centralized here so the match sites don't have to spell out the
-    /// field pattern, which keeps them tight as new variants are added.
     pub fn is_plugin(&self) -> bool {
         matches!(self, Self::Plugin { .. })
     }
@@ -226,20 +207,10 @@ impl ActionKind {
 
 #[cfg(test)]
 mod debug_tests {
-    //! Unit tests for the [`ActionKind`] [`Debug`](std::fmt::Debug) impl.
-    //! The hand-rolled formatter emits the plugin owner's `type_name` rather
-    //! than the raw `TypeId` address to keep tracing logs readable.
-
     use super::*;
 
     #[test]
     fn plugin_debug_emits_owner_name() {
-        // The Debug output for `ActionKind::Plugin { owner, owner_name }`
-        // should include the registered owner plugin's `type_name`. We
-        // assert positively on what the output contains rather than
-        // negatively on what it doesn't -- a future change that adds
-        // "TypeId" to a different field's Debug output would otherwise
-        // silently weaken the assertion.
         let kind =
             ActionKind::Plugin { owner: TypeId::of::<()>(), owner_name: "my_crate::MyPlugin" };
         let dbg = format!("{kind:?}");
@@ -306,19 +277,9 @@ impl ActionRegistryBuilder {
         }
     }
 
-    /// Register an action owned by a [`Plugin`](crate::plugin::Plugin) of type `P`.
-    ///
-    /// `owner` and `owner_name` identify the plugin type. They flow from
-    /// [`crate::plugin::PluginRegistrar::register_typed_action`], which knows
-    /// the plugin type statically via its generic parameter `P`. The runner
-    /// uses these to build a direct `ActionId -> plugin` dispatch index
-    /// without iterating every loaded plugin at runtime.
-    ///
-    /// # Panics-free guarantee
-    ///
-    /// Action IDs are globally unique (this method rejects duplicates with
-    /// [`RegisterActionError::DuplicateActionId`]), so the owning plugin for
-    /// any registered plugin action can be looked up unambiguously.
+    /// `owner` and `owner_name` are passed by
+    /// [`crate::plugin::PluginRegistrar::register_typed_action`], which
+    /// knows the plugin type statically via its generic parameter.
     pub fn register_plugin_action<A>(
         &mut self,
         owner: TypeId,
@@ -587,14 +548,18 @@ mod tests {
     use std::any::TypeId;
     use std::sync::Arc;
 
+    use crate::action::ActionId;
+    use crate::action::ActionKind;
     use crate::action::ActionRegistryBuilder;
     use crate::action::KeydoAction;
+    use crate::action::PluginTarget;
     use crate::action::WidgetActionBinding;
     use crate::action::WidgetActionHandler;
     use crate::action::WidgetTarget;
     use crate::keymap::KeymapRegistry;
     use crate::keymap::LayerId;
     use crate::mode::register_mode;
+    use crate::plugin::Plugin;
     use crate::tui::widget::Focusable;
     use crate::tui::widget::RenderContext;
     use crate::tui::widget::Renderable;
@@ -670,16 +635,6 @@ mod tests {
         registry.validate_keymaps(&keymaps).unwrap();
     }
 
-    // --- ActionKind::Plugin owner tracking (TODO #6 dispatch index) ---
-
-    use crate::action::ActionId;
-    use crate::action::ActionKind;
-    use crate::action::PluginTarget;
-    use crate::plugin::Plugin;
-
-    /// A fake plugin used to exercise the owner TypeId plumbing on
-    /// `ActionKind::Plugin`. Distinct `TypeId`s let us confirm that the
-    /// registry stores the owner we passed in (not some default).
     struct PluginA;
     impl Plugin for PluginA {}
 
@@ -741,10 +696,4 @@ mod tests {
             other => panic!("expected Plugin, got {other:?}"),
         }
     }
-
-    // Note: the dispatch index's "widget actions don't carry an owner and
-    // therefore don't appear in the plugin dispatch index" contract is
-    // covered end-to-end by
-    // `crates/keydo/src/server/runner.rs::tests::build_plugin_action_index_skips_widget_actions`,
-    // and the `ActionKind` Debug output format is covered by `debug_tests` above.
 }

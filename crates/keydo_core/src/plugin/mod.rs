@@ -277,10 +277,7 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         A::Target: PluginTargetOf,
         H: ActionHandler<P, A, M> + 'static,
     {
-        // The owning plugin type is known statically here (it's the generic
-        // parameter `P` of this registrar). Flow it into the registry so the
-        // runner can build a direct ActionId -> plugin dispatch index at
-        // construction time without consulting every loaded plugin at runtime.
+        // `P` is the registrar's plugin type, so the owner TypeId/name are known statically.
         let owner = TypeId::of::<P>();
         let owner_name = std::any::type_name::<P>();
         self.actions.register_plugin_action::<A>(owner, owner_name).context(ActionRegistrySnafu)?;
@@ -482,13 +479,7 @@ where
 
 /// A trait object safe interface for the engine to hold plugins.
 pub trait RunnablePlugin: Send + Sync + 'static {
-    /// Stable identity of the wrapped plugin type.
-    ///
-    /// Used by the runner to build its `ActionId -> plugin index` dispatch
-    /// table at construction: the registry stores each `ActionKind::Plugin`'s
-    /// owner as a [`TypeId`], and the runner translates that to a slot in its
-    /// plugin list via this method. Implementors return `TypeId::of::<P>()`
-    /// for their concrete plugin type `P`.
+    /// Returns `TypeId::of::<P>()` for the wrapped plugin type `P`.
     fn type_id(&self) -> TypeId;
 
     fn handle_event(
@@ -498,13 +489,7 @@ pub trait RunnablePlugin: Send + Sync + 'static {
         ctx: &mut PluginExecutionContext,
     ) -> Result<(), PluginDispatchError>;
 
-    /// Handle a plugin action.
-    ///
-    /// The runner dispatches plugin actions directly to the owning plugin
-    /// (using the `ActionId -> plugin index` table it builds at construction),
-    /// so this method is only ever called with an action id the wrapper
-    /// registered for. Returning `Ok(outcome)` is the success path; an `Err`
-    /// propagates the failure to the runner's error reporting.
+    /// The runner only ever calls this with an action id the wrapper owns.
     fn handle_action(
         &mut self,
         action_id: &ActionId,
@@ -573,13 +558,6 @@ impl<P: Plugin> RunnablePlugin for PluginWrapper<P> {
         payload: &(dyn Any + Send + Sync),
         ctx: &mut PluginExecutionContext,
     ) -> Result<PluginActionOutcome, PluginDispatchError> {
-        // The runner only calls `handle_action` for actions this wrapper owns
-        // -- it consults the `ActionId -> plugin index` table built in
-        // `ServerRunner::new` from registry metadata, and `KeydoBuilder::build`
-        // validates that every plugin action's owner is loaded before
-        // constructing the runner. The inner lookup is therefore guaranteed to
-        // hit; if it doesn't, the dispatch index is corrupted and we want a
-        // panic with a backtrace, not a structured error a caller cannot act on.
         let (_payload_type, handler) = self.action_handlers.get(action_id).unwrap_or_else(|| {
             unreachable!(
                 "handle_action called for an action this plugin does not own: {action_id:?}; \
@@ -592,15 +570,6 @@ impl<P: Plugin> RunnablePlugin for PluginWrapper<P> {
 
 #[cfg(test)]
 mod tests {
-    //! End-to-end tests for the plugin-registration path that flows the
-    //! owning plugin's `TypeId` into the registry (TODO #6 dispatch index).
-    //!
-    //! These exercise `PluginRegistrar::register_typed_action` against a
-    //! real `ActionRegistryBuilder` and assert that the resulting registry
-    //! stores the registrar's plugin type as the action's owner. They are
-    //! the linchpin test for the runner's dispatch-index invariant: if this
-    //! passes, the runner can map `ActionId -> owner TypeId` reliably.
-
     use std::any::TypeId;
     use std::sync::Arc;
 
@@ -630,9 +599,7 @@ mod tests {
         type Target = PluginTarget<CountingPlugin>;
     }
 
-    // A trivial config so we can build a registrar without the full
-    // builder machinery. `register_typed_action` does not read the config;
-    // it just needs to exist so the registrar's lifetime parameters check.
+    // A trivial config so the registrar's lifetime parameters check.
     fn keydo_core_config() -> crate::config::GlobalConfig {
         crate::config::GlobalConfig {
             editor_movement: Arc::new(crate::tui::widget::editor::NoopEditorMovementFactory),
@@ -689,9 +656,6 @@ mod tests {
 
     #[test]
     fn register_typed_action_rejects_duplicate_action_id() {
-        // The registry already rejects duplicate action ids; this test pins
-        // that behaviour for the plugin-action path so the dispatch index
-        // can rely on 1:1 ownership.
         let mut builder = ActionRegistryBuilder::new();
         register_counting_into(&mut builder);
 

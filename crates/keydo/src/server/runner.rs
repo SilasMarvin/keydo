@@ -238,11 +238,6 @@ pub struct WindowState {
 pub struct ServerRunner {
     buffers: Arc<BufferStore>,
     plugins: Vec<Box<dyn RunnablePlugin>>,
-    /// Direct dispatch index for plugin actions: maps an [`ActionId`] to the
-    /// index in [`Self::plugins`] of the plugin that owns it. Built once in
-    /// [`Self::new`] from registry metadata, never mutated. Action IDs are
-    /// globally unique (the registry rejects duplicates), so this is a 1:1
-    /// lookup -- not arbitration.
     plugin_action_index: AHashMap<ActionId, usize>,
     config: Arc<GlobalConfig>,
     actions: Arc<ActionRegistry>,
@@ -256,27 +251,16 @@ pub struct ServerRunner {
     gutters: Arc<GlobalGutterRegistry>,
 }
 
-/// Build the [`ActionId`] -> plugin index used by [`ServerRunner`]'s
-/// `ActionKind::Plugin` dispatch path.
-///
-/// The `TypeId` for `plugins[i]` is read directly from each plugin via
-/// [`RunnablePlugin::type_id`]. The returned map is `O(actions)` to build
-/// (one pass over the registry) and `O(1)` to query at dispatch time.
-///
-/// Caller is responsible for ensuring every registered plugin action's
-/// owner is loaded -- [`crate::KeydoBuilder::build`] does this and returns
-/// [`crate::Error::MissingPluginForAction`] otherwise. If the invariant is
-/// violated, the offending action is silently omitted from the index; the
-/// defensive `.expect()` at the dispatch site surfaces the bug rather than
-/// silently misrouting.
+/// Assumes every registered plugin action has a loaded owner; actions whose
+/// owner is missing are silently omitted. [`crate::KeydoBuilder::build`]
+/// performs that validation upstream.
 fn build_plugin_action_index(
     plugins: &[Box<dyn RunnablePlugin>],
     actions: &ActionRegistry,
 ) -> AHashMap<ActionId, usize> {
     let mut type_id_to_index: AHashMap<TypeId, usize> = AHashMap::with_capacity(plugins.len());
     for (idx, plugin) in plugins.iter().enumerate() {
-        // Duplicate TypeIds are prevented at the builder level (see
-        // KeydoBuilder::add_plugin), so inserting here is unambiguous.
+        // Duplicate TypeIds are rejected by KeydoBuilder::add_plugin.
         type_id_to_index.insert(plugin.type_id(), idx);
     }
 
@@ -294,16 +278,8 @@ fn build_plugin_action_index(
 impl ServerRunner {
     const MAX_BATCH: usize = 256;
 
-    /// Construct a [`ServerRunner`].
-    ///
-    /// Builds the `ActionId -> plugin index` dispatch table once from each
-    /// plugin's [`RunnablePlugin::type_id`].
-    ///
-    /// This constructor assumes its caller has already validated the
-    /// "every registered plugin action's owner is loaded" invariant. The
-    /// standard path is [`crate::KeydoBuilder::build`], which performs that
-    /// validation and returns [`crate::Error::MissingPluginForAction`] on
-    /// failure before reaching this constructor.
+    /// The standard path is [`crate::KeydoBuilder::build`], which validates
+    /// that every plugin action has a loaded owner before reaching here.
     pub fn new(
         plugins: Vec<Box<dyn RunnablePlugin>>,
         config: Arc<GlobalConfig>,
@@ -803,12 +779,6 @@ impl ServerRunner {
 
         match &registered.kind {
             keydo_core::action::ActionKind::Plugin { .. } => {
-                // Direct dispatch: `plugin_action_index` is built at construction
-                // and `KeydoBuilder::build` validates that every plugin action's
-                // owner is loaded before reaching `ServerRunner::new`. This
-                // `.expect` is therefore defensive -- a missing entry here means
-                // the runner was constructed without going through `build`, or
-                // the index was corrupted after construction.
                 let plugin_idx = self.plugin_action_index.get(&invocation.action).copied().expect(
                     "plugin action index missing for a registered ActionKind::Plugin \
                      action; KeydoBuilder::build must validate that every registered \
@@ -820,8 +790,7 @@ impl ServerRunner {
                     self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
 
                 // Scope `plugin_ctx` so its `&mut self.windows` borrow ends before
-                // we touch `self` again. The exhaustive match (no `_` arm) below
-                // forces a revisit when a new `PluginActionOutcome` variant lands.
+                // we touch `self` again.
                 let outcome = {
                     let mut plugin_ctx = PluginExecutionContext::new(
                         &mut window_state.window,
@@ -1112,15 +1081,8 @@ impl DispatchSink for RunnerDispatchSink {
 
 #[cfg(test)]
 mod tests {
-    //! Tests for the [`ServerRunner`] dispatch index.
-    //!
-    //! We test the index-building helper directly rather than the full
-    //! `ServerRunner`, because `ServerRunner::new` requires a live
-    //! `GlobalRuntime` (theme/syntax loading) and a `DispatchSink`. The
-    //! helper is exercised end-to-end against a real registry built from
-    //! mock `RunnablePlugin` instances; together with the inline lookup in
-    //! `dispatch_invocation` (which is plain `HashMap::get` on the same
-    //! map), this covers the `ActionKind::Plugin` dispatch path.
+    // Tests target `build_plugin_action_index` directly; constructing a
+    // `ServerRunner` needs a live `GlobalRuntime` + `DispatchSink`.
 
     use std::any::Any;
     use std::any::TypeId;
@@ -1137,11 +1099,7 @@ mod tests {
     use keydo_core::plugin::RunnablePlugin;
     use keydo_core::plugin::context::PluginExecutionContext;
 
-    /// A minimal `Plugin` + `RunnablePlugin` impl used purely to discover
-    /// the `TypeId -> plugin index` mapping. The dispatch index built by
-    /// `ServerRunner::new` only reads `type_id()`; `handle_event` and
-    /// `handle_action` are stubbed because none of these tests route
-    /// through dispatch.
+    /// Only `type_id()` is exercised by these tests.
     struct FakePlugin;
 
     impl Plugin for FakePlugin {}
@@ -1170,8 +1128,7 @@ mod tests {
         }
     }
 
-    /// A second fake plugin type used to verify the routing respects
-    /// slot order, not TypeId sort order.
+    /// Second mock plugin, used to verify routing respects slot order.
     struct OtherFakePlugin;
 
     impl Plugin for OtherFakePlugin {}
@@ -1200,7 +1157,6 @@ mod tests {
         }
     }
 
-    /// Action owned by [`FakePlugin`].
     struct FakePluginAction;
     impl KeydoAction for FakePluginAction {
         const ID: &'static str = "test.fake.action";
@@ -1211,7 +1167,6 @@ mod tests {
         type Target = PluginTarget<FakePlugin>;
     }
 
-    /// Action owned by [`OtherFakePlugin`].
     struct OtherFakePluginAction;
     impl KeydoAction for OtherFakePluginAction {
         const ID: &'static str = "test.other.action";
@@ -1269,9 +1224,6 @@ mod tests {
 
     #[test]
     fn build_plugin_action_index_orders_match_plugin_list() {
-        // The mapping must respect the *plugin list* order (the order
-        // `plugins.iter()` produces), not the registry's hashmap iteration
-        // order. Swap the plugin order to verify.
         let registry = registry_with_two_plugin_actions();
         let plugins = plugins_y_then_x();
 
@@ -1296,8 +1248,6 @@ mod tests {
         use keydo_core::action::WidgetActionBinding;
         use keydo_core::action::WidgetActionHandler;
 
-        // A widget action's kind is Widget { ... }, so it should not
-        // appear in the plugin dispatch index.
         struct DummyWidget;
         impl keydo_core::tui::widget::Renderable for DummyWidget {
             fn render(
@@ -1347,7 +1297,6 @@ mod tests {
         let plugins: Vec<Box<dyn RunnablePlugin>> = vec![Box::new(FakePlugin)];
         let index = super::build_plugin_action_index(&plugins, &registry);
 
-        // Only the plugin action should be in the index.
         assert_eq!(index.len(), 1);
         assert!(index.contains_key(&ActionId::new("test.fake.action")));
         assert!(!index.contains_key(&ActionId::new("test.widget.action")));
@@ -1355,12 +1304,6 @@ mod tests {
 
     #[test]
     fn build_plugin_action_index_omits_actions_with_missing_owners() {
-        // Register a plugin action for OtherFakePlugin but load only
-        // FakePlugin -- this is the misconfiguration that the build-time
-        // validator (`KeydoBuilder::build`) surfaces. The index helper
-        // itself is infallible and simply omits the offending action; the
-        // dispatch site defends against the omission with an `.expect`
-        // that documents `build` as the validator.
         let registry = registry_with_two_plugin_actions();
         let plugins: Vec<Box<dyn RunnablePlugin>> = vec![Box::new(FakePlugin)];
 
@@ -1376,8 +1319,6 @@ mod tests {
 
     #[test]
     fn build_plugin_action_index_empty_when_no_plugin_actions() {
-        // A registry with no actions at all yields an empty index. The
-        // runner should still construct successfully.
         let builder = ActionRegistryBuilder::new();
         let registry = builder.finish().unwrap();
         let plugins: Vec<Box<dyn RunnablePlugin>> = vec![];

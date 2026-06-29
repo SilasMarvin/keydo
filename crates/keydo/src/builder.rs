@@ -22,17 +22,6 @@ use crate::PluginSetupSnafu;
 // TODO ADD BUILDER ERROR TYPE HERRE AND REMOVE expect calls
 // Or just put it in the main error type?
 
-/// Validate that every registered plugin action's owner plugin is loaded.
-///
-/// Iterates `actions.actions()` once, collecting any `ActionKind::Plugin`
-/// whose owner `TypeId` is not present in `plugins`. The duplicate-type
-/// guard in [`KeydoBuilder::add_plugin`] already prevents two plugins from
-/// sharing a `TypeId`, so the `TypeId -> plugin index` lookup is 1:1 and a
-/// missing owner is unambiguous.
-///
-/// Returns the full list of offending actions so the caller can surface
-/// every misconfiguration in one error rather than fixing them one at a
-/// time.
 fn validate_plugin_action_owners(
     plugins: &[Box<dyn RunnablePlugin>],
     actions: &keydo_core::action::ActionRegistry,
@@ -52,18 +41,12 @@ fn validate_plugin_action_owners(
     if missing.is_empty() { Ok(()) } else { Err(missing) }
 }
 
-/// Builder for the [`Keydo`] server runtime.
-///
 /// # Invariants
 ///
-/// Each plugin type may be added at most once. Calling [`add_plugin`](Self::add_plugin)
-/// twice with the same `P` returns [`Error::DuplicatePluginType`]. This keeps
-/// the runner's `ActionId -> plugin` dispatch index unambiguous -- the
-/// `TypeId -> plugin index` table built in [`ServerRunner::new`] is a 1:1 map.
-///
-/// Every registered `ActionKind::Plugin` action must have its owner plugin
-/// loaded; [`build`](Self::build) returns
-/// [`Error::MissingPluginForAction`] listing every offending action if not.
+/// - Each plugin type may be added at most once; a second [`add_plugin`](Self::add_plugin) with the
+///   same `P` returns [`Error::DuplicatePluginType`].
+/// - Every registered `ActionKind::Plugin` action must have its owner plugin loaded by the time
+///   [`build`](Self::build) runs; otherwise [`Error::MissingPluginForAction`] lists every offender.
 pub struct KeydoBuilder {
     plugins: Vec<Box<dyn RunnablePlugin>>,
     config: Arc<GlobalConfig>,
@@ -90,13 +73,6 @@ impl KeydoBuilder {
         }
     }
 
-    /// Finalise the builder into a [`Keydo`] runtime.
-    ///
-    /// Validates that every registered `ActionKind::Plugin` action's owner
-    /// plugin is in the loaded plugins list. If any action's owner is
-    /// missing, returns [`Error::MissingPluginForAction`] with every
-    /// offending action listed -- the user can fix them all in one pass.
-    ///
     /// # Errors
     ///
     /// - [`Error::ActionRegistry`] if the action search index fails to build.
@@ -126,11 +102,8 @@ impl KeydoBuilder {
         &mut self.keymaps
     }
 
-    /// Register a plugin with the runtime.
-    ///
-    /// Each plugin type may be added at most once -- a second call with the
-    /// same `P` returns [`Error::DuplicatePluginType`]. This keeps the
-    /// runner's dispatch index unambiguous.
+    /// Each plugin type may be added at most once; a second call with the same `P` returns
+    /// [`Error::DuplicatePluginType`].
     pub fn add_plugin<P: Plugin>(&mut self, mut plugin: P) -> Result<&mut Self, Error> {
         let type_id = TypeId::of::<P>();
         if self.plugins.iter().any(|p| p.type_id() == type_id) {
@@ -169,9 +142,7 @@ impl KeydoBuilder {
             action_handlers: registrar.action_handlers,
         };
 
-        // 4. Store the type-erased wrapper. The runner will discover the plugin's `TypeId` via
-        //    `RunnablePlugin::type_id()` when it builds the dispatch table -- nothing parallel to
-        //    maintain here.
+        // 4. Store the type-erased wrapper.
         self.plugins.push(Box::new(wrapper));
         Ok(self)
     }
@@ -187,13 +158,6 @@ impl KeydoBuilder {
 
 #[cfg(test)]
 mod tests {
-    //! Tests for [`KeydoBuilder`] invariants.
-    //!
-    //! The duplicate-plugin-type guard and the build-time owner-validation
-    //! both keep the runner's `TypeId -> plugin index` table unambiguous: two
-    //! plugins of the same type cannot share a slot, and every registered
-    //! plugin action must have a loaded owner.
-
     use std::any::TypeId;
     use std::sync::Arc;
 
@@ -250,18 +214,11 @@ mod tests {
         let mut builder = Keydo::builder(test_config(), LoggingConfig::from_env());
         builder.add_plugin(NoopPlugin).expect("first add_plugin succeeds");
 
-        // Second add_plugin with the same type must surface as
-        // Error::DuplicatePluginType so the dispatch index stays unambiguous.
         let Err(Error::DuplicatePluginType { type_id, .. }) = builder.add_plugin(NoopPlugin) else {
             panic!("expected Error::DuplicatePluginType for a second add_plugin of the same type");
         };
-        // We don't assert anything about the type_id value (it's a TypeId
-        // printed as an opaque address); we just confirm the error variant
-        // arrived with a populated location and type_id.
         let _ = type_id;
 
-        // The first plugin must still be present: a failed second add_plugin
-        // must not partially mutate the builder state.
         assert_eq!(
             builder.plugins.len(),
             1,
@@ -271,9 +228,6 @@ mod tests {
 
     #[test]
     fn build_rejects_plugin_action_with_missing_owner() {
-        // Construct a builder with NoopPlugin loaded but register an action
-        // owned by GhostPlugin via `actions_mut`. The owner's plugin is
-        // never added, so `build` must surface Error::MissingPluginForAction.
         let mut builder = Keydo::builder(test_config(), LoggingConfig::from_env());
         builder.add_plugin(NoopPlugin).expect("noop plugin registers");
 
@@ -306,10 +260,6 @@ mod tests {
 
     #[test]
     fn build_succeeds_when_all_plugin_actions_have_loaded_owners() {
-        // Sanity check: a builder with one plugin and no plugin actions (or
-        // only plugin actions whose owner is that plugin) builds cleanly.
-        // NoopPlugin doesn't register any actions, so this exercises the
-        // "no plugin actions" path of the validator.
         let builder = Keydo::builder(test_config(), LoggingConfig::from_env());
         let _ = builder.build().expect("builder with no plugin actions builds cleanly");
     }
