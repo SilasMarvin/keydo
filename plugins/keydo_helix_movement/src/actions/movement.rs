@@ -2,9 +2,7 @@
 //! gotos.
 
 use keydo_core::context::ExecutionContext;
-use keydo_core::movement::Direction;
 use keydo_core::movement::Movement;
-use keydo_core::movement::vertical::VerticalMode;
 use keydo_core::tui::widget::document::ViewAlign;
 
 use super::count;
@@ -34,13 +32,7 @@ editor_action!(
     "Move Line Up",
     "Move the cursor up by one logical line (`gj`/`gk` binding); soft-wrap-agnostic.",
     "Movement",
-    |editor, ctx| editor.move_vertical(
-        count(ctx),
-        Direction::Backward,
-        VerticalMode::Textual,
-        Movement::Move,
-        &ctx.config().editor
-    )
+    |editor, ctx| editor.move_line_up(count(ctx), Movement::Move, &ctx.config().editor)
 );
 
 editor_action!(
@@ -49,13 +41,7 @@ editor_action!(
     "Move Line Down",
     "Move the cursor down by one logical line (`gj`/`gk` binding); soft-wrap-agnostic.",
     "Movement",
-    |editor, ctx| editor.move_vertical(
-        count(ctx),
-        Direction::Forward,
-        VerticalMode::Textual,
-        Movement::Move,
-        &ctx.config().editor
-    )
+    |editor, ctx| editor.move_line_down(count(ctx), Movement::Move, &ctx.config().editor)
 );
 
 editor_action!(
@@ -64,13 +50,7 @@ editor_action!(
     "Move Visual Line Up",
     "Move the cursor up by one visual line (`j`/`k` binding); crosses soft-wrap boundaries and preserves the column across shorter lines.",
     "Movement",
-    |editor, ctx| editor.move_vertical(
-        count(ctx),
-        Direction::Backward,
-        VerticalMode::Visual,
-        Movement::Move,
-        &ctx.config().editor
-    )
+    |editor, ctx| editor.move_visual_line_up(count(ctx), Movement::Move, &ctx.config().editor)
 );
 
 editor_action!(
@@ -79,13 +59,7 @@ editor_action!(
     "Move Visual Line Down",
     "Move the cursor down by one visual line (`j`/`k` binding); crosses soft-wrap boundaries and preserves the column across shorter lines.",
     "Movement",
-    |editor, ctx| editor.move_vertical(
-        count(ctx),
-        Direction::Forward,
-        VerticalMode::Visual,
-        Movement::Move,
-        &ctx.config().editor
-    )
+    |editor, ctx| editor.move_visual_line_down(count(ctx), Movement::Move, &ctx.config().editor)
 );
 
 editor_action!(

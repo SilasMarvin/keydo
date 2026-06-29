@@ -4,7 +4,6 @@
 use keydo_core::context::ExecutionContext;
 use keydo_core::movement::Direction;
 use keydo_core::movement::Movement;
-use keydo_core::movement::vertical::VerticalMode;
 use keydo_core::tui::widget::document::ViewAlign;
 
 use super::count;
@@ -34,13 +33,7 @@ editor_action!(
     "Extend Line Up",
     "Extend the selection up by one logical line (`gj`/`gk` binding); soft-wrap-agnostic.",
     "Movement",
-    |editor, ctx| editor.move_vertical(
-        count(ctx),
-        Direction::Backward,
-        VerticalMode::Textual,
-        Movement::Extend,
-        &ctx.config().editor
-    )
+    |editor, ctx| editor.move_line_up(count(ctx), Movement::Extend, &ctx.config().editor)
 );
 
 editor_action!(
@@ -49,13 +42,7 @@ editor_action!(
     "Extend Line Down",
     "Extend the selection down by one logical line (`gj`/`gk` binding); soft-wrap-agnostic.",
     "Movement",
-    |editor, ctx| editor.move_vertical(
-        count(ctx),
-        Direction::Forward,
-        VerticalMode::Textual,
-        Movement::Extend,
-        &ctx.config().editor
-    )
+    |editor, ctx| editor.move_line_down(count(ctx), Movement::Extend, &ctx.config().editor)
 );
 
 editor_action!(
@@ -64,13 +51,7 @@ editor_action!(
     "Extend Visual Line Up",
     "Extend the selection up by one visual line (`j`/`k` binding); crosses soft-wrap boundaries and preserves the column across shorter lines.",
     "Movement",
-    |editor, ctx| editor.move_vertical(
-        count(ctx),
-        Direction::Backward,
-        VerticalMode::Visual,
-        Movement::Extend,
-        &ctx.config().editor
-    )
+    |editor, ctx| editor.move_visual_line_up(count(ctx), Movement::Extend, &ctx.config().editor)
 );
 
 editor_action!(
@@ -79,13 +60,7 @@ editor_action!(
     "Extend Visual Line Down",
     "Extend the selection down by one visual line (`j`/`k` binding); crosses soft-wrap boundaries and preserves the column across shorter lines.",
     "Movement",
-    |editor, ctx| editor.move_vertical(
-        count(ctx),
-        Direction::Forward,
-        VerticalMode::Visual,
-        Movement::Extend,
-        &ctx.config().editor
-    )
+    |editor, ctx| editor.move_visual_line_down(count(ctx), Movement::Extend, &ctx.config().editor)
 );
 
 editor_action!(

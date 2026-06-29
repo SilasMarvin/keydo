@@ -23,13 +23,13 @@ Both `helix-movement-checklist.md` and `TODO.md` call this out explicitly; the c
 
 1. `j`/`k`/`Down`/`Up` (normal mode) and their `EditorSelect` extend counterparts preserve the visual column across shorter lines using `Range.old_visual_position`.
 2. `gj`/`gk` (and `g`-prefixed equivalents in select mode) honor the same sticky-column rule as `j`/`k` — the cursor remembers the requested column and restores it on wider target lines. The difference between the two bindings is **soft-wrap awareness**: `j`/`k` count visual rows (so a soft-wrapped continuation is its own row); `gj`/`gk` always count one logical line per jump regardless of soft-wrap.
-3. The pure function in `keydo_core::movement::vertical` is a single `move_vertically(slice, range, dir, count, behaviour, &TextFormat, &mut TextAnnotations, mode)` that returns a `Range` with `old_visual_position` populated; `mode` selects between text-line (`Textual`) and visual-line (`Visual`) counting.
-4. Soft-wrap on: `j`/`k` use `Visual` mode and `char_idx_at_visual_offset`, so a vertical jump moves by the requested visual-row delta through any soft-wrap boundary. `gj`/`gk` use `Textual` mode and stay on logical lines.
-5. Soft-wrap off: `Visual` mode delegates to the same `Textual` code path (visual rows and logical lines coincide).
+3. The pure functions in `keydo_core::movement::vertical` are two siblings: `move_vertically(slice, range, dir, count, behaviour, &TextFormat, &mut TextAnnotations)` (textual — jumps logical lines, what helix binds `gj`/`gk` to) and `move_vertically_visual(slice, range, dir, count, behaviour, &TextFormat, &mut TextAnnotations)` (visual — jumps visual rows, what helix binds `j`/`k` to). Both return a `Range` with `old_visual_position` populated. The Editor wrapper picks the right one per binding.
+4. Soft-wrap on: `move_vertically_visual` uses `char_idx_at_visual_offset` so a vertical jump moves by the requested visual-row delta through any soft-wrap boundary. `move_vertically` stays on logical lines.
+5. Soft-wrap off: `move_vertically_visual` delegates to `move_vertically` (visual rows and logical lines coincide).
 6. Horizontal movement, goto-line-start/end, goto-column, word motions, and `Range::map` continue to clear `old_visual_position`. This is already what `put_cursor`/`Range::new` do, so no extra plumbing is needed; the new vertical movement must set it explicitly after each call.
-7. `Editor::move_vertical(count, dir, mode, behaviour, config)` accepts a `&EditorConfig` parameter and builds the `TextFormat` and `TextAnnotations` from editor state (matching the pattern in `goto_window`, `scroll_view`, `align_view_middle`).
-8. When `last_area` is `None` (e.g. before the first render), `Editor::move_vertical` falls back to `TextFormat::default()` so the action is still well-defined.
-9. All current movement tests (`crates/keydo_core/src/movement::tests`) keep passing with the new signatures. New tests cover: sticky-column restoration across a single shorter line, multi-jump chains (j, j, j from a wider starting line to a shorter then a wider), backwards jumps restoring the column, count-prefixed jumps (e.g. `3j` then `k` from a clamped position), behavior at the last line, and soft-wrap interaction for `Visual` mode.
+7. `Editor::move_line_up/down` and `Editor::move_visual_line_up/down` accept a `&EditorConfig` parameter and build the `TextFormat` and `TextAnnotations` from editor state (matching the pattern in `goto_window`, `scroll_view`, `align_view_middle`). Page and half-page motions share the textual version.
+8. When `last_area` is `None` (e.g. before the first render), the editor methods fall back to `TextFormat::default()` so the action is still well-defined.
+9. All current movement tests (`crates/keydo_core/src/movement::tests`) keep passing with the new signatures. New tests cover: sticky-column restoration across a single shorter line, multi-jump chains (j, j, j from a wider starting line to a shorter then a wider), backwards jumps restoring the column, count-prefixed jumps (e.g. `3j` then `k` from a clamped position), behavior at the last line, and soft-wrap interaction for the visual path.
 
 ## Success Criteria
 
@@ -39,14 +39,14 @@ Both `helix-movement-checklist.md` and `TODO.md` call this out explicitly; the c
    - Input: `"hello\nhi\nworld\n"`, cursor at char 3 (second `l` of `hello`), three `j` presses.
    - Output: lands on the `w` of `world` (line 2, col 3) — column preserved across the shorter `hi` line.
 4. A second focused unit test mirrors helix's `vertical_moves_jumping_column` (wider→shorter→wider line pattern with `Multiline`/`text sample`/`which`/`is merely alphabetic`).
-5. A unit test confirms `move_vertically` with `Textual` mode (`gj`/`gk`) clamps the cursor to the target line on shorter targets but **preserves** the sticky column across jumps (matching helix); the only behavior it does not match `Visual` mode on is soft-wrap awareness, exercised separately by the soft-wrap tests.
-6. `Editor::move_vertical` round-trip tests against a small `Editor` fixture using the existing `editor(...)` helper, for both `Textual` and `Visual` modes.
+5. A unit test confirms `move_vertically` (`gj`/`gk`) clamps the cursor to the target line on shorter targets but **preserves** the sticky column across jumps (matching helix); the only behavior it does not match `move_vertically_visual` on is soft-wrap awareness, exercised separately by the soft-wrap tests.
+6. `Editor::move_line_*` and `Editor::move_visual_line_*` round-trip tests against a small `Editor` fixture using the existing `editor(...)` helper.
 7. `helix-movement-checklist.md` is updated to mark `j`/`k`/`Down`/`Up` (both `Move` and `Extend` flavors) as fully done and `gj`/`gk` as the textual counterpart.
 8. `TODO.md` item #4 is removed.
 
 ## Out of Scope
 
-- A custom pure `move_vertically_textual` function: `gj`/`gk` will keep using the same `move_vertically` as `j`/`k` but the textual behavior (no soft-wrap awareness) is already what `move_vertically` does in helix. We do not need to add a third function for it. The "textual vs visual" distinction at the call site comes from which editor wrapper we invoke (`move_line_*` vs `move_visual_line_*`).
+- A third pure function for `gj`/`gk`: the textual behavior is already what `move_vertically` does. `gj`/`gk` bind to `Editor::move_line_up/down` (textual) while `j`/`k` bind to `Editor::move_visual_line_up/down` (visual). The distinction is at the wrapper layer, not in the pure function.
 - Soft-wrap-aware `goto_window` / `align_view_middle` (already implemented, no change).
 - `Alt-↑`/`Alt-↓` syntax-tree selection (separate TODO #6).
 - Adding new test plugins or new files under `plugins/`.
@@ -73,17 +73,16 @@ pub fn move_vertically(
 Algorithm (mirrors `helix-core/src/movement.rs:move_vertically`):
 
 1. Early-return `range` if `count == 0`.
-2. `annotations.clear_line_annotations()` so virtual text lines don't trap the cursor.
-3. Compute the cursor's current visual position via `visual_offset_from_block(slice, line_start, pos, text_fmt, annotations).0`. This is `(visual_row, visual_col)` measured from the start of the text line (since soft-wrap is off for the current helix-test path, visual_row is always 0 within a single text line, but we treat it generally).
-4. Resolve the target `(row, col)`:
+2. Compute the cursor's current visual position via `visual_offset_from_block(slice, line_start, pos, text_fmt, annotations).0`. This is `(visual_row, visual_col)` measured from the start of the text line.
+3. Resolve the target `(row, col)`:
    - If `range.old_visual_position` is `Some((row, col))`, use it.
    - Otherwise, use `(visual_pos.row, visual_pos.col)`.
    - Clamp `row` to `>= visual_pos.row` so we never go up past where we are.
-5. Compute the new line index: `line_idx.saturating_add(count)` (forward) or `line_idx.saturating_sub(count)` (backward).
-6. Slice off the line-ending from the target line (matching helix's trick to prevent `char_idx_at_visual_block_offset` from spilling into the next block). Use `prev_grapheme_boundary(slice, slice.line_to_char(new_line_idx + 1))` as the slice end.
-7. Use `char_idx_at_visual_block_offset(target_line, new_line_start, row, col, text_fmt, annotations)` to land at the desired column. This is the keydo equivalent of helix's `char_idx_at_visual_block_offset`.
-8. Special-case: when `behaviour == Extend` and the target line is empty, return `range` unchanged (helix's "avoid extending into a blank line" guard).
-9. Call `range.put_cursor(slice, new_pos, extend)` to produce the new range, then set `old_visual_position = Some((row, col))` on the result.
+4. Compute the new line index: `line_idx.saturating_add(count)` (forward) or `line_idx.saturating_sub(count)` (backward).
+5. Slice off the line-ending from the target line (matching helix's trick to prevent `char_idx_at_visual_block_offset` from spilling into the next block). Use `prev_grapheme_boundary(slice, slice.line_to_char(new_line_idx + 1))` as the slice end.
+6. Use `char_idx_at_visual_block_offset(target_line, new_line_start, row, col, text_fmt, annotations)` to land at the desired column. This is the keydo equivalent of helix's `char_idx_at_visual_block_offset`.
+7. Special-case: when `behaviour == Extend` and the target line is empty, return `range` unchanged (helix's "avoid extending into a blank line" guard).
+8. Call `range.put_cursor(slice, new_pos, extend)` to produce the new range, then set `old_visual_position = Some(sticky_out)` on the result.
 
 Add a sibling function:
 
@@ -110,41 +109,21 @@ pub fn move_line_up(&mut self, count: u16, behaviour: Movement, config: &EditorC
 pub fn move_line_down(&mut self, count: u16, behaviour: Movement, config: &EditorConfig)
 ```
 
-Both delegate to `movement::move_vertically(slice, range, dir, count, behaviour, &text_fmt, &mut annotations)`. The body mirrors `goto_window` (lines 237–290) but iterates ranges manually because `Selection::transform`'s `FnMut(Range) -> Range` signature can't carry a `&mut TextAnnotations`:
+Both delegate to `movement::move_vertically(slice, range, dir, count, behaviour, &text_fmt, &mut annotations)`. The body locks the buffer once, builds `TextFormat` from `last_area` (falling back to `TextFormat::default()`), then iterates ranges through `Selection::transform`:
 
 ```rust
 let buffer_guard = self.document.buffer.read();
 let slice = buffer_guard.rope.slice(..);
-let text_fmt = match self.document.state.last_area {
-    Some(area) => TextFormat::for_buffer(&buffer_guard, config, area.width, None),
-    None => TextFormat::default(),
-};
-let ranges: SmallVec<[Range; 1]> = self
-    .document
-    .selection
-    .ranges()
-    .iter()
-    .map(|range| {
-        // Fresh annotations per range so a multi-range selection can't leak
-        // state (e.g. cleared line annotations) between cursors. An empty
-        // `TextAnnotations` is essentially free to construct, so cloning per
-        // range is cheaper than threading a shared `&mut` through `transform`.
-        let mut annotations = TextAnnotations::default();
-        movement::move_vertically(
-            slice,
-            *range,
-            dir,
-            count as usize,
-            behaviour,
-            &text_fmt,
-            &mut annotations,
-        )
-    })
-    .collect();
-let primary_index = self.document.selection.primary_index();
+let text_fmt = TextFormat::for_buffer_or_default(&buffer_guard, config, self.document.state.last_area);
+let mut annotations = TextAnnotations::default();
+let selection = self.document.selection.clone().transform(|range| {
+    move_vertically(slice, range, dir, count as usize, behaviour, &text_fmt, &mut annotations)
+});
 drop(buffer_guard);
-self.document.selection = Selection::new(ranges, primary_index);
+self.document.selection = selection;
 ```
+
+A shared `TextAnnotations` across ranges is safe because the motion functions read annotations as inputs (not as accumulators) and start from the freshly-defaulted instance.
 
 Add new wrappers:
 
@@ -225,9 +204,9 @@ Re-bind:
 
 All other bindings that go through `Editor::move_line_*` (page-up/down, half-page-up/down, `z`-prefixed scroll/page/half-page) keep their current action IDs — the wrappers just take a new `config` parameter.
 
-### 6. `crates/keydo_core/src/movement.rs` tests
+### 6. `crates/keydo_core/src/movement/vertical.rs` tests
 
-Update existing tests (`vertical_move_clamps_column_to_shorter_line`, `vertical_move_clamps_at_last_line`, the three call sites in `#[cfg(test)] mod tests`) to pass `&TextFormat::default()` and `&mut TextAnnotations::default()` to the renamed `move_vertically`.
+Update existing tests (`vertical_move_clamps_column_to_shorter_line`, `vertical_move_clamps_at_last_line`) to pass `&TextFormat::default()` and `&mut TextAnnotations::default()` to the renamed `move_vertically`. Move the tests to `crates/keydo_core/src/movement/vertical.rs` so they sit alongside the pure function under test.
 
 Add new tests covering:
 
@@ -256,7 +235,7 @@ Add an `editor(...)`-based test that:
 
 ## Resolved Decisions
 
-1. **`&mut TextAnnotations` lifetime across `Selection::transform`**: `transform` takes `FnMut(Range) -> Range`, which can't carry a `&mut`. Resolution: iterate ranges manually (Section 2 above) and build the new selection via `Selection::new(ranges, primary_index)`. Fresh `TextAnnotations` per range keeps the multi-range case isolated.
+1. **`&mut TextAnnotations` across `Selection::transform`**: `transform` takes `FnMut(Range) -> Range`, which can't carry extra parameters. Resolution: a private `Editor::move_line` helper locks the buffer once and walks the selection through `transform` with a single shared `TextAnnotations` (constructed fresh, so the per-range annotations are always empty anyway). Sharing is safe because the motion functions read annotations as inputs, not accumulators.
 
 2. **Should `move_line_up/down` (the `gj`/`gk` action) reset `old_visual_position` on every call?** Yes — `move_vertically` always writes it after each jump, so the column memory is preserved even on the textual path. The "textual" part of `gj`/`gk` is only the soft-wrap behavior (which `move_vertically` doesn't handle); the sticky-column is still active. This matches helix's behavior.
 

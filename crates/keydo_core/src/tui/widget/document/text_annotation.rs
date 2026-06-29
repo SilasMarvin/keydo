@@ -385,12 +385,6 @@ impl<'a> TextAnnotations<'a> {
         self
     }
 
-    /// Removes all line annotations, useful for vertical motions
-    /// so that virtual text lines are automatically skipped.
-    pub fn clear_line_annotations(&mut self) {
-        self.line_annotations.clear();
-    }
-
     pub(crate) fn next_inline_annotation_at(
         &self,
         char_idx: usize,

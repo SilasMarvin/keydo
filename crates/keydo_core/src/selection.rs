@@ -64,15 +64,12 @@ pub struct Range {
     pub anchor: usize,
     /// The head of the range, moved when extending.
     pub head: usize,
-    /// Visual (row, column) at the previous vertical jump. Written by
+    /// Visual (row, column) at the cursor's last vertical jump. Written by
     /// [`crate::movement::move_vertically`] and
     /// [`crate::movement::move_vertically_visual`] so the next vertical
     /// jump can restore the requested column on a wider target line.
-    /// Cleared by anything that moves the cursor (`put_cursor`,
-    /// `Range::extend`, `Range::merge`, `Range::map`, `Selection::map_no_normalize`);
-    /// also cleared by `Range::grapheme_aligned` whenever the anchor
-    /// shifts (preserved when only the head moves); preserved by `flip`
-    /// and `min_width_1`, which don't really move the cursor.
+    /// Cleared whenever the cursor moves; preserved by `flip` and
+    /// `min_width_1`, which don't really move the cursor.
     pub old_visual_position: Option<Position>,
 }
 
@@ -89,14 +86,6 @@ impl Range {
 
     pub fn point(head: usize) -> Self {
         Self::new(head, head)
-    }
-
-    /// Range with a pre-set [`Range::old_visual_position`]. Vertical motion
-    /// is the only thing that should construct a range with a non-`None`
-    /// sticky column, so it goes through here to keep that field's
-    /// construction rules in one place.
-    pub fn with_visual_position(anchor: usize, head: usize, visual_pos: Position) -> Self {
-        Self { anchor, head, old_visual_position: Some(visual_pos) }
     }
 
     pub fn from_node(node: Node, text: RopeSlice, direction: Direction) -> Self {
@@ -406,7 +395,7 @@ impl Range {
 
 impl From<(usize, usize)> for Range {
     fn from((anchor, head): (usize, usize)) -> Self {
-        Self { anchor, head, old_visual_position: None }
+        Self::new(anchor, head)
     }
 }
 
