@@ -7,14 +7,13 @@ use std::sync::atomic::Ordering;
 
 use clap::Parser;
 use futures::StreamExt;
-use keydo_core::action::ActionId;
 use keydo_core::action::ActionRegistryError;
 use keydo_core::action::KeymapValidationError;
 use keydo_core::config::GlobalConfig;
 use keydo_core::logging::ComponentFormatter;
 use keydo_core::logging::open_log_file;
 use keydo_core::multiplexer::MultiplexerError;
-use keydo_core::plugin::RunnablePlugin;
+use keydo_core::plugin::MissingPluginOwner;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::runtime::GlobalRuntimeError;
 use keydo_loader::config;
@@ -95,14 +94,6 @@ pub enum Error {
         #[snafu(source(from(Box<dyn std::error::Error>, Some)))]
         source: Option<Box<dyn std::error::Error>>,
     },
-}
-
-/// One offending entry inside [`Error::MissingPluginForAction`].
-#[derive(Debug, Clone)]
-pub struct MissingPluginOwner {
-    pub action_id: ActionId,
-    pub type_id: TypeId,
-    pub owner_name: &'static str,
 }
 
 pub type KeydoResult<T> = Result<T, Error>;
@@ -197,7 +188,7 @@ impl Drop for ConnectionGuard {
 }
 
 pub struct Keydo {
-    plugins: Vec<Box<dyn RunnablePlugin>>,
+    plugins: keydo_core::plugin::PluginRegistry,
     config: Arc<GlobalConfig>,
     actions: Arc<keydo_core::action::ActionRegistry>,
     keymaps: Arc<keydo_core::keymap::KeymapRegistry>,

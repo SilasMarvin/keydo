@@ -1,13 +1,13 @@
 use std::any::TypeId;
 use std::sync::Arc;
 
-use ahash::AHashSet;
-use keydo_core::action::ActionKind;
 use keydo_core::action::ActionRegistryBuilder;
 use keydo_core::config::GlobalConfig;
 use keydo_core::keymap::KeymapRegistry;
+use keydo_core::plugin::MissingPluginOwner;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
+use keydo_core::plugin::PluginRegistry;
 use keydo_core::plugin::PluginWrapper;
 use keydo_core::plugin::RunnablePlugin;
 use keydo_core::tui::widget::document::gutter::GlobalGutterRegistry;
@@ -16,30 +16,7 @@ use snafu::ResultExt;
 use crate::Error;
 use crate::Keydo;
 use crate::MissingPluginForActionSnafu;
-use crate::MissingPluginOwner;
 use crate::PluginSetupSnafu;
-
-// TODO ADD BUILDER ERROR TYPE HERRE AND REMOVE expect calls
-// Or just put it in the main error type?
-
-fn validate_plugin_action_owners(
-    plugins: &[Box<dyn RunnablePlugin>],
-    actions: &keydo_core::action::ActionRegistry,
-) -> Result<(), Vec<MissingPluginOwner>> {
-    let loaded_owners: AHashSet<TypeId> = plugins.iter().map(|p| p.type_id()).collect();
-
-    let missing: Vec<MissingPluginOwner> = actions
-        .actions()
-        .filter_map(|registered| match &registered.kind {
-            ActionKind::Plugin { owner, owner_name } if !loaded_owners.contains(owner) => {
-                Some(MissingPluginOwner { action_id: registered.id, type_id: *owner, owner_name })
-            }
-            _ => None,
-        })
-        .collect();
-
-    if missing.is_empty() { Ok(()) } else { Err(missing) }
-}
 
 /// # Invariants
 ///
@@ -80,11 +57,12 @@ impl KeydoBuilder {
     pub fn build(self) -> Result<Keydo, Error> {
         let actions = self.actions.finish()?;
 
-        validate_plugin_action_owners(&self.plugins, &actions)
-            .map_err(|missing| MissingPluginForActionSnafu { missing }.build())?;
+        let plugins = PluginRegistry::new(self.plugins, &actions).map_err(
+            |missing: Vec<MissingPluginOwner>| MissingPluginForActionSnafu { missing }.build(),
+        )?;
 
         Ok(Keydo {
-            plugins: self.plugins,
+            plugins,
             config: self.config,
             actions: Arc::new(actions),
             keymaps: Arc::new(self.keymaps),

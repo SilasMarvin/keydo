@@ -29,7 +29,6 @@ use keydo_core::mode::ModeId;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::PluginDispatchError;
-use keydo_core::plugin::RunnablePlugin;
 use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::server::ServerAction;
@@ -237,8 +236,7 @@ pub struct WindowState {
 
 pub struct ServerRunner {
     buffers: Arc<BufferStore>,
-    plugins: Vec<Box<dyn RunnablePlugin>>,
-    plugin_action_index: AHashMap<ActionId, usize>,
+    plugins: keydo_core::plugin::PluginRegistry,
     config: Arc<GlobalConfig>,
     actions: Arc<ActionRegistry>,
     keymaps: Arc<KeymapRegistry>,
@@ -251,37 +249,14 @@ pub struct ServerRunner {
     gutters: Arc<GlobalGutterRegistry>,
 }
 
-/// Assumes every registered plugin action has a loaded owner; actions whose
-/// owner is missing are silently omitted. [`crate::KeydoBuilder::build`]
-/// performs that validation upstream.
-fn build_plugin_action_index(
-    plugins: &[Box<dyn RunnablePlugin>],
-    actions: &ActionRegistry,
-) -> AHashMap<ActionId, usize> {
-    let mut type_id_to_index: AHashMap<TypeId, usize> = AHashMap::with_capacity(plugins.len());
-    for (idx, plugin) in plugins.iter().enumerate() {
-        // Duplicate TypeIds are rejected by KeydoBuilder::add_plugin.
-        type_id_to_index.insert(plugin.type_id(), idx);
-    }
-
-    let mut plugin_action_index: AHashMap<ActionId, usize> = AHashMap::new();
-    for registered in actions.actions() {
-        if let keydo_core::action::ActionKind::Plugin { owner, .. } = &registered.kind {
-            if let Some(idx) = type_id_to_index.get(owner).copied() {
-                plugin_action_index.insert(registered.id, idx);
-            }
-        }
-    }
-    plugin_action_index
-}
-
 impl ServerRunner {
     const MAX_BATCH: usize = 256;
 
     /// The standard path is [`crate::KeydoBuilder::build`], which validates
-    /// that every plugin action has a loaded owner before reaching here.
+    /// that every plugin action has a loaded owner before constructing the
+    /// [`PluginRegistry`] passed in here.
     pub fn new(
-        plugins: Vec<Box<dyn RunnablePlugin>>,
+        plugins: keydo_core::plugin::PluginRegistry,
         config: Arc<GlobalConfig>,
         actions: Arc<ActionRegistry>,
         keymaps: Arc<KeymapRegistry>,
@@ -291,12 +266,9 @@ impl ServerRunner {
         splash_factory: Option<crate::SplashFactory>,
         gutters: Arc<GlobalGutterRegistry>,
     ) -> Self {
-        let plugin_action_index = build_plugin_action_index(&plugins, &actions);
-
         Self {
             buffers: Arc::new(BufferStore::default()),
             plugins,
-            plugin_action_index,
             config,
             actions,
             keymaps,
@@ -670,7 +642,7 @@ impl ServerRunner {
             plugin_snapshot,
             plugin_workspace_snapshot,
         );
-        for plugin in self.plugins.iter_mut() {
+        for plugin in self.plugins.plugins_mut().iter_mut() {
             if let Err(err) =
                 plugin.handle_event(event.event_type, &*event.payload, &mut plugin_ctx)
             {
@@ -779,11 +751,13 @@ impl ServerRunner {
 
         match &registered.kind {
             keydo_core::action::ActionKind::Plugin { .. } => {
-                let plugin_idx = self.plugin_action_index.get(&invocation.action).copied().expect(
-                    "plugin action index missing for a registered ActionKind::Plugin \
-                     action; KeydoBuilder::build must validate that every registered \
-                     plugin action's owner is loaded",
-                );
+                // The `PluginRegistry` constructor upstream guarantees that
+                // every `ActionKind::Plugin` action has its owner loaded, so
+                // `unwrap` after the type match is by construction.
+                let plugin_idx = self
+                    .plugins
+                    .dispatch(invocation.action)
+                    .expect("PluginRegistry invariant: ActionKind::Plugin action has no owner");
 
                 let snapshot = WindowSnapshot::new(&window_state.window, pending_keys);
                 let workspace_snapshot =
@@ -805,7 +779,7 @@ impl ServerRunner {
                         workspace_snapshot,
                     );
 
-                    let plugin = &mut self.plugins[plugin_idx];
+                    let plugin = &mut self.plugins.plugins_mut()[plugin_idx];
                     plugin
                         .handle_action(&invocation.action, payload.as_ref(), &mut plugin_ctx)
                         .map_err(|err| match err {
@@ -1079,252 +1053,7 @@ impl DispatchSink for RunnerDispatchSink {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    // Tests target `build_plugin_action_index` directly; constructing a
-    // `ServerRunner` needs a live `GlobalRuntime` + `DispatchSink`.
-
-    use std::any::Any;
-    use std::any::TypeId;
-
-    use ahash::AHashMap;
-    use keydo_core::action::ActionId;
-    use keydo_core::action::ActionRegistry;
-    use keydo_core::action::ActionRegistryBuilder;
-    use keydo_core::action::KeydoAction;
-    use keydo_core::action::PluginActionOutcome;
-    use keydo_core::action::PluginTarget;
-    use keydo_core::plugin::Plugin;
-    use keydo_core::plugin::PluginDispatchError;
-    use keydo_core::plugin::RunnablePlugin;
-    use keydo_core::plugin::context::PluginExecutionContext;
-
-    /// Only `type_id()` is exercised by these tests.
-    struct FakePlugin;
-
-    impl Plugin for FakePlugin {}
-
-    impl RunnablePlugin for FakePlugin {
-        fn type_id(&self) -> TypeId {
-            TypeId::of::<FakePlugin>()
-        }
-
-        fn handle_event(
-            &mut self,
-            _event_type: TypeId,
-            _payload: &(dyn Any + Send + Sync),
-            _ctx: &mut PluginExecutionContext,
-        ) -> Result<(), PluginDispatchError> {
-            Ok(())
-        }
-
-        fn handle_action(
-            &mut self,
-            _action_id: &ActionId,
-            _payload: &(dyn Any + Send + Sync),
-            _ctx: &mut PluginExecutionContext,
-        ) -> Result<PluginActionOutcome, PluginDispatchError> {
-            Ok(PluginActionOutcome::Done)
-        }
-    }
-
-    /// Second mock plugin, used to verify routing respects slot order.
-    struct OtherFakePlugin;
-
-    impl Plugin for OtherFakePlugin {}
-
-    impl RunnablePlugin for OtherFakePlugin {
-        fn type_id(&self) -> TypeId {
-            TypeId::of::<OtherFakePlugin>()
-        }
-
-        fn handle_event(
-            &mut self,
-            _event_type: TypeId,
-            _payload: &(dyn Any + Send + Sync),
-            _ctx: &mut PluginExecutionContext,
-        ) -> Result<(), PluginDispatchError> {
-            Ok(())
-        }
-
-        fn handle_action(
-            &mut self,
-            _action_id: &ActionId,
-            _payload: &(dyn Any + Send + Sync),
-            _ctx: &mut PluginExecutionContext,
-        ) -> Result<PluginActionOutcome, PluginDispatchError> {
-            Ok(PluginActionOutcome::Done)
-        }
-    }
-
-    struct FakePluginAction;
-    impl KeydoAction for FakePluginAction {
-        const ID: &'static str = "test.fake.action";
-        const TITLE: &'static str = "Fake Plugin Action";
-        const DESCRIPTION: &'static str = "Owned by FakePlugin.";
-        const CATEGORY: &'static str = "test";
-        type Params = ();
-        type Target = PluginTarget<FakePlugin>;
-    }
-
-    struct OtherFakePluginAction;
-    impl KeydoAction for OtherFakePluginAction {
-        const ID: &'static str = "test.other.action";
-        const TITLE: &'static str = "Other Fake Plugin Action";
-        const DESCRIPTION: &'static str = "Owned by OtherFakePlugin.";
-        const CATEGORY: &'static str = "test";
-        type Params = ();
-        type Target = PluginTarget<OtherFakePlugin>;
-    }
-
-    fn plugins_x_then_y() -> Vec<Box<dyn RunnablePlugin>> {
-        vec![Box::new(FakePlugin), Box::new(OtherFakePlugin)]
-    }
-
-    fn plugins_y_then_x() -> Vec<Box<dyn RunnablePlugin>> {
-        vec![Box::new(OtherFakePlugin), Box::new(FakePlugin)]
-    }
-
-    fn registry_with_two_plugin_actions() -> ActionRegistry {
-        let mut builder = ActionRegistryBuilder::new();
-        builder
-            .register_plugin_action::<FakePluginAction>(
-                TypeId::of::<FakePlugin>(),
-                std::any::type_name::<FakePlugin>(),
-            )
-            .unwrap();
-        builder
-            .register_plugin_action::<OtherFakePluginAction>(
-                TypeId::of::<OtherFakePlugin>(),
-                std::any::type_name::<OtherFakePlugin>(),
-            )
-            .unwrap();
-        builder.finish().unwrap()
-    }
-
-    #[test]
-    fn build_plugin_action_index_routes_each_action_to_its_owner() {
-        let registry = registry_with_two_plugin_actions();
-        let plugins = plugins_x_then_y();
-
-        let index = super::build_plugin_action_index(&plugins, &registry);
-
-        assert_eq!(index.len(), 2, "index should have one entry per plugin action");
-        assert_eq!(
-            index.get(&ActionId::new("test.fake.action")).copied(),
-            Some(0),
-            "test.fake.action should route to plugin slot 0 (FakePlugin)",
-        );
-        assert_eq!(
-            index.get(&ActionId::new("test.other.action")).copied(),
-            Some(1),
-            "test.other.action should route to plugin slot 1 (OtherFakePlugin)",
-        );
-    }
-
-    #[test]
-    fn build_plugin_action_index_orders_match_plugin_list() {
-        let registry = registry_with_two_plugin_actions();
-        let plugins = plugins_y_then_x();
-
-        let index = super::build_plugin_action_index(&plugins, &registry);
-
-        assert_eq!(
-            index.get(&ActionId::new("test.fake.action")).copied(),
-            Some(1),
-            "FakePlugin is at slot 1 of `plugins`",
-        );
-        assert_eq!(
-            index.get(&ActionId::new("test.other.action")).copied(),
-            Some(0),
-            "OtherFakePlugin is at slot 0 of `plugins`",
-        );
-    }
-
-    #[test]
-    fn build_plugin_action_index_skips_widget_actions() {
-        use std::sync::Arc;
-
-        use keydo_core::action::WidgetActionBinding;
-        use keydo_core::action::WidgetActionHandler;
-
-        struct DummyWidget;
-        impl keydo_core::tui::widget::Renderable for DummyWidget {
-            fn render(
-                &mut self,
-                _area: ratatui::layout::Rect,
-                _buf: &mut ratatui::buffer::Buffer,
-                _ctx: &keydo_core::tui::widget::RenderContext,
-            ) {
-            }
-            fn as_any(&self) -> &dyn std::any::Any {
-                self
-            }
-            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-                self
-            }
-        }
-        impl keydo_core::tui::widget::Focusable for DummyWidget {}
-
-        struct WidgetAction;
-        impl KeydoAction for WidgetAction {
-            const ID: &'static str = "test.widget.action";
-            const TITLE: &'static str = "Widget Action";
-            const DESCRIPTION: &'static str = "Owned by a widget, not a plugin.";
-            const CATEGORY: &'static str = "test";
-            type Params = ();
-            type Target = keydo_core::action::WidgetTarget<DummyWidget>;
-        }
-
-        let handler = WidgetActionHandler(Arc::new(|_, _, _, _| {
-            Ok(keydo_core::action::ErasedWidgetActionOutcome::Done)
-        }));
-        let mut builder = ActionRegistryBuilder::new();
-        builder
-            .register_plugin_action::<FakePluginAction>(
-                TypeId::of::<FakePlugin>(),
-                std::any::type_name::<FakePlugin>(),
-            )
-            .unwrap();
-        builder
-            .register_widget_action::<WidgetAction>(
-                handler,
-                vec![WidgetActionBinding { widget_type: TypeId::of::<DummyWidget>(), mode: None }],
-            )
-            .unwrap();
-        let registry = builder.finish().unwrap();
-
-        let plugins: Vec<Box<dyn RunnablePlugin>> = vec![Box::new(FakePlugin)];
-        let index = super::build_plugin_action_index(&plugins, &registry);
-
-        assert_eq!(index.len(), 1);
-        assert!(index.contains_key(&ActionId::new("test.fake.action")));
-        assert!(!index.contains_key(&ActionId::new("test.widget.action")));
-    }
-
-    #[test]
-    fn build_plugin_action_index_omits_actions_with_missing_owners() {
-        let registry = registry_with_two_plugin_actions();
-        let plugins: Vec<Box<dyn RunnablePlugin>> = vec![Box::new(FakePlugin)];
-
-        let index = super::build_plugin_action_index(&plugins, &registry);
-
-        assert_eq!(index.len(), 1, "only the loaded owner's action should be indexed",);
-        assert!(index.contains_key(&ActionId::new("test.fake.action")));
-        assert!(
-            !index.contains_key(&ActionId::new("test.other.action")),
-            "actions whose owner plugin isn't loaded must be absent from the index",
-        );
-    }
-
-    #[test]
-    fn build_plugin_action_index_empty_when_no_plugin_actions() {
-        let builder = ActionRegistryBuilder::new();
-        let registry = builder.finish().unwrap();
-        let plugins: Vec<Box<dyn RunnablePlugin>> = vec![];
-
-        let index: AHashMap<ActionId, usize> =
-            super::build_plugin_action_index(&plugins, &registry);
-        assert!(index.is_empty());
-    }
-}
+// Tests for the plugin dispatch table live with `PluginRegistry` in
+// `keydo_core::plugin::tests`. Constructing a `ServerRunner` needs a live
+// `GlobalRuntime` + `DispatchSink` and is exercised through the integration
+// tests in `keydo::builder::tests`/`keydo::server`.
