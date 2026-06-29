@@ -211,10 +211,7 @@ mod tests {
 
         builder
             .actions_mut()
-            .register_plugin_action::<GhostAction>(
-                TypeId::of::<GhostPlugin>(),
-                std::any::type_name::<GhostPlugin>(),
-            )
+            .register_plugin_action::<GhostAction>()
             .expect("ghost action registers");
 
         let Err(Error::MissingPluginForAction { missing, .. }) = builder.build() else {

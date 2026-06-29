@@ -377,30 +377,10 @@ mod tests {
     }
     fn registry() -> ActionRegistry {
         let mut builder = ActionRegistryBuilder::new();
-        builder
-            .register_plugin_action::<ActFinder>(
-                std::any::TypeId::of::<TestPlugin>(),
-                std::any::type_name::<TestPlugin>(),
-            )
-            .unwrap();
-        builder
-            .register_plugin_action::<ActCommand>(
-                std::any::TypeId::of::<TestPlugin>(),
-                std::any::type_name::<TestPlugin>(),
-            )
-            .unwrap();
-        builder
-            .register_plugin_action::<ActMove>(
-                std::any::TypeId::of::<TestPlugin>(),
-                std::any::type_name::<TestPlugin>(),
-            )
-            .unwrap();
-        builder
-            .register_plugin_action::<ActHidden>(
-                std::any::TypeId::of::<TestPlugin>(),
-                std::any::type_name::<TestPlugin>(),
-            )
-            .unwrap();
+        builder.register_plugin_action::<ActFinder>().unwrap();
+        builder.register_plugin_action::<ActCommand>().unwrap();
+        builder.register_plugin_action::<ActMove>().unwrap();
+        builder.register_plugin_action::<ActHidden>().unwrap();
         builder.finish().unwrap()
     }
 

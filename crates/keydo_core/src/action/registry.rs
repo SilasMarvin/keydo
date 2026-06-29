@@ -277,14 +277,13 @@ impl ActionRegistryBuilder {
         }
     }
 
-    /// `owner` and `owner_name` are passed by
+    /// Registers a plugin-owned action. The owner `TypeId` and `&'static str`
+    /// are derived from `<A::Target as PluginTargetOf>::Plugin` statically —
+    /// there is exactly one legal owner per `A::Target`, so the caller never
+    /// supplies them. Plugins go through
     /// [`crate::plugin::PluginRegistrar::register_typed_action`], which
-    /// knows the plugin type statically via its generic parameter.
-    pub fn register_plugin_action<A>(
-        &mut self,
-        owner: TypeId,
-        owner_name: &'static str,
-    ) -> Result<(), ActionRegistryError>
+    /// adapts internally; no plugin calls this method directly.
+    pub fn register_plugin_action<A>(&mut self) -> Result<(), ActionRegistryError>
     where
         A: crate::action::KeydoAction,
         A::Target: PluginTargetOf,
@@ -298,6 +297,11 @@ impl ActionRegistryBuilder {
                 },
             });
         }
+
+        let owner: TypeId =
+            TypeId::of::<<A::Target as PluginTargetOf>::Plugin>();
+        let owner_name: &'static str =
+            std::any::type_name::<<A::Target as PluginTargetOf>::Plugin>();
 
         let action = RegisteredAction {
             id,
@@ -664,18 +668,8 @@ mod tests {
     #[test]
     fn register_plugin_action_stores_owner_type_id_and_name() {
         let mut builder = ActionRegistryBuilder::new();
-        builder
-            .register_plugin_action::<PluginAAction>(
-                TypeId::of::<PluginA>(),
-                std::any::type_name::<PluginA>(),
-            )
-            .unwrap();
-        builder
-            .register_plugin_action::<PluginBAction>(
-                TypeId::of::<PluginB>(),
-                std::any::type_name::<PluginB>(),
-            )
-            .unwrap();
+        builder.register_plugin_action::<PluginAAction>().unwrap();
+        builder.register_plugin_action::<PluginBAction>().unwrap();
         let registry = builder.finish().unwrap();
 
         let a = registry.get(&ActionId::new("test.plugin_a.action")).unwrap();

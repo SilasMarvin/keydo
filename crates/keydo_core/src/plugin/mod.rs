@@ -280,10 +280,9 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         A::Target: PluginTargetOf,
         H: ActionHandler<P, A, M> + 'static,
     {
-        // `P` is the registrar's plugin type, so the owner TypeId/name are known statically.
-        let owner = TypeId::of::<P>();
-        let owner_name = std::any::type_name::<P>();
-        self.actions.register_plugin_action::<A>(owner, owner_name).context(ActionRegistrySnafu)?;
+        // `P` is the registrar's plugin type; `register_plugin_action` derives
+        // `<A::Target as PluginTargetOf>::Plugin` statically, which equals `P`.
+        self.actions.register_plugin_action::<A>().context(ActionRegistrySnafu)?;
 
         let action_id = ActionId::new(A::ID);
         let params_type = std::any::TypeId::of::<A::Params>();
@@ -773,10 +772,7 @@ mod tests {
         let mut builder = ActionRegistryBuilder::new();
         register_counting_into(&mut builder);
 
-        let result = builder.register_plugin_action::<CountingAction>(
-            TypeId::of::<CountingPlugin>(),
-            std::any::type_name::<CountingPlugin>(),
-        );
+        let result = builder.register_plugin_action::<CountingAction>();
         assert!(
             matches!(
                 result,
@@ -889,16 +885,10 @@ mod tests {
     fn registry_with_two_plugin_actions() -> ActionRegistry {
         let mut builder = ActionRegistryBuilder::new();
         builder
-            .register_plugin_action::<FakePluginAction>(
-                TypeId::of::<FakePlugin>(),
-                std::any::type_name::<FakePlugin>(),
-            )
+            .register_plugin_action::<FakePluginAction>()
             .expect("fake action registers");
         builder
-            .register_plugin_action::<OtherFakePluginAction>(
-                TypeId::of::<OtherFakePlugin>(),
-                std::any::type_name::<OtherFakePlugin>(),
-            )
+            .register_plugin_action::<OtherFakePluginAction>()
             .expect("other action registers");
         builder.finish().expect("registry builds")
     }
@@ -977,10 +967,7 @@ mod tests {
         }));
         let mut builder = ActionRegistryBuilder::new();
         builder
-            .register_plugin_action::<FakePluginAction>(
-                TypeId::of::<FakePlugin>(),
-                std::any::type_name::<FakePlugin>(),
-            )
+            .register_plugin_action::<FakePluginAction>()
             .expect("fake action registers");
         builder
             .register_widget_action::<WidgetAction>(
