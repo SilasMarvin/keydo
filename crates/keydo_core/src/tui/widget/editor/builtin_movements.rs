@@ -8,7 +8,6 @@
 //! [`crate::movement`], plus `align_*`/`scroll_*` for operations that move
 //! the viewport instead of the cursor.
 
-use parking_lot::RwLockReadGuard;
 use ropey::RopeSlice;
 use smallvec::SmallVec;
 
@@ -50,15 +49,10 @@ impl Editor {
     /// `TextFormat` for the most recent viewport, or `TextFormat::default()`
     /// before the first render. All viewport-aware operations go through
     /// here so they agree on the buffer-config overrides and the
-    /// pre-render fallback. Requires the buffer read guard held by the
-    /// caller.
-    fn text_fmt_for(
-        &self,
-        guard: &RwLockReadGuard<'_, Buffer>,
-        config: &EditorConfig,
-    ) -> TextFormat {
+    /// pre-render fallback.
+    fn text_fmt_for(&self, buffer: &Buffer, config: &EditorConfig) -> TextFormat {
         match self.document.state.last_area {
-            Some(area) => TextFormat::for_buffer(guard, config, area.width, None),
+            Some(area) => TextFormat::for_buffer(buffer, config, area.width, None),
             None => TextFormat::default(),
         }
     }
@@ -68,10 +62,11 @@ impl Editor {
     /// `TextAnnotations` per range. Fresh annotations per range keep the
     /// multi-range case isolated: `clear_line_annotations` is called by
     /// the per-range closure and would otherwise leak between cursors.
-    fn transform_with_text_fmt<F>(&mut self, config: &EditorConfig, mut f: F)
-    where
-        F: FnMut(RopeSlice<'_>, Range, &TextFormat, &mut TextAnnotations<'_>) -> Range,
-    {
+    fn transform_with_text_fmt(
+        &mut self,
+        config: &EditorConfig,
+        mut f: impl FnMut(RopeSlice<'_>, Range, &TextFormat, &mut TextAnnotations<'_>) -> Range,
+    ) {
         let buffer_guard = self.document.buffer.read();
         let slice = buffer_guard.rope.slice(..);
         let text_fmt = self.text_fmt_for(&buffer_guard, config);
@@ -99,16 +94,15 @@ impl Editor {
     /// `motion` is either [`movement::move_vertically`] for the textual
     /// flavor (`gj`/`gk`) or [`movement::move_vertically_visual`] for the
     /// visual flavor (`j`/`k`); the four `move_*_up`/`move_*_down` wrappers
-    /// below just bind the appropriate combination.
-    fn vertical_motion<F>(
+    /// below just bind the appropriate combination. A fn pointer (not a
+    /// generic) keeps the dispatch literal and avoids `where F: Fn(...)`.
+    fn vertical_motion(
         &mut self,
         count: u16,
         dir: Direction,
         behaviour: Movement,
         config: &EditorConfig,
-        motion: F,
-    ) where
-        F: Fn(
+        motion: fn(
             RopeSlice<'_>,
             Range,
             Direction,
@@ -117,7 +111,7 @@ impl Editor {
             &TextFormat,
             &mut TextAnnotations<'_>,
         ) -> Range,
-    {
+    ) {
         self.transform_with_text_fmt(config, |doc, range, text_fmt, annotations| {
             motion(doc, range, dir, count as usize, behaviour, text_fmt, annotations)
         });
@@ -442,6 +436,10 @@ impl Editor {
         let annotations = TextAnnotations::default();
         let view_pos = self.document.state.view_position;
 
+        // Like helix, Center and Bottom align against the last viewport row
+        // that has content, so a document shorter than the viewport targets
+        // the middle/end of the text rather than empty rows.
+
         let offset = match direction {
             Direction::Forward => lines as isize,
             Direction::Backward => -(lines as isize),
@@ -726,6 +724,14 @@ mod test {
         slice.char_to_line(editor.document.selection.primary().cursor(slice))
     }
 
+    /// Cursor column (chars since the start of its line).
+    fn cursor_col(editor: &Editor) -> usize {
+        let buffer_guard = editor.document.buffer.read();
+        let slice = buffer_guard.rope.slice(..);
+        let pos = editor.document.selection.primary().cursor(slice);
+        pos - slice.line_to_char(slice.char_to_line(pos))
+    }
+
     #[test]
     fn test_scroll_view_pulls_cursor_only_at_scrolloff() {
         let mut editor = editor_30_lines();
@@ -835,14 +841,6 @@ mod test {
         assert_eq!(editor.document.state.view_position.horizontal_offset, 0);
     }
 
-    /// Helper: read the cursor's column from the editor's primary selection.
-    fn cursor_col(editor: &Editor) -> usize {
-        let buffer_guard = editor.document.buffer.read();
-        let slice = buffer_guard.rope.slice(..);
-        let pos = editor.document.selection.primary().cursor(slice);
-        pos - slice.line_to_char(slice.char_to_line(pos))
-    }
-
     #[test]
     fn test_visual_line_preserves_sticky_column_through_short_lines() {
         // Mixed-width buffer: the cursor on line 0 col 4 jumps down 3 lines
@@ -870,6 +868,48 @@ mod test {
         // Line 4 ("five") is wider: sticky col 4 restored.
         assert_eq!(cursor_line(&editor), 4);
         assert_eq!(cursor_col(&editor), 4);
+    }
+
+    /// End-to-end soft-wrap test through `move_visual_line_down`: the cursor
+    /// on a wrapped visual row advances across soft-wrap boundaries and
+    /// lands on the same visual column on the next row, even when crossing
+    /// a logical line.
+    #[test]
+    fn test_visual_line_j_soft_wrap() {
+        // Editor config uses `wrap_indicator = "-> "` (3 chars) by default,
+        // viewport 12. Visual layout:
+        //   row 0: "abcdefghijkl" cols 0..=11
+        //   row 1: "-> " (cols 0..=2 wrap_ind), "mnopqrstu" cols 3..=11
+        //   row 2: "-> " cols 0..=2, "vwxyz" cols 3..=7
+        //   row 3: "bcde" cols 0..=3, "\n" col 4 (logical line 1, no wrap_ind)
+        // Cursor at char 13 ('n', row 1 col 4). j → row 2 col 4 = 'w' (char 22).
+        // j → row 3 col 4 — 'bcde' only fills cols 0..=3; the next grapheme
+        // is the trailing '\n' at col 4 (char 31). The algorithm pins the
+        // target col even when the row is short.
+        let mut editor = editor("abcdefghijklmnopqrstuvwxyz\nbcde\n", 12, 10);
+        let mut config = EditorConfig::default();
+        config.soft_wrap.enable = true;
+        editor.document.selection = Selection::point(13);
+
+        editor.move_visual_line_down(1, Movement::Move, &config);
+        assert_eq!(
+            editor
+                .document
+                .selection
+                .primary()
+                .cursor(editor.document.buffer.read().rope.slice(..)),
+            22,
+        );
+
+        editor.move_visual_line_down(1, Movement::Move, &config);
+        assert_eq!(
+            editor
+                .document
+                .selection
+                .primary()
+                .cursor(editor.document.buffer.read().rope.slice(..)),
+            31,
+        );
     }
 
     #[test]
@@ -939,11 +979,9 @@ mod test {
         let config = EditorConfig::default();
         // Cursor 1: line 0, col 4 (sticky col 4 will survive).
         // Cursor 2: line 2, col 1 (sticky col 1 will survive).
+        let line2_start = line(&editor, 2);
         editor.document.selection = Selection::new(
-            smallvec![
-                Range::new(4, 4),
-                Range::new(slice_line_to_char(&editor, 2) + 1, slice_line_to_char(&editor, 2) + 1)
-            ],
+            smallvec![Range::new(4, 4), Range::new(line2_start + 1, line2_start + 1)],
             0,
         );
 
@@ -957,26 +995,15 @@ mod test {
         let ranges = editor.document.selection.ranges();
         assert_eq!(ranges.len(), 2);
 
-        let first = ranges[0];
-        let first_pos = first.cursor(editor.document.buffer.read().rope.slice(..));
-        assert_eq!(slice_char_to_line(&editor, first_pos), 1);
-        assert_eq!(first.old_visual_position, Some(Position::new(0, 4)));
+        let buffer_guard = editor.document.buffer.read();
+        let slice = buffer_guard.rope.slice(..);
+        let first_pos = ranges[0].cursor(slice);
+        let second_pos = ranges[1].cursor(slice);
 
-        let second = ranges[1];
-        let second_pos = second.cursor(editor.document.buffer.read().rope.slice(..));
-        assert_eq!(slice_char_to_line(&editor, second_pos), 3);
-        assert_eq!(second.old_visual_position, Some(Position::new(0, 1)));
-    }
+        assert_eq!(slice.char_to_line(first_pos), 1);
+        assert_eq!(ranges[0].old_visual_position, Some(Position::new(0, 4)));
 
-    /// Helper for the multi-range test: convert a line number to a char
-    /// index against the editor's buffer.
-    fn slice_line_to_char(editor: &Editor, line: usize) -> usize {
-        editor.document.buffer.read().rope.line_to_char(line)
-    }
-
-    /// Helper for the multi-range test: convert a char index to a line
-    /// number against the editor's buffer.
-    fn slice_char_to_line(editor: &Editor, pos: usize) -> usize {
-        editor.document.buffer.read().rope.char_to_line(pos)
+        assert_eq!(slice.char_to_line(second_pos), 3);
+        assert_eq!(ranges[1].old_visual_position, Some(Position::new(0, 1)));
     }
 }

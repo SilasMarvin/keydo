@@ -151,9 +151,18 @@ pub fn move_vertically_visual(
     annotations.clear_line_annotations();
 
     let pos = range.cursor(slice);
+    // Anchor `visual_offset_from_block` at the cursor itself and cap the scan
+    // there: the function returns the cursor's visual (row, col) within its
+    // current block plus that block's start char offset (`block_off`).
     let (visual_pos, block_off) = visual_offset_from_block(slice, pos, pos, text_fmt, annotations);
     let new_col = range.old_visual_position.map_or(visual_pos.col, |p| p.col);
 
+    // We feed `char_idx_at_visual_offset` an *absolute* target row in the
+    // block: `visual_pos.row + count` (or minus, going up). Because we
+    // pass `block_off` as the anchor (which is visual row 0 of the block),
+    // the function's internal conversion (`row_offset += visual_pos_in_block.row`)
+    // is a no-op — `visual_pos_in_block.row` is always 0 here — and the
+    // value lands in `char_idx_at_visual_block_offset` verbatim.
     let row_off = match dir {
         Direction::Forward => count as isize + visual_pos.row as isize,
         Direction::Backward => -(count as isize) + visual_pos.row as isize,
@@ -161,7 +170,8 @@ pub fn move_vertically_visual(
     let (mut new_pos, virtual_rows) =
         char_idx_at_visual_offset(slice, block_off, row_off, new_col, text_fmt, annotations);
     // Step over virtual rows so a forward jump lands on the next real text
-    // line instead of the empty row above it.
+    // line instead of the empty row above it. Backward has nothing to step
+    // over: the helper already walks into the previous block if needed.
     if dir == Direction::Forward {
         new_pos += (virtual_rows != 0) as usize;
     }
@@ -170,6 +180,9 @@ pub fn move_vertically_visual(
         return range;
     }
 
+    // Visual mode uses row-offset semantics on the next call, so the row slot
+    // of `old_visual_position` is unused; reset it to 0 to keep the cached
+    // state self-explanatory.
     let mut result = range.put_cursor(slice, new_pos, behaviour == Movement::Extend);
     result.old_visual_position = Some(Position::new(0, new_col));
     result
@@ -1063,6 +1076,95 @@ mod tests {
             &mut b_annot,
         );
         assert_eq!(lhs, rhs);
+    }
+
+    /// Build a TextFormat with soft-wrap forced on at a given viewport width,
+    /// using the default `wrap_indicator = " "` (one space). The editor's
+    /// actual `wrap_indicator` is configurable separately; see the
+    /// `test_visual_line_j_soft_wrap` integration test for the editor end.
+    fn soft_wrap_fmt(width: u16) -> TextFormat {
+        TextFormat { soft_wrap: true, viewport_width: width, ..TextFormat::default() }
+    }
+
+    /// Cursor at a wrapped visual row moves down one visual row at the same
+    /// column when the next row sits inside the same logical line. The default
+    /// wrap_indicator (`" "`) takes col 0 of each wrapped row, so chars start
+    /// at col 1 — this test pins that accounting.
+    #[test]
+    fn move_vertically_visual_within_wrapped_line() {
+        // 26 letters, viewport 12, default wrap_indicator " ". Visual layout:
+        //   row 0: "abcdefghijkl"      (cols 0-11, 12 chars)
+        //   row 1: " mnopqrstuvw"      (col 0 = wrap_ind, cols 1-11 = 11 chars)
+        //   row 2: " xyz"              (col 0 = wrap_ind, cols 1-3  = 3 chars)
+        // Cursor at 'n' (char 13, row 1 col 2). Forward 1 → row 2 col 2 = 'y'
+        // (char 24). Sticky col resets to 2.
+        let rope = Rope::from("abcdefghijklmnopqrstuvwxyz");
+        let slice = rope.slice(..);
+        let text_fmt = soft_wrap_fmt(12);
+        assert!(text_fmt.soft_wrap);
+
+        let mut range = Range::point(13);
+        let mut annot = TextAnnotations::default();
+        range = move_vertically_visual(
+            slice,
+            range,
+            Direction::Forward,
+            1,
+            Movement::Move,
+            &text_fmt,
+            &mut annot,
+        );
+        assert_eq!(range.cursor(slice), 24);
+        assert_eq!(range.old_visual_position, Some(Position { row: 0, col: 2 }));
+    }
+
+    /// Cursor on the last wrapped row of a logical line drops to the same
+    /// visual column on the next line.
+    #[test]
+    fn move_vertically_visual_crosses_line_boundary() {
+        // Line 0 = "abcdefghijklmnopqrstuvwxyz" wraps to rows 0,1,2 (with
+        // wrap_ind at col 0 of each). Line 1 = "bcde\n" is short and fits on
+        // row 3 starting at col 0 (no wrap_ind at line starts).
+        let rope = Rope::from("abcdefghijklmnopqrstuvwxyz\nbcde\n");
+        let slice = rope.slice(..);
+        let text_fmt = soft_wrap_fmt(12);
+
+        // Cursor at 'z' (char 25, row 2 col 3). Forward 1 → row 3 col 3 = 'e' (char 30).
+        let mut range = Range::point(25);
+        let mut annot = TextAnnotations::default();
+        range = move_vertically_visual(
+            slice,
+            range,
+            Direction::Forward,
+            1,
+            Movement::Move,
+            &text_fmt,
+            &mut annot,
+        );
+        assert_eq!(range.cursor(slice), 30);
+    }
+
+    /// Cursor backward by one visual row lands on the previous row at the
+    /// same column.
+    #[test]
+    fn move_vertically_visual_backward_within_wrapped_line() {
+        let rope = Rope::from("abcdefghijklmnopqrstuvwxyz");
+        let slice = rope.slice(..);
+        let text_fmt = soft_wrap_fmt(12);
+
+        // Cursor at 'z' (char 25, row 2 col 3). Backward 1 → row 1 col 3 = 'o' (char 14).
+        let mut range = Range::point(25);
+        let mut annot = TextAnnotations::default();
+        range = move_vertically_visual(
+            slice,
+            range,
+            Direction::Backward,
+            1,
+            Movement::Move,
+            &text_fmt,
+            &mut annot,
+        );
+        assert_eq!(range.cursor(slice), 14);
     }
 
     #[test]

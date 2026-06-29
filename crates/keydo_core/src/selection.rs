@@ -70,7 +70,9 @@ pub struct Range {
     /// jump can restore the requested column on a wider target line.
     /// Cleared by anything that moves the cursor (`put_cursor`,
     /// `Range::extend`, `Range::merge`, `Range::map`, `Selection::map_no_normalize`);
-    /// preserved by `flip` and `min_width_1`, which don't really move it.
+    /// also cleared by `Range::grapheme_aligned` whenever the anchor
+    /// shifts (preserved when only the head moves); preserved by `flip`
+    /// and `min_width_1`, which don't really move the cursor.
     pub old_visual_position: Option<Position>,
 }
 
@@ -344,7 +346,9 @@ impl Range {
     /// Clears [`Range::old_visual_position`] because the cursor has moved:
     /// the sticky column only survives vertical jumps. Movement code that
     /// wants to preserve or update the sticky column must set it again
-    /// after calling `put_cursor`.
+    /// after calling `put_cursor` — see [`crate::movement::move_vertically`]
+    /// for the canonical example. The extending branch likewise builds the
+    /// result via [`Range::new`], which zeroes the slot.
     ///
     /// This method assumes that the range and `char_idx` are already properly
     /// grapheme-aligned.
