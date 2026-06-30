@@ -60,22 +60,7 @@ impl Editor {
         });
     }
 
-    /// Apply a vertical line motion. `motion` selects the algorithm: pass
-    /// [`move_vertically`] for logical-line jumps (the `gj`/`gk` binding
-    /// and half/full-page motions) or [`move_vertically_visual`] for
-    /// visual-row jumps (the `j`/`k` binding). Both preserve the visual
-    /// column across shorter target lines via [`Range::old_visual_position`].
-    ///
-    /// No-ops before the editor's first render (no `last_area` yet). This
-    /// matches `goto_window` / `scroll_view` / `align_view_middle`. The
-    /// motion depends on the viewport width through `TextFormat`; running
-    /// it without a known viewport would need a fallback `TextFormat`
-    /// whose `soft_wrap = false` makes visual == logical motion work by
-    /// accident — better to wait for render.
-    ///
-    /// `TextFormat` is built once from editor state; `TextAnnotations` is
-    /// shared across all ranges because the motion functions read
-    /// annotations as inputs (not as accumulators).
+    /// Apply a vertical motion to every range.
     fn move_line(
         &mut self,
         count: u16,
@@ -96,26 +81,22 @@ impl Editor {
         self.document.selection = selection;
     }
 
-    /// Move the cursor `count` logical lines up (the `g k` binding).
+    /// Move the cursor up by logical lines.
     pub fn move_line_up(&mut self, count: u16, behaviour: Movement, config: &EditorConfig) {
         self.move_line(count, Direction::Backward, behaviour, config, move_vertically);
     }
 
-    /// Move the cursor `count` logical lines down (the `g j` binding).
+    /// Move the cursor down by logical lines.
     pub fn move_line_down(&mut self, count: u16, behaviour: Movement, config: &EditorConfig) {
         self.move_line(count, Direction::Forward, behaviour, config, move_vertically);
     }
 
-    /// Move the cursor `count` visual rows up (the `k`/`Up` binding);
-    /// crosses soft-wrap boundaries and preserves the column across
-    /// shorter lines.
+    /// Move the cursor up by visual rows.
     pub fn move_visual_line_up(&mut self, count: u16, behaviour: Movement, config: &EditorConfig) {
         self.move_line(count, Direction::Backward, behaviour, config, move_vertically_visual);
     }
 
-    /// Move the cursor `count` visual rows down (the `j`/`Down` binding);
-    /// crosses soft-wrap boundaries and preserves the column across
-    /// shorter lines.
+    /// Move the cursor down by visual rows.
     pub fn move_visual_line_down(
         &mut self,
         count: u16,
@@ -390,10 +371,6 @@ impl Editor {
         let text_fmt = TextFormat::for_buffer(&buffer_guard, config, area.width, None);
         let annotations = TextAnnotations::default();
         let view_pos = self.document.state.view_position;
-
-        // Like helix, Center and Bottom align against the last viewport row
-        // that has content, so a document shorter than the viewport targets
-        // the middle/end of the text rather than empty rows.
 
         let offset = match direction {
             Direction::Forward => lines as isize,
@@ -679,7 +656,6 @@ mod test {
         slice.char_to_line(editor.document.selection.primary().cursor(slice))
     }
 
-    /// Cursor column (chars since the start of its line).
     fn cursor_col(editor: &Editor) -> usize {
         let buffer_guard = editor.document.buffer.read();
         let slice = buffer_guard.rope.slice(..);
@@ -687,15 +663,12 @@ mod test {
         pos - slice.line_to_char(slice.char_to_line(pos))
     }
 
-    /// `j` (visual-line forward) helper for tests.
     fn j(editor: &mut Editor, config: &EditorConfig) {
         editor.move_visual_line_down(1, Movement::Move, config);
     }
-    /// `gj` (textual-line forward) helper for tests.
     fn gj(editor: &mut Editor, config: &EditorConfig) {
         editor.move_line_down(1, Movement::Move, config);
     }
-    /// `gk` (textual-line backward) helper for tests.
     fn gk(editor: &mut Editor, config: &EditorConfig) {
         editor.move_line_up(1, Movement::Move, config);
     }
@@ -811,37 +784,27 @@ mod test {
 
     #[test]
     fn test_visual_line_preserves_sticky_column_through_short_lines() {
-        // Mixed-width buffer: the cursor on line 0 col 4 jumps down 3 lines
-        // and stays at col 4 even though lines 1 and 3 are shorter.
         let mut editor = editor("hello\nhi\nworld\nhi\nfive\n", 20, 10);
         let config = EditorConfig::default();
         editor.document.selection = Selection::point(4);
 
         j(&mut editor, &config);
-        // Line 1 ("hi") is shorter: cursor clamps to col 2.
         assert_eq!(cursor_line(&editor), 1);
         assert_eq!(cursor_col(&editor), 2);
 
         j(&mut editor, &config);
-        // Line 2 ("world") is wider: sticky col 4 restored.
         assert_eq!(cursor_line(&editor), 2);
         assert_eq!(cursor_col(&editor), 4);
 
         j(&mut editor, &config);
-        // Line 3 ("hi") is shorter: cursor clamps to col 2, sticky col 4 kept.
         assert_eq!(cursor_line(&editor), 3);
         assert_eq!(cursor_col(&editor), 2);
 
         j(&mut editor, &config);
-        // Line 4 ("five") is wider: sticky col 4 restored.
         assert_eq!(cursor_line(&editor), 4);
         assert_eq!(cursor_col(&editor), 4);
     }
 
-    /// End-to-end soft-wrap test through `j` (visual mode): the cursor
-    /// on a wrapped visual row advances across soft-wrap boundaries and
-    /// lands on the same visual column on the next row, even when crossing
-    /// a logical line.
     #[test]
     fn test_visual_line_j_soft_wrap() {
         // Editor config uses `wrap_indicator = "-> "` (3 chars) by default,
@@ -970,5 +933,4 @@ mod test {
         assert_eq!(slice.char_to_line(second_pos), 3);
         assert_eq!(ranges[1].old_visual_position, Some(Position::new(0, 1)));
     }
-
 }

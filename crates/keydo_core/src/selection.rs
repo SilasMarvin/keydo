@@ -64,17 +64,7 @@ pub struct Range {
     pub anchor: usize,
     /// The head of the range, moved when extending.
     pub head: usize,
-    /// Visual (row, column) at the cursor's last vertical jump. Written by
-    /// [`crate::movement::move_vertically`] and
-    /// [`crate::movement::move_vertically_visual`] so the next vertical
-    /// jump can restore the requested column on a wider target line.
-    /// Cleared whenever the cursor moves; preserved by `flip` and
-    /// `min_width_1`, which don't really move the cursor.
-    ///
-    /// The visual path writes `Position::new(0, col)` — the `row` slot is
-    /// unused on visual jumps because the visual-row delta is recomputed
-    /// from the cursor's current row, not the stored one. See
-    /// `crates/keydo_core/src/movement/vertical.rs` for the call sites.
+    /// Visual position captured by the last vertical move.
     pub old_visual_position: Option<Position>,
 }
 
@@ -345,12 +335,7 @@ impl Range {
     /// and head moves to behave as if both the front and back of the range are 1-width
     /// blocks.
     ///
-    /// Clears [`Range::old_visual_position`] because the cursor has moved:
-    /// the sticky column only survives vertical jumps. Movement code that
-    /// wants to preserve or update the sticky column must set it again
-    /// after calling `put_cursor` — see [`crate::movement::move_vertically`]
-    /// for the canonical example. The extending branch likewise builds the
-    /// result via [`Range::new`], which zeroes the slot.
+    /// Clears [`Range::old_visual_position`].
     ///
     /// This method assumes that the range and `char_idx` are already properly
     /// grapheme-aligned.

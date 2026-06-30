@@ -754,11 +754,7 @@ mod tests {
         assert_eq!(fmt.tab_width, 2);
     }
 
-    /// The production `wrap_indicator` is consumed by editor rendering and
-    /// pinned by the pure-function vertical-motion tests (see
-    /// `crates/keydo_core/src/movement/vertical.rs::soft_wrap_fmt`).
-    /// Pin the default here so the two stay in sync; if you change this,
-    /// update the vertical-motion test fixture too.
+    /// Keep the pure vertical-motion fixture aligned with the default config.
     #[test]
     fn production_wrap_indicator_matches_pure_test_fixture() {
         assert_eq!(EditorConfig::default().soft_wrap.wrap_indicator, "-> ");
