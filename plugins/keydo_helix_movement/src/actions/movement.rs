@@ -30,7 +30,7 @@ editor_action!(
     MoveLineUp,
     "keydo_helix_movement.move_line_up",
     "Move Line Up",
-    "Move the cursor up by one logical line (`gj`/`gk` binding); soft-wrap-agnostic.",
+    "Move the cursor up by one logical line; soft-wrap-agnostic.",
     "Movement",
     |editor, ctx| editor.move_line_up(count(ctx), Movement::Move, &ctx.config().editor)
 );
@@ -39,7 +39,7 @@ editor_action!(
     MoveLineDown,
     "keydo_helix_movement.move_line_down",
     "Move Line Down",
-    "Move the cursor down by one logical line (`gj`/`gk` binding); soft-wrap-agnostic.",
+    "Move the cursor down by one logical line; soft-wrap-agnostic.",
     "Movement",
     |editor, ctx| editor.move_line_down(count(ctx), Movement::Move, &ctx.config().editor)
 );
@@ -48,7 +48,7 @@ editor_action!(
     MoveVisualLineUp,
     "keydo_helix_movement.move_visual_line_up",
     "Move Visual Line Up",
-    "Move the cursor up by one visual line (`j`/`k` binding); crosses soft-wrap boundaries and preserves the column across shorter lines.",
+    "Move the cursor up by one visual line; crosses soft-wrap boundaries and preserves the column across shorter lines.",
     "Movement",
     |editor, ctx| editor.move_visual_line_up(count(ctx), Movement::Move, &ctx.config().editor)
 );
@@ -57,7 +57,7 @@ editor_action!(
     MoveVisualLineDown,
     "keydo_helix_movement.move_visual_line_down",
     "Move Visual Line Down",
-    "Move the cursor down by one visual line (`j`/`k` binding); crosses soft-wrap boundaries and preserves the column across shorter lines.",
+    "Move the cursor down by one visual line; crosses soft-wrap boundaries and preserves the column across shorter lines.",
     "Movement",
     |editor, ctx| editor.move_visual_line_down(count(ctx), Movement::Move, &ctx.config().editor)
 );
