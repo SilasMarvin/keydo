@@ -753,4 +753,10 @@ mod tests {
         assert!(fmt.soft_wrap);
         assert_eq!(fmt.tab_width, 2);
     }
+
+    /// Keep the pure vertical-motion fixture aligned with the default config.
+    #[test]
+    fn production_wrap_indicator_matches_pure_test_fixture() {
+        assert_eq!(EditorConfig::default().soft_wrap.wrap_indicator, "-> ");
+    }
 }

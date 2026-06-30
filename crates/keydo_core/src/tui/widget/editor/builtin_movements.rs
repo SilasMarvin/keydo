@@ -18,6 +18,9 @@ use crate::line_ending;
 use crate::movement;
 use crate::movement::Direction;
 use crate::movement::Movement;
+use crate::movement::vertical::VerticalMotion;
+use crate::movement::vertical::move_vertically;
+use crate::movement::vertical::move_vertically_visual;
 use crate::position::char_idx_at_visual_offset;
 use crate::position::softwrapped_dimensions;
 use crate::position::visual_offset_from_block;
@@ -57,16 +60,50 @@ impl Editor {
         });
     }
 
-    pub fn move_line_up(&mut self, count: u16, behaviour: Movement) {
-        self.transform_selection(|doc, range| {
-            movement::move_vertically(doc, range, Direction::Backward, count as usize, behaviour)
+    /// Apply a vertical motion to every range.
+    fn move_line(
+        &mut self,
+        count: u16,
+        dir: Direction,
+        behaviour: Movement,
+        config: &EditorConfig,
+        motion: VerticalMotion,
+    ) {
+        let Some(area) = self.document.state.last_area else { return };
+        let buffer_guard = self.document.buffer.read();
+        let slice = buffer_guard.rope.slice(..);
+        let text_fmt = TextFormat::for_buffer(&buffer_guard, config, area.width, None);
+        let mut annotations = TextAnnotations::default();
+        let selection = self.document.selection.clone().transform(|range| {
+            motion(slice, range, dir, count as usize, behaviour, &text_fmt, &mut annotations)
         });
+        drop(buffer_guard);
+        self.document.selection = selection;
     }
 
-    pub fn move_line_down(&mut self, count: u16, behaviour: Movement) {
-        self.transform_selection(|doc, range| {
-            movement::move_vertically(doc, range, Direction::Forward, count as usize, behaviour)
-        });
+    /// Move the cursor up by logical lines.
+    pub fn move_line_up(&mut self, count: u16, behaviour: Movement, config: &EditorConfig) {
+        self.move_line(count, Direction::Backward, behaviour, config, move_vertically);
+    }
+
+    /// Move the cursor down by logical lines.
+    pub fn move_line_down(&mut self, count: u16, behaviour: Movement, config: &EditorConfig) {
+        self.move_line(count, Direction::Forward, behaviour, config, move_vertically);
+    }
+
+    /// Move the cursor up by visual rows.
+    pub fn move_visual_line_up(&mut self, count: u16, behaviour: Movement, config: &EditorConfig) {
+        self.move_line(count, Direction::Backward, behaviour, config, move_vertically_visual);
+    }
+
+    /// Move the cursor down by visual rows.
+    pub fn move_visual_line_down(
+        &mut self,
+        count: u16,
+        behaviour: Movement,
+        config: &EditorConfig,
+    ) {
+        self.move_line(count, Direction::Forward, behaviour, config, move_vertically_visual);
     }
 
     /// Apply a word motion to every range in the selection. With
@@ -207,14 +244,14 @@ impl Editor {
         self.document.state.last_area.map(|area| (area.height / 2).max(1)).unwrap_or(10)
     }
 
-    pub fn move_half_page_up(&mut self, behaviour: Movement) {
+    pub fn move_half_page_up(&mut self, behaviour: Movement, config: &EditorConfig) {
         let lines = self.half_page_lines();
-        self.move_line_up(lines, behaviour);
+        self.move_line(lines, Direction::Backward, behaviour, config, move_vertically);
     }
 
-    pub fn move_half_page_down(&mut self, behaviour: Movement) {
+    pub fn move_half_page_down(&mut self, behaviour: Movement, config: &EditorConfig) {
         let lines = self.half_page_lines();
-        self.move_line_down(lines, behaviour);
+        self.move_line(lines, Direction::Forward, behaviour, config, move_vertically);
     }
 
     /// Number of lines in the most recently rendered viewport.
@@ -222,14 +259,14 @@ impl Editor {
         self.document.state.last_area.map(|area| area.height.max(1)).unwrap_or(20)
     }
 
-    pub fn move_page_up(&mut self, behaviour: Movement) {
+    pub fn move_page_up(&mut self, behaviour: Movement, config: &EditorConfig) {
         let lines = self.page_lines();
-        self.move_line_up(lines, behaviour);
+        self.move_line(lines, Direction::Backward, behaviour, config, move_vertically);
     }
 
-    pub fn move_page_down(&mut self, behaviour: Movement) {
+    pub fn move_page_down(&mut self, behaviour: Movement, config: &EditorConfig) {
         let lines = self.page_lines();
-        self.move_line_down(lines, behaviour);
+        self.move_line(lines, Direction::Forward, behaviour, config, move_vertically);
     }
 
     /// Move the cursor to the top, center, or bottom of the viewport
@@ -579,10 +616,12 @@ mod test {
     use parking_lot::RwLock;
     use ratatui::layout::Rect;
     use ropey::Rope;
+    use smallvec::smallvec;
 
     use super::*;
     use crate::buffer::core::Buffer;
     use crate::buffer::core::BufferSource;
+    use crate::position::Position;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
     use crate::tui::widget::editor::movement::EditorMovementFactory;
 
@@ -615,6 +654,23 @@ mod test {
         let buffer_guard = editor.document.buffer.read();
         let slice = buffer_guard.rope.slice(..);
         slice.char_to_line(editor.document.selection.primary().cursor(slice))
+    }
+
+    fn cursor_col(editor: &Editor) -> usize {
+        let buffer_guard = editor.document.buffer.read();
+        let slice = buffer_guard.rope.slice(..);
+        let pos = editor.document.selection.primary().cursor(slice);
+        pos - slice.line_to_char(slice.char_to_line(pos))
+    }
+
+    fn j(editor: &mut Editor, config: &EditorConfig) {
+        editor.move_visual_line_down(1, Movement::Move, config);
+    }
+    fn gj(editor: &mut Editor, config: &EditorConfig) {
+        editor.move_line_down(1, Movement::Move, config);
+    }
+    fn gk(editor: &mut Editor, config: &EditorConfig) {
+        editor.move_line_up(1, Movement::Move, config);
     }
 
     #[test]
@@ -724,5 +780,157 @@ mod test {
         editor.document.selection = Selection::point(50);
         editor.align_view_middle(&soft_wrap_config);
         assert_eq!(editor.document.state.view_position.horizontal_offset, 0);
+    }
+
+    #[test]
+    fn test_visual_line_preserves_sticky_column_through_short_lines() {
+        let mut editor = editor("hello\nhi\nworld\nhi\nfive\n", 20, 10);
+        let config = EditorConfig::default();
+        editor.document.selection = Selection::point(4);
+
+        j(&mut editor, &config);
+        assert_eq!(cursor_line(&editor), 1);
+        assert_eq!(cursor_col(&editor), 2);
+
+        j(&mut editor, &config);
+        assert_eq!(cursor_line(&editor), 2);
+        assert_eq!(cursor_col(&editor), 4);
+
+        j(&mut editor, &config);
+        assert_eq!(cursor_line(&editor), 3);
+        assert_eq!(cursor_col(&editor), 2);
+
+        j(&mut editor, &config);
+        assert_eq!(cursor_line(&editor), 4);
+        assert_eq!(cursor_col(&editor), 4);
+    }
+
+    #[test]
+    fn test_visual_line_j_soft_wrap() {
+        // Editor config uses `wrap_indicator = "-> "` (3 chars) by default,
+        // viewport 12. Visual layout:
+        //   row 0: "abcdefghijkl" cols 0..=11
+        //   row 1: "-> " (cols 0..=2 wrap_ind), "mnopqrstu" cols 3..=11
+        //   row 2: "-> " cols 0..=2, "vwxyz" cols 3..=7
+        //   row 3: "bcde" cols 0..=3, "\n" col 4 (logical line 1, no wrap_ind)
+        // Cursor at char 13 ('n', row 1 col 4). j → row 2 col 4 = 'w' (char 22).
+        // j → row 3 col 4 — 'bcde' only fills cols 0..=3; the next grapheme
+        // is the trailing '\n' at col 4 (char 31). The algorithm pins the
+        // target col even when the row is short.
+        let mut editor = editor("abcdefghijklmnopqrstuvwxyz\nbcde\n", 12, 10);
+        let mut config = EditorConfig::default();
+        config.soft_wrap.enable = true;
+        editor.document.selection = Selection::point(13);
+
+        j(&mut editor, &config);
+        assert_eq!(
+            editor
+                .document
+                .selection
+                .primary()
+                .cursor(editor.document.buffer.read().rope.slice(..)),
+            22,
+        );
+
+        j(&mut editor, &config);
+        assert_eq!(
+            editor
+                .document
+                .selection
+                .primary()
+                .cursor(editor.document.buffer.read().rope.slice(..)),
+            31,
+        );
+    }
+
+    #[test]
+    fn test_visual_line_extend_keeps_anchor() {
+        let mut editor = editor("hello\nhi\nworld\n", 20, 10);
+        let config = EditorConfig::default();
+        editor.document.selection = Selection::point(4);
+
+        let original_anchor = editor.document.selection.primary().anchor;
+        editor.move_visual_line_down(1, Movement::Extend, &config);
+        // Anchor stays put even though the head moves down.
+        assert_eq!(editor.document.selection.primary().anchor, original_anchor);
+        assert_eq!(cursor_line(&editor), 1);
+        // Cursor clamped to "hi".
+        assert_eq!(cursor_col(&editor), 2);
+    }
+
+    #[test]
+    fn test_textual_line_keeps_sticky_column_too() {
+        // `gj`/`gk` (`Textual` mode) keeps the sticky column just like `j`/`k`
+        // does. The only behavior the two flavors differ on is soft-wrap
+        // awareness, which isn't exercised here, so we just assert that the
+        // column is preserved across a jump back up.
+        let mut editor = editor("hello\nhi\nworld\n", 20, 10);
+        let config = EditorConfig::default();
+        editor.document.selection = Selection::point(4);
+
+        gj(&mut editor, &config);
+        assert_eq!(cursor_col(&editor), 2);
+        gk(&mut editor, &config);
+        // Sticky column restored on the wider line.
+        assert_eq!(cursor_col(&editor), 4);
+    }
+
+    #[test]
+    fn test_horizontal_move_clears_sticky_column() {
+        // A horizontal jump should clear the sticky col so the next vertical
+        // motion starts fresh from the new cursor column. `put_cursor` clears
+        // it for non-extending moves; vertical motion then writes the new col.
+        let mut editor = editor("hello\nhi\nworld\n", 20, 10);
+        let config = EditorConfig::default();
+        editor.document.selection = Selection::point(4);
+
+        // Build up a sticky col by jumping down twice.
+        j(&mut editor, &config);
+        j(&mut editor, &config);
+        assert_eq!(
+            editor.document.selection.primary().old_visual_position,
+            Some(Position::new(0, 4))
+        );
+
+        // Horizontal move clears it.
+        editor.move_char_left(1, Movement::Move);
+        assert_eq!(editor.document.selection.primary().old_visual_position, None);
+    }
+
+    #[test]
+    fn test_vertical_motion_preserves_sticky_column_per_cursor() {
+        // With two cursors on a mixed-width buffer, each one should end up
+        // with its own sticky column rather than the second range
+        // inheriting state from the first.
+        let mut editor = editor("hello\nhi\nworld\nshort\n", 20, 10);
+        let config = EditorConfig::default();
+        // Cursor 1: line 0, col 4 (sticky col 4 will survive).
+        // Cursor 2: line 2, col 1 (sticky col 1 will survive).
+        let line2_start = line(&editor, 2);
+        editor.document.selection = Selection::new(
+            smallvec![Range::new(4, 4), Range::new(line2_start + 1, line2_start + 1)],
+            0,
+        );
+
+        editor.move_visual_line_down(1, Movement::Move, &config);
+
+        // Each range should land on its expected line with the expected
+        // sticky column, independently. Cursor 1 should jump from line 0
+        // to line 1 (clamped to "hi", col 2), keeping col 4 as its sticky
+        // column. Cursor 2 should jump from line 2 to line 3 (clamped to
+        // "short", col 5), keeping col 1 as its sticky column.
+        let ranges = editor.document.selection.ranges();
+        assert_eq!(ranges.len(), 2);
+
+        let buffer_guard = editor.document.buffer.read();
+        let slice = buffer_guard.rope.slice(..);
+        let first_pos = ranges[0].cursor(slice);
+        let second_pos = ranges[1].cursor(slice);
+
+        assert_eq!(slice.char_to_line(first_pos), 1);
+        assert_eq!(ranges[0].old_visual_position, Some(Position::new(0, 4)));
+
+        assert_eq!(slice.char_to_line(second_pos), 3);
+        assert_eq!(ranges[1].old_visual_position, Some(Position::new(0, 1)));
     }
 }

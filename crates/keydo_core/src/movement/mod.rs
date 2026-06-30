@@ -18,6 +18,9 @@
 //! plugins' action names, with `align_*`/`scroll_*` added there for
 //! operations that move the viewport instead of the cursor.
 
+// TODO: As more movement types are added and more variations are added for those movement types
+// split them into their own modules like vertical
+
 use keydo_stdx::rope::RopeSliceExt;
 use ropey::RopeSlice;
 use ropey::iter::Chars;
@@ -31,6 +34,8 @@ use crate::graphemes::nth_prev_grapheme_boundary;
 use crate::graphemes::prev_grapheme_boundary;
 use crate::line_ending;
 use crate::selection::Range;
+
+pub mod vertical;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Direction {
@@ -59,35 +64,6 @@ pub fn move_horizontally(
     };
 
     range.put_cursor(slice, new_pos, behaviour == Movement::Extend)
-}
-
-pub fn move_vertically(
-    slice: RopeSlice,
-    range: Range,
-    dir: Direction,
-    count: usize,
-    behaviour: Movement,
-) -> Range {
-    if count == 0 {
-        return range;
-    }
-
-    let cursor = range.cursor(slice);
-    let line = slice.char_to_line(cursor);
-    let last_line = slice.len_lines().saturating_sub(1);
-
-    let target_line = match dir {
-        Direction::Backward => line.saturating_sub(count),
-        Direction::Forward => line.saturating_add(count).min(last_line),
-    };
-
-    let col = cursor - slice.line_to_char(line);
-    let target_start = slice.line_to_char(target_line);
-    let target_end = line_ending::line_end_char_index(&slice, target_line);
-    let target_len = target_end.saturating_sub(target_start);
-    let target_cursor = target_start + col.min(target_len);
-
-    range.put_cursor(slice, target_cursor, behaviour == Movement::Extend)
 }
 
 pub fn move_next_word_start(slice: RopeSlice, range: Range, count: usize) -> Range {
@@ -746,29 +722,6 @@ mod tests {
         let range =
             move_horizontally(slice, Range::point(0), Direction::Forward, 5, Movement::Move);
         assert_eq!(range.head, 2);
-    }
-
-    #[test]
-    fn vertical_move_clamps_column_to_shorter_line() {
-        let rope = Rope::from("hello\nhi\nworld\n");
-        let slice = rope.slice(..);
-
-        // Start on the second 'l' (col 3) of "hello".
-        let range = Range::point(3);
-        let range = move_vertically(slice, range, Direction::Forward, 1, Movement::Move);
-        // "hi" is shorter; clamp to its end.
-        assert_eq!(range.cursor(slice), slice.line_to_char(1) + 2);
-        let range = move_vertically(slice, range, Direction::Forward, 1, Movement::Move);
-        assert_eq!(slice.char_to_line(range.cursor(slice)), 2);
-    }
-
-    #[test]
-    fn vertical_move_clamps_at_last_line() {
-        let rope = Rope::from("one\ntwo");
-        let slice = rope.slice(..);
-
-        let range = move_vertically(slice, Range::point(0), Direction::Forward, 10, Movement::Move);
-        assert_eq!(slice.char_to_line(range.cursor(slice)), 1);
     }
 
     #[test]

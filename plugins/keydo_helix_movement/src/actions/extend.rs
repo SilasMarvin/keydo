@@ -31,18 +31,36 @@ editor_action!(
     ExtendLineUp,
     "keydo_helix_movement.extend_line_up",
     "Extend Line Up",
-    "Extend the selection up by one line.",
+    "Extend the selection up by one logical line (`gj`/`gk` binding); soft-wrap-agnostic.",
     "Movement",
-    |editor, ctx| editor.move_line_up(count(ctx), Movement::Extend)
+    |editor, ctx| editor.move_line_up(count(ctx), Movement::Extend, &ctx.config().editor)
 );
 
 editor_action!(
     ExtendLineDown,
     "keydo_helix_movement.extend_line_down",
     "Extend Line Down",
-    "Extend the selection down by one line.",
+    "Extend the selection down by one logical line (`gj`/`gk` binding); soft-wrap-agnostic.",
     "Movement",
-    |editor, ctx| editor.move_line_down(count(ctx), Movement::Extend)
+    |editor, ctx| editor.move_line_down(count(ctx), Movement::Extend, &ctx.config().editor)
+);
+
+editor_action!(
+    ExtendVisualLineUp,
+    "keydo_helix_movement.extend_visual_line_up",
+    "Extend Visual Line Up",
+    "Extend the selection up by one visual line (`j`/`k` binding); crosses soft-wrap boundaries and preserves the column across shorter lines.",
+    "Movement",
+    |editor, ctx| editor.move_visual_line_up(count(ctx), Movement::Extend, &ctx.config().editor)
+);
+
+editor_action!(
+    ExtendVisualLineDown,
+    "keydo_helix_movement.extend_visual_line_down",
+    "Extend Visual Line Down",
+    "Extend the selection down by one visual line (`j`/`k` binding); crosses soft-wrap boundaries and preserves the column across shorter lines.",
+    "Movement",
+    |editor, ctx| editor.move_visual_line_down(count(ctx), Movement::Extend, &ctx.config().editor)
 );
 
 editor_action!(
@@ -210,7 +228,7 @@ editor_action!(
     "Extend Half Page Up",
     "Extend the selection up by half of the viewport height.",
     "Movement",
-    |editor, _ctx| editor.move_half_page_up(Movement::Extend)
+    |editor, ctx| editor.move_half_page_up(Movement::Extend, &ctx.config().editor)
 );
 
 editor_action!(
@@ -219,7 +237,7 @@ editor_action!(
     "Extend Half Page Down",
     "Extend the selection down by half of the viewport height.",
     "Movement",
-    |editor, _ctx| editor.move_half_page_down(Movement::Extend)
+    |editor, ctx| editor.move_half_page_down(Movement::Extend, &ctx.config().editor)
 );
 
 editor_action!(
@@ -228,7 +246,7 @@ editor_action!(
     "Extend Page Up",
     "Extend the selection up by the viewport height.",
     "Movement",
-    |editor, _ctx| editor.move_page_up(Movement::Extend)
+    |editor, ctx| editor.move_page_up(Movement::Extend, &ctx.config().editor)
 );
 
 editor_action!(
@@ -237,7 +255,7 @@ editor_action!(
     "Extend Page Down",
     "Extend the selection down by the viewport height.",
     "Movement",
-    |editor, _ctx| editor.move_page_down(Movement::Extend)
+    |editor, ctx| editor.move_page_down(Movement::Extend, &ctx.config().editor)
 );
 
 editor_action!(
