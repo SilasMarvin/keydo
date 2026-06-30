@@ -1,3 +1,4 @@
+use std::any::TypeId;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -6,12 +7,13 @@ use std::sync::atomic::Ordering;
 
 use clap::Parser;
 use futures::StreamExt;
+use keydo_core::action::ActionRegistryError;
 use keydo_core::action::KeymapValidationError;
 use keydo_core::config::GlobalConfig;
 use keydo_core::logging::ComponentFormatter;
 use keydo_core::logging::open_log_file;
 use keydo_core::multiplexer::MultiplexerError;
-use keydo_core::plugin::RunnablePlugin;
+use keydo_core::plugin::MissingPluginOwner;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::runtime::GlobalRuntimeError;
 use keydo_loader::config;
@@ -57,8 +59,28 @@ pub enum Error {
         plugin_name: String,
     },
 
+    #[snafu(display("Plugin type already added (TypeId {type_id:?})"))]
+    DuplicatePluginType {
+        #[snafu(implicit)]
+        location: snafu::Location,
+        type_id: TypeId,
+    },
+
+    /// Surfaced by [`crate::builder::KeydoBuilder::build`] when an
+    /// `ActionKind::Plugin` entry's owner `TypeId` is not present in the
+    /// loaded plugins list.
+    #[snafu(display("Registered plugin action(s) have no loaded owner plugin: {missing:?}"))]
+    MissingPluginForAction {
+        #[snafu(implicit)]
+        location: snafu::Location,
+        missing: Vec<MissingPluginOwner>,
+    },
+
     #[snafu(transparent)]
     KeymapValidation { source: KeymapValidationError },
+
+    #[snafu(transparent)]
+    ActionRegistry { source: ActionRegistryError },
 
     #[snafu(transparent)]
     Multiplexer { source: MultiplexerError },
@@ -166,7 +188,7 @@ impl Drop for ConnectionGuard {
 }
 
 pub struct Keydo {
-    plugins: Vec<Box<dyn RunnablePlugin>>,
+    plugins: keydo_core::plugin::PluginRegistry,
     config: Arc<GlobalConfig>,
     actions: Arc<keydo_core::action::ActionRegistry>,
     keymaps: Arc<keydo_core::keymap::KeymapRegistry>,

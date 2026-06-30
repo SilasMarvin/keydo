@@ -187,7 +187,7 @@ async fn main() -> Result<(), Error> {
     // helix movement plugin's default layer; rebind any of them here to
     // override.
 
-    builder.build().run().await
+    builder.build()?.run().await
 }
 
 //////////////////////////////////////////////////////////

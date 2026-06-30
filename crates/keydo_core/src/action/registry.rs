@@ -175,10 +175,46 @@ impl std::ops::Deref for WidgetActionHandler {
     }
 }
 
-#[derive(Debug)]
 pub enum ActionKind {
-    Plugin,
+    Plugin { owner: TypeId, owner_name: &'static str },
     Widget { handler: WidgetActionHandler, bindings: Vec<WidgetActionBinding> },
+}
+
+impl std::fmt::Debug for ActionKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Plugin { owner_name, .. } => f.debug_tuple("Plugin").field(owner_name).finish(),
+            Self::Widget { handler, bindings } => f
+                .debug_struct("Widget")
+                .field("handler", handler)
+                .field("bindings", bindings)
+                .finish(),
+        }
+    }
+}
+
+impl ActionKind {
+    pub fn is_plugin(&self) -> bool {
+        matches!(self, Self::Plugin { .. })
+    }
+
+    pub fn is_widget(&self) -> bool {
+        matches!(self, Self::Widget { .. })
+    }
+}
+
+#[cfg(test)]
+mod debug_tests {
+    use super::*;
+
+    #[test]
+    fn plugin_debug_emits_owner_name() {
+        let kind =
+            ActionKind::Plugin { owner: TypeId::of::<()>(), owner_name: "my_crate::MyPlugin" };
+        let dbg = format!("{kind:?}");
+        assert!(dbg.contains("my_crate::MyPlugin"), "got {dbg}");
+        assert!(dbg.contains("Plugin"), "got {dbg}");
+    }
 }
 
 /// How a widget action selects its target widget.
@@ -218,12 +254,6 @@ pub struct RegisteredAction {
     pub dispatch: Option<WidgetDispatch>,
 }
 
-impl RegisteredAction {
-    pub fn kind(&self) -> &ActionKind {
-        &self.kind
-    }
-}
-
 pub struct ActionRegistryBuilder {
     actions: AHashMap<ActionId, RegisteredAction>,
     pub default_widget_dispatch: WidgetDispatch,
@@ -254,6 +284,10 @@ impl ActionRegistryBuilder {
             });
         }
 
+        let owner: TypeId = TypeId::of::<<A::Target as PluginTargetOf>::Plugin>();
+        let owner_name: &'static str =
+            std::any::type_name::<<A::Target as PluginTargetOf>::Plugin>();
+
         let action = RegisteredAction {
             id,
             metadata: ActionMetadata::from_action::<A>(),
@@ -261,7 +295,7 @@ impl ActionRegistryBuilder {
             parse_params: parse_params_for_action::<A>,
             decode_params: decode_params_for_action::<A>,
             args_help: <A::Params as ActionParams>::help(),
-            kind: ActionKind::Plugin,
+            kind: ActionKind::Plugin { owner, owner_name },
             searchable: A::SEARCHABLE,
             dispatch: None,
         };
@@ -503,14 +537,18 @@ mod tests {
     use std::any::TypeId;
     use std::sync::Arc;
 
+    use crate::action::ActionId;
+    use crate::action::ActionKind;
     use crate::action::ActionRegistryBuilder;
     use crate::action::KeydoAction;
+    use crate::action::PluginTarget;
     use crate::action::WidgetActionBinding;
     use crate::action::WidgetActionHandler;
     use crate::action::WidgetTarget;
     use crate::keymap::KeymapRegistry;
     use crate::keymap::LayerId;
     use crate::mode::register_mode;
+    use crate::plugin::Plugin;
     use crate::tui::widget::CurrentWidgetRenderContext;
     use crate::tui::widget::Focusable;
     use crate::tui::widget::RenderContext;
@@ -586,5 +624,57 @@ mod tests {
             .keys("a");
 
         registry.validate_keymaps(&keymaps).unwrap();
+    }
+
+    struct PluginA;
+    impl Plugin for PluginA {}
+
+    struct PluginB;
+    impl Plugin for PluginB {}
+
+    struct PluginAAction;
+    impl KeydoAction for PluginAAction {
+        const ID: &'static str = "test.plugin_a.action";
+        const TITLE: &'static str = "Plugin A Action";
+        const DESCRIPTION: &'static str = "Owned by PluginA";
+        const CATEGORY: &'static str = "test";
+        type Params = ();
+        type Target = PluginTarget<PluginA>;
+    }
+
+    struct PluginBAction;
+    impl KeydoAction for PluginBAction {
+        const ID: &'static str = "test.plugin_b.action";
+        const TITLE: &'static str = "Plugin B Action";
+        const DESCRIPTION: &'static str = "Owned by PluginB";
+        const CATEGORY: &'static str = "test";
+        type Params = ();
+        type Target = PluginTarget<PluginB>;
+    }
+
+    #[test]
+    fn register_plugin_action_stores_owner_type_id_and_name() {
+        let mut builder = ActionRegistryBuilder::new();
+        builder.register_plugin_action::<PluginAAction>().unwrap();
+        builder.register_plugin_action::<PluginBAction>().unwrap();
+        let registry = builder.finish().unwrap();
+
+        let a = registry.get(&ActionId::new("test.plugin_a.action")).unwrap();
+        match &a.kind {
+            ActionKind::Plugin { owner, owner_name } => {
+                assert_eq!(*owner, TypeId::of::<PluginA>());
+                assert!(owner_name.contains("PluginA"), "got {owner_name:?}");
+            }
+            other => panic!("expected Plugin, got {other:?}"),
+        }
+
+        let b = registry.get(&ActionId::new("test.plugin_b.action")).unwrap();
+        match &b.kind {
+            ActionKind::Plugin { owner, owner_name } => {
+                assert_eq!(*owner, TypeId::of::<PluginB>());
+                assert!(owner_name.contains("PluginB"), "got {owner_name:?}");
+            }
+            other => panic!("expected Plugin, got {other:?}"),
+        }
     }
 }

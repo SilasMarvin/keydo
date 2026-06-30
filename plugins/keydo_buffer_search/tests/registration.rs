@@ -40,7 +40,5 @@ fn plugin_registers_and_builds() {
     builder.add_plugin(HelixMovementPlugin).expect("movement plugin registers");
     builder.add_plugin(BufferSearchPlugin).expect("buffer search plugin registers");
 
-    // build() finalizes the action registry (search index, etc.); a duplicate
-    // action id or other registration conflict surfaces here.
-    let _ = builder.build();
+    let _ = builder.build().expect("builder finalizes successfully");
 }

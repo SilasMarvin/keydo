@@ -236,7 +236,7 @@ fn action_is_available(
     origin_active: Option<ActiveWidget>,
 ) -> bool {
     match &action.kind {
-        ActionKind::Plugin => true,
+        ActionKind::Plugin { .. } => true,
         ActionKind::Widget { bindings, .. } => {
             let Some(active) = origin_active else {
                 return false;
@@ -453,7 +453,7 @@ impl ActionEntry {
         action: &keydo_core::action::RegisteredAction,
         keymaps: &KeymapRegistry,
     ) -> Self {
-        let is_plugin = matches!(action.kind, ActionKind::Plugin);
+        let is_plugin = action.kind.is_plugin();
         let bindings = bindings_for_action(&action.id, keymaps);
         ActionEntry {
             id: action.id.0.to_string(),

@@ -29,7 +29,6 @@ use keydo_core::mode::ModeId;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::PluginDispatchError;
-use keydo_core::plugin::RunnablePlugin;
 use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::server::ServerAction;
@@ -215,16 +214,27 @@ pub enum ServerMsg {
         reply: oneshot::Sender<ServerResponse<WindowId>>,
     },
     /// Close a window
-    CloseWindow { window_id: WindowId },
+    CloseWindow {
+        window_id: WindowId,
+    },
     /// Client-side input or terminal events destined for a specific window.
-    ClientEvent { window_id: WindowId, event: ClientEvent },
+    ClientEvent {
+        window_id: WindowId,
+        event: ClientEvent,
+    },
     /// RPC-originated action request. Resolved and validated by the runner before dispatch.
     ///
     /// Kept separate from Dispatch to ensure action resolution happens server-side and to
     /// avoid requiring clients to construct ActionInvocation values.
-    DispatchAction { window_id: WindowId, request: ActionRequest },
-    /// Internal dispatch message produced by the dispatch bus once inputs are resolved.
-    Dispatch { window_id: WindowId, message: DispatchMessage },
+    DispatchAction {
+        window_id: WindowId,
+        request: ActionRequest,
+    },
+    // /// Internal dispatch message produced by the dispatch bus once inputs are resolved.
+    Dispatch {
+        window_id: WindowId,
+        message: DispatchMessage,
+    },
 }
 
 pub struct WindowState {
@@ -237,7 +247,7 @@ pub struct WindowState {
 
 pub struct ServerRunner {
     buffers: Arc<BufferStore>,
-    plugins: Vec<Box<dyn RunnablePlugin>>,
+    plugins: keydo_core::plugin::PluginRegistry,
     config: Arc<GlobalConfig>,
     actions: Arc<ActionRegistry>,
     keymaps: Arc<KeymapRegistry>,
@@ -253,8 +263,11 @@ pub struct ServerRunner {
 impl ServerRunner {
     const MAX_BATCH: usize = 256;
 
+    /// The standard path is [`crate::KeydoBuilder::build`], which validates
+    /// that every plugin action has a loaded owner before constructing the
+    /// [`PluginRegistry`] passed in here.
     pub fn new(
-        plugins: Vec<Box<dyn RunnablePlugin>>,
+        plugins: keydo_core::plugin::PluginRegistry,
         config: Arc<GlobalConfig>,
         actions: Arc<ActionRegistry>,
         keymaps: Arc<KeymapRegistry>,
@@ -640,7 +653,7 @@ impl ServerRunner {
             plugin_snapshot,
             plugin_workspace_snapshot,
         );
-        for plugin in self.plugins.iter_mut() {
+        for plugin in self.plugins.plugins_mut().iter_mut() {
             if let Err(err) =
                 plugin.handle_event(event.event_type, &*event.payload, &mut plugin_ctx)
             {
@@ -748,65 +761,48 @@ impl ServerRunner {
         );
 
         match &registered.kind {
-            keydo_core::action::ActionKind::Plugin => {
-                let snapshot = WindowSnapshot::new(&window_state.window, pending_keys.clone());
+            keydo_core::action::ActionKind::Plugin { .. } => {
+                let snapshot = WindowSnapshot::new(&window_state.window, pending_keys);
                 let workspace_snapshot =
                     self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
 
-                // The first plugin to handle the action wins; capture its outcome
-                // and break so `plugin_ctx`'s borrow of `window_state.window` ends.
-                let mut handled: Option<keydo_core::action::PluginActionOutcome> = None;
-                {
-                    let mut plugin_ctx = PluginExecutionContext::new(
-                        &mut window_state.window,
-                        self.buffers.clone(),
-                        Arc::clone(&self.config),
-                        Arc::clone(&self.runtime),
-                        dispatch.clone(),
-                        self.actions.as_ref(),
-                        Arc::clone(&self.keymaps),
-                        self.server_snapshot.clone(),
-                        snapshot,
-                        workspace_snapshot,
-                    );
+                let mut plugin_ctx = PluginExecutionContext::new(
+                    &mut window_state.window,
+                    self.buffers.clone(),
+                    Arc::clone(&self.config),
+                    Arc::clone(&self.runtime),
+                    dispatch.clone(),
+                    self.actions.as_ref(),
+                    Arc::clone(&self.keymaps),
+                    self.server_snapshot.clone(),
+                    snapshot,
+                    workspace_snapshot,
+                );
 
-                    for plugin in self.plugins.iter_mut() {
-                        match plugin.handle_action(
-                            &invocation.action,
-                            payload.as_ref(),
-                            &mut plugin_ctx,
-                        ) {
-                            Ok(Some(outcome)) => {
-                                handled = Some(outcome);
-                                break;
-                            }
-                            Ok(None) => {}
-                            Err(err) => match err {
-                                PluginDispatchError::ActionHandlerFailed { source, .. } => {
-                                    return Err(RunnerError::PluginAction {
-                                        action: invocation.action,
-                                        source,
-                                        location: location!(),
-                                    });
-                                }
-                                _ => {
-                                    tracing::error!("Plugin action dispatch failed: {err}");
-                                    return Err(RunnerError::PluginDispatch {
-                                        source: err,
-                                        location: location!(),
-                                    });
-                                }
-                            },
+                let plugin =
+                    self.plugins.plugin_mut_for_action(invocation.action).ok_or_else(|| {
+                        RunnerError::PluginAction {
+                            action: invocation.action,
+                            source: anyhow::anyhow!("No plugin registered for action"),
+                            location: location!(),
                         }
-                    }
-                }
+                    })?;
 
-                // A plugin outcome carries no widget claim, so there is nothing
-                // to apply today. The exhaustive match (no `_` arm) forces this
-                // to be revisited when a new `PluginActionOutcome` variant lands.
-                match handled {
-                    None | Some(keydo_core::action::PluginActionOutcome::Done) => {}
-                }
+                plugin
+                    .handle_action(&invocation.action, payload.as_ref(), &mut plugin_ctx)
+                    .map_err(|err| match err {
+                        PluginDispatchError::ActionHandlerFailed { source, .. } => {
+                            RunnerError::PluginAction {
+                                action: invocation.action,
+                                source,
+                                location: location!(),
+                            }
+                        }
+                        _ => {
+                            tracing::error!("Plugin action dispatch failed: {err}");
+                            RunnerError::PluginDispatch { source: err, location: location!() }
+                        }
+                    })?;
 
                 Ok(())
             }
