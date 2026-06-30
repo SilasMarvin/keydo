@@ -70,6 +70,11 @@ pub struct Range {
     /// jump can restore the requested column on a wider target line.
     /// Cleared whenever the cursor moves; preserved by `flip` and
     /// `min_width_1`, which don't really move the cursor.
+    ///
+    /// The visual path writes `Position::new(0, col)` — the `row` slot is
+    /// unused on visual jumps because the visual-row delta is recomputed
+    /// from the cursor's current row, not the stored one. See
+    /// `crates/keydo_core/src/movement/vertical.rs` for the call sites.
     pub old_visual_position: Option<Position>,
 }
 

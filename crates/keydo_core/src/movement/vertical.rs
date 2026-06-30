@@ -367,17 +367,16 @@ mod tests {
         assert_eq!(lhs, rhs);
     }
 
-    /// Build a TextFormat with soft-wrap forced on at a given viewport width,
-    /// using the production default `wrap_indicator` from
-    /// [`crate::config::EditorConfig`] so the visual layout matches what
-    /// `Editor::move_visual_line_down` exercises. If the production default
-    /// ever changes, the tests track it automatically.
+    /// Build a TextFormat with soft-wrap forced on at a given viewport width.
+    /// `wrap_indicator` is pinned to `"-> "` (3 chars) to match the
+    /// production default in [`crate::config::EditorConfig`]; the pure
+    /// tests stay self-contained and don't pull in the config tree. If the
+    /// production default changes, update this constant.
     fn soft_wrap_fmt(width: u16) -> TextFormat {
-        let wrap_indicator = crate::config::EditorConfig::default().soft_wrap.wrap_indicator;
         TextFormat {
             soft_wrap: true,
             viewport_width: width,
-            wrap_indicator: Box::from(wrap_indicator.as_str()),
+            wrap_indicator: Box::from("-> "),
             ..TextFormat::default()
         }
     }

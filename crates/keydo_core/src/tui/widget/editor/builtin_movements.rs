@@ -66,6 +66,13 @@ impl Editor {
     /// visual-row jumps (the `j`/`k` binding). Both preserve the visual
     /// column across shorter target lines via [`Range::old_visual_position`].
     ///
+    /// No-ops before the editor's first render (no `last_area` yet). This
+    /// matches `goto_window` / `scroll_view` / `align_view_middle`. The
+    /// motion depends on the viewport width through `TextFormat`; running
+    /// it without a known viewport would need a fallback `TextFormat`
+    /// whose `soft_wrap = false` makes visual == logical motion work by
+    /// accident — better to wait for render.
+    ///
     /// `TextFormat` is built once from editor state; `TextAnnotations` is
     /// shared across all ranges because the motion functions read
     /// annotations as inputs (not as accumulators).
@@ -77,10 +84,10 @@ impl Editor {
         config: &EditorConfig,
         motion: VerticalMotion,
     ) {
+        let Some(area) = self.document.state.last_area else { return };
         let buffer_guard = self.document.buffer.read();
         let slice = buffer_guard.rope.slice(..);
-        let text_fmt =
-            TextFormat::for_buffer_or_default(&buffer_guard, config, self.document.state.last_area);
+        let text_fmt = TextFormat::for_buffer(&buffer_guard, config, area.width, None);
         let mut annotations = TextAnnotations::default();
         let selection = self.document.selection.clone().transform(|range| {
             motion(slice, range, dir, count as usize, behaviour, &text_fmt, &mut annotations)
@@ -294,8 +301,7 @@ impl Editor {
 
         let buffer_guard = self.document.buffer.read();
         let slice = buffer_guard.rope.slice(..);
-        let text_fmt =
-            TextFormat::for_buffer_or_default(&buffer_guard, config, self.document.state.last_area);
+        let text_fmt = TextFormat::for_buffer(&buffer_guard, config, area.width, None);
         let annotations = TextAnnotations::default();
 
         // Like helix, Center and Bottom align against the last viewport row
@@ -344,8 +350,7 @@ impl Editor {
     pub fn align_view_middle(&mut self, config: &EditorConfig) {
         let Some(area) = self.document.state.last_area else { return };
         let buffer_guard = self.document.buffer.read();
-        let text_fmt =
-            TextFormat::for_buffer_or_default(&buffer_guard, config, self.document.state.last_area);
+        let text_fmt = TextFormat::for_buffer(&buffer_guard, config, area.width, None);
         if text_fmt.soft_wrap {
             return;
         }
@@ -382,8 +387,7 @@ impl Editor {
 
         let buffer_guard = self.document.buffer.read();
         let slice = buffer_guard.rope.slice(..);
-        let text_fmt =
-            TextFormat::for_buffer_or_default(&buffer_guard, config, self.document.state.last_area);
+        let text_fmt = TextFormat::for_buffer(&buffer_guard, config, area.width, None);
         let annotations = TextAnnotations::default();
         let view_pos = self.document.state.view_position;
 
@@ -657,19 +661,6 @@ mod test {
         editor.document.state.last_area = Some(Rect::new(0, 0, width, height));
         editor.document.state.scrolloff = 2;
         editor
-    }
-
-    /// Editor without a `last_area` — exercises the pre-render fallback in
-    /// `TextFormat::for_buffer_or_default`. Vertical motion should still
-    /// work: the fallback uses `TextFormat::default()` (`soft_wrap = false`),
-    /// so visual-mode calls collapse to the textual path.
-    fn editor_without_area(text: &str) -> Editor {
-        let buffer = Buffer::from_rope_with_source(
-            BufferSource::Memory { name: "test".into() },
-            Rope::from_str(text),
-            None,
-        );
-        Editor::new(Arc::new(RwLock::new(buffer)), NoopEditorMovementFactory.create())
     }
 
     /// A 30-line document ("line 0\n" .. "line 29\n").
@@ -980,22 +971,4 @@ mod test {
         assert_eq!(ranges[1].old_visual_position, Some(Position::new(0, 1)));
     }
 
-    /// `Editor::move_line_*` and `Editor::move_visual_line_*` must work
-    /// before the editor has been rendered (no `last_area` yet). The
-    /// fallback in `TextFormat::for_buffer_or_default` returns
-    /// `TextFormat::default()` with `soft_wrap = false`, so visual-mode
-    /// calls transparently collapse to the textual path.
-    #[test]
-    fn test_vertical_motion_works_without_last_area() {
-        let mut editor = editor_without_area("hello\nhi\nworld\n");
-        let config = EditorConfig::default();
-        editor.document.selection = Selection::point(4);
-
-        j(&mut editor, &config);
-        // Same sticky-column clamping as the rendered case, since the
-        // fallback TextFormat has soft_wrap=false and visual-mode
-        // collapses to textual.
-        assert_eq!(cursor_line(&editor), 1);
-        assert_eq!(cursor_col(&editor), 2);
-    }
 }

@@ -18,7 +18,6 @@ use std::mem::replace;
 
 use keydo_stdx::rope::RopeGraphemes;
 use keydo_stdx::rope::RopeSliceExt;
-use ratatui::layout::Rect;
 use ropey::RopeSlice;
 use unicode_segmentation::Graphemes;
 use unicode_segmentation::UnicodeSegmentation;
@@ -187,20 +186,6 @@ impl TextFormat {
     ) -> Self {
         let language_config = buffer.language.as_ref().map(|state| &state.config.editor);
         Self::from_config(config, language_config, viewport_width, wrap_indicator_highlight)
-    }
-
-    /// [`Self::for_buffer`] when `last_area` is `Some`, else [`Self::default`].
-    /// All viewport-aware editor operations go through this so the
-    /// pre-render fallback is in one place.
-    pub fn for_buffer_or_default(
-        buffer: &Buffer,
-        config: &EditorConfig,
-        last_area: Option<Rect>,
-    ) -> Self {
-        match last_area {
-            Some(area) => Self::for_buffer(buffer, config, area.width, None),
-            None => Self::default(),
-        }
     }
 
     pub fn from_config(
@@ -767,5 +752,15 @@ mod tests {
         let fmt = TextFormat::from_config(&config, Some(&language_config), 80, None);
         assert!(fmt.soft_wrap);
         assert_eq!(fmt.tab_width, 2);
+    }
+
+    /// The production `wrap_indicator` is consumed by editor rendering and
+    /// pinned by the pure-function vertical-motion tests (see
+    /// `crates/keydo_core/src/movement/vertical.rs::soft_wrap_fmt`).
+    /// Pin the default here so the two stay in sync; if you change this,
+    /// update the vertical-motion test fixture too.
+    #[test]
+    fn production_wrap_indicator_matches_pure_test_fixture() {
+        assert_eq!(EditorConfig::default().soft_wrap.wrap_indicator, "-> ");
     }
 }
