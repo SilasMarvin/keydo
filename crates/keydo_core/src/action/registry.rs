@@ -175,12 +175,6 @@ impl std::ops::Deref for WidgetActionHandler {
     }
 }
 
-/// `Plugin` actions are owned by a single [`Plugin`](crate::plugin::Plugin)
-/// identified by its [`TypeId`]. The `owner_name` of `Plugin` variants is
-/// always `std::any::type_name::<T>()` for the concrete `T` whose
-/// [`TypeId`] matches `owner`; bypassing
-/// [`ActionRegistryBuilder::register_plugin_action`] violates that
-/// invariant.
 pub enum ActionKind {
     Plugin { owner: TypeId, owner_name: &'static str },
     Widget { handler: WidgetActionHandler, bindings: Vec<WidgetActionBinding> },
@@ -275,12 +269,6 @@ impl ActionRegistryBuilder {
         }
     }
 
-    /// Registers a plugin-owned action. The owner `TypeId` and `&'static str`
-    /// are derived from `<A::Target as PluginTargetOf>::Plugin` statically —
-    /// there is exactly one legal owner per `A::Target`, so the caller never
-    /// supplies them. Plugins go through
-    /// [`crate::plugin::PluginRegistrar::register_typed_action`], which
-    /// adapts internally; no plugin calls this method directly.
     pub fn register_plugin_action<A>(&mut self) -> Result<(), ActionRegistryError>
     where
         A: crate::action::KeydoAction,
