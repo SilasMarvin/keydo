@@ -296,8 +296,7 @@ impl ActionRegistryBuilder {
             });
         }
 
-        let owner: TypeId =
-            TypeId::of::<<A::Target as PluginTargetOf>::Plugin>();
+        let owner: TypeId = TypeId::of::<<A::Target as PluginTargetOf>::Plugin>();
         let owner_name: &'static str =
             std::any::type_name::<<A::Target as PluginTargetOf>::Plugin>();
 

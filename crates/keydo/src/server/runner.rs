@@ -214,16 +214,27 @@ pub enum ServerMsg {
         reply: oneshot::Sender<ServerResponse<WindowId>>,
     },
     /// Close a window
-    CloseWindow { window_id: WindowId },
+    CloseWindow {
+        window_id: WindowId,
+    },
     /// Client-side input or terminal events destined for a specific window.
-    ClientEvent { window_id: WindowId, event: ClientEvent },
+    ClientEvent {
+        window_id: WindowId,
+        event: ClientEvent,
+    },
     /// RPC-originated action request. Resolved and validated by the runner before dispatch.
     ///
     /// Kept separate from Dispatch to ensure action resolution happens server-side and to
     /// avoid requiring clients to construct ActionInvocation values.
-    DispatchAction { window_id: WindowId, request: ActionRequest },
-    /// Internal dispatch message produced by the dispatch bus once inputs are resolved.
-    Dispatch { window_id: WindowId, message: DispatchMessage },
+    DispatchAction {
+        window_id: WindowId,
+        request: ActionRequest,
+    },
+    // /// Internal dispatch message produced by the dispatch bus once inputs are resolved.
+    Dispatch {
+        window_id: WindowId,
+        message: DispatchMessage,
+    },
 }
 
 pub struct WindowState {
@@ -751,14 +762,6 @@ impl ServerRunner {
 
         match &registered.kind {
             keydo_core::action::ActionKind::Plugin { .. } => {
-                // The `PluginRegistry` constructor upstream guarantees that
-                // every `ActionKind::Plugin` action has its owner loaded, so
-                // `unwrap` after the type match is by construction.
-                let plugin_idx = self
-                    .plugins
-                    .dispatch(invocation.action)
-                    .expect("PluginRegistry invariant: ActionKind::Plugin action has no owner");
-
                 let snapshot = WindowSnapshot::new(&window_state.window, pending_keys);
                 let workspace_snapshot =
                     self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
@@ -776,7 +779,15 @@ impl ServerRunner {
                     workspace_snapshot,
                 );
 
-                let plugin = &mut self.plugins.plugins_mut()[plugin_idx];
+                let plugin =
+                    self.plugins.plugin_mut_for_action(invocation.action).ok_or_else(|| {
+                        RunnerError::PluginAction {
+                            action: invocation.action,
+                            source: anyhow::anyhow!("No plugin registered for action"),
+                            location: location!(),
+                        }
+                    })?;
+
                 plugin
                     .handle_action(&invocation.action, payload.as_ref(), &mut plugin_ctx)
                     .map_err(|err| match err {
@@ -793,10 +804,6 @@ impl ServerRunner {
                         }
                     })?;
 
-                // end of `dispatch_plugin_action` — if `PluginActionOutcome`
-                // ever gains a variant, this is the call site to update, and
-                // re-check `PluginRegistry::new`'s invariant on action
-                // outcomes (handle the new variant or fail loud).
                 Ok(())
             }
             keydo_core::action::ActionKind::Widget { handler, bindings } => {
@@ -1048,8 +1055,3 @@ impl DispatchSink for RunnerDispatchSink {
         }
     }
 }
-
-// Tests for the plugin dispatch table live with `PluginRegistry` in
-// `keydo_core::plugin::tests`. Constructing a `ServerRunner` needs a live
-// `GlobalRuntime` + `DispatchSink` and is exercised through the integration
-// tests in `keydo::builder::tests`/`keydo::server`.

@@ -97,6 +97,8 @@ impl KeydoBuilder {
         // keymaps.
         self.actions
             .register_inventory_widget_actions()
+            // TODO: Make this return a result -- why do we have registration functions that return
+            // different result types
             .expect("failed to register inventory widget actions");
 
         let plugin_name = std::any::type_name::<P>();

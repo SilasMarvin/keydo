@@ -1,6 +1,6 @@
 //! Plugin dispatch registry: pairs the loaded plugins with an
 //! `ActionId -> plugin slot` table. Built once at startup by
-//! [`PluginRegistry::new`]; traversed O(1) per dispatch by the runner.
+//! [`PluginRegistry::new`]
 
 use std::any::TypeId;
 
@@ -10,7 +10,7 @@ use ahash::HashMapExt;
 use crate::action::ActionId;
 use crate::action::ActionKind;
 use crate::action::ActionRegistry;
-use crate::plugin::wrapper::RunnablePlugin;
+use crate::plugin::RunnablePlugin;
 
 /// One offending entry returned by [`PluginRegistry::new`] when a registered
 /// `ActionKind::Plugin` action's owner plugin isn't in the loaded set.
@@ -23,22 +23,6 @@ pub struct MissingPluginOwner {
 
 /// The set of loaded plugins paired with a dispatch table that resolves every
 /// registered `ActionKind::Plugin` action to its owner plugin slot.
-///
-/// # Invariants
-///
-/// - For every [`ActionId`] returned by [`PluginRegistry::dispatch`], `plugins()[idx].type_id()`
-///   matches the registered [`ActionKind::Plugin::owner`] for that action.
-/// - There is no entry in `dispatch` whose `ActionId` resolves to a `ActionKind::Widget` action;
-///   widget actions are routed through `ActionRegistry`, not through this table.
-///
-/// The invariant is established by [`PluginRegistry::new`], which is the
-/// only public constructor. Once constructed, dispatching a
-/// `ActionKind::Plugin` action is infallible: callers that have pattern-matched
-/// on [`ActionKind::Plugin`] for the registered action may safely
-/// `.unwrap()` the result of [`PluginRegistry::dispatch`].
-///
-/// [`ActionKind::Plugin`]: crate::action::ActionKind::Plugin
-/// [`ActionKind::Plugin::owner`]: crate::action::ActionKind::Plugin::owner
 pub struct PluginRegistry {
     plugins: Vec<Box<dyn RunnablePlugin>>,
     action_to_plugin: HashMap<ActionId, usize>,
@@ -48,12 +32,6 @@ impl PluginRegistry {
     /// Validate that every registered `ActionKind::Plugin` action's owner
     /// plugin is present in `plugins` and build the dispatch table in a single
     /// pass.
-    ///
-    /// # Errors
-    ///
-    /// Returns one [`MissingPluginOwner`] per offending action, in the order
-    /// returned by [`ActionRegistry::actions`]. The list is non-empty exactly
-    /// when at least one plugin action's owner plugin is missing.
     pub fn new(
         plugins: Vec<Box<dyn RunnablePlugin>>,
         actions: &ActionRegistry,
@@ -62,10 +40,7 @@ impl PluginRegistry {
         // by `KeydoBuilder::add_plugin`, so collapsing via `insert` is safe.
         let mut type_id_to_index: HashMap<TypeId, usize> = HashMap::with_capacity(plugins.len());
         for (idx, plugin) in plugins.iter().enumerate() {
-            // Disambiguate among trait methods via UFCS: `<Box<_>>::type_id`
-            // is not a real method, but writing `RunnablePlugin::type_id(...)`
-            // is the canonical way to call the trait method on a box.
-            type_id_to_index.insert(RunnablePlugin::type_id(&**plugin), idx);
+            type_id_to_index.insert(plugin.type_id(), idx);
         }
 
         let mut action_to_plugin: HashMap<ActionId, usize> = HashMap::new();
@@ -93,22 +68,21 @@ impl PluginRegistry {
         &self.plugins
     }
 
-    /// Mutably borrow the loaded plugins. Mutating `plugins` does not update
-    /// the dispatch table; consumers that mutate the slice are responsible
-    /// for keeping `dispatch` consistent. The intended use is shared
-    /// `&mut`-style dispatch by index, not reorder/insert.
+    /// Mutably borrow the loaded plugins.
     pub fn plugins_mut(&mut self) -> &mut [Box<dyn RunnablePlugin>] {
         &mut self.plugins
     }
 
+    /// Mutably borrow the plugin for the specific ActionId
+    pub fn plugin_mut_for_action(
+        &mut self,
+        action: ActionId,
+    ) -> Option<&mut Box<dyn RunnablePlugin>> {
+        self.dispatch(action).map(|index| self.plugins.get_mut(index)).flatten()
+    }
+
     /// Returns the index of the plugin that owns `action`, or `None` if
     /// `action` is not registered as `ActionKind::Plugin`.
-    ///
-    /// When the caller has already matched the registered action's
-    /// [`ActionKind::Plugin`] variant, the result is `Some(_)` by the
-    /// [`PluginRegistry`] invariant; `.unwrap()` is then safe.
-    ///
-    /// [`ActionKind::Plugin`]: crate::action::ActionKind::Plugin
     pub fn dispatch(&self, action: ActionId) -> Option<usize> {
         self.action_to_plugin.get(&action).copied()
     }
@@ -138,11 +112,11 @@ pub(crate) mod tests {
     use crate::action::PluginTarget;
     use crate::action::WidgetActionBinding;
     use crate::action::WidgetActionHandler;
-    use crate::plugin::context::PluginExecutionContext;
-    use crate::plugin::wrapper::RunnablePlugin;
     use crate::plugin::Plugin;
     use crate::plugin::PluginDispatchError;
     use crate::plugin::PluginRegistry;
+    use crate::plugin::context::PluginExecutionContext;
+    use crate::plugin::wrapper::RunnablePlugin;
     use crate::tui::widget;
 
     /// Only `type_id()` and basic dispatch shapes are exercised by these
@@ -234,12 +208,8 @@ pub(crate) mod tests {
 
     fn registry_with_two_plugin_actions() -> ActionRegistry {
         let mut builder = ActionRegistryBuilder::new();
-        builder
-            .register_plugin_action::<FakePluginAction>()
-            .expect("fake action registers");
-        builder
-            .register_plugin_action::<OtherFakePluginAction>()
-            .expect("other action registers");
+        builder.register_plugin_action::<FakePluginAction>().expect("fake action registers");
+        builder.register_plugin_action::<OtherFakePluginAction>().expect("other action registers");
         builder.finish().expect("registry builds")
     }
 
@@ -316,9 +286,7 @@ pub(crate) mod tests {
             Ok(crate::action::ErasedWidgetActionOutcome::Done)
         }));
         let mut builder = ActionRegistryBuilder::new();
-        builder
-            .register_plugin_action::<FakePluginAction>()
-            .expect("fake action registers");
+        builder.register_plugin_action::<FakePluginAction>().expect("fake action registers");
         builder
             .register_widget_action::<WidgetAction>(
                 handler,

@@ -9,8 +9,8 @@ use ahash::HashMap;
 
 use crate::action::ActionId;
 use crate::action::PluginActionOutcome;
-use crate::plugin::context::PluginExecutionContext;
 use crate::plugin::PluginDispatchError;
+use crate::plugin::context::PluginExecutionContext;
 
 /// A trait-object-safe interface for the engine to hold plugins.
 pub trait RunnablePlugin: Send + Sync + 'static {

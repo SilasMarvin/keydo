@@ -5,11 +5,12 @@ mod handler;
 mod registrar;
 mod wrapper;
 
-pub use dispatcher::{MissingPluginOwner, PluginRegistry};
+pub use dispatcher::MissingPluginOwner;
+pub use dispatcher::PluginRegistry;
 pub use registrar::EventBinder;
 pub use registrar::PluginRegistrar;
-pub use wrapper::RunnablePlugin;
 pub use wrapper::PluginWrapper;
+pub use wrapper::RunnablePlugin;
 
 /// Re-exports of dependencies that must stay in sync
 pub mod deps {

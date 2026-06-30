@@ -20,13 +20,13 @@ use crate::action::PluginTargetOf;
 use crate::config::GlobalConfig;
 use crate::event::KeydoEvent;
 use crate::keymap::KeymapRegistry;
-use crate::plugin::context::PluginExecutionContext;
-use crate::plugin::handler::ActionHandler;
-use crate::plugin::handler::EventHandler;
 use crate::plugin::Plugin;
 use crate::plugin::PluginActionRegistration;
 use crate::plugin::PluginDispatchError;
 use crate::plugin::PluginResult;
+use crate::plugin::context::PluginExecutionContext;
+use crate::plugin::handler::ActionHandler;
+use crate::plugin::handler::EventHandler;
 use crate::tui::widget::document::gutter::GlobalGutterRegistry;
 use crate::tui::widget::document::gutter::GutterRenderer;
 
@@ -254,6 +254,7 @@ mod tests {
     use std::sync::Arc;
 
     use crate::action::ActionId;
+    use crate::action::ActionKind;
     use crate::action::ActionRegistry;
     use crate::action::ActionRegistryBuilder;
     use crate::action::KeydoAction;
@@ -263,8 +264,6 @@ mod tests {
     use crate::keymap::KeymapRegistry;
     use crate::plugin::Plugin;
     use crate::plugin::PluginRegistrar;
-
-    use crate::action::ActionKind;
     use crate::plugin::context::PluginExecutionContext;
 
     struct CountingPlugin;
