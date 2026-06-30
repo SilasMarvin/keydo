@@ -549,6 +549,7 @@ mod tests {
     use crate::keymap::LayerId;
     use crate::mode::register_mode;
     use crate::plugin::Plugin;
+    use crate::tui::widget::CurrentWidgetRenderContext;
     use crate::tui::widget::Focusable;
     use crate::tui::widget::RenderContext;
     use crate::tui::widget::Renderable;
@@ -562,6 +563,7 @@ mod tests {
             _area: ratatui::layout::Rect,
             _buf: &mut ratatui::buffer::Buffer,
             _ctx: &RenderContext,
+            _current_widget_context: CurrentWidgetRenderContext,
         ) {
         }
 

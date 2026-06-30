@@ -50,6 +50,7 @@ use keydo_core::register_mode;
 use keydo_core::register_widget_action_in;
 use keydo_core::term::InputResult;
 use keydo_core::term::TerminalInput;
+use keydo_core::tui::widget::CurrentWidgetRenderContext;
 use keydo_core::tui::widget::Focusable;
 use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::RenderContext;
@@ -467,7 +468,13 @@ impl ActionEntry {
 
 // TODO: Update this to use the keydo_picker
 impl Renderable for CommandPaletteWidget {
-    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderContext) {
+    fn render(
+        &mut self,
+        area: Rect,
+        buf: &mut Buffer,
+        ctx: &RenderContext,
+        _current_widget_context: CurrentWidgetRenderContext,
+    ) {
         let outer = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])

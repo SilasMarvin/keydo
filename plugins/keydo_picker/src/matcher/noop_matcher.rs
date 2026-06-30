@@ -1,7 +1,8 @@
 //! No-op matcher - stores all items, no filtering.
 
 use std::sync::Arc;
-use std::sync::Mutex;
+
+use parking_lot::Mutex;
 
 use crate::matcher::MatcherInjector;
 use crate::matcher::PickerMatcher;
@@ -16,7 +17,7 @@ pub struct VecInjector<T> {
 
 impl<T: Send + Sync + 'static> MatcherInjector<T> for VecInjector<T> {
     fn push(&self, entry: T) {
-        self.items.lock().unwrap().push(entry);
+        self.items.lock().push(entry);
     }
 }
 
@@ -51,7 +52,7 @@ impl<T: Send + Sync + Clone + 'static> PickerMatcher<T> for NoOpMatcher<T> {
     }
 
     fn snapshot(&self) -> Box<dyn PickerSnapshot<T>> {
-        Box::new(VecSnapshot { items: self.items.lock().unwrap().clone() })
+        Box::new(VecSnapshot { items: self.items.lock().clone() })
     }
 
     fn tick(&mut self, _timeout_ms: u64) {
@@ -59,7 +60,7 @@ impl<T: Send + Sync + Clone + 'static> PickerMatcher<T> for NoOpMatcher<T> {
     }
 
     fn restart(&mut self) -> Arc<dyn MatcherInjector<T>> {
-        self.items.lock().unwrap().clear();
+        self.items.lock().clear();
         Arc::new(VecInjector { items: Arc::clone(&self.items) })
     }
 
@@ -68,7 +69,7 @@ impl<T: Send + Sync + Clone + 'static> PickerMatcher<T> for NoOpMatcher<T> {
     }
 
     fn total_item_count(&self) -> usize {
-        self.items.lock().unwrap().len()
+        self.items.lock().len()
     }
 
     fn set_query(&mut self, _query: &str) {

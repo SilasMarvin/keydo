@@ -20,6 +20,7 @@ use crate::selection::Selection;
 use crate::syntax::HighlightEvent;
 use crate::syntax::Highlighter;
 use crate::theme::Theme;
+use crate::tui::widget::CurrentWidgetRenderContext;
 use crate::tui::widget::RenderContext;
 use crate::tui::widget::Renderable;
 use crate::tui::widget::cursor::CursorStyle;
@@ -748,7 +749,13 @@ fn updated_view_position(
 }
 
 impl Renderable for Document {
-    fn render(&mut self, area: Rect, buf: &mut TuiBuffer, ctx: &RenderContext) {
+    fn render(
+        &mut self,
+        area: Rect,
+        buf: &mut TuiBuffer,
+        ctx: &RenderContext,
+        _current_widget_context: CurrentWidgetRenderContext,
+    ) {
         self.render_with_context(area, buf, ctx, None);
     }
 

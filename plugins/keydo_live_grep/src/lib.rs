@@ -48,6 +48,7 @@ use keydo_picker::PickerWidget;
 use keydo_picker::QueryChangeCallback;
 use keydo_picker::preview::file::FilePreviewWidget;
 use keydo_picker::preview::file::FileTarget;
+use parking_lot::Mutex;
 
 // ── Mode ────────────────────────────────────────────────────────────────────
 
@@ -368,26 +369,21 @@ impl LiveGrepPlugin {
         };
 
         // Shared searcher - lives as long as the widget
-        let searcher = Arc::new(std::sync::Mutex::new(GrepSearcher::new()));
+        let searcher = Arc::new(Mutex::new(GrepSearcher::new()));
 
         let on_query_change: QueryChangeCallback<GrepItem> = Arc::new({
             let root = root.clone();
             let dispatch = dispatch.clone();
             let searcher = Arc::clone(&searcher);
             move |query, injector| {
-                searcher.lock().unwrap().cancel();
+                searcher.lock().cancel();
 
                 if query.trim().is_empty() {
                     return;
                 }
 
                 // Restart search (cancels previous) in a background thread
-                searcher.lock().unwrap().search(
-                    root.clone(),
-                    query.to_string(),
-                    injector,
-                    dispatch.clone(),
-                );
+                searcher.lock().search(root.clone(), query.to_string(), injector, dispatch.clone());
             }
         });
 

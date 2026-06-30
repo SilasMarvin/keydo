@@ -44,6 +44,7 @@ use keydo_core::selection::select_on_matches;
 use keydo_core::selection::split_on_matches;
 use keydo_core::term::InputResult;
 use keydo_core::term::TerminalInput;
+use keydo_core::tui::widget::CurrentWidgetRenderContext;
 use keydo_core::tui::widget::DockPosition;
 use keydo_core::tui::widget::Focusable;
 use keydo_core::tui::widget::InputContext;
@@ -313,6 +314,7 @@ impl Renderable for SearchPrompt {
         area: Rect,
         buf: &mut keydo_core::plugin::deps::ratatui::buffer::Buffer,
         ctx: &RenderContext,
+        _current_widget_context: CurrentWidgetRenderContext,
     ) {
         let theme = ctx.runtime().theme();
         let text_style = theme.get("ui.text");

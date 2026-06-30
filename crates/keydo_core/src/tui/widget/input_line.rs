@@ -12,6 +12,7 @@ use crate::input::TextInputMapper;
 use crate::input::TextState;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
+use crate::tui::widget::CurrentWidgetRenderContext;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::InputContext;
 use crate::tui::widget::RenderContext;
@@ -173,7 +174,13 @@ impl InputLine {
 }
 
 impl Renderable for InputLine {
-    fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &RenderContext) {
+    fn render(
+        &mut self,
+        area: Rect,
+        buf: &mut Buffer,
+        _ctx: &RenderContext,
+        _current_widget_context: CurrentWidgetRenderContext,
+    ) {
         let inner = if let Some(block) = &self.block {
             let inner = block.inner(area);
             block.render(area, buf);
