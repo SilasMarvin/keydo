@@ -8,6 +8,6 @@
 
 5. Allow for inline actions to have valid registry metadata so they can be discoverable via search, etc...
 
-6. Evaluate range, selection, etc... that we took in from Helix -- what do we want to leave, what do we want to remove. Do we want things like `ensure_invariants`?
+6. Evaluate methods taken from helix, what is unused and should be booted. 
 
 7. Move some items not directly related to search out of the search plugin and into helix movement plugin (or wherver they belong) if they exist there otherwise remove -- we don't need new fancy search things

@@ -293,32 +293,6 @@ impl Range {
         }
     }
 
-    /// Compute a possibly new range from this range, attempting to ensure
-    /// a minimum range width of 1 char by shifting the head in the forward
-    /// direction as needed.
-    ///
-    /// This method will never shift the anchor, and will only shift the
-    /// head in the forward direction.  Therefore, this method can fail
-    /// at ensuring the minimum width if and only if the passed range is
-    /// both zero-width and at the end of the `RopeSlice`.
-    ///
-    /// If the input range is grapheme-boundary aligned, the returned range
-    /// will also be. Specifically, if the head needs to shift to achieve
-    /// the minimum width, it will shift to the next grapheme boundary.
-    #[must_use]
-    #[inline]
-    pub fn min_width_1(&self, slice: RopeSlice) -> Self {
-        if self.anchor == self.head {
-            Range {
-                anchor: self.anchor,
-                head: next_grapheme_boundary(slice, self.head),
-                old_visual_position: self.old_visual_position,
-            }
-        } else {
-            *self
-        }
-    }
-
     //--------------------------------
     // Block-cursor methods.
 
@@ -395,6 +369,12 @@ impl From<(usize, usize)> for Range {
 pub struct Selection {
     ranges: SmallVec<[Range; 1]>,
     primary_index: usize,
+}
+
+impl Default for Selection {
+    fn default() -> Self {
+        Self::point(0)
+    }
 }
 
 #[allow(clippy::len_without_is_empty)] // a Selection is never empty
@@ -593,6 +573,19 @@ impl Selection {
         self.normalize()
     }
 
+    /// Clamp every range's anchor and head to at most `max`.
+    ///
+    /// Cardinality-preserving: overlapping ranges are not merged. Callers that
+    /// need merged, sorted, grapheme-aligned ranges should follow up with
+    /// [`Selection::ensure_invariants`].
+    pub fn clamp_to(mut self, max: usize) -> Self {
+        for range in self.ranges.iter_mut() {
+            range.anchor = range.anchor.min(max);
+            range.head = range.head.min(max);
+        }
+        self
+    }
+
     /// Takes a closure and maps each `Range` over the closure to multiple `Range`s.
     pub fn transform_iter<F, I>(mut self, f: F) -> Self
     where
@@ -603,13 +596,16 @@ impl Selection {
         self.normalize()
     }
 
-    // Ensures the selection adheres to the following invariants:
-    // 1. All ranges are grapheme aligned.
-    // 2. All ranges are at least 1 character wide, unless at the very end of the document.
-    // 3. Ranges are non-overlapping.
-    // 4. Ranges are sorted by their position in the text.
+    /// Ensures the selection adheres to the following invariants:
+    /// 1. All ranges are grapheme aligned.
+    /// 2. Ranges are non-overlapping.
+    /// 3. Ranges are sorted by their position in the text.
+    ///
+    /// Zero-width ranges (where `anchor == head`) are preserved; they are
+    /// the canonical cursor representation and are explicitly allowed by
+    /// [`Range`]'s contract.
     pub fn ensure_invariants(self, text: RopeSlice) -> Self {
-        self.transform(|r| r.min_width_1(text).grapheme_aligned(text)).normalize()
+        self.transform(|r| r.grapheme_aligned(text)).normalize()
     }
 
     /// Transforms the selection into all of the left-side head positions,
@@ -1042,37 +1038,6 @@ mod test {
     }
 
     #[test]
-    fn test_min_width_1() {
-        let r = Rope::from_str("\r\nHi\r\n");
-        let s = r.slice(..);
-
-        // Zero-width.
-        assert_eq!(Range::new(0, 0).min_width_1(s), Range::new(0, 2));
-        assert_eq!(Range::new(1, 1).min_width_1(s), Range::new(1, 2));
-        assert_eq!(Range::new(2, 2).min_width_1(s), Range::new(2, 3));
-        assert_eq!(Range::new(3, 3).min_width_1(s), Range::new(3, 4));
-        assert_eq!(Range::new(4, 4).min_width_1(s), Range::new(4, 6));
-        assert_eq!(Range::new(5, 5).min_width_1(s), Range::new(5, 6));
-        assert_eq!(Range::new(6, 6).min_width_1(s), Range::new(6, 6));
-
-        // Forward.
-        assert_eq!(Range::new(0, 1).min_width_1(s), Range::new(0, 1));
-        assert_eq!(Range::new(1, 2).min_width_1(s), Range::new(1, 2));
-        assert_eq!(Range::new(2, 3).min_width_1(s), Range::new(2, 3));
-        assert_eq!(Range::new(3, 4).min_width_1(s), Range::new(3, 4));
-        assert_eq!(Range::new(4, 5).min_width_1(s), Range::new(4, 5));
-        assert_eq!(Range::new(5, 6).min_width_1(s), Range::new(5, 6));
-
-        // Reverse.
-        assert_eq!(Range::new(1, 0).min_width_1(s), Range::new(1, 0));
-        assert_eq!(Range::new(2, 1).min_width_1(s), Range::new(2, 1));
-        assert_eq!(Range::new(3, 2).min_width_1(s), Range::new(3, 2));
-        assert_eq!(Range::new(4, 3).min_width_1(s), Range::new(4, 3));
-        assert_eq!(Range::new(5, 4).min_width_1(s), Range::new(5, 4));
-        assert_eq!(Range::new(6, 5).min_width_1(s), Range::new(6, 5));
-    }
-
-    #[test]
     fn test_select_on_matches() {
         let r = Rope::from_str("Nobody expects the Spanish inquisition");
         let s = r.slice(..);
@@ -1241,6 +1206,43 @@ mod test {
         assert_eq!(Range::new(6, 3).put_cursor(s, 4, true), Range::new(6, 4));
         assert_eq!(Range::new(6, 3).put_cursor(s, 6, true), Range::new(4, 7));
         assert_eq!(Range::new(6, 3).put_cursor(s, 8, true), Range::new(4, 9));
+    }
+
+    #[test]
+    fn test_clamp_to() {
+        let sel =
+            Selection::new(smallvec![Range::new(0, 5), Range::new(8, 12), Range::new(20, 25)], 1);
+        let clamped = sel.clamp_to(10);
+        assert_eq!(clamped.ranges()[0], Range::new(0, 5));
+        assert_eq!(clamped.ranges()[1], Range::new(8, 10));
+        assert_eq!(clamped.ranges()[2], Range::new(10, 10));
+        // Primary index is preserved.
+        assert_eq!(clamped.primary_index(), 1);
+    }
+
+    #[test]
+    fn test_clamp_to_no_op_when_in_bounds() {
+        let sel = Selection::point(3).clamp_to(100);
+        assert_eq!(sel, Selection::point(3));
+    }
+
+    #[test]
+    fn test_clamp_to_zero() {
+        let sel = Selection::new(smallvec![Range::new(0, 5)], 0).clamp_to(0);
+        assert_eq!(sel.ranges()[0], Range::new(0, 0));
+    }
+
+    #[test]
+    fn test_ensure_invariants_preserves_zero_width_cursor() {
+        // Regression: `ensure_invariants` used to call `min_width_1` and
+        // widen zero-width cursors into 1-grapheme selections. The
+        // `Range` contract explicitly allows zero-width ranges (anchor
+        // and head "can be in any order, or even share the same
+        // position"), so `ensure_invariants` must preserve them.
+        let rope = Rope::from_str("hello");
+        let slice = rope.slice(..);
+        let sel = Selection::point(2).ensure_invariants(slice);
+        assert_eq!(sel.ranges()[0], Range::point(2));
     }
 
     #[test]
