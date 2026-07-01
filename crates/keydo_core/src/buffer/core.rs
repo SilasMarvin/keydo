@@ -2,6 +2,7 @@ use std::fs;
 use std::io;
 use std::io::Read;
 use std::ops::Range;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -53,6 +54,26 @@ pub enum BufferBuilderError {
     },
 
     #[snafu(display("Refusing to open binary file: {path:?}"))]
+    BinaryFile {
+        #[snafu(implicit)]
+        location: snafu::Location,
+        path: PathBuf,
+    },
+}
+
+#[derive(Debug, Snafu)]
+pub enum BufferRefreshError {
+    #[snafu(display("Error reading file: {path:?} - {source:?}"))]
+    #[snafu(context(suffix(Refresh)))]
+    ReadingFile {
+        #[snafu(implicit)]
+        location: snafu::Location,
+        source: std::io::Error,
+        path: PathBuf,
+    },
+
+    #[snafu(display("Refusing to refresh from binary file: {path:?}"))]
+    #[snafu(context(suffix(Refresh)))]
     BinaryFile {
         #[snafu(implicit)]
         location: snafu::Location,
@@ -198,11 +219,14 @@ impl<'a> BufferBuilder<'a, FileSource> {
         let max_bytes = self.source.max_bytes;
         let (exists, rope, encoding, has_bom) = match fs::File::open(&path) {
             Ok(mut file) => {
-                let (rope, info, truncated, binary) = match &mut file_load {
+                let (rope, info) = match &mut file_load {
                     FileLoad::Complete | FileLoad::Streaming { .. } => {
-                        let (rope, info) = from_reader(&mut file, None)
+                        let (rope, info, binary) = from_reader(&mut file, None)
                             .with_context(|_| ReadingFileSnafu { path: path.clone() })?;
-                        (rope, info, false, false)
+                        if binary {
+                            return BinaryFileSnafu { path: path.clone() }.fail();
+                        }
+                        (rope, info)
                     }
                     FileLoad::Partial { line_range, truncated } => {
                         let (rope, info, did_truncate, binary) =
@@ -212,11 +236,9 @@ impl<'a> BufferBuilder<'a, FileSource> {
                             return BinaryFileSnafu { path: path.clone() }.fail();
                         }
                         *truncated = did_truncate;
-                        (rope, info, did_truncate, binary)
+                        (rope, info)
                     }
                 };
-                let _ = truncated;
-                let _ = binary;
                 (true, rope, info.encoding, info.has_bom)
             }
             Err(e) => {
@@ -235,25 +257,7 @@ impl<'a> BufferBuilder<'a, FileSource> {
             None
         };
 
-        let language = self.loader.and_then(|loader| {
-            let language = loader
-                .language_for_filename(&path)
-                .or_else(|| loader.language_for_shebang(rope.slice(..)))?;
-
-            let syntax = match Syntax::new(rope.slice(..), language, loader) {
-                Ok(syntax) => Some(syntax),
-                Err(err) => {
-                    tracing::error!("{err:?}");
-                    None
-                }
-            };
-
-            Some(LanguageState {
-                language,
-                config: Arc::clone(loader.language(language).config()),
-                syntax,
-            })
-        });
+        let language = self.loader.and_then(|loader| resolve_language(loader, &rope, Some(&path)));
 
         let source = BufferSource::File { path, load: file_load };
 
@@ -280,21 +284,7 @@ impl<'a> BufferBuilder<'a, MemorySource> {
         let rope = self.source.rope;
         let line_ending = auto_detect_line_ending(&rope).unwrap_or(NATIVE_LINE_ENDING);
 
-        let language = self.loader.and_then(|loader| {
-            let language = loader.language_for_shebang(rope.slice(..))?;
-            let syntax = match Syntax::new(rope.slice(..), language, loader) {
-                Ok(syntax) => Some(syntax),
-                Err(err) => {
-                    tracing::error!("{err:?}");
-                    None
-                }
-            };
-            Some(LanguageState {
-                language,
-                config: Arc::clone(loader.language(language).config()),
-                syntax,
-            })
-        });
+        let language = self.loader.and_then(|loader| resolve_language(loader, &rope, None));
 
         let source = BufferSource::Memory { name };
 
@@ -336,26 +326,11 @@ impl Buffer {
         let line_ending = auto_detect_line_ending(&rope).unwrap_or(NATIVE_LINE_ENDING);
         let exists = matches!(source, BufferSource::File { .. });
         let language = loader.and_then(|loader| {
-            let language = match &source {
-                BufferSource::File { path, .. } => loader
-                    .language_for_filename(path)
-                    .or_else(|| loader.language_for_shebang(rope.slice(..)))?,
-                BufferSource::Memory { .. } => loader.language_for_shebang(rope.slice(..))?,
+            let path = match &source {
+                BufferSource::File { path, .. } => Some(path.as_path()),
+                BufferSource::Memory { .. } => None,
             };
-
-            let syntax = match Syntax::new(rope.slice(..), language, loader) {
-                Ok(syntax) => Some(syntax),
-                Err(err) => {
-                    tracing::error!("{err:?}");
-                    None
-                }
-            };
-
-            Some(LanguageState {
-                language,
-                config: Arc::clone(loader.language(language).config()),
-                syntax,
-            })
+            resolve_language(loader, &rope, path)
         });
 
         Buffer {
@@ -380,9 +355,76 @@ impl Buffer {
     pub fn has_tag(&self, tag: &'static str) -> bool {
         self.tags.contains(tag)
     }
+
+    /// Reload the buffer's contents from disk, replacing the in-memory rope
+    /// with the file's current contents. Memory buffers are a silent no-op.
+    /// A partial or streaming load is promoted to a complete load on success.
+    pub fn refresh_from_disk(&mut self, loader: &Loader) -> Result<(), BufferRefreshError> {
+        let path = match &self.source {
+            BufferSource::File { path, .. } => path.clone(),
+            BufferSource::Memory { .. } => return Ok(()),
+        };
+
+        let (exists, rope, encoding, has_bom) = match fs::File::open(&path) {
+            Ok(mut file) => {
+                let (rope, info, binary) = from_reader(&mut file, None)
+                    .with_context(|_| ReadingFileRefresh { path: path.clone() })?;
+                if binary {
+                    return BinaryFileRefresh { path: path.clone() }.fail();
+                }
+                (true, rope, info.encoding, info.has_bom)
+            }
+            Err(e) => {
+                if matches!(e.kind(), io::ErrorKind::NotFound) {
+                    (false, Rope::new(), encoding::UTF_8, false)
+                } else {
+                    return Err(e).with_context(|_| ReadingFileRefresh { path: path.clone() });
+                }
+            }
+        };
+
+        let line_ending = auto_detect_line_ending(&rope).unwrap_or(NATIVE_LINE_ENDING);
+        let last_saved_time = if exists {
+            fs::metadata(&path).ok().and_then(|meta| meta.modified().ok())
+        } else {
+            None
+        };
+        // An empty rope would render with the previous language (e.g. Rust),
+        // which is misleading.
+        let language = if exists { resolve_language(loader, &rope, Some(&path)) } else { None };
+
+        self.source = BufferSource::File { path, load: FileLoad::Complete };
+        self.rope = rope;
+        self.line_ending = line_ending;
+        self.exists = exists;
+        self.last_saved_time = last_saved_time;
+        self.encoding = encoding;
+        self.has_bom = has_bom;
+        self.language = language;
+
+        Ok(())
+    }
 }
 
 const BUF_SIZE: usize = 8192;
+
+/// Resolve the language for a buffer being loaded or refreshed.
+fn resolve_language(loader: &Loader, rope: &Rope, path: Option<&Path>) -> Option<LanguageState> {
+    let language = match path {
+        Some(p) => loader
+            .language_for_filename(p)
+            .or_else(|| loader.language_for_shebang(rope.slice(..)))?,
+        None => loader.language_for_shebang(rope.slice(..))?,
+    };
+    let syntax = match Syntax::new(rope.slice(..), language, loader) {
+        Ok(syntax) => Some(syntax),
+        Err(err) => {
+            tracing::error!("{err:?}");
+            None
+        }
+    };
+    Some(LanguageState { language, config: Arc::clone(loader.language(language).config()), syntax })
+}
 
 struct EncodingInfo {
     encoding: &'static encoding::Encoding,
@@ -424,13 +466,14 @@ fn read_and_detect_encoding<R: Read + ?Sized>(
 fn from_reader<R: Read + ?Sized>(
     reader: &mut R,
     encoding_override: Option<&'static encoding::Encoding>,
-) -> Result<(Rope, EncodingInfo), io::Error> {
+) -> Result<(Rope, EncodingInfo, bool), io::Error> {
     let mut buf = [0u8; BUF_SIZE];
     let mut buf_out = [0u8; BUF_SIZE];
     let mut builder = RopeBuilder::new();
 
     let (info, mut decoder, read) =
         read_and_detect_encoding(reader, encoding_override, &mut buf, None)?;
+    let binary = memchr(0, &buf[..read]).is_some();
     let mut slice = &buf[..read];
     let mut is_empty = read == 0;
 
@@ -470,7 +513,7 @@ fn from_reader<R: Read + ?Sized>(
         is_empty = read == 0;
     }
 
-    Ok((builder.finish(), info))
+    Ok((builder.finish(), info, binary))
 }
 
 /// Decodes a stream of bytes into UTF-8, returning only the requested line range.
@@ -619,9 +662,11 @@ mod tests {
 
     use super::Buffer;
     use super::BufferBuilderError;
+    use super::BufferRefreshError;
     use super::BufferSource;
     use super::FileLoad;
     use crate::buffer::store::BufferStore;
+    use crate::syntax::Loader;
 
     #[test]
     fn buffer_removed_after_last_handle_drop() {
@@ -716,6 +761,85 @@ mod tests {
         match err {
             Err(BufferBuilderError::BinaryFile { .. }) => {}
             _ => panic!("expected binary file error"),
+        }
+    }
+
+    #[test]
+    fn refresh_replaces_rope_with_disk_contents() {
+        let mut file = NamedTempFile::new().expect("temp file");
+        write!(file, "first\n").expect("write temp file");
+        let path = file.path().to_path_buf();
+
+        let mut buffer = Buffer::builder().from_file(path.clone()).build().expect("build buffer");
+        assert_eq!(buffer.rope.to_string(), "first\n");
+
+        write!(file, "second\n").expect("rewrite temp file");
+        buffer.refresh_from_disk(&Loader::default()).expect("refresh");
+        assert_eq!(buffer.rope.to_string(), "first\nsecond\n");
+        assert!(buffer.last_saved_time.is_some());
+    }
+
+    #[test]
+    fn refresh_promotes_partial_to_complete_load() {
+        let mut file = NamedTempFile::new().expect("temp file");
+        write!(file, "line0\nline1\nline2\nline3\n").expect("write temp file");
+        let path = file.path().to_path_buf();
+
+        let mut buffer = Buffer::builder()
+            .from_file(path.clone())
+            .with_line_range(1..2)
+            .build()
+            .expect("partial build");
+        assert_eq!(buffer.rope.to_string(), "line1\n");
+
+        buffer.refresh_from_disk(&Loader::default()).expect("refresh");
+        assert_eq!(buffer.rope.to_string(), "line0\nline1\nline2\nline3\n");
+        match buffer.source {
+            BufferSource::File { load: FileLoad::Complete, .. } => {}
+            _ => panic!("refresh should promote partial load to complete"),
+        }
+    }
+
+    #[test]
+    fn refresh_resets_to_empty_when_file_deleted() {
+        let file = NamedTempFile::new().expect("temp file");
+        let path = file.path().to_path_buf();
+        let mut buffer = Buffer::builder().from_file(path.clone()).build().expect("build buffer");
+        assert!(buffer.exists);
+
+        drop(file);
+        buffer.refresh_from_disk(&Loader::default()).expect("refresh");
+        assert_eq!(buffer.rope.to_string(), "");
+        assert!(!buffer.exists);
+        assert!(buffer.language.is_none());
+    }
+
+    #[test]
+    fn refresh_skips_memory_buffer() {
+        let mut buffer = Buffer::builder()
+            .from_rope("scratch", Rope::from_str("hello"))
+            .build()
+            .expect("memory build");
+
+        buffer
+            .refresh_from_disk(&Loader::default())
+            .expect("refresh of a memory buffer is a silent Ok");
+        assert_eq!(buffer.rope.to_string(), "hello");
+    }
+
+    #[test]
+    fn refresh_rejects_now_binary_file() {
+        let mut file = NamedTempFile::new().expect("temp file");
+        write!(file, "hello\n").expect("write temp file");
+        let path = file.path().to_path_buf();
+
+        let mut buffer = Buffer::builder().from_file(path.clone()).build().expect("build buffer");
+        assert_eq!(buffer.rope.to_string(), "hello\n");
+
+        file.write_all(b"\0world").expect("overwrite with binary");
+        match buffer.refresh_from_disk(&Loader::default()) {
+            Err(BufferRefreshError::BinaryFile { .. }) => {}
+            other => panic!("expected BinaryFile error, got {other:?}"),
         }
     }
 }

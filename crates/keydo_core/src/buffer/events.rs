@@ -24,3 +24,9 @@ pub struct SavedBuffer;
 impl KeydoEvent for SavedBuffer {
     type Payload = BufferId;
 }
+
+pub struct RefreshedBuffer;
+
+impl KeydoEvent for RefreshedBuffer {
+    type Payload = BufferId;
+}

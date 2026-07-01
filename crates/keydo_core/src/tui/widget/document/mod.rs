@@ -40,6 +40,7 @@ use crate::tui::widget::document::text_renderer::TextRenderer;
 pub mod builder;
 pub mod formatter;
 pub mod gutter;
+pub mod refresh;
 pub mod save;
 pub mod text_annotation;
 pub mod text_decorations;
@@ -107,6 +108,16 @@ impl Document {
         save::save_buffer(Arc::clone(&self.buffer), dispatch);
     }
 
+    /// Clamp every range's anchor and head to the buffer's char count and
+    /// re-establish the selection's grapheme-aligned, non-overlapping
+    /// invariant.
+    pub fn clamp_selection(&mut self) {
+        let guard = self.buffer.read();
+        let max = guard.rope.len_chars();
+        let slice = guard.rope.slice(..);
+        self.selection = std::mem::take(&mut self.selection).clamp_to(max).ensure_invariants(slice);
+    }
+
     pub fn cursor_position(
         &self,
         area: Rect,
@@ -161,6 +172,7 @@ impl Document {
         render_ctx: &RenderContext,
         cursor_style: Option<CursorStyle>,
     ) {
+        self.clamp_selection();
         let config = render_ctx.config();
         let theme = render_ctx.runtime().theme();
         let loader = render_ctx.runtime().syntax_loader();
@@ -780,9 +792,14 @@ impl Extensible for Document {
 
 #[cfg(test)]
 mod test {
+    use std::sync::Arc;
+
+    use parking_lot::RwLock;
     use ropey::Rope;
+    use smallvec::smallvec;
 
     use super::*;
+    use crate::buffer::core::Buffer;
 
     /// Anchor + vertical offset for a height-10 viewport, scrolloff 2,
     /// no soft wrap.
@@ -824,5 +841,100 @@ mod test {
         let doc = Rope::from("one\ntwo\nthree\n");
         assert_eq!(aligned(&doc, 2, ViewAlign::Center), (0, 0));
         assert_eq!(aligned(&doc, 2, ViewAlign::Bottom), (0, 0));
+    }
+
+    fn doc_with_buffer(text: &str, selection: Selection) -> Document {
+        let buffer = Buffer::builder()
+            .from_rope("clamp-test", Rope::from_str(text))
+            .build()
+            .expect("memory buffer build");
+        let buffer = Arc::new(RwLock::new(buffer));
+        let mut doc = Document::new(buffer);
+        doc.selection = selection;
+        doc
+    }
+
+    #[test]
+    fn clamp_selection_shrinks_selection_past_doc_end() {
+        let mut doc = doc_with_buffer("hello", Selection::point(50));
+        doc.clamp_selection();
+        assert_eq!(doc.selection.primary().head, 5);
+        assert_eq!(doc.selection.primary().anchor, 5);
+    }
+
+    #[test]
+    fn clamp_selection_no_op_when_in_bounds() {
+        let mut doc = doc_with_buffer(
+            "hello world",
+            Selection::new(smallvec![crate::selection::Range::new(2, 4)], 0),
+        );
+        doc.clamp_selection();
+        assert_eq!(doc.selection.primary().head, 4);
+        assert_eq!(doc.selection.primary().anchor, 2);
+    }
+
+    #[test]
+    fn clamp_selection_reflects_subsequent_buffer_shrink() {
+        // Simulate a refresh: shrink the buffer in place, then clamp.
+        let mut doc = doc_with_buffer("hello world", Selection::point(11));
+        doc.clamp_selection();
+        assert_eq!(doc.selection.primary().head, 11);
+
+        {
+            let mut guard = doc.buffer.write();
+            guard.rope = Rope::from_str("hi");
+        }
+        doc.clamp_selection();
+        assert_eq!(doc.selection.primary().head, 2);
+        assert_eq!(doc.selection.primary().anchor, 2);
+    }
+
+    #[test]
+    fn clamp_selection_handles_multi_range_selection() {
+        let ranges = smallvec![
+            crate::selection::Range::new(0, 2),
+            crate::selection::Range::new(8, 12),
+            crate::selection::Range::new(50, 60),
+        ];
+        let sel = Selection::new(ranges, 0);
+        let mut doc = doc_with_buffer("hello", sel);
+        doc.clamp_selection();
+        let clamped: Vec<_> = doc.selection.ranges().to_vec();
+        // Duplicate zero-width ranges at the clamped end collapse into one.
+        assert_eq!(clamped.len(), 2);
+        assert_eq!(clamped[0], crate::selection::Range::new(0, 2));
+        assert_eq!(clamped[1].head, 5);
+        assert_eq!(clamped[1].anchor, 5);
+    }
+
+    #[test]
+    fn clamp_selection_preserves_adjacent_ranges() {
+        // Non-zero-width ranges that share an edge do not overlap per
+        // `Range`'s contract and must be preserved by the clamp+normalize
+        // pipeline.
+        let ranges = smallvec![
+            crate::selection::Range::new(0, 1),
+            crate::selection::Range::new(2, 3),
+            crate::selection::Range::new(3, 4),
+        ];
+        let sel = Selection::new(ranges, 0);
+        let mut doc = doc_with_buffer("hello", sel);
+        doc.clamp_selection();
+        let clamped: Vec<_> = doc.selection.ranges().to_vec();
+        assert_eq!(clamped.len(), 3);
+        assert_eq!(clamped[0], crate::selection::Range::new(0, 1));
+        assert_eq!(clamped[1], crate::selection::Range::new(2, 3));
+        assert_eq!(clamped[2], crate::selection::Range::new(3, 4));
+    }
+
+    #[test]
+    fn clamp_selection_realigns_mid_grapheme_cursor() {
+        // A cursor clamped to a position inside a multi-codepoint grapheme
+        // must snap to the grapheme boundary via `ensure_invariants`.
+        // 'é' here is 'e' + U+0301 (combining acute), two chars / one grapheme.
+        let mut doc = doc_with_buffer("e\u{0301}!", Selection::point(1));
+        doc.clamp_selection();
+        let head = doc.selection.primary().head;
+        assert!(head == 0 || head == 2, "expected grapheme boundary, got {head}");
     }
 }

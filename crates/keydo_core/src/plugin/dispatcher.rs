@@ -261,6 +261,7 @@ pub(crate) mod tests {
                 _area: ratatui::layout::Rect,
                 _buf: &mut ratatui::buffer::Buffer,
                 _ctx: &widget::RenderContext,
+                _current: widget::CurrentWidgetRenderContext,
             ) {
             }
             fn as_any(&self) -> &dyn std::any::Any {
