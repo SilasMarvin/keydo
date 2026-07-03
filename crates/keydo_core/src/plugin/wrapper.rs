@@ -9,8 +9,8 @@ use ahash::HashMap;
 
 use crate::action::ActionId;
 use crate::action::PluginActionOutcome;
+use crate::context::ExecutionContext;
 use crate::plugin::PluginDispatchError;
-use crate::plugin::context::PluginExecutionContext;
 
 /// A trait-object-safe interface for the engine to hold plugins.
 pub trait RunnablePlugin: Send + Sync + 'static {
@@ -21,7 +21,7 @@ pub trait RunnablePlugin: Send + Sync + 'static {
         &mut self,
         event_type: TypeId,
         payload: &(dyn Any + Send + Sync),
-        ctx: &mut PluginExecutionContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> Result<(), PluginDispatchError>;
 
     /// The runner only ever calls this with an action id the wrapper owns.
@@ -29,7 +29,7 @@ pub trait RunnablePlugin: Send + Sync + 'static {
         &mut self,
         action_id: &ActionId,
         payload: &(dyn Any + Send + Sync),
-        ctx: &mut PluginExecutionContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> Result<PluginActionOutcome, PluginDispatchError>;
 }
 
@@ -44,7 +44,7 @@ pub struct PluginWrapper<P: crate::plugin::Plugin> {
                 dyn Fn(
                         &mut P,
                         &(dyn Any + Send + Sync),
-                        &mut PluginExecutionContext,
+                        &mut dyn ExecutionContext,
                     ) -> Result<(), PluginDispatchError>
                     + Send
                     + Sync,
@@ -59,7 +59,7 @@ pub struct PluginWrapper<P: crate::plugin::Plugin> {
                 dyn Fn(
                         &mut P,
                         &(dyn Any + Send + Sync),
-                        &mut PluginExecutionContext,
+                        &mut dyn ExecutionContext,
                     ) -> Result<PluginActionOutcome, PluginDispatchError>
                     + Send
                     + Sync,
@@ -77,7 +77,7 @@ impl<P: crate::plugin::Plugin> RunnablePlugin for PluginWrapper<P> {
         &mut self,
         event_type: TypeId,
         payload: &(dyn Any + Send + Sync),
-        ctx: &mut PluginExecutionContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> Result<(), PluginDispatchError> {
         if let Some(listeners) = self.listeners.get(&event_type) {
             for listener in listeners {
@@ -91,7 +91,7 @@ impl<P: crate::plugin::Plugin> RunnablePlugin for PluginWrapper<P> {
         &mut self,
         action_id: &ActionId,
         payload: &(dyn Any + Send + Sync),
-        ctx: &mut PluginExecutionContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> Result<PluginActionOutcome, PluginDispatchError> {
         let (_payload_type, handler) = self.action_handlers.get(action_id).unwrap_or_else(|| {
             unreachable!(

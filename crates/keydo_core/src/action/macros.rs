@@ -31,7 +31,7 @@ macro_rules! register_widget_action_in {
                             move |widget: &mut dyn $crate::tui::widget::Focusable,
                                   widget_id: $crate::tui::widget::WidgetId,
                                   payload: &(dyn ::std::any::Any + Send + Sync),
-                                  ctx: &mut $crate::tui::widget::InputContext<'_>| {
+                                  ctx: &mut dyn $crate::context::ExecutionContext| {
                                 let Some(payload) = payload.downcast_ref::<<$action as $crate::action::KeydoAction>::Params>() else {
                                     return Err($crate::action::__anyhow::anyhow!(
                                         "Action payload type mismatch for {}",
@@ -94,7 +94,7 @@ macro_rules! register_widget_action_in {
                             move |widget: &mut dyn $crate::tui::widget::Focusable,
                                   widget_id: $crate::tui::widget::WidgetId,
                                   payload: &(dyn ::std::any::Any + Send + Sync),
-                                  ctx: &mut $crate::tui::widget::InputContext<'_>| {
+                                  ctx: &mut dyn $crate::context::ExecutionContext| {
                                 let Some(payload) = payload.downcast_ref::<<$action as $crate::action::KeydoAction>::Params>() else {
                                     return Err($crate::action::__anyhow::anyhow!(
                                         "Action payload type mismatch for {}",

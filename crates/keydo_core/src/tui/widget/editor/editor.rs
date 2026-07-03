@@ -12,7 +12,6 @@ use crate::term::InputResult;
 use crate::term::TerminalInput;
 use crate::tui::widget::CurrentWidgetRenderContext;
 use crate::tui::widget::Focusable;
-use crate::tui::widget::InputContext;
 use crate::tui::widget::RenderContext;
 use crate::tui::widget::Renderable;
 use crate::tui::widget::cursor::Cursor;
@@ -25,7 +24,6 @@ use crate::tui::widget::editor::movement::EditorMovement;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
 use crate::tui::widget::editor::movement::EditorView;
 use crate::tui::widget::editor::movement::MovementOutcome;
-use crate::window::WindowOps;
 
 pub struct NoopEditorMovementFactory;
 
@@ -143,18 +141,22 @@ impl Focusable for Editor {
             view_position: self.document.state.view_position,
             doc_line_count: rope.len_lines(),
             line_number_offset: buffer_guard.line_number_offset(),
-            mode: ctx.snapshot().focused_widget.mode,
+            mode: ctx.window().focused_widget().mode,
         };
         let gutter_width = ctx.gutters().begin_frame(ctx, &width_ctx).total_width().min(area.width);
         let (_gutter_area, text_area) = split_gutter_area(area, gutter_width);
         let position = self.document.cursor_position(text_area, ctx.config())?;
-        let active = ctx.snapshot().focused_widget;
+        let active = ctx.window().focused_widget();
         let style = self.movement.cursor_style(&active.mode);
 
         Some(Cursor::new(position).style(style))
     }
 
-    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut InputContext) -> InputResult {
+    fn handle_input(
+        &mut self,
+        input: &TerminalInput,
+        ctx: &mut dyn ExecutionContext,
+    ) -> InputResult {
         // TODO: This is the wrong mode source for mouse input. Keys always
         // target the focused widget, but Window::handle_input routes mouse
         // events to the widget under the cursor after refocusing it, while

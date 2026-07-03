@@ -112,10 +112,10 @@ pub(crate) mod tests {
     use crate::action::PluginTarget;
     use crate::action::WidgetActionBinding;
     use crate::action::WidgetActionHandler;
+    use crate::context::ExecutionContext;
     use crate::plugin::Plugin;
     use crate::plugin::PluginDispatchError;
     use crate::plugin::PluginRegistry;
-    use crate::plugin::context::PluginExecutionContext;
     use crate::plugin::wrapper::RunnablePlugin;
     use crate::tui::widget;
 
@@ -134,7 +134,7 @@ pub(crate) mod tests {
             &mut self,
             _event_type: TypeId,
             _payload: &(dyn Any + Send + Sync),
-            _ctx: &mut PluginExecutionContext,
+            _ctx: &mut dyn ExecutionContext,
         ) -> Result<(), PluginDispatchError> {
             Ok(())
         }
@@ -143,7 +143,7 @@ pub(crate) mod tests {
             &mut self,
             _action_id: &ActionId,
             _payload: &(dyn Any + Send + Sync),
-            _ctx: &mut PluginExecutionContext,
+            _ctx: &mut dyn ExecutionContext,
         ) -> Result<PluginActionOutcome, PluginDispatchError> {
             Ok(PluginActionOutcome::Done)
         }
@@ -163,7 +163,7 @@ pub(crate) mod tests {
             &mut self,
             _event_type: TypeId,
             _payload: &(dyn Any + Send + Sync),
-            _ctx: &mut PluginExecutionContext,
+            _ctx: &mut dyn ExecutionContext,
         ) -> Result<(), PluginDispatchError> {
             Ok(())
         }
@@ -172,7 +172,7 @@ pub(crate) mod tests {
             &mut self,
             _action_id: &ActionId,
             _payload: &(dyn Any + Send + Sync),
-            _ctx: &mut PluginExecutionContext,
+            _ctx: &mut dyn ExecutionContext,
         ) -> Result<PluginActionOutcome, PluginDispatchError> {
             Ok(PluginActionOutcome::Done)
         }

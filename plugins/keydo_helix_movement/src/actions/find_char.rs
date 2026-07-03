@@ -27,7 +27,6 @@ use keydo_core::movement::Movement;
 use keydo_core::plugin::deps::crossterm::event::KeyCode;
 use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::Flow;
-use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::editor::Editor;
 
@@ -54,7 +53,7 @@ macro_rules! find_char_action {
                 _editor: &mut Editor,
                 _id: WidgetId,
                 _params: &(),
-                ctx: &mut InputContext<'_>,
+                ctx: &mut dyn keydo_core::context::ExecutionContext,
             ) -> WidgetActionResult<Editor> {
                 let count = count(ctx);
                 Ok(WidgetActionOutcome::claim(move |editor: &mut Editor, _ctx, chord| {

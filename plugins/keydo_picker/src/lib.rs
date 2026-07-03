@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
-use keydo_core::context::ExecutionContext;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
 use keydo_core::plugin::PluginResult;
@@ -28,13 +27,11 @@ use keydo_core::term::InputResult;
 use keydo_core::term::TerminalInput;
 use keydo_core::tui::widget::CurrentWidgetRenderContext;
 use keydo_core::tui::widget::Focusable;
-use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::RenderContext;
 use keydo_core::tui::widget::Renderable;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::input_line::InputLine;
-use keydo_core::window::WindowOps;
 use parking_lot::Mutex;
 use unicode_width::UnicodeWidthChar;
 use unicode_width::UnicodeWidthStr;
@@ -189,7 +186,7 @@ fn fit_cell(s: &str, max_width: usize, truncate: CellTruncate) -> String {
 
 pub trait PreviewWidget<T: PickerItem>: Renderable {
     fn update_selected_item(&mut self, item: Option<T>, query: &str);
-    fn apply_update(&mut self, _ctx: &mut InputContext) {}
+    fn apply_update(&mut self, _ctx: &mut dyn keydo_core::context::ExecutionContext) {}
 }
 
 pub enum PreviewSource<T: PickerItem> {
@@ -206,8 +203,9 @@ pub struct PickerConfig<T: PickerItem> {
     pub recreate_injector_on_query_change: bool,
 }
 
-pub type CancelCallback =
-    Box<dyn Fn(WidgetId, &mut InputContext<'_>) -> PluginResult + Send + Sync>;
+pub type CancelCallback = Box<
+    dyn Fn(WidgetId, &mut dyn keydo_core::context::ExecutionContext) -> PluginResult + Send + Sync,
+>;
 pub type QueryChangeCallback<T> = Arc<dyn Fn(&str, &PickerInjector<T>) + Send + Sync>;
 
 /// Push items into the picker from any thread.
@@ -300,7 +298,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         &mut self,
         widget_id: WidgetId,
         _: &(),
-        ctx: &mut InputContext<'_>,
+        ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) -> WidgetActionResult<Self> {
         if let Some(cb) = self.on_cancel.take() {
             cb(widget_id, ctx)?;
@@ -314,7 +312,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         &mut self,
         _: WidgetId,
         _: &(),
-        ctx: &mut InputContext<'_>,
+        ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) -> WidgetActionResult<Self> {
         let max = self.matcher.snapshot().matched_item_count();
         if max == 0 {
@@ -329,7 +327,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         &mut self,
         _: WidgetId,
         _: &(),
-        ctx: &mut InputContext<'_>,
+        ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) -> WidgetActionResult<Self> {
         if self.selected_index > 0 {
             self.selected_index -= 1;
@@ -338,7 +336,11 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         Ok(WidgetActionOutcome::Done)
     }
 
-    pub fn on_refresh(&mut self, _: &(), ctx: &mut InputContext<'_>) -> PluginResult {
+    pub fn on_refresh(
+        &mut self,
+        _: &(),
+        ctx: &mut dyn keydo_core::context::ExecutionContext,
+    ) -> PluginResult {
         self.refresh_pending.store(false, Ordering::Release);
         self.matcher.tick(0);
 
@@ -390,7 +392,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         }
     }
 
-    fn update_preview(&mut self, ctx: &mut InputContext<'_>) {
+    fn update_preview(&mut self, ctx: &mut dyn keydo_core::context::ExecutionContext) {
         let maybe_item = self.selected_item();
         let last_selected_item = self.last_selected_item.take();
 
@@ -556,7 +558,11 @@ impl<T: PickerItem, M: PickerMatcher<T>> Focusable for PickerWidget<M, T> {
         self.input.cursor(input_area, ctx)
     }
 
-    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut InputContext) -> InputResult {
+    fn handle_input(
+        &mut self,
+        input: &TerminalInput,
+        ctx: &mut dyn keydo_core::context::ExecutionContext,
+    ) -> InputResult {
         if let InputResult::Handled = self.input.handle_input(input, ctx) {
             self.update_query();
             self.selected_index = 0;

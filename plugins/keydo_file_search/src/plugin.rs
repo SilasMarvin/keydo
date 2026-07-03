@@ -5,13 +5,10 @@ use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
-use keydo_core::context::ExecutionContext;
 use keydo_core::keymap::LayerId;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
-use keydo_core::plugin::context::PluginExecutionContext;
-use keydo_core::window::WindowOps;
 use keydo_picker::ColumnSpec;
 use keydo_picker::PickerConfig;
 use keydo_picker::PickerInjector;
@@ -36,7 +33,11 @@ impl FileSearchPlugin {
         Self
     }
 
-    pub fn open(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginActionResult {
+    pub fn open(
+        &mut self,
+        _payload: &(),
+        ctx: &mut dyn keydo_core::context::ExecutionContext,
+    ) -> PluginActionResult {
         let mut command = std::process::Command::new("kdc");
         command.arg("--action");
         command.arg("keydo_file_search.show");
@@ -46,7 +47,11 @@ impl FileSearchPlugin {
         Ok(PluginActionOutcome::Done)
     }
 
-    pub fn show(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginActionResult {
+    pub fn show(
+        &mut self,
+        _payload: &(),
+        ctx: &mut dyn keydo_core::context::ExecutionContext,
+    ) -> PluginActionResult {
         let dispatch = ctx.dispatch().clone();
         let root = ctx.workspace().active_root().clone();
 

@@ -5,7 +5,6 @@ use std::sync::Arc;
 use ahash::AHashMap;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::store::BufferStore;
-use keydo_core::window::WindowSnapshot;
 use keydo_core::workspace::WorkspaceSnapshot;
 use keydo_loader::config::fallback_base_dir;
 
@@ -30,17 +29,19 @@ impl WorkspaceCache {
 
     pub fn snapshot_for_window(
         &mut self,
-        window_snapshot: &WindowSnapshot,
+        active_buffer_id: Option<BufferId>,
         buffers: &Arc<BufferStore>,
     ) -> WorkspaceSnapshot<'_> {
-        let active_root = window_snapshot
-            .active_buffer_id
+        let active_root: PathBuf = active_buffer_id
             .and_then(|buffer_id| buffers.get(buffer_id))
-            .and_then(|buffer| match &buffer.read().source {
-                keydo_core::buffer::core::BufferSource::File { path, .. } => {
-                    Some(self.root_for_path(path))
+            .and_then(|buffer| {
+                let source = &buffer.read().source;
+                match source {
+                    keydo_core::buffer::core::BufferSource::File { path, .. } => {
+                        Some(self.root_for_path(path.as_path()))
+                    }
+                    keydo_core::buffer::core::BufferSource::Memory { .. } => None,
                 }
-                keydo_core::buffer::core::BufferSource::Memory { .. } => None,
             })
             .unwrap_or_else(|| self.cwd.clone());
 

@@ -14,17 +14,12 @@ use tracing::warn;
 use crate::Tendril;
 use crate::action::ActionId;
 use crate::action::ActionInvocation;
-use crate::action::ActionRegistry;
 use crate::action::PluginTarget;
 use crate::action::WidgetActionIn;
-use crate::context::ExecutionContext;
-use crate::dispatch::DispatchBus;
+use crate::context::ExecutionContextInner;
 use crate::mode::Mode;
 use crate::mode::ModeId;
-use crate::server::ServerSnapshot;
 use crate::tui::widget::Renderable;
-use crate::window::WindowSnapshot;
-use crate::workspace::WorkspaceSnapshot;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LayerId(Tendril);
@@ -408,7 +403,7 @@ pub enum ParamsSource {
     Static(Arc<dyn std::any::Any + Send + Sync>),
     Dynamic(
         Arc<
-            dyn for<'a> Fn(&mut KeybindExecutionContext<'a>) -> Arc<dyn std::any::Any + Send + Sync>
+            dyn for<'a> Fn(&mut ExecutionContextInner<'a>) -> Arc<dyn std::any::Any + Send + Sync>
                 + Send
                 + Sync,
         >,
@@ -456,9 +451,7 @@ impl std::fmt::Display for PendingKeysSnapshot {
 #[derive(Clone)]
 pub enum BindingInvocation {
     Action(ActionInvocation),
-    Inline(
-        Arc<dyn for<'a> Fn(&mut KeybindExecutionContext<'a>) -> anyhow::Result<()> + Send + Sync>,
-    ),
+    Inline(Arc<dyn for<'a> Fn(&mut ExecutionContextInner<'a>) -> anyhow::Result<()> + Send + Sync>),
 }
 
 impl std::fmt::Debug for BindingInvocation {
@@ -485,115 +478,13 @@ impl std::fmt::Debug for ParamsSource {
 impl ParamsSource {
     pub fn evaluate<'a>(
         &self,
-        ctx: &mut KeybindExecutionContext<'a>,
+        ctx: &mut ExecutionContextInner<'a>,
     ) -> Arc<dyn std::any::Any + Send + Sync> {
         match self {
             Self::Unit => Arc::new(()),
             Self::Static(payload) => Arc::clone(payload),
             Self::Dynamic(f) => f(ctx),
         }
-    }
-}
-
-pub struct KeybindExecutionContext<'a> {
-    buffers: Arc<crate::buffer::store::BufferStore>,
-    config: Arc<crate::config::GlobalConfig>,
-    runtime: Arc<crate::runtime::GlobalRuntime>,
-    snapshot: WindowSnapshot,
-    dispatch: DispatchBus,
-    action_registry: &'a ActionRegistry,
-    window: &'a mut crate::window::Window,
-    server_snapshot: ServerSnapshot,
-    workspace_snapshot: WorkspaceSnapshot<'a>,
-    keymaps: Arc<KeymapRegistry>,
-}
-
-impl<'a> KeybindExecutionContext<'a> {
-    pub fn new(
-        window: &'a mut crate::window::Window,
-        buffers: Arc<crate::buffer::store::BufferStore>,
-        config: Arc<crate::config::GlobalConfig>,
-        runtime: Arc<crate::runtime::GlobalRuntime>,
-        dispatch: DispatchBus,
-        action_registry: &'a ActionRegistry,
-        server_snapshot: ServerSnapshot,
-        keymaps: Arc<KeymapRegistry>,
-        snapshot: WindowSnapshot,
-        workspace_snapshot: WorkspaceSnapshot<'a>,
-    ) -> Self {
-        Self {
-            buffers,
-            config,
-            runtime,
-            snapshot,
-            dispatch,
-            action_registry,
-            window,
-            server_snapshot,
-            workspace_snapshot,
-            keymaps,
-        }
-    }
-}
-
-impl ExecutionContext for KeybindExecutionContext<'_> {
-    type Ops<'a>
-        = crate::window::ImmediateWindowOps<'a>
-    where
-        Self: 'a;
-
-    fn buffers(&self) -> &Arc<crate::buffer::store::BufferStore> {
-        &self.buffers
-    }
-
-    fn config(&self) -> &Arc<crate::config::GlobalConfig> {
-        &self.config
-    }
-
-    fn runtime(&self) -> &Arc<crate::runtime::GlobalRuntime> {
-        &self.runtime
-    }
-
-    fn keymaps(&self) -> &Arc<KeymapRegistry> {
-        &self.keymaps
-    }
-
-    fn server(&self) -> &ServerSnapshot {
-        &self.server_snapshot
-    }
-
-    fn workspace(&self) -> &WorkspaceSnapshot<'_> {
-        &self.workspace_snapshot
-    }
-
-    fn refresh_snapshot(&mut self) {
-        // The pending-key context survives the refresh: it describes what
-        // fired this execution, not the window's current state.
-        let pending_keys = std::mem::take(&mut self.snapshot.pending_keys);
-        self.snapshot = WindowSnapshot::new(self.window, pending_keys);
-    }
-
-    fn window(&mut self) -> Self::Ops<'_> {
-        self.refresh_snapshot();
-        crate::window::ImmediateWindowOps::new(
-            self.window,
-            self.buffers.clone(),
-            self.config.as_ref(),
-            self.dispatch.clone(),
-            self.snapshot.pending_keys.clone(),
-        )
-    }
-
-    fn dispatch(&self) -> &DispatchBus {
-        &self.dispatch
-    }
-
-    fn action_registry(&self) -> &ActionRegistry {
-        self.action_registry
-    }
-
-    fn snapshot(&self) -> &WindowSnapshot {
-        &self.snapshot
     }
 }
 
@@ -729,7 +620,7 @@ impl<'a, M: Mode> KeyBindingBuilder<'a, M> {
         A: crate::action::KeydoAction,
         A::Params: Send + Sync + 'static,
         A::Target: PushBindingWithPayload<M, A>,
-        F: for<'ctx> Fn(&mut KeybindExecutionContext<'ctx>) -> P + Send + Sync + 'static,
+        F: for<'ctx> Fn(&mut ExecutionContextInner<'ctx>) -> P + Send + Sync + 'static,
         P: Into<A::Params>,
     {
         let payload = ParamsSource::Dynamic(Arc::new(move |ctx| {
@@ -745,7 +636,7 @@ impl<'a, M: Mode> KeyBindingBuilder<'a, M> {
 
     pub fn func<F>(self, f: F) -> KeyBindingFnBuilder<'a, M>
     where
-        F: for<'ctx> Fn(&mut KeybindExecutionContext<'ctx>) -> anyhow::Result<()>
+        F: for<'ctx> Fn(&mut ExecutionContextInner<'ctx>) -> anyhow::Result<()>
             + Send
             + Sync
             + 'static,
@@ -783,9 +674,8 @@ pub struct KeyBindingActionBuilderWithPayload<'a, M: Mode, A: crate::action::Key
 
 pub struct KeyBindingFnBuilder<'a, M: Mode> {
     layer: &'a mut KeymapLayer,
-    handler: Arc<
-        dyn for<'ctx> Fn(&mut KeybindExecutionContext<'ctx>) -> anyhow::Result<()> + Send + Sync,
-    >,
+    handler:
+        Arc<dyn for<'ctx> Fn(&mut ExecutionContextInner<'ctx>) -> anyhow::Result<()> + Send + Sync>,
     _marker: std::marker::PhantomData<M>,
 }
 

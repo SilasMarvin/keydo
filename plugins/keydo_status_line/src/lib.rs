@@ -3,11 +3,9 @@
 use std::sync::Arc;
 
 use keydo_core::buffer::core::BufferSource;
-use keydo_core::context::ExecutionContext;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
-use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::text::Line;
@@ -19,7 +17,6 @@ use keydo_core::tui::widget::RenderContext;
 use keydo_core::tui::widget::Renderable;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
-use keydo_core::window::WindowOps;
 
 /// The boxed render function backing a [`Segment`].
 type SegmentFn = Box<dyn Fn(&RenderContext<'_>) -> Option<Line<'static>> + Send + Sync>;
@@ -66,14 +63,14 @@ impl From<Line<'static>> for Segment {
 
 /// The focused widget's mode title (e.g. `Normal`).
 pub fn mode_text(ctx: &RenderContext<'_>) -> &'static str {
-    ctx.snapshot().focused_widget.mode.title()
+    ctx.window().focused_widget().mode.title()
 }
 
 /// The focused buffer's name: the path relative to the active workspace root
 /// (e.g. `src/main.rs`), or the buffer name for scratch buffers. `None` when
 /// there is no active buffer. The raw datum behind [`file_name`].
 pub fn file_name_text(ctx: &RenderContext<'_>) -> Option<String> {
-    let buffer_id = ctx.snapshot().active_buffer_id?;
+    let buffer_id = ctx.window().active_buffer_id()?;
     let buffer_arc = ctx.buffers().get(buffer_id)?;
     let buffer = buffer_arc.read();
     let name = match &buffer.source {
@@ -88,7 +85,7 @@ pub fn file_name_text(ctx: &RenderContext<'_>) -> Option<String> {
 
 /// The keys typed so far in a multi-key sequence, empty when idle
 pub fn pending_keys_text(ctx: &RenderContext<'_>) -> String {
-    ctx.snapshot().pending_keys.to_string()
+    ctx.window().pending_keys().to_string()
 }
 
 /// The builtin mode indicator (e.g. `Normal`), unstyled.
@@ -249,7 +246,7 @@ impl StatusLinePlugin {
     fn on_window_opened(
         &mut self,
         _window_id: &WindowId,
-        ctx: &mut PluginExecutionContext,
+        ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) -> PluginResult {
         // Freeze the configured layout into the shared copy on first use, then
         // hand every window a clone of that `Arc`.

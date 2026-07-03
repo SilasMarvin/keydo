@@ -27,6 +27,8 @@ use crate::buffer::events::UnfocusedBuffer;
 use crate::buffer::store::BufferHandle;
 use crate::buffer::store::BufferStore;
 use crate::config::GlobalConfig;
+use crate::context::ExecutionContext;
+use crate::context::ExecutionContextInner;
 use crate::dispatch::DispatchBus;
 use crate::dispatch::DispatchMessage;
 use crate::dispatch::DispatchSink;
@@ -52,15 +54,13 @@ use crate::tui::widget::FocusEntry;
 use crate::tui::widget::FocusEntryMut;
 use crate::tui::widget::FocusEntryRef;
 use crate::tui::widget::Focusable;
-use crate::tui::widget::InputContext;
 use crate::tui::widget::RenderContext;
 use crate::tui::widget::WidgetId;
 use crate::tui::widget::WidgetRenderInfo;
 use crate::tui::widget::editor::Editor;
 use crate::window::CursorRenderInfo;
 use crate::window::PrimaryCursor;
-use crate::window::WindowCommand;
-use crate::window::WindowSnapshot;
+use crate::window::WindowOp;
 use crate::window::listener::EventListenerError;
 use crate::window::listener::RunnableEventListener;
 use crate::workspace::WorkspaceSnapshot;
@@ -426,12 +426,13 @@ impl Window {
     ) -> Result<(), WindowEventDispatchError> {
         // Raw input dispatch has no pending-key machinery in reach; the
         // runner-built contexts carry the real state.
-        let snapshot = WindowSnapshot::new(self, crate::keymap::PendingKeysSnapshot::default());
-        let mut commands = Vec::new();
-        let mut ctx = InputContext::new(
+        let state = crate::window::WindowState::capture(
+            self,
+            crate::keymap::PendingKeysSnapshot::default(),
+        );
+        let mut ctx = ExecutionContextInner::new(
+            state,
             buffers.clone(),
-            snapshot,
-            &mut commands,
             Arc::clone(&config),
             runtime,
             dispatch.clone(),
@@ -449,62 +450,48 @@ impl Window {
             }
         }
 
-        if let Some(window_listeners) = self.listeners.get(&event.event_type) {
-            for (widget_id, _expected_type, listener) in window_listeners {
-                if let Some(docked_widget) = self.docked_widgets.get_mut(widget_id) {
-                    let widget = &mut docked_widget.widget;
-                    let widget_type = widget.widget_type_id();
-                    listener
-                        .handle_event(
-                            widget.as_any_mut(),
-                            widget_type,
-                            event.event_type,
-                            &*event.payload,
-                            &mut ctx,
-                        )
-                        .context(ListenerSnafu)?;
-                } else if let Some(floating_widget) = self.floating_widgets.get_mut(widget_id) {
-                    let widget = &mut floating_widget.widget;
-                    let widget_type = widget.widget_type_id();
-                    listener
-                        .handle_event(
-                            widget.as_any_mut(),
-                            widget_type,
-                            event.event_type,
-                            &*event.payload,
-                            &mut ctx,
-                        )
-                        .context(ListenerSnafu)?;
-                } else if self.main_widget_id() == *widget_id {
-                    let widget_type = self.main_widget_info().widget_type;
-                    listener
-                        .handle_event(
-                            self.main_widget.1.as_any_mut(),
-                            widget_type,
-                            event.event_type,
-                            &*event.payload,
-                            &mut ctx,
-                        )
-                        .context(ListenerSnafu)?;
-                }
+        let targets: Vec<(WidgetId, &Box<dyn RunnableEventListener>)> = self
+            .listeners
+            .get(&event.event_type)
+            .into_iter()
+            .flat_map(|listeners| listeners.iter().map(|(id, _, l)| (*id, l)))
+            .collect();
+        for (widget_id, listener) in targets {
+            if let Some(docked_widget) = self.docked_widgets.get_mut(&widget_id) {
+                let widget_type = docked_widget.widget.widget_type_id();
+                let any = docked_widget.widget.as_any_mut();
+                listener
+                    .handle_event(any, widget_type, event.event_type, &*event.payload, &mut ctx)
+                    .context(ListenerSnafu)?;
+            } else if let Some(floating_widget) = self.floating_widgets.get_mut(&widget_id) {
+                let widget_type = floating_widget.widget.widget_type_id();
+                let any = floating_widget.widget.as_any_mut();
+                listener
+                    .handle_event(any, widget_type, event.event_type, &*event.payload, &mut ctx)
+                    .context(ListenerSnafu)?;
+            } else if self.main_widget_id() == widget_id {
+                let widget_type = self.main_widget_info().widget_type;
+                let any = self.main_widget.1.as_any_mut();
+                listener
+                    .handle_event(any, widget_type, event.event_type, &*event.payload, &mut ctx)
+                    .context(ListenerSnafu)?;
             }
         }
 
-        self.apply_commands(&mut commands, buffers, config.as_ref(), dispatch)
-            .context(ApplyCommandsSnafu)
+        ctx.drain(self).context(ApplyCommandsSnafu)
     }
 
-    pub fn apply_commands(
+    pub fn apply_window_ops(
         &mut self,
-        commands: &mut Vec<WindowCommand>,
+        ops: Vec<WindowOp>,
         buffers: &Arc<BufferStore>,
         config: &GlobalConfig,
         dispatch: &DispatchBus,
     ) -> Result<(), WindowCommandError> {
         let mut error: Option<WindowCommandError> = None;
-        for command in commands.drain(..) {
-            match command {
-                WindowCommand::AddDockedRender { widget_id, widget, position, size, priority } => {
+        for op in ops {
+            match op {
+                WindowOp::AddDockedRender { widget_id, widget, position, size, priority } => {
                     self.add_docked_widget_with_id(
                         widget_id,
                         DockedEntry::Render(widget),
@@ -513,7 +500,7 @@ impl Window {
                         priority,
                     );
                 }
-                WindowCommand::AddDockedFocus { focus_id, widget, position, size, priority } => {
+                WindowOp::AddDockedFocus { focus_id, widget, position, size, priority } => {
                     self.add_docked_widget_with_id(
                         focus_id.widget_id(),
                         DockedEntry::Focus(widget),
@@ -522,23 +509,23 @@ impl Window {
                         priority,
                     );
                 }
-                WindowCommand::AddFloatingRender { widget_id, widget, z_index } => {
+                WindowOp::AddFloatingRender { widget_id, widget, z_index } => {
                     self.add_floating_widget_with_id(widget_id, widget.into(), z_index);
                 }
-                WindowCommand::AddFloatingFocus { focus_id, widget, z_index } => {
+                WindowOp::AddFloatingFocus { focus_id, widget, z_index } => {
                     self.add_floating_widget_with_id(focus_id.widget_id(), widget.into(), z_index);
                 }
-                WindowCommand::SetMain { focus_id, widget } => {
+                WindowOp::SetMain { focus_id, widget } => {
                     self.set_main_widget(focus_id, widget);
                 }
-                WindowCommand::RemoveWidget { widget_id } => {
+                WindowOp::RemoveWidget { widget_id } => {
                     self.remove_widget(widget_id);
                 }
-                WindowCommand::SetFocus { focus_id } => {
+                WindowOp::SetFocus { focus_id } => {
                     let _ = self.set_focus_existing(focus_id);
                 }
-                WindowCommand::PushMode { focus_id, widget_type, mode } => {
-                    if let Err(err) = self.push_mode_for(focus_id, widget_type, mode) {
+                WindowOp::PushMode { focus_id, mode, .. } => {
+                    if let Err(err) = self.push_mode_for(focus_id, mode) {
                         tracing::error!("Failed to push mode: {err:#}");
                         if error.is_none() {
                             error = Some(WindowCommandError::ModeTransition {
@@ -548,8 +535,8 @@ impl Window {
                         }
                     }
                 }
-                WindowCommand::SetMode { focus_id, widget_type, mode } => {
-                    if let Err(err) = self.set_mode_for(focus_id, widget_type, mode) {
+                WindowOp::SetMode { focus_id, mode, .. } => {
+                    if let Err(err) = self.set_mode_for(focus_id, mode) {
                         tracing::error!("Failed to set mode: {err:#}");
                         if error.is_none() {
                             error = Some(WindowCommandError::ModeTransition {
@@ -559,8 +546,8 @@ impl Window {
                         }
                     }
                 }
-                WindowCommand::PopMode { focus_id, widget_type } => {
-                    if let Err(err) = self.pop_mode_for(focus_id, widget_type) {
+                WindowOp::PopMode { focus_id, .. } => {
+                    if let Err(err) = self.pop_mode_for(focus_id) {
                         tracing::error!("Failed to pop mode: {err:#}");
                         if error.is_none() {
                             error = Some(WindowCommandError::ModeTransition {
@@ -570,24 +557,20 @@ impl Window {
                         }
                     }
                 }
-                WindowCommand::RegisterListener {
-                    event_type,
-                    widget_id,
-                    widget_type,
-                    listener,
-                } => {
+                WindowOp::RegisterListener { event_type, widget_id, widget_type, listener } => {
                     self.register_listener(event_type, widget_id, widget_type, listener);
                 }
-                WindowCommand::UnregisterListener { event_type, widget_id } => {
+                WindowOp::UnregisterListener { event_type, widget_id } => {
                     self.unregister_listener(event_type, widget_id);
                 }
-                WindowCommand::WithWidget { widget_id, f } => {
-                    match self.widget_any_mut(widget_id) {
-                        Some(any) => f(any),
-                        None => tracing::debug!(widget_id, "reach: target widget not found"),
+                WindowOp::WithWidget { widget_id, f } => {
+                    if let Some(any) = self.widget_any_mut(widget_id) {
+                        f(any);
+                    } else {
+                        tracing::debug!(widget_id, "reach: target widget not found");
                     }
                 }
-                WindowCommand::SetActiveBuffer { handle } => {
+                WindowOp::SetActiveBuffer { handle } => {
                     let buffer_id = handle.id();
                     let buffer = buffers.get_from_handle(&handle);
                     if let Err(err) = self.set_active_buffer(buffer, handle, dispatch, config) {
@@ -601,7 +584,7 @@ impl Window {
                         }
                     }
                 }
-                WindowCommand::SetActiveBufferWithSelection { handle, selection } => {
+                WindowOp::SetActiveBufferWithSelection { handle, selection } => {
                     let buffer_id = handle.id();
                     let buffer = buffers.get_from_handle(&handle);
                     if let Err(err) = self.set_active_buffer_with_selection(
@@ -697,7 +680,7 @@ impl Window {
     }
 
     /// Resolve a widget by id to its inner `&mut dyn Any`, across docked,
-    /// floating, and the main widget. Backs the `WithWidget` reach command.
+    /// floating, and the main widget
     pub(crate) fn widget_any_mut(&mut self, widget_id: WidgetId) -> Option<&mut dyn std::any::Any> {
         if let Some(docked) = self.docked_widgets.get_mut(&widget_id) {
             return Some(docked.widget.as_any_mut());
@@ -941,7 +924,7 @@ impl Window {
         handle: FocusHandle<W>,
         mode: ModeId,
     ) -> Result<(), WindowError> {
-        self.push_mode_for(handle.id(), handle.widget_type_id(), mode)
+        self.push_mode_for(handle.id(), mode)
     }
 
     pub fn set_mode<W: Focusable>(
@@ -949,14 +932,14 @@ impl Window {
         handle: FocusHandle<W>,
         mode: ModeId,
     ) -> Result<(), WindowError> {
-        self.set_mode_for(handle.id(), handle.widget_type_id(), mode)
+        self.set_mode_for(handle.id(), mode)
     }
 
     pub fn pop_mode<W: Focusable>(
         &mut self,
         handle: FocusHandle<W>,
     ) -> Result<Option<ModeId>, WindowError> {
-        self.pop_mode_for(handle.id(), handle.widget_type_id())
+        self.pop_mode_for(handle.id())
     }
 
     pub fn push_mode_typed<M: crate::mode::Mode>(
@@ -966,69 +949,36 @@ impl Window {
         self.push_mode(handle, ModeId::new(M::ID))
     }
 
-    fn push_mode_for(
-        &mut self,
-        focus_id: FocusId,
-        expected: TypeId,
-        mode: ModeId,
-    ) -> Result<(), WindowError> {
-        self.validate_mode_for_widget(mode, expected)?;
+    fn push_mode_for(&mut self, focus_id: FocusId, mode: ModeId) -> Result<(), WindowError> {
+        let Some(widget_type) = self.get_focus_entry(focus_id).map(|e| e.widget_type()) else {
+            return MissingFocusWidgetSnafu { widget_id: focus_id.widget_id() }.fail();
+        };
+        // Validated at enqueue time; we re-check here defensively in case the
+        // mode registry changed between push and drain.
+        self.validate_mode_for_widget(mode, widget_type)?;
         let Some(mut entry) = self.get_focus_entry_mut(focus_id) else {
             return MissingFocusWidgetSnafu { widget_id: focus_id.widget_id() }.fail();
         };
-        ensure!(
-            entry.widget_type() == expected,
-            WrongWidgetTypeSnafu {
-                widget_id: focus_id.widget_id(),
-                mode: "push_mode",
-                expected,
-                actual: entry.widget_type()
-            }
-        );
         entry.modes_mut().push(mode);
         Ok(())
     }
 
-    fn set_mode_for(
-        &mut self,
-        focus_id: FocusId,
-        expected: TypeId,
-        mode: ModeId,
-    ) -> Result<(), WindowError> {
-        self.validate_mode_for_widget(mode, expected)?;
+    fn set_mode_for(&mut self, focus_id: FocusId, mode: ModeId) -> Result<(), WindowError> {
+        let Some(widget_type) = self.get_focus_entry(focus_id).map(|e| e.widget_type()) else {
+            return MissingFocusWidgetSnafu { widget_id: focus_id.widget_id() }.fail();
+        };
+        self.validate_mode_for_widget(mode, widget_type)?;
         let Some(mut entry) = self.get_focus_entry_mut(focus_id) else {
             return MissingFocusWidgetSnafu { widget_id: focus_id.widget_id() }.fail();
         };
-        ensure!(
-            entry.widget_type() == expected,
-            WrongWidgetTypeSnafu {
-                widget_id: focus_id.widget_id(),
-                mode: "set_mode",
-                expected,
-                actual: entry.widget_type()
-            }
-        );
         entry.modes_mut().set(mode);
         Ok(())
     }
 
-    fn pop_mode_for(
-        &mut self,
-        focus_id: FocusId,
-        expected: TypeId,
-    ) -> Result<Option<ModeId>, WindowError> {
+    fn pop_mode_for(&mut self, focus_id: FocusId) -> Result<Option<ModeId>, WindowError> {
         let Some(mut entry) = self.get_focus_entry_mut(focus_id) else {
             return MissingFocusWidgetSnafu { widget_id: focus_id.widget_id() }.fail();
         };
-        ensure!(
-            entry.widget_type() == expected,
-            WrongWidgetTypeSnafu {
-                widget_id: focus_id.widget_id(),
-                mode: "pop_mode",
-                expected,
-                actual: entry.widget_type()
-            }
-        );
         Ok(entry.modes_mut().pop())
     }
 
@@ -1051,7 +1001,11 @@ impl Window {
         Ok(())
     }
 
-    pub fn handle_input(&mut self, input: &TerminalInput, ctx: &mut InputContext) -> InputResult {
+    pub fn handle_input(
+        &mut self,
+        input: &TerminalInput,
+        ctx: &mut dyn ExecutionContext,
+    ) -> InputResult {
         match input {
             TerminalInput::Key(_) | TerminalInput::Paste(_) => {
                 let focused_id = self.focus_current();
@@ -1140,26 +1094,25 @@ impl Window {
         }
 
         for (id, rect) in render_queue {
-            let Some(widget) = self.docked_widgets.get_mut(&id).map(|entry| &mut entry.widget)
-            else {
+            let Some(entry) = self.docked_widgets.get_mut(&id) else {
                 tracing::error!("Skipping render for widget {id:?}: widget not found");
                 continue;
             };
-            match widget {
-                DockedEntry::Render(entry) => {
+            match &mut entry.widget {
+                DockedEntry::Render(r) => {
                     let render_context = CurrentWidgetRenderContext::new(CurrentWidget::Render(
-                        WidgetRenderInfo::new(id, entry.widget_type),
+                        WidgetRenderInfo::new(id, r.widget_type),
                     ));
-                    entry.widget.render(rect, buffer, render_ctx, render_context);
+                    r.widget.render(rect, buffer, render_ctx, render_context);
                 }
-                DockedEntry::Focus(entry) => {
+                DockedEntry::Focus(f) => {
                     let widget_render_context =
                         CurrentWidgetRenderContext::new(CurrentWidget::Focus(ActiveWidget::new(
                             FocusId(id),
-                            entry.widget_type,
-                            entry.modes.current(),
+                            f.widget_type,
+                            f.modes.current(),
                         )));
-                    entry.widget.render(rect, buffer, render_ctx, widget_render_context);
+                    f.widget.render(rect, buffer, render_ctx, widget_render_context);
                 }
             }
             self.widget_rects.insert(id, rect);
@@ -1394,11 +1347,9 @@ mod tests {
             1,
             50,
         );
-        window
-            .widget_any_mut(docked_id)
-            .and_then(|any| any.downcast_mut::<Counter>())
-            .expect("docked widget resolves")
-            .hits += 1;
+        if let Some(any) = window.widget_any_mut(docked_id) {
+            any.downcast_mut::<Counter>().expect("docked widget resolves").hits += 1;
+        }
         assert_eq!(
             window.widget_any_mut(docked_id).unwrap().downcast_ref::<Counter>().unwrap().hits,
             1,

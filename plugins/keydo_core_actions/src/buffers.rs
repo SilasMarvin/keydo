@@ -10,7 +10,6 @@ use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::context::open_buffer_from_url_at;
-use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::plugin::deps::anyhow;
 use keydo_core::plugin::deps::anyhow::Context as _;
 use keydo_core::register_action;
@@ -80,7 +79,7 @@ register_action!(OpenFile, open_file);
 
 fn open_file(
     params: &ParsedActionParams<OpenFileArgs>,
-    ctx: &mut PluginExecutionContext,
+    ctx: &mut dyn keydo_core::context::ExecutionContext,
 ) -> PluginActionResult {
     let url = parse_open_url(&params.params)?;
     let (line, column) = match params.params.position {

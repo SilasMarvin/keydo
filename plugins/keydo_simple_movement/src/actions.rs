@@ -4,10 +4,8 @@ use keydo_core::action::ParsedActionParams;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
-use keydo_core::context::ExecutionContext;
 use keydo_core::movement::Movement;
 use keydo_core::register_widget_action_in;
-use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::editor::Editor;
 use serde::Deserialize;
@@ -44,7 +42,7 @@ pub fn move_line_down(
     editor: &mut Editor,
     _widget_id: WidgetId,
     payload: &ParsedActionParams<MoveLineDownPayload>,
-    ctx: &mut InputContext<'_>,
+    ctx: &mut dyn keydo_core::context::ExecutionContext,
 ) -> WidgetActionResult<Editor> {
     editor.move_line_down(payload.params.count, Movement::Move, &ctx.config().editor);
     Ok(WidgetActionOutcome::Done)
@@ -79,7 +77,7 @@ pub fn move_line_up(
     editor: &mut Editor,
     _widget_id: WidgetId,
     payload: &ParsedActionParams<MoveLineUpPayload>,
-    ctx: &mut InputContext<'_>,
+    ctx: &mut dyn keydo_core::context::ExecutionContext,
 ) -> WidgetActionResult<Editor> {
     editor.move_line_up(payload.params.count, Movement::Move, &ctx.config().editor);
     Ok(WidgetActionOutcome::Done)
@@ -114,7 +112,7 @@ pub fn move_char_left(
     editor: &mut Editor,
     _widget_id: WidgetId,
     payload: &ParsedActionParams<MoveCharPayload>,
-    _ctx: &mut InputContext<'_>,
+    _ctx: &mut dyn keydo_core::context::ExecutionContext,
 ) -> WidgetActionResult<Editor> {
     editor.move_char_left(payload.params.count, Movement::Move);
     Ok(WidgetActionOutcome::Done)
@@ -137,7 +135,7 @@ pub fn move_char_right(
     editor: &mut Editor,
     _widget_id: WidgetId,
     payload: &ParsedActionParams<MoveCharPayload>,
-    _ctx: &mut InputContext<'_>,
+    _ctx: &mut dyn keydo_core::context::ExecutionContext,
 ) -> WidgetActionResult<Editor> {
     editor.move_char_right(payload.params.count, Movement::Move);
     Ok(WidgetActionOutcome::Done)

@@ -1,7 +1,6 @@
 //! Cursor movement actions: chars, words, lines, paragraphs, pages, and
 //! gotos.
 
-use keydo_core::context::ExecutionContext;
 use keydo_core::movement::Movement;
 use keydo_core::tui::widget::document::ViewAlign;
 
@@ -194,7 +193,7 @@ editor_action!(
     "Go to File Start",
     "Move the cursor to the beginning of the file, or to line <count>.",
     "Movement",
-    |editor, ctx| match ctx.snapshot().pending_keys.count {
+    |editor, ctx| match ctx.window().pending_keys().count {
         Some(line) => editor.goto_line(line.get(), Movement::Move),
         None => editor.goto_file_start(Movement::Move),
     }
@@ -215,7 +214,7 @@ editor_action!(
     "Go to Line",
     "Move the cursor to line <count>, or to the last line without a count.",
     "Movement",
-    |editor, ctx| match ctx.snapshot().pending_keys.count {
+    |editor, ctx| match ctx.window().pending_keys().count {
         Some(line) => editor.goto_line(line.get(), Movement::Move),
         None => editor.goto_last_line(Movement::Move),
     }

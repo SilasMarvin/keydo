@@ -5,7 +5,6 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
-use keydo_core::context::ExecutionContext;
 use keydo_core::event::KeydoEvent;
 use keydo_core::notification::Notification;
 use keydo_core::notification::NotificationLevel;
@@ -13,7 +12,6 @@ use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
-use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::plugin::deps::ratatui::layout::Direction;
@@ -27,11 +25,9 @@ use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::plugin::deps::ratatui::widgets::Wrap;
 use keydo_core::tui::widget::CurrentWidgetRenderContext;
 use keydo_core::tui::widget::Floatable;
-use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::RenderContext;
 use keydo_core::tui::widget::Renderable;
 use keydo_core::window::WindowOpened;
-use keydo_core::window::WindowOps;
 
 const TOAST_WIDTH: u16 = 64;
 
@@ -68,7 +64,7 @@ impl ToastWidget {
     fn on_notification(
         &mut self,
         notification: &Notification,
-        ctx: &mut InputContext<'_>,
+        ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) -> PluginResult {
         self.prune_expired();
         let entry = ToastEntry {
@@ -84,7 +80,11 @@ impl ToastWidget {
         Ok(())
     }
 
-    fn on_refresh(&mut self, _payload: &(), ctx: &mut InputContext<'_>) -> PluginResult {
+    fn on_refresh(
+        &mut self,
+        _payload: &(),
+        ctx: &mut dyn keydo_core::context::ExecutionContext,
+    ) -> PluginResult {
         self.prune_expired();
         self.schedule_refresh(ctx);
         Ok(())
@@ -95,7 +95,7 @@ impl ToastWidget {
         self.notifications.retain(|entry| entry.expires_at > now);
     }
 
-    fn schedule_refresh(&mut self, ctx: &mut InputContext<'_>) {
+    fn schedule_refresh(&mut self, ctx: &mut dyn keydo_core::context::ExecutionContext) {
         let next_deadline = self.notifications.iter().map(|entry| entry.expires_at).min();
         let Some(next_deadline) = next_deadline else {
             return;
@@ -246,7 +246,7 @@ impl NotificationToastPlugin {
     fn on_window_opened(
         &mut self,
         _window_id: &keydo_core::window::WindowId,
-        ctx: &mut PluginExecutionContext,
+        ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) -> PluginResult {
         let max_visible = self.max_visible;
         let widget = ToastWidget::new(self.duration, max_visible);

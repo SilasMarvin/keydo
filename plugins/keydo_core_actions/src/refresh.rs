@@ -5,11 +5,8 @@ use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
-use keydo_core::context::ExecutionContext;
-use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::register_action;
 use keydo_core::register_widget_action_in;
-use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::document;
 use keydo_core::tui::widget::editor::Editor;
@@ -48,13 +45,16 @@ fn refresh_buffer(
     editor: &mut Editor,
     _widget_id: WidgetId,
     _payload: &(),
-    ctx: &mut InputContext<'_>,
+    ctx: &mut dyn keydo_core::context::ExecutionContext,
 ) -> WidgetActionResult<Editor> {
     document::refresh::refresh_buffer(&editor.document.buffer, ctx.runtime(), ctx.dispatch());
     Ok(WidgetActionOutcome::Done)
 }
 
-fn refresh_all(_payload: &(), ctx: &mut PluginExecutionContext) -> PluginActionResult {
+fn refresh_all(
+    _payload: &(),
+    ctx: &mut dyn keydo_core::context::ExecutionContext,
+) -> PluginActionResult {
     let dispatch = ctx.dispatch();
     let runtime = ctx.runtime();
     for buffer in ctx.buffers().values() {

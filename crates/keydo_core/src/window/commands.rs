@@ -1,5 +1,4 @@
 use std::any::Any;
-use std::any::TypeId;
 
 use crate::buffer::store::BufferHandle;
 use crate::mode::ModeId;
@@ -13,7 +12,11 @@ use crate::tui::widget::WidgetId;
 use crate::window::FocusId;
 use crate::window::listener::RunnableEventListener;
 
-pub enum WindowCommand {
+/// A type-erased, write-only reach closure: see [`WindowOp::WithWidget`].
+pub type ReachFn = Box<dyn FnOnce(&mut dyn Any) + Send>;
+
+/// Runtime-private queued mutation. Drained by [`Window::drain`].
+pub enum WindowOp {
     AddDockedRender {
         widget_id: WidgetId,
         widget: RenderEntry,
@@ -50,26 +53,23 @@ pub enum WindowCommand {
     },
     PushMode {
         focus_id: FocusId,
-        widget_type: TypeId,
         mode: ModeId,
     },
     SetMode {
         focus_id: FocusId,
-        widget_type: TypeId,
         mode: ModeId,
     },
     PopMode {
         focus_id: FocusId,
-        widget_type: TypeId,
     },
     RegisterListener {
-        event_type: TypeId,
+        event_type: std::any::TypeId,
         widget_id: WidgetId,
-        widget_type: TypeId,
+        widget_type: std::any::TypeId,
         listener: Box<dyn RunnableEventListener>,
     },
     UnregisterListener {
-        event_type: TypeId,
+        event_type: std::any::TypeId,
         widget_id: WidgetId,
     },
     SetActiveBuffer {
@@ -88,6 +88,3 @@ pub enum WindowCommand {
         f: ReachFn,
     },
 }
-
-/// A type-erased, write-only reach closure: see [`WindowCommand::WithWidget`].
-pub type ReachFn = Box<dyn FnOnce(&mut dyn Any) + Send>;

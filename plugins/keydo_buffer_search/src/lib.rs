@@ -24,7 +24,6 @@ use keydo_core::action::KeydoAction;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
-use keydo_core::context::ExecutionContext;
 use keydo_core::extensions::Extensible;
 use keydo_core::input::TextInputConfig;
 use keydo_core::input::TextInputMapper;
@@ -47,7 +46,6 @@ use keydo_core::term::TerminalInput;
 use keydo_core::tui::widget::CurrentWidgetRenderContext;
 use keydo_core::tui::widget::DockPosition;
 use keydo_core::tui::widget::Focusable;
-use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::RenderContext;
 use keydo_core::tui::widget::Renderable;
 use keydo_core::tui::widget::WidgetId;
@@ -56,7 +54,6 @@ use keydo_core::tui::widget::document::ViewPosition;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::tui::widget::input_line::InputLine;
 use keydo_core::window::FocusHandle;
-use keydo_core::window::WindowOps;
 use keydo_helix_movement::EditorNormal;
 use keydo_helix_movement::EditorSelect;
 
@@ -177,7 +174,7 @@ impl SearchPrompt {
     /// the editor's selection. Called on every keystroke. The match/transform
     /// always runs against the *original* selection, so the preview is stable
     /// as the pattern grows.
-    fn run(&mut self, ctx: &mut InputContext) {
+    fn run(&mut self, ctx: &mut dyn keydo_core::context::ExecutionContext) {
         let pattern = self.input.text();
         if pattern.is_empty() {
             self.status = PromptStatus::Empty;
@@ -257,7 +254,7 @@ impl SearchPrompt {
         }
     }
 
-    fn restore_origin(&self, ctx: &mut InputContext) {
+    fn restore_origin(&self, ctx: &mut dyn keydo_core::context::ExecutionContext) {
         let selection = self.origin_selection.clone();
         ctx.window().with_focus(self.editor, move |e| e.document.selection = selection);
     }
@@ -276,7 +273,7 @@ impl SearchPrompt {
         &mut self,
         widget_id: WidgetId,
         _payload: &(),
-        ctx: &mut InputContext<'_>,
+        ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) -> WidgetActionResult<Self> {
         // Only navigation writes the search register; transforms don't.
         if let PromptMode::Search(direction) = self.mode {
@@ -295,7 +292,7 @@ impl SearchPrompt {
         &mut self,
         widget_id: WidgetId,
         _payload: &(),
-        ctx: &mut InputContext<'_>,
+        ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) -> WidgetActionResult<Self> {
         let selection = self.origin_selection.clone();
         let view = self.origin_view;
@@ -348,7 +345,11 @@ impl Focusable for SearchPrompt {
         self.input.cursor(area, ctx)
     }
 
-    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut InputContext) -> InputResult {
+    fn handle_input(
+        &mut self,
+        input: &TerminalInput,
+        ctx: &mut dyn keydo_core::context::ExecutionContext,
+    ) -> InputResult {
         let res = self.input.handle_input(input, ctx);
         if res == InputResult::Handled {
             self.run(ctx);
@@ -363,10 +364,10 @@ impl Focusable for SearchPrompt {
 
 fn open(
     editor: &mut Editor,
-    ctx: &mut InputContext,
+    ctx: &mut dyn keydo_core::context::ExecutionContext,
     mode: PromptMode,
 ) -> WidgetActionResult<Editor> {
-    let Some(active) = ctx.snapshot().focused_widget.typed::<Editor>() else {
+    let Some(active) = ctx.window().focused_widget().typed::<Editor>() else {
         return Ok(WidgetActionOutcome::Done);
     };
     let editor_handle = active.handle;
@@ -490,7 +491,7 @@ macro_rules! editor_handler {
             $ed: &mut Editor,
             _id: WidgetId,
             _payload: &(),
-            $ctx: &mut InputContext<'_>,
+            $ctx: &mut dyn keydo_core::context::ExecutionContext,
         ) -> WidgetActionResult<Editor> {
             $body
         }

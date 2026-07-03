@@ -14,7 +14,6 @@ use crate::term::InputResult;
 use crate::term::TerminalInput;
 use crate::tui::widget::CurrentWidgetRenderContext;
 use crate::tui::widget::Focusable;
-use crate::tui::widget::InputContext;
 use crate::tui::widget::RenderContext;
 use crate::tui::widget::Renderable;
 use crate::tui::widget::cursor::Cursor;
@@ -207,7 +206,11 @@ impl Focusable for InputLine {
         self.cursor_position(inner)
     }
 
-    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut InputContext) -> InputResult {
+    fn handle_input(
+        &mut self,
+        input: &TerminalInput,
+        ctx: &mut dyn ExecutionContext,
+    ) -> InputResult {
         if let Some(intent) = self.mapper.map(input) {
             if self.text.apply_intent(&intent, (&ctx.config().editor).into()) {
                 return InputResult::Handled;

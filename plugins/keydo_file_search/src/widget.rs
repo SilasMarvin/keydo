@@ -5,9 +5,6 @@ use clap::ValueEnum;
 use keydo_core::action::ParsedActionParams;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
-use keydo_core::context::ExecutionContext;
-use keydo_core::tui::widget::InputContext;
-use keydo_core::window::WindowOps;
 use keydo_picker::NucleoMatcher;
 use keydo_picker::PickerItem;
 use keydo_picker::PickerRow;
@@ -71,7 +68,7 @@ pub fn open_selected(
     picker_widget: &mut FileSearchPickerWidget,
     widget_id: WidgetId,
     payload: &ParsedActionParams<OpenFileSearchSelectionArgs>,
-    ctx: &mut InputContext<'_>,
+    ctx: &mut dyn keydo_core::context::ExecutionContext,
 ) -> WidgetActionResult<FileSearchPickerWidget> {
     let origin_window_id = ctx.window().origin().window_id;
 

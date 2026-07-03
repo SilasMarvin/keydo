@@ -16,26 +16,24 @@ use keydo_core::buffer::events::OpenedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::buffer::store::BufferStore;
 use keydo_core::config::GlobalConfig;
+use keydo_core::context::ExecutionContextInner;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::dispatch::DispatchMessage;
 use keydo_core::dispatch::DispatchSink;
 use keydo_core::event::Event;
 use keydo_core::keymap::BindingInvocation;
 use keydo_core::keymap::KeyChord;
-use keydo_core::keymap::KeybindExecutionContext;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::keymap::PendingKeysSnapshot;
 use keydo_core::mode::ModeId;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::PluginDispatchError;
-use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::server::ServerAction;
 use keydo_core::server::ServerSnapshot;
 use keydo_core::term::TerminalEvent;
 use keydo_core::tui::widget::Flow;
-use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::KeyClaim;
 use keydo_core::tui::widget::RenderContext;
 use keydo_core::tui::widget::WidgetId;
@@ -46,7 +44,6 @@ use keydo_core::window::WindowCommandError;
 use keydo_core::window::WindowEventDispatchError;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
-use keydo_core::window::WindowSnapshot;
 use keydo_server_common::BufferCellUpdate;
 use keydo_server_common::ClientEvent;
 use keydo_server_common::KeydoClientClient;
@@ -607,22 +604,27 @@ impl ServerRunner {
             BindingInvocation::Inline(handler) => {
                 let window_state =
                     self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
-                let snapshot = WindowSnapshot::new(&window_state.window, pending_keys);
-                let workspace_snapshot =
-                    self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
-                let mut keybind_ctx = KeybindExecutionContext::new(
-                    &mut window_state.window,
+                let workspace_snapshot = self
+                    .workspace_cache
+                    .snapshot_for_window(window_state.window.active_buffer_id, &self.buffers);
+                let state =
+                    keydo_core::window::WindowState::capture(&window_state.window, pending_keys);
+                let mut keybind_ctx = ExecutionContextInner::new(
+                    state,
                     Arc::clone(&self.buffers),
                     Arc::clone(&self.config),
                     Arc::clone(&self.runtime),
                     dispatch.clone(),
                     self.actions.as_ref(),
                     self.server_snapshot.clone(),
-                    Arc::clone(&self.keymaps),
-                    snapshot,
                     workspace_snapshot,
+                    Arc::clone(&self.keymaps),
                 );
-                handler(&mut keybind_ctx).context(InlineKeybindingSnafu)
+                let result = handler(&mut keybind_ctx).context(InlineKeybindingSnafu);
+                if result.is_ok() {
+                    keybind_ctx.drain(&mut window_state.window).context(WindowCommandsSnafu)?;
+                }
+                result
             }
         }
     }
@@ -637,45 +639,54 @@ impl ServerRunner {
         let window_state =
             self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
 
-        let plugin_snapshot =
-            WindowSnapshot::new(&window_state.window, window_state.pending_keys.snapshot());
-        let plugin_workspace_snapshot =
-            self.workspace_cache.snapshot_for_window(&plugin_snapshot, &self.buffers);
-        let mut plugin_ctx = PluginExecutionContext::new(
-            &mut window_state.window,
+        let plugin_workspace_snapshot = self
+            .workspace_cache
+            .snapshot_for_window(window_state.window.active_buffer_id, &self.buffers);
+        let plugin_state = keydo_core::window::WindowState::capture(
+            &window_state.window,
+            window_state.pending_keys.snapshot(),
+        );
+        let mut plugin_ctx = ExecutionContextInner::new(
+            plugin_state,
             Arc::clone(&self.buffers),
             Arc::clone(&self.config),
             Arc::clone(&self.runtime),
             dispatch.clone(),
             self.actions.as_ref(),
-            Arc::clone(&self.keymaps),
             self.server_snapshot.clone(),
-            plugin_snapshot,
             plugin_workspace_snapshot,
+            Arc::clone(&self.keymaps),
         );
-        for plugin in self.plugins.plugins_mut().iter_mut() {
-            if let Err(err) =
-                plugin.handle_event(event.event_type, &*event.payload, &mut plugin_ctx)
-            {
-                match err {
-                    PluginDispatchError::EventHandlerFailed { source, .. } => {
-                        return Err(RunnerError::PluginEvent { source, location: location!() });
-                    }
-                    _ => {
-                        tracing::error!("Plugin event dispatch failed: {err}");
-                        return Err(RunnerError::PluginDispatch {
-                            source: err,
-                            location: location!(),
-                        });
+        let plugin_event_result: Result<(), _> = (|| {
+            for plugin in self.plugins.plugins_mut().iter_mut() {
+                if let Err(err) =
+                    plugin.handle_event(event.event_type, &*event.payload, &mut plugin_ctx)
+                {
+                    match err {
+                        PluginDispatchError::EventHandlerFailed { source, .. } => {
+                            return Err(RunnerError::PluginEvent { source, location: location!() });
+                        }
+                        _ => {
+                            tracing::error!("Plugin event dispatch failed: {err}");
+                            return Err(RunnerError::PluginDispatch {
+                                source: err,
+                                location: location!(),
+                            });
+                        }
                     }
                 }
             }
+            Ok(())
+        })();
+        // Drain queued ops from plugin event handlers.
+        if let Err(err) = plugin_ctx.drain(&mut window_state.window) {
+            tracing::error!("Plugin event drain failed: {err:#}");
         }
+        plugin_event_result?;
 
-        let widget_snapshot =
-            WindowSnapshot::new(&window_state.window, window_state.pending_keys.snapshot());
-        let widget_workspace_snapshot =
-            self.workspace_cache.snapshot_for_window(&widget_snapshot, &self.buffers);
+        let widget_workspace_snapshot = self
+            .workspace_cache
+            .snapshot_for_window(window_state.window.active_buffer_id, &self.buffers);
         window_state
             .window
             .dispatch_widget_event(
@@ -733,22 +744,28 @@ impl ServerRunner {
             self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
 
         let payload = {
-            let snapshot = WindowSnapshot::new(&window_state.window, pending_keys.clone());
-            let workspace_snapshot =
-                self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
-            let mut keybind_ctx = KeybindExecutionContext::new(
-                &mut window_state.window,
+            let workspace_snapshot = self
+                .workspace_cache
+                .snapshot_for_window(window_state.window.active_buffer_id, &self.buffers);
+            let state = keydo_core::window::WindowState::capture(
+                &window_state.window,
+                pending_keys.clone(),
+            );
+            let mut keybind_ctx = ExecutionContextInner::new(
+                state,
                 self.buffers.clone(),
                 Arc::clone(&self.config),
                 Arc::clone(&self.runtime),
                 dispatch.clone(),
                 self.actions.as_ref(),
                 self.server_snapshot.clone(),
-                Arc::clone(&self.keymaps),
-                snapshot,
                 workspace_snapshot,
+                Arc::clone(&self.keymaps),
             );
-            invocation.params.evaluate(&mut keybind_ctx)
+            let outcome = invocation.params.evaluate(&mut keybind_ctx);
+            // Drain any ops queued during param evaluation.
+            keybind_ctx.drain(&mut window_state.window).ok();
+            outcome
         };
 
         ensure!(
@@ -762,21 +779,22 @@ impl ServerRunner {
 
         match &registered.kind {
             keydo_core::action::ActionKind::Plugin { .. } => {
-                let snapshot = WindowSnapshot::new(&window_state.window, pending_keys);
-                let workspace_snapshot =
-                    self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
+                let workspace_snapshot = self
+                    .workspace_cache
+                    .snapshot_for_window(window_state.window.active_buffer_id, &self.buffers);
+                let action_state =
+                    keydo_core::window::WindowState::capture(&window_state.window, pending_keys);
 
-                let mut plugin_ctx = PluginExecutionContext::new(
-                    &mut window_state.window,
+                let mut plugin_ctx = ExecutionContextInner::new(
+                    action_state,
                     self.buffers.clone(),
                     Arc::clone(&self.config),
                     Arc::clone(&self.runtime),
                     dispatch.clone(),
                     self.actions.as_ref(),
-                    Arc::clone(&self.keymaps),
                     self.server_snapshot.clone(),
-                    snapshot,
                     workspace_snapshot,
+                    Arc::clone(&self.keymaps),
                 );
 
                 let plugin =
@@ -788,7 +806,7 @@ impl ServerRunner {
                         }
                     })?;
 
-                plugin
+                let handle_result = plugin
                     .handle_action(&invocation.action, payload.as_ref(), &mut plugin_ctx)
                     .map_err(|err| match err {
                         PluginDispatchError::ActionHandlerFailed { source, .. } => {
@@ -802,7 +820,10 @@ impl ServerRunner {
                             tracing::error!("Plugin action dispatch failed: {err}");
                             RunnerError::PluginDispatch { source: err, location: location!() }
                         }
-                    })?;
+                    });
+                // Drain queued ops.
+                plugin_ctx.drain(&mut window_state.window).ok();
+                handle_result?;
 
                 Ok(())
             }
@@ -824,14 +845,14 @@ impl ServerRunner {
                     }
                 );
 
-                let snapshot = WindowSnapshot::new(&window_state.window, pending_keys);
-                let mut commands = Vec::new();
-                let workspace_snapshot =
-                    self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
-                let mut widget_ctx = InputContext::new(
+                let workspace_snapshot = self
+                    .workspace_cache
+                    .snapshot_for_window(window_state.window.active_buffer_id, &self.buffers);
+                let widget_state =
+                    keydo_core::window::WindowState::capture(&window_state.window, pending_keys);
+                let mut widget_ctx = ExecutionContextInner::new(
+                    widget_state,
                     self.buffers.clone(),
-                    snapshot,
-                    &mut commands,
                     Arc::clone(&self.config),
                     Arc::clone(&self.runtime),
                     dispatch.clone(),
@@ -848,18 +869,18 @@ impl ServerRunner {
                     },
                 )?;
 
-                let outcome = (handler)(
-                    entry.widget_mut(),
-                    target.id.widget_id(),
-                    payload.as_ref(),
-                    &mut widget_ctx,
-                )
+                let outcome = {
+                    let widget = entry.widget_mut();
+                    (handler)(
+                        &mut *widget,
+                        target.id.widget_id(),
+                        payload.as_ref(),
+                        &mut widget_ctx,
+                    )
+                }
                 .context(WidgetActionSnafu { action: invocation.action })?;
 
-                window_state
-                    .window
-                    .apply_commands(&mut commands, &self.buffers, self.config.as_ref(), dispatch)
-                    .context(WindowCommandsSnafu)?;
+                widget_ctx.drain(&mut window_state.window).context(WindowCommandsSnafu)?;
 
                 Self::apply_action_outcome(window_state, outcome);
 
@@ -891,14 +912,16 @@ impl ServerRunner {
         let Some(mut claim) = window_state.active_claim.take() else { return Ok(()) };
 
         let target = window_state.window.focused_widget();
-        let snapshot =
-            WindowSnapshot::new(&window_state.window, window_state.pending_keys.snapshot());
-        let mut commands = Vec::new();
-        let workspace_snapshot = self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
-        let mut ctx = InputContext::new(
+        let workspace_snapshot = self
+            .workspace_cache
+            .snapshot_for_window(window_state.window.active_buffer_id, &self.buffers);
+        let claim_state = keydo_core::window::WindowState::capture(
+            &window_state.window,
+            window_state.pending_keys.snapshot(),
+        );
+        let mut ctx = ExecutionContextInner::new(
+            claim_state,
             self.buffers.clone(),
-            snapshot,
-            &mut commands,
             Arc::clone(&self.config),
             Arc::clone(&self.runtime),
             dispatch.clone(),
@@ -917,12 +940,12 @@ impl ServerRunner {
             return Ok(());
         };
 
-        let flow = claim(entry.widget_mut(), target.id.widget_id(), &mut ctx, chord);
+        let flow = {
+            let widget = entry.widget_mut();
+            claim(&mut *widget, target.id.widget_id(), &mut ctx, chord)
+        };
 
-        window_state
-            .window
-            .apply_commands(&mut commands, &self.buffers, self.config.as_ref(), dispatch)
-            .context(WindowCommandsSnafu)?;
+        ctx.drain(&mut window_state.window).context(WindowCommandsSnafu)?;
 
         if flow == Flow::Continue {
             window_state.active_claim = Some(claim);
@@ -959,12 +982,16 @@ impl ServerRunner {
         };
         let mut buffer = ratatui::buffer::Buffer::empty(area);
 
-        let snapshot =
-            WindowSnapshot::new(&window_state.window, window_state.pending_keys.snapshot());
-        let workspace = self.workspace_cache.snapshot_for_window(&snapshot, &self.buffers);
+        let workspace = self
+            .workspace_cache
+            .snapshot_for_window(window_state.window.active_buffer_id, &self.buffers);
+        let render_state = keydo_core::window::WindowState::capture(
+            &window_state.window,
+            window_state.pending_keys.snapshot(),
+        );
         let render_ctx = RenderContext::new(
+            render_state,
             &self.buffers,
-            snapshot,
             &self.config,
             &self.runtime,
             Arc::clone(&self.gutters),

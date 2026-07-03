@@ -7,13 +7,11 @@ use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferSource;
 use keydo_core::buffer::events::FocusedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
-use keydo_core::context::ExecutionContext;
 use keydo_core::event::KeydoEvent;
 use keydo_core::extensions::Extensible;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
-use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::tui::widget::RenderContext;
 use keydo_status_line::Segment;
@@ -56,7 +54,11 @@ impl GitPlugin {
         Self
     }
 
-    fn refresh(&mut self, buffer_id: &BufferId, ctx: &mut PluginExecutionContext) -> PluginResult {
+    fn refresh(
+        &mut self,
+        buffer_id: &BufferId,
+        ctx: &mut dyn keydo_core::context::ExecutionContext,
+    ) -> PluginResult {
         let Some(buffer_arc) = ctx.buffers().get(*buffer_id) else {
             return Ok(());
         };
@@ -83,7 +85,7 @@ impl GitPlugin {
     fn on_resolved(
         &mut self,
         resolved: &ResolvedBranch,
-        ctx: &mut PluginExecutionContext,
+        ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) -> PluginResult {
         if let Some(buffer_arc) = ctx.buffers().get(resolved.buffer_id) {
             buffer_arc
@@ -114,7 +116,7 @@ impl Plugin for GitPlugin {
 /// maintains. `None` when there's no active buffer, the buffer is outside a repo,
 /// or the branch hasn't resolved yet.
 pub fn branch_text(ctx: &RenderContext<'_>) -> Option<String> {
-    let buffer_id = ctx.snapshot().active_buffer_id?;
+    let buffer_id = ctx.window().active_buffer_id()?;
     let buffer_arc = ctx.buffers().get(buffer_id)?;
     let buffer = buffer_arc.read();
     buffer.extensions().get::<GitState>()?.branch.clone()

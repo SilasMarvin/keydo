@@ -29,6 +29,7 @@ use snafu::Snafu;
 use snafu::ensure;
 
 use crate::Tendril;
+use crate::context::ExecutionContextInner;
 use crate::keymap::KeyChord;
 use crate::keymap::ParamsSource;
 use crate::mode::Mode;
@@ -36,7 +37,6 @@ pub use crate::register_action;
 pub use crate::register_widget_action_in;
 use crate::tui::widget::Flow;
 use crate::tui::widget::Focusable;
-use crate::tui::widget::InputContext;
 use crate::tui::widget::KeyClaim;
 use crate::tui::widget::widget_claim;
 
@@ -47,7 +47,9 @@ pub enum WidgetActionOutcome<W: Focusable> {
     /// Claim the keystream: the closure is handed each subsequent key (with the
     /// focused `&mut W`) until it returns [`Flow::Done`]. Build it with
     /// [`claim`](Self::claim).
-    ClaimKeys(Box<dyn for<'a> FnMut(&mut W, &mut InputContext<'a>, KeyChord) -> Flow + Send>),
+    ClaimKeys(
+        Box<dyn for<'a> FnMut(&mut W, &mut ExecutionContextInner<'a>, KeyChord) -> Flow + Send>,
+    ),
 }
 
 impl<W: Focusable> WidgetActionOutcome<W> {
@@ -55,7 +57,7 @@ impl<W: Focusable> WidgetActionOutcome<W> {
     /// Releases automatically (with [`Flow::Done`]) if focus moves to a
     /// different widget type before the next key.
     pub fn claim(
-        f: impl for<'a> FnMut(&mut W, &mut InputContext<'a>, KeyChord) -> Flow + Send + 'static,
+        f: impl for<'a> FnMut(&mut W, &mut ExecutionContextInner<'a>, KeyChord) -> Flow + Send + 'static,
     ) -> Self {
         Self::ClaimKeys(Box::new(f))
     }

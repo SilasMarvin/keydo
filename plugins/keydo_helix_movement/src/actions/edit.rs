@@ -1,7 +1,5 @@
 //! Editing actions.
 
-use keydo_core::context::ExecutionContext;
-
 use super::editor_action;
 use super::modes::exit_select_mode_if_active;
 

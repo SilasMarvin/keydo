@@ -192,7 +192,7 @@ impl Document {
             view_position: self.state.view_position,
             doc_line_count: doc.len_lines(),
             line_number_offset,
-            mode: render_ctx.snapshot().focused_widget.mode,
+            mode: render_ctx.window().focused_widget().mode,
         };
         let mut gutter_frame = render_ctx.gutters().begin_frame(render_ctx, &width_ctx);
         let gutter_width =
@@ -258,7 +258,7 @@ impl Document {
             view_position: self.state.view_position,
             doc_line_count: doc.len_lines(),
             line_number_offset,
-            mode: render_ctx.snapshot().focused_widget.mode,
+            mode: render_ctx.window().focused_widget().mode,
         };
         self.render_text(
             text_area,

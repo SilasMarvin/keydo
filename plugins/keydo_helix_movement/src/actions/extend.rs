@@ -1,7 +1,6 @@
 //! Extend-flavored actions for select mode: identical motions to the ones
 //! in [`super::movement`] and [`super::view`], but the anchor stays put.
 
-use keydo_core::context::ExecutionContext;
 use keydo_core::movement::Direction;
 use keydo_core::movement::Movement;
 use keydo_core::tui::widget::document::ViewAlign;
@@ -186,7 +185,7 @@ editor_action!(
     "Extend to File Start",
     "Extend the selection to the beginning of the file, or to line <count>.",
     "Movement",
-    |editor, ctx| match ctx.snapshot().pending_keys.count {
+    |editor, ctx| match ctx.window().pending_keys().count {
         Some(line) => editor.goto_line(line.get(), Movement::Extend),
         None => editor.goto_file_start(Movement::Extend),
     }
@@ -207,7 +206,7 @@ editor_action!(
     "Extend to Line",
     "Extend the selection to line <count>, or to the last line without a count.",
     "Movement",
-    |editor, ctx| match ctx.snapshot().pending_keys.count {
+    |editor, ctx| match ctx.window().pending_keys().count {
         Some(line) => editor.goto_line(line.get(), Movement::Extend),
         None => editor.goto_last_line(Movement::Extend),
     }

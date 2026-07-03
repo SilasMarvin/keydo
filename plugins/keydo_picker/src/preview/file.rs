@@ -10,9 +10,7 @@ use keydo_core::buffer::core::Buffer as BufferCore;
 use keydo_core::buffer::core::BufferBuilderError;
 use keydo_core::buffer::store::BufferHandle;
 use keydo_core::buffer::tags;
-use keydo_core::context::ExecutionContext;
 use keydo_core::dispatch::DispatchBus;
-use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::widgets::Block;
@@ -197,7 +195,7 @@ pub struct FilePreviewWidget<T: PickerItem> {
 impl<T: PickerItem> FilePreviewWidget<T> {
     pub fn new(
         item_to_file_target: Box<dyn Fn(&T) -> FileTarget + Send + Sync + 'static>,
-        ctx: &PluginExecutionContext,
+        ctx: &dyn keydo_core::context::ExecutionContext,
     ) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
         let generation = Arc::new(AtomicU64::new(0));
@@ -251,7 +249,7 @@ impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
         }
     }
 
-    fn apply_update(&mut self, ctx: &mut keydo_core::tui::widget::InputContext) {
+    fn apply_update(&mut self, ctx: &mut dyn keydo_core::context::ExecutionContext) {
         let generation = match self.preview_state {
             PreviewState::Loading(generation) => generation,
             _ => return,

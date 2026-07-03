@@ -7,9 +7,9 @@ use snafu::Snafu;
 use snafu::location;
 use tracing::error;
 
+use crate::context::ExecutionContext;
 use crate::event::KeydoEvent;
 use crate::plugin::PluginResult;
-use crate::tui::widget::InputContext;
 
 pub struct EventHandlerWithContext;
 pub struct EventHandlerWithoutContext;
@@ -54,7 +54,12 @@ pub enum EventListenerError {
 }
 
 pub trait EventHandler<E: KeydoEvent, W: Send + Sync + 'static, M>: Send + Sync + 'static {
-    fn call(&self, widget: &mut W, payload: &E::Payload, ctx: &mut InputContext) -> PluginResult;
+    fn call(
+        &self,
+        widget: &mut W,
+        payload: &E::Payload,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginResult;
 }
 
 impl<E: KeydoEvent, W: Send + Sync + 'static, F> EventHandler<E, W, EventHandlerWithoutContext>
@@ -62,16 +67,26 @@ impl<E: KeydoEvent, W: Send + Sync + 'static, F> EventHandler<E, W, EventHandler
 where
     F: Fn(&mut W, &E::Payload) -> PluginResult + Send + Sync + 'static,
 {
-    fn call(&self, widget: &mut W, payload: &E::Payload, _ctx: &mut InputContext) -> PluginResult {
+    fn call(
+        &self,
+        widget: &mut W,
+        payload: &E::Payload,
+        _ctx: &mut dyn ExecutionContext,
+    ) -> PluginResult {
         (self)(widget, payload)
     }
 }
 
 impl<E: KeydoEvent, W: Send + Sync + 'static, F> EventHandler<E, W, EventHandlerWithContext> for F
 where
-    F: Fn(&mut W, &E::Payload, &mut InputContext) -> PluginResult + Send + Sync + 'static,
+    F: Fn(&mut W, &E::Payload, &mut dyn ExecutionContext) -> PluginResult + Send + Sync + 'static,
 {
-    fn call(&self, widget: &mut W, payload: &E::Payload, ctx: &mut InputContext) -> PluginResult {
+    fn call(
+        &self,
+        widget: &mut W,
+        payload: &E::Payload,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginResult {
         (self)(widget, payload, ctx)
     }
 }
@@ -83,7 +98,7 @@ pub trait RunnableEventListener: Send + Sync + 'static {
         widget_type: TypeId,
         event_type: TypeId,
         payload: &(dyn Any + Send + Sync),
-        ctx: &mut InputContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> Result<(), EventListenerError>;
 }
 
@@ -102,7 +117,7 @@ impl<E: KeydoEvent, W: Send + Sync + 'static, M: Send + Sync + 'static> Runnable
         widget_type: TypeId,
         event_type: TypeId,
         payload: &(dyn Any + Send + Sync),
-        ctx: &mut InputContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> Result<(), EventListenerError> {
         if widget_type != TypeId::of::<W>() {
             error!(

@@ -17,32 +17,111 @@ use crate::position::pos_at_coords;
 use crate::runtime::GlobalRuntime;
 use crate::selection::Selection;
 use crate::server::ServerSnapshot;
-use crate::window::WindowOps;
-use crate::window::WindowSnapshot;
+use crate::window::Window;
+use crate::window::WindowCommandError;
+use crate::window::WindowContext;
+use crate::window::WindowState;
 use crate::workspace::WorkspaceSnapshot;
 
 /// Common runtime surface for all execution contexts (plugin, widget input, keybind).
 pub trait ExecutionContext {
-    /// Immediate or staged window ops, depending on the caller.
-    type Ops<'a>: WindowOps
-    where
-        Self: 'a;
-
     fn buffers(&self) -> &Arc<BufferStore>;
     fn config(&self) -> &Arc<GlobalConfig>;
     fn runtime(&self) -> &Arc<GlobalRuntime>;
     fn keymaps(&self) -> &Arc<KeymapRegistry>;
     fn server(&self) -> &ServerSnapshot;
     fn workspace(&self) -> &WorkspaceSnapshot<'_>;
-    fn refresh_snapshot(&mut self);
-    fn window(&mut self) -> Self::Ops<'_>;
+    fn window(&mut self) -> WindowContext<'_>;
     fn dispatch(&self) -> &DispatchBus;
     // TODO: Change to actions
     fn action_registry(&self) -> &ActionRegistry;
-    fn snapshot(&self) -> &WindowSnapshot;
 }
 
-pub fn open_buffer_from_url<C: ExecutionContext>(
+/// The concrete context the runtime constructs and hands to handlers
+pub struct ExecutionContextInner<'a> {
+    buffers: Arc<BufferStore>,
+    config: Arc<GlobalConfig>,
+    runtime: Arc<GlobalRuntime>,
+    dispatch: DispatchBus,
+    action_registry: &'a ActionRegistry,
+    server_snapshot: ServerSnapshot,
+    workspace_snapshot: WorkspaceSnapshot<'a>,
+    keymaps: Arc<KeymapRegistry>,
+    state: WindowState,
+}
+
+impl<'a> ExecutionContextInner<'a> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        state: WindowState,
+        buffers: Arc<BufferStore>,
+        config: Arc<GlobalConfig>,
+        runtime: Arc<GlobalRuntime>,
+        dispatch: DispatchBus,
+        action_registry: &'a ActionRegistry,
+        server_snapshot: ServerSnapshot,
+        workspace_snapshot: WorkspaceSnapshot<'a>,
+        keymaps: Arc<KeymapRegistry>,
+    ) -> Self {
+        Self {
+            buffers,
+            config,
+            runtime,
+            dispatch,
+            action_registry,
+            server_snapshot,
+            workspace_snapshot,
+            keymaps,
+            state,
+        }
+    }
+
+    /// Runtime-internal: drain queued ops into the runtime's `&mut Window`.
+    pub fn drain(&mut self, window: &mut Window) -> Result<(), WindowCommandError> {
+        let ops = std::mem::take(&mut self.state.pending);
+        Window::apply_window_ops(window, ops, &self.buffers, &self.config, &self.dispatch)
+    }
+}
+
+impl ExecutionContext for ExecutionContextInner<'_> {
+    fn buffers(&self) -> &Arc<BufferStore> {
+        &self.buffers
+    }
+
+    fn config(&self) -> &Arc<GlobalConfig> {
+        &self.config
+    }
+
+    fn runtime(&self) -> &Arc<GlobalRuntime> {
+        &self.runtime
+    }
+
+    fn keymaps(&self) -> &Arc<KeymapRegistry> {
+        &self.keymaps
+    }
+
+    fn server(&self) -> &ServerSnapshot {
+        &self.server_snapshot
+    }
+
+    fn workspace(&self) -> &WorkspaceSnapshot<'_> {
+        &self.workspace_snapshot
+    }
+
+    fn window(&mut self) -> WindowContext<'_> {
+        WindowContext::new(&mut self.state)
+    }
+
+    fn dispatch(&self) -> &DispatchBus {
+        &self.dispatch
+    }
+
+    fn action_registry(&self) -> &ActionRegistry {
+        self.action_registry
+    }
+}
+
+pub fn open_buffer_from_url<C: ExecutionContext + ?Sized>(
     ctx: &mut C,
     url: Url,
 ) -> Result<BufferHandle, BufferBuilderError> {
@@ -53,7 +132,7 @@ pub fn open_buffer_from_url<C: ExecutionContext>(
 
 /// Open a buffer at a specific (1-based) line / column. If `line` is `None` this behaves
 /// identically to [`open_buffer_from_url`].
-pub fn open_buffer_from_url_at<C: ExecutionContext>(
+pub fn open_buffer_from_url_at<C: ExecutionContext + ?Sized>(
     ctx: &mut C,
     url: Url,
     line: Option<usize>,
@@ -80,7 +159,7 @@ pub fn open_buffer_from_url_at<C: ExecutionContext>(
     Ok(handle)
 }
 
-pub fn open_buffer_from_text<C: ExecutionContext>(
+pub fn open_buffer_from_text<C: ExecutionContext + ?Sized>(
     ctx: &mut C,
     url: Url,
     text: &str,
@@ -93,7 +172,7 @@ pub fn open_buffer_from_text<C: ExecutionContext>(
     insert_buffer(ctx, buffer, true)
 }
 
-pub fn insert_buffer<C: ExecutionContext>(
+pub fn insert_buffer<C: ExecutionContext + ?Sized>(
     ctx: &mut C,
     buffer: Buffer,
     set_active: bool,

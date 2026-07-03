@@ -145,7 +145,7 @@ pub struct WidgetActionHandler(
                 &mut dyn crate::tui::widget::Focusable,
                 crate::tui::widget::WidgetId,
                 &(dyn std::any::Any + Send + Sync),
-                &mut crate::tui::widget::InputContext<'_>,
+                &mut dyn crate::context::ExecutionContext,
             ) -> anyhow::Result<crate::action::ErasedWidgetActionOutcome>
             + Send
             + Sync,
@@ -164,7 +164,7 @@ impl std::ops::Deref for WidgetActionHandler {
                 &mut dyn crate::tui::widget::Focusable,
                 crate::tui::widget::WidgetId,
                 &(dyn std::any::Any + Send + Sync),
-                &mut crate::tui::widget::InputContext<'_>,
+                &mut dyn crate::context::ExecutionContext,
             ) -> anyhow::Result<crate::action::ErasedWidgetActionOutcome>
             + Send
             + Sync,

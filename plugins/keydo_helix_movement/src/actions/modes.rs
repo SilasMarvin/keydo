@@ -1,15 +1,12 @@
 //! Mode-change actions: entering and leaving insert and select mode.
 
-use keydo_core::context::ExecutionContext;
 use keydo_core::graphemes::next_grapheme_boundary;
 use keydo_core::graphemes::prev_grapheme_boundary;
 use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
 use keydo_core::plugin::PluginResult;
 use keydo_core::selection::Range;
-use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::editor::Editor;
-use keydo_core::window::WindowOps;
 
 use super::editor_action;
 use crate::EditorInsert;
@@ -17,7 +14,10 @@ use crate::EditorNormal;
 use crate::EditorSelect;
 
 /// Set the focused editor widget's mode.
-fn set_editor_mode(ctx: &mut InputContext<'_>, mode: ModeId) -> PluginResult {
+fn set_editor_mode(
+    ctx: &mut dyn keydo_core::context::ExecutionContext,
+    mode: ModeId,
+) -> PluginResult {
     let Some(active) = ctx.window().focused_widget().typed::<Editor>() else {
         return Ok(());
     };
@@ -27,7 +27,9 @@ fn set_editor_mode(ctx: &mut InputContext<'_>, mode: ModeId) -> PluginResult {
 
 /// Drop back to normal mode if the focused editor is in select mode.
 /// Like helix, edits such as deleting the selection leave select mode.
-pub(crate) fn exit_select_mode_if_active(ctx: &mut InputContext<'_>) -> PluginResult {
+pub(crate) fn exit_select_mode_if_active(
+    ctx: &mut dyn keydo_core::context::ExecutionContext,
+) -> PluginResult {
     let Some(active) = ctx.window().focused_widget().typed::<Editor>() else {
         return Ok(());
     };

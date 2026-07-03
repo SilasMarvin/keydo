@@ -10,28 +10,23 @@ use crate::action::ActionRegistry;
 use crate::buffer::store::BufferStore;
 use crate::config::GlobalConfig;
 use crate::context::ExecutionContext;
-use crate::dispatch::DispatchBus;
+use crate::context::ExecutionContextInner;
 use crate::keymap::KeymapRegistry;
 use crate::mode::ModeId;
 use crate::mode::ModeStack;
 use crate::runtime::GlobalRuntime;
-use crate::server::ServerSnapshot;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
 use crate::tui::widget::document::gutter::GlobalGutterRegistry;
 use crate::window::ActiveWidget;
-use crate::window::StagedWindowOps;
-use crate::window::WindowCommand;
-use crate::window::WindowSnapshot;
+use crate::window::RenderWindowContext;
+use crate::window::WindowState;
 use crate::workspace::WorkspaceSnapshot;
 
 pub mod cursor;
 pub mod document;
 pub mod editor;
 pub mod input_line;
-
-// TODO: add an events mod with Closed, Opened (or better names if possible)
-// These will be broadcasted from the window automatically
 
 // TODO: Should this be a Struct wrapper instead of type alias?
 pub type WidgetId = u64;
@@ -55,7 +50,7 @@ pub type KeyClaim = Box<
     dyn for<'a> FnMut(
             &mut dyn Focusable,
             WidgetId,
-            &mut InputContext<'a>,
+            &mut ExecutionContextInner<'a>,
             crate::keymap::KeyChord,
         ) -> Flow
         + Send,
@@ -66,7 +61,7 @@ pub type KeyClaim = Box<
 /// mutate it directly. If the focused widget is no longer a `W` when the next
 /// key arrives (focus changed), the claim releases with [`Flow::Done`].
 pub fn widget_claim<W: Focusable>(
-    mut f: impl for<'a> FnMut(&mut W, &mut InputContext<'a>, crate::keymap::KeyChord) -> Flow
+    mut f: impl for<'a> FnMut(&mut W, &mut ExecutionContextInner<'a>, crate::keymap::KeyChord) -> Flow
     + Send
     + 'static,
 ) -> KeyClaim {
@@ -83,97 +78,9 @@ pub fn widget_claim<W: Focusable>(
     })
 }
 
-pub struct InputContext<'a> {
-    buffers: Arc<BufferStore>,
-    snapshot: WindowSnapshot,
-    commands: &'a mut Vec<WindowCommand>,
-    dispatch: DispatchBus,
-    config: Arc<GlobalConfig>,
-    runtime: Arc<GlobalRuntime>,
-    action_registry: &'a ActionRegistry,
-    server_snapshot: ServerSnapshot,
-    workspace_snapshot: WorkspaceSnapshot<'a>,
-    keymaps: Arc<KeymapRegistry>,
-}
-
-impl<'a> InputContext<'a> {
-    pub fn new(
-        buffers: Arc<BufferStore>,
-        snapshot: WindowSnapshot,
-        commands: &'a mut Vec<WindowCommand>,
-        config: Arc<GlobalConfig>,
-        runtime: Arc<GlobalRuntime>,
-        dispatch: DispatchBus,
-        action_registry: &'a ActionRegistry,
-        server_snapshot: ServerSnapshot,
-        workspace_snapshot: WorkspaceSnapshot<'a>,
-        keymaps: Arc<KeymapRegistry>,
-    ) -> Self {
-        Self {
-            buffers,
-            snapshot,
-            commands,
-            config,
-            runtime,
-            dispatch,
-            action_registry,
-            server_snapshot,
-            workspace_snapshot,
-            keymaps,
-        }
-    }
-}
-
-impl ExecutionContext for InputContext<'_> {
-    type Ops<'a>
-        = StagedWindowOps<'a>
-    where
-        Self: 'a;
-
-    fn buffers(&self) -> &Arc<BufferStore> {
-        &self.buffers
-    }
-
-    fn config(&self) -> &Arc<GlobalConfig> {
-        &self.config
-    }
-
-    fn runtime(&self) -> &Arc<GlobalRuntime> {
-        &self.runtime
-    }
-
-    fn keymaps(&self) -> &Arc<KeymapRegistry> {
-        &self.keymaps
-    }
-
-    fn server(&self) -> &ServerSnapshot {
-        &self.server_snapshot
-    }
-
-    fn workspace(&self) -> &WorkspaceSnapshot<'_> {
-        &self.workspace_snapshot
-    }
-
-    fn refresh_snapshot(&mut self) {
-        // staged ops already mutate the local snapshot; nothing to refresh.
-    }
-
-    fn window(&mut self) -> Self::Ops<'_> {
-        StagedWindowOps::new(&mut self.snapshot, self.commands)
-    }
-
-    fn dispatch(&self) -> &DispatchBus {
-        &self.dispatch
-    }
-
-    fn action_registry(&self) -> &ActionRegistry {
-        self.action_registry
-    }
-
-    fn snapshot(&self) -> &WindowSnapshot {
-        &self.snapshot
-    }
-}
+/// The context handed to a widget's `handle_input`. Captures window reads
+/// at construction time; writes queue through `&mut Vec<WindowOp>` and are
+/// drained by the runtime after the handler returns.
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct WidgetRenderInfo {
@@ -202,21 +109,22 @@ impl CurrentWidget {
     }
 }
 
+/// Read-only context passed to a widget's `render`
 pub struct RenderContext<'a> {
     pub buffers: &'a Arc<BufferStore>,
-    pub snapshot: WindowSnapshot,
     pub config: &'a Arc<GlobalConfig>,
     pub runtime: &'a Arc<GlobalRuntime>,
     pub gutters: Arc<GlobalGutterRegistry>,
     pub actions: Arc<ActionRegistry>,
     pub keymaps: Arc<KeymapRegistry>,
     pub workspace: WorkspaceSnapshot<'a>,
+    pub window: WindowState,
 }
 
 impl<'a> RenderContext<'a> {
     pub fn new(
+        window: WindowState,
         buffers: &'a Arc<BufferStore>,
-        snapshot: WindowSnapshot,
         config: &'a Arc<GlobalConfig>,
         runtime: &'a Arc<GlobalRuntime>,
         gutters: Arc<GlobalGutterRegistry>,
@@ -226,22 +134,18 @@ impl<'a> RenderContext<'a> {
     ) -> Self {
         Self {
             buffers,
-            snapshot,
             config,
             runtime,
             gutters,
             workspace,
             actions: action_registry,
             keymaps,
+            window,
         }
     }
 
     pub fn buffers(&self) -> &Arc<BufferStore> {
         self.buffers
-    }
-
-    pub fn snapshot(&self) -> &WindowSnapshot {
-        &self.snapshot
     }
 
     pub fn config(&self) -> &Arc<GlobalConfig> {
@@ -266,6 +170,10 @@ impl<'a> RenderContext<'a> {
 
     pub fn keymaps(&self) -> &Arc<KeymapRegistry> {
         &self.keymaps
+    }
+
+    pub fn window(&self) -> RenderWindowContext<'_> {
+        RenderWindowContext::new(&self.window)
     }
 }
 
@@ -576,7 +484,11 @@ pub trait Focusable: Renderable {
         None
     }
 
-    fn handle_input(&mut self, _input: &TerminalInput, _ctx: &mut InputContext) -> InputResult {
+    fn handle_input(
+        &mut self,
+        _input: &TerminalInput,
+        _ctx: &mut dyn ExecutionContext,
+    ) -> InputResult {
         InputResult::NotHandled
     }
 }

@@ -4,9 +4,6 @@
 //! modes (the mode-gating happens in the keymap layer), so users can rebind
 //! any of them in whichever mode they like.
 
-use keydo_core::context::ExecutionContext;
-use keydo_core::tui::widget::InputContext;
-
 pub mod edit;
 pub mod extend;
 pub mod find_char;
@@ -49,7 +46,7 @@ macro_rules! editor_action {
                 $editor: &mut ::keydo_core::tui::widget::editor::Editor,
                 _widget_id: ::keydo_core::tui::widget::WidgetId,
                 _payload: &(),
-                $ctx: &mut ::keydo_core::tui::widget::InputContext<'_>,
+                $ctx: &mut dyn ::keydo_core::context::ExecutionContext,
             ) -> ::keydo_core::action::WidgetActionResult<::keydo_core::tui::widget::editor::Editor> {
                 $body;
                 Ok(::keydo_core::action::WidgetActionOutcome::Done)
@@ -62,6 +59,6 @@ macro_rules! editor_action {
 pub(crate) use editor_action;
 
 /// The keybind's count prefix as the editor wrappers' `u16`, defaulting to 1.
-pub(crate) fn count(ctx: &InputContext<'_>) -> u16 {
-    ctx.snapshot().pending_keys.count.map_or(1, |count| count.get().min(u16::MAX as usize) as u16)
+pub(crate) fn count(ctx: &mut dyn keydo_core::context::ExecutionContext) -> u16 {
+    ctx.window().pending_keys().count.map_or(1, |count| count.get().min(u16::MAX as usize) as u16)
 }

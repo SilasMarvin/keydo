@@ -18,13 +18,13 @@ use crate::action::KeydoAction;
 use crate::action::PluginActionOutcome;
 use crate::action::PluginTargetOf;
 use crate::config::GlobalConfig;
+use crate::context::ExecutionContext;
 use crate::event::KeydoEvent;
 use crate::keymap::KeymapRegistry;
 use crate::plugin::Plugin;
 use crate::plugin::PluginActionRegistration;
 use crate::plugin::PluginDispatchError;
 use crate::plugin::PluginResult;
-use crate::plugin::context::PluginExecutionContext;
 use crate::plugin::handler::ActionHandler;
 use crate::plugin::handler::EventHandler;
 use crate::tui::widget::document::gutter::GlobalGutterRegistry;
@@ -43,8 +43,8 @@ impl<'r, 's, P: Plugin, E: KeydoEvent> EventBinder<'r, 's, P, E> {
     /// The handler can be a closure or function with one of four signatures:
     /// 1. `fn(payload: &E::Payload)`
     /// 2. `fn(plugin: &mut P, payload: &E::Payload)`
-    /// 3. `fn(payload: &E::Payload, ctx: &mut PluginExecutionContext)`
-    /// 4. `fn(plugin: &mut P, payload: &E::Payload, ctx: &mut PluginExecutionContext)`
+    /// 3. `fn(payload: &E::Payload, ctx: &mut dyn ExecutionContext)`
+    /// 4. `fn(plugin: &mut P, payload: &E::Payload, ctx: &mut dyn ExecutionContext)`
     pub fn call<H, M>(self, handler: H)
     where
         H: EventHandler<P, E, M> + 'static,
@@ -67,7 +67,7 @@ pub struct PluginRegistrar<'a, P> {
                 dyn Fn(
                         &mut P,
                         &(dyn Any + Send + Sync),
-                        &mut PluginExecutionContext,
+                        &mut dyn ExecutionContext,
                     ) -> Result<(), PluginDispatchError>
                     + Send
                     + Sync,
@@ -82,7 +82,7 @@ pub struct PluginRegistrar<'a, P> {
                 dyn Fn(
                         &mut P,
                         &(dyn Any + Send + Sync),
-                        &mut PluginExecutionContext,
+                        &mut dyn ExecutionContext,
                     ) -> Result<PluginActionOutcome, PluginDispatchError>
                     + Send
                     + Sync,
@@ -166,12 +166,11 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         // The "Trampoline":
         // 1. Accepts generic `dyn Any` from the engine.
         // 2. Downcasts it to the concrete `E::Payload`.
-        // 3. Passes it along with the `PluginExecutionContext` to the user's strongly-typed
-        //    handler.
+        // 3. Passes it along with `&mut dyn ExecutionContext` to the user's strongly-typed handler.
         let trampoline = Box::new(
             move |plugin: &mut P,
                   any_payload: &(dyn Any + Send + Sync),
-                  ctx: &mut PluginExecutionContext| {
+                  ctx: &mut dyn ExecutionContext| {
                 if let Some(payload) = any_payload.downcast_ref::<E::Payload>() {
                     handler.call(plugin, payload, ctx).map_err(|source| {
                         PluginDispatchError::EventHandlerFailed {
@@ -217,7 +216,7 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         let trampoline = Box::new(
             move |plugin: &mut P,
                   payload: &(dyn Any + Send + Sync),
-                  ctx: &mut PluginExecutionContext|
+                  ctx: &mut dyn ExecutionContext|
                   -> Result<PluginActionOutcome, PluginDispatchError> {
                 let Some(payload) = payload.downcast_ref::<A::Params>() else {
                     return Err(PluginDispatchError::ActionPayloadMismatch {
@@ -261,10 +260,10 @@ mod tests {
     use crate::action::PluginActionOutcome;
     use crate::action::PluginActionResult;
     use crate::action::PluginTarget;
+    use crate::context::ExecutionContext;
     use crate::keymap::KeymapRegistry;
     use crate::plugin::Plugin;
     use crate::plugin::PluginRegistrar;
-    use crate::plugin::context::PluginExecutionContext;
 
     struct CountingPlugin;
     impl Plugin for CountingPlugin {}
@@ -304,7 +303,7 @@ mod tests {
             .register_typed_action::<CountingAction, _, _>(
                 |_plugin: &mut CountingPlugin,
                  _payload: &(),
-                 _ctx: &mut PluginExecutionContext|
+                 _ctx: &mut dyn ExecutionContext|
                  -> PluginActionResult { Ok(PluginActionOutcome::Done) },
             )
             .unwrap();

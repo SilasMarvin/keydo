@@ -14,7 +14,6 @@ use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
-use keydo_core::context::ExecutionContext;
 use keydo_core::input::TextInputConfig;
 use keydo_core::input::TextInputMapper;
 use keydo_core::keymap::BindingInvocation;
@@ -26,7 +25,6 @@ use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
-use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::plugin::deps::ratatui::layout::Direction;
@@ -52,14 +50,12 @@ use keydo_core::term::InputResult;
 use keydo_core::term::TerminalInput;
 use keydo_core::tui::widget::CurrentWidgetRenderContext;
 use keydo_core::tui::widget::Focusable;
-use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::RenderContext;
 use keydo_core::tui::widget::Renderable;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::input_line::InputLine;
 use keydo_core::window::ActiveWidget;
-use keydo_core::window::WindowOps;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -254,7 +250,7 @@ impl CommandPaletteWidget {
         &mut self,
         widget_id: WidgetId,
         _payload: &(),
-        ctx: &mut InputContext<'_>,
+        ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) -> WidgetActionResult<Self> {
         let Some(action_id) = self.selected_action_id() else {
             ctx.dispatch()
@@ -285,7 +281,7 @@ impl CommandPaletteWidget {
         &mut self,
         _widget_id: WidgetId,
         _payload: &(),
-        _ctx: &mut InputContext<'_>,
+        _ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) -> WidgetActionResult<Self> {
         let max = self.matches.len();
         if max == 0 {
@@ -299,7 +295,7 @@ impl CommandPaletteWidget {
         &mut self,
         _widget_id: WidgetId,
         _payload: &(),
-        _ctx: &mut InputContext<'_>,
+        _ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) -> WidgetActionResult<Self> {
         if self.selected > 0 {
             self.selected -= 1;
@@ -311,7 +307,7 @@ impl CommandPaletteWidget {
         &mut self,
         _widget_id: WidgetId,
         _payload: &(),
-        ctx: &mut InputContext<'_>,
+        ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) -> WidgetActionResult<Self> {
         if self.apply_tab_completion() {
             self.update_matches(ctx.action_registry());
@@ -686,7 +682,11 @@ impl Focusable for CommandPaletteWidget {
         self.input.cursor(layout[0], ctx)
     }
 
-    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut InputContext) -> InputResult {
+    fn handle_input(
+        &mut self,
+        input: &TerminalInput,
+        ctx: &mut dyn keydo_core::context::ExecutionContext,
+    ) -> InputResult {
         let res = self.input.handle_input(input, ctx);
         if res == InputResult::Handled {
             self.update_matches(ctx.action_registry());
@@ -703,7 +703,11 @@ impl CommandPalettePlugin {
         Self
     }
 
-    fn open(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginActionResult {
+    fn open(
+        &mut self,
+        _payload: &(),
+        ctx: &mut dyn keydo_core::context::ExecutionContext,
+    ) -> PluginActionResult {
         let mut command = std::process::Command::new("kdc");
         command.arg("--action");
         command.arg("keydo_command_palette.show");
@@ -713,7 +717,11 @@ impl CommandPalettePlugin {
         Ok(PluginActionOutcome::Done)
     }
 
-    fn show(&mut self, _payload: &(), ctx: &mut PluginExecutionContext) -> PluginActionResult {
+    fn show(
+        &mut self,
+        _payload: &(),
+        ctx: &mut dyn keydo_core::context::ExecutionContext,
+    ) -> PluginActionResult {
         let origin_active =
             ctx.window().origin().active_widget.or(Some(ctx.window().focused_widget().clone()));
         let widget = CommandPaletteWidget::new(ctx.action_registry(), ctx.keymaps(), origin_active);

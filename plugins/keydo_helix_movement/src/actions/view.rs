@@ -1,7 +1,6 @@
 //! View actions: scrolling and realigning the viewport without (much)
 //! cursor movement.
 
-use keydo_core::context::ExecutionContext;
 use keydo_core::movement::Direction;
 use keydo_core::movement::Movement;
 use keydo_core::tui::widget::document::ViewAlign;

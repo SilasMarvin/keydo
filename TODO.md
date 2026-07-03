@@ -11,3 +11,7 @@
 6. Evaluate methods taken from helix, what is unused and should be booted. 
 
 7. Move some items not directly related to search out of the search plugin and into helix movement plugin (or wherver they belong) if they exist there otherwise remove -- we don't need new fancy search things
+
+8. Reorganize the window module and make sure things are in appropriate files
+
+9. CRITICAL: Decide if we need to remove the ExecutionContext trait and just have the ExecutionContext be a struct

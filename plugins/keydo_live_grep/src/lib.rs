@@ -20,7 +20,6 @@ use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
-use keydo_core::context::ExecutionContext;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::mode::register_mode;
 use keydo_core::notification::Notification;
@@ -28,12 +27,9 @@ use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
-use keydo_core::plugin::context::PluginExecutionContext;
 use keydo_core::register_action;
 use keydo_core::register_widget_action_in;
-use keydo_core::tui::widget::InputContext;
 use keydo_core::tui::widget::WidgetId;
-use keydo_core::window::WindowOps;
 use keydo_core_actions::FilePosition;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
@@ -326,7 +322,11 @@ impl LiveGrepPlugin {
         Self
     }
 
-    fn open(&mut self, _: &(), ctx: &mut PluginExecutionContext) -> PluginActionResult {
+    fn open(
+        &mut self,
+        _: &(),
+        ctx: &mut dyn keydo_core::context::ExecutionContext,
+    ) -> PluginActionResult {
         let mut command = std::process::Command::new("kdc");
         command.arg("--action").arg("keydo_live_grep.show");
         command.add_server_arg(ctx);
@@ -335,7 +335,11 @@ impl LiveGrepPlugin {
         Ok(PluginActionOutcome::Done)
     }
 
-    fn show(&mut self, _: &(), ctx: &mut PluginExecutionContext) -> PluginActionResult {
+    fn show(
+        &mut self,
+        _: &(),
+        ctx: &mut dyn keydo_core::context::ExecutionContext,
+    ) -> PluginActionResult {
         let root = ctx.workspace().active_root().clone();
         let dispatch = ctx.dispatch().clone();
 
@@ -421,7 +425,7 @@ pub fn open_in_current(
     picker_widget: &mut PickerWidget<NucleoMatcher<GrepItem>, GrepItem>,
     widget_id: WidgetId,
     _: &(),
-    ctx: &mut InputContext<'_>,
+    ctx: &mut dyn keydo_core::context::ExecutionContext,
 ) -> WidgetActionResult<PickerWidget<NucleoMatcher<GrepItem>, GrepItem>> {
     if let Some(item) = picker_widget.selected_item() {
         let absolute =
@@ -448,7 +452,7 @@ pub fn open_in_new_pane(
     picker_widget: &mut PickerWidget<NucleoMatcher<GrepItem>, GrepItem>,
     widget_id: WidgetId,
     _: &(),
-    ctx: &mut InputContext<'_>,
+    ctx: &mut dyn keydo_core::context::ExecutionContext,
 ) -> WidgetActionResult<PickerWidget<NucleoMatcher<GrepItem>, GrepItem>> {
     if let Some(item) = picker_widget.selected_item() {
         let mut command = std::process::Command::new("kdc");

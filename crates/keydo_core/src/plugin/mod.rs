@@ -1,5 +1,3 @@
-pub mod context;
-
 mod dispatcher;
 mod handler;
 mod registrar;
