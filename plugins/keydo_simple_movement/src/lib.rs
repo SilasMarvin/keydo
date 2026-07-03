@@ -10,6 +10,7 @@ use keydo_core::tui::widget::editor::movement::EditorMovement;
 use keydo_core::tui::widget::editor::movement::EditorMovementFactory;
 use keydo_core::tui::widget::editor::movement::EditorView;
 use keydo_core::tui::widget::editor::movement::MovementOutcome;
+use keydo_core::tui::widget::editor::movement::PreparedEdit;
 
 pub mod actions;
 
@@ -55,10 +56,14 @@ impl EditorMovement for SimpleMovement {
     ) -> Option<MovementOutcome> {
         // Cursor movement is handled via bound actions; this only processes text input.
         if let Some(intent) = self.mapper.map(input) {
+            let allow_coalescing = intent.allow_coalescing();
             if let Some(txn) =
                 intent.to_transaction(view.rope, view.selection, (&ctx.config().editor).into())
             {
-                return Some(MovementOutcome::Edit(txn));
+                return Some(MovementOutcome::Edit(
+                    PreparedEdit::new(txn, view.revision, view.epoch)
+                        .with_coalescing(allow_coalescing),
+                ));
             }
         }
         None

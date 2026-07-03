@@ -44,8 +44,9 @@ editor_action!(
     "Enter insert mode before the selection.",
     "Modes",
     |editor, ctx| {
-        editor.document.selection =
-            editor.document.selection.clone().transform(|range| Range::point(range.from()));
+        editor.set_selection(
+            editor.document.selection.clone().transform(|range| Range::point(range.from())),
+        );
         set_editor_mode(ctx, EditorInsert::ID.into())?;
     }
 );
@@ -70,7 +71,7 @@ editor_action!(
                 Range::point(pos)
             })
         };
-        editor.document.selection = selection;
+        editor.set_selection(selection);
         set_editor_mode(ctx, EditorInsert::ID.into())?;
     }
 );
@@ -129,7 +130,7 @@ editor_action!(
                 Range::point(prev_grapheme_boundary(slice, pos).max(line_start))
             })
         };
-        editor.document.selection = selection;
+        editor.set_selection(selection);
         set_editor_mode(ctx, EditorNormal::ID.into())?;
     }
 );

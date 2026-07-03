@@ -5,5 +5,6 @@ version = "0.0.1"
 
 [dependencies]
 keydo_core = { path = "../../crates/keydo_core" }
+keydo_core_actions = { path = "../keydo_core_actions" }
 
 serde = { version = "1.0.228", features = ["derive"] }

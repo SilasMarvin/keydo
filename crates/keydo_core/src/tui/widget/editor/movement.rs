@@ -1,12 +1,32 @@
 use crate::config::GlobalConfig;
+use crate::history::RevisionId;
 use crate::line_ending::LineEnding;
 use crate::mode::ModeId;
 use crate::selection::Selection;
 use crate::term::TerminalInput;
 use crate::transaction::Transaction;
 
+#[derive(Clone)]
+pub struct PreparedEdit {
+    pub transaction: Transaction,
+    pub base_revision: RevisionId,
+    pub base_epoch: u64,
+    pub allow_coalesce: bool,
+}
+
+impl PreparedEdit {
+    pub fn new(transaction: Transaction, base_revision: RevisionId, base_epoch: u64) -> Self {
+        Self { transaction, base_revision, base_epoch, allow_coalesce: false }
+    }
+
+    pub fn with_coalescing(mut self, allow_coalesce: bool) -> Self {
+        self.allow_coalesce = allow_coalesce;
+        self
+    }
+}
+
 pub enum MovementOutcome {
-    Edit(Transaction),
+    Edit(PreparedEdit),
     Move(Selection),
 }
 
@@ -35,6 +55,8 @@ pub struct EditorView<'a> {
     pub rope: &'a ropey::Rope,
     pub selection: &'a Selection,
     pub line_ending: LineEnding,
+    pub revision: RevisionId,
+    pub epoch: u64,
 }
 
 pub struct EditorInputContext<'a> {

@@ -34,6 +34,7 @@ use crate::tui::widget::document::ViewAlign;
 use crate::tui::widget::document::formatter::TextFormat;
 use crate::tui::widget::document::text_annotation::TextAnnotations;
 use crate::tui::widget::editor::Editor;
+use crate::tui::widget::editor::movement::PreparedEdit;
 
 impl Editor {
     /// Apply a pure range transform to every range in the selection.
@@ -45,7 +46,7 @@ impl Editor {
         let doc = buffer_guard.rope.slice(..);
         let selection = self.document.selection.clone().transform(|range| f(doc, range));
         drop(buffer_guard);
-        self.document.selection = selection;
+        self.set_selection(selection);
     }
 
     pub fn move_char_left(&mut self, count: u16, behaviour: Movement) {
@@ -78,7 +79,7 @@ impl Editor {
             motion(slice, range, dir, count as usize, behaviour, &text_fmt, &mut annotations)
         });
         drop(buffer_guard);
-        self.document.selection = selection;
+        self.set_selection(selection);
     }
 
     /// Move the cursor up by logical lines.
@@ -318,7 +319,7 @@ impl Editor {
             .clone()
             .transform(|range| range.put_cursor(slice, pos, behaviour == Movement::Extend));
         drop(buffer_guard);
-        self.document.selection = selection;
+        self.set_selection(selection);
     }
 
     /// Realign the viewport around the cursor on the next render.
@@ -426,7 +427,7 @@ impl Editor {
         self.document.state.view_position.anchor = anchor;
         self.document.state.view_position.vertical_offset = vertical_offset;
         if let Some(selection) = selection {
-            self.document.selection = selection;
+            self.set_selection(selection);
         }
     }
 
@@ -454,7 +455,7 @@ impl Editor {
     /// Select the entire document as a single range.
     pub fn select_all(&mut self) {
         let end = self.document.buffer.read().rope.len_chars();
-        self.document.selection = Selection::single(0, end);
+        self.set_selection(Selection::single(0, end));
     }
 
     /// Swap the anchor and head of every range.
@@ -477,7 +478,7 @@ impl Editor {
             selection::trim_selections(slice, &self.document.selection)
         };
         match trimmed {
-            Some(selection) => self.document.selection = selection,
+            Some(selection) => self.set_selection(selection),
             None => {
                 self.collapse_selection();
                 self.keep_primary_selection();
@@ -487,14 +488,14 @@ impl Editor {
 
     /// Keep only the primary range.
     pub fn keep_primary_selection(&mut self) {
-        self.document.selection = self.document.selection.clone().into_single();
+        self.set_selection(self.document.selection.clone().into_single());
     }
 
     /// Remove the primary range, unless it is the only one.
     pub fn remove_primary_selection(&mut self) {
         if self.document.selection.len() > 1 {
             let index = self.document.selection.primary_index();
-            self.document.selection = self.document.selection.clone().remove(index);
+            self.set_selection(self.document.selection.clone().remove(index));
         }
     }
 
@@ -502,20 +503,22 @@ impl Editor {
     pub fn rotate_selections(&mut self, direction: Direction) {
         let len = self.document.selection.len();
         let index = self.document.selection.primary_index();
-        self.document.selection.set_primary_index(match direction {
+        let mut selection = self.document.selection.clone();
+        selection.set_primary_index(match direction {
             Direction::Forward => (index + 1) % len,
             Direction::Backward => (index + len - 1) % len,
         });
+        self.set_selection(selection);
     }
 
     /// Merge every range into one covering them all.
     pub fn merge_selections(&mut self) {
-        self.document.selection = self.document.selection.clone().merge_ranges();
+        self.set_selection(self.document.selection.clone().merge_ranges());
     }
 
     /// Merge ranges that touch or overlap.
     pub fn merge_consecutive_selections(&mut self) {
-        self.document.selection = self.document.selection.clone().merge_consecutive_ranges();
+        self.set_selection(self.document.selection.clone().merge_consecutive_ranges());
     }
 
     /// Split every range into one range per line it covers.
@@ -524,28 +527,32 @@ impl Editor {
         let slice = buffer_guard.rope.slice(..);
         let selection = selection::split_on_newline(slice, &self.document.selection);
         drop(buffer_guard);
-        self.document.selection = selection;
+        self.set_selection(selection);
     }
 
     /// Delete the selected text. Empty (point) ranges delete the grapheme
     /// under the block cursor.
     pub fn delete_selection(&mut self, runtime: &GlobalRuntime) {
-        let txn = {
+        let edit = {
             let buffer_guard = self.document.buffer.read();
             let slice = buffer_guard.rope.slice(..);
-            Transaction::delete_by_selection(
-                &buffer_guard.rope,
-                &self.document.selection,
-                |range| {
-                    if range.is_empty() {
-                        (range.from(), next_grapheme_boundary(slice, range.from()))
-                    } else {
-                        (range.from(), range.to())
-                    }
-                },
+            PreparedEdit::new(
+                Transaction::delete_by_selection(
+                    &buffer_guard.rope,
+                    &self.document.selection,
+                    |range| {
+                        if range.is_empty() {
+                            (range.from(), next_grapheme_boundary(slice, range.from()))
+                        } else {
+                            (range.from(), range.to())
+                        }
+                    },
+                ),
+                buffer_guard.history.current_revision(),
+                buffer_guard.history.mutation_epoch(),
             )
         };
-        self.apply_edit(&txn, runtime);
+        let _ = self.apply_prepared_edit(&edit, runtime);
     }
 
     /// Insert a new blank line below each cursor's line and move the cursor
@@ -561,7 +568,7 @@ impl Editor {
     }
 
     fn open_line(&mut self, runtime: &GlobalRuntime, position: OpenLine) {
-        let txn = {
+        let edit = {
             let buffer_guard = self.document.buffer.read();
             let slice = buffer_guard.rope.slice(..);
             let line_ending_str = buffer_guard.line_ending.as_str();
@@ -596,10 +603,14 @@ impl Editor {
             }
 
             let primary_index = self.document.selection.primary_index().min(heads.len() - 1);
-            Transaction::change(&buffer_guard.rope, changes.into_iter())
-                .with_selection(Selection::new(heads, primary_index))
+            PreparedEdit::new(
+                Transaction::change(&buffer_guard.rope, changes.into_iter())
+                    .with_selection(Selection::new(heads, primary_index)),
+                buffer_guard.history.current_revision(),
+                buffer_guard.history.mutation_epoch(),
+            )
         };
-        self.apply_edit(&txn, runtime);
+        let _ = self.apply_prepared_edit(&edit, runtime);
     }
 }
 

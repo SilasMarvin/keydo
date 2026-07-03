@@ -29,6 +29,7 @@ use keydo_core::tui::widget::editor::movement::EditorMovement;
 use keydo_core::tui::widget::editor::movement::EditorMovementFactory;
 use keydo_core::tui::widget::editor::movement::EditorView;
 use keydo_core::tui::widget::editor::movement::MovementOutcome;
+use keydo_core::tui::widget::editor::movement::PreparedEdit;
 
 pub mod actions;
 
@@ -101,9 +102,12 @@ impl EditorMovement for HelixMovement {
         }
 
         let intent = self.mapper.map(input)?;
+        let allow_coalescing = intent.allow_coalescing();
         let txn =
             intent.to_transaction(view.rope, view.selection, (&ctx.config().editor).into())?;
-        Some(MovementOutcome::Edit(txn))
+        Some(MovementOutcome::Edit(
+            PreparedEdit::new(txn, view.revision, view.epoch).with_coalescing(allow_coalescing),
+        ))
     }
 
     fn cursor_style(&self, mode: &ModeId) -> CursorStyle {
@@ -245,6 +249,8 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
 
     // Edits.
     layer.bind::<EditorNormal>().action::<DeleteSelection>().keys("d");
+    layer.bind::<EditorNormal>().action::<keydo_core_actions::Undo>().keys("u");
+    layer.bind::<EditorNormal>().action::<keydo_core_actions::Redo>().keys("U");
 
     // Mode changes.
     layer.bind::<EditorNormal>().action::<InsertBefore>().keys("i");
@@ -349,6 +355,8 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorSelect>().action::<SelectPrevSibling>().keys("Alt+Left");
 
     layer.bind::<EditorSelect>().action::<DeleteSelection>().keys("d");
+    layer.bind::<EditorSelect>().action::<keydo_core_actions::Undo>().keys("u");
+    layer.bind::<EditorSelect>().action::<keydo_core_actions::Redo>().keys("U");
     layer.bind::<EditorSelect>().action::<ChangeSelection>().keys("c");
     layer.bind::<EditorSelect>().action::<InsertBefore>().keys("i");
     layer.bind::<EditorSelect>().action::<InsertAfter>().keys("a");

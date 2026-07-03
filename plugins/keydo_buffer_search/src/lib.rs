@@ -251,7 +251,7 @@ impl SearchPrompt {
         self.status = status;
         match selection {
             Some(selection) => {
-                ctx.window().with_focus(self.editor, move |e| e.document.selection = selection);
+                ctx.window().with_focus(self.editor, move |e| e.set_selection(selection));
             }
             None => self.restore_origin(ctx),
         }
@@ -259,7 +259,7 @@ impl SearchPrompt {
 
     fn restore_origin(&self, ctx: &mut InputContext) {
         let selection = self.origin_selection.clone();
-        ctx.window().with_focus(self.editor, move |e| e.document.selection = selection);
+        ctx.window().with_focus(self.editor, move |e| e.set_selection(selection));
     }
 
     fn status_text(&self) -> Option<String> {
@@ -300,7 +300,7 @@ impl SearchPrompt {
         let selection = self.origin_selection.clone();
         let view = self.origin_view;
         ctx.window().with_focus(self.editor, move |e| {
-            e.document.selection = selection;
+            e.set_selection(selection);
             e.document.state.view_position = view;
         });
         ctx.window().remove_widget(widget_id);
@@ -411,11 +411,11 @@ fn search_move(editor: &mut Editor, key_forward: bool, extend: bool) {
     let Some(range) = hit else {
         return;
     };
-    editor.document.selection = if extend {
+    editor.set_selection(if extend {
         editor.document.selection.clone().push(Range::new(range.start, range.end))
     } else {
         Selection::single(range.start, range.end)
-    };
+    });
 }
 
 fn is_word_char(c: char) -> bool {

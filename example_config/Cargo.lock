@@ -2386,6 +2386,7 @@ name = "keydo_helix_movement"
 version = "0.0.1"
 dependencies = [
  "keydo_core",
+ "keydo_core_actions",
  "serde",
 ]
 

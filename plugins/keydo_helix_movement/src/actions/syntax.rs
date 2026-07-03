@@ -76,7 +76,7 @@ fn expand_selection(editor: &mut Editor) {
 
     if expanded != current {
         editor.document.extensions_mut().get_or_default::<ExpandHistory>().stack.push(current);
-        editor.document.selection = expanded;
+        editor.set_selection(expanded);
     }
 }
 
@@ -99,7 +99,7 @@ fn shrink_selection(editor: &mut Editor) {
         }
     };
     if let Some(prev) = restored {
-        editor.document.selection = prev;
+        editor.set_selection(prev);
         return;
     }
 
@@ -110,7 +110,7 @@ fn shrink_selection(editor: &mut Editor) {
         };
         object::shrink_selection(syntax, buffer.rope.slice(..), current)
     };
-    editor.document.selection = shrunk;
+    editor.set_selection(shrunk);
 }
 
 /// Move the selection to its next/previous sibling node. No-op without a parsed
@@ -129,5 +129,5 @@ fn select_sibling(editor: &mut Editor, forward: bool) {
             object::select_prev_sibling(syntax, slice, current)
         }
     };
-    editor.document.selection = sibling;
+    editor.set_selection(sibling);
 }
