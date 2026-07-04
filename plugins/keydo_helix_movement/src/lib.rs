@@ -29,7 +29,6 @@ use keydo_core::tui::widget::editor::movement::EditorMovement;
 use keydo_core::tui::widget::editor::movement::EditorMovementFactory;
 use keydo_core::tui::widget::editor::movement::EditorView;
 use keydo_core::tui::widget::editor::movement::MovementOutcome;
-use keydo_core::tui::widget::editor::movement::PreparedEdit;
 
 pub mod actions;
 
