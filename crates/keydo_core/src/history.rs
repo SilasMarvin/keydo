@@ -96,13 +96,13 @@ impl History {
         &mut self,
         transaction: &Transaction,
         original_doc: &Rope,
-        allow_coalesce: bool,
+        history_coalescing: bool,
         coalesce_window: std::time::Duration,
     ) -> CommitOutcome {
         self.commit_revision_at_timestamp(
             transaction,
             original_doc,
-            allow_coalesce,
+            history_coalescing,
             Instant::now(),
             coalesce_window,
         )
@@ -112,11 +112,11 @@ impl History {
         &mut self,
         transaction: &Transaction,
         original_doc: &Rope,
-        allow_coalesce: bool,
+        history_coalescing: bool,
         timestamp: Instant,
         coalesce_window: std::time::Duration,
     ) -> CommitOutcome {
-        if allow_coalesce && self.try_coalesce(transaction, timestamp, coalesce_window) {
+        if history_coalescing && self.try_coalesce(transaction, timestamp, coalesce_window) {
             let old_transaction = self.revisions[self.current].transaction.clone();
             let old_inversion = self.revisions[self.current].inversion.clone();
             let new_inversion = transaction.invert(original_doc).compose(old_inversion);
@@ -661,7 +661,7 @@ mod test {
         change: crate::transaction::Change,
         instant: Instant,
         window: std::time::Duration,
-        allow_coalesce: bool,
+        history_coalescing: bool,
     ) -> CommitOutcome {
         let txn = Transaction::change(&state.doc, vec![change].into_iter());
         let post = Selection::point(
@@ -671,8 +671,13 @@ mod test {
                     _ => 0,
                 },
         );
-        let outcome =
-            history.commit_revision_at_timestamp(&txn, &state.doc, allow_coalesce, instant, window);
+        let outcome = history.commit_revision_at_timestamp(
+            &txn,
+            &state.doc,
+            history_coalescing,
+            instant,
+            window,
+        );
         txn.apply(&mut state.doc);
         state.selection = post;
         outcome

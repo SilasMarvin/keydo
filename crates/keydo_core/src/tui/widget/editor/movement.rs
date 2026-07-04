@@ -15,7 +15,7 @@ pub struct PreparedEdit {
     /// undo step when the typing-style coalescing conditions are met (intent
     /// opts in, no deletes, cursor at the prior post-state, within window).
     /// Set via [`PreparedEdit::allow_history_coalescing`].
-    pub(crate) allow_coalesce: bool,
+    pub(crate) history_coalescing: bool,
 }
 
 impl PreparedEdit {
@@ -24,15 +24,15 @@ impl PreparedEdit {
         base_revision: RevisionId,
         base_epoch: u64,
     ) -> Self {
-        Self { transaction, base_revision, base_epoch, allow_coalesce: false }
+        Self { transaction, base_revision, base_epoch, history_coalescing: false }
     }
 
     /// Mark this edit as eligible to merge into the previous history entry's
     /// undo step. Pass `true` for typing-style edits (single-character
     /// inserts), `false` for anything that should always stand on its own
     /// (pastes, structural edits, deletes).
-    pub(crate) fn allow_history_coalescing(mut self, coalesce: bool) -> Self {
-        self.allow_coalesce = coalesce;
+    pub(crate) fn allow_history_coalescing(mut self, history_coalescing: bool) -> Self {
+        self.history_coalescing = history_coalescing;
         self
     }
 }

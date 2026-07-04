@@ -129,11 +129,11 @@ impl Editor {
 
         let undo_selection = selection.clone();
         let pre_edit_rope = buffer.rope.clone();
-        let coalesce_intent = edit.allow_coalesce && txn.changes().has_no_deletes();
+        let coalesce_intent = edit.history_coalescing && txn.changes().has_no_deletes();
         let same_as_last = coalesce_state.as_ref().is_some_and(|state| {
             state.epoch == previous_epoch && state.last_coalesced_selection == *selection
         });
-        let allow_coalesce = coalesce_intent && same_as_last;
+        let history_coalescing = coalesce_intent && same_as_last;
 
         let next_selection =
             txn.selection().cloned().unwrap_or_else(|| selection.clone().map(txn.changes()));
@@ -142,8 +142,12 @@ impl Editor {
         }
 
         let redo_selection = selection.clone();
-        let outcome =
-            buffer.history.commit_revision(txn, &pre_edit_rope, allow_coalesce, COALESCE_WINDOW);
+        let outcome = buffer.history.commit_revision(
+            txn,
+            &pre_edit_rope,
+            history_coalescing,
+            COALESCE_WINDOW,
+        );
         let current_revision = outcome.new_revision;
         let current_epoch = buffer.history.mutation_epoch();
 
