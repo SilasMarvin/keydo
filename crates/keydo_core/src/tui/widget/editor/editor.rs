@@ -407,7 +407,7 @@ mod tests {
                 buffer.history.current_revision(),
                 buffer.history.mutation_epoch(),
             )
-            .with_coalescing(true)
+            .allow_history_coalescing(true)
         };
         editor.apply_prepared_edit(&edit, test_runtime())
     }

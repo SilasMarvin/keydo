@@ -63,7 +63,7 @@ pub enum TextIntent {
 
 impl TextIntent {
     /// Whether this intent should merge into the previous local typing edit.
-    pub fn allow_coalescing(&self) -> bool {
+    pub fn coalesces_with_history(&self) -> bool {
         matches!(self, Self::Insert(_))
     }
 
@@ -327,11 +327,11 @@ mod tests {
 
     #[test]
     fn only_plain_insert_intents_opt_into_coalescing() {
-        assert!(TextIntent::Insert(Tendril::from("a")).allow_coalescing());
-        assert!(!TextIntent::Paste(Tendril::from("abc")).allow_coalescing());
-        assert!(!TextIntent::Enter.allow_coalescing());
-        assert!(!TextIntent::Tab.allow_coalescing());
-        assert!(!TextIntent::Backspace.allow_coalescing());
-        assert!(!TextIntent::Delete.allow_coalescing());
+        assert!(TextIntent::Insert(Tendril::from("a")).coalesces_with_history());
+        assert!(!TextIntent::Paste(Tendril::from("abc")).coalesces_with_history());
+        assert!(!TextIntent::Enter.coalesces_with_history());
+        assert!(!TextIntent::Tab.coalesces_with_history());
+        assert!(!TextIntent::Backspace.coalesces_with_history());
+        assert!(!TextIntent::Delete.coalesces_with_history());
     }
 }
