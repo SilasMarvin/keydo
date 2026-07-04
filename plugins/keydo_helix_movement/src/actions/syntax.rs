@@ -65,7 +65,7 @@ editor_action!(
 /// Grow the selection to the surrounding node, remembering the prior selection
 /// for [`shrink_selection`]. No-op without a parsed syntax tree.
 fn expand_selection(editor: &mut Editor) {
-    let current = editor.document.selection.clone();
+    let current = editor.document.selection().clone();
     let expanded = {
         let buffer = editor.document.buffer.read();
         let Some(syntax) = buffer.language.as_ref().and_then(|state| state.syntax.as_ref()) else {
@@ -84,7 +84,7 @@ fn expand_selection(editor: &mut Editor) {
 /// while the remembered selection still sits inside the current one; once the
 /// user has moved off that path, falls back to selecting the first child.
 fn shrink_selection(editor: &mut Editor) {
-    let current = editor.document.selection.clone();
+    let current = editor.document.selection().clone();
 
     let restored = {
         let history = editor.document.extensions_mut().get_or_default::<ExpandHistory>();
@@ -116,7 +116,7 @@ fn shrink_selection(editor: &mut Editor) {
 /// Move the selection to its next/previous sibling node. No-op without a parsed
 /// syntax tree.
 fn select_sibling(editor: &mut Editor, forward: bool) {
-    let current = editor.document.selection.clone();
+    let current = editor.document.selection().clone();
     let sibling = {
         let buffer = editor.document.buffer.read();
         let Some(syntax) = buffer.language.as_ref().and_then(|state| state.syntax.as_ref()) else {

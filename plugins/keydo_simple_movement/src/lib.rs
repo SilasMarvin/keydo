@@ -60,10 +60,7 @@ impl EditorMovement for SimpleMovement {
             if let Some(txn) =
                 intent.to_transaction(view.rope, view.selection, (&ctx.config().editor).into())
             {
-                return Some(MovementOutcome::Edit(
-                    PreparedEdit::new(txn, view.revision, view.epoch)
-                        .with_coalescing(allow_coalescing),
-                ));
+                return Some(MovementOutcome::Edit(view.prepare(txn, allow_coalescing)));
             }
         }
         None

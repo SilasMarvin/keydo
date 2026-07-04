@@ -370,7 +370,7 @@ fn open(
         return Ok(WidgetActionOutcome::Done);
     };
     let editor_handle = active.handle;
-    let origin_selection = editor.document.selection.clone();
+    let origin_selection = editor.document.selection().clone();
     let origin_view = editor.document.state.view_position;
     let buffer_id = editor.document.buffer.read().id;
 
@@ -400,7 +400,7 @@ fn search_move(editor: &mut Editor, key_forward: bool, extend: bool) {
     };
     let slice = guard.rope.slice(..);
     let search_dir = if key_forward { last.direction } else { last.direction.reverse() };
-    let primary = editor.document.selection.primary();
+    let primary = editor.document.selection().primary();
     let from = match search_dir {
         Direction::Forward => primary.to(),
         Direction::Backward => primary.from(),
@@ -412,7 +412,7 @@ fn search_move(editor: &mut Editor, key_forward: bool, extend: bool) {
         return;
     };
     editor.set_selection(if extend {
-        editor.document.selection.clone().push(Range::new(range.start, range.end))
+        editor.document.selection().clone().push(Range::new(range.start, range.end))
     } else {
         Selection::single(range.start, range.end)
     });
@@ -446,7 +446,7 @@ fn search_selection(editor: &mut Editor, word_boundary: bool) {
         let guard = buffer.read();
         let slice = guard.rope.slice(..);
         let mut pieces = Vec::new();
-        for range in editor.document.selection.iter() {
+        for range in editor.document.selection().iter() {
             if range.is_empty() {
                 continue;
             }

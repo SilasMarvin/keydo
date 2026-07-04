@@ -9,39 +9,43 @@ use crate::transaction::Assoc;
 use crate::transaction::ChangeSet;
 use crate::transaction::Transaction;
 
-const MAX_HISTORY_EDITS: usize = 1000;
-
-/// Stable identifier for a retained revision.
+/// Stable identifier for a revision.
 ///
 /// Within a single [`History`] instance, `RevisionId(n)` corresponds to the
-/// position of the revision in the live storage `Vec`. Revisions that have been
-/// dropped by compaction are no longer valid ids; callers that need to detect
-/// that should rely on the `dropped` list returned from commit, not on guessing.
+/// position of the revision in the live storage `Vec`. Identity is storage, so
+/// all reads are O(1) and there is no separate id→index map to maintain.
+///
+/// Crate-internal: plugins and the [`EditorView`] they receive no longer name
+/// this type; they use [`EditorView::prepare`] to stamp a transaction with the
+/// current revision/epoch and hand the resulting `PreparedEdit` to the editor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RevisionId(pub(crate) usize);
+pub(crate) struct RevisionId(usize);
 
 impl RevisionId {
-    pub const ROOT: Self = Self(0);
+    pub(crate) const ROOT: Self = Self(0);
+
+    /// Position of this revision in the live storage `Vec`. Crate-internal —
+    /// external code never needs to know the position; it holds and passes
+    /// `RevisionId`s opaquely.
+    #[allow(dead_code)] // only used by `#[cfg(test)]` suites
+    pub(crate) fn index(&self) -> usize {
+        self.0
+    }
 }
 
 /// Stores the text history of a buffer.
 ///
-/// The history is a contiguous `Vec<Revision>` of at most `MAX_HISTORY_EDITS +
-/// 1` entries: the empty synthetic root followed by the active undo spine and
-/// the active redo spine. Revision identity equals the position in this Vec,
-/// so all reads are O(1) and there is no separate id→index map.
-///
-/// When the cap would be exceeded, the next commit `rebase`s the storage:
-/// abandoned branches are discarded, the oldest entries along the active spine
-/// are dropped, and a fresh synthetic empty root is inserted at position 0.
-/// Existing revisions are *never* mutated; they are simply re-indexed into a
-/// new Vec. The `dropped` ids returned from `commit_revision` let callers
-/// (e.g. `Editor`) clean up per-view state without polling history internals.
+/// The history is a `Vec<Revision>` whose first entry is the synthetic root
+/// (the empty starting state) and whose subsequent entries are the committed
+/// edits. Each entry links to its parent and, when it has been undone and
+/// re-edited past, to its last child — so the active undo spine and redo
+/// chain are both walkable from the current revision. Revision identity equals
+/// position in this Vec, so all reads are O(1) and there is no separate
+/// id→index map.
 ///
 /// Limitations:
 ///  * View-local state such as selections is intentionally not stored here; callers that need
 ///    cursor restoration must track it outside the shared buffer history.
-///  * History is capped at `MAX_HISTORY_EDITS` retained edits along the active undo/redo spine.
 ///  * Because delete transactions currently don't store the text that they delete, we also store an
 ///    inversion of the transaction.
 ///
@@ -66,13 +70,9 @@ struct Revision {
 /// Outcome of a successful [`History::commit_revision`] call.
 ///
 /// `new_revision` is the id of the revision that was just committed.
-/// `dropped` lists the ids of revisions that were removed from history because
-/// of the cap. Callers that keep per-revision view state (e.g. cursor
-/// snapshots in `Editor`) should drop any entries keyed by these ids.
 #[derive(Debug, Clone)]
-pub struct CommitOutcome {
-    pub new_revision: RevisionId,
-    pub dropped: Vec<RevisionId>,
+pub(crate) struct CommitOutcome {
+    pub(crate) new_revision: RevisionId,
 }
 
 impl Default for History {
@@ -92,7 +92,7 @@ impl Default for History {
 }
 
 impl History {
-    pub fn commit_revision(
+    pub(crate) fn commit_revision(
         &mut self,
         transaction: &Transaction,
         original_doc: &Rope,
@@ -108,7 +108,7 @@ impl History {
         )
     }
 
-    pub fn commit_revision_at_timestamp(
+    pub(crate) fn commit_revision_at_timestamp(
         &mut self,
         transaction: &Transaction,
         original_doc: &Rope,
@@ -125,7 +125,7 @@ impl History {
             current.inversion = new_inversion;
             current.timestamp = timestamp;
             self.mutation_epoch = self.mutation_epoch.saturating_add(1);
-            return CommitOutcome { new_revision: RevisionId(self.current), dropped: Vec::new() };
+            return CommitOutcome { new_revision: RevisionId(self.current) };
         }
 
         let new_index = self.revisions.len();
@@ -139,13 +139,9 @@ impl History {
             timestamp,
         });
         self.current = new_index;
-        let dropped = self.rebase_if_over_cap();
-        // After a rebase the just-pushed revision has a new position in the
-        // rebased vec. Use that position as the public id so external state
-        // keyed on it stays valid.
         let new_revision = RevisionId(self.current);
         self.mutation_epoch = self.mutation_epoch.saturating_add(1);
-        CommitOutcome { new_revision, dropped }
+        CommitOutcome { new_revision }
     }
 
     fn try_coalesce(
@@ -174,7 +170,7 @@ impl History {
     }
 
     #[inline]
-    pub fn current_revision(&self) -> RevisionId {
+    pub(crate) fn current_revision(&self) -> RevisionId {
         RevisionId(self.current)
     }
 
@@ -188,47 +184,44 @@ impl History {
         self.current == 0
     }
 
-    /// Returns the changes since the given revision composed into a transaction.
-    /// Returns `None` if `revision` is not in the live history or if there are
-    /// no changes between `revision` and the current revision.
-    pub fn changes_since(&self, revision: RevisionId) -> Option<Transaction> {
-        if revision.0 >= self.revisions.len() {
-            return None;
-        }
-        let lca = self.lowest_common_ancestor(revision.0, self.current);
-        let up = self.path_up(revision.0, lca);
-        let down = self.path_up(self.current, lca);
-        let up_txns = up.iter().rev().map(|&i| self.revisions[i].inversion.clone());
-        let down_txns = down.iter().map(|&i| self.revisions[i].transaction.clone());
-
-        down_txns.chain(up_txns).reduce(|acc, tx| tx.compose(acc))
+    /// Borrow the inversion that [`History::commit_undo`] would apply, without
+    /// advancing the cursor. Lets callers peek the text for pre-computation
+    /// (e.g. deciding where to place the cursor on rollback) before deciding
+    /// whether to commit. Pairs with [`History::commit_undo`] for atomic
+    /// step-then-apply-then-commit patterns.
+    pub(crate) fn peek_undo(&self) -> Option<&Transaction> {
+        (!self.at_root()).then(|| &self.revisions[self.current].inversion)
     }
 
-    pub fn undo_transaction(&self) -> Option<Transaction> {
-        (!self.at_root()).then(|| self.revisions[self.current].inversion.clone())
-    }
-
-    pub fn undo(&mut self) -> Option<Transaction> {
+    /// Advance the cursor one step toward the root, returning `false` if already
+    /// at the root. Caller is responsible for applying the inversion (or
+    /// transaction) before invoking this if atomicity matters.
+    pub(crate) fn commit_undo(&mut self) -> bool {
         if self.at_root() {
-            return None;
+            return false;
         }
         let parent = self.revisions[self.current].parent.0;
-        let inversion = self.revisions[self.current].inversion.clone();
         self.current = parent;
         self.mutation_epoch = self.mutation_epoch.saturating_add(1);
-        Some(inversion)
+        true
     }
 
-    pub fn redo_transaction(&self) -> Option<(RevisionId, Transaction)> {
+    /// Borrow the transaction that [`History::commit_redo`] would replay, without
+    /// advancing the cursor. See [`History::peek_undo`].
+    pub(crate) fn peek_redo(&self) -> Option<&Transaction> {
         let last_child = self.revisions[self.current].last_child?;
-        Some((last_child, self.revisions[last_child.0].transaction.clone()))
+        Some(&self.revisions[last_child.0].transaction)
     }
 
-    pub fn redo(&mut self) -> Option<Transaction> {
-        let last_child = self.revisions[self.current].last_child?;
+    /// Advance the cursor one step toward the tip. Returns `false` if there is
+    /// no last child (i.e. no redo available).
+    pub(crate) fn commit_redo(&mut self) -> bool {
+        let Some(last_child) = self.revisions[self.current].last_child else {
+            return false;
+        };
         self.current = last_child.0;
         self.mutation_epoch = self.mutation_epoch.saturating_add(1);
-        Some(self.revisions[last_child.0].transaction.clone())
+        true
     }
 
     pub fn last_edit_pos(&self) -> Option<usize> {
@@ -341,72 +334,6 @@ impl History {
             Steps(n) => self.jump_forward(n),
             TimePeriod(d) => self.jump_duration_forward(d),
         }
-    }
-
-    /// Compact the active undo/redo spine into a fresh `Vec`, dropping the
-    /// oldest entries along the spine and any abandoned branches. Returns the
-    /// list of dropped revision ids so callers can invalidate their per-revision
-    /// view state.
-    ///
-    /// Cost: O(n) where n is the size of the active spine. Only called when
-    /// the active spine exceeds the cap, so once per ~`MAX_HISTORY_EDITS`
-    /// commits.
-    fn rebase_if_over_cap(&mut self) -> Vec<RevisionId> {
-        if self.revisions.len() <= MAX_HISTORY_EDITS + 1 {
-            return Vec::new();
-        }
-
-        // Build the active undo spine as old indices: [root, ..., current].
-        let mut spine: Vec<usize> = Vec::with_capacity(self.revisions.len());
-        let mut cursor = self.current;
-        spine.push(cursor);
-        while cursor != 0 {
-            cursor = self.revisions[cursor].parent.0;
-            spine.push(cursor);
-        }
-        spine.reverse();
-
-        // Append the active redo chain (excluding current): [child, ..., head].
-        let mut redo: Vec<usize> = Vec::new();
-        cursor = self.current;
-        while let Some(child) = self.revisions[cursor].last_child {
-            cursor = child.0;
-            redo.push(cursor);
-        }
-        spine.extend(redo);
-
-        // Drop the oldest entries. `self.current` is always kept because it is
-        // included in `spine` and we never drop more than `spine.len() -
-        // MAX_HISTORY_EDITS - 1` entries, which is bounded by the number of
-        // ancestors of `self.current`.
-        let keep_from = spine.len().saturating_sub(MAX_HISTORY_EDITS + 1);
-        let kept = &spine[keep_from..];
-        let dropped: Vec<RevisionId> =
-            spine[..keep_from].iter().map(|&old_idx| RevisionId(old_idx)).collect();
-
-        let empty = Transaction::from(ChangeSet::new("".into()));
-        let mut new_revisions: Vec<Revision> = Vec::with_capacity(kept.len());
-
-        for (new_idx, &old_idx) in kept.iter().enumerate() {
-            let mut revision = self.revisions[old_idx].clone();
-            if new_idx == 0 {
-                // New synthetic root: empty transaction, parent self.
-                revision.parent = RevisionId(0);
-                revision.transaction = empty.clone();
-                revision.inversion = empty.clone();
-            } else {
-                revision.parent = RevisionId(new_idx - 1);
-            }
-            revision.last_child =
-                if new_idx + 1 < kept.len() { Some(RevisionId(new_idx + 1)) } else { None };
-            new_revisions.push(revision);
-        }
-
-        let new_current =
-            kept.iter().position(|&i| i == self.current).expect("current is always retained");
-        self.revisions = new_revisions;
-        self.current = new_current;
-        dropped
     }
 }
 
@@ -523,13 +450,15 @@ mod test {
         assert_eq!("hello 世界!", state.doc);
 
         fn undo(history: &mut History, state: &mut State) {
-            if let Some(transaction) = history.undo() {
-                transaction.apply(&mut state.doc);
+            if let Some(inversion) = history.peek_undo().cloned() {
+                history.commit_undo();
+                inversion.apply(&mut state.doc);
             }
         }
         fn redo(history: &mut History, state: &mut State) {
-            if let Some(transaction) = history.redo() {
-                transaction.apply(&mut state.doc);
+            if let Some(txn) = history.peek_redo().cloned() {
+                history.commit_redo();
+                txn.apply(&mut state.doc);
             }
         }
 
@@ -552,8 +481,9 @@ mod test {
         let mut state = State { doc, selection: Selection::point(0) };
 
         fn undo(history: &mut History, state: &mut State) {
-            if let Some(transaction) = history.undo() {
-                transaction.apply(&mut state.doc);
+            if let Some(inversion) = history.peek_undo().cloned() {
+                history.commit_undo();
+                inversion.apply(&mut state.doc);
             }
         }
 
@@ -712,12 +642,14 @@ mod test {
         txn.apply(&mut state.doc);
         assert_eq!("ab", state.doc);
 
-        let Some(inv) = history.undo() else { panic!("expected undo") };
+        let Some(inv) = history.peek_undo().cloned() else { panic!("expected undo") };
+        history.commit_undo();
         assert_eq!(inv.selection(), None);
         inv.apply(&mut state.doc);
         assert_eq!("", state.doc);
 
-        let Some(replayed) = history.redo() else { panic!("expected redo") };
+        let Some(replayed) = history.peek_redo().cloned() else { panic!("expected redo") };
+        history.commit_redo();
         assert_eq!(replayed.selection(), None);
         replayed.apply(&mut state.doc);
         assert_eq!("ab", state.doc);
@@ -772,9 +704,10 @@ mod test {
             true,
         );
         assert_eq!("hi!", state.doc);
-        assert_eq!(history.current_revision().0, 1);
+        assert_eq!(history.current_revision().index(), 1);
 
-        let Some(combined) = history.undo() else { panic!() };
+        let Some(combined) = history.peek_undo().cloned() else { panic!() };
+        history.commit_undo();
         combined.apply(&mut state.doc);
         assert_eq!("", state.doc);
     }
@@ -787,11 +720,11 @@ mod test {
         let t = Instant::now();
 
         commit_change(&mut history, &mut state, (0, 0, Some("a".into())), t, window, true);
-        assert_eq!(history.current_revision().0, 1);
+        assert_eq!(history.current_revision().index(), 1);
 
         state.selection = Selection::point(0);
         commit_change(&mut history, &mut state, (0, 0, Some("b".into())), t, window, false);
-        assert_eq!(history.current_revision().0, 2);
+        assert_eq!(history.current_revision().index(), 2);
         assert_eq!("ba", state.doc);
     }
 
@@ -806,11 +739,11 @@ mod test {
         history.commit_revision_at_timestamp(&del, &state.doc, false, t, window);
         del.apply(&mut state.doc);
         state.selection = Selection::point(1);
-        assert_eq!(history.current_revision().0, 1);
+        assert_eq!(history.current_revision().index(), 1);
         assert_eq!("b", state.doc);
 
         commit_change(&mut history, &mut state, (1, 1, Some("X".into())), t, window, true);
-        assert_eq!(history.current_revision().0, 2);
+        assert_eq!(history.current_revision().index(), 2);
         assert_eq!("bX", state.doc);
     }
 
@@ -822,7 +755,7 @@ mod test {
         let t = Instant::now();
 
         commit_change(&mut history, &mut state, (0, 0, Some("a".into())), t, window, true);
-        assert_eq!(history.current_revision().0, 1);
+        assert_eq!(history.current_revision().index(), 1);
 
         state.selection = Selection::point(1);
         commit_change(
@@ -833,7 +766,7 @@ mod test {
             window,
             true,
         );
-        assert_eq!(history.current_revision().0, 2);
+        assert_eq!(history.current_revision().index(), 2);
         assert_eq!("ab", state.doc);
     }
 
@@ -845,109 +778,13 @@ mod test {
         let t = Instant::now();
 
         commit_change(&mut history, &mut state, (0, 0, Some("a".into())), t, window, true);
-        assert_eq!(history.current_revision().0, 1);
+        assert_eq!(history.current_revision().index(), 1);
 
-        let _ = history.undo();
-        assert_eq!(history.current_revision().0, 0);
+        history.commit_undo();
+        assert_eq!(history.current_revision().index(), 0);
 
         state.selection = Selection::point(0);
         commit_change(&mut history, &mut state, (0, 0, Some("b".into())), t, window, true);
-        assert_eq!(history.current_revision().0, 2);
-    }
-
-    #[test]
-    fn history_caps_undo_depth_at_one_thousand_edits() {
-        let mut history = History::default();
-        let mut state = State { doc: Rope::from(""), selection: Selection::point(0) };
-        let t0 = Instant::now();
-
-        for i in 0..1005 {
-            let pos = state.doc.len_chars();
-            commit_change(
-                &mut history,
-                &mut state,
-                (pos, pos, Some("a".into())),
-                t0 + Duration::from_millis(i as u64),
-                Duration::ZERO,
-                false,
-            );
-        }
-
-        let actual = state.doc.len_chars();
-        assert_eq!(actual, 1005);
-        // After compaction, the current revision is at the last position in the
-        // rebased history (cap is MAX_HISTORY_EDITS).
-        assert_eq!(history.current_revision().0, MAX_HISTORY_EDITS);
-
-        for remaining in (5..1005).rev() {
-            let txn = history.undo().expect("edit should still be retained");
-            assert!(txn.apply(&mut state.doc));
-            assert_eq!(state.doc.len_chars(), remaining);
-        }
-
-        assert!(history.at_root());
-        assert_eq!(state.doc.len_chars(), 5);
-        assert!(history.undo().is_none());
-    }
-
-    #[test]
-    fn history_prunes_abandoned_branches_when_capped() {
-        let mut history = History::default();
-        let mut state = State { doc: Rope::from(""), selection: Selection::point(0) };
-        let t0 = Instant::now();
-
-        commit_change(
-            &mut history,
-            &mut state,
-            (0, 0, Some("a".into())),
-            t0,
-            Duration::ZERO,
-            false,
-        );
-        commit_change(
-            &mut history,
-            &mut state,
-            (1, 1, Some("b".into())),
-            t0 + Duration::from_millis(1),
-            Duration::ZERO,
-            false,
-        );
-        let undo = history.undo().expect("undo branch point");
-        assert!(undo.apply(&mut state.doc));
-        state.selection = Selection::point(state.doc.len_chars());
-        commit_change(
-            &mut history,
-            &mut state,
-            (1, 1, Some("c".into())),
-            t0 + Duration::from_millis(2),
-            Duration::ZERO,
-            false,
-        );
-
-        let mut last_outcome: Option<CommitOutcome> = None;
-        for i in 0..1000 {
-            let pos = state.doc.len_chars();
-            last_outcome = Some(commit_change(
-                &mut history,
-                &mut state,
-                (pos, pos, Some("x".into())),
-                t0 + Duration::from_millis(10 + i as u64),
-                Duration::ZERO,
-                false,
-            ));
-        }
-
-        // After compaction the live vec is bounded by the cap. The current
-        // revision id is a position in that bounded vec, so it is itself
-        // bounded. This is the externally observable sign that abandoned
-        // branches and excess spine were dropped.
-        assert!(history.current_revision().0 <= MAX_HISTORY_EDITS);
-        assert!(last_outcome.is_some());
-        // The very last commit still has a valid id (rebase may have happened
-        // earlier in the loop; we just verify the commit outcome is sane).
-        assert_eq!(
-            last_outcome.as_ref().map(|o| o.new_revision.0),
-            Some(history.current_revision().0)
-        );
+        assert_eq!(history.current_revision().index(), 2);
     }
 }

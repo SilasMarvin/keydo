@@ -31,7 +31,7 @@ impl DocumentBuilder {
     pub fn build(mut self) -> Document {
         let mut document = Document::new(self.buffer);
         if let Some(selection) = self.selection.take() {
-            document.selection = selection;
+            document.set_selection(selection);
         }
         document.state.align_on_next_render = self.center_on_selection.then_some(ViewAlign::Center);
         document

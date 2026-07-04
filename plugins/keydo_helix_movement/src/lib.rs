@@ -105,9 +105,7 @@ impl EditorMovement for HelixMovement {
         let allow_coalescing = intent.allow_coalescing();
         let txn =
             intent.to_transaction(view.rope, view.selection, (&ctx.config().editor).into())?;
-        Some(MovementOutcome::Edit(
-            PreparedEdit::new(txn, view.revision, view.epoch).with_coalescing(allow_coalescing),
-        ))
+        Some(MovementOutcome::Edit(view.prepare(txn, allow_coalescing)))
     }
 
     fn cursor_style(&self, mode: &ModeId) -> CursorStyle {
