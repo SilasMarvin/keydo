@@ -92,10 +92,10 @@ impl CommandExt for Command {
             let buffer_path_str = os_to_string(buffer_path.as_os_str(), "Buffer path")?;
             self.env("KEYDO_BUFFER_PATH", buffer_path_str);
 
-            if self.get_current_dir().is_none() {
-                if let Some(parent) = buffer_path.parent() {
-                    self.current_dir(parent);
-                }
+            if self.get_current_dir().is_none()
+                && let Some(parent) = buffer_path.parent()
+            {
+                self.current_dir(parent);
             }
         }
 

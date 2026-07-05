@@ -21,6 +21,8 @@ use crate::config::GlobalConfig;
 use crate::context::ExecutionContext;
 use crate::event::KeydoEvent;
 use crate::keymap::KeymapRegistry;
+use crate::plugin::ActionHandlerFn;
+use crate::plugin::EventListenerFn;
 use crate::plugin::Plugin;
 use crate::plugin::PluginActionRegistration;
 use crate::plugin::PluginDispatchError;
@@ -60,35 +62,8 @@ pub struct PluginRegistrar<'a, P> {
     pub(crate) actions: &'a mut ActionRegistryBuilder,
     keymaps: &'a mut KeymapRegistry,
     gutters: Arc<GlobalGutterRegistry>,
-    pub listeners: HashMap<
-        TypeId,
-        Vec<
-            Box<
-                dyn Fn(
-                        &mut P,
-                        &(dyn Any + Send + Sync),
-                        &mut dyn ExecutionContext,
-                    ) -> Result<(), PluginDispatchError>
-                    + Send
-                    + Sync,
-            >,
-        >,
-    >,
-    pub action_handlers: HashMap<
-        ActionId,
-        (
-            std::any::TypeId,
-            Box<
-                dyn Fn(
-                        &mut P,
-                        &(dyn Any + Send + Sync),
-                        &mut dyn ExecutionContext,
-                    ) -> Result<PluginActionOutcome, PluginDispatchError>
-                    + Send
-                    + Sync,
-            >,
-        ),
-    >,
+    pub listeners: HashMap<TypeId, Vec<EventListenerFn<P>>>,
+    pub action_handlers: HashMap<ActionId, (std::any::TypeId, ActionHandlerFn<P>)>,
 }
 
 impl<'a, P: Plugin> PluginRegistrar<'a, P> {

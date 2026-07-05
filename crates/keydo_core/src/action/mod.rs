@@ -40,6 +40,9 @@ use crate::tui::widget::Focusable;
 use crate::tui::widget::KeyClaim;
 use crate::tui::widget::widget_claim;
 
+type KeyClaimHandler<W> =
+    Box<dyn for<'a> FnMut(&mut W, &mut ExecutionContextInner<'a>, KeyChord) -> Flow + Send>;
+
 /// What a successful **widget** action handler tells the runner to do next.
 pub enum WidgetActionOutcome<W: Focusable> {
     /// The handler finished; nothing more to do.
@@ -47,9 +50,7 @@ pub enum WidgetActionOutcome<W: Focusable> {
     /// Claim the keystream: the closure is handed each subsequent key (with the
     /// focused `&mut W`) until it returns [`Flow::Done`]. Build it with
     /// [`claim`](Self::claim).
-    ClaimKeys(
-        Box<dyn for<'a> FnMut(&mut W, &mut ExecutionContextInner<'a>, KeyChord) -> Flow + Send>,
-    ),
+    ClaimKeys(KeyClaimHandler<W>),
 }
 
 impl<W: Focusable> WidgetActionOutcome<W> {
@@ -195,6 +196,12 @@ pub trait KeydoAction: Send + Sync + 'static {
 
 pub struct PluginTarget<P: crate::plugin::Plugin>(std::marker::PhantomData<P>);
 
+impl<P: crate::plugin::Plugin> Default for PluginTarget<P> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<P: crate::plugin::Plugin> PluginTarget<P> {
     pub const fn new() -> Self {
         Self(std::marker::PhantomData)
@@ -202,6 +209,12 @@ impl<P: crate::plugin::Plugin> PluginTarget<P> {
 }
 
 pub struct WidgetTarget<W: crate::tui::widget::Focusable>(std::marker::PhantomData<W>);
+
+impl<W: crate::tui::widget::Focusable> Default for WidgetTarget<W> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl<W: crate::tui::widget::Focusable> WidgetTarget<W> {
     pub const fn new() -> Self {

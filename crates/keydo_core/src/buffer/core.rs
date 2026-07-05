@@ -146,6 +146,12 @@ pub struct BufferBuilder<'a, S> {
     source: S,
 }
 
+impl<'a> Default for BufferBuilder<'a, UnsetSource> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<'a> BufferBuilder<'a, UnsetSource> {
     pub fn new() -> Self {
         Self { loader: None, tags: AHashSet::new(), source: UnsetSource }
@@ -211,10 +217,10 @@ impl<'a> BufferBuilder<'a, FileSource> {
         let id: BufferId = rand::random();
         let path = self.source.path;
 
-        if let Ok(metadata) = fs::metadata(&path) {
-            if !metadata.is_file() {
-                return IrregularFileSnafu { path }.fail();
-            }
+        if let Ok(metadata) = fs::metadata(&path)
+            && !metadata.is_file()
+        {
+            return IrregularFileSnafu { path }.fail();
         }
 
         let mut file_load = self.source.load;
@@ -508,7 +514,6 @@ fn from_reader<R: Read + ?Sized>(
         }
 
         if is_empty {
-            reader.read(&mut buf)?;
             builder.append(&buf_str[..total_written]);
             break;
         }
@@ -649,10 +654,11 @@ fn append_line_range_segment(
         start_idx = end_idx;
     }
 
-    if start_idx < segment.len() {
-        if *current_line >= line_range.start && *current_line < line_range.end {
-            builder.append(&segment[start_idx..]);
-        }
+    if start_idx < segment.len()
+        && *current_line >= line_range.start
+        && *current_line < line_range.end
+    {
+        builder.append(&segment[start_idx..]);
     }
     false
 }
@@ -772,13 +778,13 @@ mod tests {
     #[test]
     fn refresh_replaces_rope_with_disk_contents() {
         let mut file = NamedTempFile::new().expect("temp file");
-        write!(file, "first\n").expect("write temp file");
+        writeln!(file, "first").expect("write temp file");
         let path = file.path().to_path_buf();
 
         let mut buffer = Buffer::builder().from_file(path.clone()).build().expect("build buffer");
         assert_eq!(buffer.rope.to_string(), "first\n");
 
-        write!(file, "second\n").expect("rewrite temp file");
+        writeln!(file, "second").expect("rewrite temp file");
         buffer.refresh_from_disk(&Loader::default()).expect("refresh");
         assert_eq!(buffer.rope.to_string(), "first\nsecond\n");
         assert!(buffer.last_saved_time.is_some());
@@ -835,7 +841,7 @@ mod tests {
     #[test]
     fn refresh_rejects_now_binary_file() {
         let mut file = NamedTempFile::new().expect("temp file");
-        write!(file, "hello\n").expect("write temp file");
+        writeln!(file, "hello").expect("write temp file");
         let path = file.path().to_path_buf();
 
         let mut buffer = Buffer::builder().from_file(path.clone()).build().expect("build buffer");

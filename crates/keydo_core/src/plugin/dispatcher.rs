@@ -78,7 +78,7 @@ impl PluginRegistry {
         &mut self,
         action: ActionId,
     ) -> Option<&mut Box<dyn RunnablePlugin>> {
-        self.dispatch(action).map(|index| self.plugins.get_mut(index)).flatten()
+        self.dispatch(action).and_then(|index| self.plugins.get_mut(index))
     }
 
     /// Returns the index of the plugin that owns `action`, or `None` if

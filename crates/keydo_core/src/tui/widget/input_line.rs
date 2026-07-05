@@ -75,7 +75,7 @@ impl InputLine {
     }
 
     pub fn set_text(&mut self, value: impl AsRef<str>) {
-        self.text = TextState::from_str(value.as_ref());
+        self.text = value.as_ref().parse().unwrap();
     }
 
     /// Return a mutable reference to the inner text state for advanced usage.
@@ -211,10 +211,10 @@ impl Focusable for InputLine {
         input: &TerminalInput,
         ctx: &mut dyn ExecutionContext,
     ) -> InputResult {
-        if let Some(intent) = self.mapper.map(input) {
-            if self.text.apply_intent(&intent, (&ctx.config().editor).into()) {
-                return InputResult::Handled;
-            }
+        if let Some(intent) = self.mapper.map(input)
+            && self.text.apply_intent(&intent, (&ctx.config().editor).into())
+        {
+            return InputResult::Handled;
         }
         InputResult::NotHandled
     }

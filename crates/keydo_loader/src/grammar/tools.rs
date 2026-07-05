@@ -23,14 +23,16 @@ use super::DYLIB_EXTENSION;
 pub enum GrammarToolsError {
     #[snafu(display("Failed to load languages configuration"))]
     Config {
-        source: crate::config::ConfigError,
+        #[snafu(source(from(crate::config::ConfigError, Box::new)))]
+        source: Box<crate::config::ConfigError>,
         #[snafu(implicit)]
         location: Location,
     },
 
     #[snafu(display("Failed to decode languages configuration"))]
     ConfigDecode {
-        source: toml::de::Error,
+        #[snafu(source(from(toml::de::Error, Box::new)))]
+        source: Box<toml::de::Error>,
         #[snafu(implicit)]
         location: Location,
     },
@@ -246,7 +248,7 @@ pub fn build_grammars() -> Result<()> {
 
     let grammars = get_grammar_configs()?;
     println!("Building {} grammars", grammars.len());
-    let results = run_parallel(grammars, |grammar| build_grammar(grammar));
+    let results = run_parallel(grammars, build_grammar);
 
     let mut errors = Vec::new();
     let mut already_built = 0;
@@ -658,10 +660,10 @@ fn needs_recompile(
     if mtime(parser_c_path)? > lib_mtime {
         return Ok(true);
     }
-    if let Some(scanner_path) = scanner_path {
-        if mtime(scanner_path)? > lib_mtime {
-            return Ok(true);
-        }
+    if let Some(scanner_path) = scanner_path
+        && mtime(scanner_path)? > lib_mtime
+    {
+        return Ok(true);
     }
     Ok(false)
 }

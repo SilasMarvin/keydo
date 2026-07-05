@@ -346,11 +346,11 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
 
         let pending = self.pending_debounce_query.lock().take();
         let mut pending_query: Option<String> = None;
-        if let Some(query) = pending {
-            if query != self.last_handled_query {
-                self.last_handled_query = query.clone();
-                pending_query = Some(query);
-            }
+        if let Some(query) = pending
+            && query != self.last_handled_query
+        {
+            self.last_handled_query = query.clone();
+            pending_query = Some(query);
         }
 
         if let Some(query) = pending_query {
@@ -492,6 +492,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_input_and_list(
         input: &mut InputLine,
         snapshot: &dyn PickerSnapshot<T>,
@@ -523,7 +524,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         let start = selected.saturating_sub(half_height);
         let end = (start + list_height).min(total);
         // Adjust start if end was clamped
-        let start = end.saturating_sub(list_height).max(0);
+        let start = end.saturating_sub(list_height);
 
         let column_widths = resolve_column_widths(&config.columns, list_inner.width);
 
@@ -553,7 +554,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
 
 impl<T: PickerItem, M: PickerMatcher<T>> Focusable for PickerWidget<M, T> {
     fn cursor(&self, area: Rect, ctx: &RenderContext) -> Option<Cursor> {
-        let has_preview = !matches!(self.config.preview, None);
+        let has_preview = self.config.preview.is_some();
         let input_area = Self::input_area(area, has_preview);
         self.input.cursor(input_area, ctx)
     }

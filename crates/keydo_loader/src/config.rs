@@ -28,7 +28,8 @@ pub enum ConfigError {
     #[snafu(display("Failed to parse {}", path.display()))]
     ParseConfig {
         path: PathBuf,
-        source: toml::de::Error,
+        #[snafu(source(from(toml::de::Error, Box::new)))]
+        source: Box<toml::de::Error>,
         #[snafu(implicit)]
         location: Location,
     },

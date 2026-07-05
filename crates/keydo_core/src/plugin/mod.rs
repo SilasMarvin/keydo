@@ -20,6 +20,7 @@ pub mod deps {
     pub use tracing;
 }
 
+use std::any::Any;
 use std::any::TypeId;
 
 use snafu::Location;
@@ -27,6 +28,28 @@ use snafu::Snafu;
 
 use crate::action::ActionId;
 use crate::action::ActionRegistryError;
+use crate::action::PluginActionOutcome;
+use crate::context::ExecutionContext;
+
+// Type aliases for complex callback types used in plugin event/action handlers
+pub type EventListenerFn<P> = Box<
+    dyn Fn(
+            &mut P,
+            &(dyn Any + Send + Sync),
+            &mut dyn ExecutionContext,
+        ) -> Result<(), PluginDispatchError>
+        + Send
+        + Sync,
+>;
+pub type ActionHandlerFn<P> = Box<
+    dyn Fn(
+            &mut P,
+            &(dyn Any + Send + Sync),
+            &mut dyn ExecutionContext,
+        ) -> Result<PluginActionOutcome, PluginDispatchError>
+        + Send
+        + Sync,
+>;
 
 /// Submitted by `register_action!` invocations across the workspace; the
 /// `PluginRegistrar` walks this collector at startup to wire in handler

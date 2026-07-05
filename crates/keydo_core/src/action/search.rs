@@ -73,8 +73,8 @@ impl ActionSearch {
     /// 7) short-id ngram match for typo tolerance.
     /// 8) token prefix on tokenized id — catches prefixes like "fi" -> "file" in
     ///    "keydo_file_search".
-    /// 9) parsed content across text fields.
-    /// Plus: shorter ids get a tiny bonus via `id_len` fast field.
+    /// 9) parsed content across text fields. Plus: shorter ids get a tiny bonus via `id_len` fast
+    ///    field.
     ///
     /// TODO: I am not a search expert and we can probably simplify the above / improve it a lot
     pub fn build(

@@ -464,7 +464,7 @@ mod tests {
         editor.set_selection(Selection::point(0));
 
         for ch in ["a", "b", "c", "d"] {
-            let txn = insert_txn(&rope(&editor), &editor.document.selection(), ch);
+            let txn = insert_txn(&rope(&editor), editor.document.selection(), ch);
             apply(&mut editor, txn);
         }
         assert_eq!(rope(&editor).to_string(), "abcd");
@@ -598,7 +598,7 @@ mod tests {
 
         let delete = Transaction::delete_by_selection(
             &rope(&editor),
-            &editor.document.selection(),
+            editor.document.selection(),
             |range| {
                 let from = range.from();
                 let to = crate::graphemes::next_grapheme_boundary(rope(&editor).slice(..), from);
@@ -732,7 +732,7 @@ mod tests {
         assert!(apply_without_coalescing(&mut editor, structural_insert));
         assert_eq!(editor.document.buffer.read().history.current_revision().index(), 1);
 
-        let typed_insert = insert_txn(&rope(&editor), &editor.document.selection(), "a");
+        let typed_insert = insert_txn(&rope(&editor), editor.document.selection(), "a");
         assert!(apply(&mut editor, typed_insert));
         assert_eq!(editor.document.buffer.read().history.current_revision().index(), 2);
 
@@ -754,7 +754,7 @@ mod tests {
         assert!(right.redo(test_runtime()));
         assert_eq!(right.document.buffer.read().history.current_revision().index(), 1);
 
-        let insert_b = insert_txn(&rope(&left), &left.document.selection(), "b");
+        let insert_b = insert_txn(&rope(&left), left.document.selection(), "b");
         assert!(apply(&mut left, insert_b));
         assert_eq!(rope(&left).to_string(), "ab");
         assert_eq!(left.document.buffer.read().history.current_revision().index(), 2);

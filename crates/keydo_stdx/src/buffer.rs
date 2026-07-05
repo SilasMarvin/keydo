@@ -8,6 +8,7 @@ use unicode_width::UnicodeWidthStr;
 pub trait BufferExt {
     fn in_bounds(&self, x: u16, y: u16) -> bool;
 
+    #[allow(clippy::too_many_arguments)]
     fn set_string_truncated(
         &mut self,
         x: u16,

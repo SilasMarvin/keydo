@@ -165,19 +165,31 @@ pub struct TextState {
     pub selection: Selection,
 }
 
+impl Default for TextState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Display for TextState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.rope)
+    }
+}
+
+impl std::str::FromStr for TextState {
+    type Err = std::convert::Infallible;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let rope = Rope::from_str(s);
+        let selection = Selection::point(rope.len_chars());
+        Ok(Self { rope, selection })
+    }
+}
+
 impl TextState {
     pub fn new() -> Self {
         Self { rope: Rope::new(), selection: Selection::point(0) }
-    }
-
-    pub fn from_str(s: &str) -> Self {
-        let rope = Rope::from_str(s);
-        let selection = Selection::point(rope.len_chars());
-        Self { rope, selection }
-    }
-
-    pub fn to_string(&self) -> String {
-        self.rope.to_string()
     }
 
     /// Apply an intent; returns true if it changed the buffer or selection.
@@ -288,7 +300,7 @@ mod tests {
 
     #[test]
     fn text_state_apply() {
-        let mut state = TextState::from_str("a👍");
+        let mut state: TextState = "a👍".parse().unwrap();
         let config = EditorConfig::default();
         assert!(state.apply_intent(&TextIntent::Backspace, (&config).into()));
         assert_eq!(state.to_string(), "a");

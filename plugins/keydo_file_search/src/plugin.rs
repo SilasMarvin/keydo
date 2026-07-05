@@ -28,6 +28,12 @@ use crate::widget::OpenFileSearchSelectionArgs;
 
 pub struct FileSearchPlugin;
 
+impl Default for FileSearchPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FileSearchPlugin {
     pub fn new() -> Self {
         Self

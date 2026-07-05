@@ -403,7 +403,7 @@ impl Drop for TuiGuard {
         // - Disabling raw mode
         // - Restoring cursor visibility
         // - Restoring original terminal state
-        let _ = ratatui::restore();
+        ratatui::restore();
     }
 }
 

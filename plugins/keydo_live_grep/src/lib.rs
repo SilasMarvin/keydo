@@ -230,7 +230,7 @@ impl GrepSearcher {
                 let matcher = match RegexMatcher::new(&query) {
                     Ok(m) => m,
                     Err(e) => {
-                        let _ = dispatch.dispatch_event::<UserNotification>(Notification::warning(
+                        dispatch.dispatch_event::<UserNotification>(Notification::warning(
                             format!("Invalid regex: {e}"),
                         ));
                         return;
@@ -316,6 +316,12 @@ impl Drop for GrepSearcher {
 // ── Plugin ──────────────────────────────────────────────────────────────────
 
 pub struct LiveGrepPlugin;
+
+impl Default for LiveGrepPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl LiveGrepPlugin {
     pub fn new() -> Self {

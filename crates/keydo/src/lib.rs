@@ -86,7 +86,11 @@ pub enum Error {
     Multiplexer { source: MultiplexerError },
 
     #[snafu(display("Failed to load theme '{name}'"))]
-    ThemeLoad { name: String, source: GlobalRuntimeError },
+    ThemeLoad {
+        name: String,
+        #[snafu(source(from(GlobalRuntimeError, Box::new)))]
+        source: Box<GlobalRuntimeError>,
+    },
 
     #[snafu(whatever, display("{message}"))]
     Whatever {

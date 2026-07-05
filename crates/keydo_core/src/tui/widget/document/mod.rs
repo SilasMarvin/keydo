@@ -300,6 +300,7 @@ impl Document {
         self.selection.primary().cursor(doc)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_text(
         &self,
         _area: Rect,
@@ -335,7 +336,7 @@ impl Document {
                 .ranges()
                 .iter()
                 .enumerate()
-                .map(|(i, range)| (range.clone(), i == primary_idx))
+                .map(|(i, range)| (*range, i == primary_idx))
                 .collect(),
         );
 
@@ -505,6 +506,7 @@ impl Document {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_gutter_line(
     text_renderer: &mut TextRenderer<'_>,
     render_ctx: &RenderContext,

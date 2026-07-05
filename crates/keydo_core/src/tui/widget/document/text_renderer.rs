@@ -52,7 +52,7 @@ impl<'a> TextRenderer<'a> {
 
         let tab = if ws_render.tab() == WhitespaceRenderValue::All {
             std::iter::once(ws_chars.tab)
-                .chain(std::iter::repeat(ws_chars.tabpad).take(config.indent_width as usize - 1))
+                .chain(std::iter::repeat_n(ws_chars.tabpad, config.indent_width as usize - 1))
                 .collect()
         } else {
             " ".repeat(config.indent_width as usize)
@@ -94,7 +94,7 @@ impl<'a> TextRenderer<'a> {
             whitespace_style: theme.get("ui.virtual.whitespace"),
             indent_width: config.indent_width,
             starting_indent: offset.col / config.indent_width as usize
-                + (offset.col % config.indent_width as usize != 0) as usize
+                + !offset.col.is_multiple_of(config.indent_width as usize) as usize
                 + config.indent_guides.skip_levels as usize,
             indent_guide_style: text_style.patch(
                 theme

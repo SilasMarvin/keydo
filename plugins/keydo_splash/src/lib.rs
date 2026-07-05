@@ -43,6 +43,12 @@ register_mode! {
 
 pub struct SplashWidget {}
 
+impl Default for SplashWidget {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SplashWidget {
     pub fn new() -> Self {
         Self {}
@@ -72,10 +78,7 @@ impl Renderable for SplashWidget {
         for (chords, binding) in keybindings {
             let maybe_registered_action = match binding {
                 BindingInvocation::Action(action_invocation) => {
-                    match ctx.actions.get(&action_invocation.action) {
-                        Some(registered_action) => Some(registered_action),
-                        None => None,
-                    }
+                    ctx.actions.get(&action_invocation.action)
                 }
                 BindingInvocation::Inline(_) => None,
             };
@@ -88,7 +91,7 @@ impl Renderable for SplashWidget {
 
             actions.push((title, keybinding));
         }
-        actions.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+        actions.sort_by_key(|b| std::cmp::Reverse(b.0.len()));
 
         let outer_layout = Layout::default()
             .direction(Direction::Vertical)
@@ -102,12 +105,12 @@ impl Renderable for SplashWidget {
         let positive_text =
             Text::styled(POSITIVE_TEXT, ctx.runtime().theme().get("ui.splash.positive"));
         let header_section_area = header_section.centered_vertically(Constraint::Length(
-            header_text.lines.iter().count() as u16 + positive_text.lines.iter().count() as u16 + 2,
+            header_text.lines.len() as u16 + positive_text.lines.len() as u16 + 2,
         ));
         let header_section_areas = Layout::vertical([
-            Constraint::Length(header_text.lines.iter().count() as u16),
+            Constraint::Length(header_text.lines.len() as u16),
             Constraint::Length(2),
-            Constraint::Length(positive_text.lines.iter().count() as u16),
+            Constraint::Length(positive_text.lines.len() as u16),
         ])
         .split(header_section_area);
         header_text.centered().render(header_section_areas[0], buf);
@@ -125,29 +128,25 @@ impl Renderable for SplashWidget {
             .max_by(|a, b| a.1.len().cmp(&b.1.len()))
             .map(|x| x.1.len() as u16);
 
-        match (maybe_longest_action_name_length, maybe_longest_keybinding_length) {
-            (Some(longest_action_name_length), Some(longest_action_keybinding_length)) => {
-                let actions_area = actions_section.centered(
-                    Constraint::Length(
-                        longest_action_name_length
-                            + COLUMN_SPACING
-                            + longest_action_keybinding_length,
-                    ),
-                    Constraint::Length(total_actions as u16 * 2 - 1),
-                );
-                let widths = [
-                    Constraint::Length(longest_action_name_length),
-                    Constraint::Length(longest_action_keybinding_length),
-                ];
-                let action_rows = actions
-                    .into_iter()
-                    .map(|(action, binding)| Row::new([Cell::from(action), Cell::from(binding)]));
+        if let (Some(longest_action_name_length), Some(longest_action_keybinding_length)) =
+            (maybe_longest_action_name_length, maybe_longest_keybinding_length)
+        {
+            let actions_area = actions_section.centered(
+                Constraint::Length(
+                    longest_action_name_length + COLUMN_SPACING + longest_action_keybinding_length,
+                ),
+                Constraint::Length(total_actions as u16 * 2 - 1),
+            );
+            let widths = [
+                Constraint::Length(longest_action_name_length),
+                Constraint::Length(longest_action_keybinding_length),
+            ];
+            let action_rows = actions
+                .into_iter()
+                .map(|(action, binding)| Row::new([Cell::from(action), Cell::from(binding)]));
 
-                let table = Table::new(action_rows, widths).column_spacing(5);
-                table.render(actions_area, buf);
-            }
-            // Here when there are no actions to display
-            _ => (),
+            let table = Table::new(action_rows, widths).column_spacing(5);
+            table.render(actions_area, buf);
         }
     }
 

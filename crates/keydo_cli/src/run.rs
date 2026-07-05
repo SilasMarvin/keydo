@@ -56,7 +56,7 @@ pub enum RunError {
     },
 
     #[snafu(display("Error with RPC request to keydo_user_instance: {source:?}"))]
-    RPC {
+    Rpc {
         source: tarpc::client::RpcError,
         #[snafu(implicit)]
         location: Location,
@@ -341,7 +341,7 @@ pub async fn dispatch_action_command_line(
 
     let request = ActionRequest::command_line(command_line);
     if let ServerResponse::Err(e) =
-        client.dispatch_action(context::current(), window_id, request).await.context(RPCSnafu)?
+        client.dispatch_action(context::current(), window_id, request).await.context(RpcSnafu)?
     {
         return Err(RunError::Generic { message: e, source: None });
     }
@@ -378,7 +378,7 @@ pub async fn run(
             origin_window_id,
         )
         .await
-        .context(RPCSnafu)?
+        .context(RpcSnafu)?
     {
         ServerResponse::Ok(window_id) => window_id,
         ServerResponse::Err(e) => {
@@ -391,7 +391,7 @@ pub async fn run(
         if let ServerResponse::Err(e) = client
             .dispatch_action(context::current(), window_id, request)
             .await
-            .context(RPCSnafu)?
+            .context(RpcSnafu)?
         {
             return Err(RunError::Generic { message: e, source: None });
         }
@@ -401,19 +401,16 @@ pub async fn run(
     // we can reorganize this
     let mut render_state = ClientRenderState { buffer: None };
 
-    loop {
-        match push_rx.recv().await {
-            Some(ClientPush::Render(render)) => {
-                draw(&mut terminal, &mut render_state, render)?;
-                break;
-            }
-            Some(ClientPush::Exit) => return Ok(()),
-            None => {
-                return Err(RunError::Generic {
-                    message: "Callback channel closed before initial render".to_string(),
-                    source: None,
-                });
-            }
+    match push_rx.recv().await {
+        Some(ClientPush::Render(render)) => {
+            draw(&mut terminal, &mut render_state, render)?;
+        }
+        Some(ClientPush::Exit) => return Ok(()),
+        None => {
+            return Err(RunError::Generic {
+                message: "Callback channel closed before initial render".to_string(),
+                source: None,
+            });
         }
     }
 
@@ -424,7 +421,7 @@ pub async fn run(
             if let ServerResponse::Err(e) = client
                 .dispatch_action(context::current(), window_id, request)
                 .await
-                .context(RPCSnafu)?
+                .context(RpcSnafu)?
             {
                 return Err(RunError::Generic { message: e, source: None });
             }
@@ -462,7 +459,7 @@ pub async fn run(
                         let res = client
                             .handle_event(context::current(), ClientEvent::Term(event))
                             .await
-                            .context(RPCSnafu)?;
+                            .context(RpcSnafu)?;
 
                         if let ServerResponse::Err(e) = res {
                             return Err(RunError::Generic { message: e, source: None });

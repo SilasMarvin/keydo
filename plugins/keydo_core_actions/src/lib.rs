@@ -22,6 +22,12 @@ pub use windows::CloseWindowArgs;
 
 pub struct CoreActionsPlugin;
 
+impl Default for CoreActionsPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CoreActionsPlugin {
     pub fn new() -> Self {
         Self

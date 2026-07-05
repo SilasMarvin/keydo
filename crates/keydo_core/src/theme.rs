@@ -47,7 +47,11 @@ pub enum ThemeError {
     #[snafu(display("Failed to read theme file {}", path.display()))]
     Io { source: std::io::Error, path: PathBuf },
     #[snafu(display("Failed to parse theme file {}", path.display()))]
-    Toml { source: toml::de::Error, path: PathBuf },
+    Toml {
+        #[snafu(source(from(toml::de::Error, Box::new)))]
+        source: Box<toml::de::Error>,
+        path: PathBuf,
+    },
     #[snafu(display("Theme file not found for '{name}'"))]
     ThemeNotFound { name: String },
     #[snafu(display("Inheritance cycle detected while loading '{name}'"))]
@@ -60,7 +64,12 @@ pub enum ThemeError {
 #[snafu(visibility(pub))]
 pub enum ThemeManagerError {
     #[snafu(display("Failed to load theme '{name}' (search dirs: [{search_dirs}])"))]
-    LoadTheme { name: String, search_dirs: String, source: ThemeError },
+    LoadTheme {
+        name: String,
+        search_dirs: String,
+        #[snafu(source(from(ThemeError, Box::new)))]
+        source: Box<ThemeError>,
+    },
 }
 
 pub type ThemeManagerResult<T> = std::result::Result<T, ThemeManagerError>;
@@ -258,13 +267,13 @@ impl ThemeManager {
     pub fn new(config: &GlobalConfig) -> ThemeManagerResult<Self> {
         let loader = Loader::new(&default_theme_dirs());
         let name = config.theme.name.clone();
-        let (theme, warnings) = loader.load_with_warnings(&name).map_err(|source| {
-            let search_dirs = default_theme_dirs()
+        let (theme, warnings) = loader.load_with_warnings(&name).context(LoadThemeSnafu {
+            name: name.clone(),
+            search_dirs: default_theme_dirs()
                 .iter()
                 .map(|dir| dir.display().to_string())
                 .collect::<Vec<_>>()
-                .join(", ");
-            ThemeManagerError::LoadTheme { name: name.clone(), search_dirs, source }
+                .join(", "),
         })?;
 
         for warning in warnings {
@@ -515,14 +524,14 @@ impl ThemePalette {
     }
 
     fn hex_string_to_rgb(s: &str) -> Result<Color, String> {
-        if s.len() >= 7 {
-            if let (Ok(red), Ok(green), Ok(blue)) = (
+        if s.len() >= 7
+            && let (Ok(red), Ok(green), Ok(blue)) = (
                 u8::from_str_radix(&s[1..3], 16),
                 u8::from_str_radix(&s[3..5], 16),
                 u8::from_str_radix(&s[5..7], 16),
-            ) {
-                return Ok(Color::Rgb(red, green, blue));
-            }
+            )
+        {
+            return Ok(Color::Rgb(red, green, blue));
         }
 
         Err(format!("Malformed hexcode: {}", s))

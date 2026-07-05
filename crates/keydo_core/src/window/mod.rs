@@ -2,6 +2,7 @@ mod commands;
 mod cursor;
 mod listener;
 mod ops;
+#[allow(clippy::module_inception)]
 mod window;
 
 pub use commands::ReachFn;

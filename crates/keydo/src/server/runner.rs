@@ -141,14 +141,16 @@ enum RunnerError {
 
     #[snafu(display("Plugin dispatch failed"))]
     PluginDispatch {
-        source: PluginDispatchError,
+        #[snafu(source(from(PluginDispatchError, Box::new)))]
+        source: Box<PluginDispatchError>,
         #[snafu(implicit)]
         location: Location,
     },
 
     #[snafu(display("Widget event handler failed"))]
     WidgetEvent {
-        source: WindowEventDispatchError,
+        #[snafu(source(from(WindowEventDispatchError, Box::new)))]
+        source: Box<WindowEventDispatchError>,
         #[snafu(implicit)]
         location: Location,
     },
@@ -171,7 +173,8 @@ enum RunnerError {
 
     #[snafu(display("Window command application failed"))]
     WindowCommands {
-        source: WindowCommandError,
+        #[snafu(source(from(WindowCommandError, Box::new)))]
+        source: Box<WindowCommandError>,
         #[snafu(implicit)]
         location: Location,
     },
@@ -263,6 +266,7 @@ impl ServerRunner {
     /// The standard path is [`crate::KeydoBuilder::build`], which validates
     /// that every plugin action has a loaded owner before constructing the
     /// [`PluginRegistry`] passed in here.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         plugins: keydo_core::plugin::PluginRegistry,
         config: Arc<GlobalConfig>,
@@ -344,10 +348,8 @@ impl ServerRunner {
                         let _guard = span.enter();
                         let response = self.handle_action_request(window_id, request).await;
                         let should_render = matches!(response, ServerResponse::Ok(()));
-                        if !should_render {
-                            if let ServerResponse::Err(err) = response {
-                                tracing::warn!("Action request rejected: {err}");
-                            }
+                        if !should_render && let ServerResponse::Err(err) = response {
+                            tracing::warn!("Action request rejected: {err}");
                         }
                         if should_render && self.windows.contains_key(&window_id) {
                             render_windows.insert(window_id);
@@ -669,7 +671,7 @@ impl ServerRunner {
                         _ => {
                             tracing::error!("Plugin event dispatch failed: {err}");
                             return Err(RunnerError::PluginDispatch {
-                                source: err,
+                                source: Box::new(err),
                                 location: location!(),
                             });
                         }
@@ -818,7 +820,10 @@ impl ServerRunner {
                         }
                         _ => {
                             tracing::error!("Plugin action dispatch failed: {err}");
-                            RunnerError::PluginDispatch { source: err, location: location!() }
+                            RunnerError::PluginDispatch {
+                                source: Box::new(err),
+                                location: location!(),
+                            }
                         }
                     });
                 // Drain queued ops.

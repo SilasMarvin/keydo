@@ -258,6 +258,8 @@ pub struct ActiveHandle<T: Focusable> {
     pub mode: ModeId,
 }
 
+type EventListeners = AHashMap<TypeId, Vec<(WidgetId, TypeId, Box<dyn RunnableEventListener>)>>;
+
 pub struct Window {
     pub id: WindowId,
     pub origin: OriginContext,
@@ -266,7 +268,7 @@ pub struct Window {
     // TODO: Remove active_buffer_id and only keep active_buffer_handle
     pub active_buffer_id: Option<BufferId>,
     active_buffer_handle: Option<BufferHandle>,
-    pub listeners: AHashMap<TypeId, Vec<(WidgetId, TypeId, Box<dyn RunnableEventListener>)>>,
+    pub listeners: EventListeners,
     pub docked_widgets: IndexMap<WidgetId, DockedWidget, RandomState>,
     pub floating_widgets: IndexMap<WidgetId, FloatingWidget, RandomState>,
     pub main_widget: (FocusId, FocusEntry),
@@ -318,6 +320,7 @@ impl Window {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn new_with_active_buffer(
         width: u16,
         height: u16,
@@ -412,6 +415,7 @@ impl Window {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn dispatch_widget_event(
         &mut self,
         event: &Event,
@@ -442,12 +446,11 @@ impl Window {
             keymaps,
         );
 
-        if event.event_type == TypeId::of::<TerminalEvent>() {
-            if let Some(term_event) = event.payload.downcast_ref::<crossterm::event::Event>() {
-                if let Some(input) = map_terminal_input(term_event) {
-                    let _ = self.handle_input(&input, &mut ctx);
-                }
-            }
+        if event.event_type == TypeId::of::<TerminalEvent>()
+            && let Some(term_event) = event.payload.downcast_ref::<crossterm::event::Event>()
+            && let Some(input) = map_terminal_input(term_event)
+        {
+            let _ = self.handle_input(&input, &mut ctx);
         }
 
         let targets: Vec<(WidgetId, &Box<dyn RunnableEventListener>)> = self
@@ -694,10 +697,7 @@ impl Window {
         None
     }
 
-    pub fn get_docket_widget_mut<'a>(
-        &'a mut self,
-        widget_id: WidgetId,
-    ) -> Option<&'a mut DockedWidget> {
+    pub fn get_docket_widget_mut(&mut self, widget_id: WidgetId) -> Option<&mut DockedWidget> {
         self.docked_widgets.get_mut(&widget_id)
     }
 
@@ -709,16 +709,16 @@ impl Window {
         &'a mut self,
         widget_id: WidgetId,
     ) -> Option<FocusEntryMut<'a>> {
-        if let Some(docked_widget) = self.docked_widgets.get_mut(&widget_id) {
-            if let Some(entry) = docked_widget.widget.as_focus_mut() {
-                return Some(entry);
-            }
+        if let Some(docked_widget) = self.docked_widgets.get_mut(&widget_id)
+            && let Some(entry) = docked_widget.widget.as_focus_mut()
+        {
+            return Some(entry);
         }
 
-        if let Some(floating_widget) = self.floating_widgets.get_mut(&widget_id) {
-            if let Some(entry) = floating_widget.widget.as_focus_mut() {
-                return Some(entry);
-            }
+        if let Some(floating_widget) = self.floating_widgets.get_mut(&widget_id)
+            && let Some(entry) = floating_widget.widget.as_focus_mut()
+        {
+            return Some(entry);
         }
 
         if self.main_widget.0.widget_id() == widget_id {
@@ -732,16 +732,16 @@ impl Window {
         &'a self,
         widget_id: WidgetId,
     ) -> Option<FocusEntryRef<'a>> {
-        if let Some(docked_widget) = self.docked_widgets.get(&widget_id) {
-            if let Some(entry) = docked_widget.widget.as_focus() {
-                return Some(entry);
-            }
+        if let Some(docked_widget) = self.docked_widgets.get(&widget_id)
+            && let Some(entry) = docked_widget.widget.as_focus()
+        {
+            return Some(entry);
         }
 
-        if let Some(floating_widget) = self.floating_widgets.get(&widget_id) {
-            if let Some(entry) = floating_widget.widget.as_focus() {
-                return Some(entry);
-            }
+        if let Some(floating_widget) = self.floating_widgets.get(&widget_id)
+            && let Some(entry) = floating_widget.widget.as_focus()
+        {
+            return Some(entry);
         }
 
         if self.main_widget.0.widget_id() == widget_id {

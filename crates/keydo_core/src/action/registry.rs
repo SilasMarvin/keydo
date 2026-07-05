@@ -28,6 +28,17 @@ use crate::action::metadata::parse_params_for_action;
 use crate::action::search::ActionSearch;
 use crate::action::search::ActionSearchError;
 use crate::action::search::ActionSearchResult;
+
+type WidgetActionFn = Arc<
+    dyn Fn(
+            &mut dyn crate::tui::widget::Focusable,
+            crate::tui::widget::WidgetId,
+            &(dyn std::any::Any + Send + Sync),
+            &mut dyn crate::context::ExecutionContext,
+        ) -> anyhow::Result<crate::action::ErasedWidgetActionOutcome>
+        + Send
+        + Sync,
+>;
 use crate::keymap::KeySequenceToken;
 use crate::keymap::KeymapRegistry;
 use crate::keymap::dangerous_chord_reason;
@@ -139,18 +150,7 @@ pub struct WidgetActionRegistration {
 inventory::collect!(WidgetActionRegistration);
 
 #[derive(Clone)]
-pub struct WidgetActionHandler(
-    pub  Arc<
-        dyn Fn(
-                &mut dyn crate::tui::widget::Focusable,
-                crate::tui::widget::WidgetId,
-                &(dyn std::any::Any + Send + Sync),
-                &mut dyn crate::context::ExecutionContext,
-            ) -> anyhow::Result<crate::action::ErasedWidgetActionOutcome>
-            + Send
-            + Sync,
-    >,
-);
+pub struct WidgetActionHandler(pub WidgetActionFn);
 
 impl std::fmt::Debug for WidgetActionHandler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -258,6 +258,12 @@ pub struct ActionRegistryBuilder {
     actions: AHashMap<ActionId, RegisteredAction>,
     pub default_widget_dispatch: WidgetDispatch,
     inventory_registered: bool,
+}
+
+impl Default for ActionRegistryBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ActionRegistryBuilder {
@@ -501,22 +507,22 @@ impl ActionRegistry {
                         return UnknownActionIdSnafu { action_id: *action_id }.fail();
                     }
 
-                    if let Some(registered) = self.actions.get(action_id) {
-                        if let ActionKind::Widget { bindings, .. } = &registered.kind {
-                            let widget_type = binding.widget_type;
-                            let mode = binding.mode;
-                            let found = bindings.iter().any(|ctx| {
-                                ctx.widget_type == widget_type
-                                    && (ctx.mode.is_none() || ctx.mode == Some(mode))
-                            });
-                            if !found {
-                                return UnregisteredWidgetBindingSnafu {
-                                    action_id: *action_id,
-                                    mode,
-                                    widget_type,
-                                }
-                                .fail();
+                    if let Some(registered) = self.actions.get(action_id)
+                        && let ActionKind::Widget { bindings, .. } = &registered.kind
+                    {
+                        let widget_type = binding.widget_type;
+                        let mode = binding.mode;
+                        let found = bindings.iter().any(|ctx| {
+                            ctx.widget_type == widget_type
+                                && (ctx.mode.is_none() || ctx.mode == Some(mode))
+                        });
+                        if !found {
+                            return UnregisteredWidgetBindingSnafu {
+                                action_id: *action_id,
+                                mode,
+                                widget_type,
                             }
+                            .fail();
                         }
                     }
                 }

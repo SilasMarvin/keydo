@@ -68,9 +68,9 @@ pub struct Range {
     pub old_visual_position: Option<Position>,
 }
 
-impl Into<keydo_stdx::range::Range> for Range {
-    fn into(self) -> keydo_stdx::range::Range {
-        keydo_stdx::range::Range { start: self.anchor, end: self.head }
+impl From<Range> for keydo_stdx::range::Range {
+    fn from(val: Range) -> Self {
+        keydo_stdx::range::Range { start: val.anchor, end: val.head }
     }
 }
 

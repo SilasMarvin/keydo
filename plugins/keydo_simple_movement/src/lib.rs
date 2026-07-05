@@ -36,14 +36,9 @@ impl EditorMovementFactory for SimpleMovementFactory {
     }
 }
 
+#[derive(Default)]
 pub struct SimpleMovement {
     mapper: TextInputMapper,
-}
-
-impl Default for SimpleMovement {
-    fn default() -> Self {
-        Self { mapper: TextInputMapper::default() }
-    }
 }
 
 impl EditorMovement for SimpleMovement {

@@ -10,6 +10,8 @@ use ahash::HashMap;
 use crate::action::ActionId;
 use crate::action::PluginActionOutcome;
 use crate::context::ExecutionContext;
+use crate::plugin::ActionHandlerFn;
+use crate::plugin::EventListenerFn;
 use crate::plugin::PluginDispatchError;
 
 /// A trait-object-safe interface for the engine to hold plugins.
@@ -37,35 +39,8 @@ pub trait RunnablePlugin: Send + Sync + 'static {
 /// Bridges the typed world (`P`) and the type-erased world (`RunnablePlugin`).
 pub struct PluginWrapper<P: crate::plugin::Plugin> {
     pub instance: P,
-    pub listeners: HashMap<
-        TypeId,
-        Vec<
-            Box<
-                dyn Fn(
-                        &mut P,
-                        &(dyn Any + Send + Sync),
-                        &mut dyn ExecutionContext,
-                    ) -> Result<(), PluginDispatchError>
-                    + Send
-                    + Sync,
-            >,
-        >,
-    >,
-    pub action_handlers: HashMap<
-        ActionId,
-        (
-            std::any::TypeId,
-            Box<
-                dyn Fn(
-                        &mut P,
-                        &(dyn Any + Send + Sync),
-                        &mut dyn ExecutionContext,
-                    ) -> Result<PluginActionOutcome, PluginDispatchError>
-                    + Send
-                    + Sync,
-            >,
-        ),
-    >,
+    pub listeners: HashMap<TypeId, Vec<EventListenerFn<P>>>,
+    pub action_handlers: HashMap<ActionId, (std::any::TypeId, ActionHandlerFn<P>)>,
 }
 
 impl<P: crate::plugin::Plugin> RunnablePlugin for PluginWrapper<P> {

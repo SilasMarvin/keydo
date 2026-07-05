@@ -84,14 +84,7 @@ fn preview_worker_loop(
     shared: Arc<parking_lot::Mutex<PreviewShared>>,
     runtime: Arc<GlobalRuntime>,
 ) {
-    loop {
-        let mut request = match rx.recv() {
-            Ok(request) => request,
-            Err(_) => {
-                break;
-            }
-        };
-
+    while let Ok(mut request) = rx.recv() {
         while let Ok(next) = rx.try_recv() {
             request = next;
         }
@@ -117,7 +110,7 @@ fn preview_worker_loop(
             }
             shared.latest = Some(result);
         }
-        let _ = dispatch.dispatch_event::<PickerRefresh>(());
+        dispatch.dispatch_event::<PickerRefresh>(());
     }
 }
 
@@ -202,7 +195,7 @@ impl<T: PickerItem> FilePreviewWidget<T> {
         let shared = Arc::new(parking_lot::Mutex::new(PreviewShared::new()));
         let generation_for_worker = Arc::clone(&generation);
         let shared_for_worker = Arc::clone(&shared);
-        let runtime_for_worker = Arc::clone(&ctx.runtime());
+        let runtime_for_worker = ctx.runtime().clone();
 
         let dispatch_bus = ctx.dispatch().clone();
         std::thread::Builder::new()

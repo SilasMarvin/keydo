@@ -127,7 +127,7 @@ impl Syntax {
         loader: &Loader,
     ) -> Result<(), SyntaxError> {
         self.inner
-            .update(new_text, PARSE_TIMEOUT, &edits, loader)
+            .update(new_text, PARSE_TIMEOUT, edits, loader)
             .map_err(|e| SyntaxError::Update { error: e.to_string(), location: location!() })
     }
 
@@ -329,7 +329,8 @@ pub type LoaderError = globset::Error;
 pub enum SyntaxLoaderError {
     #[snafu(display("Failed to load languages configuration"))]
     UserLangConfig {
-        source: keydo_loader::config::ConfigError,
+        #[snafu(source(from(keydo_loader::config::ConfigError, Box::new)))]
+        source: Box<keydo_loader::config::ConfigError>,
         #[snafu(implicit)]
         location: Location,
     },
@@ -420,13 +421,13 @@ impl Loader {
         let mut best_match_length = 0;
         let mut best_match_position = None;
         for (idx, data) in self.languages.iter().enumerate() {
-            if let Some(injection_regex) = &data.config.injection_regex {
-                if let Some(mat) = injection_regex.find(text.regex_input()) {
-                    let length = mat.end() - mat.start();
-                    if length > best_match_length {
-                        best_match_position = Some(idx);
-                        best_match_length = length;
-                    }
+            if let Some(injection_regex) = &data.config.injection_regex
+                && let Some(mat) = injection_regex.find(text.regex_input())
+            {
+                let length = mat.end() - mat.start();
+                if length > best_match_length {
+                    best_match_position = Some(idx);
+                    best_match_length = length;
                 }
             }
         }

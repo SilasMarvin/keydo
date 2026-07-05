@@ -15,10 +15,16 @@ use crate::theme::ThemeManagerError;
 #[snafu(visibility(pub))]
 pub enum GlobalRuntimeError {
     #[snafu(transparent)]
-    ThemeManager { source: ThemeManagerError },
+    ThemeManager {
+        #[snafu(source(from(ThemeManagerError, Box::new)))]
+        source: Box<ThemeManagerError>,
+    },
 
     #[snafu(transparent)]
-    SyntaxLoader { source: SyntaxLoaderError },
+    SyntaxLoader {
+        #[snafu(source(from(SyntaxLoaderError, Box::new)))]
+        source: Box<SyntaxLoaderError>,
+    },
 }
 
 pub type GlobalRuntimeResult<T> = std::result::Result<T, GlobalRuntimeError>;

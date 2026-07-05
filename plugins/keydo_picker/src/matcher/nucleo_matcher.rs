@@ -66,7 +66,7 @@ impl<T: PickerItem + Clone + Send + Sync> PickerMatcher<T> for NucleoMatcher<T> 
     }
 
     fn snapshot(&self) -> Box<dyn PickerSnapshot<T> + '_> {
-        Box::new(NucleoSnapshot { inner: &self.inner.snapshot() })
+        Box::new(NucleoSnapshot { inner: self.inner.snapshot() })
     }
 
     fn tick(&mut self, timeout_ms: u64) {

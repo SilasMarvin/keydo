@@ -136,11 +136,12 @@ impl PendingKeys {
     ) -> Vec<KeyOutcome> {
         self.enter_mode(mode);
 
-        if counts && self.buffer.is_empty() {
-            if let Some(digit) = self.count_digit(&chord) {
-                self.accumulate_count(digit);
-                return Vec::new();
-            }
+        if counts
+            && self.buffer.is_empty()
+            && let Some(digit) = self.count_digit(&chord)
+        {
+            self.accumulate_count(digit);
+            return Vec::new();
         }
 
         let mut outcomes = Vec::new();

@@ -347,13 +347,7 @@ impl CommandPaletteWidget {
             return false;
         };
 
-        let raw = self.input.text();
-        let trimmed = raw.trim_start();
-        if trimmed.is_empty() {
-            self.input.set_text(format!("{action_id} "));
-        } else {
-            self.input.set_text(format!("{action_id} "));
-        }
+        self.input.set_text(format!("{action_id} "));
         true
     }
 
@@ -698,6 +692,12 @@ impl Focusable for CommandPaletteWidget {
 
 pub struct CommandPalettePlugin;
 
+impl Default for CommandPalettePlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CommandPalettePlugin {
     pub fn new() -> Self {
         Self
@@ -723,7 +723,7 @@ impl CommandPalettePlugin {
         ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) -> PluginActionResult {
         let origin_active =
-            ctx.window().origin().active_widget.or(Some(ctx.window().focused_widget().clone()));
+            ctx.window().origin().active_widget.or(Some(ctx.window().focused_widget()));
         let widget = CommandPaletteWidget::new(ctx.action_registry(), ctx.keymaps(), origin_active);
         let widget_handle = ctx.window().set_main_focus::<CommandPaletteMode>(widget);
         ctx.window().set_focus(widget_handle)?;

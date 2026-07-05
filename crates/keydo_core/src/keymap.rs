@@ -21,6 +21,14 @@ use crate::mode::Mode;
 use crate::mode::ModeId;
 use crate::tui::widget::Renderable;
 
+type DynamicActionHandler = Arc<
+    dyn for<'a> Fn(&mut ExecutionContextInner<'a>) -> Arc<dyn std::any::Any + Send + Sync>
+        + Send
+        + Sync,
+>;
+type InlineActionHandler =
+    Arc<dyn for<'a> Fn(&mut ExecutionContextInner<'a>) -> anyhow::Result<()> + Send + Sync>;
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LayerId(Tendril);
 
@@ -315,18 +323,19 @@ fn parse_key_code(token: &str) -> Result<KeyCode, ParseKeySequenceError> {
             // `F` followed by digits is a function key (`F5`); a bare `F` (or
             // `F` + non-digits) falls through to the single-char branch so the
             // character `F` stays bindable.
-            if let Some(rest) = normalized.strip_prefix('F') {
-                if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
-                    let n = rest.parse::<u8>().map_err(|_| {
-                        ParseKeySequenceError::InvalidFunctionKey { token: token.to_string() }
-                    })?;
-                    if !(1..=24).contains(&n) {
-                        return Err(ParseKeySequenceError::InvalidFunctionKey {
-                            token: token.to_string(),
-                        });
-                    }
-                    return Ok(KeyCode::F(n));
+            if let Some(rest) = normalized.strip_prefix('F')
+                && !rest.is_empty()
+                && rest.bytes().all(|b| b.is_ascii_digit())
+            {
+                let n = rest.parse::<u8>().map_err(|_| {
+                    ParseKeySequenceError::InvalidFunctionKey { token: token.to_string() }
+                })?;
+                if !(1..=24).contains(&n) {
+                    return Err(ParseKeySequenceError::InvalidFunctionKey {
+                        token: token.to_string(),
+                    });
                 }
+                return Ok(KeyCode::F(n));
             }
 
             let mut chars = normalized.chars();
@@ -401,13 +410,7 @@ pub struct Binding {
 pub enum ParamsSource {
     Unit,
     Static(Arc<dyn std::any::Any + Send + Sync>),
-    Dynamic(
-        Arc<
-            dyn for<'a> Fn(&mut ExecutionContextInner<'a>) -> Arc<dyn std::any::Any + Send + Sync>
-                + Send
-                + Sync,
-        >,
-    ),
+    Dynamic(DynamicActionHandler),
 }
 
 impl ParamsSource {
@@ -451,7 +454,7 @@ impl std::fmt::Display for PendingKeysSnapshot {
 #[derive(Clone)]
 pub enum BindingInvocation {
     Action(ActionInvocation),
-    Inline(Arc<dyn for<'a> Fn(&mut ExecutionContextInner<'a>) -> anyhow::Result<()> + Send + Sync>),
+    Inline(InlineActionHandler),
 }
 
 impl std::fmt::Debug for BindingInvocation {
@@ -674,8 +677,7 @@ pub struct KeyBindingActionBuilderWithPayload<'a, M: Mode, A: crate::action::Key
 
 pub struct KeyBindingFnBuilder<'a, M: Mode> {
     layer: &'a mut KeymapLayer,
-    handler:
-        Arc<dyn for<'ctx> Fn(&mut ExecutionContextInner<'ctx>) -> anyhow::Result<()> + Send + Sync>,
+    handler: InlineActionHandler,
     _marker: std::marker::PhantomData<M>,
 }
 

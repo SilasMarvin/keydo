@@ -176,26 +176,24 @@ async fn save_buffer_impl(
         })
         .unwrap_or_else(|| path.clone());
 
-    if let Some(parent) = write_path.parent() {
-        if tokio::fs::metadata(parent).await.is_err() {
-            if force {
-                tokio::fs::create_dir_all(parent)
-                    .await
-                    .context(CreateParentDirSnafu { path: parent.to_path_buf() })?;
-            } else {
-                return ParentDirMissingSnafu { path: parent.to_path_buf() }.fail();
-            }
+    if let Some(parent) = write_path.parent()
+        && tokio::fs::metadata(parent).await.is_err()
+    {
+        if force {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .context(CreateParentDirSnafu { path: parent.to_path_buf() })?;
+        } else {
+            return ParentDirMissingSnafu { path: parent.to_path_buf() }.fail();
         }
     }
 
-    if !force {
-        if let Ok(metadata) = tokio::fs::metadata(&write_path).await {
-            if let Ok(mtime) = metadata.modified() {
-                if last_saved_time.map_or(false, |saved| saved < mtime) {
-                    return ModifiedExternallySnafu { path: write_path.clone() }.fail();
-                }
-            }
-        }
+    if !force
+        && let Ok(metadata) = tokio::fs::metadata(&write_path).await
+        && let Ok(mtime) = metadata.modified()
+        && last_saved_time.is_some_and(|saved| saved < mtime)
+    {
+        return ModifiedExternallySnafu { path: write_path.clone() }.fail();
     }
 
     if keydo_stdx::faccess::readonly(&write_path)
