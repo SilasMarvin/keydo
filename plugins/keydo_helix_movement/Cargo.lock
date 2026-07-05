@@ -1157,10 +1157,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "keydo_core_actions"
+version = "0.0.1"
+dependencies = [
+ "clap",
+ "keydo_core",
+ "serde",
+ "url",
+]
+
+[[package]]
 name = "keydo_helix_movement"
 version = "0.0.1"
 dependencies = [
  "keydo_core",
+ "keydo_core_actions",
  "serde",
 ]
 

@@ -21,6 +21,7 @@ use url::Url;
 use super::BufferId;
 use crate::extensions::Extensible;
 use crate::extensions::Extensions;
+use crate::history::History;
 use crate::line_ending::LineEnding;
 use crate::line_ending::NATIVE_LINE_ENDING;
 use crate::line_ending::auto_detect_line_ending;
@@ -93,6 +94,7 @@ pub struct Buffer {
     pub has_bom: bool,
     pub language: Option<LanguageState>,
     pub tags: AHashSet<&'static str>,
+    pub history: History,
     extensions: Extensions,
 }
 
@@ -272,6 +274,7 @@ impl<'a> BufferBuilder<'a, FileSource> {
             has_bom,
             language,
             tags: self.tags,
+            history: History::default(),
             extensions: Extensions::new(),
         })
     }
@@ -299,6 +302,7 @@ impl<'a> BufferBuilder<'a, MemorySource> {
             has_bom: false,
             language,
             tags: self.tags,
+            history: History::default(),
             extensions: Extensions::new(),
         })
     }
@@ -344,6 +348,7 @@ impl Buffer {
             has_bom: false,
             language,
             tags: AHashSet::new(),
+            history: History::default(),
             extensions: Extensions::new(),
         }
     }

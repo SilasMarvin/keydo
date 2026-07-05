@@ -1,4 +1,3 @@
-use std::num::NonZeroUsize;
 use std::sync::LazyLock;
 use std::time::Duration;
 use std::time::Instant;
@@ -6,50 +5,47 @@ use std::time::Instant;
 use regex::Regex;
 use ropey::Rope;
 
-use crate::selection::Range;
-use crate::selection::Selection;
 use crate::transaction::Assoc;
 use crate::transaction::ChangeSet;
 use crate::transaction::Transaction;
 
-#[derive(Debug, Clone)]
-pub struct State {
-    pub doc: Rope,
-    pub selection: Selection,
+/// Stable identifier for a revision.
+///
+/// Within a single [`History`] instance, `RevisionId(n)` corresponds to the
+/// position of the revision in the live storage `Vec`. Identity is storage, so
+/// all reads are O(1) and there is no separate id→index map to maintain.
+///
+/// Crate-internal: plugins and the [`EditorView`] they receive no longer name
+/// this type; they use [`EditorView::prepare`] to stamp a transaction with the
+/// current revision/epoch and hand the resulting `PreparedEdit` to the editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct RevisionId(usize);
+
+impl RevisionId {
+    pub(crate) const ROOT: Self = Self(0);
+
+    /// Position of this revision in the live storage `Vec`. Crate-internal —
+    /// external code never needs to know the position; it holds and passes
+    /// `RevisionId`s opaquely.
+    #[cfg(test)]
+    pub(crate) fn index(&self) -> usize {
+        self.0
+    }
 }
 
-/// Stores the history of changes to a buffer.
+/// Stores the text history of a buffer.
 ///
-/// Currently the history is represented as a vector of revisions. The vector
-/// always has at least one element: the empty root revision. Each revision
-/// with the exception of the root has a parent revision, a [Transaction]
-/// that can be applied to its parent to transition from the parent to itself,
-/// and an inversion of that transaction to transition from the parent to its
-/// latest child.
-///
-/// When using `u` to undo a change, an inverse of the stored transaction will
-/// be applied which will transition the buffer to the parent state.
-///
-/// Each revision with the exception of the last in the vector also has a
-/// last child revision. When using `U` to redo a change, the last child transaction
-/// will be applied to the current state of the buffer.
-///
-/// The current revision is the one currently displayed in the buffer.
-///
-/// Committing a new revision to the history will update the last child of the
-/// current revision, and push a new revision to the end of the vector.
-///
-/// Revisions are committed with a timestamp. :earlier and :later can be used
-/// to jump to the closest revision to a moment in time relative to the timestamp
-/// of the current revision plus (:later) or minus (:earlier) the duration
-/// given to the command. If a single integer is given, the editor will instead
-/// jump the given number of revisions in the vector.
+/// The history is a `Vec<Revision>` whose first entry is the synthetic root
+/// (the empty starting state) and whose subsequent entries are the committed
+/// edits. Each entry links to its parent and, when it has been undone and
+/// re-edited past, to its last child — so the active undo spine and redo
+/// chain are both walkable from the current revision. Revision identity equals
+/// position in this Vec, so all reads are O(1) and there is no separate
+/// id→index map.
 ///
 /// Limitations:
-///  * Changes in selections currently don't commit history changes. The selection will only be
-///    updated to the state after a committed buffer change.
-///  * The vector of history revisions is currently unbounded. This might cause the memory
-///    consumption to grow significantly large during long editing sessions.
+///  * View-local state such as selections is intentionally not stored here; callers that need
+///    cursor restoration must track it outside the shared buffer history.
 ///  * Because delete transactions currently don't store the text that they delete, we also store an
 ///    inversion of the transaction.
 ///
@@ -58,67 +54,129 @@ pub struct State {
 pub struct History {
     revisions: Vec<Revision>,
     current: usize,
+    mutation_epoch: u64,
 }
 
 /// A single point in history. See [History] for more information.
 #[derive(Debug, Clone)]
 struct Revision {
-    parent: usize,
-    last_child: Option<NonZeroUsize>,
+    parent: RevisionId,
+    last_child: Option<RevisionId>,
     transaction: Transaction,
-    // We need an inversion for undos because delete transactions don't store
-    // the deleted text.
     inversion: Transaction,
     timestamp: Instant,
 }
 
+/// Outcome of a successful [`History::commit_revision`] call.
+///
+/// `new_revision` is the id of the revision that was just committed.
+#[derive(Debug, Clone)]
+pub(crate) struct CommitOutcome {
+    pub(crate) new_revision: RevisionId,
+}
+
 impl Default for History {
     fn default() -> Self {
-        // Add a dummy root revision with empty transaction
         Self {
             revisions: vec![Revision {
-                parent: 0,
+                parent: RevisionId::ROOT,
                 last_child: None,
                 transaction: Transaction::from(ChangeSet::new("".into())),
                 inversion: Transaction::from(ChangeSet::new("".into())),
                 timestamp: Instant::now(),
             }],
             current: 0,
+            mutation_epoch: 0,
         }
     }
 }
 
 impl History {
-    pub fn commit_revision(&mut self, transaction: &Transaction, original: &State) {
-        self.commit_revision_at_timestamp(transaction, original, Instant::now());
-    }
-
-    pub fn commit_revision_at_timestamp(
+    pub(crate) fn commit_revision(
         &mut self,
         transaction: &Transaction,
-        original: &State,
-        timestamp: Instant,
-    ) {
-        let inversion = transaction
-            .invert(&original.doc)
-            // Store the current cursor position
-            .with_selection(original.selection.clone());
+        original_doc: &Rope,
+        history_coalescing: bool,
+        coalesce_window: std::time::Duration,
+    ) -> CommitOutcome {
+        self.commit_revision_at_timestamp(
+            transaction,
+            original_doc,
+            history_coalescing,
+            Instant::now(),
+            coalesce_window,
+        )
+    }
 
-        let new_current = self.revisions.len();
-        self.revisions[self.current].last_child = NonZeroUsize::new(new_current);
+    pub(crate) fn commit_revision_at_timestamp(
+        &mut self,
+        transaction: &Transaction,
+        original_doc: &Rope,
+        history_coalescing: bool,
+        timestamp: Instant,
+        coalesce_window: std::time::Duration,
+    ) -> CommitOutcome {
+        if history_coalescing && self.try_coalesce(transaction, timestamp, coalesce_window) {
+            let old_transaction = self.revisions[self.current].transaction.clone();
+            let old_inversion = self.revisions[self.current].inversion.clone();
+            let new_inversion = transaction.invert(original_doc).compose(old_inversion);
+            let current = &mut self.revisions[self.current];
+            current.transaction = old_transaction.compose(transaction.clone());
+            current.inversion = new_inversion;
+            current.timestamp = timestamp;
+            self.mutation_epoch = self.mutation_epoch.saturating_add(1);
+            return CommitOutcome { new_revision: RevisionId(self.current) };
+        }
+
+        let new_index = self.revisions.len();
+        let new_id = RevisionId(new_index);
+        self.revisions[self.current].last_child = Some(new_id);
         self.revisions.push(Revision {
-            parent: self.current,
+            parent: RevisionId(self.current),
             last_child: None,
             transaction: transaction.clone(),
-            inversion,
+            inversion: transaction.invert(original_doc),
             timestamp,
         });
-        self.current = new_current;
+        self.current = new_index;
+        let new_revision = RevisionId(self.current);
+        self.mutation_epoch = self.mutation_epoch.saturating_add(1);
+        CommitOutcome { new_revision }
+    }
+
+    fn try_coalesce(
+        &self,
+        transaction: &Transaction,
+        timestamp: Instant,
+        coalesce_window: std::time::Duration,
+    ) -> bool {
+        let last = &self.revisions[self.current];
+        if self.at_root() {
+            return false;
+        }
+        if last.last_child.is_some() {
+            return false;
+        }
+        if timestamp.saturating_duration_since(last.timestamp) > coalesce_window {
+            return false;
+        }
+        if !last.transaction.changes().has_no_deletes() {
+            return false;
+        }
+        if !transaction.changes().has_no_deletes() {
+            return false;
+        }
+        true
     }
 
     #[inline]
-    pub fn current_revision(&self) -> usize {
-        self.current
+    pub(crate) fn current_revision(&self) -> RevisionId {
+        RevisionId(self.current)
+    }
+
+    #[inline]
+    pub const fn mutation_epoch(&self) -> u64 {
+        self.mutation_epoch
     }
 
     #[inline]
@@ -126,59 +184,57 @@ impl History {
         self.current == 0
     }
 
-    /// Returns the changes since the given revision composed into a transaction.
-    /// Returns None if there are no changes between the current and given revisions.
-    pub fn changes_since(&self, revision: usize) -> Option<Transaction> {
-        let lca = self.lowest_common_ancestor(revision, self.current);
-        let up = self.path_up(revision, lca);
-        let down = self.path_up(self.current, lca);
-        let up_txns = up.iter().rev().map(|&n| self.revisions[n].inversion.clone());
-        let down_txns = down.iter().map(|&n| self.revisions[n].transaction.clone());
-
-        down_txns.chain(up_txns).reduce(|acc, tx| tx.compose(acc))
+    /// Borrow the inversion that [`History::commit_undo`] would apply, without
+    /// advancing the cursor. Lets callers peek the text for pre-computation
+    /// (e.g. deciding where to place the cursor on rollback) before deciding
+    /// whether to commit. Pairs with [`History::commit_undo`] for atomic
+    /// step-then-apply-then-commit patterns.
+    pub(crate) fn peek_undo(&self) -> Option<&Transaction> {
+        (!self.at_root()).then(|| &self.revisions[self.current].inversion)
     }
 
-    /// Undo the last edit.
-    pub fn undo(&mut self) -> Option<&Transaction> {
+    /// Advance the cursor one step toward the root, returning `false` if already
+    /// at the root. Caller is responsible for applying the inversion (or
+    /// transaction) before invoking this if atomicity matters.
+    pub(crate) fn commit_undo(&mut self) -> bool {
         if self.at_root() {
-            return None;
+            return false;
         }
-
-        let current_revision = &self.revisions[self.current];
-        self.current = current_revision.parent;
-        Some(&current_revision.inversion)
+        let parent = self.revisions[self.current].parent.0;
+        self.current = parent;
+        self.mutation_epoch = self.mutation_epoch.saturating_add(1);
+        true
     }
 
-    /// Redo the last edit.
-    pub fn redo(&mut self) -> Option<&Transaction> {
-        let current_revision = &self.revisions[self.current];
-        let last_child = current_revision.last_child?;
-        self.current = last_child.get();
-
-        Some(&self.revisions[last_child.get()].transaction)
+    /// Borrow the transaction that [`History::commit_redo`] would replay, without
+    /// advancing the cursor. See [`History::peek_undo`].
+    pub(crate) fn peek_redo(&self) -> Option<&Transaction> {
+        let last_child = self.revisions[self.current].last_child?;
+        Some(&self.revisions[last_child.0].transaction)
     }
 
-    // Get the position of last change
+    /// The revision [`History::commit_redo`] would move into, without
+    /// advancing the cursor. Distinct from [`History::current_revision`],
+    /// which is the revision being redone *away from*.
+    pub(crate) fn peek_redo_revision(&self) -> Option<RevisionId> {
+        self.revisions[self.current].last_child
+    }
+
+    /// Advance the cursor one step toward the tip. Returns `false` if there is
+    /// no last child (i.e. no redo available).
+    pub(crate) fn commit_redo(&mut self) -> bool {
+        let Some(last_child) = self.revisions[self.current].last_child else {
+            return false;
+        };
+        self.current = last_child.0;
+        self.mutation_epoch = self.mutation_epoch.saturating_add(1);
+        true
+    }
+
     pub fn last_edit_pos(&self) -> Option<usize> {
-        if self.current == 0 {
-            return None;
-        }
         let current_revision = &self.revisions[self.current];
-        let primary_selection = current_revision
-            .inversion
-            .selection()
-            .expect("inversion always contains a selection")
-            .primary();
-        let (_from, to, _fragment) = current_revision
-            .transaction
-            .changes_iter()
-            // find a change that matches the primary selection
-            .find(|(from, to, _fragment)| Range::new(*from, *to).overlaps(&primary_selection))
-            // or use the first change
-            .or_else(|| current_revision.transaction.changes_iter().next())
-            .unwrap();
-        let pos = current_revision.transaction.changes().map_pos(to, Assoc::After);
-        Some(pos)
+        let (_from, to, _fragment) = current_revision.transaction.changes_iter().next()?;
+        Some(current_revision.transaction.changes().map_pos(to, Assoc::After))
     }
 
     fn lowest_common_ancestor(&self, mut a: usize, mut b: usize) -> usize {
@@ -194,44 +250,46 @@ impl History {
             if b_path_set.contains(&a) {
                 return a;
             }
-            a = self.revisions[a].parent; // Relies on the parent of 0 being 0.
-            b = self.revisions[b].parent; // Same as above.
+            a = self.revisions[a].parent.0;
+            b = self.revisions[b].parent.0;
         }
     }
 
-    /// List of nodes on the way from `n` to 'a`. Doesn't include `a`.
-    /// Includes `n` unless `a == n`. `a` must be an ancestor of `n`.
     fn path_up(&self, mut n: usize, a: usize) -> Vec<usize> {
         let mut path = Vec::new();
         while n != a {
             path.push(n);
-            n = self.revisions[n].parent;
+            n = self.revisions[n].parent.0;
         }
         path
     }
 
-    /// Create a [`Transaction`] that will jump to a specific revision in the history.
     fn jump_to(&mut self, to: usize) -> Vec<Transaction> {
+        if to >= self.revisions.len() {
+            return Vec::new();
+        }
         let lca = self.lowest_common_ancestor(self.current, to);
         let up = self.path_up(self.current, lca);
         let down = self.path_up(to, lca);
+        if self.current != to {
+            self.mutation_epoch = self.mutation_epoch.saturating_add(1);
+        }
         self.current = to;
-        let up_txns = up.iter().map(|&n| self.revisions[n].inversion.clone());
-        let down_txns = down.iter().rev().map(|&n| self.revisions[n].transaction.clone());
+        let up_txns = up.iter().map(|&i| self.revisions[i].inversion.clone());
+        let down_txns = down.iter().rev().map(|&i| self.revisions[i].transaction.clone());
         up_txns.chain(down_txns).collect()
     }
 
-    /// Creates a [`Transaction`] that will undo `delta` revisions.
     fn jump_backward(&mut self, delta: usize) -> Vec<Transaction> {
-        self.jump_to(self.current.saturating_sub(delta))
+        let target = self.current.saturating_sub(delta);
+        self.jump_to(target)
     }
 
-    /// Creates a [`Transaction`] that will redo `delta` revisions.
     fn jump_forward(&mut self, delta: usize) -> Vec<Transaction> {
-        self.jump_to(self.current.saturating_add(delta).min(self.revisions.len() - 1))
+        let target = self.current.saturating_add(delta).min(self.revisions.len() - 1);
+        self.jump_to(target)
     }
 
-    /// Helper for a binary search case below.
     fn revision_closer_to_instant(&self, i: usize, instant: Instant) -> usize {
         let dur_im1 = instant.duration_since(self.revisions[i - 1].timestamp);
         let dur_i = self.revisions[i].timestamp.duration_since(instant);
@@ -242,23 +300,19 @@ impl History {
         }
     }
 
-    /// Creates a [`Transaction`] that will match a revision created at around
-    /// `instant`.
     fn jump_instant(&mut self, instant: Instant) -> Vec<Transaction> {
         let search_result = self.revisions.binary_search_by(|rev| rev.timestamp.cmp(&instant));
-        let revision = match search_result {
-            Ok(revision) => revision,
+        let revision_index = match search_result {
+            Ok(revision_index) => revision_index,
             Err(insert_point) => match insert_point {
                 0 => 0,
                 n if n == self.revisions.len() => n - 1,
                 i => self.revision_closer_to_instant(i, instant),
             },
         };
-        self.jump_to(revision)
+        self.jump_to(revision_index)
     }
 
-    /// Creates a [`Transaction`] that will match a revision created `duration` ago
-    /// from the timestamp of current revision.
     fn jump_duration_backward(&mut self, duration: Duration) -> Vec<Transaction> {
         match self.revisions[self.current].timestamp.checked_sub(duration) {
             Some(instant) => self.jump_instant(instant),
@@ -266,8 +320,6 @@ impl History {
         }
     }
 
-    /// Creates a [`Transaction`] that will match a revision created `duration` in
-    /// the future from the timestamp of the current revision.
     fn jump_duration_forward(&mut self, duration: Duration) -> Vec<Transaction> {
         match self.revisions[self.current].timestamp.checked_add(duration) {
             Some(instant) => self.jump_instant(instant),
@@ -275,7 +327,6 @@ impl History {
         }
     }
 
-    /// Creates an undo [`Transaction`].
     pub fn earlier(&mut self, uk: UndoKind) -> Vec<Transaction> {
         use UndoKind::*;
         match uk {
@@ -284,7 +335,6 @@ impl History {
         }
     }
 
-    /// Creates a redo [`Transaction`].
     pub fn later(&mut self, uk: UndoKind) -> Vec<Transaction> {
         use UndoKind::*;
         match uk {
@@ -380,6 +430,13 @@ impl std::str::FromStr for UndoKind {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::selection::Selection;
+
+    #[derive(Debug, Clone)]
+    struct State {
+        doc: Rope,
+        selection: Selection,
+    }
 
     #[test]
     fn test_undo_redo() {
@@ -389,31 +446,26 @@ mod test {
 
         let transaction1 =
             Transaction::change(&state.doc, vec![(5, 5, Some(" world!".into()))].into_iter());
-
-        // Need to commit before applying!
-        history.commit_revision(&transaction1, &state);
+        history.commit_revision(&transaction1, &state.doc, false, std::time::Duration::ZERO);
         transaction1.apply(&mut state.doc);
         assert_eq!("hello world!", state.doc);
 
-        // ---
-
         let transaction2 =
             Transaction::change(&state.doc, vec![(6, 11, Some("世界".into()))].into_iter());
-
-        // Need to commit before applying!
-        history.commit_revision(&transaction2, &state);
+        history.commit_revision(&transaction2, &state.doc, false, std::time::Duration::ZERO);
         transaction2.apply(&mut state.doc);
         assert_eq!("hello 世界!", state.doc);
 
-        // ---
         fn undo(history: &mut History, state: &mut State) {
-            if let Some(transaction) = history.undo() {
-                transaction.apply(&mut state.doc);
+            if let Some(inversion) = history.peek_undo().cloned() {
+                history.commit_undo();
+                inversion.apply(&mut state.doc);
             }
         }
         fn redo(history: &mut History, state: &mut State) {
-            if let Some(transaction) = history.redo() {
-                transaction.apply(&mut state.doc);
+            if let Some(txn) = history.peek_redo().cloned() {
+                history.commit_redo();
+                txn.apply(&mut state.doc);
             }
         }
 
@@ -425,7 +477,6 @@ mod test {
         undo(&mut history, &mut state);
         assert_eq!("hello", state.doc);
 
-        // undo at root is a no-op
         undo(&mut history, &mut state);
         assert_eq!("hello", state.doc);
     }
@@ -437,21 +488,20 @@ mod test {
         let mut state = State { doc, selection: Selection::point(0) };
 
         fn undo(history: &mut History, state: &mut State) {
-            if let Some(transaction) = history.undo() {
-                transaction.apply(&mut state.doc);
+            if let Some(inversion) = history.peek_undo().cloned() {
+                history.commit_undo();
+                inversion.apply(&mut state.doc);
             }
         }
 
         fn earlier(history: &mut History, state: &mut State, uk: UndoKind) {
-            let txns = history.earlier(uk);
-            for txn in txns {
+            for txn in history.earlier(uk) {
                 txn.apply(&mut state.doc);
             }
         }
 
         fn later(history: &mut History, state: &mut State, uk: UndoKind) {
-            let txns = history.later(uk);
-            for txn in txns {
+            for txn in history.later(uk) {
                 txn.apply(&mut state.doc);
             }
         }
@@ -463,7 +513,13 @@ mod test {
             instant: Instant,
         ) {
             let txn = Transaction::change(&state.doc, vec![change].into_iter());
-            history.commit_revision_at_timestamp(&txn, state, instant);
+            history.commit_revision_at_timestamp(
+                &txn,
+                &state.doc,
+                false,
+                instant,
+                std::time::Duration::ZERO,
+            );
             txn.apply(&mut state.doc);
         }
 
@@ -532,14 +588,10 @@ mod test {
     fn test_parse_undo_kind() {
         use UndoKind::*;
 
-        // Default is one step.
         assert_eq!("".parse(), Ok(Steps(1)));
-
-        // An integer means the number of steps.
         assert_eq!("1".parse(), Ok(Steps(1)));
         assert_eq!("  16 ".parse(), Ok(Steps(16)));
 
-        // Duration has a strict format.
         let validation_err = Err("duration should be composed \
          of positive integers followed by time units"
             .to_string());
@@ -548,25 +600,19 @@ mod test {
         assert_eq!("  -4 m".parse::<UndoKind>(), validation_err);
         assert_eq!("5s 3".parse::<UndoKind>(), validation_err);
 
-        // Units are u64.
         assert_eq!(
             "18446744073709551616minutes".parse::<UndoKind>(),
             Err("integer too large: 18446744073709551616".to_string())
         );
-
-        // Units are validated.
         assert_eq!(
             "1 millennium".parse::<UndoKind>(),
             Err("incorrect time unit: millennium".to_string())
         );
-
-        // Units can't be specified twice.
         assert_eq!(
             "2 seconds 6s".parse::<UndoKind>(),
             Err("seconds specified more than once".to_string())
         );
 
-        // Various formats are correctly handled.
         assert_eq!("4s".parse::<UndoKind>(), Ok(TimePeriod(Duration::from_secs(4))));
         assert_eq!("2m".parse::<UndoKind>(), Ok(TimePeriod(Duration::from_secs(120))));
         assert_eq!("5h".parse::<UndoKind>(), Ok(TimePeriod(Duration::from_secs(5 * 60 * 60))));
@@ -582,7 +628,6 @@ mod test {
             Ok(TimePeriod(Duration::from_secs(3 * 24 * 60 * 60 + 2 * 60 * 60 + 5 * 60 + 30)))
         );
 
-        // Sum overflow is handled.
         assert_eq!(
             "18446744073709551615minutes".parse::<UndoKind>(),
             Err("duration too large".to_string())
@@ -591,5 +636,167 @@ mod test {
             "1 minute 18446744073709551615 seconds".parse::<UndoKind>(),
             Err("duration too large".to_string())
         );
+    }
+
+    #[test]
+    fn undo_redo_transactions_do_not_capture_selection() {
+        let mut history = History::default();
+        let doc = Rope::from("");
+        let mut state = State { doc, selection: Selection::point(0) };
+
+        let txn = Transaction::change(&state.doc, vec![(0, 0, Some("ab".into()))].into_iter());
+        history.commit_revision(&txn, &state.doc, false, std::time::Duration::ZERO);
+        txn.apply(&mut state.doc);
+        assert_eq!("ab", state.doc);
+
+        let Some(inv) = history.peek_undo().cloned() else { panic!("expected undo") };
+        history.commit_undo();
+        assert_eq!(inv.selection(), None);
+        inv.apply(&mut state.doc);
+        assert_eq!("", state.doc);
+
+        let Some(replayed) = history.peek_redo().cloned() else { panic!("expected redo") };
+        history.commit_redo();
+        assert_eq!(replayed.selection(), None);
+        replayed.apply(&mut state.doc);
+        assert_eq!("ab", state.doc);
+    }
+
+    fn commit_change(
+        history: &mut History,
+        state: &mut State,
+        change: crate::transaction::Change,
+        instant: Instant,
+        window: std::time::Duration,
+        history_coalescing: bool,
+    ) -> CommitOutcome {
+        let txn = Transaction::change(&state.doc, vec![change].into_iter());
+        let post = Selection::point(
+            state.selection.primary().cursor(state.doc.slice(..))
+                + match &txn.changes().changes()[0] {
+                    crate::transaction::Operation::Insert(s) => s.chars().count(),
+                    _ => 0,
+                },
+        );
+        let outcome = history.commit_revision_at_timestamp(
+            &txn,
+            &state.doc,
+            history_coalescing,
+            instant,
+            window,
+        );
+        txn.apply(&mut state.doc);
+        state.selection = post;
+        outcome
+    }
+
+    #[test]
+    fn coalesce_merges_consecutive_inserts_within_window() {
+        let mut history = History::default();
+        let mut state = State { doc: Rope::from(""), selection: Selection::point(0) };
+
+        let t0 = Instant::now();
+        let window = std::time::Duration::from_secs(1);
+
+        commit_change(&mut history, &mut state, (0, 0, Some("h".into())), t0, window, true);
+        commit_change(
+            &mut history,
+            &mut state,
+            (1, 1, Some("i".into())),
+            t0 + std::time::Duration::from_millis(100),
+            window,
+            true,
+        );
+        commit_change(
+            &mut history,
+            &mut state,
+            (2, 2, Some("!".into())),
+            t0 + std::time::Duration::from_millis(200),
+            window,
+            true,
+        );
+        assert_eq!("hi!", state.doc);
+        assert_eq!(history.current_revision().index(), 1);
+
+        let Some(combined) = history.peek_undo().cloned() else { panic!() };
+        history.commit_undo();
+        combined.apply(&mut state.doc);
+        assert_eq!("", state.doc);
+    }
+
+    #[test]
+    fn coalesce_breaks_when_parent_disallows_it() {
+        let mut history = History::default();
+        let mut state = State { doc: Rope::from(""), selection: Selection::point(0) };
+        let window = std::time::Duration::from_secs(1);
+        let t = Instant::now();
+
+        commit_change(&mut history, &mut state, (0, 0, Some("a".into())), t, window, true);
+        assert_eq!(history.current_revision().index(), 1);
+
+        state.selection = Selection::point(0);
+        commit_change(&mut history, &mut state, (0, 0, Some("b".into())), t, window, false);
+        assert_eq!(history.current_revision().index(), 2);
+        assert_eq!("ba", state.doc);
+    }
+
+    #[test]
+    fn coalesce_breaks_on_delete() {
+        let mut history = History::default();
+        let mut state = State { doc: Rope::from("ab"), selection: Selection::point(2) };
+        let window = std::time::Duration::from_secs(1);
+        let t = Instant::now();
+
+        let del = Transaction::change(&state.doc, vec![(0, 1, None)].into_iter());
+        history.commit_revision_at_timestamp(&del, &state.doc, false, t, window);
+        del.apply(&mut state.doc);
+        state.selection = Selection::point(1);
+        assert_eq!(history.current_revision().index(), 1);
+        assert_eq!("b", state.doc);
+
+        commit_change(&mut history, &mut state, (1, 1, Some("X".into())), t, window, true);
+        assert_eq!(history.current_revision().index(), 2);
+        assert_eq!("bX", state.doc);
+    }
+
+    #[test]
+    fn coalesce_breaks_after_window() {
+        let mut history = History::default();
+        let mut state = State { doc: Rope::from(""), selection: Selection::point(0) };
+        let window = std::time::Duration::from_millis(50);
+        let t = Instant::now();
+
+        commit_change(&mut history, &mut state, (0, 0, Some("a".into())), t, window, true);
+        assert_eq!(history.current_revision().index(), 1);
+
+        state.selection = Selection::point(1);
+        commit_change(
+            &mut history,
+            &mut state,
+            (1, 1, Some("b".into())),
+            t + std::time::Duration::from_millis(500),
+            window,
+            true,
+        );
+        assert_eq!(history.current_revision().index(), 2);
+        assert_eq!("ab", state.doc);
+    }
+
+    #[test]
+    fn coalesce_breaks_in_middle_of_redo_chain() {
+        let mut history = History::default();
+        let mut state = State { doc: Rope::from(""), selection: Selection::point(0) };
+        let window = std::time::Duration::from_secs(1);
+        let t = Instant::now();
+
+        commit_change(&mut history, &mut state, (0, 0, Some("a".into())), t, window, true);
+        assert_eq!(history.current_revision().index(), 1);
+
+        history.commit_undo();
+        assert_eq!(history.current_revision().index(), 0);
+
+        state.selection = Selection::point(0);
+        commit_change(&mut history, &mut state, (0, 0, Some("b".into())), t, window, true);
+        assert_eq!(history.current_revision().index(), 2);
     }
 }

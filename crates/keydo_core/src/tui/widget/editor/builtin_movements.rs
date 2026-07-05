@@ -34,6 +34,7 @@ use crate::tui::widget::document::ViewAlign;
 use crate::tui::widget::document::formatter::TextFormat;
 use crate::tui::widget::document::text_annotation::TextAnnotations;
 use crate::tui::widget::editor::Editor;
+use crate::tui::widget::editor::movement::PreparedEdit;
 
 impl Editor {
     /// Apply a pure range transform to every range in the selection.
@@ -43,9 +44,9 @@ impl Editor {
     {
         let buffer_guard = self.document.buffer.read();
         let doc = buffer_guard.rope.slice(..);
-        let selection = self.document.selection.clone().transform(|range| f(doc, range));
+        let selection = self.document.selection().clone().transform(|range| f(doc, range));
         drop(buffer_guard);
-        self.document.selection = selection;
+        self.set_selection(selection);
     }
 
     pub fn move_char_left(&mut self, count: u16, behaviour: Movement) {
@@ -74,11 +75,11 @@ impl Editor {
         let slice = buffer_guard.rope.slice(..);
         let text_fmt = TextFormat::for_buffer(&buffer_guard, config, area.width, None);
         let mut annotations = TextAnnotations::default();
-        let selection = self.document.selection.clone().transform(|range| {
+        let selection = self.document.selection().clone().transform(|range| {
             motion(slice, range, dir, count as usize, behaviour, &text_fmt, &mut annotations)
         });
         drop(buffer_guard);
-        self.document.selection = selection;
+        self.set_selection(selection);
     }
 
     /// Move the cursor up by logical lines.
@@ -314,11 +315,11 @@ impl Editor {
         .0;
         let selection = self
             .document
-            .selection
+            .selection()
             .clone()
             .transform(|range| range.put_cursor(slice, pos, behaviour == Movement::Extend));
         drop(buffer_guard);
-        self.document.selection = selection;
+        self.set_selection(selection);
     }
 
     /// Realign the viewport around the cursor on the next render.
@@ -337,7 +338,7 @@ impl Editor {
         }
         let annotations = TextAnnotations::default();
         let slice = buffer_guard.rope.slice(..);
-        let cursor = self.document.selection.primary().cursor(slice);
+        let cursor = self.document.selection().primary().cursor(slice);
         let anchor = self.document.state.view_position.anchor;
         let col = visual_offset_from_block(slice, anchor, cursor, &text_fmt, &annotations).0.col;
         drop(buffer_guard);
@@ -385,7 +386,7 @@ impl Editor {
             &annotations,
         );
 
-        let cursor = self.document.selection.primary().cursor(slice);
+        let cursor = self.document.selection().primary().cursor(slice);
         let head = match direction {
             Direction::Forward => {
                 let top = char_idx_at_visual_offset(
@@ -413,20 +414,20 @@ impl Editor {
             }
         };
         let selection = head.map(|head| {
-            let index = self.document.selection.primary_index();
-            let primary = self.document.selection.primary().put_cursor(
+            let index = self.document.selection().primary_index();
+            let primary = self.document.selection().primary().put_cursor(
                 slice,
                 head,
                 behaviour == Movement::Extend,
             );
-            self.document.selection.clone().replace(index, primary)
+            self.document.selection().clone().replace(index, primary)
         });
         drop(buffer_guard);
 
         self.document.state.view_position.anchor = anchor;
         self.document.state.view_position.vertical_offset = vertical_offset;
         if let Some(selection) = selection {
-            self.document.selection = selection;
+            self.set_selection(selection);
         }
     }
 
@@ -454,7 +455,7 @@ impl Editor {
     /// Select the entire document as a single range.
     pub fn select_all(&mut self) {
         let end = self.document.buffer.read().rope.len_chars();
-        self.document.selection = Selection::single(0, end);
+        self.set_selection(Selection::single(0, end));
     }
 
     /// Swap the anchor and head of every range.
@@ -474,10 +475,10 @@ impl Editor {
         let trimmed = {
             let buffer_guard = self.document.buffer.read();
             let slice = buffer_guard.rope.slice(..);
-            selection::trim_selections(slice, &self.document.selection)
+            selection::trim_selections(slice, self.document.selection())
         };
         match trimmed {
-            Some(selection) => self.document.selection = selection,
+            Some(selection) => self.set_selection(selection),
             None => {
                 self.collapse_selection();
                 self.keep_primary_selection();
@@ -487,65 +488,71 @@ impl Editor {
 
     /// Keep only the primary range.
     pub fn keep_primary_selection(&mut self) {
-        self.document.selection = self.document.selection.clone().into_single();
+        self.set_selection(self.document.selection().clone().into_single());
     }
 
     /// Remove the primary range, unless it is the only one.
     pub fn remove_primary_selection(&mut self) {
-        if self.document.selection.len() > 1 {
-            let index = self.document.selection.primary_index();
-            self.document.selection = self.document.selection.clone().remove(index);
+        if self.document.selection().len() > 1 {
+            let index = self.document.selection().primary_index();
+            self.set_selection(self.document.selection().clone().remove(index));
         }
     }
 
     /// Cycle which range is primary.
     pub fn rotate_selections(&mut self, direction: Direction) {
-        let len = self.document.selection.len();
-        let index = self.document.selection.primary_index();
-        self.document.selection.set_primary_index(match direction {
+        let len = self.document.selection().len();
+        let index = self.document.selection().primary_index();
+        let mut selection = self.document.selection().clone();
+        selection.set_primary_index(match direction {
             Direction::Forward => (index + 1) % len,
             Direction::Backward => (index + len - 1) % len,
         });
+        self.set_selection(selection);
     }
 
     /// Merge every range into one covering them all.
     pub fn merge_selections(&mut self) {
-        self.document.selection = self.document.selection.clone().merge_ranges();
+        self.set_selection(self.document.selection().clone().merge_ranges());
     }
 
     /// Merge ranges that touch or overlap.
     pub fn merge_consecutive_selections(&mut self) {
-        self.document.selection = self.document.selection.clone().merge_consecutive_ranges();
+        self.set_selection(self.document.selection().clone().merge_consecutive_ranges());
     }
 
     /// Split every range into one range per line it covers.
     pub fn split_selection_on_newline(&mut self) {
         let buffer_guard = self.document.buffer.read();
         let slice = buffer_guard.rope.slice(..);
-        let selection = selection::split_on_newline(slice, &self.document.selection);
+        let selection = selection::split_on_newline(slice, self.document.selection());
         drop(buffer_guard);
-        self.document.selection = selection;
+        self.set_selection(selection);
     }
 
     /// Delete the selected text. Empty (point) ranges delete the grapheme
     /// under the block cursor.
     pub fn delete_selection(&mut self, runtime: &GlobalRuntime) {
-        let txn = {
+        let edit = {
             let buffer_guard = self.document.buffer.read();
             let slice = buffer_guard.rope.slice(..);
-            Transaction::delete_by_selection(
-                &buffer_guard.rope,
-                &self.document.selection,
-                |range| {
-                    if range.is_empty() {
-                        (range.from(), next_grapheme_boundary(slice, range.from()))
-                    } else {
-                        (range.from(), range.to())
-                    }
-                },
+            PreparedEdit::new(
+                Transaction::delete_by_selection(
+                    &buffer_guard.rope,
+                    self.document.selection(),
+                    |range| {
+                        if range.is_empty() {
+                            (range.from(), next_grapheme_boundary(slice, range.from()))
+                        } else {
+                            (range.from(), range.to())
+                        }
+                    },
+                ),
+                buffer_guard.history.current_revision(),
+                buffer_guard.history.mutation_epoch(),
             )
         };
-        self.apply_edit(&txn, runtime);
+        let _ = self.apply_prepared_edit(&edit, runtime);
     }
 
     /// Insert a new blank line below each cursor's line and move the cursor
@@ -561,16 +568,16 @@ impl Editor {
     }
 
     fn open_line(&mut self, runtime: &GlobalRuntime, position: OpenLine) {
-        let txn = {
+        let edit = {
             let buffer_guard = self.document.buffer.read();
             let slice = buffer_guard.rope.slice(..);
             let line_ending_str = buffer_guard.line_ending.as_str();
             let line_ending_len = line_ending_str.chars().count();
 
-            let mut changes: Vec<Change> = Vec::with_capacity(self.document.selection.len());
+            let mut changes: Vec<Change> = Vec::with_capacity(self.document.selection().len());
             let mut heads: SmallVec<[Range; 1]> = SmallVec::new();
             let mut offset = 0;
-            for range in self.document.selection.iter() {
+            for range in self.document.selection().iter() {
                 let line = range.cursor_line(slice);
                 let insert_at = match position {
                     OpenLine::Below => line_ending::line_end_char_index(&slice, line),
@@ -595,11 +602,15 @@ impl Editor {
                 offset += line_ending_len;
             }
 
-            let primary_index = self.document.selection.primary_index().min(heads.len() - 1);
-            Transaction::change(&buffer_guard.rope, changes.into_iter())
-                .with_selection(Selection::new(heads, primary_index))
+            let primary_index = self.document.selection().primary_index().min(heads.len() - 1);
+            PreparedEdit::new(
+                Transaction::change(&buffer_guard.rope, changes.into_iter())
+                    .with_selection(Selection::new(heads, primary_index)),
+                buffer_guard.history.current_revision(),
+                buffer_guard.history.mutation_epoch(),
+            )
         };
-        self.apply_edit(&txn, runtime);
+        let _ = self.apply_prepared_edit(&edit, runtime);
     }
 }
 
@@ -653,13 +664,13 @@ mod test {
     fn cursor_line(editor: &Editor) -> usize {
         let buffer_guard = editor.document.buffer.read();
         let slice = buffer_guard.rope.slice(..);
-        slice.char_to_line(editor.document.selection.primary().cursor(slice))
+        slice.char_to_line(editor.document.selection().primary().cursor(slice))
     }
 
     fn cursor_col(editor: &Editor) -> usize {
         let buffer_guard = editor.document.buffer.read();
         let slice = buffer_guard.rope.slice(..);
-        let pos = editor.document.selection.primary().cursor(slice);
+        let pos = editor.document.selection().primary().cursor(slice);
         pos - slice.line_to_char(slice.char_to_line(pos))
     }
 
@@ -677,7 +688,7 @@ mod test {
     fn test_scroll_view_pulls_cursor_only_at_scrolloff() {
         let mut editor = editor_30_lines();
         let config = EditorConfig::default();
-        editor.document.selection = Selection::point(line(&editor, 5));
+        editor.set_selection(Selection::point(line(&editor, 5)));
 
         // A cursor still inside the scrolloff bounds stays put.
         editor.scroll_view(1, Direction::Forward, Movement::Move, &config);
@@ -692,7 +703,7 @@ mod test {
 
         // Same on the way back up: the bottom edge is
         // anchor + height - 1 - scrolloff.
-        editor.document.selection = Selection::point(line(&editor, 13));
+        editor.set_selection(Selection::point(line(&editor, 13)));
         editor.scroll_view(1, Direction::Backward, Movement::Move, &config);
         assert_eq!(editor.document.state.view_position.anchor, line(&editor, 4));
         assert_eq!(cursor_line(&editor), 11);
@@ -702,18 +713,18 @@ mod test {
     fn test_scroll_view_extend_keeps_anchor() {
         let mut editor = editor_30_lines();
         let config = EditorConfig::default();
-        editor.document.selection = Selection::point(0);
+        editor.set_selection(Selection::point(0));
 
         editor.scroll_view(5, Direction::Forward, Movement::Extend, &config);
-        let range = editor.document.selection.primary();
+        let range = editor.document.selection().primary();
         assert_eq!(range.anchor, 0);
         assert_eq!(cursor_line(&editor), 7);
 
         // The Move flavour collapses the pulled selection to a point.
-        editor.document.selection = Selection::point(0);
+        editor.set_selection(Selection::point(0));
         editor.document.state.view_position.anchor = 0;
         editor.scroll_view(5, Direction::Forward, Movement::Move, &config);
-        let range = editor.document.selection.primary();
+        let range = editor.document.selection().primary();
         assert_eq!(range.anchor, range.head);
         assert_eq!(cursor_line(&editor), 7);
     }
@@ -735,9 +746,9 @@ mod test {
         // Extend keeps the selection anchored at the original position;
         // extending backward keeps the grapheme under the original cursor
         // selected, so the anchor sits one past it.
-        editor.document.selection = Selection::point(line(&editor, 9));
+        editor.set_selection(Selection::point(line(&editor, 9)));
         editor.goto_window(ViewAlign::Top, Movement::Extend, &config);
-        let range = editor.document.selection.primary();
+        let range = editor.document.selection().primary();
         assert_eq!(range.anchor, line(&editor, 9) + 1);
         assert_eq!(cursor_line(&editor), 7);
     }
@@ -765,19 +776,19 @@ mod test {
         let config = EditorConfig::default();
 
         // Cursor at column 50 in a width-20 viewport: scroll to 50 - 20/2.
-        editor.document.selection = Selection::point(50);
+        editor.set_selection(Selection::point(50));
         editor.align_view_middle(&config);
         assert_eq!(editor.document.state.view_position.horizontal_offset, 40);
 
         // Near the line start there is nothing to scroll.
-        editor.document.selection = Selection::point(5);
+        editor.set_selection(Selection::point(5));
         editor.align_view_middle(&config);
         assert_eq!(editor.document.state.view_position.horizontal_offset, 0);
 
         // With soft wrap there is no horizontal scrolling to align: no-op.
         let mut soft_wrap_config = EditorConfig::default();
         soft_wrap_config.soft_wrap.enable = true;
-        editor.document.selection = Selection::point(50);
+        editor.set_selection(Selection::point(50));
         editor.align_view_middle(&soft_wrap_config);
         assert_eq!(editor.document.state.view_position.horizontal_offset, 0);
     }
@@ -786,7 +797,7 @@ mod test {
     fn test_visual_line_preserves_sticky_column_through_short_lines() {
         let mut editor = editor("hello\nhi\nworld\nhi\nfive\n", 20, 10);
         let config = EditorConfig::default();
-        editor.document.selection = Selection::point(4);
+        editor.set_selection(Selection::point(4));
 
         j(&mut editor, &config);
         assert_eq!(cursor_line(&editor), 1);
@@ -820,13 +831,13 @@ mod test {
         let mut editor = editor("abcdefghijklmnopqrstuvwxyz\nbcde\n", 12, 10);
         let mut config = EditorConfig::default();
         config.soft_wrap.enable = true;
-        editor.document.selection = Selection::point(13);
+        editor.set_selection(Selection::point(13));
 
         j(&mut editor, &config);
         assert_eq!(
             editor
                 .document
-                .selection
+                .selection()
                 .primary()
                 .cursor(editor.document.buffer.read().rope.slice(..)),
             22,
@@ -836,7 +847,7 @@ mod test {
         assert_eq!(
             editor
                 .document
-                .selection
+                .selection()
                 .primary()
                 .cursor(editor.document.buffer.read().rope.slice(..)),
             31,
@@ -847,12 +858,12 @@ mod test {
     fn test_visual_line_extend_keeps_anchor() {
         let mut editor = editor("hello\nhi\nworld\n", 20, 10);
         let config = EditorConfig::default();
-        editor.document.selection = Selection::point(4);
+        editor.set_selection(Selection::point(4));
 
-        let original_anchor = editor.document.selection.primary().anchor;
+        let original_anchor = editor.document.selection().primary().anchor;
         editor.move_visual_line_down(1, Movement::Extend, &config);
         // Anchor stays put even though the head moves down.
-        assert_eq!(editor.document.selection.primary().anchor, original_anchor);
+        assert_eq!(editor.document.selection().primary().anchor, original_anchor);
         assert_eq!(cursor_line(&editor), 1);
         // Cursor clamped to "hi".
         assert_eq!(cursor_col(&editor), 2);
@@ -866,7 +877,7 @@ mod test {
         // column is preserved across a jump back up.
         let mut editor = editor("hello\nhi\nworld\n", 20, 10);
         let config = EditorConfig::default();
-        editor.document.selection = Selection::point(4);
+        editor.set_selection(Selection::point(4));
 
         gj(&mut editor, &config);
         assert_eq!(cursor_col(&editor), 2);
@@ -882,19 +893,19 @@ mod test {
         // it for non-extending moves; vertical motion then writes the new col.
         let mut editor = editor("hello\nhi\nworld\n", 20, 10);
         let config = EditorConfig::default();
-        editor.document.selection = Selection::point(4);
+        editor.set_selection(Selection::point(4));
 
         // Build up a sticky col by jumping down twice.
         j(&mut editor, &config);
         j(&mut editor, &config);
         assert_eq!(
-            editor.document.selection.primary().old_visual_position,
+            editor.document.selection().primary().old_visual_position,
             Some(Position::new(0, 4))
         );
 
         // Horizontal move clears it.
         editor.move_char_left(1, Movement::Move);
-        assert_eq!(editor.document.selection.primary().old_visual_position, None);
+        assert_eq!(editor.document.selection().primary().old_visual_position, None);
     }
 
     #[test]
@@ -907,10 +918,10 @@ mod test {
         // Cursor 1: line 0, col 4 (sticky col 4 will survive).
         // Cursor 2: line 2, col 1 (sticky col 1 will survive).
         let line2_start = line(&editor, 2);
-        editor.document.selection = Selection::new(
+        editor.set_selection(Selection::new(
             smallvec![Range::new(4, 4), Range::new(line2_start + 1, line2_start + 1)],
             0,
-        );
+        ));
 
         editor.move_visual_line_down(1, Movement::Move, &config);
 
@@ -919,7 +930,7 @@ mod test {
         // to line 1 (clamped to "hi", col 2), keeping col 4 as its sticky
         // column. Cursor 2 should jump from line 2 to line 3 (clamped to
         // "short", col 5), keeping col 1 as its sticky column.
-        let ranges = editor.document.selection.ranges();
+        let ranges = editor.document.selection().ranges();
         assert_eq!(ranges.len(), 2);
 
         let buffer_guard = editor.document.buffer.read();

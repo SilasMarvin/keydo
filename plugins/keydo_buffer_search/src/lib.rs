@@ -248,7 +248,7 @@ impl SearchPrompt {
         self.status = status;
         match selection {
             Some(selection) => {
-                ctx.window().with_focus(self.editor, move |e| e.document.selection = selection);
+                ctx.window().with_focus(self.editor, move |e| e.set_selection(selection));
             }
             None => self.restore_origin(ctx),
         }
@@ -256,7 +256,7 @@ impl SearchPrompt {
 
     fn restore_origin(&self, ctx: &mut dyn keydo_core::context::ExecutionContext) {
         let selection = self.origin_selection.clone();
-        ctx.window().with_focus(self.editor, move |e| e.document.selection = selection);
+        ctx.window().with_focus(self.editor, move |e| e.set_selection(selection));
     }
 
     fn status_text(&self) -> Option<String> {
@@ -297,7 +297,7 @@ impl SearchPrompt {
         let selection = self.origin_selection.clone();
         let view = self.origin_view;
         ctx.window().with_focus(self.editor, move |e| {
-            e.document.selection = selection;
+            e.set_selection(selection);
             e.document.state.view_position = view;
         });
         ctx.window().remove_widget(widget_id);
@@ -371,7 +371,7 @@ fn open(
         return Ok(WidgetActionOutcome::Done);
     };
     let editor_handle = active.handle;
-    let origin_selection = editor.document.selection.clone();
+    let origin_selection = editor.document.selection().clone();
     let origin_view = editor.document.state.view_position;
     let buffer_id = editor.document.buffer.read().id;
 
@@ -401,7 +401,7 @@ fn search_move(editor: &mut Editor, key_forward: bool, extend: bool) {
     };
     let slice = guard.rope.slice(..);
     let search_dir = if key_forward { last.direction } else { last.direction.reverse() };
-    let primary = editor.document.selection.primary();
+    let primary = editor.document.selection().primary();
     let from = match search_dir {
         Direction::Forward => primary.to(),
         Direction::Backward => primary.from(),
@@ -412,11 +412,11 @@ fn search_move(editor: &mut Editor, key_forward: bool, extend: bool) {
     let Some(range) = hit else {
         return;
     };
-    editor.document.selection = if extend {
-        editor.document.selection.clone().push(Range::new(range.start, range.end))
+    editor.set_selection(if extend {
+        editor.document.selection().clone().push(Range::new(range.start, range.end))
     } else {
         Selection::single(range.start, range.end)
-    };
+    });
 }
 
 fn is_word_char(c: char) -> bool {
@@ -447,7 +447,7 @@ fn search_selection(editor: &mut Editor, word_boundary: bool) {
         let guard = buffer.read();
         let slice = guard.rope.slice(..);
         let mut pieces = Vec::new();
-        for range in editor.document.selection.iter() {
+        for range in editor.document.selection().iter() {
             if range.is_empty() {
                 continue;
             }

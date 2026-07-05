@@ -60,7 +60,7 @@ pub struct LinePos {
 pub struct Document {
     pub buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
     pub state: DocumentState,
-    pub selection: Selection,
+    selection: Selection,
     extensions: Extensions,
 }
 
@@ -106,6 +106,26 @@ impl Document {
 
     pub fn save_buffer(&self, dispatch: DispatchBus) {
         save::save_buffer(Arc::clone(&self.buffer), dispatch);
+    }
+
+    pub fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    pub fn set_selection(&mut self, selection: Selection) {
+        self.selection = selection;
+    }
+
+    /// Borrow the selection and the buffer write lock simultaneously without
+    /// triggering a borrow conflict. The selection reference borrows `self`
+    /// mutably but holds no contention while the buffer is locked because the
+    /// two targets are disjoint fields.
+    pub fn buffer_and_selection_mut(
+        &mut self,
+    ) -> (parking_lot::RwLockWriteGuard<'_, crate::buffer::core::Buffer>, &mut Selection) {
+        let buffer = self.buffer.write();
+        let selection = &mut self.selection;
+        (buffer, selection)
     }
 
     /// Clamp every range's anchor and head to the buffer's char count and

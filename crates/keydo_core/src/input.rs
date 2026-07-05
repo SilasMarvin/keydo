@@ -62,6 +62,11 @@ pub enum TextIntent {
 }
 
 impl TextIntent {
+    /// Whether this intent should merge into the previous local typing edit.
+    pub fn coalesces_with_history(&self) -> bool {
+        matches!(self, Self::Insert(_))
+    }
+
     /// Translate this intent into a document `Transaction`, or `None` if it would be a no-op.
     pub fn to_transaction(
         &self,
@@ -318,5 +323,15 @@ mod tests {
         let mut doc = rope.clone();
         assert!(txn.apply(&mut doc));
         assert_eq!(doc.to_string(), "   ");
+    }
+
+    #[test]
+    fn only_plain_insert_intents_opt_into_coalescing() {
+        assert!(TextIntent::Insert(Tendril::from("a")).coalesces_with_history());
+        assert!(!TextIntent::Paste(Tendril::from("abc")).coalesces_with_history());
+        assert!(!TextIntent::Enter.coalesces_with_history());
+        assert!(!TextIntent::Tab.coalesces_with_history());
+        assert!(!TextIntent::Backspace.coalesces_with_history());
+        assert!(!TextIntent::Delete.coalesces_with_history());
     }
 }

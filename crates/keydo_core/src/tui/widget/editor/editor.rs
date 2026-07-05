@@ -1,10 +1,14 @@
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use parking_lot::RwLock;
 use ratatui::layout::Rect;
 
+const COALESCE_WINDOW: Duration = Duration::from_millis(700);
+
 use crate::context::ExecutionContext;
-use crate::input::apply_transaction;
+use crate::history::RevisionId;
 use crate::mode::ModeId;
 use crate::runtime::GlobalRuntime;
 use crate::selection::Selection;
@@ -24,6 +28,7 @@ use crate::tui::widget::editor::movement::EditorMovement;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
 use crate::tui::widget::editor::movement::EditorView;
 use crate::tui::widget::editor::movement::MovementOutcome;
+use crate::tui::widget::editor::movement::PreparedEdit;
 
 pub struct NoopEditorMovementFactory;
 
@@ -53,6 +58,24 @@ impl EditorMovement for NoopEditorMovement {
 pub struct Editor {
     pub document: Document,
     pub movement: Box<dyn EditorMovement>,
+    selection_history: HashMap<RevisionId, RevisionSelections>,
+    coalesce_state: Option<CoalesceState>,
+}
+
+#[derive(Clone)]
+struct RevisionSelections {
+    undo: Selection,
+    redo: Selection,
+}
+
+/// Cursor state at the end of the most recent edit whose intent was coalescable.
+///
+/// Used to detect whether the next coalescable edit is a continuation (cursor
+/// still in the same position) or a fresh typing session (cursor moved on).
+#[derive(Clone)]
+struct CoalesceState {
+    epoch: u64,
+    last_coalesced_selection: Selection,
 }
 
 impl Editor {
@@ -60,7 +83,12 @@ impl Editor {
         buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
         movement: Box<dyn EditorMovement>,
     ) -> Self {
-        Self { document: DocumentBuilder::new(buffer).build(), movement }
+        Self {
+            document: DocumentBuilder::new(buffer).build(),
+            movement,
+            selection_history: HashMap::new(),
+            coalesce_state: None,
+        }
     }
 
     pub fn with_selection(
@@ -70,38 +98,152 @@ impl Editor {
     ) -> Self {
         let document =
             DocumentBuilder::new(buffer).selection(selection).center_on_selection().build();
-        Self { document, movement }
+        Self { document, movement, selection_history: HashMap::new(), coalesce_state: None }
     }
 
-    /// Apply a text edit to the underlying buffer, updating the selection and
-    /// the incremental syntax state. Used by the input path and by widget
-    /// actions that edit text.
-    ///
-    /// Takes the buffer's write lock internally: callers must not hold any
-    /// guard on `document.buffer` when calling this. Build the transaction in
-    /// a scope that drops its read guard first.
-    pub fn apply_edit(&mut self, txn: &crate::transaction::Transaction, runtime: &GlobalRuntime) {
-        let mut buffer_guard = self.document.buffer.write();
-        let edits =
-            buffer_guard.language.as_ref().and_then(|state| state.syntax.as_ref()).map(|_| {
-                crate::syntax::generate_input_edits(buffer_guard.rope.slice(..), txn.changes())
-            });
+    pub fn set_selection(&mut self, selection: Selection) {
+        self.coalesce_state = None;
+        self.document.set_selection(selection);
+    }
 
-        apply_transaction(&mut buffer_guard.rope, &mut self.document.selection, txn);
+    /// Apply a text edit that was planned against a specific buffer revision.
+    /// Returns `false` when the transaction is empty, the buffer's revision has
+    /// since advanced (the edit is stale), or applying the transaction fails
+    /// against the current rope (length or content mismatch).
+    pub fn apply_prepared_edit(&mut self, edit: &PreparedEdit, runtime: &GlobalRuntime) -> bool {
+        let txn = &edit.transaction;
+        if txn.changes().is_empty() {
+            return false;
+        }
 
-        if let Some(edits) = edits {
-            let syntax = buffer_guard.language.as_mut().and_then(|state| state.syntax.take());
-            if let Some(mut syntax) = syntax {
-                let new_slice = buffer_guard.rope.slice(..);
-                if let Err(err) = syntax.update(new_slice, &edits, runtime.syntax_loader()) {
-                    tracing::error!("{err:?}");
-                }
-                if let Some(state) = buffer_guard.language.as_mut() {
-                    state.syntax = Some(syntax);
-                }
+        let (document, selection_history, coalesce_state) =
+            (&mut self.document, &mut self.selection_history, &mut self.coalesce_state);
+        let (mut buffer, selection) = document.buffer_and_selection_mut();
+        let previous_revision = buffer.history.current_revision();
+        let previous_epoch = buffer.history.mutation_epoch();
+        if previous_revision != edit.base_revision || previous_epoch != edit.base_epoch {
+            return false;
+        }
+
+        let undo_selection = selection.clone();
+        let pre_edit_rope = buffer.rope.clone();
+        let coalesce_intent = edit.history_coalescing && txn.changes().has_no_deletes();
+        let same_as_last = coalesce_state.as_ref().is_some_and(|state| {
+            state.epoch == previous_epoch && state.last_coalesced_selection == *selection
+        });
+        let history_coalescing = coalesce_intent && same_as_last;
+
+        let next_selection =
+            txn.selection().cloned().unwrap_or_else(|| selection.clone().map(txn.changes()));
+        if !apply_txn_to_buffer(&mut buffer, selection, txn, runtime, next_selection) {
+            return false;
+        }
+
+        let redo_selection = selection.clone();
+        let outcome = buffer.history.commit_revision(
+            txn,
+            &pre_edit_rope,
+            history_coalescing,
+            COALESCE_WINDOW,
+        );
+        let current_revision = outcome.new_revision;
+        let current_epoch = buffer.history.mutation_epoch();
+
+        match selection_history.entry(current_revision) {
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                entry.get_mut().redo = redo_selection.clone();
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(RevisionSelections {
+                    undo: undo_selection,
+                    redo: redo_selection.clone(),
+                });
+            }
+        }
+
+        *coalesce_state = coalesce_intent.then_some(CoalesceState {
+            epoch: current_epoch,
+            last_coalesced_selection: redo_selection,
+        });
+        true
+    }
+
+    /// Undo the most recent edit. Returns `false` at the history root.
+    pub fn undo(&mut self, runtime: &GlobalRuntime) -> bool {
+        let (document, selection_history, coalesce_state) =
+            (&mut self.document, &mut self.selection_history, &mut self.coalesce_state);
+        let (mut buffer, selection) = document.buffer_and_selection_mut();
+        let undone_revision = buffer.history.current_revision();
+        let Some(inversion) = buffer.history.peek_undo().cloned() else {
+            return false;
+        };
+        let next_selection = selection_history
+            .get(&undone_revision)
+            .map(|selections| selections.undo.clone())
+            .unwrap_or_else(|| selection.clone().map(inversion.changes()));
+        if !apply_txn_to_buffer(&mut buffer, selection, &inversion, runtime, next_selection) {
+            return false;
+        }
+        // Advance history only after a successful apply.
+        buffer.history.commit_undo();
+        *coalesce_state = None;
+        true
+    }
+
+    /// Redo the most recently undone edit. Returns `false` at the history head.
+    pub fn redo(&mut self, runtime: &GlobalRuntime) -> bool {
+        let (document, selection_history, coalesce_state) =
+            (&mut self.document, &mut self.selection_history, &mut self.coalesce_state);
+        let (mut buffer, selection) = document.buffer_and_selection_mut();
+        let Some(target_revision) = buffer.history.peek_redo_revision() else {
+            return false;
+        };
+        let txn = buffer.history.peek_redo().cloned().expect("target revision implies a redo txn");
+        let next_selection = selection_history
+            .get(&target_revision)
+            .map(|selections| selections.redo.clone())
+            .unwrap_or_else(|| selection.clone().map(txn.changes()));
+        if !apply_txn_to_buffer(&mut buffer, selection, &txn, runtime, next_selection) {
+            return false;
+        }
+        buffer.history.commit_redo();
+        *coalesce_state = None;
+        true
+    }
+}
+
+fn apply_txn_to_buffer(
+    buffer: &mut crate::buffer::core::Buffer,
+    selection: &mut Selection,
+    txn: &crate::transaction::Transaction,
+    runtime: &GlobalRuntime,
+    next_selection: Selection,
+) -> bool {
+    let edits = buffer
+        .language
+        .as_ref()
+        .and_then(|state| state.syntax.as_ref())
+        .map(|_| crate::syntax::generate_input_edits(buffer.rope.slice(..), txn.changes()));
+
+    if !txn.apply(&mut buffer.rope) {
+        return false;
+    }
+    *selection = next_selection;
+
+    if let Some(edits) = edits {
+        let syntax = buffer.language.as_mut().and_then(|state| state.syntax.take());
+        if let Some(mut syntax) = syntax {
+            let new_slice = buffer.rope.slice(..);
+            if let Err(err) = syntax.update(new_slice, &edits, runtime.syntax_loader()) {
+                tracing::error!("{err:?}");
+            }
+            if let Some(state) = buffer.language.as_mut() {
+                state.syntax = Some(syntax);
             }
         }
     }
+
+    true
 }
 
 impl Renderable for Editor {
@@ -169,8 +311,10 @@ impl Focusable for Editor {
             let buffer_guard = self.document.buffer.read();
             let view = EditorView {
                 rope: &buffer_guard.rope,
-                selection: &self.document.selection,
+                selection: self.document.selection(),
                 line_ending: buffer_guard.line_ending,
+                revision: buffer_guard.history.current_revision(),
+                epoch: buffer_guard.history.mutation_epoch(),
             };
             let input_ctx = EditorInputContext::new(ctx.config().as_ref(), mode);
             self.movement.handle_input(input, view, &input_ctx)
@@ -178,12 +322,469 @@ impl Focusable for Editor {
         let Some(outcome) = outcome else { return InputResult::Handled };
 
         match outcome {
-            MovementOutcome::Edit(txn) => self.apply_edit(&txn, ctx.runtime()),
+            MovementOutcome::Edit(edit) => {
+                let _ = self.apply_prepared_edit(&edit, ctx.runtime());
+            }
             MovementOutcome::Move(selection) => {
-                self.document.selection = selection;
+                self.set_selection(selection);
             }
         }
 
         InputResult::Handled
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::OnceLock;
+
+    use parking_lot::RwLock;
+    use ropey::Rope;
+
+    use super::Editor;
+    use crate::buffer::core::Buffer;
+    use crate::buffer::core::BufferSource;
+    use crate::config::EditorConfig;
+    use crate::config::GlobalConfig;
+    use crate::config::ThemeConfig;
+    use crate::keymap::default_leader_sequence;
+    use crate::multiplexer::CommandTemplate;
+    use crate::multiplexer::MultiplexerConfig;
+    use crate::runtime::GlobalRuntime;
+    use crate::selection::Selection;
+    use crate::transaction::Transaction;
+    use crate::tui::widget::editor::NoopEditorMovementFactory;
+    use crate::tui::widget::editor::movement::EditorMovementFactory;
+    use crate::tui::widget::editor::movement::PreparedEdit;
+
+    fn test_runtime() -> &'static GlobalRuntime {
+        static RUNTIME: OnceLock<GlobalRuntime> = OnceLock::new();
+        RUNTIME.get_or_init(|| {
+            let multiplexer = MultiplexerConfig::new(
+                CommandTemplate { program: "true", args: &["{script}"] },
+                CommandTemplate { program: "true", args: &["{script}"] },
+            )
+            .expect("test multiplexer config");
+            let config = GlobalConfig {
+                editor_movement: Arc::new(NoopEditorMovementFactory),
+                editor: EditorConfig::default(),
+                leader: default_leader_sequence(),
+                multiplexer,
+                theme: ThemeConfig::default(),
+            };
+            GlobalRuntime::new(&config).expect("test runtime")
+        })
+    }
+
+    fn editor_with(text: &str) -> Editor {
+        let buffer = Buffer::from_rope_with_source(
+            BufferSource::Memory { name: "undo-redo-test".into() },
+            Rope::from_str(text),
+            None,
+        );
+        Editor::new(Arc::new(RwLock::new(buffer)), NoopEditorMovementFactory.create())
+    }
+
+    fn editor_pair_with(text: &str) -> (Editor, Editor) {
+        let buffer = Arc::new(RwLock::new(Buffer::from_rope_with_source(
+            BufferSource::Memory { name: "undo-redo-shared-test".into() },
+            Rope::from_str(text),
+            None,
+        )));
+        let left = Editor::new(Arc::clone(&buffer), NoopEditorMovementFactory.create());
+        let right = Editor::new(buffer, NoopEditorMovementFactory.create());
+        (left, right)
+    }
+
+    fn insert_txn(rope: &Rope, sel: &Selection, text: &str) -> Transaction {
+        Transaction::insert(rope, sel, text.into())
+    }
+
+    fn rope(editor: &Editor) -> Rope {
+        editor.document.buffer.read().rope.clone()
+    }
+
+    fn apply(editor: &mut Editor, txn: Transaction) -> bool {
+        let edit = {
+            let buffer = editor.document.buffer.read();
+            PreparedEdit::new(
+                txn,
+                buffer.history.current_revision(),
+                buffer.history.mutation_epoch(),
+            )
+            .allow_history_coalescing(true)
+        };
+        editor.apply_prepared_edit(&edit, test_runtime())
+    }
+
+    fn apply_without_coalescing(editor: &mut Editor, txn: Transaction) -> bool {
+        let edit = {
+            let buffer = editor.document.buffer.read();
+            PreparedEdit::new(
+                txn,
+                buffer.history.current_revision(),
+                buffer.history.mutation_epoch(),
+            )
+        };
+        editor.apply_prepared_edit(&edit, test_runtime())
+    }
+
+    #[test]
+    fn apply_edit_records_to_history() {
+        let mut editor = editor_with("hello");
+        let txn = insert_txn(&rope(&editor), &Selection::point(5), "!");
+        apply(&mut editor, txn);
+
+        assert_eq!(rope(&editor).to_string(), "hello!");
+        let history = &editor.document.buffer.read().history;
+        assert_eq!(history.current_revision().index(), 1);
+        assert!(!history.at_root());
+    }
+
+    #[test]
+    fn undo_restores_text_and_selection() {
+        let mut editor = editor_with("hello");
+        editor.set_selection(Selection::point(5));
+        let txn = insert_txn(&rope(&editor), &Selection::point(5), " world");
+        apply(&mut editor, txn);
+
+        assert_eq!(rope(&editor).to_string(), "hello world");
+        assert_eq!(editor.document.selection().primary().cursor(rope(&editor).slice(..)), 11);
+
+        let undone = editor.undo(test_runtime());
+        assert!(undone);
+        assert_eq!(rope(&editor).to_string(), "hello");
+        assert_eq!(editor.document.selection().primary().cursor(rope(&editor).slice(..)), 5);
+    }
+
+    #[test]
+    fn consecutive_inserts_coalesce_into_one_undo_step() {
+        let mut editor = editor_with("");
+        editor.set_selection(Selection::point(0));
+
+        for ch in ["a", "b", "c", "d"] {
+            let txn = insert_txn(&rope(&editor), &editor.document.selection(), ch);
+            apply(&mut editor, txn);
+        }
+        assert_eq!(rope(&editor).to_string(), "abcd");
+        assert_eq!(editor.document.buffer.read().history.current_revision().index(), 1);
+
+        assert!(editor.undo(test_runtime()));
+        assert_eq!(rope(&editor).to_string(), "");
+        assert!(!editor.undo(test_runtime()));
+
+        assert!(editor.redo(test_runtime()));
+        assert_eq!(rope(&editor).to_string(), "abcd");
+        assert_eq!(editor.document.selection().primary().cursor(rope(&editor).slice(..)), 4);
+    }
+
+    #[test]
+    fn redo_at_head_returns_false() {
+        let mut editor = editor_with("");
+        editor.set_selection(Selection::point(0));
+        let txn = insert_txn(&rope(&editor), &Selection::point(0), "x");
+        apply(&mut editor, txn);
+        assert!(!editor.redo(test_runtime()));
+        assert_eq!(rope(&editor).to_string(), "x");
+    }
+
+    #[test]
+    fn non_insert_between_inserts_breaks_coalesce() {
+        let mut editor = editor_with("");
+        editor.set_selection(Selection::point(0));
+
+        let insert_ab = insert_txn(&rope(&editor), &Selection::point(0), "ab");
+        apply(&mut editor, insert_ab);
+        assert_eq!(rope(&editor).to_string(), "ab");
+        assert_eq!(editor.document.buffer.read().history.current_revision().index(), 1);
+
+        let delete =
+            Transaction::delete_by_selection(&rope(&editor), &Selection::point(1), |_| (1, 2));
+        apply(&mut editor, delete);
+        assert_eq!(rope(&editor).to_string(), "a");
+        assert_eq!(editor.document.buffer.read().history.current_revision().index(), 2);
+
+        let insert_x = insert_txn(&rope(&editor), &Selection::point(1), "X");
+        apply(&mut editor, insert_x);
+        assert_eq!(rope(&editor).to_string(), "aX");
+        assert_eq!(editor.document.buffer.read().history.current_revision().index(), 3);
+
+        editor.undo(test_runtime());
+        assert_eq!(rope(&editor).to_string(), "a");
+        editor.undo(test_runtime());
+        assert_eq!(rope(&editor).to_string(), "ab");
+        editor.undo(test_runtime());
+        assert_eq!(rope(&editor).to_string(), "");
+    }
+
+    #[test]
+    fn redo_restores_post_edit_selection_across_cursor_moves() {
+        let mut editor = editor_with("");
+        editor.set_selection(Selection::point(0));
+
+        let txn1 = insert_txn(&rope(&editor), &Selection::point(0), "ab");
+        apply(&mut editor, txn1);
+        assert_eq!(rope(&editor).to_string(), "ab");
+        assert_eq!(editor.document.selection().primary().cursor(rope(&editor).slice(..)), 2);
+
+        editor.set_selection(Selection::point(1));
+
+        let txn2 = insert_txn(&rope(&editor), &Selection::point(1), "X");
+        apply(&mut editor, txn2);
+        assert_eq!(rope(&editor).to_string(), "aXb");
+        assert_eq!(editor.document.selection().primary().cursor(rope(&editor).slice(..)), 2);
+
+        assert!(editor.undo(test_runtime()));
+        assert_eq!(rope(&editor).to_string(), "ab");
+        assert_eq!(editor.document.selection().primary().cursor(rope(&editor).slice(..)), 1);
+
+        editor.set_selection(Selection::point(0));
+
+        assert!(editor.redo(test_runtime()));
+        assert_eq!(rope(&editor).to_string(), "aXb");
+        assert_eq!(editor.document.selection().primary().cursor(rope(&editor).slice(..)), 2);
+    }
+
+    #[test]
+    fn redo_uses_target_revisions_own_selection_not_the_source_revisions() {
+        let mut editor = editor_with("");
+        editor.set_selection(Selection::point(0));
+
+        let txn1 = insert_txn(&rope(&editor), &Selection::point(0), "Z");
+        apply(&mut editor, txn1);
+        editor.set_selection(Selection::point(5)); // break coalescing
+
+        let txn2 = Transaction::change(&rope(&editor), vec![(1, 1, Some("Q".into()))].into_iter())
+            .with_selection(Selection::point(10));
+        apply_without_coalescing(&mut editor, txn2);
+
+        editor.undo(test_runtime());
+        editor.undo(test_runtime());
+
+        assert!(editor.redo(test_runtime())); // -> rev1
+        assert!(editor.redo(test_runtime())); // -> rev2
+        assert_eq!(
+            editor.document.selection().primary().cursor(rope(&editor).slice(..)),
+            10,
+            "redo must restore rev2's own post-edit selection, not rev1's"
+        );
+    }
+
+    #[test]
+    fn undo_after_delete_restores_selection() {
+        let mut editor = editor_with("hello world");
+        editor.set_selection(Selection::point(5));
+
+        let delete =
+            Transaction::delete_by_selection(&rope(&editor), &Selection::point(5), |_| (5, 6));
+        apply(&mut editor, delete);
+        assert_eq!(rope(&editor).to_string(), "helloworld");
+
+        editor.undo(test_runtime());
+        assert_eq!(rope(&editor).to_string(), "hello world");
+        assert_eq!(editor.document.selection().primary().cursor(rope(&editor).slice(..)), 5);
+    }
+
+    #[test]
+    fn multi_cursor_undo_redo_round_trips_every_range_and_primary() {
+        use smallvec::smallvec;
+
+        let mut editor = editor_with("foo bar baz");
+        editor.set_selection(Selection::new(
+            smallvec![crate::selection::Range::new(0, 0), crate::selection::Range::new(8, 8),],
+            1,
+        ));
+
+        let delete = Transaction::delete_by_selection(
+            &rope(&editor),
+            &editor.document.selection(),
+            |range| {
+                let from = range.from();
+                let to = crate::graphemes::next_grapheme_boundary(rope(&editor).slice(..), from);
+                (from, to)
+            },
+        );
+        apply(&mut editor, delete);
+        assert_eq!(rope(&editor).to_string(), "oo bar az");
+        let ranges = editor.document.selection().ranges();
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(ranges[0].from(), 0);
+        assert_eq!(ranges[0].to(), 0);
+        assert_eq!(ranges[1].from(), 7);
+        assert_eq!(ranges[1].to(), 7);
+        assert_eq!(editor.document.selection().primary_index(), 1);
+
+        editor.undo(test_runtime());
+        assert_eq!(rope(&editor).to_string(), "foo bar baz");
+        let ranges = editor.document.selection().ranges();
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(ranges[0].from(), 0);
+        assert_eq!(ranges[0].to(), 0);
+        assert_eq!(ranges[1].from(), 8);
+        assert_eq!(ranges[1].to(), 8);
+        assert_eq!(editor.document.selection().primary_index(), 1);
+
+        editor.redo(test_runtime());
+        assert_eq!(rope(&editor).to_string(), "oo bar az");
+        let ranges = editor.document.selection().ranges();
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(ranges[0].from(), 0);
+        assert_eq!(ranges[0].to(), 0);
+        assert_eq!(ranges[1].from(), 7);
+        assert_eq!(ranges[1].to(), 7);
+        assert_eq!(editor.document.selection().primary_index(), 1);
+    }
+
+    #[test]
+    fn failed_undo_does_not_advance_history() {
+        let mut editor = editor_with("ab");
+        editor.set_selection(Selection::point(1));
+        let txn = insert_txn(&rope(&editor), &Selection::point(1), "X");
+        assert!(apply(&mut editor, txn));
+        assert_eq!(rope(&editor).to_string(), "aXb");
+        let revision_before = editor.document.buffer.read().history.current_revision();
+
+        {
+            let mut buffer = editor.document.buffer.write();
+            buffer.rope = Rope::from_str("mismatch");
+        }
+
+        assert!(!editor.undo(test_runtime()));
+        assert_eq!(rope(&editor).to_string(), "mismatch");
+        assert_eq!(editor.document.buffer.read().history.current_revision(), revision_before);
+    }
+
+    #[test]
+    fn failed_redo_does_not_advance_history() {
+        let mut editor = editor_with("ab");
+        editor.set_selection(Selection::point(1));
+        let txn = insert_txn(&rope(&editor), &Selection::point(1), "X");
+        assert!(apply(&mut editor, txn));
+        assert!(editor.undo(test_runtime()));
+        assert_eq!(rope(&editor).to_string(), "ab");
+        let revision_before = editor.document.buffer.read().history.current_revision();
+
+        {
+            let mut buffer = editor.document.buffer.write();
+            buffer.rope = Rope::from_str("mismatch");
+        }
+
+        assert!(!editor.redo(test_runtime()));
+        assert_eq!(rope(&editor).to_string(), "mismatch");
+        assert_eq!(editor.document.buffer.read().history.current_revision(), revision_before);
+    }
+
+    #[test]
+    fn stale_prepared_edit_is_rejected_without_history_change() {
+        let (mut left, mut right) = editor_pair_with("ab");
+        left.set_selection(Selection::point(1));
+
+        let buffer = left.document.buffer.read();
+        let stale = PreparedEdit::new(
+            insert_txn(&rope(&left), &Selection::point(1), "X"),
+            buffer.history.current_revision(),
+            buffer.history.mutation_epoch(),
+        );
+        drop(buffer);
+        let replace =
+            Transaction::change(&rope(&right), vec![(0, 1, Some("z".into()))].into_iter());
+        assert!(apply(&mut right, replace));
+        assert_eq!(rope(&right).to_string(), "zb");
+        let history_before = left.document.buffer.read().history.current_revision();
+
+        assert!(!left.apply_prepared_edit(&stale, test_runtime()));
+        assert_eq!(rope(&left).to_string(), "zb");
+        assert_eq!(left.document.buffer.read().history.current_revision(), history_before);
+        assert_eq!(left.document.selection().primary().cursor(rope(&left).slice(..)), 1);
+    }
+
+    #[test]
+    fn undo_redo_in_other_view_keeps_local_selection() {
+        let (mut author, mut observer) = editor_pair_with("zz");
+        author.set_selection(Selection::point(1));
+        observer.set_selection(Selection::point(0));
+
+        let txn = insert_txn(&rope(&author), &Selection::point(1), "ab");
+        assert!(apply(&mut author, txn));
+        assert_eq!(rope(&author).to_string(), "zabz");
+        assert_eq!(author.document.selection().primary().cursor(rope(&author).slice(..)), 3);
+
+        observer.set_selection(Selection::point(0));
+        assert!(observer.undo(test_runtime()));
+        assert_eq!(rope(&observer).to_string(), "zz");
+        assert_eq!(observer.document.selection().primary().cursor(rope(&observer).slice(..)), 0);
+
+        observer.set_selection(Selection::point(0));
+        assert!(observer.redo(test_runtime()));
+        assert_eq!(rope(&observer).to_string(), "zabz");
+        assert_eq!(observer.document.selection().primary().cursor(rope(&observer).slice(..)), 0);
+    }
+
+    #[test]
+    fn non_typing_insert_does_not_coalesce_with_typing() {
+        let mut editor = editor_with("");
+        editor.set_selection(Selection::point(0));
+
+        let structural_insert =
+            Transaction::change(&rope(&editor), vec![(0, 0, Some("\n".into()))].into_iter())
+                .with_selection(Selection::point(1));
+        assert!(apply_without_coalescing(&mut editor, structural_insert));
+        assert_eq!(editor.document.buffer.read().history.current_revision().index(), 1);
+
+        let typed_insert = insert_txn(&rope(&editor), &editor.document.selection(), "a");
+        assert!(apply(&mut editor, typed_insert));
+        assert_eq!(editor.document.buffer.read().history.current_revision().index(), 2);
+
+        assert!(editor.undo(test_runtime()));
+        assert_eq!(rope(&editor).to_string(), "\n");
+        assert!(editor.undo(test_runtime()));
+        assert_eq!(rope(&editor).to_string(), "");
+    }
+
+    #[test]
+    fn undo_redo_in_other_view_breaks_local_coalescing_session() {
+        let (mut left, mut right) = editor_pair_with("");
+        left.set_selection(Selection::point(0));
+        let insert_a = insert_txn(&rope(&left), &Selection::point(0), "a");
+        assert!(apply(&mut left, insert_a));
+        assert_eq!(left.document.buffer.read().history.current_revision().index(), 1);
+
+        assert!(right.undo(test_runtime()));
+        assert!(right.redo(test_runtime()));
+        assert_eq!(right.document.buffer.read().history.current_revision().index(), 1);
+
+        let insert_b = insert_txn(&rope(&left), &left.document.selection(), "b");
+        assert!(apply(&mut left, insert_b));
+        assert_eq!(rope(&left).to_string(), "ab");
+        assert_eq!(left.document.buffer.read().history.current_revision().index(), 2);
+    }
+
+    #[test]
+    fn coalesce_does_not_cross_editors() {
+        let (mut left, mut right) = editor_pair_with("");
+        left.set_selection(Selection::point(0));
+
+        let insert_a = insert_txn(&rope(&left), &Selection::point(0), "a");
+        assert!(apply(&mut left, insert_a));
+        assert_eq!(left.document.buffer.read().history.current_revision().index(), 1);
+
+        right.set_selection(Selection::point(1));
+        let insert_b = insert_txn(&rope(&right), &Selection::point(1), "b");
+        assert!(apply(&mut right, insert_b));
+        assert_eq!(rope(&right).to_string(), "ab");
+        assert_eq!(right.document.buffer.read().history.current_revision().index(), 2);
+    }
+
+    #[test]
+    fn empty_transaction_does_not_create_history_revision() {
+        let mut editor = editor_with("hello");
+        let empty = Transaction::new(&rope(&editor));
+        let history_before = editor.document.buffer.read().history.current_revision();
+
+        let applied = apply(&mut editor, empty);
+
+        assert!(!applied);
+        assert_eq!(editor.document.buffer.read().history.current_revision(), history_before);
     }
 }

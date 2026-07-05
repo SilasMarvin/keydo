@@ -1,6 +1,8 @@
 mod buffers;
+mod redo;
 mod refresh;
 mod save;
+mod undo;
 mod windows;
 
 pub use buffers::FilePosition;
@@ -9,10 +11,12 @@ pub use buffers::OpenFileArgs;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
+pub use redo::Redo;
 pub use refresh::RefreshAll;
 pub use refresh::RefreshBuffer;
 pub use save::SaveAll;
 pub use save::SaveBuffer;
+pub use undo::Undo;
 pub use windows::CloseWindow;
 pub use windows::CloseWindowArgs;
 

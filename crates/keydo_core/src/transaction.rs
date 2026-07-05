@@ -367,6 +367,11 @@ impl ChangeSet {
         self.changes.is_empty() || self.changes == [Operation::Retain(self.len)]
     }
 
+    #[inline]
+    pub fn has_no_deletes(&self) -> bool {
+        self.changes.iter().all(|op| !matches!(op, Operation::Delete(_)))
+    }
+
     /// Map a (mostly) *sorted* list of positions through the changes.
     ///
     /// This is equivalent to updating each position with `map_pos`:
@@ -792,7 +797,6 @@ impl Iterator for ChangeIterator<'_> {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::history::State;
 
     #[test]
     fn composition() {
@@ -962,24 +966,24 @@ mod test {
 
     #[test]
     fn optimized_composition() {
-        let mut state = State { doc: "".into(), selection: Selection::point(0) };
-        let t1 = Transaction::insert(&state.doc, &state.selection, Tendril::from("h"));
-        t1.apply(&mut state.doc);
-        state.selection = state.selection.clone().map(t1.changes());
-        let t2 = Transaction::insert(&state.doc, &state.selection, Tendril::from("e"));
-        t2.apply(&mut state.doc);
-        state.selection = state.selection.clone().map(t2.changes());
-        let t3 = Transaction::insert(&state.doc, &state.selection, Tendril::from("l"));
-        t3.apply(&mut state.doc);
-        state.selection = state.selection.clone().map(t3.changes());
-        let t4 = Transaction::insert(&state.doc, &state.selection, Tendril::from("l"));
-        t4.apply(&mut state.doc);
-        state.selection = state.selection.clone().map(t4.changes());
-        let t5 = Transaction::insert(&state.doc, &state.selection, Tendril::from("o"));
-        t5.apply(&mut state.doc);
-        state.selection = state.selection.clone().map(t5.changes());
+        let mut doc = Rope::from("");
+        let mut selection = Selection::point(0);
+        let t1 = Transaction::insert(&doc, &selection, Tendril::from("h"));
+        t1.apply(&mut doc);
+        selection = selection.map(t1.changes());
+        let t2 = Transaction::insert(&doc, &selection, Tendril::from("e"));
+        t2.apply(&mut doc);
+        selection = selection.map(t2.changes());
+        let t3 = Transaction::insert(&doc, &selection, Tendril::from("l"));
+        t3.apply(&mut doc);
+        selection = selection.map(t3.changes());
+        let t4 = Transaction::insert(&doc, &selection, Tendril::from("l"));
+        t4.apply(&mut doc);
+        selection = selection.map(t4.changes());
+        let t5 = Transaction::insert(&doc, &selection, Tendril::from("o"));
+        t5.apply(&mut doc);
 
-        assert_eq!(state.doc, Rope::from_str("hello"));
+        assert_eq!(doc, Rope::from_str("hello"));
 
         // changesets as follows:
         // h

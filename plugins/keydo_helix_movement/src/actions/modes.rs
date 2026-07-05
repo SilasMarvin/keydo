@@ -46,8 +46,9 @@ editor_action!(
     "Enter insert mode before the selection.",
     "Modes",
     |editor, ctx| {
-        editor.document.selection =
-            editor.document.selection.clone().transform(|range| Range::point(range.from()));
+        editor.set_selection(
+            editor.document.selection().clone().transform(|range| Range::point(range.from())),
+        );
         set_editor_mode(ctx, EditorInsert::ID.into())?;
     }
 );
@@ -62,7 +63,7 @@ editor_action!(
         let selection = {
             let buffer_guard = editor.document.buffer.read();
             let slice = buffer_guard.rope.slice(..);
-            editor.document.selection.clone().transform(|range| {
+            editor.document.selection().clone().transform(|range| {
                 // For a bare cursor, "after" means past the grapheme under it.
                 let pos = if range.is_empty() {
                     next_grapheme_boundary(slice, range.from())
@@ -72,7 +73,7 @@ editor_action!(
                 Range::point(pos)
             })
         };
-        editor.document.selection = selection;
+        editor.set_selection(selection);
         set_editor_mode(ctx, EditorInsert::ID.into())?;
     }
 );
@@ -125,13 +126,13 @@ editor_action!(
         let selection = {
             let buffer_guard = editor.document.buffer.read();
             let slice = buffer_guard.rope.slice(..);
-            editor.document.selection.clone().transform(|range| {
+            editor.document.selection().clone().transform(|range| {
                 let pos = range.cursor(slice);
                 let line_start = slice.line_to_char(slice.char_to_line(pos));
                 Range::point(prev_grapheme_boundary(slice, pos).max(line_start))
             })
         };
-        editor.document.selection = selection;
+        editor.set_selection(selection);
         set_editor_mode(ctx, EditorNormal::ID.into())?;
     }
 );
