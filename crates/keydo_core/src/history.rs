@@ -27,7 +27,7 @@ impl RevisionId {
     /// Position of this revision in the live storage `Vec`. Crate-internal —
     /// external code never needs to know the position; it holds and passes
     /// `RevisionId`s opaquely.
-    #[allow(dead_code)] // only used by `#[cfg(test)]` suites
+    #[cfg(test)]
     pub(crate) fn index(&self) -> usize {
         self.0
     }
@@ -211,6 +211,13 @@ impl History {
     pub(crate) fn peek_redo(&self) -> Option<&Transaction> {
         let last_child = self.revisions[self.current].last_child?;
         Some(&self.revisions[last_child.0].transaction)
+    }
+
+    /// The revision [`History::commit_redo`] would move into, without
+    /// advancing the cursor. Distinct from [`History::current_revision`],
+    /// which is the revision being redone *away from*.
+    pub(crate) fn peek_redo_revision(&self) -> Option<RevisionId> {
+        self.revisions[self.current].last_child
     }
 
     /// Advance the cursor one step toward the tip. Returns `false` if there is

@@ -197,12 +197,12 @@ impl Editor {
         let (document, selection_history, coalesce_state) =
             (&mut self.document, &mut self.selection_history, &mut self.coalesce_state);
         let (mut buffer, selection) = document.buffer_and_selection_mut();
-        let redone_revision = buffer.history.current_revision();
-        let Some(txn) = buffer.history.peek_redo().cloned() else {
+        let Some(target_revision) = buffer.history.peek_redo_revision() else {
             return false;
         };
+        let txn = buffer.history.peek_redo().cloned().expect("target revision implies a redo txn");
         let next_selection = selection_history
-            .get(&redone_revision)
+            .get(&target_revision)
             .map(|selections| selections.redo.clone())
             .unwrap_or_else(|| selection.clone().map(txn.changes()));
         if !apply_txn_to_buffer(&mut buffer, selection, &txn, runtime, next_selection) {
@@ -542,6 +542,31 @@ mod tests {
         assert!(editor.redo(test_runtime()));
         assert_eq!(rope(&editor).to_string(), "aXb");
         assert_eq!(editor.document.selection().primary().cursor(rope(&editor).slice(..)), 2);
+    }
+
+    #[test]
+    fn redo_uses_target_revisions_own_selection_not_the_source_revisions() {
+        let mut editor = editor_with("");
+        editor.set_selection(Selection::point(0));
+
+        let txn1 = insert_txn(&rope(&editor), &Selection::point(0), "Z");
+        apply(&mut editor, txn1);
+        editor.set_selection(Selection::point(5)); // break coalescing
+
+        let txn2 = Transaction::change(&rope(&editor), vec![(1, 1, Some("Q".into()))].into_iter())
+            .with_selection(Selection::point(10));
+        apply_without_coalescing(&mut editor, txn2);
+
+        editor.undo(test_runtime());
+        editor.undo(test_runtime());
+
+        assert!(editor.redo(test_runtime())); // -> rev1
+        assert!(editor.redo(test_runtime())); // -> rev2
+        assert_eq!(
+            editor.document.selection().primary().cursor(rope(&editor).slice(..)),
+            10,
+            "redo must restore rev2's own post-edit selection, not rev1's"
+        );
     }
 
     #[test]
