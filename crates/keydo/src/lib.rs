@@ -199,6 +199,7 @@ pub struct Keydo {
     logging: LoggingInfo,
     splash_factory: Option<SplashFactory>,
     gutters: Arc<keydo_core::tui::widget::document::gutter::GlobalGutterRegistry>,
+    decorations: Arc<keydo_core::tui::widget::document::decoration::GlobalDecorationRegistry>,
 }
 
 impl Keydo {
@@ -227,6 +228,7 @@ impl Keydo {
             runtime,
             self.splash_factory,
             self.gutters,
+            self.decorations,
         );
         tokio::spawn(runner.run(runner_rx));
 

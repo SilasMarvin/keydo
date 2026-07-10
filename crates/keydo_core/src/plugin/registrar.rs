@@ -29,6 +29,8 @@ use crate::plugin::PluginDispatchError;
 use crate::plugin::PluginResult;
 use crate::plugin::handler::ActionHandler;
 use crate::plugin::handler::EventHandler;
+use crate::tui::widget::document::decoration::DecorationProvider;
+use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
 use crate::tui::widget::document::gutter::GlobalGutterRegistry;
 use crate::tui::widget::document::gutter::GutterRenderer;
 
@@ -62,6 +64,7 @@ pub struct PluginRegistrar<'a, P> {
     pub(crate) actions: &'a mut ActionRegistryBuilder,
     keymaps: &'a mut KeymapRegistry,
     gutters: Arc<GlobalGutterRegistry>,
+    decorations: Arc<GlobalDecorationRegistry>,
     pub listeners: HashMap<TypeId, Vec<EventListenerFn<P>>>,
     pub action_handlers: HashMap<ActionId, (std::any::TypeId, ActionHandlerFn<P>)>,
 }
@@ -72,12 +75,14 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         actions: &'a mut ActionRegistryBuilder,
         keymaps: &'a mut KeymapRegistry,
         gutters: Arc<GlobalGutterRegistry>,
+        decorations: Arc<GlobalDecorationRegistry>,
     ) -> Self {
         Self {
             config,
             actions,
             keymaps,
             gutters,
+            decorations,
             listeners: HashMap::default(),
             action_handlers: HashMap::default(),
         }
@@ -96,6 +101,13 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         R: GutterRenderer + 'static,
     {
         self.gutters.register(Box::new(renderer));
+    }
+
+    pub fn register_decoration<D>(&mut self, provider: D)
+    where
+        D: DecorationProvider + 'static,
+    {
+        self.decorations.register(Box::new(provider));
     }
 
     pub fn register_inventory_actions(&mut self) -> PluginResult
@@ -272,8 +284,15 @@ mod tests {
         let config = keydo_core_config();
         let mut keymaps = KeymapRegistry::new();
         let gutters = Arc::new(crate::tui::widget::document::gutter::GlobalGutterRegistry::new());
-        let mut registrar =
-            PluginRegistrar::<CountingPlugin>::new(&config, builder, &mut keymaps, gutters);
+        let decorations =
+            Arc::new(crate::tui::widget::document::decoration::GlobalDecorationRegistry::new());
+        let mut registrar = PluginRegistrar::<CountingPlugin>::new(
+            &config,
+            builder,
+            &mut keymaps,
+            gutters,
+            decorations,
+        );
         registrar
             .register_typed_action::<CountingAction, _, _>(
                 |_plugin: &mut CountingPlugin,
