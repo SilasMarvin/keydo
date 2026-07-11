@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use keydo_stdx::rope::RopeSliceExt;
 use parking_lot::RwLock;
 use ratatui::buffer::Buffer as TuiBuffer;
 use ratatui::layout::Rect;
@@ -16,7 +15,6 @@ use crate::position::visual_offset_from_anchor;
 use crate::position::visual_offset_from_block;
 use crate::selection::Range;
 use crate::selection::Selection;
-use crate::syntax::HighlightEvent;
 use crate::syntax::Highlighter;
 use crate::theme::Theme;
 use crate::tui::widget::CurrentWidgetRenderContext;
@@ -34,6 +32,7 @@ use crate::tui::widget::document::gutter::GutterFrame;
 use crate::tui::widget::document::gutter::GutterItem;
 use crate::tui::widget::document::gutter::GutterLineContext;
 use crate::tui::widget::document::gutter::split_gutter_area;
+use crate::tui::widget::document::highlight::SyntaxHighlighter;
 use crate::tui::widget::document::text_annotation::TextAnnotations;
 use crate::tui::widget::document::text_renderer::GraphemeStyle;
 use crate::tui::widget::document::text_renderer::TextRenderer;
@@ -42,6 +41,7 @@ pub mod builder;
 pub mod decoration;
 pub mod formatter;
 pub mod gutter;
+pub mod highlight;
 pub mod refresh;
 pub mod save;
 pub mod text_annotation;
@@ -663,59 +663,6 @@ fn viewport_byte_range(text: RopeSlice<'_>, row: usize, height: u16) -> std::ops
     let start = text.line_to_byte(row.min(last_line));
     let end = text.line_to_byte(last_visible_line + 1);
     start..end
-}
-
-struct SyntaxHighlighter<'h, 'r, 't> {
-    inner: Option<Highlighter<'h>>,
-    text: RopeSlice<'r>,
-    /// The character index of the next highlight event, or `usize::MAX` if the highlighter is
-    /// finished.
-    pos: usize,
-    theme: &'t Theme,
-    text_style: Style,
-    style: Style,
-}
-
-impl<'h, 'r, 't> SyntaxHighlighter<'h, 'r, 't> {
-    fn new(
-        inner: Option<Highlighter<'h>>,
-        text: RopeSlice<'r>,
-        theme: &'t Theme,
-        text_style: Style,
-    ) -> Self {
-        let mut highlighter = Self { inner, text, pos: 0, theme, style: text_style, text_style };
-        highlighter.update_pos();
-        highlighter
-    }
-
-    fn update_pos(&mut self) {
-        self.pos = self
-            .inner
-            .as_ref()
-            .and_then(|highlighter| {
-                let next_byte_idx = highlighter.next_event_offset();
-                (next_byte_idx != u32::MAX).then(|| {
-                    self.text.byte_to_char(self.text.ceil_char_boundary(next_byte_idx as usize))
-                })
-            })
-            .unwrap_or(usize::MAX);
-    }
-
-    fn advance(&mut self) {
-        let Some(highlighter) = self.inner.as_mut() else {
-            return;
-        };
-
-        let (event, highlights) = highlighter.advance();
-        let base = match event {
-            HighlightEvent::Refresh => self.text_style,
-            HighlightEvent::Push => self.style,
-        };
-
-        self.style =
-            highlights.fold(base, |acc, highlight| acc.patch(self.theme.highlight(highlight)));
-        self.update_pos();
-    }
 }
 
 /// View anchor that puts the cursor's visual line at the requested viewport

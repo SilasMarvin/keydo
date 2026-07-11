@@ -140,6 +140,9 @@ pub struct FileSource {
 pub struct MemorySource {
     name: String,
     rope: Rope,
+    /// An explicit language for highlighting. `None` falls back to shebang detection
+    /// (a memory buffer has no path). Set via [`BufferBuilder::with_language`].
+    language: Option<Language>,
 }
 
 pub struct BufferBuilder<'a, S> {
@@ -179,7 +182,7 @@ impl<'a> BufferBuilder<'a, UnsetSource> {
         BufferBuilder {
             loader: self.loader,
             tags: self.tags,
-            source: MemorySource { name: name.into(), rope },
+            source: MemorySource { name: name.into(), rope, language: None },
         }
     }
 
@@ -187,8 +190,18 @@ impl<'a> BufferBuilder<'a, UnsetSource> {
         BufferBuilder {
             loader: self.loader,
             tags: self.tags,
-            source: MemorySource { name: name.into(), rope: Rope::new() },
+            source: MemorySource { name: name.into(), rope: Rope::new(), language: None },
         }
+    }
+}
+
+impl<'a> BufferBuilder<'a, MemorySource> {
+    /// Highlight this memory buffer as `language` instead of detecting from a path
+    /// (which a memory buffer lacks). Requires [`with_loader`](Self::with_loader);
+    /// resolve the handle via [`Loader::language_for_name`]/`language_for_filename`.
+    pub fn with_language(mut self, language: Language) -> Self {
+        self.source.language = Some(language);
+        self
     }
 }
 
@@ -296,7 +309,10 @@ impl<'a> BufferBuilder<'a, MemorySource> {
         let rope = self.source.rope;
         let line_ending = auto_detect_line_ending(&rope).unwrap_or(NATIVE_LINE_ENDING);
 
-        let language = self.loader.and_then(|loader| resolve_language(loader, &rope, None));
+        let language = self.loader.and_then(|loader| match self.source.language {
+            Some(language) => language_state(loader, &rope, language),
+            None => resolve_language(loader, &rope, None),
+        });
 
         let source = BufferSource::Memory { name };
 
@@ -447,6 +463,11 @@ fn resolve_language(loader: &Loader, rope: &Rope, path: Option<&Path>) -> Option
             .or_else(|| loader.language_for_shebang(rope.slice(..)))?,
         None => loader.language_for_shebang(rope.slice(..))?,
     };
+    language_state(loader, rope, language)
+}
+
+/// Build a [`LanguageState`] for an already-resolved language, parsing its syntax tree.
+fn language_state(loader: &Loader, rope: &Rope, language: Language) -> Option<LanguageState> {
     let syntax = match Syntax::new(rope.slice(..), language, loader) {
         Ok(syntax) => Some(syntax),
         Err(err) => {

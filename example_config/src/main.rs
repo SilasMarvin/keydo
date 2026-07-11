@@ -45,6 +45,13 @@ use keydo_status_line::pending_keys_text;
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
+    build_editor()?.run().await
+}
+
+/// Construct the fully-configured editor. Kept separate from [`main`] so a test can
+/// exercise plugin registration + keymap compilation (via [`Keydo::build`]) without a
+/// terminal.
+fn build_editor() -> Result<Keydo, Error> {
     //////////////////////////////////////////////////////////
     // Multiplexer Configuration
     //////////////////////////////////////////////////////////
@@ -187,7 +194,7 @@ async fn main() -> Result<(), Error> {
     // helix movement plugin's default layer; rebind any of them here to
     // override.
 
-    builder.build()?.run().await
+    builder.build()
 }
 
 //////////////////////////////////////////////////////////
@@ -251,4 +258,17 @@ fn fancy_status_line() -> StatusLinePlugin {
     });
 
     StatusLinePlugin::new().left(mode_block).left(file_block).center(keys).right(git_block)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Registration smoke test: builds the full plugin set and compiles keymaps. Catches
+    /// runtime-only failures — duplicate action IDs, a plugin action with no loaded owner,
+    /// a malformed key binding — that `cargo check` cannot.
+    #[test]
+    fn editor_builds_with_all_plugins() {
+        build_editor().expect("all plugins register and keymaps compile without conflict");
+    }
 }

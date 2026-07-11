@@ -5,6 +5,19 @@ version = "0.0.1"
 
 [dependencies]
 keydo_core = { path = "../../crates/keydo_core" }
+keydo_core_actions = { path = "../keydo_core_actions" }
+keydo_helix_movement = { path = "../keydo_helix_movement" }
+keydo_picker = { path = "../keydo_picker" }
 keydo_status_line = { path = "../keydo_status_line" }
-gix = { version = "0.71", default-features = false, features = ["blob-diff"] }
+# `revision` pulls in `index` + merge-base + rev-parse (every diff base); `status` adds
+# the porcelain status + dirwalk (changed-files picker). Object decompression works
+# without an explicit zlib backend, so we stay off the C zlib-ng toolchain.
+gix = { version = "0.71", default-features = false, features = ["blob-diff", "revision", "status", "blame"] }
+clap = { version = "4.5.53", features = ["derive"] }
+parking_lot = "0.12"
+ropey = "1.6.1"
+serde = { version = "1.0.228", features = ["derive"] }
 tracing = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
