@@ -6,5 +6,5 @@ version = "0.0.1"
 [dependencies]
 keydo_core = { path = "../../crates/keydo_core" }
 keydo_status_line = { path = "../keydo_status_line" }
-gix = { version = "0.71", default-features = false }
+gix = { version = "0.71", default-features = false, features = ["blob-diff"] }
 tracing = "0.1"

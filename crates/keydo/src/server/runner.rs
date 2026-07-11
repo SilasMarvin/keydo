@@ -12,6 +12,7 @@ use keydo_core::action::ActionRequest;
 use keydo_core::action::WidgetDispatch;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferBuilder;
+use keydo_core::buffer::events::EditedBuffer;
 use keydo_core::buffer::events::OpenedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::buffer::store::BufferStore;
@@ -37,6 +38,7 @@ use keydo_core::tui::widget::Flow;
 use keydo_core::tui::widget::KeyClaim;
 use keydo_core::tui::widget::RenderContext;
 use keydo_core::tui::widget::WidgetId;
+use keydo_core::tui::widget::document::decoration::GlobalDecorationRegistry;
 use keydo_core::tui::widget::document::gutter::GlobalGutterRegistry;
 use keydo_core::window::ActiveWidget;
 use keydo_core::window::Window;
@@ -258,6 +260,7 @@ pub struct ServerRunner {
     splash_factory: Option<crate::SplashFactory>,
     workspace_cache: WorkspaceCache,
     gutters: Arc<GlobalGutterRegistry>,
+    decorations: Arc<GlobalDecorationRegistry>,
 }
 
 impl ServerRunner {
@@ -277,6 +280,7 @@ impl ServerRunner {
         runtime: Arc<GlobalRuntime>,
         splash_factory: Option<crate::SplashFactory>,
         gutters: Arc<GlobalGutterRegistry>,
+        decorations: Arc<GlobalDecorationRegistry>,
     ) -> Self {
         Self {
             buffers: Arc::new(BufferStore::default()),
@@ -291,6 +295,7 @@ impl ServerRunner {
             splash_factory,
             workspace_cache: WorkspaceCache::new(),
             gutters,
+            decorations,
         }
     }
 
@@ -338,6 +343,7 @@ impl ServerRunner {
                         if let Err(e) = self.handle_client_event(window_id, event) {
                             tracing::error!("Error handling client event {e:?}");
                         }
+                        self.flush_buffer_edits(window_id);
                         if self.windows.contains_key(&window_id) {
                             render_windows.insert(window_id);
                         }
@@ -347,6 +353,7 @@ impl ServerRunner {
                             tracing::info_span!("server_action_request", window_id = window_id);
                         let _guard = span.enter();
                         let response = self.handle_action_request(window_id, request).await;
+                        self.flush_buffer_edits(window_id);
                         let should_render = matches!(response, ServerResponse::Ok(()));
                         if !should_render && let ServerResponse::Err(err) = response {
                             tracing::warn!("Action request rejected: {err}");
@@ -363,6 +370,7 @@ impl ServerRunner {
                         } else if self.windows.contains_key(&window_id) {
                             render_windows.insert(window_id);
                         }
+                        self.flush_buffer_edits(window_id);
                     }
                 }
             }
@@ -963,6 +971,17 @@ impl ServerRunner {
         DispatchBus::new(window_id, self.dispatch_sink.clone())
     }
 
+    /// Drain each buffer's edit outbox and dispatch one `EditedBuffer` per edit on
+    /// `window_id`'s bus.
+    fn flush_buffer_edits(&self, window_id: WindowId) {
+        let bus = self.dispatch_bus(window_id);
+        for buffer in self.buffers.values() {
+            for edit in buffer.write().take_pending_edits() {
+                bus.dispatch_event::<EditedBuffer>(edit);
+            }
+        }
+    }
+
     fn notify(&self, window_id: WindowId, notification: Notification) {
         self.dispatch_bus(window_id).dispatch_event::<UserNotification>(notification);
     }
@@ -1000,6 +1019,7 @@ impl ServerRunner {
             &self.config,
             &self.runtime,
             Arc::clone(&self.gutters),
+            Arc::clone(&self.decorations),
             Arc::clone(&self.actions),
             Arc::clone(&self.keymaps),
             workspace,

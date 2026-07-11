@@ -17,6 +17,7 @@ use crate::mode::ModeStack;
 use crate::runtime::GlobalRuntime;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
+use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
 use crate::tui::widget::document::gutter::GlobalGutterRegistry;
 use crate::window::ActiveWidget;
 use crate::window::RenderWindowContext;
@@ -115,6 +116,7 @@ pub struct RenderContext<'a> {
     pub config: &'a Arc<GlobalConfig>,
     pub runtime: &'a Arc<GlobalRuntime>,
     pub gutters: Arc<GlobalGutterRegistry>,
+    pub decorations: Arc<GlobalDecorationRegistry>,
     pub actions: Arc<ActionRegistry>,
     pub keymaps: Arc<KeymapRegistry>,
     pub workspace: WorkspaceSnapshot<'a>,
@@ -129,6 +131,7 @@ impl<'a> RenderContext<'a> {
         config: &'a Arc<GlobalConfig>,
         runtime: &'a Arc<GlobalRuntime>,
         gutters: Arc<GlobalGutterRegistry>,
+        decorations: Arc<GlobalDecorationRegistry>,
         action_registry: Arc<ActionRegistry>,
         keymaps: Arc<KeymapRegistry>,
         workspace: WorkspaceSnapshot<'a>,
@@ -138,6 +141,7 @@ impl<'a> RenderContext<'a> {
             config,
             runtime,
             gutters,
+            decorations,
             workspace,
             actions: action_registry,
             keymaps,
@@ -159,6 +163,10 @@ impl<'a> RenderContext<'a> {
 
     pub fn gutters(&self) -> &GlobalGutterRegistry {
         &self.gutters
+    }
+
+    pub fn decorations(&self) -> &GlobalDecorationRegistry {
+        &self.decorations
     }
 
     pub fn workspace(&self) -> &WorkspaceSnapshot<'a> {

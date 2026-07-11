@@ -96,6 +96,8 @@ pub struct Buffer {
     pub tags: AHashSet<&'static str>,
     pub history: History,
     extensions: Extensions,
+    /// Edits applied since the last drain, awaiting broadcast as `EditedBuffer` events.
+    pending_edits: Vec<super::events::BufferEdit>,
 }
 
 impl Extensible for Buffer {
@@ -282,6 +284,7 @@ impl<'a> BufferBuilder<'a, FileSource> {
             tags: self.tags,
             history: History::default(),
             extensions: Extensions::new(),
+            pending_edits: Vec::new(),
         })
     }
 }
@@ -310,6 +313,7 @@ impl<'a> BufferBuilder<'a, MemorySource> {
             tags: self.tags,
             history: History::default(),
             extensions: Extensions::new(),
+            pending_edits: Vec::new(),
         })
     }
 }
@@ -356,7 +360,23 @@ impl Buffer {
             tags: AHashSet::new(),
             history: History::default(),
             extensions: Extensions::new(),
+            pending_edits: Vec::new(),
         }
+    }
+
+    /// Queue an applied transaction's `changes` for broadcast. Call **after** the history
+    /// commit so `mutation_epoch` is the edit's version.
+    pub fn record_edit(&mut self, changes: crate::transaction::ChangeSet) {
+        self.pending_edits.push(super::events::BufferEdit {
+            buffer_id: self.id,
+            changes,
+            version: self.history.mutation_epoch(),
+        });
+    }
+
+    /// Drain and return the queued edits, oldest first.
+    pub fn take_pending_edits(&mut self) -> Vec<super::events::BufferEdit> {
+        std::mem::take(&mut self.pending_edits)
     }
 
     pub fn insert_tag(&mut self, tag: &'static str) {

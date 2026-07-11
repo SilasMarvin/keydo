@@ -35,3 +35,5 @@
     - `plugin/registrar.rs` (HashMap with complex listener types)
     - `action/registry.rs` (Arc<dyn Fn(...)> patterns)
     This improves readability and maintainability (10 clippy warnings)
+
+14. Compute the cursor's screen position during the render pass instead of the separate `Document::cursor_position` walk. Today `render_text` and `cursor_position` are two independent geometry passes that must agree -- that's why a single `TextAnnotations`/virtual-line reservation is threaded through both. Keeping them in sync is a standing invariant every layout-affecting feature (virtual text, inlay hints, wrap modes) must maintain or the terminal cursor drifts off the drawn text. `Window::render` renders the focused widget before querying its `cursor()` in one synchronous pass (window.rs), so render can record the cursor's screen position (it already detects `cursor_found`) onto state and `Editor::cursor` can return it: one geometry pass, single source of truth, invariant gone. Also deletes the redundant anchor->cursor walk, the second `frame_decorations`, and the gutter-width recompute in the cursor path

@@ -1,5 +1,6 @@
 use super::BufferId;
 use crate::event::KeydoEvent;
+use crate::transaction::ChangeSet;
 
 pub struct OpenedBuffer;
 
@@ -29,4 +30,21 @@ pub struct RefreshedBuffer;
 
 impl KeydoEvent for RefreshedBuffer {
     type Payload = BufferId;
+}
+
+/// One applied transaction, carried by [`EditedBuffer`].
+#[derive(Clone)]
+pub struct BufferEdit {
+    pub buffer_id: BufferId,
+    /// The applied changes, in char coordinates.
+    pub changes: ChangeSet,
+    /// Post-edit `mutation_epoch`; a monotonic document version.
+    pub version: u64,
+}
+
+/// Fired once per applied transaction, including undo/redo.
+pub struct EditedBuffer;
+
+impl KeydoEvent for EditedBuffer {
+    type Payload = BufferEdit;
 }
