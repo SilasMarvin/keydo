@@ -82,13 +82,11 @@ enum PreviewState {
     Ready(Prepared),
     /// No changes, binary, or an unresolvable base.
     Empty,
-    Error(String),
 }
 
 struct PreviewResult {
     generation: u64,
     prepared: Option<Prepared>,
-    error: Option<String>,
 }
 
 struct Shared {
@@ -146,7 +144,7 @@ fn digits(n: usize) -> usize {
 }
 
 fn load(target: DiffTarget, generation: u64, runtime: &GlobalRuntime) -> PreviewResult {
-    let empty = |generation| PreviewResult { generation, prepared: None, error: None };
+    let empty = |generation| PreviewResult { generation, prepared: None };
 
     // A missing/unreadable worktree file (e.g. a deletion) reads as empty ⇒ the base
     // shows as an all-removed diff.
@@ -234,11 +232,7 @@ fn load(target: DiffTarget, generation: u64, runtime: &GlobalRuntime) -> Preview
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "Diff".to_string());
-    PreviewResult {
-        generation,
-        prepared: Some(Prepared { rows, old_width, new_width, title }),
-        error: None,
-    }
+    PreviewResult { generation, prepared: Some(Prepared { rows, old_width, new_width, title }) }
 }
 
 pub struct GitDiffPreview<T: PickerItem> {
@@ -300,7 +294,6 @@ impl<T: PickerItem> PreviewWidget<T> for GitDiffPreview<T> {
                 PreviewResult { prepared: Some(prepared), .. } if !prepared.rows.is_empty() => {
                     PreviewState::Ready(prepared)
                 }
-                PreviewResult { error: Some(err), .. } => PreviewState::Error(err),
                 _ => PreviewState::Empty,
             };
         }
@@ -403,9 +396,6 @@ impl<T: PickerItem> Renderable for GitDiffPreview<T> {
             PreviewState::Loading(_) => {}
             PreviewState::Empty => {
                 Paragraph::new("No changes.").render(inner, buf);
-            }
-            PreviewState::Error(message) => {
-                Paragraph::new(message.as_str()).render(inner, buf);
             }
             PreviewState::Ready(prepared) => {
                 self.render_diff(prepared, inner, buf, ctx);

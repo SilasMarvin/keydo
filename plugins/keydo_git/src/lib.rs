@@ -63,8 +63,6 @@ use crate::state::GitState;
 use crate::state::shared;
 pub use crate::statusline::branch;
 pub use crate::statusline::branch_text;
-pub use crate::statusline::diff_base;
-pub use crate::statusline::diff_base_text;
 pub use crate::statusline::dirty;
 pub use crate::statusline::is_dirty;
 pub use crate::toggle::ToggleInlineDiff;
@@ -235,9 +233,8 @@ impl GitPlugin {
 }
 
 /// Spawn a diff worker for one buffer, coalescing to one in flight: a request arriving
-/// mid-flight just marks the job dirty, and `on_diff_resolved` re-requests once. The diff
-/// is computed against the current [`DiffBase`], snapshotted here so the base can't change
-/// under the worker.
+/// mid-flight just marks the job dirty, and `on_diff_resolved` re-requests once. Always
+/// diffs against the index (the working surface's fixed base — see below).
 pub(crate) fn request_diff(buffer_id: BufferId, ctx: &mut dyn ExecutionContext) {
     let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
         return;
@@ -258,10 +255,12 @@ pub(crate) fn request_diff(buffer_id: BufferId, ctx: &mut dyn ExecutionContext) 
         (path, buffer.rope.clone())
     };
 
-    let base = shared().diff_base.read().clone();
+    // The always-on working surface (gutter signs + inline overlay) is pinned to the index:
+    // it means "unstaged local changes", stable regardless of what base a picker is browsing.
+    // The pickers carry their own base and compute their own diffs — they never re-point this.
     let dispatch = ctx.dispatch().clone();
     let spawned = thread::Builder::new().name("keydo.git-diff".into()).spawn(move || {
-        let hunks = diff_for_path(&path, &rope.to_string(), &base).unwrap_or_default();
+        let hunks = diff_for_path(&path, &rope.to_string(), &DiffBase::Index).unwrap_or_default();
         dispatch.dispatch_event::<DiffResolved>(ResolvedDiff { buffer_id, hunks });
     });
     if let Err(err) = spawned {
@@ -270,14 +269,6 @@ pub(crate) fn request_diff(buffer_id: BufferId, ctx: &mut dyn ExecutionContext) 
         if let Some(buffer_arc) = ctx.buffers().get(buffer_id) {
             buffer_arc.write().extensions_mut().get_or_default::<DiffJob>().in_flight = false;
         }
-    }
-}
-
-/// Recompute every open buffer's diff — used when the diff base changes.
-pub(crate) fn recompute_all_diffs(ctx: &mut dyn ExecutionContext) {
-    let ids: Vec<BufferId> = ctx.buffers().values().iter().map(|buffer| buffer.read().id).collect();
-    for id in ids {
-        request_diff(id, ctx);
     }
 }
 

@@ -13,8 +13,6 @@ use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
-use keydo_core::command::CommandExt;
-use keydo_core::command::LaunchMode;
 use keydo_core::context::ExecutionContext;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::register_action;
@@ -28,18 +26,17 @@ use keydo_picker::NucleoMatcher;
 use keydo_picker::PickerConfig;
 use keydo_picker::PickerInjector;
 use keydo_picker::PickerItem;
-use keydo_picker::PickerRefresh;
 use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
 
 use crate::GitPlugin;
 use crate::diff::DiffBase;
 use crate::pickers::BaseArgs;
+use crate::pickers::mount_picker;
 use crate::pickers::preview::DiffTarget;
 use crate::pickers::preview::GitDiffPreview;
-use crate::recompute_all_diffs;
-use crate::repo::changed_files;
-use crate::state::shared;
+use crate::pickers::spawn_float_picker;
+use crate::repo::changed_files_against;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitStatusItem {
@@ -76,14 +73,11 @@ register_mode! {
 }
 
 /// Build and mount the picker in the current (floating) window.
-fn show(ctx: &mut dyn ExecutionContext) {
-    let dispatch = ctx.dispatch().clone();
-    let root = ctx.workspace().active_root().clone();
-    let base = shared().diff_base.read().clone();
-
+fn show(ctx: &mut dyn ExecutionContext, base: DiffBase) {
+    let preview_base = base.clone();
     let preview = GitDiffPreview::new(
         Box::new(move |item: &GitStatusItem| {
-            Some(DiffTarget { path: item.path.clone(), base: base.clone(), focus: None })
+            Some(DiffTarget { path: item.path.clone(), base: preview_base.clone(), focus: None })
         }),
         &*ctx,
     );
@@ -98,22 +92,14 @@ fn show(ctx: &mut dyn ExecutionContext) {
         debounce_ms: 0,
         recreate_injector_on_query_change: false,
     };
-
-    let (widget, injector): (ChangedFilesWidget, _) =
-        PickerWidget::new(config, None, None, dispatch);
-    spawn_status_walker(root, injector);
-
-    let handle = ctx.window().set_main_focus::<ChangedFilesMode>(widget);
-    if let Err(err) = ctx.window().set_focus(handle) {
-        tracing::error!("failed to focus changed-files picker: {err}");
-        return;
-    }
-    ctx.window().on::<PickerRefresh>().target_focus(handle).call(ChangedFilesWidget::on_refresh);
+    mount_picker::<ChangedFilesMode, _>(ctx, config, move |root, injector| {
+        spawn_status_walker(root, base, injector);
+    });
 }
 
-fn spawn_status_walker(root: PathBuf, injector: PickerInjector<GitStatusItem>) {
+fn spawn_status_walker(root: PathBuf, base: DiffBase, injector: PickerInjector<GitStatusItem>) {
     let spawned = std::thread::Builder::new().name("keydo.git-status".into()).spawn(move || {
-        for file in changed_files(&root) {
+        for file in changed_files_against(&root, &base) {
             injector.push(GitStatusItem { path: file.path, rel: file.rel, code: file.kind.code() });
         }
     });
@@ -163,18 +149,7 @@ fn open_changed_files(
     params: &ParsedActionParams<BaseArgs>,
     ctx: &mut dyn ExecutionContext,
 ) -> PluginActionResult {
-    // The base rides the action: set the shared axis (which the inline surface and this
-    // picker both read) and recompute the open buffers before launching the floating client.
-    *shared().diff_base.write() = DiffBase::parse(&params.params.base);
-    recompute_all_diffs(ctx);
-
-    let mut command = std::process::Command::new("kdc");
-    command.arg("--action");
-    command.arg("keydo_git.show_changed_files");
-    command.add_server_arg(ctx);
-    command.add_origin_window_arg(ctx);
-    command.run_in_pane(ctx, LaunchMode::Float)?;
-    Ok(PluginActionOutcome::Done)
+    spawn_float_picker(ctx, "keydo_git.show_changed_files", &params.params.base)
 }
 
 pub struct ShowChangedFiles;
@@ -185,14 +160,17 @@ impl KeydoAction for ShowChangedFiles {
     const DESCRIPTION: &'static str = "Mount the changed-files picker in the current window.";
     const CATEGORY: &'static str = "Git";
     const SEARCHABLE: bool = false;
-    type Params = ();
+    type Params = ParsedActionParams<BaseArgs>;
     type Target = PluginTarget<GitPlugin>;
 }
 
 register_action!(ShowChangedFiles, show_changed_files);
 
-fn show_changed_files(_payload: &(), ctx: &mut dyn ExecutionContext) -> PluginActionResult {
-    show(ctx);
+fn show_changed_files(
+    params: &ParsedActionParams<BaseArgs>,
+    ctx: &mut dyn ExecutionContext,
+) -> PluginActionResult {
+    show(ctx, DiffBase::parse(&params.params.base));
     Ok(PluginActionOutcome::Done)
 }
 

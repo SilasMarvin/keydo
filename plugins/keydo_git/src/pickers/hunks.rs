@@ -17,8 +17,6 @@ use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
-use keydo_core::command::CommandExt;
-use keydo_core::command::LaunchMode;
 use keydo_core::context::ExecutionContext;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::register_action;
@@ -33,7 +31,6 @@ use keydo_picker::NucleoMatcher;
 use keydo_picker::PickerConfig;
 use keydo_picker::PickerInjector;
 use keydo_picker::PickerItem;
-use keydo_picker::PickerRefresh;
 use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
 
@@ -44,11 +41,11 @@ use crate::diff::DiffRegion;
 use crate::diff::RowKind;
 use crate::diff::file_diff;
 use crate::pickers::BaseArgs;
+use crate::pickers::mount_picker;
 use crate::pickers::preview::DiffTarget;
 use crate::pickers::preview::GitDiffPreview;
-use crate::recompute_all_diffs;
-use crate::repo::changed_files;
-use crate::state::shared;
+use crate::pickers::spawn_float_picker;
+use crate::repo::changed_files_against;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitHunkItem {
@@ -114,11 +111,7 @@ register_mode! {
     }
 }
 
-fn show(ctx: &mut dyn ExecutionContext) {
-    let dispatch = ctx.dispatch().clone();
-    let root = ctx.workspace().active_root().clone();
-    let base = shared().diff_base.read().clone();
-
+fn show(ctx: &mut dyn ExecutionContext, base: DiffBase) {
     let preview_base = base.clone();
     let preview = GitDiffPreview::new(
         Box::new(move |item: &GitHunkItem| {
@@ -141,21 +134,14 @@ fn show(ctx: &mut dyn ExecutionContext) {
         debounce_ms: 0,
         recreate_injector_on_query_change: false,
     };
-
-    let (widget, injector): (HunksWidget, _) = PickerWidget::new(config, None, None, dispatch);
-    spawn_hunk_walker(root, base, injector);
-
-    let handle = ctx.window().set_main_focus::<HunksMode>(widget);
-    if let Err(err) = ctx.window().set_focus(handle) {
-        tracing::error!("failed to focus hunks picker: {err}");
-        return;
-    }
-    ctx.window().on::<PickerRefresh>().target_focus(handle).call(HunksWidget::on_refresh);
+    mount_picker::<HunksMode, _>(ctx, config, move |root, injector| {
+        spawn_hunk_walker(root, base, injector);
+    });
 }
 
 fn spawn_hunk_walker(root: PathBuf, base: DiffBase, injector: PickerInjector<GitHunkItem>) {
     let spawned = std::thread::Builder::new().name("keydo.git-hunks".into()).spawn(move || {
-        for file in changed_files(&root) {
+        for file in changed_files_against(&root, &base) {
             // A deleted file has no worktree contents; the base then diffs as all-removed.
             let content = std::fs::read_to_string(&file.path).unwrap_or_default();
             let Some((_, regions)) = file_diff(&file.path, &content, &base, DEFAULT_CONTEXT) else {
@@ -219,18 +205,7 @@ fn open_hunks(
     params: &ParsedActionParams<BaseArgs>,
     ctx: &mut dyn ExecutionContext,
 ) -> PluginActionResult {
-    // The base rides the action (see `open_changed_files`): set the shared axis and
-    // recompute open buffers before launching the floating client.
-    *shared().diff_base.write() = DiffBase::parse(&params.params.base);
-    recompute_all_diffs(ctx);
-
-    let mut command = std::process::Command::new("kdc");
-    command.arg("--action");
-    command.arg("keydo_git.show_hunks");
-    command.add_server_arg(ctx);
-    command.add_origin_window_arg(ctx);
-    command.run_in_pane(ctx, LaunchMode::Float)?;
-    Ok(PluginActionOutcome::Done)
+    spawn_float_picker(ctx, "keydo_git.show_hunks", &params.params.base)
 }
 
 pub struct ShowHunks;
@@ -241,14 +216,17 @@ impl KeydoAction for ShowHunks {
     const DESCRIPTION: &'static str = "Mount the hunks picker in the current window.";
     const CATEGORY: &'static str = "Git";
     const SEARCHABLE: bool = false;
-    type Params = ();
+    type Params = ParsedActionParams<BaseArgs>;
     type Target = PluginTarget<GitPlugin>;
 }
 
 register_action!(ShowHunks, show_hunks);
 
-fn show_hunks(_payload: &(), ctx: &mut dyn ExecutionContext) -> PluginActionResult {
-    show(ctx);
+fn show_hunks(
+    params: &ParsedActionParams<BaseArgs>,
+    ctx: &mut dyn ExecutionContext,
+) -> PluginActionResult {
+    show(ctx, DiffBase::parse(&params.params.base));
     Ok(PluginActionOutcome::Done)
 }
 

@@ -1,18 +1,15 @@
 //! Plugin state. Two scopes:
 //! - [`GitState`] / [`DiffJob`] live in each **buffer**'s extension bag (shared across splits of
 //!   one file).
-//! - [`GitShared`] is process-global (the plugin is a singleton): the current diff base and the
-//!   global inline-diff default. Workers, the decoration provider, the gutter renderer, and action
-//!   handlers all read it through [`shared`] — action handlers get no `&mut Plugin`, so a shared
-//!   handle is the only way they can reach this state.
+//! - [`GitShared`] is process-global (the plugin is a singleton): the two global visibility
+//!   toggles (inline diff overlay, blame gutter). The decoration provider, the gutter renderers,
+//!   and action handlers all read it through [`shared`] — action handlers get no `&mut Plugin`, so
+//!   a shared handle is the only way they can reach this state.
 
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 
-use parking_lot::RwLock;
-
-use crate::diff::DiffBase;
 use crate::diff::DiffHunk;
 use crate::repo::BlameLineInfo;
 
@@ -44,12 +41,10 @@ pub struct BlameJob {
     pub dirty: bool,
 }
 
-/// Process-global git state behind interior mutability.
+/// Process-global git state behind interior mutability. The diff base is deliberately *not*
+/// here: the always-on working surface is pinned to the index (see `request_diff`), and each
+/// picker carries its own review base per invocation — there is no shared, mutable base.
 pub struct GitShared {
-    /// The single configurable axis all diff features read: every surface (gutter signs,
-    /// inline overlay, pickers) compares against this one base, so setting it re-points them
-    /// together.
-    pub diff_base: RwLock<DiffBase>,
     /// Whether the inline-diff overlay is shown (global toggle; off by default).
     pub inline_visible: AtomicBool,
     /// Whether the blame gutter is shown (global toggle; off by default).
@@ -58,11 +53,7 @@ pub struct GitShared {
 
 impl GitShared {
     fn new() -> Self {
-        Self {
-            diff_base: RwLock::new(DiffBase::default()),
-            inline_visible: AtomicBool::new(false),
-            blame_visible: AtomicBool::new(false),
-        }
+        Self { inline_visible: AtomicBool::new(false), blame_visible: AtomicBool::new(false) }
     }
 }
 

@@ -8,8 +8,11 @@ use std::path::PathBuf;
 use gix::ObjectId;
 use gix::Repository;
 use gix::Tree;
+use gix::bstr::BStr;
 use gix::bstr::BString;
 use gix::bstr::ByteSlice;
+use gix::bstr::ByteVec;
+use gix::object::tree::diff::ChangeDetached;
 use gix::status::UntrackedFiles;
 use gix::status::index_worktree::iter::Summary;
 
@@ -82,7 +85,7 @@ fn blob_from_tree(tree: Tree<'_>, rel: &Path) -> BaseBlob {
 }
 
 /// How a worktree file changed relative to the index/HEAD.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ChangeKind {
     Added,
     Modified,
@@ -105,6 +108,7 @@ impl ChangeKind {
 }
 
 /// One changed file in the working tree.
+#[derive(Debug)]
 pub struct ChangedFile {
     /// Absolute path, for opening.
     pub path: PathBuf,
@@ -155,6 +159,118 @@ pub fn changed_files(root: &Path) -> Vec<ChangedFile> {
     }
     out.sort_by(|a, b| a.rel.cmp(&b.rel));
     out
+}
+
+/// The files that differ between `base` and the working tree — the set the pickers should
+/// list when comparing against `base`. It is the union of the working-tree status
+/// (unstaged + untracked, via [`changed_files`]) and, for a *tree* base (`Rev`/`Branch`),
+/// the files that changed between the base's tree and `HEAD` — the committed changes the
+/// working-tree status can't see. This is what makes `keydo_git.hunks HEAD~1` list the
+/// files `git diff HEAD~1` shows, not just the currently-dirty ones.
+///
+/// `Head`/`Index` need no tree pass: their file set *is* the working-tree status (nothing is
+/// committed between them and `HEAD`). One known gap: a file staged via the CLI but clean in
+/// the worktree isn't listed (the plugin has no staging surface of its own). Blocking.
+pub fn changed_files_against(root: &Path, base: &DiffBase) -> Vec<ChangedFile> {
+    let mut out = changed_files(root);
+    if matches!(base, DiffBase::Rev(_) | DiffBase::Branch(_))
+        && let Some(extra) = committed_changes_vs_base(root, base)
+    {
+        let mut seen: std::collections::HashSet<String> =
+            out.iter().map(|file| file.rel.clone()).collect();
+        for file in extra {
+            if seen.insert(file.rel.clone()) {
+                out.push(file);
+            }
+        }
+        out.sort_by(|a, b| a.rel.cmp(&b.rel));
+    }
+    out
+}
+
+/// The tree a [`DiffBase`] resolves to, for whole-tree comparisons. `Index` has no tree.
+fn tree_for_base<'repo>(repo: &'repo Repository, base: &DiffBase) -> Option<Tree<'repo>> {
+    match base {
+        DiffBase::Head => repo.head_commit().ok()?.tree().ok(),
+        DiffBase::Rev(spec) => tree_at_rev(repo, spec),
+        DiffBase::Branch(name) => branch_merge_base_tree(repo, name),
+        DiffBase::Index => None,
+    }
+}
+
+/// Files changed between `base`'s tree and `HEAD`'s tree (committed changes only). Kinds are
+/// read new-vs-old (an addition = present at `HEAD`, absent in `base`), so they describe the
+/// change as seen from the working tree. `None` when the repo, `HEAD`, or base won't resolve.
+///
+/// A whole directory added or removed between the two trees is reported by the tree diff as a
+/// single *tree* entry, not its files — so those entries are recursed into, one file per blob,
+/// or the pickers would list a directory (whose preview reads as "No changes").
+fn committed_changes_vs_base(root: &Path, base: &DiffBase) -> Option<Vec<ChangedFile>> {
+    let repo = gix::discover(root).ok()?;
+    let workdir = repo.workdir().map(Path::to_path_buf)?;
+    let base_tree = tree_for_base(&repo, base)?;
+    let head_tree = repo.head_commit().ok()?.tree().ok()?;
+    let changes = repo.diff_tree_to_tree(Some(&base_tree), Some(&head_tree), None).ok()?;
+
+    let mut out = Vec::new();
+    for change in changes {
+        let (location, id, entry_mode, kind) = match change {
+            ChangeDetached::Addition { location, id, entry_mode, .. } => {
+                (location, id, entry_mode, ChangeKind::Added)
+            }
+            ChangeDetached::Deletion { location, id, entry_mode, .. } => {
+                (location, id, entry_mode, ChangeKind::Deleted)
+            }
+            ChangeDetached::Modification { location, id, entry_mode, .. } => {
+                (location, id, entry_mode, ChangeKind::Modified)
+            }
+            ChangeDetached::Rewrite { location, id, entry_mode, .. } => {
+                (location, id, entry_mode, ChangeKind::Renamed)
+            }
+        };
+        if entry_mode.is_tree() {
+            collect_tree_files(&repo, &workdir, id, location.as_bstr(), kind, &mut out);
+        } else if entry_mode.is_blob_or_symlink() {
+            push_changed_file(&workdir, location.as_bstr(), kind, &mut out);
+        }
+        // Submodule (commit) entries have no worktree file to diff; skip them.
+    }
+    Some(out)
+}
+
+/// Push one changed file, mapping a repo-relative path (`rel`) to its absolute worktree path.
+fn push_changed_file(workdir: &Path, rel: &BStr, kind: ChangeKind, out: &mut Vec<ChangedFile>) {
+    let path = workdir.join(gix::path::from_bstr(rel).as_ref());
+    out.push(ChangedFile { path, rel: rel.to_str_lossy().into_owned(), kind });
+}
+
+/// Recurse the tree object `tree_id` (rooted at repo-relative `prefix`), pushing every blob
+/// it contains as a `kind` change. Used to expand a wholesale directory add/remove into its
+/// individual files. Best-effort: an unreadable subtree is skipped rather than failing.
+fn collect_tree_files(
+    repo: &Repository,
+    workdir: &Path,
+    tree_id: ObjectId,
+    prefix: &BStr,
+    kind: ChangeKind,
+    out: &mut Vec<ChangedFile>,
+) {
+    let Ok(tree) = repo.find_tree(tree_id) else {
+        return;
+    };
+    let Ok(entries) = tree.traverse().breadthfirst.files() else {
+        return;
+    };
+    for entry in entries {
+        if !entry.mode.is_blob_or_symlink() {
+            continue;
+        }
+        // `entry.filepath` is relative to the recursed subtree; re-anchor it under `prefix`.
+        let mut rel = prefix.to_owned();
+        rel.push_str("/");
+        rel.push_str(&entry.filepath);
+        push_changed_file(workdir, rel.as_bstr(), kind, out);
+    }
 }
 
 /// Whether the working tree has uncommitted changes. Blocking.
@@ -270,5 +386,96 @@ fn blob_from_index(repo: &Repository, rel: &Path) -> BaseBlob {
             Ok(obj) => BaseBlob::Bytes(obj.detach().data),
             Err(_) => BaseBlob::Unresolvable,
         },
+    }
+}
+
+/// Enumeration parity with `git diff <rev>`: the pickers must list files that changed in a
+/// commit even when the working tree is clean (the bug that made `keydo_git.hunks HEAD~1`
+/// show nothing). Builds the fixture with the `git` CLI; skips when `git` is absent.
+#[cfg(test)]
+mod enumerate_tests {
+    use std::path::Path;
+    use std::process::Command;
+
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) -> bool {
+        Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .map(|out| out.status.success())
+            .unwrap_or(false)
+    }
+
+    #[test]
+    fn base_aware_enumeration_lists_committed_changes_on_a_clean_worktree() {
+        let Ok(tmp) = tempfile::tempdir() else { return };
+        let dir = tmp.path();
+        if !git(dir, &["init", "-q"]) {
+            return; // git not available ⇒ skip
+        }
+        git(dir, &["config", "user.email", "t@example.com"]);
+        git(dir, &["config", "user.name", "Test"]);
+
+        std::fs::write(dir.join("a.txt"), "a\nb\nc\n").unwrap();
+        git(dir, &["add", "."]);
+        assert!(git(dir, &["commit", "-qm", "first"]), "first commit");
+        // Second commit modifies a.txt; the worktree is left clean at HEAD afterwards.
+        std::fs::write(dir.join("a.txt"), "a\nB\nc\n").unwrap();
+        git(dir, &["add", "."]);
+        assert!(git(dir, &["commit", "-qm", "second"]), "second commit");
+
+        // Working-tree status sees nothing (clean tree) — the old picker source.
+        assert!(changed_files(dir).is_empty(), "clean worktree ⇒ no working-tree changes");
+
+        // vs HEAD~1: the file committed in HEAD must be listed, matching `git diff HEAD~1`.
+        let against = changed_files_against(dir, &DiffBase::Rev("HEAD~1".into()));
+        assert_eq!(against.len(), 1, "HEAD~1 must surface the committed change, got {against:?}");
+        assert_eq!(against[0].rel, "a.txt");
+
+        // vs HEAD (default): still nothing — a clean worktree has no changes against HEAD.
+        assert!(
+            changed_files_against(dir, &DiffBase::Head).is_empty(),
+            "clean worktree vs HEAD ⇒ empty, same as the working-tree status"
+        );
+    }
+
+    #[test]
+    fn a_wholly_new_directory_is_listed_as_its_files_not_the_directory() {
+        let Ok(tmp) = tempfile::tempdir() else { return };
+        let dir = tmp.path();
+        if !git(dir, &["init", "-q"]) {
+            return;
+        }
+        git(dir, &["config", "user.email", "t@example.com"]);
+        git(dir, &["config", "user.name", "Test"]);
+
+        std::fs::write(dir.join("root.txt"), "seed\n").unwrap();
+        git(dir, &["add", "."]);
+        assert!(git(dir, &["commit", "-qm", "first"]), "first commit");
+
+        // A second commit introduces an entirely new directory. The tree diff reports this as
+        // one *tree* entry; the enumeration must recurse it into the two blobs inside.
+        std::fs::create_dir_all(dir.join("sub/nested")).unwrap();
+        std::fs::write(dir.join("sub/a.txt"), "a\n").unwrap();
+        std::fs::write(dir.join("sub/nested/b.txt"), "b\n").unwrap();
+        git(dir, &["add", "."]);
+        assert!(git(dir, &["commit", "-qm", "add dir"]), "second commit");
+
+        let against = changed_files_against(dir, &DiffBase::Rev("HEAD~1".into()));
+        let mut rels: Vec<&str> = against.iter().map(|f| f.rel.as_str()).collect();
+        rels.sort_unstable();
+        assert_eq!(
+            rels,
+            vec!["sub/a.txt", "sub/nested/b.txt"],
+            "the new directory must expand to its files, not appear as a directory: {against:?}"
+        );
+        assert!(
+            against.iter().all(|f| f.kind == ChangeKind::Added),
+            "files in a newly-added directory are additions"
+        );
     }
 }
