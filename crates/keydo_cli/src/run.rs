@@ -159,6 +159,19 @@ fn draw(
         return Ok(());
     };
 
+    // Skip painting a frame the server laid out for a different terminal size.
+    let size = terminal.size().context(DrawTerminalSnafu)?;
+    if buffer.area.width != size.width || buffer.area.height != size.height {
+        tracing::debug!(
+            "Skipping render: buffer {}x{} does not match terminal {}x{}",
+            buffer.area.width,
+            buffer.area.height,
+            size.width,
+            size.height
+        );
+        return Ok(());
+    }
+
     terminal
         .draw(|frame| {
             frame.buffer_mut().merge(buffer);
@@ -444,15 +457,12 @@ pub async fn run(
     });
 
     loop {
+        // Biased, input first: a pending `Resize` must reach the server before we paint
+        // anything queued behind it, so the next frame we draw is laid out for the size the
+        // terminal actually has.
         tokio::select! {
-            Some(push) = push_rx.recv() => {
-                match push {
-                    ClientPush::Render(render) => {
-                        draw(&mut terminal, &mut render_state, render)?;
-                    }
-                    ClientPush::Exit => break,
-                }
-            }
+            biased;
+
             Some(msg) = input_rx.recv() => {
                 match msg {
                     InputMsg::Event(event) => {
@@ -468,6 +478,14 @@ pub async fn run(
                     InputMsg::Error(err) => {
                         return Err(err).context(CrosstermEventSnafu);
                     }
+                }
+            }
+            Some(push) = push_rx.recv() => {
+                match push {
+                    ClientPush::Render(render) => {
+                        draw(&mut terminal, &mut render_state, render)?;
+                    }
+                    ClientPush::Exit => break,
                 }
             }
         }
