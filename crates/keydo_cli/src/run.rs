@@ -7,8 +7,10 @@ use std::time::Duration;
 use crossterm::cursor::MoveTo;
 use crossterm::cursor::SetCursorStyle;
 use crossterm::cursor::Show;
+use crossterm::event::Event;
 use crossterm::event::read;
 use crossterm::execute;
+use crossterm::style::Print;
 use futures::StreamExt;
 use keydo_core::action::ActionRequest;
 use keydo_core::tui::widget::cursor::CursorStyle as CoreCursorStyle;
@@ -179,6 +181,54 @@ fn draw(
         .context(DrawTerminalSnafu)?;
 
     apply_cursor(&cursor)?;
+    state.cursor = cursor;
+    end_sync(state)?;
+
+    Ok(())
+}
+
+/// Terminal synchronized output (DEC 2026). A multiplexer that honours it will not composite
+/// a half-updated pane: everything between begin and end is presented as one frame.
+fn begin_sync(state: &mut ClientRenderState) -> Result<(), RunError> {
+    if !state.sync_open {
+        execute!(std::io::stdout(), Print("\x1b[?2026h")).context(DrawTerminalSnafu)?;
+        state.sync_open = true;
+    }
+    Ok(())
+}
+
+fn end_sync(state: &mut ClientRenderState) -> Result<(), RunError> {
+    if state.sync_open {
+        execute!(std::io::stdout(), Print("\x1b[?2026l")).context(DrawTerminalSnafu)?;
+        state.sync_open = false;
+    }
+    Ok(())
+}
+
+/// Repaint the last frame we were given, unconditionally.
+fn repaint(
+    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    state: &ClientRenderState,
+) -> Result<(), RunError> {
+    terminal.clear().context(DrawTerminalSnafu)?;
+
+    let Some(buffer) = state.buffer.as_ref() else {
+        return Ok(());
+    };
+
+    // Never paint a frame laid out for a different size.
+    let size = terminal.size().context(DrawTerminalSnafu)?;
+    if buffer.area.width != size.width || buffer.area.height != size.height {
+        return Ok(());
+    }
+
+    terminal
+        .draw(|frame| {
+            frame.buffer_mut().merge(buffer);
+        })
+        .context(DrawTerminalSnafu)?;
+
+    apply_cursor(&state.cursor)?;
 
     Ok(())
 }
@@ -412,7 +462,7 @@ pub async fn run(
 
     // TODO: This code flow here is awkaward -- having some weird initial render here? Let's see if
     // we can reorganize this
-    let mut render_state = ClientRenderState { buffer: None };
+    let mut render_state = ClientRenderState { buffer: None, cursor: None, sync_open: false };
 
     match push_rx.recv().await {
         Some(ClientPush::Render(render)) => {
@@ -466,6 +516,10 @@ pub async fn run(
             Some(msg) = input_rx.recv() => {
                 match msg {
                     InputMsg::Event(event) => {
+                       if matches!(event, Event::Resize(..)) {
+                            begin_sync(&mut render_state)?;
+                            repaint(&mut terminal, &render_state)?;
+                        }
                         let res = client
                             .handle_event(context::current(), ClientEvent::Term(event))
                             .await
@@ -495,4 +549,6 @@ pub async fn run(
 }
 struct ClientRenderState {
     buffer: Option<ratatui::buffer::Buffer>,
+    cursor: Option<keydo_core::window::CursorRenderInfo>,
+    sync_open: bool,
 }

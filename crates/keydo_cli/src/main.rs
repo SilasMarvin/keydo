@@ -6,6 +6,7 @@ use crossterm::event::KeyboardEnhancementFlags;
 use crossterm::event::PopKeyboardEnhancementFlags;
 use crossterm::event::PushKeyboardEnhancementFlags;
 use crossterm::execute;
+use crossterm::style::Print;
 use snafu::ResultExt;
 use snafu::Snafu;
 use snafu::ensure;
@@ -397,7 +398,7 @@ struct TuiGuard;
 
 impl Drop for TuiGuard {
     fn drop(&mut self) {
-        let _ = execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
+        let _ = execute!(std::io::stdout(), Print("\x1b[?2026l"), PopKeyboardEnhancementFlags);
         // NOTE: ratatui::restore() handles:
         // - Exiting alternate screen
         // - Disabling raw mode
