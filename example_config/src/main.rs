@@ -24,7 +24,10 @@ use keydo_core::tui::widget::RenderContext;
 use keydo_core_actions::CloseWindowArgs;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_file_search::FileSearchPlugin;
+use keydo_git::BaseArgs;
 use keydo_git::GitPlugin;
+use keydo_git::OpenChangedFiles;
+use keydo_git::OpenHunks;
 use keydo_helix_movement::EditorInsert;
 use keydo_helix_movement::EditorNormal;
 use keydo_helix_movement::HelixMovementFactory;
@@ -141,7 +144,8 @@ fn build_editor() -> Result<Keydo, Error> {
 
     // Splash
     layer.bind::<Splash>().action::<keydo_file_search::OpenFileSearch>().keys("f");
-    layer.bind::<Splash>().action::<keydo_live_grep::OpenLiveGrep>().keys("g");
+    layer.bind::<Splash>().action::<keydo_live_grep::OpenLiveGrep>().keys("/");
+    layer.bind::<Splash>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
     layer
         .bind::<Splash>()
         .func(|ctx| {
@@ -184,8 +188,22 @@ fn build_editor() -> Result<Keydo, Error> {
         .keys("Leader e");
 
     layer.bind::<EditorNormal>().action::<keydo_file_search::OpenFileSearch>().keys("Leader f");
-    layer.bind::<EditorNormal>().action::<keydo_live_grep::OpenLiveGrep>().keys("Leader g");
+    layer.bind::<EditorNormal>().action::<keydo_live_grep::OpenLiveGrep>().keys("Leader /");
     layer.bind::<EditorNormal>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
+
+    //////////////////////////////////////////////////////////
+    // Keymaps: Git
+    //////////////////////////////////////////////////////////
+    layer
+        .bind::<EditorNormal>()
+        .action_with_payload::<OpenChangedFiles, BaseArgs>(BaseArgs {
+            base: "branch:main".to_string(),
+        })
+        .keys("Leader g m s");
+    layer
+        .bind::<EditorNormal>()
+        .action_with_payload::<OpenHunks, BaseArgs>(BaseArgs { base: "branch:main".to_string() })
+        .keys("Leader g m h");
 
     // Movement bindings (hjkl, words, gotos, insert mode, ...) come from the
     // helix movement plugin's default layer; rebind any of them here to
