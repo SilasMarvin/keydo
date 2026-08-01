@@ -14,6 +14,7 @@ use crate::runtime::GlobalRuntime;
 use crate::selection::Selection;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
+use crate::transaction::Transaction;
 use crate::tui::widget::CurrentWidgetRenderContext;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::RenderContext;
@@ -104,6 +105,26 @@ impl Editor {
     pub fn set_selection(&mut self, selection: Selection) {
         self.coalesce_state = None;
         self.document.set_selection(selection);
+    }
+
+    pub fn apply_change(
+        &mut self,
+        txn: Transaction,
+        coalesce_with_history: bool,
+        runtime: &GlobalRuntime,
+    ) -> bool {
+        let prepared = {
+            let guard = self.document.buffer.read();
+            let view = EditorView {
+                rope: &guard.rope,
+                selection: self.document.selection(),
+                line_ending: guard.line_ending,
+                revision: guard.history.current_revision(),
+                epoch: guard.history.mutation_epoch(),
+            };
+            view.prepare(txn, coalesce_with_history)
+        };
+        self.apply_prepared_edit(&prepared, runtime)
     }
 
     /// Apply a text edit that was planned against a specific buffer revision.
