@@ -56,10 +56,11 @@ fn build_editor() -> Result<Keydo, Error> {
     // Multiplexer Configuration
     //////////////////////////////////////////////////////////
     const ZELLIJ_FLOAT_ARGS: &[&str] = &[
-        "run", "-f", "-c", "--width", "90%", "--height", "90%", "--x", "5%", "--y", "5%", "--",
-        "bash", "-c", "{script}",
+        "run", "-f", "-c", "--width", "90%", "--height", "90%", "--x", "5%", "--y", "5%", "--name",
+        "keydo", "--", "bash", "-c", "{script}",
     ];
-    const ZELLIJ_NEW_WINDOW_ARGS: &[&str] = &["run", "-c", "--", "bash", "-c", "{script}"];
+    const ZELLIJ_NEW_WINDOW_ARGS: &[&str] =
+        &["run", "-c", "--name", "keydo", "--", "bash", "-c", "{script}"];
     let zellij_multiplexer = MultiplexerConfig::new(
         CommandTemplate { program: "zellij", args: ZELLIJ_FLOAT_ARGS },
         CommandTemplate { program: "zellij", args: ZELLIJ_NEW_WINDOW_ARGS },
