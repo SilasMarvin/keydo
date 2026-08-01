@@ -73,7 +73,7 @@ fn build_editor() -> Result<Keydo, Error> {
         editor: EditorConfig::default(),
         leader: KeySequence::char(' '),
         multiplexer: zellij_multiplexer,
-        theme: ThemeConfig::new("tokyonight"),
+        theme: ThemeConfig::default(),
     };
 
     //////////////////////////////////////////////////////////
