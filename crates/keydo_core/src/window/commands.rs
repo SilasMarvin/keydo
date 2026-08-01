@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::sync::Arc;
 
 use crate::buffer::store::BufferHandle;
 use crate::mode::ModeId;
@@ -66,7 +67,7 @@ pub enum WindowOp {
         event_type: std::any::TypeId,
         widget_id: WidgetId,
         widget_type: std::any::TypeId,
-        listener: Box<dyn RunnableEventListener>,
+        listener: Arc<dyn RunnableEventListener>,
     },
     UnregisterListener {
         event_type: std::any::TypeId,

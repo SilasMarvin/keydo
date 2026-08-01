@@ -1,5 +1,6 @@
 use std::any::TypeId;
 use std::marker::PhantomData;
+use std::sync::Arc;
 
 use snafu::location;
 
@@ -52,108 +53,147 @@ fn boxed_reach<W: 'static>(f: impl FnOnce(&mut W) + Send + 'static) -> ReachFn {
     Box::new(move |any| apply_reach(any, f))
 }
 
-/// Captured read-side state of a `Window` plus the deferred-write queue
-pub struct WindowState {
-    pub id: WindowId,
-    pub focused: ActiveWidget,
-    pub main: ActiveWidget,
-    pub origin: OriginContext,
-    pub window_size: (u16, u16),
-    pub active_buffer_id: Option<BufferId>,
-    pub pending_keys: PendingKeysSnapshot,
-    pub pending: Vec<WindowOp>,
+/// Read-only view over a window for a render or execution context. Pairs the
+/// live `&Window` — with the in-flight widget detached, so the widget-scan
+/// methods never alias its `&mut` — with the frame's pending-key snapshot.
+///
+/// This is the single window read surface. [`WindowContext`] wraps it and adds
+/// the deferred-write queue; the render path exposes it directly.
+pub struct WindowView<'a> {
+    window: &'a Window,
+    pending_keys: &'a PendingKeysSnapshot,
 }
 
-impl WindowState {
-    /// Capture the read state of `window` at this moment
-    pub fn capture(window: &Window, pending_keys: PendingKeysSnapshot) -> Self {
-        Self {
-            id: window.id,
-            focused: window.focused_widget(),
-            main: window.main_widget_info(),
-            origin: window.origin,
-            window_size: (window.width, window.height),
-            active_buffer_id: window.active_buffer_id,
-            pending_keys,
-            pending: Vec::new(),
-        }
+impl<'a> WindowView<'a> {
+    pub fn new(window: &'a Window, pending_keys: &'a PendingKeysSnapshot) -> Self {
+        Self { window, pending_keys }
     }
-}
 
-/// The unified plugin-facing render window context
-pub struct RenderWindowContext<'a> {
-    state: &'a WindowState,
-}
+    // ----- Live widget reads -----
+    // All of these exclude the in-flight widget: it is detached for the duration
+    // of its own render/handler, so a widget never sees itself here — it already
+    // holds its own `&mut`.
 
-impl<'a> RenderWindowContext<'a> {
-    pub fn new(state: &'a WindowState) -> Self {
-        Self { state }
+    /// The focusable widget `handle` names. The read counterpart to
+    /// [`WindowContext::with_focus`]. See [`Window::read_focus`].
+    pub fn read_focus<W: Focusable>(&self, handle: FocusHandle<W>) -> Option<&W> {
+        self.window.read_focus(handle)
     }
+
+    /// The renderable widget `handle` names. See [`Window::read_render`].
+    pub fn read_render<W: Renderable>(&self, handle: RenderHandle<W>) -> Option<&W> {
+        self.window.read_render(handle)
+    }
+
+    /// Every focusable widget of type `W`, paired with its handle. Layout order,
+    /// no semantic ranking — see [`Window::iter_focus`].
+    pub fn iter_focus<W: Focusable>(&self) -> impl Iterator<Item = (FocusHandle<W>, &W)> + '_ {
+        self.window.iter_focus::<W>()
+    }
+
+    /// Every renderable widget of type `W`, paired with its handle. See
+    /// [`Window::iter_render`].
+    pub fn iter_render<W: Renderable>(&self) -> impl Iterator<Item = (RenderHandle<W>, &W)> + '_ {
+        self.window.iter_render::<W>()
+    }
+
+    /// The main widget as `&W`, or `None` if it isn't one. The window's primary
+    /// surface. See [`Window::main_ref`].
+    pub fn main_ref<W: Focusable>(&self) -> Option<&W> {
+        self.window.main_ref::<W>()
+    }
+
+    // ----- Scalars, read live off the window -----
+
     pub fn id(&self) -> WindowId {
-        self.state.origin.window_id
+        self.window.origin.window_id
     }
 
     pub fn origin(&self) -> &OriginContext {
-        &self.state.origin
-    }
-
-    pub fn window_size(&self) -> (u16, u16) {
-        self.state.window_size
-    }
-
-    pub fn focused_widget(&self) -> ActiveWidget {
-        self.state.focused
-    }
-
-    pub fn main_widget(&self) -> ActiveWidget {
-        self.state.main
+        &self.window.origin
     }
 
     pub fn active_buffer_id(&self) -> Option<BufferId> {
-        self.state.active_buffer_id
+        self.window.active_buffer_id
     }
 
     pub fn pending_keys(&self) -> &PendingKeysSnapshot {
-        &self.state.pending_keys
+        self.pending_keys
+    }
+
+    /// The window's focused widget — follows overlays (a floating picker, say).
+    /// Correct even when the focused widget is the one currently detached; see
+    /// [`Window::focused_widget`].
+    pub fn focused_widget(&self) -> ActiveWidget {
+        self.window.focused_widget()
+    }
+
+    /// The window's main widget, which does *not* follow overlays. Use this when
+    /// describing the window itself (a status line) rather than what currently
+    /// has keyboard focus. Pair with [`ActiveWidget::typed`] for a handle, or use
+    /// [`Self::main_ref`] to go straight to the widget.
+    pub fn main_widget(&self) -> ActiveWidget {
+        self.window.main_widget_info()
     }
 }
 
-/// The unified plugin-facing execution window context
+/// The unified plugin-facing execution window context: a [`WindowView`] plus a
+/// deferred-write queue. Reads delegate to the view; writes push [`WindowOp`]s
+/// that the runtime drains after the handler returns.
 pub struct WindowContext<'a> {
-    state: &'a mut WindowState,
+    view: WindowView<'a>,
+    pending: &'a mut Vec<WindowOp>,
 }
 
 impl<'a> WindowContext<'a> {
-    pub fn new(state: &'a mut WindowState) -> Self {
-        Self { state }
+    pub fn new(view: WindowView<'a>, pending: &'a mut Vec<WindowOp>) -> Self {
+        Self { view, pending }
     }
 
-    pub fn id(&self) -> WindowId {
-        self.state.origin.window_id
+    // ----- Reads (forwarded to the view) -----
+
+    pub fn read_focus<W: Focusable>(&self, handle: FocusHandle<W>) -> Option<&W> {
+        self.view.read_focus(handle)
     }
 
-    pub fn origin(&self) -> &OriginContext {
-        &self.state.origin
+    pub fn read_render<W: Renderable>(&self, handle: RenderHandle<W>) -> Option<&W> {
+        self.view.read_render(handle)
     }
 
-    pub fn window_size(&self) -> (u16, u16) {
-        self.state.window_size
+    pub fn iter_focus<W: Focusable>(&self) -> impl Iterator<Item = (FocusHandle<W>, &W)> + '_ {
+        self.view.iter_focus::<W>()
     }
 
-    pub fn focused_widget(&self) -> ActiveWidget {
-        self.state.focused
+    pub fn iter_render<W: Renderable>(&self) -> impl Iterator<Item = (RenderHandle<W>, &W)> + '_ {
+        self.view.iter_render::<W>()
+    }
+
+    pub fn main_ref<W: Focusable>(&self) -> Option<&W> {
+        self.view.main_ref::<W>()
     }
 
     pub fn main_widget(&self) -> ActiveWidget {
-        self.state.main
+        self.view.main_widget()
+    }
+
+    pub fn id(&self) -> WindowId {
+        self.view.id()
+    }
+
+    pub fn origin(&self) -> &OriginContext {
+        self.view.origin()
     }
 
     pub fn active_buffer_id(&self) -> Option<BufferId> {
-        self.state.active_buffer_id
+        self.view.active_buffer_id()
     }
 
     pub fn pending_keys(&self) -> &PendingKeysSnapshot {
-        &self.state.pending_keys
+        self.view.pending_keys()
+    }
+
+    pub fn focused_widget(&self) -> ActiveWidget {
+        self.view.focused_widget()
     }
 
     // ----- Queued writes -----
@@ -168,7 +208,7 @@ impl<'a> WindowContext<'a> {
         let widget_id = rand::random();
         let widget_type = TypeId::of::<T>();
         let entry = RenderEntry { widget: Box::new(widget), widget_type };
-        self.state.pending.push(WindowOp::AddDockedRender {
+        self.pending.push(WindowOp::AddDockedRender {
             widget_id,
             widget: entry,
             position,
@@ -192,7 +232,7 @@ impl<'a> WindowContext<'a> {
         let focus_id = FocusId::new(widget_id);
         let mode = ModeId::new(M::ID);
         let entry = FocusEntry::new(Box::new(widget), mode);
-        self.state.pending.push(WindowOp::AddDockedFocus {
+        self.pending.push(WindowOp::AddDockedFocus {
             focus_id,
             widget: entry,
             position,
@@ -210,7 +250,7 @@ impl<'a> WindowContext<'a> {
         let widget_id = rand::random();
         let widget_type = TypeId::of::<T>();
         let entry = FloatingRenderEntry { widget: Box::new(widget), widget_type };
-        self.state.pending.push(WindowOp::AddFloatingRender { widget_id, widget: entry, z_index });
+        self.pending.push(WindowOp::AddFloatingRender { widget_id, widget: entry, z_index });
         RenderHandle::new(widget_id)
     }
 
@@ -226,7 +266,7 @@ impl<'a> WindowContext<'a> {
         let focus_id = FocusId::new(widget_id);
         let mode = ModeId::new(M::ID);
         let entry = FloatingFocusEntry::new(Box::new(widget), mode);
-        self.state.pending.push(WindowOp::AddFloatingFocus { focus_id, widget: entry, z_index });
+        self.pending.push(WindowOp::AddFloatingFocus { focus_id, widget: entry, z_index });
         FocusHandle::new(focus_id)
     }
 
@@ -241,12 +281,12 @@ impl<'a> WindowContext<'a> {
         let focus_id = FocusId::new(widget_id);
         let mode = ModeId::new(M::ID);
         let entry = FocusEntry::new(Box::new(widget), mode);
-        self.state.pending.push(WindowOp::SetMain { focus_id, widget: entry });
+        self.pending.push(WindowOp::SetMain { focus_id, widget: entry });
         FocusHandle::new(focus_id)
     }
 
     pub fn remove_widget(&mut self, widget_id: WidgetId) {
-        self.state.pending.push(WindowOp::RemoveWidget { widget_id });
+        self.pending.push(WindowOp::RemoveWidget { widget_id });
     }
 
     /// Imperative reach: run `f` against the focusable widget addressed by
@@ -257,8 +297,7 @@ impl<'a> WindowContext<'a> {
         handle: FocusHandle<W>,
         f: impl FnOnce(&mut W) + Send + 'static,
     ) {
-        self.state
-            .pending
+        self.pending
             .push(WindowOp::WithWidget { widget_id: handle.id().widget_id(), f: boxed_reach(f) });
     }
 
@@ -268,11 +307,11 @@ impl<'a> WindowContext<'a> {
         handle: RenderHandle<W>,
         f: impl FnOnce(&mut W) + Send + 'static,
     ) {
-        self.state.pending.push(WindowOp::WithWidget { widget_id: handle.id(), f: boxed_reach(f) });
+        self.pending.push(WindowOp::WithWidget { widget_id: handle.id(), f: boxed_reach(f) });
     }
 
     pub fn set_focus<W: Focusable>(&mut self, handle: FocusHandle<W>) -> Result<(), WindowError> {
-        self.state.pending.push(WindowOp::SetFocus { focus_id: handle.id() });
+        self.pending.push(WindowOp::SetFocus { focus_id: handle.id() });
         Ok(())
     }
 
@@ -294,7 +333,7 @@ impl<'a> WindowContext<'a> {
                 actual_widget: metadata.widget_type,
             });
         }
-        self.state.pending.push(WindowOp::PushMode { focus_id, mode });
+        self.pending.push(WindowOp::PushMode { focus_id, mode });
         Ok(())
     }
 
@@ -316,7 +355,7 @@ impl<'a> WindowContext<'a> {
                 actual_widget: metadata.widget_type,
             });
         }
-        self.state.pending.push(WindowOp::SetMode { focus_id, mode });
+        self.pending.push(WindowOp::SetMode { focus_id, mode });
         Ok(())
     }
 
@@ -324,18 +363,18 @@ impl<'a> WindowContext<'a> {
         &mut self,
         handle: FocusHandle<W>,
     ) -> Result<Option<ModeId>, WindowError> {
-        self.state.pending.push(WindowOp::PopMode { focus_id: handle.id() });
+        self.pending.push(WindowOp::PopMode { focus_id: handle.id() });
         // Plugin-visible return value reflects the captured state (stale-read);
         // the actual pop happens at drain time.
         Ok(None)
     }
 
     pub fn set_active_buffer(&mut self, handle: BufferHandle) {
-        self.state.pending.push(WindowOp::SetActiveBuffer { handle });
+        self.pending.push(WindowOp::SetActiveBuffer { handle });
     }
 
     pub fn set_active_buffer_with_selection(&mut self, handle: BufferHandle, selection: Selection) {
-        self.state.pending.push(WindowOp::SetActiveBufferWithSelection { handle, selection });
+        self.pending.push(WindowOp::SetActiveBufferWithSelection { handle, selection });
     }
 
     pub fn register_listener(
@@ -343,9 +382,9 @@ impl<'a> WindowContext<'a> {
         event_type: TypeId,
         widget_id: WidgetId,
         widget_type: TypeId,
-        listener: Box<dyn RunnableEventListener>,
+        listener: Arc<dyn RunnableEventListener>,
     ) {
-        self.state.pending.push(WindowOp::RegisterListener {
+        self.pending.push(WindowOp::RegisterListener {
             event_type,
             widget_id,
             widget_type,
@@ -354,7 +393,7 @@ impl<'a> WindowContext<'a> {
     }
 
     pub fn unregister_listener(&mut self, event_type: TypeId, widget_id: WidgetId) {
-        self.state.pending.push(WindowOp::UnregisterListener { event_type, widget_id });
+        self.pending.push(WindowOp::UnregisterListener { event_type, widget_id });
     }
 
     pub fn off<E: KeydoEvent>(&mut self, widget_id: WidgetId) {
@@ -435,6 +474,6 @@ impl<'ops, 'ctx, E: KeydoEvent, W: Send + Sync + 'static>
             _event_type: PhantomData,
             listener: Box::new(handler),
         };
-        self.ctx.register_listener(event_type, self.widget_id, self.widget_type, Box::new(wrapper));
+        self.ctx.register_listener(event_type, self.widget_id, self.widget_type, Arc::new(wrapper));
     }
 }

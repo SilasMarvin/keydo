@@ -12,6 +12,7 @@ use crate::config::GlobalConfig;
 use crate::context::ExecutionContext;
 use crate::context::ExecutionContextInner;
 use crate::keymap::KeymapRegistry;
+use crate::keymap::PendingKeysSnapshot;
 use crate::mode::ModeId;
 use crate::mode::ModeStack;
 use crate::runtime::GlobalRuntime;
@@ -19,8 +20,8 @@ use crate::term::InputResult;
 use crate::term::TerminalInput;
 use crate::tui::widget::document::gutter::GlobalGutterRegistry;
 use crate::window::ActiveWidget;
-use crate::window::RenderWindowContext;
-use crate::window::WindowState;
+use crate::window::Window;
+use crate::window::WindowView;
 use crate::workspace::WorkspaceSnapshot;
 
 pub mod cursor;
@@ -109,8 +110,10 @@ impl CurrentWidget {
     }
 }
 
-/// Read-only context passed to a widget's `render`
-pub struct RenderContext<'a> {
+/// The render-tick environment: everything a render pass needs that is *not* the
+/// live window. Built once per frame by the runner and lent to [`Window::render`],
+/// which pairs it with a `&Window` to form a per-widget [`RenderContext`].
+pub struct RenderEnv<'a> {
     pub buffers: &'a Arc<BufferStore>,
     pub config: &'a Arc<GlobalConfig>,
     pub runtime: &'a Arc<GlobalRuntime>,
@@ -118,63 +121,55 @@ pub struct RenderContext<'a> {
     pub actions: Arc<ActionRegistry>,
     pub keymaps: Arc<KeymapRegistry>,
     pub workspace: WorkspaceSnapshot<'a>,
-    pub window: WindowState,
+    /// The frame's pending-key snapshot — runtime input, surfaced to widgets via
+    /// the window view. Not window state, so it rides on the env rather than
+    /// being read off the live window.
+    pub pending_keys: PendingKeysSnapshot,
+}
+
+/// Read-only context passed to a widget's `render`. A thin per-widget view: the
+/// shared render [`RenderEnv`] plus a live `&Window` with the widget currently
+/// being rendered detached, so the window reads cannot alias it.
+pub struct RenderContext<'a> {
+    env: &'a RenderEnv<'a>,
+    window: &'a Window,
 }
 
 impl<'a> RenderContext<'a> {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        window: WindowState,
-        buffers: &'a Arc<BufferStore>,
-        config: &'a Arc<GlobalConfig>,
-        runtime: &'a Arc<GlobalRuntime>,
-        gutters: Arc<GlobalGutterRegistry>,
-        action_registry: Arc<ActionRegistry>,
-        keymaps: Arc<KeymapRegistry>,
-        workspace: WorkspaceSnapshot<'a>,
-    ) -> Self {
-        Self {
-            buffers,
-            config,
-            runtime,
-            gutters,
-            workspace,
-            actions: action_registry,
-            keymaps,
-            window,
-        }
+    pub fn new(env: &'a RenderEnv<'a>, window: &'a Window) -> Self {
+        Self { env, window }
     }
 
     pub fn buffers(&self) -> &Arc<BufferStore> {
-        self.buffers
+        self.env.buffers
     }
 
     pub fn config(&self) -> &Arc<GlobalConfig> {
-        self.config
+        self.env.config
     }
 
     pub fn runtime(&self) -> &Arc<GlobalRuntime> {
-        self.runtime
+        self.env.runtime
     }
 
     pub fn gutters(&self) -> &GlobalGutterRegistry {
-        &self.gutters
+        &self.env.gutters
     }
 
     pub fn workspace(&self) -> &WorkspaceSnapshot<'a> {
-        &self.workspace
+        &self.env.workspace
     }
 
     pub fn action_registry(&self) -> &Arc<ActionRegistry> {
-        &self.actions
+        &self.env.actions
     }
 
     pub fn keymaps(&self) -> &Arc<KeymapRegistry> {
-        &self.keymaps
+        &self.env.keymaps
     }
 
-    pub fn window(&self) -> RenderWindowContext<'_> {
-        RenderWindowContext::new(&self.window)
+    pub fn window(&self) -> WindowView<'_> {
+        WindowView::new(self.window, &self.env.pending_keys)
     }
 }
 
@@ -240,6 +235,16 @@ impl FocusEntry {
 
     pub fn as_any_mut(&mut self) -> &mut dyn Any {
         self.widget.as_any_mut()
+    }
+
+    /// The widget as `&dyn Renderable` (focus widgets are renderable too).
+    pub fn as_renderable(&self) -> &dyn Renderable {
+        &*self.widget
+    }
+
+    /// The widget as `&dyn Focusable`.
+    pub fn as_focusable(&self) -> &dyn Focusable {
+        &*self.widget
     }
 }
 
@@ -387,6 +392,31 @@ impl DockedEntry {
         }
     }
 
+    /// The widget as `&mut dyn Renderable`, regardless of variant (focus widgets
+    /// are `Renderable` too, via trait upcast).
+    pub fn as_renderable_mut(&mut self) -> &mut dyn Renderable {
+        match self {
+            DockedEntry::Render(entry) => &mut *entry.widget,
+            DockedEntry::Focus(entry) => &mut *entry.widget,
+        }
+    }
+
+    /// The widget as `&dyn Renderable`, regardless of variant.
+    pub fn as_renderable(&self) -> &dyn Renderable {
+        match self {
+            DockedEntry::Render(entry) => &*entry.widget,
+            DockedEntry::Focus(entry) => &*entry.widget,
+        }
+    }
+
+    /// The widget as `&dyn Focusable`, or `None` for a render-only widget.
+    pub fn as_focusable(&self) -> Option<&dyn Focusable> {
+        match self {
+            DockedEntry::Focus(entry) => Some(&*entry.widget),
+            DockedEntry::Render(_) => None,
+        }
+    }
+
     pub fn as_focus_mut(&mut self) -> Option<FocusEntryMut<'_>> {
         match self {
             DockedEntry::Focus(entry) => Some(FocusEntryMut::Standard(entry)),
@@ -428,6 +458,30 @@ impl FloatingEntry {
         match self {
             FloatingEntry::Render(entry) => Some(&mut *entry.widget),
             FloatingEntry::Focus(_) => None,
+        }
+    }
+
+    /// The widget as `&mut dyn Renderable`, regardless of variant.
+    pub fn as_renderable_mut(&mut self) -> &mut dyn Renderable {
+        match self {
+            FloatingEntry::Render(entry) => &mut *entry.widget,
+            FloatingEntry::Focus(entry) => &mut *entry.widget,
+        }
+    }
+
+    /// The widget as `&dyn Renderable`, regardless of variant.
+    pub fn as_renderable(&self) -> &dyn Renderable {
+        match self {
+            FloatingEntry::Render(entry) => &*entry.widget,
+            FloatingEntry::Focus(entry) => &*entry.widget,
+        }
+    }
+
+    /// The widget as `&dyn Focusable`, or `None` for a render-only widget.
+    pub fn as_focusable(&self) -> Option<&dyn Focusable> {
+        match self {
+            FloatingEntry::Focus(entry) => Some(&*entry.widget),
+            FloatingEntry::Render(_) => None,
         }
     }
 

@@ -17,6 +17,7 @@ use keydo_core::keymap::LayerId;
 use keydo_core::mode::Mode;
 use keydo_core::multiplexer::CommandTemplate;
 use keydo_core::multiplexer::MultiplexerConfig;
+use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::text::Span;
@@ -42,6 +43,7 @@ use keydo_status_line::StatusLinePlugin;
 use keydo_status_line::file_name_text;
 use keydo_status_line::mode_text;
 use keydo_status_line::pending_keys_text;
+use keydo_status_line::cursor_readout;
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
@@ -198,6 +200,11 @@ const SEP_RIGHT: &str = "";
 const SEP_LEFT: &str = "";
 const GIT_ICON: &str = "";
 
+/// Minimum width reserved for the `row:col` readout so its powerline wedge stays
+/// put as the digit count changes, rather than jittering on every cursor move.
+/// Short values get ≈2–3 spaces of left padding.
+const POSITION_WIDTH: usize = 6;
+
 /// The mode block's style, resolved from the theme
 fn mode_style(ctx: &RenderContext<'_>) -> Style {
     let theme = ctx.runtime().theme();
@@ -213,6 +220,17 @@ fn mode_style(ctx: &RenderContext<'_>) -> Style {
 /// as a continuation of the block it borders.
 fn separator(glyph: &'static str, block: Style, behind: Style) -> Span<'static> {
     Span::styled(glyph, Style { fg: block.bg, bg: behind.bg, ..Style::default() })
+}
+
+/// The solid background painted across the whole bar.
+fn bar_background() -> Style {
+    Style::default().bg(Color::Black)
+}
+
+/// The accent used by the cursor blocks (as their background) and the branch
+/// (as its text color): the background of `ui.statusline.mode`.
+fn accent_style(ctx: &RenderContext<'_>) -> Style {
+    ctx.runtime().theme().get("ui.statusline.mode")
 }
 
 fn fancy_status_line() -> StatusLinePlugin {
@@ -235,13 +253,12 @@ fn fancy_status_line() -> StatusLinePlugin {
         ]))
     });
 
+    // Branch: plain accent-colored text on the bar — no background block of its
+    // own, so it reads as part of the black bar rather than a separate segment.
     let git_block = Segment::new(|ctx| {
-        let section = ctx.runtime().theme().get("ui.statusline");
         let branch = keydo_git::branch_text(ctx)?;
-        Some(Line::from(vec![
-            separator(SEP_LEFT, section, Style::default()),
-            Span::styled(format!(" {GIT_ICON} {branch} "), section),
-        ]))
+        let style = Style::default().fg(accent_style(ctx).bg.unwrap_or_default());
+        Some(Line::from(Span::styled(format!(" {GIT_ICON} {branch} "), style)))
     });
 
     let keys = Segment::new(|ctx| {
@@ -250,5 +267,34 @@ fn fancy_status_line() -> StatusLinePlugin {
             .then(|| Line::from(Span::styled(keys, ctx.runtime().theme().get("ui.text.muted"))))
     });
 
-    StatusLinePlugin::new().left(mode_block).left(file_block).center(keys).right(git_block)
+    // Cursor position: an accent block whose powerline wedge rises out of the
+    // black bar. `row:col` is right-aligned to a minimum width so the wedge
+    // stays put as the digit count changes.
+    let position_block = Segment::new(|ctx| {
+        let accent = accent_style(ctx);
+        let cursor = cursor_readout(ctx)?;
+        let position = format!("{}:{}", cursor.row, cursor.col);
+        let position = format!(" {position:>POSITION_WIDTH$} ");
+        Some(Line::from(vec![
+            separator(SEP_LEFT, accent, bar_background()),
+            Span::styled(position, accent),
+        ]))
+    });
+
+    // Scroll percent: continues the accent cap to the far-right edge (no wedge
+    // between it and the position block, which shares its background).
+    let percent_block = Segment::new(|ctx| {
+        let accent = accent_style(ctx);
+        let percent = cursor_readout(ctx)?.percent;
+        Some(Line::from(Span::styled(format!("{percent:>3}% "), accent)))
+    });
+
+    StatusLinePlugin::new()
+        .background(bar_background())
+        .left(mode_block)
+        .left(file_block)
+        .center(keys)
+        .right(git_block)
+        .right(position_block)
+        .right(percent_block)
 }
