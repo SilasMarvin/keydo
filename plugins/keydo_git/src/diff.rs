@@ -57,6 +57,29 @@ impl DiffBase {
     }
 }
 
+/// Rewrite every line break ropey recognizes to a bare `\n`.
+///
+/// imara-diff splits on `\n` alone; a rope also splits on CR, VT, FF, NEL, LS and PS. Every
+/// line number this module emits ends up indexing a rope, so the two have to break in the
+/// same places. Swapping break for break keeps the indices aligned, though byte offsets do
+/// shift for the multi-byte ones.
+pub fn normalize_lines(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            // CRLF is one break, so eat the LF with it.
+            '\u{000D}' => {
+                chars.next_if_eq(&'\u{000A}');
+                out.push('\n');
+            }
+            '\u{000B}' | '\u{000C}' | '\u{0085}' | '\u{2028}' | '\u{2029}' => out.push('\n'),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// How a hunk changes the buffer relative to the base.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HunkKind {
@@ -106,10 +129,10 @@ impl Sink for HunkSink<'_> {
 }
 
 /// Line-diff `new` against its base version `old` (`None` ⇒ file not in the base ⇒ every
-/// line is an addition). CRLF is normalized on both sides so line-ending churn doesn't
-/// register as changes.
+/// line is an addition). Both sides are normalized first, so line-ending churn isn't a
+/// change and the returned ranges index the buffer's rope lines.
 pub fn compute_hunks(old: Option<&str>, new: &str) -> Vec<DiffHunk> {
-    let new_norm = new.replace("\r\n", "\n");
+    let new_norm = normalize_lines(new);
     let Some(old) = old else {
         let n = lines(&new_norm).count();
         return if n == 0 {
@@ -118,7 +141,7 @@ pub fn compute_hunks(old: Option<&str>, new: &str) -> Vec<DiffHunk> {
             vec![DiffHunk { kind: HunkKind::Added, new_lines: 0..n, removed: Vec::new() }]
         };
     };
-    let old_norm = old.replace("\r\n", "\n");
+    let old_norm = normalize_lines(old);
     let input = InternedInput::new(lines(&old_norm), lines(&new_norm));
     let old_lines: Vec<&str> = lines(&old_norm).collect();
     diff(Algorithm::Histogram, &input, HunkSink { old_lines: &old_lines, hunks: Vec::new() })
@@ -218,7 +241,7 @@ fn push_context(rows: &mut Vec<DiffRow>, new_lines: &[&str], oi: &mut usize, ni:
 /// surrounding context. `None` ⇒ new file (one region, all additions). An unchanged file
 /// yields no regions.
 pub fn unified_regions(old: Option<&str>, new: &str, context: usize) -> Vec<DiffRegion> {
-    let new_norm = new.replace("\r\n", "\n");
+    let new_norm = normalize_lines(new);
     let new_lines: Vec<&str> = lines(&new_norm).collect();
 
     let Some(old) = old else {
@@ -238,7 +261,7 @@ pub fn unified_regions(old: Option<&str>, new: &str, context: usize) -> Vec<Diff
         return vec![DiffRegion { rows }];
     };
 
-    let old_norm = old.replace("\r\n", "\n");
+    let old_norm = normalize_lines(old);
     let old_lines: Vec<&str> = lines(&old_norm).collect();
     let input = InternedInput::new(lines(&old_norm), lines(&new_norm));
     let changes = diff(Algorithm::Histogram, &input, ChangeSink::default());
@@ -308,27 +331,37 @@ pub fn unified_regions(old: Option<&str>, new: &str, context: usize) -> Vec<Diff
     regions
 }
 
+/// A file's rendered diff, plus the texts its line numbers index into.
+///
+/// `old` (`None` when the file isn't in the base) and `new` are both normalized, and every
+/// row's `old_line`/`new_line` is a 1-based line of *these* strings. Highlight from them
+/// rather than re-reading the file, or the line numbering drifts.
+pub struct FileDiff {
+    pub old: Option<String>,
+    pub new: String,
+    pub regions: Vec<DiffRegion>,
+}
+
 /// The base text and unified-diff regions for the working file at `path` (contents
 /// `new_text`). `None` when outside a repo or the base is binary/unresolvable — same skip
-/// semantics as [`diff_for_path`]. `old_text` is returned so the caller can syntax-
-/// highlight the removed side; it is `None` for a file not present in the base.
-pub fn file_diff(
-    path: &Path,
-    new_text: &str,
-    base: &DiffBase,
-    context: usize,
-) -> Option<(Option<String>, Vec<DiffRegion>)> {
+/// semantics as [`diff_for_path`].
+pub fn file_diff(path: &Path, new_text: &str, base: &DiffBase, context: usize) -> Option<FileDiff> {
     let dir = path.parent().unwrap_or(path);
     let repo = gix::discover(dir).ok()?;
     let workdir = repo.workdir()?;
     let rel = path.strip_prefix(workdir).ok()?;
 
+    let new = normalize_lines(new_text);
     match old_bytes_for_base(&repo, base, rel) {
-        BaseBlob::NotPresent => Some((None, unified_regions(None, new_text, context))),
+        BaseBlob::NotPresent => {
+            let regions = unified_regions(None, &new, context);
+            Some(FileDiff { old: None, new, regions })
+        }
         BaseBlob::Bytes(bytes) => match String::from_utf8(bytes) {
             Ok(old) => {
-                let regions = unified_regions(Some(&old), new_text, context);
-                Some((Some(old), regions))
+                let old = normalize_lines(&old);
+                let regions = unified_regions(Some(&old), &new, context);
+                Some(FileDiff { old: Some(old), new, regions })
             }
             Err(_) => None, // binary base blob; skip
         },
@@ -385,6 +418,32 @@ mod tests {
         // Same content, only line endings differ ⇒ no hunks.
         let hunks = compute_hunks(Some("a\r\nb\r\n"), "a\nb\n");
         assert!(hunks.is_empty(), "CRLF vs LF should normalize to no change, got {hunks:?}");
+    }
+
+    #[test]
+    fn normalize_lines_collapses_every_rope_line_break() {
+        assert_eq!(normalize_lines("a\r\nb\r\n"), "a\nb\n", "CRLF is one break, not two");
+        assert_eq!(
+            normalize_lines("a\rb\u{000B}c\u{000C}d\u{0085}e\u{2028}f\u{2029}g"),
+            "a\nb\nc\nd\ne\nf\ng"
+        );
+        assert_eq!(normalize_lines("plain\ntext\n"), "plain\ntext\n");
+    }
+
+    #[test]
+    fn hunk_lines_index_the_buffers_rope_lines() {
+        // A form feed is a break to ropey but not to imara-diff. After normalizing, the
+        // hunk's `new_lines` still indexes the unmodified buffer's rope lines.
+        let old = "a\u{000C}b\nc\n";
+        let new = "a\u{000C}B\nc\n";
+        let hunks = compute_hunks(Some(old), new);
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(hunks[0].kind, HunkKind::Modified);
+
+        let rope = ropey::Rope::from_str(new);
+        let changed = hunks[0].new_lines.clone();
+        assert_eq!(changed, 1..2);
+        assert_eq!(rope.line(changed.start).to_string(), "B\n", "hunk points at the changed line");
     }
 
     #[test]

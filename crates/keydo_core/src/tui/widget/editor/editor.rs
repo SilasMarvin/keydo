@@ -107,12 +107,6 @@ impl Editor {
         self.document.set_selection(selection);
     }
 
-    /// Apply `txn` to this editor's buffer as a self-contained edit — the plugin edit
-    /// seam. Stamps the transaction with the buffer's current revision/epoch (mirroring
-    /// the input path), so it is rejected if the buffer has since changed. Pass
-    /// `coalesce_with_history = true` only for typing-style single-character inserts;
-    /// structural edits (e.g. reverting a diff hunk) pass `false`. Returns `false` when
-    /// the transaction is empty or stale.
     pub fn apply_change(
         &mut self,
         txn: Transaction,

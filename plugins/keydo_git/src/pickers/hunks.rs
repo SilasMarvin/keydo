@@ -144,9 +144,10 @@ fn spawn_hunk_walker(root: PathBuf, base: DiffBase, injector: PickerInjector<Git
         for file in changed_files_against(&root, &base) {
             // A deleted file has no worktree contents; the base then diffs as all-removed.
             let content = std::fs::read_to_string(&file.path).unwrap_or_default();
-            let Some((_, regions)) = file_diff(&file.path, &content, &base, DEFAULT_CONTEXT) else {
+            let Some(diff) = file_diff(&file.path, &content, &base, DEFAULT_CONTEXT) else {
                 continue;
             };
+            let regions = diff.regions;
             for region in &regions {
                 let (line, code) = region_summary(region);
                 injector.push(GitHunkItem {

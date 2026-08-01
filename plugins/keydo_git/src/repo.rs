@@ -11,7 +11,6 @@ use gix::Tree;
 use gix::bstr::BStr;
 use gix::bstr::BString;
 use gix::bstr::ByteSlice;
-use gix::bstr::ByteVec;
 use gix::object::tree::diff::ChangeDetached;
 use gix::status::UntrackedFiles;
 use gix::status::index_worktree::iter::Summary;
@@ -202,9 +201,10 @@ fn tree_for_base<'repo>(repo: &'repo Repository, base: &DiffBase) -> Option<Tree
 /// read new-vs-old (an addition = present at `HEAD`, absent in `base`), so they describe the
 /// change as seen from the working tree. `None` when the repo, `HEAD`, or base won't resolve.
 ///
-/// A whole directory added or removed between the two trees is reported by the tree diff as a
-/// single *tree* entry, not its files — so those entries are recursed into, one file per blob,
-/// or the pickers would list a directory (whose preview reads as "No changes").
+/// The diff recurses, so every changed blob arrives under its full path — including files
+/// inside a wholly-new directory. It also emits a tree entry per directory it walked through,
+/// which is always a parent of blobs already reported. Those are skipped: expanding a
+/// modified directory would list every unchanged file sitting next to the changed one.
 fn committed_changes_vs_base(root: &Path, base: &DiffBase) -> Option<Vec<ChangedFile>> {
     let repo = gix::discover(root).ok()?;
     let workdir = repo.workdir().map(Path::to_path_buf)?;
@@ -214,26 +214,24 @@ fn committed_changes_vs_base(root: &Path, base: &DiffBase) -> Option<Vec<Changed
 
     let mut out = Vec::new();
     for change in changes {
-        let (location, id, entry_mode, kind) = match change {
-            ChangeDetached::Addition { location, id, entry_mode, .. } => {
-                (location, id, entry_mode, ChangeKind::Added)
+        let (location, entry_mode, kind) = match change {
+            ChangeDetached::Addition { location, entry_mode, .. } => {
+                (location, entry_mode, ChangeKind::Added)
             }
-            ChangeDetached::Deletion { location, id, entry_mode, .. } => {
-                (location, id, entry_mode, ChangeKind::Deleted)
+            ChangeDetached::Deletion { location, entry_mode, .. } => {
+                (location, entry_mode, ChangeKind::Deleted)
             }
-            ChangeDetached::Modification { location, id, entry_mode, .. } => {
-                (location, id, entry_mode, ChangeKind::Modified)
+            ChangeDetached::Modification { location, entry_mode, .. } => {
+                (location, entry_mode, ChangeKind::Modified)
             }
-            ChangeDetached::Rewrite { location, id, entry_mode, .. } => {
-                (location, id, entry_mode, ChangeKind::Renamed)
+            ChangeDetached::Rewrite { location, entry_mode, .. } => {
+                (location, entry_mode, ChangeKind::Renamed)
             }
         };
-        if entry_mode.is_tree() {
-            collect_tree_files(&repo, &workdir, id, location.as_bstr(), kind, &mut out);
-        } else if entry_mode.is_blob_or_symlink() {
+        if entry_mode.is_blob_or_symlink() {
             push_changed_file(&workdir, location.as_bstr(), kind, &mut out);
         }
-        // Submodule (commit) entries have no worktree file to diff; skip them.
+        // Trees are parents of blobs we already have; submodules have no worktree file.
     }
     Some(out)
 }
@@ -242,35 +240,6 @@ fn committed_changes_vs_base(root: &Path, base: &DiffBase) -> Option<Vec<Changed
 fn push_changed_file(workdir: &Path, rel: &BStr, kind: ChangeKind, out: &mut Vec<ChangedFile>) {
     let path = workdir.join(gix::path::from_bstr(rel).as_ref());
     out.push(ChangedFile { path, rel: rel.to_str_lossy().into_owned(), kind });
-}
-
-/// Recurse the tree object `tree_id` (rooted at repo-relative `prefix`), pushing every blob
-/// it contains as a `kind` change. Used to expand a wholesale directory add/remove into its
-/// individual files. Best-effort: an unreadable subtree is skipped rather than failing.
-fn collect_tree_files(
-    repo: &Repository,
-    workdir: &Path,
-    tree_id: ObjectId,
-    prefix: &BStr,
-    kind: ChangeKind,
-    out: &mut Vec<ChangedFile>,
-) {
-    let Ok(tree) = repo.find_tree(tree_id) else {
-        return;
-    };
-    let Ok(entries) = tree.traverse().breadthfirst.files() else {
-        return;
-    };
-    for entry in entries {
-        if !entry.mode.is_blob_or_symlink() {
-            continue;
-        }
-        // `entry.filepath` is relative to the recursed subtree; re-anchor it under `prefix`.
-        let mut rel = prefix.to_owned();
-        rel.push_str("/");
-        rel.push_str(&entry.filepath);
-        push_changed_file(workdir, rel.as_bstr(), kind, out);
-    }
 }
 
 /// Whether the working tree has uncommitted changes. Blocking.
@@ -408,6 +377,35 @@ mod enumerate_tests {
             .output()
             .map(|out| out.status.success())
             .unwrap_or(false)
+    }
+
+    #[test]
+    fn a_change_inside_a_directory_does_not_drag_in_its_unchanged_siblings() {
+        let Ok(tmp) = tempfile::tempdir() else { return };
+        let dir = tmp.path();
+        if !git(dir, &["init", "-q"]) {
+            return; // git not available ⇒ skip
+        }
+        git(dir, &["config", "user.email", "t@example.com"]);
+        git(dir, &["config", "user.name", "Test"]);
+
+        // One file that changes, plus siblings that don't.
+        std::fs::create_dir_all(dir.join("nested/deep")).unwrap();
+        std::fs::write(dir.join("nested/deep/changed.txt"), "before\n").unwrap();
+        std::fs::write(dir.join("nested/deep/untouched.txt"), "same\n").unwrap();
+        std::fs::write(dir.join("nested/sibling.txt"), "same\n").unwrap();
+        git(dir, &["add", "."]);
+        assert!(git(dir, &["commit", "-qm", "first"]), "first commit");
+
+        std::fs::write(dir.join("nested/deep/changed.txt"), "after\n").unwrap();
+        git(dir, &["add", "."]);
+        assert!(git(dir, &["commit", "-qm", "second"]), "second commit");
+
+        // The tree diff also reports `nested` and `nested/deep` as changed trees; expanding
+        // those would list everything beneath them.
+        let files = changed_files_against(dir, &DiffBase::Rev("HEAD~1".into()));
+        let rels: Vec<&str> = files.iter().map(|file| file.rel.as_str()).collect();
+        assert_eq!(rels, ["nested/deep/changed.txt"], "only the changed blob");
     }
 
     #[test]

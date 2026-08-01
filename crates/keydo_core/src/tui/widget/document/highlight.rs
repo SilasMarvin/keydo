@@ -1,12 +1,5 @@
 //! Reusable syntax highlighting: walk the editor's highlighter and turn a parsed
 //! document into styled spans.
-//!
-//! [`SyntaxHighlighter`] tracks the running syntax style while walking a document's
-//! highlight events; the editor's text render drives it grapheme-by-grapheme.
-//! [`highlight_lines`] drives the same machinery char-by-char to produce styled
-//! [`Line`]s — the seam plugins use to render highlighted text *outside* a
-//! [`Document`](super::Document) (diff previews, hover popups, completion docs)
-//! without reimplementing highlighting.
 
 use std::ops::Range;
 
@@ -16,6 +9,7 @@ use ratatui::text::Line;
 use ratatui::text::Span;
 use ropey::RopeSlice;
 
+use crate::line_ending;
 use crate::syntax::HighlightEvent;
 use crate::syntax::Highlighter;
 use crate::syntax::Loader;
@@ -23,10 +17,6 @@ use crate::syntax::Syntax;
 use crate::theme::Theme;
 
 /// Tracks the running syntax style while walking a document's highlight events.
-///
-/// `pos` is the char index of the next style change; `style` is the style in effect
-/// up to `pos`. Callers advance until `pos` passes the char they're about to draw,
-/// then read `style`.
 pub(crate) struct SyntaxHighlighter<'h, 'r, 't> {
     inner: Option<Highlighter<'h>>,
     text: RopeSlice<'r>,
@@ -81,15 +71,6 @@ impl<'h, 'r, 't> SyntaxHighlighter<'h, 'r, 't> {
 }
 
 /// Highlight `lines` of a parsed document into styled ratatui [`Line`]s.
-///
-/// The returned spans carry **foreground only** — syntax highlighting never sets a
-/// background, so callers can layer their own (e.g. a per-line diff color) by setting
-/// `Line::style`, and the span foregrounds compose on top.
-///
-/// `syntax` is the parse of the *whole* `text`; only the requested line range is
-/// emitted, so cost scales with the region, not the document. Returns one `Line` per
-/// document line in `lines` (clamped to the document); an empty or inverted range
-/// yields no lines. When `syntax` is `None`, every span carries `base`.
 pub fn highlight_lines(
     text: RopeSlice,
     syntax: Option<&Syntax>,
@@ -117,26 +98,25 @@ pub fn highlight_lines(
     let mut run = String::new();
     let mut run_style = base;
 
-    let mut chars = text.chars_at(start_char);
-    for char_idx in start_char..end_char {
-        while char_idx >= hl.pos {
-            hl.advance();
+    // Walk ropey's line index instead of scanning for '\n'. Ropey also breaks on
+    // CRLF/CR/VT/FF/NEL/LS/PS, and callers index what we return by document line.
+    for line_idx in start_line..end_line {
+        let line_start = text.line_to_char(line_idx);
+        let content_end = line_ending::line_end_char_index(&text, line_idx);
+        let mut chars = text.chars_at(line_start);
+        for char_idx in line_start..content_end {
+            while char_idx >= hl.pos {
+                hl.advance();
+            }
+            let ch = chars.next().expect("char within line");
+            if hl.style != run_style {
+                push_run(&mut spans, &mut run, run_style);
+            }
+            run_style = hl.style;
+            run.push(ch);
         }
-        let ch = chars.next().expect("char within range");
-        if ch == '\n' {
-            push_run(&mut spans, &mut run, run_style);
-            out.push(Line::from(std::mem::take(&mut spans)));
-            continue;
-        }
-        if hl.style != run_style {
-            push_run(&mut spans, &mut run, run_style);
-        }
-        run_style = hl.style;
-        run.push(ch);
-    }
-    push_run(&mut spans, &mut run, run_style);
-    if !spans.is_empty() {
-        out.push(Line::from(spans));
+        push_run(&mut spans, &mut run, run_style);
+        out.push(Line::from(std::mem::take(&mut spans)));
     }
     out
 }
@@ -209,6 +189,26 @@ mod tests {
     }
 
     #[test]
+    fn splits_on_every_line_ending_ropey_recognizes() {
+        // CRLF plus the non-LF breaks ropey counts under `unicode_lines`.
+        let rope = Rope::from_str("crlf\r\nff\u{000C}cr\rls\u{2028}lf\n");
+        assert_eq!(rope.len_lines(), 6);
+        let lines = highlight_lines(
+            rope.slice(..),
+            None,
+            &Loader::default(),
+            &Theme::default(),
+            0..5,
+            Style::default(),
+        );
+
+        let content: Vec<String> =
+            lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
+        assert_eq!(content, ["crlf", "ff", "cr", "ls", "lf"], "one line each, no stray CR");
+    }
+
+    #[test]
+    #[allow(clippy::reversed_empty_ranges, reason = "the inverted range is the point")]
     fn empty_and_inverted_ranges_yield_nothing() {
         let rope = Rope::from_str("a\nb\n");
         let slice = rope.slice(..);

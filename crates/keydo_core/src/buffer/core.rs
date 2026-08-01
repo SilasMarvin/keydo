@@ -140,8 +140,6 @@ pub struct FileSource {
 pub struct MemorySource {
     name: String,
     rope: Rope,
-    /// An explicit language for highlighting. `None` falls back to shebang detection
-    /// (a memory buffer has no path). Set via [`BufferBuilder::with_language`].
     language: Option<Language>,
 }
 
@@ -196,9 +194,6 @@ impl<'a> BufferBuilder<'a, UnsetSource> {
 }
 
 impl<'a> BufferBuilder<'a, MemorySource> {
-    /// Highlight this memory buffer as `language` instead of detecting from a path
-    /// (which a memory buffer lacks). Requires [`with_loader`](Self::with_loader);
-    /// resolve the handle via [`Loader::language_for_name`]/`language_for_filename`.
     pub fn with_language(mut self, language: Language) -> Self {
         self.source.language = Some(language);
         self

@@ -48,9 +48,6 @@ async fn main() -> Result<(), Error> {
     build_editor()?.run().await
 }
 
-/// Construct the fully-configured editor. Kept separate from [`main`] so a test can
-/// exercise plugin registration + keymap compilation (via [`Keydo::build`]) without a
-/// terminal.
 fn build_editor() -> Result<Keydo, Error> {
     //////////////////////////////////////////////////////////
     // Multiplexer Configuration

@@ -39,6 +39,7 @@ use ropey::Rope;
 use crate::diff::DEFAULT_CONTEXT;
 use crate::diff::DiffBase;
 use crate::diff::DiffRegion;
+use crate::diff::FileDiff;
 use crate::diff::RowKind;
 use crate::diff::file_diff;
 
@@ -149,13 +150,11 @@ fn load(target: DiffTarget, generation: u64, runtime: &GlobalRuntime) -> Preview
     // A missing/unreadable worktree file (e.g. a deletion) reads as empty ⇒ the base
     // shows as an all-removed diff.
     let new_text = std::fs::read_to_string(&target.path).unwrap_or_default();
-    let new_norm = new_text.replace("\r\n", "\n");
 
-    let Some((old_text, regions)) =
-        file_diff(&target.path, &new_text, &target.base, DEFAULT_CONTEXT)
-    else {
+    let Some(diff) = file_diff(&target.path, &new_text, &target.base, DEFAULT_CONTEXT) else {
         return empty(generation); // outside a repo, binary base, or unresolvable
     };
+    let FileDiff { old: old_text, new: new_norm, regions } = diff;
     if regions.is_empty() {
         return empty(generation);
     }
@@ -183,7 +182,7 @@ fn load(target: DiffTarget, generation: u64, runtime: &GlobalRuntime) -> Preview
 
     let styled_old = match &old_text {
         Some(old) => {
-            let old_rope = Rope::from_str(&old.replace("\r\n", "\n"));
+            let old_rope = Rope::from_str(old);
             let syntax =
                 language.and_then(|lang| Syntax::new(old_rope.slice(..), lang, loader).ok());
             highlight_lines(
