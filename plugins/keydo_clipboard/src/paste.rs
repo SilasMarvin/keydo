@@ -103,13 +103,6 @@ pub(crate) fn apply(contents: &ClipboardContents, ctx: &mut dyn ExecutionContext
     if contents.text.is_empty() {
         return;
     }
-    tracing::debug!(
-        target = ?contents.target,
-        chars = contents.text.chars().count(),
-        line_breaks = contents.text.matches('\n').count(),
-        "Pasting clipboard contents"
-    );
-    tracing::trace!(target = ?contents.target, text = ?contents.text, "Pasted text");
 
     let Some(handle) = ctx.window().focused_widget().typed::<Editor>() else {
         // Focus moved to a non-editor widget while the read was in flight. Dropping the paste is

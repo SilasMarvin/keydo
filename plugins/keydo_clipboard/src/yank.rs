@@ -72,13 +72,6 @@ fn yank(editor: &mut Editor, ctx: &mut dyn ExecutionContext, target: ClipboardTa
     if content.is_empty() {
         return;
     }
-    tracing::debug!(
-        ?target,
-        chars = content.chars().count(),
-        line_breaks = content.matches('\n').count(),
-        "Yanking the selection"
-    );
-    tracing::trace!(?target, text = ?content, "Yanked text");
 
     // Cached before the write is attempted so a paste inside keydo returns what the user yanked
     // even when the system clipboard is unreachable or write-only.
