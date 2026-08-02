@@ -1,0 +1,16 @@
+[package]
+name = "keydo_clipboard"
+edition = "2024"
+version = "0.0.1"
+
+[dependencies]
+keydo_core = { path = "../../crates/keydo_core" }
+keydo_stdx = { path = "../../crates/keydo_stdx" }
+tracing = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.186"
+
+[dev-dependencies]
+keydo = { path = "../../crates/keydo" }
+keydo_helix_movement = { path = "../keydo_helix_movement" }

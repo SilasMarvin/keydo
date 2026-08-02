@@ -17,3 +17,11 @@ pub fn which(binary: &str) -> std::io::Result<PathBuf> {
 
     Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("{} not found in PATH", binary)))
 }
+
+pub fn binary_exists(binary: &str) -> bool {
+    which(binary).is_ok()
+}
+
+pub fn env_var_is_set(name: &str) -> bool {
+    std::env::var_os(name).is_some()
+}

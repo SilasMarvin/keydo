@@ -22,6 +22,7 @@ use keydo_core::dispatch::DispatchBus;
 use keydo_core::dispatch::DispatchMessage;
 use keydo_core::dispatch::DispatchSink;
 use keydo_core::event::Event;
+use keydo_core::extensions::GlobalExtensions;
 use keydo_core::keymap::BindingInvocation;
 use keydo_core::keymap::KeyChord;
 use keydo_core::keymap::KeymapRegistry;
@@ -261,6 +262,7 @@ pub struct ServerRunner {
     workspace_cache: WorkspaceCache,
     gutters: Arc<GlobalGutterRegistry>,
     decorations: Arc<GlobalDecorationRegistry>,
+    globals: GlobalExtensions,
 }
 
 impl ServerRunner {
@@ -296,6 +298,7 @@ impl ServerRunner {
             workspace_cache: WorkspaceCache::new(),
             gutters,
             decorations,
+            globals: GlobalExtensions::new(),
         }
     }
 
@@ -629,6 +632,7 @@ impl ServerRunner {
                     self.server_snapshot.clone(),
                     workspace_snapshot,
                     Arc::clone(&self.keymaps),
+                    self.globals.clone(),
                 );
                 let result = handler(&mut keybind_ctx).context(InlineKeybindingSnafu);
                 if result.is_ok() {
@@ -666,6 +670,7 @@ impl ServerRunner {
             self.server_snapshot.clone(),
             plugin_workspace_snapshot,
             Arc::clone(&self.keymaps),
+            self.globals.clone(),
         );
         let plugin_event_result: Result<(), _> = (|| {
             for plugin in self.plugins.plugins_mut().iter_mut() {
@@ -709,6 +714,7 @@ impl ServerRunner {
                 self.server_snapshot.clone(),
                 widget_workspace_snapshot,
                 Arc::clone(&self.keymaps),
+                self.globals.clone(),
             )
             .context(WidgetEventSnafu)?;
 
@@ -771,6 +777,7 @@ impl ServerRunner {
                 self.server_snapshot.clone(),
                 workspace_snapshot,
                 Arc::clone(&self.keymaps),
+                self.globals.clone(),
             );
             let outcome = invocation.params.evaluate(&mut keybind_ctx);
             // Drain any ops queued during param evaluation.
@@ -805,6 +812,7 @@ impl ServerRunner {
                     self.server_snapshot.clone(),
                     workspace_snapshot,
                     Arc::clone(&self.keymaps),
+                    self.globals.clone(),
                 );
 
                 let plugin =
@@ -873,6 +881,7 @@ impl ServerRunner {
                     self.server_snapshot.clone(),
                     workspace_snapshot,
                     Arc::clone(&self.keymaps),
+                    self.globals.clone(),
                 );
 
                 let mut entry = window_state.window.get_focus_entry_mut(target.id).context(
@@ -942,6 +951,7 @@ impl ServerRunner {
             self.server_snapshot.clone(),
             workspace_snapshot,
             Arc::clone(&self.keymaps),
+            self.globals.clone(),
         );
 
         let Some(mut entry) = window_state.window.get_focus_entry_mut(target.id) else {
@@ -1062,7 +1072,7 @@ impl ServerRunner {
 
     async fn handle_server_action(
         &mut self,
-        _origin_window_id: WindowId,
+        origin_window_id: WindowId,
         server_action: ServerAction,
     ) -> Result<(), RunnerError> {
         match server_action {
@@ -1076,8 +1086,34 @@ impl ServerRunner {
                 client.exit(context::current()).await.context(ExitRpcSnafu { window_id })?;
                 self.windows.remove(&window_id);
             }
+            ServerAction::WriteTerminal(bytes) => {
+                self.write_terminal(origin_window_id, bytes).await;
+            }
         }
         Ok(())
+    }
+
+    /// Forward `bytes` to the terminal owned by `origin_window_id`'s client.
+    ///
+    /// Deliberately infallible: a terminal write is a side effect on top of whatever the user
+    /// actually asked for, and failing the surrounding action because it did not land would be
+    /// worse than dropping it. Terminals do not acknowledge these sequences either, so even
+    /// success here only means the bytes left the process.
+    async fn write_terminal(&mut self, origin_window_id: WindowId, bytes: Vec<u8>) {
+        let Some(window_state) = self.windows.get(&origin_window_id) else {
+            tracing::warn!(
+                window_id = origin_window_id,
+                "Terminal write addressed to a window that no longer exists"
+            );
+            return;
+        };
+
+        if let Err(err) = window_state.client.write_terminal(context::current(), bytes).await {
+            tracing::error!(
+                window_id = origin_window_id,
+                "Failed to send a terminal write to the client: {err}"
+            );
+        }
     }
 }
 
