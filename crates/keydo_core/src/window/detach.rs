@@ -8,11 +8,19 @@
 //! borrow sound, the in-flight widget is *detached* — lifted out of its store
 //! slot, leaving `None` behind — so the `&Window` scans cannot reach it.
 //!
-//! Detaching also records the widget's identity in [`Window::detached`], so
-//! reads that would otherwise miss the emptied slot ([`Window::focused_widget`],
-//! [`Window::main_widget_info`]) can answer from the record instead. That keeps
-//! the hole invisible above `Window`: nothing downstream carries a "who is
-//! detached" token.
+//! Detaching also records the widget in [`Window::detached`], so reads that
+//! would otherwise miss the emptied slot can answer from the record instead.
+//! Every identity read *that can run while a widget is detached* goes through
+//! `Window::active_widget_optional`, which consults the record first — so those
+//! callers don't each have to know the hole exists. That keeps the hole invisible
+//! above `Window`: nothing downstream carries a "who is detached" token.
+//!
+//! The store-direct identity reads that remain (`push_mode_for`, `set_mode_for`,
+//! `remove_widget`) are reachable only from `apply_window_ops`, which the runtime
+//! drains *after* the handler returns and the widget is back. Nothing enforces
+//! that split — `Window::get_focus_entry` is public and sits right next to the
+//! funnel — so a new identity read has to make the same judgement by hand: if it
+//! can run inside a handler, it belongs in `active_widget_optional`.
 
 use std::any::Any;
 use std::any::TypeId;
@@ -34,6 +42,18 @@ use crate::window::FocusHandle;
 use crate::window::FocusId;
 use crate::window::RenderHandle;
 use crate::window::Window;
+
+/// What [`Window::detached`] holds while a widget is out.
+///
+/// `widget_id` is recorded for *every* detach, so the single-detach guard in
+/// [`Window::take_widget`] arms regardless of what kind of widget is out.
+/// `active` is the focus identity, which a render-only widget does not have —
+/// keeping the two apart is what stops "nothing is detached" and "a render-only
+/// widget is detached" from looking identical.
+pub(super) struct DetachedWidget {
+    pub(super) widget_id: WidgetId,
+    pub(super) active: Option<ActiveWidget>,
+}
 
 /// A widget lifted out of its store slot for the duration of its own render or
 /// event/input handler. While it is held here the store slot is `None`, so a
@@ -110,12 +130,14 @@ impl TakenWidget {
         }
     }
 
-    /// This widget's focus identity, or `None` if it is render-only. Recorded in
-    /// [`Window::detached`] while the widget is out, so window reads that would
-    /// hit the emptied slot can answer from it instead.
-    fn active_widget(&self) -> Option<ActiveWidget> {
-        let mode = self.current_mode()?;
-        Some(ActiveWidget::new(FocusId::new(self.widget_id()), self.widget_type(), mode))
+    /// The record to hold in [`Window::detached`] while this widget is out, so
+    /// window reads that would hit the emptied slot can answer from it instead.
+    fn detach_record(&self) -> DetachedWidget {
+        let widget_id = self.widget_id();
+        let active = self
+            .current_mode()
+            .map(|mode| ActiveWidget::new(FocusId::new(widget_id), self.widget_type(), mode));
+        DetachedWidget { widget_id, active }
     }
 
     /// Rebuild the per-widget render context for this detached widget. Derived
@@ -137,14 +159,36 @@ impl TakenWidget {
 }
 
 impl Window {
+    /// Run `f` with `widget_id` detached: it gets an exclusive `&mut` to the
+    /// widget plus a `&Window` that cannot reach it, which is what makes the two
+    /// borrows disjoint. The widget is always put back before this returns.
+    /// `None` if it isn't in the store.
+    ///
+    /// This is the only way to detach — [`Self::take_widget`] and
+    /// [`Self::restore_widget`] are private to this module so the pair cannot be
+    /// split across call sites and a widget cannot be left out. (A panic inside
+    /// `f` would still leak it; handler panics are already fatal to the editor,
+    /// so there is no unwind guard.)
+    pub(crate) fn with_detached<R>(
+        &mut self,
+        widget_id: WidgetId,
+        f: impl FnOnce(&mut TakenWidget, &Window) -> R,
+    ) -> Option<R> {
+        let mut taken = self.take_widget(widget_id)?;
+        let result = f(&mut taken, self);
+        self.restore_widget(taken);
+        Some(result)
+    }
+
     /// Detach the widget with `widget_id` from its store slot, leaving the slot
-    /// `None` and recording the widget's identity in [`Window::detached`]. Call
-    /// [`Self::restore_widget`] to put it back. Used to give the widget an
-    /// exclusive `&mut` while a `&Window` (with it absent) backs the
-    /// render/execution context.
-    pub(crate) fn take_widget(&mut self, widget_id: WidgetId) -> Option<TakenWidget> {
+    /// `None` and recording the widget in [`Window::detached`].
+    fn take_widget(&mut self, widget_id: WidgetId) -> Option<TakenWidget> {
+        debug_assert!(
+            self.detached.is_none(),
+            "nested detach: the detach record holds one widget at a time"
+        );
         let taken = self.detach_from_store(widget_id)?;
-        self.detached = taken.active_widget();
+        self.detached = Some(taken.detach_record());
         Some(taken)
     }
 
@@ -169,23 +213,41 @@ impl Window {
 
     /// Put a [`TakenWidget`] back into the slot it came from and clear the
     /// detach record.
-    pub(crate) fn restore_widget(&mut self, taken: TakenWidget) {
-        match taken {
-            TakenWidget::Docked(id, w) => {
-                if let Some(slot) = self.docked_widgets.get_mut(&id) {
-                    *slot = Some(w);
-                }
-            }
-            TakenWidget::Floating(id, w) => {
-                if let Some(slot) = self.floating_widgets.get_mut(&id) {
-                    *slot = Some(w);
-                }
-            }
-            TakenWidget::Main(_, e) => {
-                self.main_widget.1 = Some(e);
-            }
+    ///
+    /// The slot can only be gone if the widget was removed mid-detach, which no
+    /// path does today: removals arrive as [`crate::window::WindowOp`]s and are
+    /// applied after the handler returns. If that ever changes, the widget is
+    /// dropped here — so say so loudly rather than losing it silently.
+    ///
+    /// The record is always cleared; a mismatch is only logged. A record naming
+    /// a widget other than the one coming back would mean an identity read could
+    /// answer from a widget that is already restored, and that is worth a loud
+    /// line even though clearing is the right move either way.
+    fn restore_widget(&mut self, taken: TakenWidget) {
+        let restoring = taken.widget_id();
+        match self.detached.take() {
+            Some(record) if record.widget_id == restoring => {}
+            Some(record) => tracing::error!(
+                restoring,
+                recorded = record.widget_id,
+                "restore: detach record names a different widget"
+            ),
+            None => tracing::error!(restoring, "restore: no detach record"),
         }
-        self.detached = None;
+        const VANISHED: &str = "restore: slot vanished mid-detach; widget dropped";
+        match taken {
+            TakenWidget::Docked(id, w) => match self.docked_widgets.get_mut(&id) {
+                Some(slot) => *slot = Some(w),
+                None => tracing::error!(widget_id = id, VANISHED),
+            },
+            TakenWidget::Floating(id, w) => match self.floating_widgets.get_mut(&id) {
+                Some(slot) => *slot = Some(w),
+                None => tracing::error!(widget_id = id, VANISHED),
+            },
+            // The main slot is a field rather than a map entry, so it cannot go
+            // missing.
+            TakenWidget::Main(_, e) => self.main_widget.1 = Some(e),
+        }
     }
 
     // ----- Reads: address one widget by handle -----
@@ -197,12 +259,12 @@ impl Window {
     /// detached (you cannot read yourself — you already hold the `&mut`), or its
     /// type no longer matches. The latter two are logged; a removed widget is
     /// ordinary lifecycle and stays quiet.
-    pub fn read_focus<W: Focusable>(&self, handle: FocusHandle<W>) -> Option<&W> {
+    pub(crate) fn read_focus<W: Focusable>(&self, handle: FocusHandle<W>) -> Option<&W> {
         self.read_widget(handle.id().widget_id())
     }
 
     /// The renderable widget `handle` names. See [`Self::read_focus`].
-    pub fn read_render<W: Renderable>(&self, handle: RenderHandle<W>) -> Option<&W> {
+    pub(crate) fn read_render<W: Renderable>(&self, handle: RenderHandle<W>) -> Option<&W> {
         self.read_widget(handle.id())
     }
 
@@ -246,7 +308,7 @@ impl Window {
     ///
     /// Unlike [`Self::read_focus`], a type mismatch here is an ordinary answer
     /// rather than a bug, so it is not logged.
-    pub fn main_ref<W: Focusable>(&self) -> Option<&W> {
+    pub(crate) fn main_ref<W: Focusable>(&self) -> Option<&W> {
         self.main_widget.1.as_ref()?.as_focusable().as_any().downcast_ref::<W>()
     }
 
@@ -261,7 +323,9 @@ impl Window {
     /// `.next()` is not "the important one". For the window's primary surface use
     /// [`Self::main_ref`]; for the widget the user is typing into, resolve
     /// [`Window::focused_widget`]. The widget currently in flight never appears.
-    pub fn iter_focus<W: Focusable>(&self) -> impl Iterator<Item = (FocusHandle<W>, &W)> + '_ {
+    pub(crate) fn iter_focus<W: Focusable>(
+        &self,
+    ) -> impl Iterator<Item = (FocusHandle<W>, &W)> + '_ {
         self.iter_focusables().filter_map(|(focus_id, widget)| {
             Some((FocusHandle::new(focus_id), widget.as_any().downcast_ref::<W>()?))
         })
@@ -270,7 +334,9 @@ impl Window {
     /// Every present renderable widget of concrete type `W` (including focus
     /// widgets, which are renderable too), paired with its handle. See
     /// [`Self::iter_focus`] for the ordering caveat.
-    pub fn iter_render<W: Renderable>(&self) -> impl Iterator<Item = (RenderHandle<W>, &W)> + '_ {
+    pub(crate) fn iter_render<W: Renderable>(
+        &self,
+    ) -> impl Iterator<Item = (RenderHandle<W>, &W)> + '_ {
         self.iter_renderables().filter_map(|(widget_id, widget)| {
             Some((RenderHandle::new(widget_id), widget.as_any().downcast_ref::<W>()?))
         })

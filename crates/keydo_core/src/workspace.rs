@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use ahash::AHashMap;
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct WorkspaceSnapshot<'a> {
     active_root: PathBuf,
     roots: &'a AHashMap<PathBuf, PathBuf>,

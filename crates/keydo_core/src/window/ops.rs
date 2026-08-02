@@ -1,6 +1,5 @@
 use std::any::TypeId;
 use std::marker::PhantomData;
-use std::sync::Arc;
 
 use snafu::location;
 
@@ -74,31 +73,48 @@ impl<'a> WindowView<'a> {
     // of its own render/handler, so a widget never sees itself here — it already
     // holds its own `&mut`.
 
-    /// The focusable widget `handle` names. The read counterpart to
-    /// [`WindowContext::with_focus`]. See [`Window::read_focus`].
+    /// The focusable widget `handle` names, if it is present and still of type
+    /// `W`. The read counterpart to [`WindowContext::with_focus`].
+    ///
+    /// `None` means one of: the widget was removed, it is the widget currently
+    /// in flight (you cannot read yourself — you already hold its `&mut`), or its
+    /// type no longer matches.
     pub fn read_focus<W: Focusable>(&self, handle: FocusHandle<W>) -> Option<&W> {
         self.window.read_focus(handle)
     }
 
-    /// The renderable widget `handle` names. See [`Window::read_render`].
+    /// The renderable widget `handle` names. Same `None` cases as
+    /// [`Self::read_focus`].
     pub fn read_render<W: Renderable>(&self, handle: RenderHandle<W>) -> Option<&W> {
         self.window.read_render(handle)
     }
 
-    /// Every focusable widget of type `W`, paired with its handle. Layout order,
-    /// no semantic ranking — see [`Window::iter_focus`].
+    /// Every present focusable widget of concrete type `W`, paired with the
+    /// handle that addresses it — so a scan can feed
+    /// [`WindowContext::with_focus`] without a second lookup.
+    ///
+    /// Yields in a stable layout order (main, then docked by priority, then
+    /// floating by z-index), but that order carries **no semantic ranking**:
+    /// `.next()` is not "the important one". For the window's primary surface use
+    /// [`Self::main_ref`]; for the widget the user is typing into, resolve
+    /// [`Self::focused_widget`].
     pub fn iter_focus<W: Focusable>(&self) -> impl Iterator<Item = (FocusHandle<W>, &W)> + '_ {
         self.window.iter_focus::<W>()
     }
 
-    /// Every renderable widget of type `W`, paired with its handle. See
-    /// [`Window::iter_render`].
+    /// Every present renderable widget of concrete type `W` (including focus
+    /// widgets, which are renderable too), paired with its handle. See
+    /// [`Self::iter_focus`] for the ordering caveat.
     pub fn iter_render<W: Renderable>(&self) -> impl Iterator<Item = (RenderHandle<W>, &W)> + '_ {
         self.window.iter_render::<W>()
     }
 
-    /// The main widget as `&W`, or `None` if it isn't one. The window's primary
-    /// surface. See [`Window::main_ref`].
+    /// The main widget as `&W`, or `None` if the main widget isn't a `W` (a
+    /// splash screen, say) or is the one in flight. This is the window's primary
+    /// surface — distinct from [`Self::focused_widget`], which follows overlays.
+    ///
+    /// Unlike [`Self::read_focus`], a type mismatch here is an ordinary answer
+    /// rather than a bug, so it is not logged.
     pub fn main_ref<W: Focusable>(&self) -> Option<&W> {
         self.window.main_ref::<W>()
     }
@@ -145,55 +161,26 @@ pub struct WindowContext<'a> {
     pending: &'a mut Vec<WindowOp>,
 }
 
+/// Every read on [`WindowView`] is available on a [`WindowContext`] directly.
+/// `Deref` rather than a wall of forwarding methods: the context *is* the view
+/// plus a write queue.
+///
+/// The two method sets have no names in common, which is what keeps the deref
+/// honest. Note that receiver mutability does *not* protect this — an inherent
+/// `WindowContext` method shadows a `WindowView` method of the same name
+/// silently, whether it takes `&self` or `&mut self`. Adding a write here that
+/// collides with a read name would quietly capture calls meant for the view.
+impl<'a> std::ops::Deref for WindowContext<'a> {
+    type Target = WindowView<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.view
+    }
+}
+
 impl<'a> WindowContext<'a> {
     pub fn new(view: WindowView<'a>, pending: &'a mut Vec<WindowOp>) -> Self {
         Self { view, pending }
-    }
-
-    // ----- Reads (forwarded to the view) -----
-
-    pub fn read_focus<W: Focusable>(&self, handle: FocusHandle<W>) -> Option<&W> {
-        self.view.read_focus(handle)
-    }
-
-    pub fn read_render<W: Renderable>(&self, handle: RenderHandle<W>) -> Option<&W> {
-        self.view.read_render(handle)
-    }
-
-    pub fn iter_focus<W: Focusable>(&self) -> impl Iterator<Item = (FocusHandle<W>, &W)> + '_ {
-        self.view.iter_focus::<W>()
-    }
-
-    pub fn iter_render<W: Renderable>(&self) -> impl Iterator<Item = (RenderHandle<W>, &W)> + '_ {
-        self.view.iter_render::<W>()
-    }
-
-    pub fn main_ref<W: Focusable>(&self) -> Option<&W> {
-        self.view.main_ref::<W>()
-    }
-
-    pub fn main_widget(&self) -> ActiveWidget {
-        self.view.main_widget()
-    }
-
-    pub fn id(&self) -> WindowId {
-        self.view.id()
-    }
-
-    pub fn origin(&self) -> &OriginContext {
-        self.view.origin()
-    }
-
-    pub fn active_buffer_id(&self) -> Option<BufferId> {
-        self.view.active_buffer_id()
-    }
-
-    pub fn pending_keys(&self) -> &PendingKeysSnapshot {
-        self.view.pending_keys()
-    }
-
-    pub fn focused_widget(&self) -> ActiveWidget {
-        self.view.focused_widget()
     }
 
     // ----- Queued writes -----
@@ -364,8 +351,8 @@ impl<'a> WindowContext<'a> {
         handle: FocusHandle<W>,
     ) -> Result<Option<ModeId>, WindowError> {
         self.pending.push(WindowOp::PopMode { focus_id: handle.id() });
-        // Plugin-visible return value reflects the captured state (stale-read);
-        // the actual pop happens at drain time.
+        // The pop happens when the queue drains, after this handler returns, so
+        // the popped mode is not knowable here. Always `None`.
         Ok(None)
     }
 
@@ -382,7 +369,7 @@ impl<'a> WindowContext<'a> {
         event_type: TypeId,
         widget_id: WidgetId,
         widget_type: TypeId,
-        listener: Arc<dyn RunnableEventListener>,
+        listener: Box<dyn RunnableEventListener>,
     ) {
         self.pending.push(WindowOp::RegisterListener {
             event_type,
@@ -474,6 +461,6 @@ impl<'ops, 'ctx, E: KeydoEvent, W: Send + Sync + 'static>
             _event_type: PhantomData,
             listener: Box::new(handler),
         };
-        self.ctx.register_listener(event_type, self.widget_id, self.widget_type, Arc::new(wrapper));
+        self.ctx.register_listener(event_type, self.widget_id, self.widget_type, Box::new(wrapper));
     }
 }

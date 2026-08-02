@@ -1,6 +1,7 @@
 mod commands;
 mod cursor;
 mod detach;
+mod handle;
 mod listener;
 mod ops;
 #[allow(clippy::module_inception)]
@@ -11,16 +12,16 @@ pub use commands::WindowOp;
 pub use cursor::CursorRenderInfo;
 pub use cursor::PrimaryCursor;
 pub(crate) use detach::TakenWidget;
+pub use handle::FocusHandle;
+pub use handle::RenderHandle;
 pub use ops::WindowContext;
 pub use ops::WindowEventBinder;
 pub use ops::WindowEventBinderWithTarget;
 pub use ops::WindowView;
 pub use window::ActiveHandle;
 pub use window::ActiveWidget;
-pub use window::FocusHandle;
 pub use window::FocusId;
 pub use window::OriginContext;
-pub use window::RenderHandle;
 pub use window::Window;
 pub use window::WindowCommandError;
 pub use window::WindowError;

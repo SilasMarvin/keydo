@@ -10,10 +10,15 @@ The main render path is in `crates/keydo_core/src/tui/widget/document/mod.rs` an
 Rendering in keydo is widget-driven. Every widget implements `Renderable` and receives:
 - `area: Rect` (the allocated region),
 - `buf: ratatui::buffer::Buffer` (the draw target),
-- `ctx: RenderContext` (config/theme/runtime access).
+- `ctx: RenderContext` (config/theme/runtime access, plus live reads of the *other* widgets in
+  the window — see 0.1),
+- `current_widget_context: CurrentWidgetRenderContext` (this widget's own id, type, and mode).
+
+The last two are a pair: a widget cannot look itself up through `ctx`, so its own identity is
+handed to it directly. Section 0.1 explains why.
 
 At runtime the UI layer composes widgets and calls their `render` methods. The editor path is:
-`Editor::render` -> `Document::render_with_config` -> `Document::render_text`. The document widget
+`Editor::render` -> `Document::render_with_context` -> `Document::render_text`. The document widget
 is therefore the main renderer for buffer content, but the same `Renderable` contract is used by
 other widgets (input line, status line, etc.).
 
@@ -21,12 +26,71 @@ This matters because the document rendering code is *just another widget*; it do
 overall terminal frame and should never rely on global coordinates or side effects outside the
 `buf` and `area` it was given.
 
+### 0.1) Reading other widgets: the detach invariant
+
+A widget renders through `&mut self`, but `RenderContext::window()` hands it a `WindowView` backed
+by a live `&Window`. Those two borrows would alias, so for the duration of its own `render` (or its
+own event/input handler) the widget is **detached**: lifted out of its store slot, leaving `None`
+behind. The `&Window` therefore cannot reach it, and the two borrows are disjoint.
+
+`crates/keydo_core/src/window/detach.rs`
+
+What a widget author can rely on:
+
+- Every *other* widget in the window is readable: `read_focus` / `read_render` by handle,
+  `iter_focus` / `iter_render` by type, `main_ref` for the window's primary surface.
+- Reading **yourself** returns `None` — you already hold your own `&mut`. This is not an error and
+  is logged only at debug level. Your own id/type/mode arrive via `CurrentWidgetRenderContext`.
+- Identity reads (`focused_widget`, `main_widget`) stay correct even when they name the widget that
+  is currently detached. Nothing downstream carries a "who is detached" token.
+
+Guarantees, and where they are enforced:
+
+- **Exactly one widget is detached at a time.** `Window::with_detached` is the only way to detach;
+  `take_widget` / `restore_widget` are private to `detach.rs` so the pair cannot be split across
+  call sites. This is enforced by the borrow checker, not by discipline: `with_detached` hands its
+  closure a `&Window`, so no `&mut Window` exists inside a detach to start a second one with. The
+  `debug_assert!` in `take_widget` is a backstop for anyone who changes that.
+- **Identity reads that can run inside a handler resolve through `Window::active_widget_optional`**,
+  which consults the detach record before the store. A read that goes straight to the store will
+  silently miss the detached widget and answer with the wrong one. A handful of store-direct reads
+  do remain (`push_mode_for`, `set_mode_for`, `remove_widget`); they are safe only because
+  `apply_window_ops` runs after the handler returns, when nothing is detached. Nothing enforces
+  that — if what you are adding can run inside a handler, it belongs in the funnel.
+- The `Option` on the store slots (`docked_widgets`, `floating_widgets`, `main_widget`) exists only
+  to make the hole representable. It is `pub(super)`; everything outside `window/` goes through
+  `WindowView`.
+
+Failure behavior: a handle to a removed widget reads as `None` (quiet, ordinary lifecycle); a handle
+whose widget changed type logs an error and reads as `None`; a restore that does not match the
+detach record logs an error and still clears the record.
+
+### 0.2) Render order, and what it means for cross-widget reads
+
+`Window::render` draws in this order: docked widgets (by priority), then the main widget, then
+floating widgets (by z-index).
+
+`crates/keydo_core/src/window/window.rs`
+
+A docked widget therefore renders **before** the main widget. That matters when a decorator reads
+the editor:
+
+- **Cursor and selection state is current.** It is updated by the action that ran before this frame,
+  not during render.
+- **Viewport state is one frame stale.** `DocumentState::view_position` and `last_area` are computed
+  inside `Document::render_with_context` (section 2), which has not run yet when a docked widget
+  renders.
+
+This is why the status line's percentage tracks the cursor rather than the scroll offset. A genuine
+viewport indicator needs this ordering addressed first — either by rendering the main widget before
+docked widgets, or by hoisting view-position computation out of render.
+
 ## 1) High-level render pipeline (editor)
 
 **Entry points**
-- `Editor::render` delegates to `Document::render_with_config`.
+- `Editor::render` delegates to `Document::render_with_context`.
   - `crates/keydo_core/src/tui/widget/editor/editor.rs`
-- `Document::render_with_config` is the primary editor render entry.
+- `Document::render_with_context` is the primary editor render entry.
   - `crates/keydo_core/src/tui/widget/document/mod.rs`
 
 **Core flow**
@@ -281,7 +345,7 @@ positions computed from `DocumentFormatter`.
 
 ## 10) Rendering sequence summary (step-by-step)
 
-1. `Editor::render` -> `Document::render_with_config`.
+1. `Editor::render` -> `Document::render_with_context`.
 2. `TextFormat` + `TextAnnotations` are prepared.
 3. View position is updated using `visual_offset_from_anchor` and scrolloff.
 4. A `TextRenderer` is constructed for the viewport.
@@ -310,6 +374,8 @@ positions computed from `DocumentFormatter`.
 ## 12) Where to look next
 
 If you need to modify or extend rendering behavior, the most relevant files are:
+- `crates/keydo_core/src/window/window.rs` (render order, widget store)
+- `crates/keydo_core/src/window/detach.rs` (the detach invariant, cross-widget reads)
 - `crates/keydo_core/src/tui/widget/document/mod.rs`
 - `crates/keydo_core/src/tui/widget/document/formatter.rs`
 - `crates/keydo_core/src/tui/widget/document/text_annotation.rs`

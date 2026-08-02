@@ -11,7 +11,10 @@ use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
 use crate::extensions::Extensible;
 use crate::extensions::Extensions;
+use crate::movement::last_nonblank_line;
+use crate::position::Position;
 use crate::position::char_idx_at_visual_offset;
+use crate::position::coords_at_pos;
 use crate::position::softwrapped_dimensions;
 use crate::position::visual_offset_from_anchor;
 use crate::position::visual_offset_from_block;
@@ -55,6 +58,16 @@ pub struct LinePos {
     pub doc_line: usize,
     /// Vertical offset from the top of the inner view area
     pub visual_line: u16,
+}
+
+/// A consistent snapshot of the cursor's place in the document: both fields are
+/// read from the same revision of the rope. See [`Document::cursor_location`].
+pub struct CursorLocation {
+    /// The primary cursor's 0-based `(row, col)`.
+    pub coords: Position,
+    /// Index of the document's last line, skipping the empty line a trailing
+    /// newline leaves behind.
+    pub last_content_line: usize,
 }
 
 pub struct Document {
@@ -136,6 +149,17 @@ impl Document {
         let max = guard.rope.len_chars();
         let slice = guard.rope.slice(..);
         self.selection = std::mem::take(&mut self.selection).clamp_to(max).ensure_invariants(slice);
+    }
+
+    /// Where the primary cursor sits in the document, and how much document
+    /// there is to sit in.
+    pub fn cursor_location(&self) -> CursorLocation {
+        let guard = self.buffer.read();
+        let slice = guard.rope.slice(..);
+        CursorLocation {
+            coords: coords_at_pos(slice, self.cursor_char(slice)),
+            last_content_line: last_nonblank_line(slice),
+        }
     }
 
     pub fn cursor_position(

@@ -9,6 +9,7 @@ use clap::Parser;
 use futures::StreamExt;
 use keydo_core::action::ActionRegistryError;
 use keydo_core::action::KeymapValidationError;
+use keydo_core::buffer::store::BufferStore;
 use keydo_core::config::GlobalConfig;
 use keydo_core::logging::ComponentFormatter;
 use keydo_core::logging::open_log_file;
@@ -28,6 +29,7 @@ use tokio::sync::Notify;
 pub mod builder;
 mod server;
 
+use keydo_core::context::RuntimeEnv;
 use keydo_core::server::LoggingInfo;
 use keydo_core::server::ServerSnapshot;
 use snafu::prelude::*;
@@ -217,17 +219,16 @@ impl Keydo {
             GlobalRuntime::new(self.config.as_ref())
                 .context(ThemeLoadSnafu { name: self.config.theme.name.clone() })?,
         );
-        let runner = ServerRunner::new(
-            self.plugins,
-            self.config,
-            self.actions,
-            self.keymaps,
-            ServerSnapshot::new(args.server, self.logging),
-            dispatch_sink,
+        let env = RuntimeEnv {
+            buffers: Arc::new(BufferStore::default()),
+            config: self.config,
             runtime,
-            self.splash_factory,
-            self.gutters,
-        );
+            actions: self.actions,
+            keymaps: self.keymaps,
+            gutters: self.gutters,
+            server_snapshot: ServerSnapshot::new(args.server, self.logging),
+        };
+        let runner = ServerRunner::new(env, self.plugins, dispatch_sink, self.splash_factory);
         tokio::spawn(runner.run(runner_rx));
 
         let connection_guard_state = Arc::new(ConnectionGuardState {

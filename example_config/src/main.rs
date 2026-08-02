@@ -17,7 +17,6 @@ use keydo_core::keymap::LayerId;
 use keydo_core::mode::Mode;
 use keydo_core::multiplexer::CommandTemplate;
 use keydo_core::multiplexer::MultiplexerConfig;
-use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::text::Span;
@@ -40,10 +39,10 @@ use keydo_splash::Splash;
 use keydo_splash::build_splash_factory;
 use keydo_status_line::Segment;
 use keydo_status_line::StatusLinePlugin;
+use keydo_status_line::cursor_readout;
 use keydo_status_line::file_name_text;
 use keydo_status_line::mode_text;
 use keydo_status_line::pending_keys_text;
-use keydo_status_line::cursor_readout;
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
@@ -222,9 +221,10 @@ fn separator(glyph: &'static str, block: Style, behind: Style) -> Span<'static> 
     Span::styled(glyph, Style { fg: block.bg, bg: behind.bg, ..Style::default() })
 }
 
-/// The solid background painted across the whole bar.
-fn bar_background() -> Style {
-    Style::default().bg(Color::Black)
+/// The solid background painted across the whole bar: the theme's own status
+/// line style, so the bar follows the theme like every other block.
+fn bar_background(ctx: &RenderContext<'_>) -> Style {
+    Style { bg: ctx.runtime().theme().get("ui.statusline").bg, ..Style::default() }
 }
 
 /// The accent used by the cursor blocks (as their background) and the branch
@@ -257,7 +257,10 @@ fn fancy_status_line() -> StatusLinePlugin {
     // own, so it reads as part of the black bar rather than a separate segment.
     let git_block = Segment::new(|ctx| {
         let branch = keydo_git::branch_text(ctx)?;
-        let style = Style::default().fg(accent_style(ctx).bg.unwrap_or_default());
+        // Same trick as `separator`: carry the accent's background as foreground.
+        // If the theme sets none, `fg` stays unset and the text inherits the bar
+        // rather than being forced to a reset color.
+        let style = Style { fg: accent_style(ctx).bg, ..Style::default() };
         Some(Line::from(Span::styled(format!(" {GIT_ICON} {branch} "), style)))
     });
 
@@ -268,29 +271,30 @@ fn fancy_status_line() -> StatusLinePlugin {
     });
 
     // Cursor position: an accent block whose powerline wedge rises out of the
-    // black bar. `row:col` is right-aligned to a minimum width so the wedge
-    // stays put as the digit count changes.
+    // bar. `row:col` is right-aligned to a minimum width so the wedge stays put
+    // as the digit count changes.
     let position_block = Segment::new(|ctx| {
         let accent = accent_style(ctx);
         let cursor = cursor_readout(ctx)?;
         let position = format!("{}:{}", cursor.row, cursor.col);
         let position = format!(" {position:>POSITION_WIDTH$} ");
         Some(Line::from(vec![
-            separator(SEP_LEFT, accent, bar_background()),
+            separator(SEP_LEFT, accent, bar_background(ctx)),
             Span::styled(position, accent),
         ]))
     });
 
-    // Scroll percent: continues the accent cap to the far-right edge (no wedge
-    // between it and the position block, which shares its background).
+    // How far the cursor sits through the document. Continues the accent cap to
+    // the far-right edge — no wedge between it and the position block, which
+    // shares its background — so the two read as one block.
     let percent_block = Segment::new(|ctx| {
         let accent = accent_style(ctx);
-        let percent = cursor_readout(ctx)?.percent;
+        let percent = cursor_readout(ctx)?.position_percentage;
         Some(Line::from(Span::styled(format!("{percent:>3}% "), accent)))
     });
 
     StatusLinePlugin::new()
-        .background(bar_background())
+        .background(bar_background)
         .left(mode_block)
         .left(file_block)
         .center(keys)

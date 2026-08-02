@@ -1,5 +1,4 @@
 use std::any::Any;
-use std::sync::Arc;
 
 use crate::buffer::store::BufferHandle;
 use crate::mode::ModeId;
@@ -16,7 +15,8 @@ use crate::window::listener::RunnableEventListener;
 /// A type-erased, write-only reach closure: see [`WindowOp::WithWidget`].
 pub type ReachFn = Box<dyn FnOnce(&mut dyn Any) + Send>;
 
-/// Runtime-private queued mutation. Drained by [`Window::drain`].
+/// Runtime-private queued mutation. Drained by
+/// [`Window::apply_window_ops`](crate::window::Window::apply_window_ops).
 pub enum WindowOp {
     AddDockedRender {
         widget_id: WidgetId,
@@ -67,7 +67,7 @@ pub enum WindowOp {
         event_type: std::any::TypeId,
         widget_id: WidgetId,
         widget_type: std::any::TypeId,
-        listener: Arc<dyn RunnableEventListener>,
+        listener: Box<dyn RunnableEventListener>,
     },
     UnregisterListener {
         event_type: std::any::TypeId,
