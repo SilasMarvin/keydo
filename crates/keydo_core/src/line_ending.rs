@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use ropey::Rope;
 use ropey::RopeSlice;
 
@@ -123,6 +125,57 @@ pub fn str_is_line_ending(s: &str) -> bool {
 #[inline]
 pub fn rope_is_line_ending(r: RopeSlice) -> bool {
     r.chunks().all(str_is_line_ending)
+}
+
+/// Rewrites every line ending in `text` to `target`, borrowing when there is nothing to change.
+///
+/// Intended for text arriving from outside the editor -- a bracketed paste or the system clipboard
+/// -- whose line endings are whatever its origin used rather than what this buffer wants.
+pub fn normalize_line_endings(text: &str, target: LineEnding) -> Cow<'_, str> {
+    // Built lazily so text that already agrees with `target` is returned borrowed.
+    let mut normalized: Option<String> = None;
+    let mut byte = 0;
+
+    while byte < text.len() {
+        let rest = &text[byte..];
+        let mut chars = rest.chars();
+        let first = chars.next().expect("byte < text.len() leaves at least one char");
+        let one = first.len_utf8();
+        let two = one + chars.next().map_or(0, char::len_utf8);
+
+        // Two-character window first so CRLF matches as a unit instead of as a lone CR, the same
+        // order `get_line_ending` uses. Both windows sit on char boundaries by construction.
+        let found = LineEnding::from_str(&rest[..two])
+            .map(|ending| (ending, two))
+            .or_else(|| LineEnding::from_char(first).map(|ending| (ending, one)));
+
+        match found {
+            Some((ending, len)) if ending != target => {
+                normalized
+                    .get_or_insert_with(|| {
+                        let mut owned = String::with_capacity(text.len());
+                        owned.push_str(&text[..byte]);
+                        owned
+                    })
+                    .push_str(target.as_str());
+                byte += len;
+            }
+            Some((_, len)) => {
+                if let Some(owned) = normalized.as_mut() {
+                    owned.push_str(&rest[..len]);
+                }
+                byte += len;
+            }
+            None => {
+                if let Some(owned) = normalized.as_mut() {
+                    owned.push(first);
+                }
+                byte += one;
+            }
+        }
+    }
+
+    normalized.map_or(Cow::Borrowed(text), Cow::Owned)
 }
 
 /// Attempts to detect what line ending the passed document uses.
@@ -284,6 +337,48 @@ mod line_ending_tests {
         assert_eq!(get_line_ending_of_str(&text[..12]), Some(LineEnding::LF));
         assert_eq!(get_line_ending_of_str(&text[..17]), Some(LineEnding::Crlf));
         assert_eq!(get_line_ending_of_str(text), None);
+    }
+
+    #[test]
+    fn normalize_borrows_when_nothing_changes() {
+        assert!(matches!(
+            normalize_line_endings("already\nnormal\n", LineEnding::LF),
+            Cow::Borrowed(_)
+        ));
+        assert!(matches!(normalize_line_endings("no breaks", LineEnding::LF), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn normalize_collapses_crlf_to_one_line_ending() {
+        // The pair has to match as a unit; matching CR then LF would double every line break.
+        assert_eq!(normalize_line_endings("a\r\nb\r\nc", LineEnding::LF), "a\nb\nc");
+        assert!(matches!(
+            normalize_line_endings("a\r\nb", LineEnding::Crlf),
+            Cow::Borrowed("a\r\nb")
+        ));
+    }
+
+    #[test]
+    fn normalize_targets_crlf_buffers() {
+        assert_eq!(normalize_line_endings("a\nb\nc", LineEnding::Crlf), "a\r\nb\r\nc");
+    }
+
+    #[cfg(feature = "unicode-lines")]
+    #[test]
+    fn normalize_rewrites_a_lone_cr() {
+        assert_eq!(normalize_line_endings("a\rb\rc", LineEnding::LF), "a\nb\nc");
+        assert_eq!(normalize_line_endings("a\r\nb\rc\nd", LineEnding::LF), "a\nb\nc\nd");
+        assert_eq!(normalize_line_endings("a\rb", LineEnding::Crlf), "a\r\nb");
+        assert_eq!(normalize_line_endings("a\r", LineEnding::LF), "a\n");
+    }
+
+    #[test]
+    fn normalize_preserves_multibyte_text_around_line_endings() {
+        // The scan walks bytes, so a two-char window must never split a multibyte char.
+        assert_eq!(
+            normalize_line_endings("héllo\r\n🎉\r\nwörld", LineEnding::LF),
+            "héllo\n🎉\nwörld"
+        );
     }
 
     #[test]

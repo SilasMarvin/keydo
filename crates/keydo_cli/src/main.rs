@@ -2,6 +2,8 @@ use std::path::PathBuf;
 use std::path::{self};
 
 use clap::Parser;
+use crossterm::event::DisableBracketedPaste;
+use crossterm::event::EnableBracketedPaste;
 use crossterm::event::KeyboardEnhancementFlags;
 use crossterm::event::PopKeyboardEnhancementFlags;
 use crossterm::event::PushKeyboardEnhancementFlags;
@@ -398,7 +400,12 @@ struct TuiGuard;
 
 impl Drop for TuiGuard {
     fn drop(&mut self) {
-        let _ = execute!(std::io::stdout(), Print("\x1b[?2026l"), PopKeyboardEnhancementFlags);
+        let _ = execute!(
+            std::io::stdout(),
+            Print("\x1b[?2026l"),
+            DisableBracketedPaste,
+            PopKeyboardEnhancementFlags
+        );
         // NOTE: ratatui::restore() handles:
         // - Exiting alternate screen
         // - Disabling raw mode
@@ -413,13 +420,14 @@ fn enable_tui() -> Result<TuiGuard, Error> {
     // These will be popped and terminal state restored in TuiGuard::drop.
     execute!(
         std::io::stdout(),
+        EnableBracketedPaste,
         PushKeyboardEnhancementFlags(
             KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
                 | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
         )
     )
     .map_err(|source| Error::Generic {
-        message: "Failed to enable keyboard enhancement flags".to_string(),
+        message: "Failed to enable terminal input modes".to_string(),
         source: Some(source.into()),
     })?;
     Ok(TuiGuard)
