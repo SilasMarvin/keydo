@@ -15,6 +15,11 @@
 use std::any::Any;
 use std::any::TypeId;
 use std::collections::HashMap;
+use std::sync::Arc;
+
+use parking_lot::RwLock;
+use parking_lot::RwLockReadGuard;
+use parking_lot::RwLockWriteGuard;
 
 /// A per-owner, type-keyed store of plugin-owned state. See the [module docs](self).
 #[derive(Default)]
@@ -71,6 +76,32 @@ impl std::fmt::Debug for Extensions {
 pub trait Extensible {
     fn extensions(&self) -> &Extensions;
     fn extensions_mut(&mut self) -> &mut Extensions;
+}
+
+/// The process-wide [`Extensions`] bag.
+#[derive(Clone, Default)]
+pub struct GlobalExtensions {
+    inner: Arc<RwLock<Extensions>>,
+}
+
+impl GlobalExtensions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn read(&self) -> RwLockReadGuard<'_, Extensions> {
+        self.inner.read()
+    }
+
+    pub fn write(&self) -> RwLockWriteGuard<'_, Extensions> {
+        self.inner.write()
+    }
+}
+
+impl std::fmt::Debug for GlobalExtensions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("GlobalExtensions").field(&*self.inner.read()).finish()
+    }
 }
 
 #[cfg(test)]

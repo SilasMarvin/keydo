@@ -1,4 +1,5 @@
 use std::io::Stdout;
+use std::io::Write;
 use std::io::{self};
 use std::path::Path;
 use std::path::PathBuf;
@@ -96,6 +97,9 @@ pub enum RunError {
 enum ClientPush {
     Render(RenderResult),
     Exit,
+    /// Raw bytes to write to this client's terminal. See
+    /// [`KeydoClient::write_terminal`].
+    Terminal(Vec<u8>),
 }
 
 enum InputMsg {
@@ -122,6 +126,24 @@ impl KeydoClient for ClientCallback {
     async fn exit(self, _: context::Context) {
         let _ = self.push_tx.send(ClientPush::Exit).await;
     }
+
+    async fn write_terminal(self, _: context::Context, bytes: Vec<u8>) {
+        let _ = self.push_tx.send(ClientPush::Terminal(bytes)).await;
+    }
+}
+
+/// Write server-supplied bytes to this client's terminal.
+///
+/// Closes any open synchronized update first. [`draw`] has early returns that leave one open, and
+/// a terminal honouring DEC 2026 would buffer an escape until the block ends instead of acting on
+/// it.
+fn write_terminal(state: &mut ClientRenderState, bytes: &[u8]) -> Result<(), RunError> {
+    end_sync(state)?;
+
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_all(bytes).context(DrawTerminalSnafu)?;
+    stdout.flush().context(DrawTerminalSnafu)?;
+    Ok(())
 }
 
 fn draw(
@@ -464,16 +486,25 @@ pub async fn run(
     // we can reorganize this
     let mut render_state = ClientRenderState { buffer: None, cursor: None, sync_open: false };
 
-    match push_rx.recv().await {
-        Some(ClientPush::Render(render)) => {
-            draw(&mut terminal, &mut render_state, render)?;
-        }
-        Some(ClientPush::Exit) => return Ok(()),
-        None => {
-            return Err(RunError::Generic {
-                message: "Callback channel closed before initial render".to_string(),
-                source: None,
-            });
+    // Wait for the first frame specifically: a terminal write can arrive before it (a plugin
+    // yanking during setup), and consuming it here as "the initial render" would leave the client
+    // running with nothing painted.
+    loop {
+        match push_rx.recv().await {
+            Some(ClientPush::Render(render)) => {
+                draw(&mut terminal, &mut render_state, render)?;
+                break;
+            }
+            Some(ClientPush::Terminal(bytes)) => {
+                write_terminal(&mut render_state, &bytes)?;
+            }
+            Some(ClientPush::Exit) => return Ok(()),
+            None => {
+                return Err(RunError::Generic {
+                    message: "Callback channel closed before initial render".to_string(),
+                    source: None,
+                });
+            }
         }
     }
 
@@ -538,6 +569,9 @@ pub async fn run(
                 match push {
                     ClientPush::Render(render) => {
                         draw(&mut terminal, &mut render_state, render)?;
+                    }
+                    ClientPush::Terminal(bytes) => {
+                        write_terminal(&mut render_state, &bytes)?;
                     }
                     ClientPush::Exit => break,
                 }

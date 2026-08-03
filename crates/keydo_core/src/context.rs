@@ -11,6 +11,7 @@ use crate::buffer::store::BufferHandle;
 use crate::buffer::store::BufferStore;
 use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
+use crate::extensions::GlobalExtensions;
 use crate::keymap::KeymapRegistry;
 use crate::position::Position;
 use crate::position::pos_at_coords;
@@ -31,6 +32,7 @@ pub trait ExecutionContext {
     fn keymaps(&self) -> &Arc<KeymapRegistry>;
     fn server(&self) -> &ServerSnapshot;
     fn workspace(&self) -> &WorkspaceSnapshot<'_>;
+    fn globals(&self) -> &GlobalExtensions;
     fn window(&mut self) -> WindowContext<'_>;
     fn dispatch(&self) -> &DispatchBus;
     // TODO: Change to actions
@@ -47,6 +49,7 @@ pub struct ExecutionContextInner<'a> {
     server_snapshot: ServerSnapshot,
     workspace_snapshot: WorkspaceSnapshot<'a>,
     keymaps: Arc<KeymapRegistry>,
+    globals: GlobalExtensions,
     state: WindowState,
 }
 
@@ -62,6 +65,7 @@ impl<'a> ExecutionContextInner<'a> {
         server_snapshot: ServerSnapshot,
         workspace_snapshot: WorkspaceSnapshot<'a>,
         keymaps: Arc<KeymapRegistry>,
+        globals: GlobalExtensions,
     ) -> Self {
         Self {
             buffers,
@@ -72,6 +76,7 @@ impl<'a> ExecutionContextInner<'a> {
             server_snapshot,
             workspace_snapshot,
             keymaps,
+            globals,
             state,
         }
     }
@@ -106,6 +111,10 @@ impl ExecutionContext for ExecutionContextInner<'_> {
 
     fn workspace(&self) -> &WorkspaceSnapshot<'_> {
         &self.workspace_snapshot
+    }
+
+    fn globals(&self) -> &GlobalExtensions {
+        &self.globals
     }
 
     fn window(&mut self) -> WindowContext<'_> {

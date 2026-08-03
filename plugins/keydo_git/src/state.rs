@@ -1,10 +1,10 @@
 //! Plugin state. Two scopes:
 //! - [`GitState`] / [`DiffJob`] live in each **buffer**'s extension bag (shared across splits of
 //!   one file).
-//! - [`GitShared`] is process-global (the plugin is a singleton): the two global visibility
-//!   toggles (inline diff overlay, blame gutter). The decoration provider, the gutter renderers,
-//!   and action handlers all read it through [`shared`] — action handlers get no `&mut Plugin`, so
-//!   a shared handle is the only way they can reach this state.
+//! - [`GitShared`] is process-global (the plugin is a singleton): the two global visibility toggles
+//!   (inline diff overlay, blame gutter). The decoration provider, the gutter renderers, and action
+//!   handlers all read it through [`shared`] — action handlers get no `&mut Plugin`, so a shared
+//!   handle is the only way they can reach this state.
 
 use std::sync::Arc;
 use std::sync::OnceLock;

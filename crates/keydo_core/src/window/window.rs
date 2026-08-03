@@ -427,6 +427,7 @@ impl Window {
         server_snapshot: ServerSnapshot,
         workspace_snapshot: WorkspaceSnapshot<'_>,
         keymaps: Arc<crate::keymap::KeymapRegistry>,
+        globals: crate::extensions::GlobalExtensions,
     ) -> Result<(), WindowEventDispatchError> {
         // Raw input dispatch has no pending-key machinery in reach; the
         // runner-built contexts carry the real state.
@@ -444,6 +445,7 @@ impl Window {
             server_snapshot,
             workspace_snapshot,
             keymaps,
+            globals,
         );
 
         if event.event_type == TypeId::of::<TerminalEvent>()

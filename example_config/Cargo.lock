@@ -2567,6 +2567,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "keydo_clipboard"
+version = "0.0.1"
+dependencies = [
+ "keydo_core",
+ "keydo_stdx",
+ "libc",
+ "tracing",
+]
+
+[[package]]
 name = "keydo_command_palette"
 version = "0.0.1"
 dependencies = [
@@ -2591,6 +2601,7 @@ dependencies = [
  "inventory",
  "keydo_loader",
  "keydo_stdx",
+ "libc",
  "memchr",
  "nonempty",
  "parking_lot",
@@ -2779,6 +2790,7 @@ dependencies = [
  "crossterm 0.29.0",
  "keydo",
  "keydo_buffer_search",
+ "keydo_clipboard",
  "keydo_command_palette",
  "keydo_core",
  "keydo_core_actions",

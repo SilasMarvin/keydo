@@ -6,6 +6,9 @@ use keydo::Error;
 use keydo::Keydo;
 use keydo::LoggingConfig;
 use keydo_buffer_search::BufferSearchPlugin;
+use keydo_clipboard::ClipboardPlugin;
+use keydo_clipboard::PasteFromClipboard;
+use keydo_clipboard::YankToClipboard;
 use keydo_command_palette::CommandPalettePlugin;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
@@ -30,6 +33,7 @@ use keydo_git::OpenChangedFiles;
 use keydo_git::OpenHunks;
 use keydo_helix_movement::EditorInsert;
 use keydo_helix_movement::EditorNormal;
+use keydo_helix_movement::EditorSelect;
 use keydo_helix_movement::HelixMovementFactory;
 use keydo_helix_movement::HelixMovementPlugin;
 use keydo_line_numbers::LineNumberConfig;
@@ -89,6 +93,8 @@ fn build_editor() -> Result<Keydo, Error> {
     // (open the search prompt) and `n`/`N` (next/prev match; extend in select
     // mode), so nothing is needed in the user keymap section below.
     builder.add_plugin(BufferSearchPlugin)?;
+
+    builder.add_plugin(ClipboardPlugin::new())?;
 
     builder.add_plugin(GitPlugin::new())?;
 
@@ -187,6 +193,13 @@ fn build_editor() -> Result<Keydo, Error> {
             Ok(())
         })
         .keys("Leader e");
+
+    //////////////////////////////////////////////////////////
+    // Keymaps: Clipboard
+    //////////////////////////////////////////////////////////
+    layer.bind::<EditorNormal>().action::<YankToClipboard>().keys("Leader y");
+    layer.bind::<EditorNormal>().action::<PasteFromClipboard>().keys("Leader p");
+    layer.bind::<EditorSelect>().action::<YankToClipboard>().keys("Leader y");
 
     layer.bind::<EditorNormal>().action::<keydo_file_search::OpenFileSearch>().keys("Leader f");
     layer.bind::<EditorNormal>().action::<keydo_live_grep::OpenLiveGrep>().keys("Leader /");

@@ -14,7 +14,7 @@ regex.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
 snafu.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util", "rt"] }
+tokio = { workspace = true, features = ["fs", "io-util", "process", "rt", "time"] }
 url.workspace = true
 rand.workspace = true
 ratatui = { workspace = true, features = ["unstable-widget-ref", "unstable-rendered-line-info"] }
@@ -44,6 +44,12 @@ clap.workspace = true
 shlex = "1.3.0"
 tantivy = { version = "0.25", features = ["mmap", "zstd-compression"] }
 tree-house = { version = "0.3.0", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [features]
 default = ["unicode-lines"]
