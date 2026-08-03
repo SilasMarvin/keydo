@@ -1,4 +1,4 @@
-Use std::any::TypeId;
+use std::any::TypeId;
 use std::marker::PhantomData;
 
 use snafu::location;
