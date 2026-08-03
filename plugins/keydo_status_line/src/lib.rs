@@ -72,7 +72,7 @@ pub struct CursorReadout {
     /// 1-based cursor column.
     pub col: usize,
     /// How far the cursor line sits through the document: 0 on the first line,
-    /// 100 on the last.
+    /// 100 on the last. A single-line document reads 100.
     pub position_percentage: usize,
 }
 
@@ -87,10 +87,20 @@ pub fn cursor_readout(ctx: &RenderContext<'_>) -> Option<CursorReadout> {
     let location = window.main_ref::<Editor>()?.document.cursor_location();
     let CursorLocation { coords, last_content_line } = location;
 
-    let position_percentage =
-        (coords.row * 100).checked_div(last_content_line).map_or(0, |percent| percent.min(100));
+    Some(CursorReadout {
+        row: coords.row + 1,
+        col: coords.col + 1,
+        position_percentage: position_percentage(coords.row, last_content_line),
+    })
+}
 
-    Some(CursorReadout { row: coords.row + 1, col: coords.col + 1, position_percentage })
+/// How far `row` sits through a document whose last content line is
+/// `last_content_line`: 0 on the first line, 100 on the last. Clamped, since the
+/// cursor can sit past the last content line on the blank line a trailing
+/// newline leaves. Divides to `None` only for a single-line document, whose one
+/// line is also its last.
+fn position_percentage(row: usize, last_content_line: usize) -> usize {
+    (row * 100).checked_div(last_content_line).map_or(100, |percent| percent.min(100))
 }
 
 /// The focused widget's mode title (e.g. `Normal`).
@@ -334,5 +344,19 @@ impl Plugin for StatusLinePlugin {
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
         registrar.on::<WindowOpened>().call(Self::on_window_opened);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::position_percentage;
+
+    #[test]
+    fn position_percentage_spans_the_document() {
+        assert_eq!(position_percentage(0, 4), 0, "first line");
+        assert_eq!(position_percentage(2, 4), 50, "midpoint");
+        assert_eq!(position_percentage(4, 4), 100, "last line");
+        assert_eq!(position_percentage(5, 4), 100, "trailing blank line clamps");
+        assert_eq!(position_percentage(0, 0), 100, "single-line document");
     }
 }

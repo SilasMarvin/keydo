@@ -71,8 +71,8 @@ floating widgets (by z-index).
 
 `crates/keydo_core/src/window/window.rs`
 
-A docked widget therefore renders **before** the main widget. That matters when a decorator reads
-the editor:
+A docked widget therefore renders **before** the main widget. That matters when a docked widget
+reads the editor:
 
 - **Cursor and selection state is current**, having been updated by the action that ran before this
   frame. The one exception is `Document::render_with_context`, which opens with `clamp_selection()` —
@@ -106,7 +106,7 @@ Key structs involved:
 - `DocumentFormatter` (stream of `FormattedGrapheme`)
 - `TextRenderer` (draws graphemes into the TUI buffer)
 - `TextAnnotations` (virtual text: overlays, inline annotations, line annotations)
-- `DecorationManager` (post-process decorations anchored to document positions)
+- `GlobalDecorationRegistry` (plugin-registered decorations anchored to buffer positions)
 - `SyntaxHighlighter` (maps highlight events to a current style)
 
 ## 2) Document view position and scrolling
@@ -216,27 +216,46 @@ rendered separately by decorations (next section).
 
 ## 5) Decorations: drawing on top of text and filling virtual lines
 
-Decorations are the primary extension point for drawing additional content
-anchored to text.
+Decorations are the primary extension point for drawing additional content anchored to
+text. Plugins register a provider once and it is called synchronously every frame — the
+same pull-registry shape as gutters (section 6).
 
-- Trait: `Decoration` in `text_decorations.rs`
-- Manager: `DecorationManager`
+`crates/keydo_core/src/tui/widget/document/decoration.rs`
 
-Decorations can:
-- Hook per-visual-line (`decorate_line`) before text is drawn.
-- Hook per-grapheme (`decorate_grapheme`) before each grapheme is drawn.
-- Render into reserved virtual lines (`render_virt_lines`) after the line is drawn.
+- Trait: `DecorationProvider`, with `enabled` as a cheap early-out and `decorate` doing
+  the work.
+- Registry: `GlobalDecorationRegistry`, threaded as an `Arc` and reached from a render
+  context via `RenderContext::decorations()`. Plugins register with
+  `PluginRegistrar::register_decoration`.
+
+A provider reads `DecorationContext` — rope, selection, mode, resolved language and
+syntax tree, the visible doc-line range, theme, editor config, and the per-view and
+per-buffer `Extensions` bags — and pushes declarative items into a `DecorationSink`:
+
+- `line_highlight(doc_line, style, priority)` — a full-width background over one
+  document line.
+- `virtual_lines(anchor_doc_line, lines, priority)` — a block of non-document lines
+  drawn after a document line.
 
 Important details:
-- Decorations are driven by *char_idx* anchors, just like line annotations.
-- The manager keeps the next anchor per decoration and advances it as the formatter
-  yields graphemes (similar to `TextAnnotations` behavior).
-- `render_virt_lines` is called after each visual line and gets a `virt_off` offset
-  to avoid collisions between multiple decorations.
+- **Positions are buffer coordinates** (doc line / char index), never visual ones.
+  Plugins never see `TextAnnotations` or `LineAnnotation`; that indirection is what lets
+  the layout engine change underneath them.
+- **Providers only add.** None reads another's output. Overlaps resolve by `priority` at
+  lowering, differently per kind: virtual lines are winner-take-all per anchor doc line
+  (a virtual cell holds one glyph), while line highlights *patch* low→high, so a diff
+  background composes under syntax foreground instead of erasing it.
+- **Lowering is the host's half.** `LoweredDecorations::collect` runs the providers and
+  turns the sink into render primitives, owning the `virt` Vec that both the reservation
+  and the draw read — which is what makes "reserve N rows == draw N rows" a single-owner
+  property rather than two sides that must agree.
+- Lowered decorations are built in `Document::frame_decorations`, called from **both**
+  `render_with_context` and `cursor_position`, so the layout the cursor is measured
+  against is the one that gets drawn.
 
-In the current editor, the `DecorationManager` is instantiated but no decorations are
-registered. The only built-in decoration effect is indentation guides drawn directly
-in `Document::render_text` via `TextRenderer::draw_indent_guides`.
+Indentation guides are not decorations; they are drawn directly in
+`Document::render_text` via `TextRenderer::draw_indent_guides`. The `keydo_git` plugin
+registers a real provider (`DiffDecorationProvider`) for inline diff rendering.
 
 ## 6) Gutters: plugin-rendered margins
 
@@ -345,23 +364,28 @@ positions computed from `DocumentFormatter`.
 
 ## 10) Rendering sequence summary (step-by-step)
 
-1. `Editor::render` -> `Document::render_with_context`.
-2. `TextFormat` + `TextAnnotations` are prepared.
+1. `Editor::render` -> `Document::render_with_context`, which opens with
+   `clamp_selection()`.
+2. `TextFormat` is prepared; `Document::frame_decorations` runs the decoration providers
+   and lowers them, and the resulting reservation is added to `TextAnnotations` as a line
+   annotation.
 3. View position is updated using `visual_offset_from_anchor` and scrolloff.
 4. A `TextRenderer` is constructed for the viewport.
 5. `Document::render_text` creates:
    - `DocumentFormatter` starting at the previous block checkpoint.
    - `SyntaxHighlighter` for the visible range.
-   - `DecorationManager` (currently empty).
 6. For each `FormattedGrapheme`:
-   - Skip rows above the block offset.
-   - Apply per-line decoration hooks when line changes.
+   - Skip rows above the block offset; stop at the end of the viewport.
+   - On a new visual line: render the previous line's gutter, draw its indent guides, and
+     — only once its doc line has actually ended, so soft-wrap continuations don't
+     collide — draw its virtual lines.
+   - On a new doc line: fill the line background from `LoweredDecorations::line_background`
+     first, so the glyphs patch their foreground on top.
    - Advance syntax highlight state.
    - Choose styles (syntax style or virtual highlight).
-   - Call `decorate_grapheme` hooks.
    - Draw the grapheme via `TextRenderer::draw_grapheme`.
-7. After finishing a line, draw indent guides and allow decorations to fill
-   reserved virtual lines.
+7. After the loop, render the final line's gutter, draw its indent guides, and draw its
+   virtual lines.
 
 ## 11) Notes and constraints to keep in mind
 
@@ -379,7 +403,7 @@ If you need to modify or extend rendering behavior, the most relevant files are:
 - `crates/keydo_core/src/tui/widget/document/mod.rs`
 - `crates/keydo_core/src/tui/widget/document/formatter.rs`
 - `crates/keydo_core/src/tui/widget/document/text_annotation.rs`
-- `crates/keydo_core/src/tui/widget/document/text_decorations.rs`
+- `crates/keydo_core/src/tui/widget/document/decoration.rs`
 - `crates/keydo_core/src/tui/widget/document/text_renderer.rs`
 - `crates/keydo_core/src/position.rs`
 - `crates/keydo_core/src/graphemes.rs`

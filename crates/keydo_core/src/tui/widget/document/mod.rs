@@ -972,4 +972,16 @@ mod test {
         assert!(head == 0 || head == 2, "expected grapheme boundary, got {head}");
     }
 
+    #[test]
+    fn cursor_location_reports_coords_and_the_last_content_line() {
+        // Char 6 is the `o` of `two`; the trailing newline leaves a fourth,
+        // empty line that is not content.
+        let location = doc_with_buffer("one\ntwo\nthree\n", Selection::point(6)).cursor_location();
+        assert_eq!(location.coords, Position::new(1, 2));
+        assert_eq!(location.last_content_line, 2);
+
+        // A single-line document is its own last line.
+        let single = doc_with_buffer("one", Selection::point(0)).cursor_location();
+        assert_eq!(single.last_content_line, 0);
+    }
 }
