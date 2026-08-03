@@ -1067,6 +1067,7 @@ dependencies = [
  "inventory",
  "keydo_loader",
  "keydo_stdx",
+ "libc",
  "memchr",
  "nonempty",
  "parking_lot",
@@ -2528,7 +2529,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72a2903cd7736441aac9df9d7688bd0ce48edccaadf181c3b90be801e81d3d86"
 dependencies = [
  "bytes",
+ "libc",
+ "mio",
  "pin-project-lite",
+ "signal-hook-registry",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

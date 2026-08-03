@@ -11,6 +11,7 @@ use crate::buffer::store::BufferHandle;
 use crate::buffer::store::BufferStore;
 use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
+use crate::extensions::GlobalExtensions;
 use crate::keymap::KeymapRegistry;
 use crate::keymap::PendingKeysSnapshot;
 use crate::position::Position;
@@ -20,6 +21,7 @@ use crate::selection::Selection;
 use crate::server::ServerSnapshot;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::WidgetId;
+use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
 use crate::tui::widget::document::gutter::GlobalGutterRegistry;
 use crate::window::TakenWidget;
 use crate::window::Window;
@@ -37,6 +39,7 @@ pub trait ExecutionContext {
     fn keymaps(&self) -> &Arc<KeymapRegistry>;
     fn server(&self) -> &ServerSnapshot;
     fn workspace(&self) -> &WorkspaceSnapshot<'_>;
+    fn globals(&self) -> &GlobalExtensions;
     fn window(&mut self) -> WindowContext<'_>;
     fn dispatch(&self) -> &DispatchBus;
     // TODO: Change to actions
@@ -52,6 +55,8 @@ pub struct RuntimeEnv {
     pub actions: Arc<ActionRegistry>,
     pub keymaps: Arc<KeymapRegistry>,
     pub gutters: Arc<GlobalGutterRegistry>,
+    pub decorations: Arc<GlobalDecorationRegistry>,
+    pub globals: GlobalExtensions,
     pub server_snapshot: ServerSnapshot,
 }
 
@@ -186,6 +191,10 @@ impl ExecutionContext for ExecutionContextInner<'_> {
 
     fn workspace(&self) -> &WorkspaceSnapshot<'_> {
         self.workspace_snapshot
+    }
+
+    fn globals(&self) -> &GlobalExtensions {
+        &self.env.globals
     }
 
     fn window(&mut self) -> WindowContext<'_> {

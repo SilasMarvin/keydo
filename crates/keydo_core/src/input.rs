@@ -22,6 +22,7 @@ use crate::graphemes::prev_grapheme_boundary;
 use crate::indent::IndentStyle;
 use crate::line_ending::LineEnding;
 use crate::line_ending::NATIVE_LINE_ENDING;
+use crate::line_ending::normalize_line_endings;
 use crate::selection::Selection;
 use crate::term::TerminalInput;
 use crate::transaction::Transaction;
@@ -75,8 +76,12 @@ impl TextIntent {
         insert: TextInsertConfig,
     ) -> Option<Transaction> {
         match self {
-            TextIntent::Insert(text) | TextIntent::Paste(text) => {
-                Some(Transaction::insert(doc, selection, text.clone()))
+            TextIntent::Insert(text) => Some(Transaction::insert(doc, selection, text.clone())),
+            // Unlike `Insert`, this text came from outside the editor -- a terminal paste or the
+            // system clipboard -- so its line endings are whatever its origin used.
+            TextIntent::Paste(text) => {
+                let text = normalize_line_endings(text, insert.line_ending);
+                Some(Transaction::insert(doc, selection, Tendril::from(text.as_ref())))
             }
             TextIntent::Tab => Some(Transaction::insert(
                 doc,
@@ -335,6 +340,36 @@ mod tests {
         let mut doc = rope.clone();
         assert!(txn.apply(&mut doc));
         assert_eq!(doc.to_string(), "   ");
+    }
+
+    #[test]
+    fn paste_normalizes_line_endings_but_insert_does_not() {
+        let rope = Rope::new();
+        let selection = Selection::point(0);
+        let insert = TextInsertConfig::from(&EditorConfig::default());
+
+        // Pasted text carries its origin's line endings; they have to reach the buffer as the
+        // buffer's own or the whole paste lands on one line.
+        let paste = TextIntent::Paste(Tendril::from("a\r\nb\r\nc"));
+        let mut doc = rope.clone();
+        assert!(paste.to_transaction(&rope, &selection, insert).unwrap().apply(&mut doc));
+        assert_eq!(doc.to_string(), "a\nb\nc");
+        assert_eq!(doc.len_lines(), 3);
+
+        // A bare CR is what a terminal sends for a line break inside a bracketed paste.
+        #[cfg(feature = "unicode-lines")]
+        {
+            let paste = TextIntent::Paste(Tendril::from("a\rb\rc"));
+            let mut doc = rope.clone();
+            assert!(paste.to_transaction(&rope, &selection, insert).unwrap().apply(&mut doc));
+            assert_eq!(doc.to_string(), "a\nb\nc");
+        }
+
+        // Typed input is a single grapheme at a time and is never reinterpreted.
+        let typed = TextIntent::Insert(Tendril::from("a\r\nb"));
+        let mut doc = rope.clone();
+        assert!(typed.to_transaction(&rope, &selection, insert).unwrap().apply(&mut doc));
+        assert_eq!(doc.to_string(), "a\r\nb");
     }
 
     #[test]

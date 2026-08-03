@@ -11,6 +11,7 @@ use keydo_core::action::ActionRegistryError;
 use keydo_core::action::KeymapValidationError;
 use keydo_core::buffer::store::BufferStore;
 use keydo_core::config::GlobalConfig;
+use keydo_core::extensions::GlobalExtensions;
 use keydo_core::logging::ComponentFormatter;
 use keydo_core::logging::open_log_file;
 use keydo_core::multiplexer::MultiplexerError;
@@ -201,6 +202,7 @@ pub struct Keydo {
     logging: LoggingInfo,
     splash_factory: Option<SplashFactory>,
     gutters: Arc<keydo_core::tui::widget::document::gutter::GlobalGutterRegistry>,
+    decorations: Arc<keydo_core::tui::widget::document::decoration::GlobalDecorationRegistry>,
 }
 
 impl Keydo {
@@ -226,6 +228,8 @@ impl Keydo {
             actions: self.actions,
             keymaps: self.keymaps,
             gutters: self.gutters,
+            decorations: self.decorations,
+            globals: GlobalExtensions::new(),
             server_snapshot: ServerSnapshot::new(args.server, self.logging),
         };
         let runner = ServerRunner::new(env, self.plugins, dispatch_sink, self.splash_factory);

@@ -91,9 +91,6 @@ enum PromptMode {
     Split,
     /// `K` / `A-K`: keep (or drop) selections whose text matches.
     Keep { remove: bool },
-    /// One cursor per match in the *whole buffer*, ignoring the current
-    /// selection — the headline native-multi-cursor command.
-    SelectAll,
 }
 
 impl PromptMode {
@@ -105,7 +102,6 @@ impl PromptMode {
             PromptMode::Split => "split:",
             PromptMode::Keep { remove: false } => "keep:",
             PromptMode::Keep { remove: true } => "remove:",
-            PromptMode::SelectAll => "select all:",
         }
     }
 }
@@ -225,16 +221,6 @@ impl SearchPrompt {
                 }
                 PromptMode::Keep { remove } => {
                     match keep_or_remove_matches(slice, &self.origin_selection, &re, remove) {
-                        Some(sel) => {
-                            let n = sel.ranges().len();
-                            (Some(sel), PromptStatus::Selections(n))
-                        }
-                        None => (None, PromptStatus::NoMatch),
-                    }
-                }
-                PromptMode::SelectAll => {
-                    let whole = Selection::single(0, slice.len_chars());
-                    match select_on_matches(slice, &whole, &re) {
                         Some(sel) => {
                             let n = sel.ranges().len();
                             (Some(sel), PromptStatus::Selections(n))
@@ -504,7 +490,6 @@ editor_handler!(fn select_regex(editor, ctx) { open(editor, ctx, PromptMode::Sel
 editor_handler!(fn split_selection(editor, ctx) { open(editor, ctx, PromptMode::Split) });
 editor_handler!(fn keep_selections(editor, ctx) { open(editor, ctx, PromptMode::Keep { remove: false }) });
 editor_handler!(fn remove_selections(editor, ctx) { open(editor, ctx, PromptMode::Keep { remove: true }) });
-editor_handler!(fn select_all_matches(editor, ctx) { open(editor, ctx, PromptMode::SelectAll) });
 
 editor_handler!(fn search_selection_bounded(editor, _ctx) { search_selection(editor, true); Ok(WidgetActionOutcome::Done) });
 editor_handler!(fn search_selection_plain(editor, _ctx) { search_selection(editor, false); Ok(WidgetActionOutcome::Done) });
@@ -584,13 +569,6 @@ editor_search_action!(
     remove_selections
 );
 editor_search_action!(
-    SelectAllMatches,
-    "keydo_buffer_search.select_all_matches",
-    "Select All Matches in Buffer",
-    "Select one cursor per regex match across the whole buffer.",
-    select_all_matches
-);
-editor_search_action!(
     SearchSelection,
     "keydo_buffer_search.search_selection",
     "Search Current Selection",
@@ -666,11 +644,9 @@ impl Plugin for BufferSearchPlugin {
         layer.bind::<EditorSelect>().action::<KeepSelections>().keys("K");
         layer.bind::<EditorSelect>().action::<RemoveSelections>().keys("Alt+K");
 
-        // Select every match in the buffer (one key); search the current selection.
-        layer.bind::<EditorNormal>().action::<SelectAllMatches>().keys("Alt+/");
+        // Search the current selection.
         layer.bind::<EditorNormal>().action::<SearchSelection>().keys("*");
         layer.bind::<EditorNormal>().action::<SearchSelectionPlain>().keys("Alt+*");
-        layer.bind::<EditorSelect>().action::<SelectAllMatches>().keys("Alt+/");
         layer.bind::<EditorSelect>().action::<SearchSelection>().keys("*");
         layer.bind::<EditorSelect>().action::<SearchSelectionPlain>().keys("Alt+*");
 

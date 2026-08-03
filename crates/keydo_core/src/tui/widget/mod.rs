@@ -19,6 +19,7 @@ use crate::mode::ModeStack;
 use crate::runtime::GlobalRuntime;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
+use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
 use crate::tui::widget::document::gutter::GlobalGutterRegistry;
 use crate::window::ActiveWidget;
 use crate::window::Window;
@@ -150,6 +151,10 @@ impl<'a> RenderContext<'a> {
 
     pub fn gutters(&self) -> &GlobalGutterRegistry {
         &self.frame.env.gutters
+    }
+
+    pub fn decorations(&self) -> &GlobalDecorationRegistry {
+        &self.frame.env.decorations
     }
 
     pub fn workspace(&self) -> &WorkspaceSnapshot<'a> {

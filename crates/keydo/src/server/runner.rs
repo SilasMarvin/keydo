@@ -11,6 +11,7 @@ use keydo_core::action::ActionRequest;
 use keydo_core::action::WidgetDispatch;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferBuilder;
+use keydo_core::buffer::events::EditedBuffer;
 use keydo_core::buffer::events::OpenedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::context::ExecutionContextFactory;
@@ -318,6 +319,7 @@ impl ServerRunner {
                         if let Err(e) = self.handle_client_event(window_id, event) {
                             tracing::error!("Error handling client event {e:?}");
                         }
+                        self.flush_buffer_edits(window_id);
                         if self.windows.contains_key(&window_id) {
                             render_windows.insert(window_id);
                         }
@@ -327,6 +329,7 @@ impl ServerRunner {
                             tracing::info_span!("server_action_request", window_id = window_id);
                         let _guard = span.enter();
                         let response = self.handle_action_request(window_id, request).await;
+                        self.flush_buffer_edits(window_id);
                         let should_render = matches!(response, ServerResponse::Ok(()));
                         if !should_render && let ServerResponse::Err(err) = response {
                             tracing::warn!("Action request rejected: {err}");
@@ -343,6 +346,7 @@ impl ServerRunner {
                         } else if self.windows.contains_key(&window_id) {
                             render_windows.insert(window_id);
                         }
+                        self.flush_buffer_edits(window_id);
                     }
                 }
             }
@@ -868,6 +872,17 @@ impl ServerRunner {
         DispatchBus::new(window_id, self.dispatch_sink.clone())
     }
 
+    /// Drain each buffer's edit outbox and dispatch one `EditedBuffer` per edit on
+    /// `window_id`'s bus.
+    fn flush_buffer_edits(&self, window_id: WindowId) {
+        let bus = self.dispatch_bus(window_id);
+        for buffer in self.env.buffers.values() {
+            for edit in buffer.write().take_pending_edits() {
+                bus.dispatch_event::<EditedBuffer>(edit);
+            }
+        }
+    }
+
     fn notify(&self, window_id: WindowId, notification: Notification) {
         self.dispatch_bus(window_id).dispatch_event::<UserNotification>(notification);
     }
@@ -938,7 +953,7 @@ impl ServerRunner {
 
     async fn handle_server_action(
         &mut self,
-        _origin_window_id: WindowId,
+        origin_window_id: WindowId,
         server_action: ServerAction,
     ) -> Result<(), RunnerError> {
         match server_action {
@@ -952,8 +967,34 @@ impl ServerRunner {
                 client.exit(context::current()).await.context(ExitRpcSnafu { window_id })?;
                 self.windows.remove(&window_id);
             }
+            ServerAction::WriteTerminal(bytes) => {
+                self.write_terminal(origin_window_id, bytes).await;
+            }
         }
         Ok(())
+    }
+
+    /// Forward `bytes` to the terminal owned by `origin_window_id`'s client.
+    ///
+    /// Deliberately infallible: a terminal write is a side effect on top of whatever the user
+    /// actually asked for, and failing the surrounding action because it did not land would be
+    /// worse than dropping it. Terminals do not acknowledge these sequences either, so even
+    /// success here only means the bytes left the process.
+    async fn write_terminal(&mut self, origin_window_id: WindowId, bytes: Vec<u8>) {
+        let Some(window_state) = self.windows.get(&origin_window_id) else {
+            tracing::warn!(
+                window_id = origin_window_id,
+                "Terminal write addressed to a window that no longer exists"
+            );
+            return;
+        };
+
+        if let Err(err) = window_state.client.write_terminal(context::current(), bytes).await {
+            tracing::error!(
+                window_id = origin_window_id,
+                "Failed to send a terminal write to the client: {err}"
+            );
+        }
     }
 }
 

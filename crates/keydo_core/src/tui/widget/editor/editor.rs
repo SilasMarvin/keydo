@@ -14,6 +14,7 @@ use crate::runtime::GlobalRuntime;
 use crate::selection::Selection;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
+use crate::transaction::Transaction;
 use crate::tui::widget::CurrentWidgetRenderContext;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::RenderContext;
@@ -106,6 +107,26 @@ impl Editor {
         self.document.set_selection(selection);
     }
 
+    pub fn apply_change(
+        &mut self,
+        txn: Transaction,
+        coalesce_with_history: bool,
+        runtime: &GlobalRuntime,
+    ) -> bool {
+        let prepared = {
+            let guard = self.document.buffer.read();
+            let view = EditorView {
+                rope: &guard.rope,
+                selection: self.document.selection(),
+                line_ending: guard.line_ending,
+                revision: guard.history.current_revision(),
+                epoch: guard.history.mutation_epoch(),
+            };
+            view.prepare(txn, coalesce_with_history)
+        };
+        self.apply_prepared_edit(&prepared, runtime)
+    }
+
     /// Apply a text edit that was planned against a specific buffer revision.
     /// Returns `false` when the transaction is empty, the buffer's revision has
     /// since advanced (the edit is stale), or applying the transaction fails
@@ -149,6 +170,8 @@ impl Editor {
         let current_revision = outcome.new_revision;
         let current_epoch = buffer.history.mutation_epoch();
 
+        buffer.record_edit(txn.changes().clone());
+
         match selection_history.entry(current_revision) {
             std::collections::hash_map::Entry::Occupied(mut entry) => {
                 entry.get_mut().redo = redo_selection.clone();
@@ -186,6 +209,7 @@ impl Editor {
         }
         // Advance history only after a successful apply.
         buffer.history.commit_undo();
+        buffer.record_edit(inversion.changes().clone());
         *coalesce_state = None;
         true
     }
@@ -207,6 +231,7 @@ impl Editor {
             return false;
         }
         buffer.history.commit_redo();
+        buffer.record_edit(txn.changes().clone());
         *coalesce_state = None;
         true
     }
@@ -287,7 +312,7 @@ impl Focusable for Editor {
         };
         let gutter_width = ctx.gutters().begin_frame(ctx, &width_ctx).total_width().min(area.width);
         let (_gutter_area, text_area) = split_gutter_area(area, gutter_width);
-        let position = self.document.cursor_position(text_area, ctx.config())?;
+        let position = self.document.cursor_position(text_area, ctx)?;
         let active = ctx.window().focused_widget();
         let style = self.movement.cursor_style(&active.mode);
 
@@ -779,5 +804,52 @@ mod tests {
 
         assert!(!applied);
         assert_eq!(editor.document.buffer.read().history.current_revision(), history_before);
+    }
+
+    fn drain_edits(editor: &Editor) -> Vec<crate::buffer::events::BufferEdit> {
+        editor.document.buffer.write().take_pending_edits()
+    }
+
+    #[test]
+    fn apply_records_edit_in_outbox_with_post_commit_version() {
+        let mut editor = editor_with("hello\n");
+        let before = editor.document.buffer.read().history.mutation_epoch();
+
+        let sel = editor.document.selection().clone();
+        let txn = insert_txn(&rope(&editor), &sel, "X");
+        assert!(apply(&mut editor, txn));
+
+        let edits = drain_edits(&editor);
+        assert_eq!(edits.len(), 1, "one applied transaction => one recorded edit");
+        assert!(edits[0].version > before, "version is the post-commit mutation_epoch");
+        assert!(!edits[0].changes.is_empty(), "the delta is carried, not just the id");
+        assert!(drain_edits(&editor).is_empty(), "draining empties the outbox");
+    }
+
+    #[test]
+    fn empty_transaction_records_no_edit() {
+        let mut editor = editor_with("hello");
+        let empty = Transaction::new(&rope(&editor));
+        assert!(!apply(&mut editor, empty));
+        assert!(drain_edits(&editor).is_empty(), "a no-op edit records nothing");
+    }
+
+    #[test]
+    fn undo_and_redo_each_record_an_edit_with_increasing_version() {
+        let mut editor = editor_with("hello\n");
+        let sel = editor.document.selection().clone();
+        let txn = insert_txn(&rope(&editor), &sel, "X");
+        assert!(apply(&mut editor, txn));
+        let apply_version = drain_edits(&editor)[0].version;
+
+        assert!(editor.undo(test_runtime()));
+        let undo_edits = drain_edits(&editor);
+        assert_eq!(undo_edits.len(), 1, "undo broadcasts its inversion as an edit");
+        assert!(undo_edits[0].version > apply_version, "epoch is monotonic across undo");
+
+        assert!(editor.redo(test_runtime()));
+        let redo_edits = drain_edits(&editor);
+        assert_eq!(redo_edits.len(), 1, "redo broadcasts the reapplied change");
+        assert!(redo_edits[0].version > undo_edits[0].version, "epoch is monotonic across redo");
     }
 }

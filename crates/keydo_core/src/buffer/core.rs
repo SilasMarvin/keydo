@@ -96,6 +96,8 @@ pub struct Buffer {
     pub tags: AHashSet<&'static str>,
     pub history: History,
     extensions: Extensions,
+    /// Edits applied since the last drain, awaiting broadcast as `EditedBuffer` events.
+    pending_edits: Vec<super::events::BufferEdit>,
 }
 
 impl Extensible for Buffer {
@@ -138,6 +140,7 @@ pub struct FileSource {
 pub struct MemorySource {
     name: String,
     rope: Rope,
+    language: Option<Language>,
 }
 
 pub struct BufferBuilder<'a, S> {
@@ -177,7 +180,7 @@ impl<'a> BufferBuilder<'a, UnsetSource> {
         BufferBuilder {
             loader: self.loader,
             tags: self.tags,
-            source: MemorySource { name: name.into(), rope },
+            source: MemorySource { name: name.into(), rope, language: None },
         }
     }
 
@@ -185,8 +188,15 @@ impl<'a> BufferBuilder<'a, UnsetSource> {
         BufferBuilder {
             loader: self.loader,
             tags: self.tags,
-            source: MemorySource { name: name.into(), rope: Rope::new() },
+            source: MemorySource { name: name.into(), rope: Rope::new(), language: None },
         }
+    }
+}
+
+impl<'a> BufferBuilder<'a, MemorySource> {
+    pub fn with_language(mut self, language: Language) -> Self {
+        self.source.language = Some(language);
+        self
     }
 }
 
@@ -282,6 +292,7 @@ impl<'a> BufferBuilder<'a, FileSource> {
             tags: self.tags,
             history: History::default(),
             extensions: Extensions::new(),
+            pending_edits: Vec::new(),
         })
     }
 }
@@ -293,7 +304,10 @@ impl<'a> BufferBuilder<'a, MemorySource> {
         let rope = self.source.rope;
         let line_ending = auto_detect_line_ending(&rope).unwrap_or(NATIVE_LINE_ENDING);
 
-        let language = self.loader.and_then(|loader| resolve_language(loader, &rope, None));
+        let language = self.loader.and_then(|loader| match self.source.language {
+            Some(language) => language_state(loader, &rope, language),
+            None => resolve_language(loader, &rope, None),
+        });
 
         let source = BufferSource::Memory { name };
 
@@ -310,6 +324,7 @@ impl<'a> BufferBuilder<'a, MemorySource> {
             tags: self.tags,
             history: History::default(),
             extensions: Extensions::new(),
+            pending_edits: Vec::new(),
         })
     }
 }
@@ -356,7 +371,23 @@ impl Buffer {
             tags: AHashSet::new(),
             history: History::default(),
             extensions: Extensions::new(),
+            pending_edits: Vec::new(),
         }
+    }
+
+    /// Queue an applied transaction's `changes` for broadcast. Call **after** the history
+    /// commit so `mutation_epoch` is the edit's version.
+    pub fn record_edit(&mut self, changes: crate::transaction::ChangeSet) {
+        self.pending_edits.push(super::events::BufferEdit {
+            buffer_id: self.id,
+            changes,
+            version: self.history.mutation_epoch(),
+        });
+    }
+
+    /// Drain and return the queued edits, oldest first.
+    pub fn take_pending_edits(&mut self) -> Vec<super::events::BufferEdit> {
+        std::mem::take(&mut self.pending_edits)
     }
 
     pub fn insert_tag(&mut self, tag: &'static str) {
@@ -427,6 +458,11 @@ fn resolve_language(loader: &Loader, rope: &Rope, path: Option<&Path>) -> Option
             .or_else(|| loader.language_for_shebang(rope.slice(..)))?,
         None => loader.language_for_shebang(rope.slice(..))?,
     };
+    language_state(loader, rope, language)
+}
+
+/// Build a [`LanguageState`] for an already-resolved language, parsing its syntax tree.
+fn language_state(loader: &Loader, rope: &Rope, language: Language) -> Option<LanguageState> {
     let syntax = match Syntax::new(rope.slice(..), language, loader) {
         Ok(syntax) => Some(syntax),
         Err(err) => {

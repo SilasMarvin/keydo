@@ -28,7 +28,8 @@ impl ServerSnapshot {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum ServerAction {
     CloseWindow { id: WindowId },
+    WriteTerminal(Vec<u8>),
 }

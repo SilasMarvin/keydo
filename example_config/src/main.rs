@@ -6,6 +6,9 @@ use keydo::Error;
 use keydo::Keydo;
 use keydo::LoggingConfig;
 use keydo_buffer_search::BufferSearchPlugin;
+use keydo_clipboard::ClipboardPlugin;
+use keydo_clipboard::PasteFromClipboard;
+use keydo_clipboard::YankToClipboard;
 use keydo_command_palette::CommandPalettePlugin;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
@@ -24,9 +27,13 @@ use keydo_core::tui::widget::RenderContext;
 use keydo_core_actions::CloseWindowArgs;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_file_search::FileSearchPlugin;
+use keydo_git::BaseArgs;
 use keydo_git::GitPlugin;
+use keydo_git::OpenChangedFiles;
+use keydo_git::OpenHunks;
 use keydo_helix_movement::EditorInsert;
 use keydo_helix_movement::EditorNormal;
+use keydo_helix_movement::EditorSelect;
 use keydo_helix_movement::HelixMovementFactory;
 use keydo_helix_movement::HelixMovementPlugin;
 use keydo_line_numbers::LineNumberConfig;
@@ -46,14 +53,19 @@ use keydo_status_line::pending_keys_text;
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
+    build_editor()?.run().await
+}
+
+fn build_editor() -> Result<Keydo, Error> {
     //////////////////////////////////////////////////////////
     // Multiplexer Configuration
     //////////////////////////////////////////////////////////
     const ZELLIJ_FLOAT_ARGS: &[&str] = &[
-        "run", "-f", "-c", "--width", "90%", "--height", "90%", "--x", "5%", "--y", "5%", "--",
-        "bash", "-c", "{script}",
+        "run", "-f", "-c", "--width", "90%", "--height", "90%", "--x", "5%", "--y", "5%", "--name",
+        "keydo", "--", "bash", "-c", "{script}",
     ];
-    const ZELLIJ_NEW_WINDOW_ARGS: &[&str] = &["run", "-c", "--", "bash", "-c", "{script}"];
+    const ZELLIJ_NEW_WINDOW_ARGS: &[&str] =
+        &["run", "-c", "--name", "keydo", "--", "bash", "-c", "{script}"];
     let zellij_multiplexer = MultiplexerConfig::new(
         CommandTemplate { program: "zellij", args: ZELLIJ_FLOAT_ARGS },
         CommandTemplate { program: "zellij", args: ZELLIJ_NEW_WINDOW_ARGS },
@@ -82,6 +94,8 @@ async fn main() -> Result<(), Error> {
     // (open the search prompt) and `n`/`N` (next/prev match; extend in select
     // mode), so nothing is needed in the user keymap section below.
     builder.add_plugin(BufferSearchPlugin)?;
+
+    builder.add_plugin(ClipboardPlugin::new())?;
 
     builder.add_plugin(GitPlugin::new())?;
 
@@ -138,7 +152,8 @@ async fn main() -> Result<(), Error> {
 
     // Splash
     layer.bind::<Splash>().action::<keydo_file_search::OpenFileSearch>().keys("f");
-    layer.bind::<Splash>().action::<keydo_live_grep::OpenLiveGrep>().keys("g");
+    layer.bind::<Splash>().action::<keydo_live_grep::OpenLiveGrep>().keys("/");
+    layer.bind::<Splash>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
     layer
         .bind::<Splash>()
         .func(|ctx| {
@@ -180,15 +195,36 @@ async fn main() -> Result<(), Error> {
         })
         .keys("Leader e");
 
+    //////////////////////////////////////////////////////////
+    // Keymaps: Clipboard
+    //////////////////////////////////////////////////////////
+    layer.bind::<EditorNormal>().action::<YankToClipboard>().keys("Leader y");
+    layer.bind::<EditorNormal>().action::<PasteFromClipboard>().keys("Leader p");
+    layer.bind::<EditorSelect>().action::<YankToClipboard>().keys("Leader y");
+
     layer.bind::<EditorNormal>().action::<keydo_file_search::OpenFileSearch>().keys("Leader f");
-    layer.bind::<EditorNormal>().action::<keydo_live_grep::OpenLiveGrep>().keys("Leader g");
+    layer.bind::<EditorNormal>().action::<keydo_live_grep::OpenLiveGrep>().keys("Leader /");
     layer.bind::<EditorNormal>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
+
+    //////////////////////////////////////////////////////////
+    // Keymaps: Git
+    //////////////////////////////////////////////////////////
+    layer
+        .bind::<EditorNormal>()
+        .action_with_payload::<OpenChangedFiles, BaseArgs>(BaseArgs {
+            base: "branch:main".to_string(),
+        })
+        .keys("Leader g m s");
+    layer
+        .bind::<EditorNormal>()
+        .action_with_payload::<OpenHunks, BaseArgs>(BaseArgs { base: "branch:main".to_string() })
+        .keys("Leader g m h");
 
     // Movement bindings (hjkl, words, gotos, insert mode, ...) come from the
     // helix movement plugin's default layer; rebind any of them here to
     // override.
 
-    builder.build()?.run().await
+    builder.build()
 }
 
 //////////////////////////////////////////////////////////
@@ -301,4 +337,17 @@ fn fancy_status_line() -> StatusLinePlugin {
         .right(git_block)
         .right(position_block)
         .right(percent_block)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Registration smoke test: builds the full plugin set and compiles keymaps. Catches
+    /// runtime-only failures — duplicate action IDs, a plugin action with no loaded owner,
+    /// a malformed key binding — that `cargo check` cannot.
+    #[test]
+    fn editor_builds_with_all_plugins() {
+        build_editor().expect("all plugins register and keymaps compile without conflict");
+    }
 }

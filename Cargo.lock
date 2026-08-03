@@ -1528,6 +1528,7 @@ dependencies = [
  "inventory",
  "keydo_loader",
  "keydo_stdx",
+ "libc",
  "memchr",
  "nonempty",
  "parking_lot",

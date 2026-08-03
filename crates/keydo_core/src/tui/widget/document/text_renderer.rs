@@ -116,13 +116,13 @@ impl<'a> TextRenderer<'a> {
         mut row: u16,
         col: u16,
     ) -> bool {
-        if (row as usize) < self.offset.row
-            || row >= self.viewport.height
-            || col >= self.viewport.width
-        {
+        if (row as usize) < self.offset.row || col >= self.viewport.width {
             return false;
         }
         row -= self.offset.row as u16;
+        if row >= self.viewport.height {
+            return false;
+        }
         // TODO is it correct to apply the whitspace style to all unicode white spaces?
         if grapheme.is_whitespace() {
             style = style.patch(self.whitespace_style);
@@ -140,6 +140,20 @@ impl<'a> TextRenderer<'a> {
 
         self.surface.set_string(self.viewport.x + col, self.viewport.y + row, grapheme, style);
         true
+    }
+
+    /// Paints `style` across the full width of a visual `row` (block-relative). `set_style`
+    /// patches each cell, so glyphs drawn after keep their own fg over this background.
+    pub fn fill_line_background(&mut self, mut row: u16, style: Style) {
+        if (row as usize) < self.offset.row {
+            return;
+        }
+        row -= self.offset.row as u16;
+        if row >= self.viewport.height {
+            return;
+        }
+        let area = Rect::new(self.viewport.x, self.viewport.y + row, self.viewport.width, 1);
+        self.surface.set_style(area, style);
     }
 
     /// Draws a single `grapheme` at the current render position with a specified `style`.

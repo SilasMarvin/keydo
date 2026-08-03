@@ -1,4 +1,5 @@
 use std::io::Stdout;
+use std::io::Write;
 use std::io::{self};
 use std::path::Path;
 use std::path::PathBuf;
@@ -7,8 +8,10 @@ use std::time::Duration;
 use crossterm::cursor::MoveTo;
 use crossterm::cursor::SetCursorStyle;
 use crossterm::cursor::Show;
+use crossterm::event::Event;
 use crossterm::event::read;
 use crossterm::execute;
+use crossterm::style::Print;
 use futures::StreamExt;
 use keydo_core::action::ActionRequest;
 use keydo_core::tui::widget::cursor::CursorStyle as CoreCursorStyle;
@@ -94,6 +97,9 @@ pub enum RunError {
 enum ClientPush {
     Render(RenderResult),
     Exit,
+    /// Raw bytes to write to this client's terminal. See
+    /// [`KeydoClient::write_terminal`].
+    Terminal(Vec<u8>),
 }
 
 enum InputMsg {
@@ -120,6 +126,24 @@ impl KeydoClient for ClientCallback {
     async fn exit(self, _: context::Context) {
         let _ = self.push_tx.send(ClientPush::Exit).await;
     }
+
+    async fn write_terminal(self, _: context::Context, bytes: Vec<u8>) {
+        let _ = self.push_tx.send(ClientPush::Terminal(bytes)).await;
+    }
+}
+
+/// Write server-supplied bytes to this client's terminal.
+///
+/// Closes any open synchronized update first. [`draw`] has early returns that leave one open, and
+/// a terminal honouring DEC 2026 would buffer an escape until the block ends instead of acting on
+/// it.
+fn write_terminal(state: &mut ClientRenderState, bytes: &[u8]) -> Result<(), RunError> {
+    end_sync(state)?;
+
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_all(bytes).context(DrawTerminalSnafu)?;
+    stdout.flush().context(DrawTerminalSnafu)?;
+    Ok(())
 }
 
 fn draw(
@@ -159,6 +183,19 @@ fn draw(
         return Ok(());
     };
 
+    // Skip painting a frame the server laid out for a different terminal size.
+    let size = terminal.size().context(DrawTerminalSnafu)?;
+    if buffer.area.width != size.width || buffer.area.height != size.height {
+        tracing::debug!(
+            "Skipping render: buffer {}x{} does not match terminal {}x{}",
+            buffer.area.width,
+            buffer.area.height,
+            size.width,
+            size.height
+        );
+        return Ok(());
+    }
+
     terminal
         .draw(|frame| {
             frame.buffer_mut().merge(buffer);
@@ -166,6 +203,54 @@ fn draw(
         .context(DrawTerminalSnafu)?;
 
     apply_cursor(&cursor)?;
+    state.cursor = cursor;
+    end_sync(state)?;
+
+    Ok(())
+}
+
+/// Terminal synchronized output (DEC 2026). A multiplexer that honours it will not composite
+/// a half-updated pane: everything between begin and end is presented as one frame.
+fn begin_sync(state: &mut ClientRenderState) -> Result<(), RunError> {
+    if !state.sync_open {
+        execute!(std::io::stdout(), Print("\x1b[?2026h")).context(DrawTerminalSnafu)?;
+        state.sync_open = true;
+    }
+    Ok(())
+}
+
+fn end_sync(state: &mut ClientRenderState) -> Result<(), RunError> {
+    if state.sync_open {
+        execute!(std::io::stdout(), Print("\x1b[?2026l")).context(DrawTerminalSnafu)?;
+        state.sync_open = false;
+    }
+    Ok(())
+}
+
+/// Repaint the last frame we were given, unconditionally.
+fn repaint(
+    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    state: &ClientRenderState,
+) -> Result<(), RunError> {
+    terminal.clear().context(DrawTerminalSnafu)?;
+
+    let Some(buffer) = state.buffer.as_ref() else {
+        return Ok(());
+    };
+
+    // Never paint a frame laid out for a different size.
+    let size = terminal.size().context(DrawTerminalSnafu)?;
+    if buffer.area.width != size.width || buffer.area.height != size.height {
+        return Ok(());
+    }
+
+    terminal
+        .draw(|frame| {
+            frame.buffer_mut().merge(buffer);
+        })
+        .context(DrawTerminalSnafu)?;
+
+    apply_cursor(&state.cursor)?;
 
     Ok(())
 }
@@ -399,18 +484,27 @@ pub async fn run(
 
     // TODO: This code flow here is awkaward -- having some weird initial render here? Let's see if
     // we can reorganize this
-    let mut render_state = ClientRenderState { buffer: None };
+    let mut render_state = ClientRenderState { buffer: None, cursor: None, sync_open: false };
 
-    match push_rx.recv().await {
-        Some(ClientPush::Render(render)) => {
-            draw(&mut terminal, &mut render_state, render)?;
-        }
-        Some(ClientPush::Exit) => return Ok(()),
-        None => {
-            return Err(RunError::Generic {
-                message: "Callback channel closed before initial render".to_string(),
-                source: None,
-            });
+    // Wait for the first frame specifically: a terminal write can arrive before it (a plugin
+    // yanking during setup), and consuming it here as "the initial render" would leave the client
+    // running with nothing painted.
+    loop {
+        match push_rx.recv().await {
+            Some(ClientPush::Render(render)) => {
+                draw(&mut terminal, &mut render_state, render)?;
+                break;
+            }
+            Some(ClientPush::Terminal(bytes)) => {
+                write_terminal(&mut render_state, &bytes)?;
+            }
+            Some(ClientPush::Exit) => return Ok(()),
+            None => {
+                return Err(RunError::Generic {
+                    message: "Callback channel closed before initial render".to_string(),
+                    source: None,
+                });
+            }
         }
     }
 
@@ -444,18 +538,19 @@ pub async fn run(
     });
 
     loop {
+        // Biased, input first: a pending `Resize` must reach the server before we paint
+        // anything queued behind it, so the next frame we draw is laid out for the size the
+        // terminal actually has.
         tokio::select! {
-            Some(push) = push_rx.recv() => {
-                match push {
-                    ClientPush::Render(render) => {
-                        draw(&mut terminal, &mut render_state, render)?;
-                    }
-                    ClientPush::Exit => break,
-                }
-            }
+            biased;
+
             Some(msg) = input_rx.recv() => {
                 match msg {
                     InputMsg::Event(event) => {
+                       if matches!(event, Event::Resize(..)) {
+                            begin_sync(&mut render_state)?;
+                            repaint(&mut terminal, &render_state)?;
+                        }
                         let res = client
                             .handle_event(context::current(), ClientEvent::Term(event))
                             .await
@@ -470,6 +565,17 @@ pub async fn run(
                     }
                 }
             }
+            Some(push) = push_rx.recv() => {
+                match push {
+                    ClientPush::Render(render) => {
+                        draw(&mut terminal, &mut render_state, render)?;
+                    }
+                    ClientPush::Terminal(bytes) => {
+                        write_terminal(&mut render_state, &bytes)?;
+                    }
+                    ClientPush::Exit => break,
+                }
+            }
         }
     }
 
@@ -477,4 +583,6 @@ pub async fn run(
 }
 struct ClientRenderState {
     buffer: Option<ratatui::buffer::Buffer>,
+    cursor: Option<keydo_core::window::CursorRenderInfo>,
+    sync_open: bool,
 }

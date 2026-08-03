@@ -81,11 +81,8 @@ pub struct Loader {
 }
 impl Loader {
     /// Creates a new loader that can load themes from multiple directories.
-    ///
-    /// The provided directories should be ordered from highest to lowest priority.
-    /// The directories will have their "themes" subdirectory searched.
     pub fn new(dirs: &[PathBuf]) -> Self {
-        Self { theme_dirs: dirs.iter().map(|p| p.join("themes")).collect() }
+        Self { theme_dirs: dirs.to_vec() }
     }
 
     /// Loads a theme searching directories in priority order.

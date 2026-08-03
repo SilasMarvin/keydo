@@ -71,4 +71,5 @@ pub trait KeydoServer {
 pub trait KeydoClient {
     async fn render(render: RenderResult);
     async fn exit();
+    async fn write_terminal(bytes: Vec<u8>);
 }
