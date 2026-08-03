@@ -454,30 +454,30 @@ pub async fn run(
     let (terminal_width, terminal_height) =
         crossterm::terminal::size().whatever_context("Error reading terminal size")?;
 
-    let window_id = match client
+    let mut starting_action_requests = Vec::new();
+    for file_args in files.into_iter().flatten() {
+        starting_action_requests.push(
+            ActionRequest::typed_plugin::<OpenFile, _>(file_args)
+                .whatever_context("Failed to construct open file action request")?,
+        );
+    }
+    if let Some(action) = action {
+        starting_action_requests.push(ActionRequest::command_line(action));
+    }
+    match client
         .init(
             context::current(),
             terminal_width,
             terminal_height,
             callback_socket,
             origin_window_id,
+            starting_action_requests,
         )
         .await
         .context(RpcSnafu)?
     {
-        ServerResponse::Ok(window_id) => window_id,
+        ServerResponse::Ok(_window_id) => {}
         ServerResponse::Err(e) => {
-            return Err(RunError::Generic { message: e, source: None });
-        }
-    };
-
-    if let Some(action) = action {
-        let request = ActionRequest::command_line(action);
-        if let ServerResponse::Err(e) = client
-            .dispatch_action(context::current(), window_id, request)
-            .await
-            .context(RpcSnafu)?
-        {
             return Err(RunError::Generic { message: e, source: None });
         }
     }
@@ -504,20 +504,6 @@ pub async fn run(
                     message: "Callback channel closed before initial render".to_string(),
                     source: None,
                 });
-            }
-        }
-    }
-
-    if let Some(files) = files {
-        for file_args in files {
-            let request = ActionRequest::typed_plugin::<OpenFile, _>(file_args)
-                .whatever_context("Failed to construct open file action request")?;
-            if let ServerResponse::Err(e) = client
-                .dispatch_action(context::current(), window_id, request)
-                .await
-                .context(RpcSnafu)?
-            {
-                return Err(RunError::Generic { message: e, source: None });
             }
         }
     }
