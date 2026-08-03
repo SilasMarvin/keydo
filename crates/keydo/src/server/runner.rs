@@ -1,4 +1,4 @@
-use std::any::TypeId;
+uss std::any::TypeId;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -241,10 +241,6 @@ pub struct WindowState {
 }
 
 pub struct ServerRunner {
-    /// The shared global handles. Grouped into one field so `&self.env` and
-    /// `&mut self.windows` are disjoint borrows — every dispatch path needs both
-    /// at once, and a `&self` helper that reached for the handles would borrow
-    /// the whole runner and collide with the `&mut Window`.
     env: RuntimeEnv,
     plugins: keydo_core::plugin::PluginRegistry,
     windows: AHashMap<WindowId, WindowState>,

@@ -1,4 +1,4 @@
-use std::any::TypeId;
+Use std::any::TypeId;
 use std::marker::PhantomData;
 
 use snafu::location;
@@ -55,9 +55,6 @@ fn boxed_reach<W: 'static>(f: impl FnOnce(&mut W) + Send + 'static) -> ReachFn {
 /// Read-only view over a window for a render or execution context. Pairs the
 /// live `&Window` — with the in-flight widget detached, so the widget-scan
 /// methods never alias its `&mut` — with the frame's pending-key snapshot.
-///
-/// This is the single window read surface. [`WindowContext`] wraps it and adds
-/// the deferred-write queue; the render path exposes it directly.
 pub struct WindowView<'a> {
     window: &'a Window,
     pending_keys: &'a PendingKeysSnapshot,
@@ -169,12 +166,6 @@ pub struct WindowContext<'a> {
 /// Every read on [`WindowView`] is available on a [`WindowContext`] directly.
 /// `Deref` rather than a wall of forwarding methods: the context *is* the view
 /// plus a write queue.
-///
-/// The two method sets have no names in common, which is what keeps the deref
-/// honest. Note that receiver mutability does *not* protect this — an inherent
-/// `WindowContext` method shadows a `WindowView` method of the same name
-/// silently, whether it takes `&self` or `&mut self`. Adding a write here that
-/// collides with a read name would quietly capture calls meant for the view.
 impl<'a> std::ops::Deref for WindowContext<'a> {
     type Target = WindowView<'a>;
 
