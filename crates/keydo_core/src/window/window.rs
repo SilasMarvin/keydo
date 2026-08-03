@@ -193,14 +193,41 @@ impl ActiveWidget {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+/// Impls are hand-written for the same reason as [`FocusHandle`]'s: a derive
+/// would bound them on `T`, which widgets do not satisfy.
 pub struct ActiveHandle<T: Focusable> {
     pub handle: FocusHandle<T>,
     pub mode: ModeId,
 }
 
-/// Event listeners by event type, each entry carrying the widget that registered
-/// it and the listener's own type id (used to unregister a specific one).
+impl<T: Focusable> Clone for ActiveHandle<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: Focusable> Copy for ActiveHandle<T> {}
+
+impl<T: Focusable> std::fmt::Debug for ActiveHandle<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActiveHandle")
+            .field("handle", &self.handle)
+            .field("mode", &self.mode)
+            .finish()
+    }
+}
+
+impl<T: Focusable> PartialEq for ActiveHandle<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.handle == other.handle && self.mode == other.mode
+    }
+}
+
+impl<T: Focusable> Eq for ActiveHandle<T> {}
+
+/// Listeners by event type. Each entry is the registering widget's id, that
+/// widget's type, and the listener. Unregistering matches on the id alone, so it
+/// drops every listener a widget registered for the event type.
 type EventListeners = AHashMap<TypeId, Vec<(WidgetId, TypeId, Box<dyn RunnableEventListener>)>>;
 
 pub struct Window {
@@ -756,18 +783,12 @@ impl Window {
     /// The main widget's identity. Falls back to the detach record when the main
     /// widget is the one currently in flight, so this stays answerable while its
     /// slot is empty.
+    ///
+    /// Panics if neither answers. The main widget is always focusable, so a
+    /// detach always records an identity; there is no honest fallback value.
     pub fn main_widget_info(&self) -> ActiveWidget {
-        // A detach is the only thing that empties the main slot, and the main
-        // widget is always focusable, so a detach always leaves an identity in
-        // the record.
-        //
-        // Panicking rather than limping is deliberate. There is no honest
-        // fallback.
-        self.active_widget_optional(self.main_widget.0).expect(
-            "main widget slot is empty and the detach record does not name it: \
-             the single-detach invariant has been broken, most likely by a detach \
-             nested inside another (see window/detach.rs)",
-        )
+        self.active_widget_optional(self.main_widget.0)
+            .expect("main widget slot empty and unrecorded: single-detach invariant broken")
     }
 
     pub fn focused_widget(&self) -> ActiveWidget {
@@ -1002,7 +1023,8 @@ impl Window {
         Ok(())
     }
 
-    /// Resolve which focus target should receive `input`.
+    /// Resolve which focus target should receive `input`. A mouse-down moves
+    /// focus to the widget under the cursor before returning it.
     fn input_target(&mut self, input: &TerminalInput) -> Option<FocusId> {
         match input {
             TerminalInput::Key(_) | TerminalInput::Paste(_) => Some(self.focus_current()),

@@ -63,9 +63,8 @@ pub struct ExecutionContextInner<'a> {
     /// The frame's pending-key snapshot — runtime input, not window state, so it
     /// is carried alongside rather than read off `window`.
     pending_keys: &'a PendingKeysSnapshot,
-    /// Live window borrow powering the `window()` reads. The widget currently
-    /// executing is detached from it, so those reads never alias the `&mut`
-    /// widget.
+    /// Live window borrow powering the `window()` reads. Contexts built for a
+    /// widget have that widget detached, so those reads never alias its `&mut`.
     window: &'a Window,
     /// Deferred-write queue. Handlers push [`WindowOp`]s here via `window()`;
     /// [`Self::into_ops`] hands them back to the caller to apply.
@@ -114,6 +113,12 @@ impl<'a> ExecutionContextFactory<'a> {
         }
     }
 
+    /// Run `run` against the whole window — nothing detached — returning its
+    /// result and the ops it queued.
+    ///
+    /// Ops are returned rather than applied so a caller running several handlers
+    /// can apply once at the end, and so each caller decides whether a failing
+    /// handler's ops still apply.
     pub fn with_window<R>(
         &self,
         window: &mut Window,
@@ -149,6 +154,7 @@ impl<'a> ExecutionContextFactory<'a> {
         let (result, ops) = self.with_widget(window, widget_id, workspace, |taken, ctx| {
             taken.as_focus_mut().map(|widget| run(widget, ctx))
         })?;
+        // `ops` is empty on the render-only path: `run` never ran.
         Some((result?, ops))
     }
 

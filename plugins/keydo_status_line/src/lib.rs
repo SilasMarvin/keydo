@@ -65,6 +65,7 @@ impl From<Line<'static>> for Segment {
 // segment fns (`mode`, `file_name`, ...) are the unstyled defaults.
 
 /// Where an editor's cursor is, and how far through the document that puts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CursorReadout {
     /// 1-based cursor row.
     pub row: usize,

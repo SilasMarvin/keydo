@@ -3,6 +3,10 @@
 //! A handle is an id plus a phantom widget type. The type is what lets
 //! `WindowContext::with_focus` and the `WindowView` reads hand back a `&W`
 //! without the caller downcasting; the id is the whole of the identity.
+//!
+//! Do not replace the impls below with a derive. A derive bounds each impl on
+//! `T`, which the `PhantomData` then requires; widgets are not `Copy`, `Eq` or
+//! `Hash`, so the handles would silently stop being any of those.
 
 use std::any::TypeId;
 use std::hash::Hash;

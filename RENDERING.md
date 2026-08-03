@@ -48,22 +48,21 @@ Guarantees, and where they are enforced:
 
 - **Exactly one widget is detached at a time.** `Window::with_detached` is the only way to detach;
   `take_widget` / `restore_widget` are private to `detach.rs` so the pair cannot be split across
-  call sites. This is enforced by the borrow checker, not by discipline: `with_detached` hands its
-  closure a `&Window`, so no `&mut Window` exists inside a detach to start a second one with. The
-  `debug_assert!` in `take_widget` is a backstop for anyone who changes that.
-- **Identity reads that can run inside a handler resolve through `Window::active_widget_optional`**,
-  which consults the detach record before the store. A read that goes straight to the store will
-  silently miss the detached widget and answer with the wrong one. A handful of store-direct reads
-  do remain (`push_mode_for`, `set_mode_for`, `remove_widget`); they are safe only because
-  `apply_window_ops` runs after the handler returns, when nothing is detached. Nothing enforces
-  that — if what you are adding can run inside a handler, it belongs in the funnel.
+  call sites. This is enforced by the borrow checker: `with_detached` hands its closure a `&Window`,
+  so no `&mut Window` exists inside a detach to start a second one with. `take_widget` asserts it
+  anyway, since a second detach would leave a slot no read can resolve.
+- **Identity reads resolve through `Window::active_widget_optional`**, which consults the detach
+  record before the store. A read that goes straight to the store misses the detached widget and
+  answers with the wrong one. Store-direct reads are safe when they take `&mut Window`, which a
+  detach excludes; `Window::compute_cursor` takes `&self` and is safe only by running after the
+  render pass.
 - The `Option` on the store slots (`docked_widgets`, `floating_widgets`, `main_widget`) exists only
   to make the hole representable. It is `pub(super)`; everything outside `window/` goes through
   `WindowView`.
 
 Failure behavior: a handle to a removed widget reads as `None` (quiet, ordinary lifecycle); a handle
 whose widget changed type logs an error and reads as `None`; a restore that does not match the
-detach record logs an error and still clears the record.
+detach record logs an error and leaves the record in place.
 
 ### 0.2) Render order, and what it means for cross-widget reads
 
@@ -75,8 +74,9 @@ floating widgets (by z-index).
 A docked widget therefore renders **before** the main widget. That matters when a decorator reads
 the editor:
 
-- **Cursor and selection state is current.** It is updated by the action that ran before this frame,
-  not during render.
+- **Cursor and selection state is current**, having been updated by the action that ran before this
+  frame. The one exception is `Document::render_with_context`, which opens with `clamp_selection()` —
+  so on a frame where the buffer shrank, a docked widget reads the pre-clamp selection.
 - **Viewport state is one frame stale.** `DocumentState::view_position` and `last_area` are computed
   inside `Document::render_with_context` (section 2), which has not run yet when a docked widget
   renders.

@@ -62,6 +62,7 @@ pub struct LinePos {
 
 /// A consistent snapshot of the cursor's place in the document: both fields are
 /// read from the same revision of the rope. See [`Document::cursor_location`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CursorLocation {
     /// The primary cursor's 0-based `(row, col)`.
     pub coords: Position,

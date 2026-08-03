@@ -8,19 +8,14 @@
 //! borrow sound, the in-flight widget is *detached* — lifted out of its store
 //! slot, leaving `None` behind — so the `&Window` scans cannot reach it.
 //!
-//! Detaching also records the widget in [`Window::detached`], so reads that
-//! would otherwise miss the emptied slot can answer from the record instead.
-//! Every identity read *that can run while a widget is detached* goes through
-//! `Window::active_widget_optional`, which consults the record first — so those
-//! callers don't each have to know the hole exists. That keeps the hole invisible
-//! above `Window`: nothing downstream carries a "who is detached" token.
+//! Detaching also records the widget in [`Window::detached`]. Identity reads go
+//! through `Window::active_widget_optional`, which consults the record before the
+//! store, so they still answer while the slot is empty.
 //!
-//! The store-direct identity reads that remain (`push_mode_for`, `set_mode_for`,
-//! `remove_widget`) are reachable only from `apply_window_ops`, which the runtime
-//! drains *after* the handler returns and the widget is back. Nothing enforces
-//! that split — `Window::get_focus_entry` is public and sits right next to the
-//! funnel — so a new identity read has to make the same judgement by hand: if it
-//! can run inside a handler, it belongs in `active_widget_optional`.
+//! Store-direct identity reads are safe when they take `&mut Window`, since a
+//! detach borrows the window for its whole duration. `Window::compute_cursor` is
+//! the exception: it takes `&self`, and is safe only because it runs after the
+//! render pass, with nothing detached.
 
 use std::any::Any;
 use std::any::TypeId;
@@ -140,9 +135,9 @@ impl TakenWidget {
         DetachedWidget { widget_id, active }
     }
 
-    /// Rebuild the per-widget render context for this detached widget. Derived
-    /// from the widget itself (not `main_widget_info`, which would observe the
-    /// `None` slot while this is out).
+    /// The per-widget render context for this detached widget, built from the
+    /// widget itself so it describes whichever slot is out — docked, floating or
+    /// main.
     pub(crate) fn render_context(&self, id: WidgetId) -> CurrentWidgetRenderContext {
         match self.current_mode() {
             None => CurrentWidgetRenderContext::new(CurrentWidget::Render(WidgetRenderInfo::new(
@@ -182,8 +177,11 @@ impl Window {
 
     /// Detach the widget with `widget_id` from its store slot, leaving the slot
     /// `None` and recording the widget in [`Window::detached`].
+    ///
+    /// Asserts rather than `debug_assert`s: a second detach overwrites the record,
+    /// and the first restore then clears it, leaving a slot no read can resolve.
     fn take_widget(&mut self, widget_id: WidgetId) -> Option<TakenWidget> {
-        debug_assert!(
+        assert!(
             self.detached.is_none(),
             "nested detach: the detach record holds one widget at a time"
         );
@@ -214,19 +212,17 @@ impl Window {
     /// Put a [`TakenWidget`] back into the slot it came from and clear the
     /// detach record.
     ///
-    /// The slot can only be gone if the widget was removed mid-detach, which no
-    /// path does today: removals arrive as [`crate::window::WindowOp`]s and are
-    /// applied after the handler returns. If that ever changes, the widget is
-    /// dropped here — so say so loudly rather than losing it silently.
+    /// The record is cleared only when it names the widget coming back, so a
+    /// mismatch leaves the recorded widget resolvable rather than un-recording a
+    /// detach that is still out.
     ///
-    /// The record is always cleared; a mismatch is only logged. A record naming
-    /// a widget other than the one coming back would mean an identity read could
-    /// answer from a widget that is already restored, and that is worth a loud
-    /// line even though clearing is the right move either way.
+    /// A missing slot means the widget was removed mid-detach. No path does that
+    /// today — removals arrive as [`crate::window::WindowOp`]s, applied after the
+    /// handler returns — and the widget is dropped here if one ever does.
     fn restore_widget(&mut self, taken: TakenWidget) {
         let restoring = taken.widget_id();
-        match self.detached.take() {
-            Some(record) if record.widget_id == restoring => {}
+        match &self.detached {
+            Some(record) if record.widget_id == restoring => self.detached = None,
             Some(record) => tracing::error!(
                 restoring,
                 recorded = record.widget_id,

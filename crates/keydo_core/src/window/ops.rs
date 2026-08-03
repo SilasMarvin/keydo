@@ -137,6 +137,11 @@ impl<'a> WindowView<'a> {
         self.pending_keys
     }
 
+    /// The window's `(width, height)` in cells.
+    pub fn window_size(&self) -> (u16, u16) {
+        (self.window.width, self.window.height)
+    }
+
     /// The window's focused widget — follows overlays (a floating picker, say).
     /// Correct even when the focused widget is the one currently detached; see
     /// [`Window::focused_widget`].
