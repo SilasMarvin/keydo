@@ -1,5 +1,4 @@
 use std::any::TypeId;
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 use ahash::AHashMap;
@@ -27,8 +26,8 @@ use crate::buffer::events::UnfocusedBuffer;
 use crate::buffer::store::BufferHandle;
 use crate::buffer::store::BufferStore;
 use crate::config::GlobalConfig;
-use crate::context::ExecutionContext;
-use crate::context::ExecutionContextInner;
+use crate::context::ExecutionContextFactory;
+use crate::context::RuntimeEnv;
 use crate::dispatch::DispatchBus;
 use crate::dispatch::DispatchMessage;
 use crate::dispatch::DispatchSink;
@@ -38,13 +37,8 @@ use crate::extensions::Extensible;
 use crate::extensions::Extensions;
 use crate::mode::ModeId;
 use crate::mode::mode_registry;
-use crate::runtime::GlobalRuntime;
-use crate::server::ServerSnapshot;
-use crate::term::InputResult;
 use crate::term::TerminalEvent;
 use crate::term::TerminalInput;
-use crate::tui::widget::CurrentWidget;
-use crate::tui::widget::CurrentWidgetRenderContext;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::DockedEntry;
 use crate::tui::widget::DockedWidget;
@@ -55,12 +49,14 @@ use crate::tui::widget::FocusEntryMut;
 use crate::tui::widget::FocusEntryRef;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::RenderContext;
+use crate::tui::widget::RenderEnv;
 use crate::tui::widget::WidgetId;
-use crate::tui::widget::WidgetRenderInfo;
 use crate::tui::widget::editor::Editor;
 use crate::window::CursorRenderInfo;
+use crate::window::FocusHandle;
 use crate::window::PrimaryCursor;
 use crate::window::WindowOp;
+use crate::window::detach::DetachedWidget;
 use crate::window::listener::EventListenerError;
 use crate::window::listener::RunnableEventListener;
 use crate::workspace::WorkspaceSnapshot;
@@ -175,69 +171,14 @@ impl KeydoEvent for WindowOpened {
     type Payload = WindowId;
 }
 
-#[derive(Debug, PartialEq, Eq, Hash)]
-pub struct RenderHandle<T: crate::tui::widget::Renderable> {
-    id: WidgetId,
-    _marker: PhantomData<T>,
-}
-
-// See: https://users.rust-lang.org/t/how-to-copy-phantomdata-of-un-clone-able-types/82229
-impl<T: crate::tui::widget::Renderable> Clone for RenderHandle<T> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<T: crate::tui::widget::Renderable> Copy for RenderHandle<T> {}
-
-impl<T: crate::tui::widget::Renderable> RenderHandle<T> {
-    pub fn new(id: WidgetId) -> Self {
-        Self { id, _marker: PhantomData }
-    }
-
-    pub fn id(&self) -> WidgetId {
-        self.id
-    }
-
-    pub fn widget_type_id(&self) -> TypeId {
-        TypeId::of::<T>()
-    }
-}
-
-#[derive(Debug, PartialEq, Eq, Hash)]
-pub struct FocusHandle<T: Focusable> {
-    id: FocusId,
-    _marker: PhantomData<T>,
-}
-
-impl<T: Focusable> Clone for FocusHandle<T> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<T: Focusable> Copy for FocusHandle<T> {}
-
-impl<T: Focusable> FocusHandle<T> {
-    pub(crate) fn new(id: FocusId) -> Self {
-        Self { id, _marker: PhantomData }
-    }
-
-    pub fn id(&self) -> FocusId {
-        self.id
-    }
-
-    pub fn widget_type_id(&self) -> TypeId {
-        TypeId::of::<T>()
-    }
-}
-
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ActiveWidget {
     pub id: FocusId,
     pub widget_type: TypeId,
     pub mode: ModeId,
 }
+
+const EMPTY_SLOT_AT_INSERT: &str = "widget slot empty while inserting a widget";
 
 impl ActiveWidget {
     pub fn new(id: FocusId, widget_type: TypeId, mode: ModeId) -> Self {
@@ -252,12 +193,41 @@ impl ActiveWidget {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+/// Impls are hand-written for the same reason as [`FocusHandle`]'s: a derive
+/// would bound them on `T`, which widgets do not satisfy.
 pub struct ActiveHandle<T: Focusable> {
     pub handle: FocusHandle<T>,
     pub mode: ModeId,
 }
 
+impl<T: Focusable> Clone for ActiveHandle<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: Focusable> Copy for ActiveHandle<T> {}
+
+impl<T: Focusable> std::fmt::Debug for ActiveHandle<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActiveHandle")
+            .field("handle", &self.handle)
+            .field("mode", &self.mode)
+            .finish()
+    }
+}
+
+impl<T: Focusable> PartialEq for ActiveHandle<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.handle == other.handle && self.mode == other.mode
+    }
+}
+
+impl<T: Focusable> Eq for ActiveHandle<T> {}
+
+/// Listeners by event type. Each entry is the registering widget's id, that
+/// widget's type, and the listener. Unregistering matches on the id alone, so it
+/// drops every listener a widget registered for the event type.
 type EventListeners = AHashMap<TypeId, Vec<(WidgetId, TypeId, Box<dyn RunnableEventListener>)>>;
 
 pub struct Window {
@@ -268,10 +238,18 @@ pub struct Window {
     // TODO: Remove active_buffer_id and only keep active_buffer_handle
     pub active_buffer_id: Option<BufferId>,
     active_buffer_handle: Option<BufferHandle>,
-    pub listeners: EventListeners,
-    pub docked_widgets: IndexMap<WidgetId, DockedWidget, RandomState>,
-    pub floating_widgets: IndexMap<WidgetId, FloatingWidget, RandomState>,
-    pub main_widget: (FocusId, FocusEntry),
+    listeners: EventListeners,
+    // Widget slots are `Some` except for the one widget currently being rendered
+    // or handling an event: that one is *detached* (lifted out, leaving `None`)
+    // for the duration of its own `&mut` call, so a `&Window` handed to the
+    // render/execution context can scan every *other* widget via
+    // `read_focus`/`iter_focus`/`main_ref` without aliasing it. See
+    // `window/detach.rs`.
+    pub(super) docked_widgets: IndexMap<WidgetId, Option<DockedWidget>, RandomState>,
+    pub(super) floating_widgets: IndexMap<WidgetId, Option<FloatingWidget>, RandomState>,
+    pub(super) main_widget: (FocusId, Option<FocusEntry>),
+    /// The currently-detached widget, or `None` when nothing is out.
+    pub(super) detached: Option<DetachedWidget>,
     focus_stack: NonEmpty<FocusId>,
     pub widget_rects: IndexMap<WidgetId, Rect, RandomState>,
     dispatch_sink: Arc<dyn DispatchSink>,
@@ -312,7 +290,8 @@ impl Window {
             listeners: AHashMap::default(),
             docked_widgets: IndexMap::default(),
             floating_widgets: IndexMap::default(),
-            main_widget: (focus_id, main_widget),
+            main_widget: (focus_id, Some(main_widget)),
+            detached: None,
             focus_stack: NonEmpty::new(focus_id),
             widget_rects: IndexMap::default(),
             dispatch_sink,
@@ -351,7 +330,8 @@ impl Window {
             listeners: AHashMap::default(),
             docked_widgets: IndexMap::default(),
             floating_widgets: IndexMap::default(),
-            main_widget: (focus_id, entry),
+            main_widget: (focus_id, Some(entry)),
+            detached: None,
             focus_stack: NonEmpty::new(focus_id),
             widget_rects: IndexMap::default(),
             dispatch_sink,
@@ -415,75 +395,102 @@ impl Window {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn dispatch_widget_event(
         &mut self,
         event: &Event,
-        buffers: &Arc<BufferStore>,
-        config: Arc<GlobalConfig>,
-        runtime: Arc<GlobalRuntime>,
+        env: &RuntimeEnv,
         dispatch: &DispatchBus,
-        actions: &crate::action::ActionRegistry,
-        server_snapshot: ServerSnapshot,
-        workspace_snapshot: WorkspaceSnapshot<'_>,
-        keymaps: Arc<crate::keymap::KeymapRegistry>,
-        globals: crate::extensions::GlobalExtensions,
+        workspace_snapshot: &WorkspaceSnapshot<'_>,
     ) -> Result<(), WindowEventDispatchError> {
-        // Raw input dispatch has no pending-key machinery in reach; the
-        // runner-built contexts carry the real state.
-        let state = crate::window::WindowState::capture(
-            self,
+        let factory = ExecutionContextFactory::new(
+            env,
+            dispatch,
             crate::keymap::PendingKeysSnapshot::default(),
         );
-        let mut ctx = ExecutionContextInner::new(
-            state,
-            buffers.clone(),
-            Arc::clone(&config),
-            runtime,
-            dispatch.clone(),
-            actions,
-            server_snapshot,
-            workspace_snapshot,
-            keymaps,
-            globals,
-        );
 
-        if event.event_type == TypeId::of::<TerminalEvent>()
-            && let Some(term_event) = event.payload.downcast_ref::<crossterm::event::Event>()
-            && let Some(input) = map_terminal_input(term_event)
-        {
-            let _ = self.handle_input(&input, &mut ctx);
+        let mut all_ops = Vec::new();
+        self.dispatch_input(event, &factory, workspace_snapshot, &mut all_ops);
+        self.dispatch_listeners(event, &factory, workspace_snapshot, &mut all_ops)?;
+
+        self.apply_window_ops(all_ops, &env.buffers, &env.config, dispatch)
+            .context(ApplyCommandsSnafu)
+    }
+
+    fn dispatch_input(
+        &mut self,
+        event: &Event,
+        factory: &ExecutionContextFactory<'_>,
+        workspace: &WorkspaceSnapshot<'_>,
+        all_ops: &mut Vec<WindowOp>,
+    ) {
+        if event.event_type != TypeId::of::<TerminalEvent>() {
+            return;
         }
+        let Some(term_event) = event.payload.downcast_ref::<crossterm::event::Event>() else {
+            return;
+        };
+        let Some(input) = map_terminal_input(term_event) else { return };
+        let Some(target) = self.input_target(&input) else { return };
 
-        let targets: Vec<(WidgetId, &Box<dyn RunnableEventListener>)> = self
-            .listeners
-            .get(&event.event_type)
-            .into_iter()
-            .flat_map(|listeners| listeners.iter().map(|(id, _, l)| (*id, l)))
-            .collect();
-        for (widget_id, listener) in targets {
-            if let Some(docked_widget) = self.docked_widgets.get_mut(&widget_id) {
-                let widget_type = docked_widget.widget.widget_type_id();
-                let any = docked_widget.widget.as_any_mut();
-                listener
-                    .handle_event(any, widget_type, event.event_type, &*event.payload, &mut ctx)
-                    .context(ListenerSnafu)?;
-            } else if let Some(floating_widget) = self.floating_widgets.get_mut(&widget_id) {
-                let widget_type = floating_widget.widget.widget_type_id();
-                let any = floating_widget.widget.as_any_mut();
-                listener
-                    .handle_event(any, widget_type, event.event_type, &*event.payload, &mut ctx)
-                    .context(ListenerSnafu)?;
-            } else if self.main_widget_id() == widget_id {
-                let widget_type = self.main_widget_info().widget_type;
-                let any = self.main_widget.1.as_any_mut();
-                listener
-                    .handle_event(any, widget_type, event.event_type, &*event.payload, &mut ctx)
-                    .context(ListenerSnafu)?;
-            }
+        let dispatched =
+            factory.with_focus_widget(self, target.widget_id(), workspace, |widget, ctx| {
+                let _ = widget.handle_input(&input, ctx);
+            });
+        match dispatched {
+            Some(((), ops)) => all_ops.extend(ops),
+            // `input_target` only ever names a focusable widget, so a miss here
+            // means the focus stack or a widget rect is stale.
+            None => tracing::error!(
+                widget_id = target.widget_id(),
+                "input target resolved to no focusable widget"
+            ),
         }
+    }
 
-        ctx.drain(self).context(ApplyCommandsSnafu)
+    /// Listener phase: run every listener registered for `event`'s type, pushing
+    /// the ops each queues onto `all_ops`.
+    fn dispatch_listeners(
+        &mut self,
+        event: &Event,
+        factory: &ExecutionContextFactory<'_>,
+        workspace: &WorkspaceSnapshot<'_>,
+        all_ops: &mut Vec<WindowOp>,
+    ) -> Result<(), WindowEventDispatchError> {
+        let Some(listeners) = self.listeners.remove(&event.event_type) else {
+            return Ok(());
+        };
+        let result = self.run_listeners(&listeners, event, factory, workspace, all_ops);
+        self.listeners.insert(event.event_type, listeners);
+        result
+    }
+
+    fn run_listeners(
+        &mut self,
+        listeners: &[(WidgetId, TypeId, Box<dyn RunnableEventListener>)],
+        event: &Event,
+        factory: &ExecutionContextFactory<'_>,
+        workspace: &WorkspaceSnapshot<'_>,
+        all_ops: &mut Vec<WindowOp>,
+    ) -> Result<(), WindowEventDispatchError> {
+        for (widget_id, _, listener) in listeners {
+            let Some((outcome, ops)) =
+                factory.with_widget(self, *widget_id, workspace, |taken, ctx| {
+                    let widget_type = taken.widget_type();
+                    listener.handle_event(
+                        taken.as_any_mut(),
+                        widget_type,
+                        event.event_type,
+                        &*event.payload,
+                        ctx,
+                    )
+                })
+            else {
+                continue;
+            };
+            all_ops.extend(ops);
+            outcome.context(ListenerSnafu)?;
+        }
+        Ok(())
     }
 
     pub fn apply_window_ops(
@@ -619,8 +626,13 @@ impl Window {
         size: u16,
         priority: u8,
     ) -> WidgetId {
-        self.docked_widgets.insert(widget_id, DockedWidget::new(widget, position, size, priority));
-        self.docked_widgets.sort_by_key(|_, v| v.priority);
+        self.docked_widgets
+            .insert(widget_id, Some(DockedWidget::new(widget, position, size, priority)));
+        // Widgets are only added via `apply_window_ops`, which every dispatch path
+        // runs after restoring the detached widget — so no slot is empty here.
+        // Sorting an empty one would silently reorder the dock, so assert rather
+        // than invent a key for it.
+        self.docked_widgets.sort_by_key(|_, v| v.as_ref().expect(EMPTY_SLOT_AT_INSERT).priority);
         widget_id
     }
 
@@ -630,8 +642,9 @@ impl Window {
         widget: FloatingEntry,
         z_index: u8,
     ) -> WidgetId {
-        self.floating_widgets.insert(widget_id, FloatingWidget { widget, z_index });
-        self.floating_widgets.sort_by_key(|_, v| v.z_index);
+        self.floating_widgets.insert(widget_id, Some(FloatingWidget { widget, z_index }));
+        // See `add_docked_widget_with_id`: no slot is empty at insert time.
+        self.floating_widgets.sort_by_key(|_, v| v.as_ref().expect(EMPTY_SLOT_AT_INSERT).z_index);
         widget_id
     }
 
@@ -685,46 +698,42 @@ impl Window {
     }
 
     /// Resolve a widget by id to its inner `&mut dyn Any`, across docked,
-    /// floating, and the main widget
+    /// floating, and the main widget. A detached (empty) slot resolves to `None`.
     pub(crate) fn widget_any_mut(&mut self, widget_id: WidgetId) -> Option<&mut dyn std::any::Any> {
-        if let Some(docked) = self.docked_widgets.get_mut(&widget_id) {
+        if let Some(Some(docked)) = self.docked_widgets.get_mut(&widget_id) {
             return Some(docked.widget.as_any_mut());
         }
-        if let Some(floating) = self.floating_widgets.get_mut(&widget_id) {
+        if let Some(Some(floating)) = self.floating_widgets.get_mut(&widget_id) {
             return Some(floating.widget.as_any_mut());
         }
-        if self.main_widget.0.widget_id() == widget_id {
-            return Some(self.main_widget.1.as_any_mut());
+        if self.main_widget.0.widget_id() == widget_id
+            && let Some(entry) = self.main_widget.1.as_mut()
+        {
+            return Some(entry.as_any_mut());
         }
         None
-    }
-
-    pub fn get_docket_widget_mut(&mut self, widget_id: WidgetId) -> Option<&mut DockedWidget> {
-        self.docked_widgets.get_mut(&widget_id)
-    }
-
-    pub fn get_floating_widget_mut(&mut self, widget_id: WidgetId) -> Option<&mut FloatingWidget> {
-        self.floating_widgets.get_mut(&widget_id)
     }
 
     fn focus_entry_mut_by_widget_id<'a>(
         &'a mut self,
         widget_id: WidgetId,
     ) -> Option<FocusEntryMut<'a>> {
-        if let Some(docked_widget) = self.docked_widgets.get_mut(&widget_id)
+        if let Some(Some(docked_widget)) = self.docked_widgets.get_mut(&widget_id)
             && let Some(entry) = docked_widget.widget.as_focus_mut()
         {
             return Some(entry);
         }
 
-        if let Some(floating_widget) = self.floating_widgets.get_mut(&widget_id)
+        if let Some(Some(floating_widget)) = self.floating_widgets.get_mut(&widget_id)
             && let Some(entry) = floating_widget.widget.as_focus_mut()
         {
             return Some(entry);
         }
 
-        if self.main_widget.0.widget_id() == widget_id {
-            return Some(FocusEntryMut::Standard(&mut self.main_widget.1));
+        if self.main_widget.0.widget_id() == widget_id
+            && let Some(entry) = self.main_widget.1.as_mut()
+        {
+            return Some(FocusEntryMut::Standard(entry));
         }
 
         None
@@ -734,20 +743,22 @@ impl Window {
         &'a self,
         widget_id: WidgetId,
     ) -> Option<FocusEntryRef<'a>> {
-        if let Some(docked_widget) = self.docked_widgets.get(&widget_id)
+        if let Some(Some(docked_widget)) = self.docked_widgets.get(&widget_id)
             && let Some(entry) = docked_widget.widget.as_focus()
         {
             return Some(entry);
         }
 
-        if let Some(floating_widget) = self.floating_widgets.get(&widget_id)
+        if let Some(Some(floating_widget)) = self.floating_widgets.get(&widget_id)
             && let Some(entry) = floating_widget.widget.as_focus()
         {
             return Some(entry);
         }
 
-        if self.main_widget.0.widget_id() == widget_id {
-            return Some(FocusEntryRef::Standard(&self.main_widget.1));
+        if self.main_widget.0.widget_id() == widget_id
+            && let Some(entry) = self.main_widget.1.as_ref()
+        {
+            return Some(FocusEntryRef::Standard(entry));
         }
 
         None
@@ -769,18 +780,19 @@ impl Window {
         self.main_widget.0.widget_id()
     }
 
+    /// The main widget's identity. Falls back to the detach record when the main
+    /// widget is the one currently in flight, so this stays answerable while its
+    /// slot is empty.
+    ///
+    /// Panics if neither answers. The main widget is always focusable, so a
+    /// detach always records an identity; there is no honest fallback value.
     pub fn main_widget_info(&self) -> ActiveWidget {
-        let (id, focus_entry) = &self.main_widget;
-        ActiveWidget {
-            id: *id,
-            widget_type: focus_entry.widget_type,
-            mode: focus_entry.modes.current(),
-        }
+        self.active_widget_optional(self.main_widget.0)
+            .expect("main widget slot empty and unrecorded: single-detach invariant broken")
     }
 
     pub fn focused_widget(&self) -> ActiveWidget {
-        let focus_id = self.focus_current();
-        self.active_widget(focus_id)
+        self.active_widget(self.focus_current())
     }
 
     pub fn focus_stack_most_recent(&self) -> ActiveWidget {
@@ -793,7 +805,15 @@ impl Window {
         self.main_widget_info()
     }
 
+    /// The identity of the focusable widget `focus_id` names, or `None` if there
+    /// isn't one.
     fn active_widget_optional(&self, focus_id: FocusId) -> Option<ActiveWidget> {
+        if let Some(detached) = &self.detached
+            && let Some(active) = detached.active
+            && active.id == focus_id
+        {
+            return Some(active);
+        }
         let entry = self.focus_entry_ref_by_widget_id(focus_id.widget_id())?;
         Some(ActiveWidget {
             id: focus_id,
@@ -873,7 +893,7 @@ impl Window {
         let old_main_id = self.main_widget.0;
         self.active_buffer_id = None;
         self.active_buffer_handle = None;
-        self.main_widget = (focus_id, widget);
+        self.main_widget = (focus_id, Some(widget));
         self.focus_replace(old_main_id, focus_id);
     }
 
@@ -1003,31 +1023,17 @@ impl Window {
         Ok(())
     }
 
-    pub fn handle_input(
-        &mut self,
-        input: &TerminalInput,
-        ctx: &mut dyn ExecutionContext,
-    ) -> InputResult {
+    /// Resolve which focus target should receive `input`. A mouse-down moves
+    /// focus to the widget under the cursor before returning it.
+    fn input_target(&mut self, input: &TerminalInput) -> Option<FocusId> {
         match input {
-            TerminalInput::Key(_) | TerminalInput::Paste(_) => {
-                let focused_id = self.focus_current();
-                if let Some(mut entry) = self.get_focus_entry_mut(focused_id) {
-                    return entry.widget_mut().handle_input(input, ctx);
-                }
-                tracing::error!("handle_input: focused id {focused_id:?} missing focus entry");
-                InputResult::NotHandled
-            }
+            TerminalInput::Key(_) | TerminalInput::Paste(_) => Some(self.focus_current()),
             TerminalInput::Mouse(mouse) => {
-                let target = self.widget_at(mouse.column, mouse.row);
-                if let Some(active) = target {
-                    if matches!(mouse.kind, crossterm::event::MouseEventKind::Down(_)) {
-                        let _ = self.set_focus_existing(active.id);
-                    }
-                    if let Some(mut entry) = self.get_focus_entry_mut(active.id) {
-                        return entry.widget_mut().handle_input(input, ctx);
-                    }
+                let active = self.widget_at(mouse.column, mouse.row)?;
+                if matches!(mouse.kind, crossterm::event::MouseEventKind::Down(_)) {
+                    let _ = self.set_focus_existing(active.id);
                 }
-                InputResult::NotHandled
+                Some(active.id)
             }
         }
     }
@@ -1043,23 +1049,22 @@ impl Window {
 
     pub fn widget_at(&self, x: u16, y: u16) -> Option<ActiveWidget> {
         let widget_id = self.widget_under_point(x, y)?;
-        let focus_id =
-            self.focus_entry_ref_by_widget_id(widget_id).map(|_| FocusId::new(widget_id))?;
-        self.active_widget_optional(focus_id)
+        self.active_widget_optional(FocusId::new(widget_id))
     }
 
     pub fn render(
         &mut self,
-        render_ctx: &RenderContext,
+        env: &RenderEnv,
         buffer: &mut ratatui::buffer::Buffer,
         area: Rect,
     ) -> Option<CursorRenderInfo> {
         let mut remaining_area = area;
         self.widget_rects.clear();
 
+        // Layout pass: allocate each docked widget's area (nothing detached yet).
         let mut render_queue: Vec<(WidgetId, Rect)> = vec![];
-
-        for (id, item) in self.docked_widgets.iter() {
+        for (id, slot) in self.docked_widgets.iter() {
+            let Some(item) = slot.as_ref() else { continue };
             let (target_area, new_remaining) = match item.position {
                 DockPosition::Top => {
                     let chunks = Layout::default()
@@ -1095,72 +1100,61 @@ impl Window {
             render_queue.push((*id, target_area));
         }
 
+        // Render pass: `render_widget` detaches each widget so a `&Window` (with
+        // it absent) can back its `RenderContext` without aliasing its `&mut`.
         for (id, rect) in render_queue {
-            let Some(entry) = self.docked_widgets.get_mut(&id) else {
-                tracing::error!("Skipping render for widget {id:?}: widget not found");
-                continue;
-            };
-            match &mut entry.widget {
-                DockedEntry::Render(r) => {
-                    let render_context = CurrentWidgetRenderContext::new(CurrentWidget::Render(
-                        WidgetRenderInfo::new(id, r.widget_type),
-                    ));
-                    r.widget.render(rect, buffer, render_ctx, render_context);
-                }
-                DockedEntry::Focus(f) => {
-                    let widget_render_context =
-                        CurrentWidgetRenderContext::new(CurrentWidget::Focus(ActiveWidget::new(
-                            FocusId(id),
-                            f.widget_type,
-                            f.modes.current(),
-                        )));
-                    f.widget.render(rect, buffer, render_ctx, widget_render_context);
-                }
-            }
-            self.widget_rects.insert(id, rect);
+            self.render_widget(id, rect, env, buffer);
         }
 
-        let main_widget_render_context =
-            { CurrentWidgetRenderContext::new(CurrentWidget::Focus(self.main_widget_info())) };
-        self.main_widget.1.widget.render(
-            remaining_area,
-            buffer,
-            render_ctx,
-            main_widget_render_context,
-        );
-        self.widget_rects.insert(self.main_widget_id(), remaining_area);
+        // Main widget.
+        let main_id = self.main_widget_id();
+        self.render_widget(main_id, remaining_area, env, buffer);
 
-        let mut floating_ids: Vec<(WidgetId, u8)> =
-            self.floating_widgets.iter().map(|(id, fw)| (*id, fw.z_index)).collect();
+        // Floating widgets, in z-order.
+        let mut floating_ids: Vec<(WidgetId, u8)> = self
+            .floating_widgets
+            .iter()
+            .filter_map(|(id, fw)| fw.as_ref().map(|w| (*id, w.z_index)))
+            .collect();
         floating_ids.sort_by_key(|(_, z_index)| *z_index);
 
         for (id, _) in floating_ids {
-            let Some(fw) = self.floating_widgets.get_mut(&id) else {
+            // The floating rect comes from the widget, so read it before detach.
+            let Some(Some(fw)) = self.floating_widgets.get(&id) else {
                 tracing::error!("Skipping render for floating widget {id:?}: widget not found");
                 continue;
             };
             let rect = fw.widget.floating_area(area);
             Clear.render(rect, buffer);
-            match &mut fw.widget {
-                FloatingEntry::Render(entry) => {
-                    let widget_render_context = CurrentWidgetRenderContext::new(
-                        CurrentWidget::Render(WidgetRenderInfo::new(id, entry.widget_type)),
-                    );
-                    entry.widget.render(rect, buffer, render_ctx, widget_render_context);
-                }
-                FloatingEntry::Focus(entry) => {
-                    let widget_render_context =
-                        CurrentWidgetRenderContext::new(CurrentWidget::Focus(ActiveWidget::new(
-                            FocusId(id),
-                            entry.widget_type,
-                            entry.modes.current(),
-                        )));
-                    entry.widget.render(rect, buffer, render_ctx, widget_render_context);
-                }
-            }
-            self.widget_rects.insert(id, rect);
+            self.render_widget(id, rect, env, buffer);
         }
-        self.compute_cursor(render_ctx)
+
+        // Nothing is detached here (all restored above), so window reads resolve
+        // live.
+        let ctx = RenderContext::new(env, &*self);
+        self.compute_cursor(&ctx)
+    }
+
+    /// Detach `id`, render it into `rect` against a `&Window` with it absent (so
+    /// its window reads can't alias its own `&mut`), then
+    /// restore it and record its rect.
+    fn render_widget(
+        &mut self,
+        id: WidgetId,
+        rect: Rect,
+        env: &RenderEnv,
+        buffer: &mut ratatui::buffer::Buffer,
+    ) {
+        let rendered = self.with_detached(id, |taken, window| {
+            let current = taken.render_context(id);
+            let ctx = RenderContext::new(env, window);
+            taken.as_renderable_mut().render(rect, buffer, &ctx, current);
+        });
+        if rendered.is_none() {
+            tracing::error!("Skipping render for widget {id:?}: widget not found");
+            return;
+        }
+        self.widget_rects.insert(id, rect);
     }
 
     pub fn compute_cursor(&self, ctx: &RenderContext) -> Option<CursorRenderInfo> {
@@ -1179,11 +1173,7 @@ impl Window {
     }
 
     pub fn get_active_mode(&self) -> ModeId {
-        let id = self.focus_current();
-        self.get_focus_entry(id).map(|entry| entry.modes().current()).unwrap_or_else(|| {
-            tracing::error!("Active mode lookup failed for {id:?}; using main widget mode");
-            self.main_widget.1.modes.current()
-        })
+        self.focused_widget().mode
     }
 }
 
@@ -1207,6 +1197,7 @@ mod tests {
     use crate::dispatch::DispatchMessage;
     use crate::dispatch::DispatchSink;
     use crate::mode::register_mode;
+    use crate::tui::widget::CurrentWidgetRenderContext;
     use crate::tui::widget::RenderContext;
     use crate::tui::widget::Renderable;
 
@@ -1364,6 +1355,201 @@ mod tests {
 
         // A widget that was never added (or was removed) resolves to None.
         assert!(window.widget_any_mut(9999).is_none(), "unknown id is a no-op target");
+    }
+
+    /// A second `OtherWidget`, docked and focusable, so scans have more than one
+    /// candidate of the same type.
+    fn dock_other_widget(window: &mut Window, id: WidgetId) {
+        use crate::tui::widget::DockPosition;
+        use crate::tui::widget::DockedEntry;
+
+        window.add_docked_widget_with_id(
+            id,
+            DockedEntry::Focus(FocusEntry::new(Box::new(OtherWidget), OTHER_WIDGET_MODE_ID.into())),
+            DockPosition::Bottom,
+            1,
+            50,
+        );
+    }
+
+    #[test]
+    fn iter_scans_find_widgets_and_exclude_the_detached_one() {
+        let mut window = make_window(); // main widget is an `OtherWidget`
+        let docked_id: WidgetId = 7777;
+        dock_other_widget(&mut window, docked_id);
+
+        // Both focusable `OtherWidget`s are visible; a `Widget2` is not present.
+        assert_eq!(window.iter_focus::<OtherWidget>().count(), 2, "sees main + docked");
+        assert_eq!(window.iter_render::<OtherWidget>().count(), 2, "iter_render agrees");
+        assert_eq!(window.iter_focus::<Widget2>().count(), 0, "absent type yields none");
+
+        // While a widget is detached it must be invisible to the scans.
+        window
+            .with_detached(docked_id, |_, w| {
+                assert_eq!(w.iter_focus::<OtherWidget>().count(), 1, "detached one is excluded");
+            })
+            .expect("docked widget detaches");
+        assert_eq!(window.iter_focus::<OtherWidget>().count(), 2, "restore re-exposes it");
+
+        // Detaching the main widget excludes it too.
+        let main_id = window.main_widget_id();
+        window
+            .with_detached(main_id, |_, w| {
+                assert_eq!(w.iter_focus::<OtherWidget>().count(), 1, "main excluded");
+            })
+            .expect("main widget detaches");
+        assert_eq!(window.iter_focus::<OtherWidget>().count(), 2, "main restored");
+    }
+
+    #[test]
+    fn scan_yields_handles_that_address_the_right_widget() {
+        let mut window = make_window();
+        let docked_id: WidgetId = 7778;
+        dock_other_widget(&mut window, docked_id);
+
+        // The handles a scan hands back must be distinct and each must resolve
+        // back to the widget it came from — that is what lets a scan feed
+        // `with_focus` without a second lookup.
+        let handles: Vec<_> = window.iter_focus::<OtherWidget>().map(|(h, _)| h).collect();
+        assert_eq!(handles.len(), 2);
+        assert_ne!(handles[0], handles[1], "two mounts, two distinct handles");
+
+        let ids: Vec<WidgetId> = handles.iter().map(|h| h.id().widget_id()).collect();
+        assert_eq!(ids, vec![window.main_widget_id(), docked_id], "layout order: main, docked");
+
+        for handle in &handles {
+            assert!(window.read_focus(*handle).is_some(), "handle resolves back");
+        }
+
+        // A handle to the in-flight widget reads as absent: you already hold its
+        // `&mut`.
+        let docked_handle = handles[1];
+        window
+            .with_detached(docked_id, |_, w| {
+                assert!(w.read_focus(docked_handle).is_none(), "detached reads as absent");
+            })
+            .expect("detaches");
+        assert!(window.read_focus(docked_handle).is_some(), "and comes back");
+
+        // A removed widget's handle stops resolving.
+        window.remove_widget(docked_id);
+        assert!(window.read_focus(docked_handle).is_none(), "removed handle is dead");
+    }
+
+    #[test]
+    fn main_ref_answers_only_for_the_main_widget() {
+        let mut window = make_window(); // main is an `OtherWidget`
+        assert!(window.main_ref::<OtherWidget>().is_some(), "main is an OtherWidget");
+        assert!(window.main_ref::<Widget2>().is_none(), "wrong type is an ordinary None");
+
+        // A docked `OtherWidget` must not be mistaken for the main one.
+        dock_other_widget(&mut window, 7779);
+        assert_eq!(window.iter_focus::<OtherWidget>().count(), 2, "two candidates now");
+        assert!(window.main_ref::<OtherWidget>().is_some(), "still resolves to main, not the dock");
+
+        // Main mid-render reads as absent, like any detached widget.
+        window
+            .with_detached(window.main_widget_id(), |_, w| {
+                assert!(w.main_ref::<OtherWidget>().is_none(), "main in flight reads as absent");
+            })
+            .expect("detaches");
+        assert!(window.main_ref::<OtherWidget>().is_some());
+    }
+
+    #[test]
+    fn scalar_reads_survive_the_detached_widget() {
+        // The detach record is what lets the identity reads stay answerable while
+        // a slot is empty. Without it these paths hit the `None` and panic.
+        let mut window = make_window(); // focus starts on the main widget
+        let expected = window.focused_widget();
+        let main_id = window.main_widget_id();
+
+        window
+            .with_detached(main_id, |_, w| {
+                assert_eq!(w.focused_widget(), expected, "focus resolves via the detach record");
+                assert_eq!(w.main_widget_info(), expected, "so does main_widget_info");
+                assert_eq!(w.get_active_mode(), expected.mode, "and the active mode");
+            })
+            .expect("main widget detaches");
+
+        assert_eq!(window.focused_widget(), expected, "unchanged once restored");
+        assert_eq!(window.main_widget_info(), expected);
+    }
+
+    #[test]
+    fn focus_stack_most_recent_does_not_skip_the_detached_widget() {
+        // A focus stack with more than one entry: if the detached widget were
+        // invisible to the scan, this would silently return the *other* entry
+        // instead of erroring — the failure this guards is a wrong answer, not a
+        // missing one.
+        let mut window = make_window();
+        let docked_id: WidgetId = 4343;
+        dock_other_widget(&mut window, docked_id);
+        let docked_focus = FocusId::new(docked_id);
+        window.set_focus_existing(docked_focus).expect("docked widget is focusable");
+
+        let expected = window.focus_stack_most_recent();
+        assert_eq!(expected.id, docked_focus, "the docked widget is most recent");
+
+        window
+            .with_detached(docked_id, |_, w| {
+                assert_eq!(w.focus_stack_most_recent(), expected, "detached entry still answers");
+            })
+            .expect("docked widget detaches");
+        assert_eq!(window.focus_stack_most_recent(), expected, "unchanged once restored");
+    }
+
+    #[test]
+    fn detaching_a_render_only_widget_still_records_the_detach() {
+        // A render-only widget has no focus identity, so the record carries only
+        // its id — which is what keeps `detached` populated for the decorator
+        // widgets (status line, gutters) this mechanism exists to serve.
+        use crate::tui::widget::RenderEntry;
+
+        let mut window = make_window();
+        let render_id: WidgetId = 4444;
+        window.add_docked_widget_with_id(
+            render_id,
+            DockedEntry::Render(RenderEntry::new(Box::new(Widget2))),
+            DockPosition::Bottom,
+            1,
+            50,
+        );
+
+        let expected_focus = window.focused_widget();
+        window
+            .with_detached(render_id, |_, w| {
+                let detached = w.detached.as_ref().expect("a render-only detach is recorded");
+                assert_eq!(detached.widget_id, render_id);
+                assert!(detached.active.is_none(), "render-only widgets have no focus identity");
+                assert_eq!(w.focused_widget(), expected_focus, "focus is unaffected");
+            })
+            .expect("render-only widget detaches");
+        assert!(window.detached.is_none(), "record cleared on restore");
+    }
+
+    #[test]
+    fn detaching_an_unfocused_widget_leaves_focus_alone() {
+        let mut window = make_window(); // focus is on main
+        let expected = window.focused_widget();
+
+        let docked_id: WidgetId = 4242;
+        window.add_docked_widget_with_id(
+            docked_id,
+            DockedEntry::Focus(FocusEntry::new(Box::new(OtherWidget), OTHER_WIDGET_MODE_ID.into())),
+            DockPosition::Bottom,
+            1,
+            50,
+        );
+
+        // The detach record names the docked widget, not the focused one, so the
+        // focus read must fall through to the live lookup.
+        window
+            .with_detached(docked_id, |_, w| {
+                assert_eq!(w.focused_widget(), expected, "still reports the focused main widget");
+            })
+            .expect("docked widget detaches");
+        assert_eq!(window.focused_widget(), expected);
     }
 
     #[test]

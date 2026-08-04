@@ -13,15 +13,22 @@ use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
 use crate::extensions::GlobalExtensions;
 use crate::keymap::KeymapRegistry;
+use crate::keymap::PendingKeysSnapshot;
 use crate::position::Position;
 use crate::position::pos_at_coords;
 use crate::runtime::GlobalRuntime;
 use crate::selection::Selection;
 use crate::server::ServerSnapshot;
+use crate::tui::widget::Focusable;
+use crate::tui::widget::WidgetId;
+use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
+use crate::tui::widget::document::gutter::GlobalGutterRegistry;
+use crate::window::TakenWidget;
 use crate::window::Window;
 use crate::window::WindowCommandError;
 use crate::window::WindowContext;
-use crate::window::WindowState;
+use crate::window::WindowOp;
+use crate::window::WindowView;
 use crate::workspace::WorkspaceSnapshot;
 
 /// Common runtime surface for all execution contexts (plugin, widget input, keybind).
@@ -39,94 +46,168 @@ pub trait ExecutionContext {
     fn action_registry(&self) -> &ActionRegistry;
 }
 
-/// The concrete context the runtime constructs and hands to handlers
-pub struct ExecutionContextInner<'a> {
-    buffers: Arc<BufferStore>,
-    config: Arc<GlobalConfig>,
-    runtime: Arc<GlobalRuntime>,
-    dispatch: DispatchBus,
-    action_registry: &'a ActionRegistry,
-    server_snapshot: ServerSnapshot,
-    workspace_snapshot: WorkspaceSnapshot<'a>,
-    keymaps: Arc<KeymapRegistry>,
-    globals: GlobalExtensions,
-    state: WindowState,
+/// The runtime's long-lived global handles, grouped so they can be lent as a
+/// single borrow.
+pub struct RuntimeEnv {
+    pub buffers: Arc<BufferStore>,
+    pub config: Arc<GlobalConfig>,
+    pub runtime: Arc<GlobalRuntime>,
+    pub actions: Arc<ActionRegistry>,
+    pub keymaps: Arc<KeymapRegistry>,
+    pub gutters: Arc<GlobalGutterRegistry>,
+    pub decorations: Arc<GlobalDecorationRegistry>,
+    pub globals: GlobalExtensions,
+    pub server_snapshot: ServerSnapshot,
 }
 
-impl<'a> ExecutionContextInner<'a> {
-    #[allow(clippy::too_many_arguments)]
+/// The concrete context the runtime constructs and hands to handlers.
+pub struct ExecutionContextInner<'a> {
+    env: &'a RuntimeEnv,
+    dispatch: &'a DispatchBus,
+    workspace_snapshot: &'a WorkspaceSnapshot<'a>,
+    /// The frame's pending-key snapshot — runtime input, not window state, so it
+    /// is carried alongside rather than read off `window`.
+    pending_keys: &'a PendingKeysSnapshot,
+    /// Live window borrow powering the `window()` reads. Contexts built for a
+    /// widget have that widget detached, so those reads never alias its `&mut`.
+    window: &'a Window,
+    /// Deferred-write queue. Handlers push [`WindowOp`]s here via `window()`;
+    /// [`Self::into_ops`] hands them back to the caller to apply.
+    pending: Vec<WindowOp>,
+}
+
+impl ExecutionContextInner<'_> {
+    /// Consume the context and return its queued ops, releasing the `&Window`
+    /// borrow so the caller can re-borrow `&mut Window` to apply them via
+    /// [`Window::apply_window_ops`].
+    fn into_ops(self) -> Vec<WindowOp> {
+        self.pending
+    }
+}
+
+pub struct ExecutionContextFactory<'a> {
+    env: &'a RuntimeEnv,
+    dispatch: &'a DispatchBus,
+    pending_keys: PendingKeysSnapshot,
+}
+
+impl<'a> ExecutionContextFactory<'a> {
     pub fn new(
-        state: WindowState,
-        buffers: Arc<BufferStore>,
-        config: Arc<GlobalConfig>,
-        runtime: Arc<GlobalRuntime>,
-        dispatch: DispatchBus,
-        action_registry: &'a ActionRegistry,
-        server_snapshot: ServerSnapshot,
-        workspace_snapshot: WorkspaceSnapshot<'a>,
-        keymaps: Arc<KeymapRegistry>,
-        globals: GlobalExtensions,
+        env: &'a RuntimeEnv,
+        dispatch: &'a DispatchBus,
+        pending_keys: PendingKeysSnapshot,
     ) -> Self {
-        Self {
-            buffers,
-            config,
-            runtime,
-            dispatch,
-            action_registry,
-            server_snapshot,
-            workspace_snapshot,
-            keymaps,
-            globals,
-            state,
+        Self { env, dispatch, pending_keys }
+    }
+
+    fn build<'w>(
+        &'w self,
+        window: &'w Window,
+        workspace: &'w WorkspaceSnapshot<'w>,
+    ) -> ExecutionContextInner<'w>
+    where
+        'a: 'w,
+    {
+        ExecutionContextInner {
+            env: self.env,
+            dispatch: self.dispatch,
+            workspace_snapshot: workspace,
+            pending_keys: &self.pending_keys,
+            window,
+            pending: Vec::new(),
         }
     }
 
-    /// Runtime-internal: drain queued ops into the runtime's `&mut Window`.
-    pub fn drain(&mut self, window: &mut Window) -> Result<(), WindowCommandError> {
-        let ops = std::mem::take(&mut self.state.pending);
-        Window::apply_window_ops(window, ops, &self.buffers, &self.config, &self.dispatch)
+    /// Run `run` against the whole window — nothing detached — returning its
+    /// result and the ops it queued.
+    ///
+    /// Ops are returned rather than applied so a caller running several handlers
+    /// can apply once at the end, and so each caller decides whether a failing
+    /// handler's ops still apply.
+    pub fn with_window<R>(
+        &self,
+        window: &mut Window,
+        workspace: &WorkspaceSnapshot<'_>,
+        run: impl FnOnce(&mut ExecutionContextInner<'_>) -> R,
+    ) -> (R, Vec<WindowOp>) {
+        let mut ctx = self.build(window, workspace);
+        let result = run(&mut ctx);
+        (result, ctx.into_ops())
+    }
+
+    pub(crate) fn with_widget<R>(
+        &self,
+        window: &mut Window,
+        widget_id: WidgetId,
+        workspace: &WorkspaceSnapshot<'_>,
+        run: impl FnOnce(&mut TakenWidget, &mut ExecutionContextInner<'_>) -> R,
+    ) -> Option<(R, Vec<WindowOp>)> {
+        window.with_detached(widget_id, |taken, window| {
+            let mut ctx = self.build(window, workspace);
+            let result = run(taken, &mut ctx);
+            (result, ctx.into_ops())
+        })
+    }
+
+    pub fn with_focus_widget<R>(
+        &self,
+        window: &mut Window,
+        widget_id: WidgetId,
+        workspace: &WorkspaceSnapshot<'_>,
+        run: impl FnOnce(&mut dyn Focusable, &mut ExecutionContextInner<'_>) -> R,
+    ) -> Option<(R, Vec<WindowOp>)> {
+        let (result, ops) = self.with_widget(window, widget_id, workspace, |taken, ctx| {
+            taken.as_focus_mut().map(|widget| run(widget, ctx))
+        })?;
+        // `ops` is empty on the render-only path: `run` never ran.
+        Some((result?, ops))
+    }
+
+    pub fn apply(&self, window: &mut Window, ops: Vec<WindowOp>) -> Result<(), WindowCommandError> {
+        window.apply_window_ops(ops, &self.env.buffers, &self.env.config, self.dispatch)
     }
 }
 
 impl ExecutionContext for ExecutionContextInner<'_> {
     fn buffers(&self) -> &Arc<BufferStore> {
-        &self.buffers
+        &self.env.buffers
     }
 
     fn config(&self) -> &Arc<GlobalConfig> {
-        &self.config
+        &self.env.config
     }
 
     fn runtime(&self) -> &Arc<GlobalRuntime> {
-        &self.runtime
+        &self.env.runtime
     }
 
     fn keymaps(&self) -> &Arc<KeymapRegistry> {
-        &self.keymaps
+        &self.env.keymaps
     }
 
     fn server(&self) -> &ServerSnapshot {
-        &self.server_snapshot
+        &self.env.server_snapshot
     }
 
     fn workspace(&self) -> &WorkspaceSnapshot<'_> {
-        &self.workspace_snapshot
+        self.workspace_snapshot
     }
 
     fn globals(&self) -> &GlobalExtensions {
-        &self.globals
+        &self.env.globals
     }
 
     fn window(&mut self) -> WindowContext<'_> {
-        WindowContext::new(&mut self.state)
+        let view = WindowView::new(self.window, self.pending_keys);
+        WindowContext::new(view, &mut self.pending)
     }
 
     fn dispatch(&self) -> &DispatchBus {
-        &self.dispatch
+        self.dispatch
     }
 
     fn action_registry(&self) -> &ActionRegistry {
-        self.action_registry
+        &self.env.actions
     }
 }
 

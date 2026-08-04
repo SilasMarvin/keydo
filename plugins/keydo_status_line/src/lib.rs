@@ -8,6 +8,7 @@ use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
+use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
@@ -15,6 +16,8 @@ use keydo_core::tui::widget::CurrentWidgetRenderContext;
 use keydo_core::tui::widget::DockPosition;
 use keydo_core::tui::widget::RenderContext;
 use keydo_core::tui::widget::Renderable;
+use keydo_core::tui::widget::document::CursorLocation;
+use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
 
@@ -60,6 +63,45 @@ impl From<Line<'static>> for Segment {
 
 // Two tiers: `*_text` returns the raw datum to style yourself; the zero-arg
 // segment fns (`mode`, `file_name`, ...) are the unstyled defaults.
+
+/// Where an editor's cursor is, and how far through the document that puts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CursorReadout {
+    /// 1-based cursor row.
+    pub row: usize,
+    /// 1-based cursor column.
+    pub col: usize,
+    /// How far the cursor line sits through the document: 0 on the first line,
+    /// 100 on the last. A single-line document reads 100.
+    pub position_percentage: usize,
+}
+
+/// The cursor position of the window's main editor, and how far through the
+/// document it sits.
+///
+/// Deliberately the *main* widget rather than the focused one: the status line
+/// describes the window's document, so the readout should hold steady while a
+/// picker or palette has focus.
+pub fn cursor_readout(ctx: &RenderContext<'_>) -> Option<CursorReadout> {
+    let window = ctx.window();
+    let location = window.main_ref::<Editor>()?.document.cursor_location();
+    let CursorLocation { coords, last_content_line } = location;
+
+    Some(CursorReadout {
+        row: coords.row + 1,
+        col: coords.col + 1,
+        position_percentage: position_percentage(coords.row, last_content_line),
+    })
+}
+
+/// How far `row` sits through a document whose last content line is
+/// `last_content_line`: 0 on the first line, 100 on the last. Clamped, since the
+/// cursor can sit past the last content line on the blank line a trailing
+/// newline leaves. Divides to `None` only for a single-line document, whose one
+/// line is also its last.
+fn position_percentage(row: usize, last_content_line: usize) -> usize {
+    (row * 100).checked_div(last_content_line).map_or(100, |percent| percent.min(100))
+}
 
 /// The focused widget's mode title (e.g. `Normal`).
 pub fn mode_text(ctx: &RenderContext<'_>) -> &'static str {
@@ -113,11 +155,30 @@ enum Region {
     Right,
 }
 
-#[derive(Default)]
+/// Resolves the bar's background for a frame. A function of the render context
+/// like [`Segment`], so the background can follow the theme rather than being
+/// frozen at config time.
+type BackgroundFn = Box<dyn Fn(&RenderContext<'_>) -> Style + Send + Sync>;
+
 struct StatusLineLayout {
     left: Vec<Segment>,
     center: Vec<Segment>,
     right: Vec<Segment>,
+    /// Painted across the whole bar before any segment. Defaults to
+    /// `Style::default()`, which sets no fields and so patches nothing — that is
+    /// the "no background" case, no `Option` needed.
+    background: BackgroundFn,
+}
+
+impl Default for StatusLineLayout {
+    fn default() -> Self {
+        Self {
+            left: Vec::new(),
+            center: Vec::new(),
+            right: Vec::new(),
+            background: Box::new(|_| Style::default()),
+        }
+    }
 }
 
 impl StatusLineLayout {
@@ -164,6 +225,9 @@ impl Renderable for StatusLineWidget {
         if area.width == 0 {
             return;
         }
+
+        // Paint the bar background first; every region draws on top of it.
+        buf.set_style(area, (self.layout.background)(ctx));
 
         let left = line_for(&self.layout.left, ctx);
         let center = line_for(&self.layout.center, ctx);
@@ -238,6 +302,18 @@ impl StatusLinePlugin {
         self.push(Region::Right, segment)
     }
 
+    /// Fill the whole bar with the style `f` resolves before drawing any
+    /// segment, giving the line a solid background instead of showing the editor
+    /// through the gaps. Resolved per frame, so it can read the theme. Off by
+    /// default.
+    pub fn background(
+        mut self,
+        f: impl Fn(&RenderContext<'_>) -> Style + Send + Sync + 'static,
+    ) -> Self {
+        self.layout.background = Box::new(f);
+        self
+    }
+
     fn push(mut self, region: Region, segment: impl Into<Segment>) -> Self {
         self.layout.region_mut(region).push(segment.into());
         self
@@ -268,5 +344,19 @@ impl Plugin for StatusLinePlugin {
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
         registrar.on::<WindowOpened>().call(Self::on_window_opened);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::position_percentage;
+
+    #[test]
+    fn position_percentage_spans_the_document() {
+        assert_eq!(position_percentage(0, 4), 0, "first line");
+        assert_eq!(position_percentage(2, 4), 50, "midpoint");
+        assert_eq!(position_percentage(4, 4), 100, "last line");
+        assert_eq!(position_percentage(5, 4), 100, "trailing blank line clamps");
+        assert_eq!(position_percentage(0, 0), 100, "single-line document");
     }
 }

@@ -46,6 +46,7 @@ use keydo_splash::Splash;
 use keydo_splash::build_splash_factory;
 use keydo_status_line::Segment;
 use keydo_status_line::StatusLinePlugin;
+use keydo_status_line::cursor_readout;
 use keydo_status_line::file_name_text;
 use keydo_status_line::mode_text;
 use keydo_status_line::pending_keys_text;
@@ -234,6 +235,11 @@ const SEP_RIGHT: &str = "";
 const SEP_LEFT: &str = "";
 const GIT_ICON: &str = "";
 
+/// Minimum width reserved for the `row:col` readout so its powerline wedge stays
+/// put as the digit count changes, rather than jittering on every cursor move.
+/// Short values get ≈2–3 spaces of left padding.
+const POSITION_WIDTH: usize = 6;
+
 /// The mode block's style, resolved from the theme
 fn mode_style(ctx: &RenderContext<'_>) -> Style {
     let theme = ctx.runtime().theme();
@@ -249,6 +255,18 @@ fn mode_style(ctx: &RenderContext<'_>) -> Style {
 /// as a continuation of the block it borders.
 fn separator(glyph: &'static str, block: Style, behind: Style) -> Span<'static> {
     Span::styled(glyph, Style { fg: block.bg, bg: behind.bg, ..Style::default() })
+}
+
+/// The solid background painted across the whole bar: the theme's own status
+/// line style, so the bar follows the theme like every other block.
+fn bar_background(ctx: &RenderContext<'_>) -> Style {
+    Style { bg: ctx.runtime().theme().get("ui.statusline").bg, ..Style::default() }
+}
+
+/// The accent used by the cursor blocks (as their background) and the branch
+/// (as its text color): the background of `ui.statusline.mode`.
+fn accent_style(ctx: &RenderContext<'_>) -> Style {
+    ctx.runtime().theme().get("ui.statusline.mode")
 }
 
 fn fancy_status_line() -> StatusLinePlugin {
@@ -271,13 +289,15 @@ fn fancy_status_line() -> StatusLinePlugin {
         ]))
     });
 
+    // Branch: plain accent-colored text on the bar — no background block of its
+    // own, so it reads as part of the black bar rather than a separate segment.
     let git_block = Segment::new(|ctx| {
-        let section = ctx.runtime().theme().get("ui.statusline");
         let branch = keydo_git::branch_text(ctx)?;
-        Some(Line::from(vec![
-            separator(SEP_LEFT, section, Style::default()),
-            Span::styled(format!(" {GIT_ICON} {branch} "), section),
-        ]))
+        // Same trick as `separator`: carry the accent's background as foreground.
+        // If the theme sets none, `fg` stays unset and the text inherits the bar
+        // rather than being forced to a reset color.
+        let style = Style { fg: accent_style(ctx).bg, ..Style::default() };
+        Some(Line::from(Span::styled(format!(" {GIT_ICON} {branch} "), style)))
     });
 
     let keys = Segment::new(|ctx| {
@@ -286,7 +306,37 @@ fn fancy_status_line() -> StatusLinePlugin {
             .then(|| Line::from(Span::styled(keys, ctx.runtime().theme().get("ui.text.muted"))))
     });
 
-    StatusLinePlugin::new().left(mode_block).left(file_block).center(keys).right(git_block)
+    // Cursor position: an accent block whose powerline wedge rises out of the
+    // bar. `row:col` is right-aligned to a minimum width so the wedge stays put
+    // as the digit count changes.
+    let position_block = Segment::new(|ctx| {
+        let accent = accent_style(ctx);
+        let cursor = cursor_readout(ctx)?;
+        let position = format!("{}:{}", cursor.row, cursor.col);
+        let position = format!(" {position:>POSITION_WIDTH$} ");
+        Some(Line::from(vec![
+            separator(SEP_LEFT, accent, bar_background(ctx)),
+            Span::styled(position, accent),
+        ]))
+    });
+
+    // How far the cursor sits through the document. Continues the accent cap to
+    // the far-right edge — no wedge between it and the position block, which
+    // shares its background — so the two read as one block.
+    let percent_block = Segment::new(|ctx| {
+        let accent = accent_style(ctx);
+        let percent = cursor_readout(ctx)?.position_percentage;
+        Some(Line::from(Span::styled(format!("{percent:>3}% "), accent)))
+    });
+
+    StatusLinePlugin::new()
+        .background(bar_background)
+        .left(mode_block)
+        .left(file_block)
+        .center(keys)
+        .right(git_block)
+        .right(position_block)
+        .right(percent_block)
 }
 
 #[cfg(test)]

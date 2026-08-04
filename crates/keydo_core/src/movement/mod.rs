@@ -257,8 +257,10 @@ pub fn goto_column(slice: RopeSlice, range: Range, column: usize, behaviour: Mov
     range.put_cursor(slice, pos, behaviour == Movement::Extend)
 }
 
-/// Index of the last line of the document, skipping a blank final line.
-fn last_nonblank_line(slice: RopeSlice) -> usize {
+/// Index of the last line of the document, skipping a blank final line — the
+/// phantom line a trailing newline leaves behind. Only the final line is
+/// inspected: `"a\n\n"` reports line 1, which is itself blank.
+pub fn last_nonblank_line(slice: RopeSlice) -> usize {
     if slice.line(slice.len_lines() - 1).len_chars() == 0 {
         slice.len_lines().saturating_sub(2)
     } else {
@@ -695,6 +697,24 @@ mod tests {
     use ropey::Rope;
 
     use super::*;
+
+    #[test]
+    fn last_nonblank_line_skips_the_line_a_trailing_newline_creates() {
+        // The distinction the status line's scroll percent divides by: with a
+        // trailing newline `len_lines` counts an extra empty line, and treating
+        // that as the end makes the real last line read as short of the bottom.
+        let cases = [
+            ("a\nb\nc\n", 2, "trailing newline: the empty line does not count"),
+            ("a\nb\nc", 2, "no trailing newline: the last line is content"),
+            ("a", 0, "single line"),
+            ("a\n", 0, "single line with a trailing newline"),
+            ("", 0, "empty document"),
+        ];
+        for (text, expected, why) in cases {
+            let rope = Rope::from(text);
+            assert_eq!(last_nonblank_line(rope.slice(..)), expected, "{why}");
+        }
+    }
 
     #[test]
     fn horizontal_moves_by_grapheme() {
