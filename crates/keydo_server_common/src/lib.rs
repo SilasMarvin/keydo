@@ -59,6 +59,7 @@ pub trait KeydoServer {
         height: u16,
         callback_socket: PathBuf,
         origin_window_id: Option<keydo_core::window::WindowId>,
+        starting_action_requests: Vec<ActionRequest>,
     ) -> ServerResponse<keydo_core::window::WindowId>;
     async fn handle_event(event: ClientEvent) -> ServerResponse<()>;
     async fn dispatch_action(

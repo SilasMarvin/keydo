@@ -1,5 +1,6 @@
 use std::any::TypeId;
 use std::collections::HashSet;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -11,6 +12,7 @@ use keydo_core::action::ActionRequest;
 use keydo_core::action::WidgetDispatch;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferBuilder;
+use keydo_core::buffer::core::BufferBuilderError;
 use keydo_core::buffer::events::EditedBuffer;
 use keydo_core::buffer::events::OpenedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
@@ -174,6 +176,14 @@ enum RunnerError {
         location: Location,
     },
 
+    #[snafu(display("Failed to build buffer: {source}"))]
+    BuildBuffer {
+        #[snafu(source(from(BufferBuilderError, Box::new)))]
+        source: Box<BufferBuilderError>,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
     #[snafu(display("Failed to connect to callback socket {path:?}: {source:?}"))]
     ConnectClient {
         path: PathBuf,
@@ -206,6 +216,7 @@ pub enum ServerMsg {
         height: u16,
         callback_socket: PathBuf,
         origin_window_id: Option<WindowId>,
+        starting_action_requests: Vec<ActionRequest>,
         reply: oneshot::Sender<ServerResponse<WindowId>>,
     },
     /// Close a window
@@ -273,13 +284,13 @@ impl ServerRunner {
 
     pub async fn run(mut self, mut rx: mpsc::UnboundedReceiver<ServerMsg>) {
         while let Some(first) = rx.recv().await {
-            let mut batch = Vec::with_capacity(Self::MAX_BATCH);
-            batch.push(first);
+            let mut batch = VecDeque::with_capacity(Self::MAX_BATCH);
+            batch.push_back(first);
 
             let mut disconnected = false;
             while batch.len() < Self::MAX_BATCH {
                 match rx.try_recv() {
-                    Ok(msg) => batch.push(msg),
+                    Ok(msg) => batch.push_back(msg),
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
                         disconnected = true;
@@ -290,9 +301,16 @@ impl ServerRunner {
 
             let mut render_windows = HashSet::new();
 
-            for msg in batch {
+            while let Some(msg) = batch.pop_front() {
                 match msg {
-                    ServerMsg::Init { width, height, callback_socket, origin_window_id, reply } => {
+                    ServerMsg::Init {
+                        width,
+                        height,
+                        callback_socket,
+                        origin_window_id,
+                        starting_action_requests,
+                        reply,
+                    } => {
                         let span = tracing::info_span!(
                             "server_init",
                             width = width,
@@ -300,9 +318,24 @@ impl ServerRunner {
                             callback_socket = %callback_socket.display()
                         );
                         let _guard = span.enter();
-                        let response = self
+                        let response = match self
                             .handle_init(width, height, callback_socket, origin_window_id)
-                            .await;
+                            .await
+                        {
+                            Ok(window_id) => {
+                                for request in starting_action_requests {
+                                    batch.push_back(ServerMsg::DispatchAction {
+                                        window_id,
+                                        request,
+                                    });
+                                }
+                                ServerResponse::Ok(window_id)
+                            }
+                            Err(err) => {
+                                tracing::error!("Init failed: {err}");
+                                ServerResponse::Err(err.to_string())
+                            }
+                        };
                         let _ = reply.send(response);
                     }
                     ServerMsg::CloseWindow { window_id } => {
@@ -365,13 +398,8 @@ impl ServerRunner {
         height: u16,
         callback_socket: PathBuf,
         origin_window_id: Option<WindowId>,
-    ) -> ServerResponse<WindowId> {
-        let client = match connect_client(callback_socket).await {
-            Ok(client) => client,
-            Err(err) => {
-                return ServerResponse::Err(err.to_string());
-            }
-        };
+    ) -> Result<WindowId, RunnerError> {
+        let client = connect_client(callback_socket).await?;
 
         let origin_active_widget = match origin_window_id {
             Some(origin_id) => match self.windows.get(&origin_id) {
@@ -397,13 +425,8 @@ impl ServerRunner {
                 origin_active_widget,
             )
         } else {
-            let buffer = match BufferBuilder::new().scratch("scratch").build() {
-                Ok(buffer) => buffer,
-                Err(err) => {
-                    tracing::error!("Creating scratch buffer: {err:?}");
-                    return ServerResponse::Err("Error creating scratch buffer".to_string());
-                }
-            };
+            let buffer =
+                BufferBuilder::new().scratch("scratch").build().context(BuildBufferSnafu)?;
             let buffer_handle = self.env.buffers.insert(buffer);
             let buffer = self.env.buffers.get_from_handle(&buffer_handle);
 
@@ -432,7 +455,7 @@ impl ServerRunner {
         );
         self.dispatch_bus(window_id).dispatch_event::<WindowOpened>(window_id);
 
-        ServerResponse::Ok(window_id)
+        Ok(window_id)
     }
 
     fn handle_client_event(
@@ -452,10 +475,11 @@ impl ServerRunner {
     ) -> ServerResponse<()> {
         let invocation = match request.resolve(&self.env.actions) {
             Ok(invocation) => invocation,
-            Err(err) => return ServerResponse::Err(err.to_string()),
+            Err(err) => return self.reject_action_request(window_id, err.to_string()),
         };
         let Some(invocation) = invocation else {
-            return ServerResponse::Err(
+            return self.reject_action_request(
+                window_id,
                 "Command line was empty (expected an action id)".to_string(),
             );
         };
@@ -464,6 +488,11 @@ impl ServerRunner {
             Ok(()) => ServerResponse::Ok(()),
             Err(err) => ServerResponse::Err(err.to_string()),
         }
+    }
+
+    fn reject_action_request(&self, window_id: WindowId, message: String) -> ServerResponse<()> {
+        self.notify_error(window_id, format!("Action failed: {message}"));
+        ServerResponse::Err(message)
     }
 
     async fn handle_dispatch(
