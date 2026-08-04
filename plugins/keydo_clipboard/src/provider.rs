@@ -8,8 +8,15 @@ use std::process::Stdio;
 use std::time::Duration;
 use std::time::Instant;
 
-/// How long a clipboard command may run before it is killed.
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a clipboard write may run before it is killed. Writes are fire and forget, off the
+/// main loop, so nothing is waiting on this.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a clipboard read may run before it is killed.
+///
+/// Reads happen on the main loop, where they hold up every window this server draws, so they get a
+/// far shorter budget than writes. A read that runs out of time falls back to [`ClipboardCache`].
+const READ_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How long [`ClipboardProvider::detect`] waits for the `xsel` probe.
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -20,10 +27,9 @@ const POLL_INTERVAL: Duration = Duration::from_millis(5);
 /// Which of the system's selections to operate on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipboardTarget {
-    /// The clipboard proper: X11 `CLIPBOARD`, OSC 52 `c`. What Ctrl-V pastes.
+    /// The clipboard proper: X11 `CLIPBOARD`, OSC 52 `c`.
     System,
-    /// The primary selection: X11 `PRIMARY`, OSC 52 `p`. Populated by highlighting text and
-    /// pasted by middle-click, independently of [`Self::System`].
+    /// The primary selection: X11 `PRIMARY`, OSC 52 `p`.
     Primary,
 }
 
@@ -227,7 +233,7 @@ impl ClipboardProvider {
             },
         };
 
-        let stdout = run(command, None, true, COMMAND_TIMEOUT)?;
+        let stdout = run(command, None, true, READ_TIMEOUT)?;
         String::from_utf8(stdout)
             .map_err(|_| ClipboardError::NotUtf8 { command: command.command.to_string() })
     }
@@ -249,7 +255,7 @@ impl ClipboardProvider {
             },
         };
 
-        run(command, Some(content), false, COMMAND_TIMEOUT)?;
+        run(command, Some(content), false, WRITE_TIMEOUT)?;
         Ok(WriteOutcome::Written)
     }
 }
