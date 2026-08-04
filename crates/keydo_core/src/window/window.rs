@@ -410,10 +410,14 @@ impl Window {
 
         let mut all_ops = Vec::new();
         self.dispatch_input(event, &factory, workspace_snapshot, &mut all_ops);
-        self.dispatch_listeners(event, &factory, workspace_snapshot, &mut all_ops)?;
+        let dispatched = self.dispatch_listeners(event, &factory, workspace_snapshot, &mut all_ops);
 
-        self.apply_window_ops(all_ops, &env.buffers, &env.config, dispatch)
-            .context(ApplyCommandsSnafu)
+        // Queued ops apply even when a listener failed.
+        let applied = self
+            .apply_window_ops(all_ops, &env.buffers, &env.config, dispatch)
+            .context(ApplyCommandsSnafu);
+
+        dispatched.and(applied)
     }
 
     fn dispatch_input(
@@ -1188,18 +1192,44 @@ fn map_terminal_input(event: &crossterm::event::Event) -> Option<TerminalInput> 
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::sync::Arc;
+    use std::sync::OnceLock;
 
+    use crossterm::event::KeyCode;
+    use crossterm::event::KeyEvent;
+    use crossterm::event::KeyModifiers;
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
 
     use super::*;
+    use crate::action::ActionRegistryBuilder;
+    use crate::buffer::store::BufferStore;
+    use crate::config::EditorConfig;
+    use crate::config::GlobalConfig;
+    use crate::config::ThemeConfig;
+    use crate::context::ExecutionContext;
     use crate::dispatch::DispatchMessage;
     use crate::dispatch::DispatchSink;
+    use crate::extensions::GlobalExtensions;
+    use crate::keymap::KeymapRegistry;
+    use crate::keymap::default_leader_sequence;
     use crate::mode::register_mode;
+    use crate::multiplexer::CommandTemplate;
+    use crate::multiplexer::MultiplexerConfig;
+    use crate::runtime::GlobalRuntime;
+    use crate::server::LoggingInfo;
+    use crate::server::ServerSnapshot;
+    use crate::term::InputResult;
+    use crate::term::TerminalEvent;
     use crate::tui::widget::CurrentWidgetRenderContext;
     use crate::tui::widget::RenderContext;
+    use crate::tui::widget::RenderEntry;
     use crate::tui::widget::Renderable;
+    use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
+    use crate::tui::widget::document::gutter::GlobalGutterRegistry;
+    use crate::tui::widget::editor::NoopEditorMovementFactory;
+    use crate::window::listener::EventListenerError;
 
     const OTHER_WIDGET_MODE_ID: &str = "test.window.other.mode";
     const OTHER_WIDGET_ALT_MODE_ID: &str = "test.window.other.mode.alt";
@@ -1325,10 +1355,6 @@ mod tests {
 
     #[test]
     fn widget_any_mut_resolves_docked_and_main_and_misses_gone() {
-        use crate::tui::widget::DockPosition;
-        use crate::tui::widget::DockedEntry;
-        use crate::tui::widget::RenderEntry;
-
         let mut window = make_window();
 
         // A docked render widget is resolvable and downcasts to its concrete type.
@@ -1360,9 +1386,6 @@ mod tests {
     /// A second `OtherWidget`, docked and focusable, so scans have more than one
     /// candidate of the same type.
     fn dock_other_widget(window: &mut Window, id: WidgetId) {
-        use crate::tui::widget::DockPosition;
-        use crate::tui::widget::DockedEntry;
-
         window.add_docked_widget_with_id(
             id,
             DockedEntry::Focus(FocusEntry::new(Box::new(OtherWidget), OTHER_WIDGET_MODE_ID.into())),
@@ -1504,8 +1527,6 @@ mod tests {
         // A render-only widget has no focus identity, so the record carries only
         // its id — which is what keeps `detached` populated for the decorator
         // widgets (status line, gutters) this mechanism exists to serve.
-        use crate::tui::widget::RenderEntry;
-
         let mut window = make_window();
         let render_id: WidgetId = 4444;
         window.add_docked_widget_with_id(
@@ -1583,5 +1604,171 @@ mod tests {
 
         let err = window.push_mode(handle, ModeId::new(WIDGET2_MODE)).unwrap_err();
         assert!(matches!(err, WindowError::IncompatibleModeWidget { .. }));
+    }
+
+    // ----- Event dispatch -----
+
+    /// Main widget whose input handler queues one op: a docked [`Counter`].
+    #[derive(Default)]
+    struct QueueingWidget;
+
+    impl Renderable for QueueingWidget {
+        fn render(
+            &mut self,
+            _area: Rect,
+            _buf: &mut Buffer,
+            _ctx: &RenderContext,
+            _current_widget_context: CurrentWidgetRenderContext,
+        ) {
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    impl Focusable for QueueingWidget {
+        fn handle_input(
+            &mut self,
+            _input: &TerminalInput,
+            ctx: &mut dyn ExecutionContext,
+        ) -> InputResult {
+            ctx.window().add_docked_render(Counter::default(), DockPosition::Bottom, 1, 50);
+            InputResult::Handled
+        }
+    }
+
+    const QUEUEING_MODE: &str = "test.window.queueing.mode";
+
+    struct QueueingWidgetMode;
+    register_mode! {
+        QueueingWidgetMode {
+            const ID: &'static str = QUEUEING_MODE;
+            const TITLE: &'static str = "Queueing";
+            const DESCRIPTION: &'static str = "Mode for the op-queueing test widget.";
+            type Widget = QueueingWidget;
+        }
+    }
+
+    /// A listener that always fails, standing in for any handler that returns
+    /// `Err` after the input phase has already queued its ops.
+    struct FailingListener;
+
+    impl RunnableEventListener for FailingListener {
+        fn handle_event(
+            &self,
+            _widget: &mut dyn std::any::Any,
+            _widget_type: TypeId,
+            event_type: TypeId,
+            _payload: &(dyn std::any::Any + Send + Sync),
+            _ctx: &mut dyn ExecutionContext,
+        ) -> Result<(), EventListenerError> {
+            Err(EventListenerError::HandlerFailed {
+                event_type,
+                source: anyhow::anyhow!("listener failed"),
+                location: snafu::location!(),
+            })
+        }
+    }
+
+    /// A `RuntimeEnv` with empty registries. Built once — `GlobalRuntime::new`
+    /// loads the theme and language config from disk.
+    fn test_env() -> &'static RuntimeEnv {
+        static ENV: OnceLock<RuntimeEnv> = OnceLock::new();
+        ENV.get_or_init(|| {
+            let multiplexer = MultiplexerConfig::new(
+                CommandTemplate { program: "true", args: &["{script}"] },
+                CommandTemplate { program: "true", args: &["{script}"] },
+            )
+            .expect("test multiplexer config");
+            let config = Arc::new(GlobalConfig {
+                editor_movement: Arc::new(NoopEditorMovementFactory),
+                editor: EditorConfig::default(),
+                leader: default_leader_sequence(),
+                multiplexer,
+                theme: ThemeConfig::default(),
+            });
+            let runtime = Arc::new(GlobalRuntime::new(&config).expect("test runtime"));
+            RuntimeEnv {
+                buffers: Arc::new(BufferStore::default()),
+                config,
+                runtime,
+                actions: Arc::new(
+                    ActionRegistryBuilder::new().finish().expect("empty action registry"),
+                ),
+                keymaps: Arc::new(KeymapRegistry::default()),
+                gutters: Arc::new(GlobalGutterRegistry::default()),
+                decorations: Arc::new(GlobalDecorationRegistry::default()),
+                globals: GlobalExtensions::new(),
+                server_snapshot: ServerSnapshot::new(
+                    0,
+                    LoggingInfo::new(PathBuf::new(), String::new()),
+                ),
+            }
+        })
+    }
+
+    /// A key event, which `input_target` routes to the focused widget without
+    /// consulting the widget rects.
+    fn key_event() -> Event {
+        Event::new::<TerminalEvent>(crossterm::event::Event::Key(KeyEvent::new(
+            KeyCode::Char('a'),
+            KeyModifiers::NONE,
+        )))
+    }
+
+    fn window_with_queueing_main() -> Window {
+        Window::new(
+            100,
+            40,
+            FocusEntry::new(Box::new(QueueingWidget), QUEUEING_MODE.into()),
+            Arc::new(NoopDispatchSink),
+            None,
+            None,
+        )
+    }
+
+    #[test]
+    fn dispatch_applies_queued_ops() {
+        let mut window = window_with_queueing_main();
+        let env = test_env();
+        let dispatch = DispatchBus::new(0, Arc::new(NoopDispatchSink));
+        let roots = ahash::AHashMap::default();
+        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
+
+        window
+            .dispatch_widget_event(&key_event(), env, &dispatch, &workspace)
+            .expect("no handler failed");
+        assert_eq!(window.iter_render::<Counter>().count(), 1, "the input handler's op applied");
+    }
+
+    #[test]
+    fn a_failing_listener_does_not_discard_queued_ops() {
+        // The input handler mutated its widget through `&mut` before queueing, and
+        // that edit cannot be rolled back — so dropping its ops would leave the
+        // event half applied.
+        let mut window = window_with_queueing_main();
+        let env = test_env();
+        let dispatch = DispatchBus::new(0, Arc::new(NoopDispatchSink));
+        let roots = ahash::AHashMap::default();
+        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
+
+        let main_id = window.main_widget_id();
+        window.register_listener(
+            TypeId::of::<TerminalEvent>(),
+            main_id,
+            TypeId::of::<QueueingWidget>(),
+            Box::new(FailingListener),
+        );
+
+        let err = window
+            .dispatch_widget_event(&key_event(), env, &dispatch, &workspace)
+            .expect_err("the listener failed");
+        assert!(matches!(err, WindowEventDispatchError::Listener { .. }), "and is reported: {err}");
+        assert_eq!(window.iter_render::<Counter>().count(), 1, "but the queued op still applied");
     }
 }
