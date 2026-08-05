@@ -1,5 +1,6 @@
 //! Mode-change actions: entering and leaving insert and select mode.
 
+use keydo_clipboard::yank_into_register;
 use keydo_core::graphemes::next_grapheme_boundary;
 use keydo_core::graphemes::prev_grapheme_boundary;
 use keydo_core::mode::Mode;
@@ -82,7 +83,20 @@ editor_action!(
     ChangeSelection,
     "keydo_helix_movement.change_selection",
     "Change Selection",
-    "Delete the section and enter insert mode.",
+    "Delete the selection into the yank register and enter insert mode.",
+    "Modes",
+    |editor, ctx| {
+        yank_into_register(editor, ctx);
+        editor.delete_selection(ctx.runtime());
+        set_editor_mode(ctx, EditorInsert::ID.into())?;
+    }
+);
+
+editor_action!(
+    ChangeSelectionNoYank,
+    "keydo_helix_movement.change_selection_no_yank",
+    "Change Selection Without Yanking",
+    "Delete the selection and enter insert mode, leaving the yank register untouched.",
     "Modes",
     |editor, ctx| {
         editor.delete_selection(ctx.runtime());

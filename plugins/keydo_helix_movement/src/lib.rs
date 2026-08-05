@@ -137,6 +137,14 @@ impl Plugin for HelixMovementPlugin {
 /// custom registry if needed.
 pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     use actions::*;
+    use keydo_clipboard::PasteAfter;
+    use keydo_clipboard::PasteBefore;
+    use keydo_clipboard::PasteSystemClipboardAfter;
+    use keydo_clipboard::PasteSystemClipboardBefore;
+    use keydo_clipboard::ReplaceWithSystemClipboard;
+    use keydo_clipboard::ReplaceWithYanked;
+    use keydo_clipboard::Yank;
+    use keydo_clipboard::YankToSystemClipboard;
 
     let layer =
         keymaps.push_layer(LayerId::new("keydo_helix_movement.defaults"), DEFAULT_LAYER_PRIORITY);
@@ -246,12 +254,25 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
 
     // Edits.
     layer.bind::<EditorNormal>().action::<DeleteSelection>().keys("d");
+    layer.bind::<EditorNormal>().action::<DeleteSelectionNoYank>().keys("Alt+d");
     layer.bind::<EditorNormal>().action::<keydo_core_actions::Undo>().keys("u");
     layer.bind::<EditorNormal>().action::<keydo_core_actions::Redo>().keys("U");
+
+    // Yank and paste: the bare keys use keydo's own register, the leader keys the system
+    // clipboard.
+    layer.bind::<EditorNormal>().action::<Yank>().keys("y");
+    layer.bind::<EditorNormal>().action::<PasteAfter>().keys("p");
+    layer.bind::<EditorNormal>().action::<PasteBefore>().keys("P");
+    layer.bind::<EditorNormal>().action::<ReplaceWithYanked>().keys("R");
+    layer.bind::<EditorNormal>().action::<YankToSystemClipboard>().keys("Leader y");
+    layer.bind::<EditorNormal>().action::<PasteSystemClipboardAfter>().keys("Leader p");
+    layer.bind::<EditorNormal>().action::<PasteSystemClipboardBefore>().keys("Leader P");
+    layer.bind::<EditorNormal>().action::<ReplaceWithSystemClipboard>().keys("Leader R");
 
     // Mode changes.
     layer.bind::<EditorNormal>().action::<InsertBefore>().keys("i");
     layer.bind::<EditorNormal>().action::<ChangeSelection>().keys("c");
+    layer.bind::<EditorNormal>().action::<ChangeSelectionNoYank>().keys("Alt+c");
     layer.bind::<EditorNormal>().action::<InsertAfter>().keys("a");
     layer.bind::<EditorNormal>().action::<OpenBelow>().keys("o");
     layer.bind::<EditorNormal>().action::<OpenAbove>().keys("O");
@@ -352,9 +373,20 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorSelect>().action::<SelectPrevSibling>().keys("Alt+Left");
 
     layer.bind::<EditorSelect>().action::<DeleteSelection>().keys("d");
+    layer.bind::<EditorSelect>().action::<DeleteSelectionNoYank>().keys("Alt+d");
     layer.bind::<EditorSelect>().action::<keydo_core_actions::Undo>().keys("u");
     layer.bind::<EditorSelect>().action::<keydo_core_actions::Redo>().keys("U");
     layer.bind::<EditorSelect>().action::<ChangeSelection>().keys("c");
+    layer.bind::<EditorSelect>().action::<ChangeSelectionNoYank>().keys("Alt+c");
+
+    layer.bind::<EditorSelect>().action::<Yank>().keys("y");
+    layer.bind::<EditorSelect>().action::<PasteAfter>().keys("p");
+    layer.bind::<EditorSelect>().action::<PasteBefore>().keys("P");
+    layer.bind::<EditorSelect>().action::<ReplaceWithYanked>().keys("R");
+    layer.bind::<EditorSelect>().action::<YankToSystemClipboard>().keys("Leader y");
+    layer.bind::<EditorSelect>().action::<PasteSystemClipboardAfter>().keys("Leader p");
+    layer.bind::<EditorSelect>().action::<PasteSystemClipboardBefore>().keys("Leader P");
+    layer.bind::<EditorSelect>().action::<ReplaceWithSystemClipboard>().keys("Leader R");
     layer.bind::<EditorSelect>().action::<InsertBefore>().keys("i");
     layer.bind::<EditorSelect>().action::<InsertAfter>().keys("a");
     layer.bind::<EditorSelect>().action::<OpenBelow>().keys("o");

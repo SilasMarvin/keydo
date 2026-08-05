@@ -1,12 +1,11 @@
-//! Headless check that the plugin registers cleanly: building the editor with the clipboard
-//! plugin exercises action registration and the `ClipboardRead` listener, catching duplicate
-//! action IDs or a listener bound to an unregistered event without needing a TTY.
+//! Headless check that the default keymap compiles against the actions it binds: building the
+//! editor exercises action registration and keymap resolution, catching a binding that names an
+//! unregistered action or two bindings claiming the same keys, without needing a TTY.
 
 use std::sync::Arc;
 
 use keydo::Keydo;
 use keydo::LoggingConfig;
-use keydo_clipboard::ClipboardPlugin;
 use keydo_core::config::EditorConfig;
 use keydo_core::config::GlobalConfig;
 use keydo_core::config::ThemeConfig;
@@ -33,9 +32,7 @@ fn plugin_registers_and_builds() {
     };
 
     let mut builder = Keydo::builder(config, LoggingConfig::from_env());
-    // HelixMovementPlugin owns the editor modes the clipboard actions are dispatched into.
     builder.add_plugin(HelixMovementPlugin).expect("movement plugin registers");
-    builder.add_plugin(ClipboardPlugin::new()).expect("clipboard plugin registers");
 
     let _ = builder.build().expect("builder finalizes successfully");
 }

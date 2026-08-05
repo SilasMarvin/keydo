@@ -7,7 +7,6 @@ version = "0.0.1"
 keydo = { path = "../crates/keydo" }
 keydo_core = { path = "../crates/keydo_core" }
 
-keydo_clipboard = { path = "../plugins/keydo_clipboard" }
 keydo_core_actions = { path = "../plugins/keydo_core_actions" }
 keydo_command_palette = { path = "../plugins/keydo_command_palette" }
 keydo_file_search = { path = "../plugins/keydo_file_search" }

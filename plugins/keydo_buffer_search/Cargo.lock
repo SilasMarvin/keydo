@@ -1475,6 +1475,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "keydo_clipboard"
+version = "0.0.1"
+dependencies = [
+ "keydo_core",
+ "keydo_stdx",
+ "libc",
+ "ropey",
+ "tracing",
+]
+
+[[package]]
 name = "keydo_core"
 version = "0.0.1"
 dependencies = [
@@ -1533,6 +1544,7 @@ dependencies = [
 name = "keydo_helix_movement"
 version = "0.0.1"
 dependencies = [
+ "keydo_clipboard",
  "keydo_core",
  "keydo_core_actions",
  "serde",
