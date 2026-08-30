@@ -296,6 +296,31 @@ impl Range {
     //--------------------------------
     // Block-cursor methods.
 
+    /// Widen a zero-width range forward by one grapheme, so the range covers the
+    /// grapheme the block cursor is drawn on rather than the gap beside it.
+    ///
+    /// Non-zero-width ranges are returned unchanged, as is a zero-width range at the
+    /// end of the buffer: there is no grapheme there to cover, and a range that stays
+    /// empty is how "the cursor is past the last grapheme" is spelled.
+    ///
+    /// This is a mode-level invariant, not a universal one -- see
+    /// [`crate::tui::widget::editor::movement::EditorMovement::normalize_selection`].
+    /// Insert mode's caret is genuinely zero-width, so
+    /// [`Selection::ensure_invariants`] must not apply this.
+    #[must_use]
+    #[inline]
+    pub fn min_width_1(&self, slice: RopeSlice) -> Self {
+        if self.anchor == self.head {
+            Range {
+                anchor: self.anchor,
+                head: next_grapheme_boundary(slice, self.head),
+                old_visual_position: self.old_visual_position,
+            }
+        } else {
+            *self
+        }
+    }
+
     /// Gets the left-side position of the block cursor.
     #[must_use]
     #[inline]
@@ -608,6 +633,13 @@ impl Selection {
         self.transform(|r| r.grapheme_aligned(text)).normalize()
     }
 
+    /// Widen every zero-width range by one grapheme. See [`Range::min_width_1`] for
+    /// what this means and why it is not part of [`Self::ensure_invariants`].
+    #[must_use]
+    pub fn min_width_1(self, text: RopeSlice) -> Self {
+        self.transform(|range| range.min_width_1(text))
+    }
+
     /// Transforms the selection into all of the left-side head positions,
     /// using block-cursor semantics.
     pub fn cursors(self, text: RopeSlice) -> Self {
@@ -760,6 +792,10 @@ pub fn select_on_matches(
 /// direction. Ranges that are empty or all whitespace are dropped; returns
 /// `None` if that drops every range. The primary stays on a range that
 /// overlaps the old primary, falling back to the last range.
+///
+/// Dropping empty ranges is not a special case for bare cursors: in a block-cursor
+/// mode a cursor already covers its grapheme (see [`Range::min_width_1`]), so a range
+/// that reaches here empty has nothing under it to trim.
 pub fn trim_selections(text: RopeSlice, selection: &Selection) -> Option<Selection> {
     let ranges: SmallVec<[Range; 1]> = selection
         .iter()
@@ -1243,6 +1279,59 @@ mod test {
         let slice = rope.slice(..);
         let sel = Selection::point(2).ensure_invariants(slice);
         assert_eq!(sel.ranges()[0], Range::point(2));
+    }
+
+    #[test]
+    fn test_min_width_1_widens_only_bare_cursors() {
+        let rope = Rope::from_str("hello");
+        let slice = rope.slice(..);
+
+        assert_eq!(Range::point(2).min_width_1(slice), Range::new(2, 3));
+        // Already covering something: left alone, in either direction.
+        assert_eq!(Range::new(1, 4).min_width_1(slice), Range::new(1, 4));
+        assert_eq!(Range::new(4, 1).min_width_1(slice), Range::new(4, 1));
+        // Nothing under the cursor at the end of the buffer, so nothing to widen onto.
+        assert_eq!(Range::point(5).min_width_1(slice), Range::point(5));
+    }
+
+    #[test]
+    fn test_min_width_1_widens_by_grapheme_not_char() {
+        // "a", then the three code points of a ZWJ emoji cluster, then "b".
+        let rope = Rope::from_str("a\u{1f469}\u{200d}\u{1f4bb}b");
+        let slice = rope.slice(..);
+
+        assert_eq!(
+            Range::point(1).min_width_1(slice),
+            Range::new(1, 4),
+            "the whole cluster is covered, not its first code point"
+        );
+    }
+
+    #[test]
+    fn test_min_width_1_keeps_adjacent_cursors_apart() {
+        // The `6e65343` failure mode: widening every cursor of a multi-cursor selection
+        // must not let `normalize` merge them. Ranges are exclusive on the right, so
+        // `[3,4)` and `[4,5)` share an edge without overlapping.
+        let rope = Rope::from_str("hello world");
+        let slice = rope.slice(..);
+        let selection =
+            Selection::point(3).push(Range::point(4)).push(Range::point(10)).min_width_1(slice);
+
+        assert_eq!(
+            selection.ranges(),
+            &[Range::new(3, 4), Range::new(4, 5), Range::new(10, 11)],
+            "every cursor survives widening as its own range"
+        );
+    }
+
+    #[test]
+    fn test_min_width_1_is_idempotent() {
+        // It runs against its own output after every action.
+        let rope = Rope::from_str("hello");
+        let slice = rope.slice(..);
+        let once = Selection::point(0).push(Range::point(5)).min_width_1(slice);
+
+        assert_eq!(once.clone().min_width_1(slice), once);
     }
 
     #[test]

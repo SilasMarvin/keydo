@@ -21,6 +21,7 @@ use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::tracing;
+use keydo_core::selection::Selection;
 use keydo_core::term::TerminalInput;
 use keydo_core::tui::widget::cursor::CursorStyle;
 use keydo_core::tui::widget::editor::Editor;
@@ -29,6 +30,7 @@ use keydo_core::tui::widget::editor::movement::EditorMovement;
 use keydo_core::tui::widget::editor::movement::EditorMovementFactory;
 use keydo_core::tui::widget::editor::movement::EditorView;
 use keydo_core::tui::widget::editor::movement::MovementOutcome;
+use ropey::RopeSlice;
 
 pub mod actions;
 
@@ -109,6 +111,25 @@ impl EditorMovement for HelixMovement {
 
     fn cursor_style(&self, mode: &ModeId) -> CursorStyle {
         if *mode == EditorInsert::ID.into() { CursorStyle::Bar } else { CursorStyle::Block }
+    }
+
+    /// Normal and select mode draw a block cursor, and in helix the block *is* the
+    /// selection: a bare cursor selects the grapheme it sits on. Widening here is
+    /// what lets `d`, `y`, `R`, `*` and `_` all read the range they are handed
+    /// instead of each deciding what an empty one means.
+    ///
+    /// Insert mode's caret is a genuine zero-width position and is left alone.
+    fn normalize_selection(
+        &self,
+        selection: Selection,
+        text: RopeSlice,
+        mode: &ModeId,
+    ) -> Selection {
+        if *mode == EditorNormal::ID.into() || *mode == EditorSelect::ID.into() {
+            selection.min_width_1(text)
+        } else {
+            selection
+        }
     }
 }
 
@@ -405,7 +426,48 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
 
 #[cfg(test)]
 mod test {
+    use keydo_core::selection::Range;
+    use ropey::Rope;
+
     use super::*;
+
+    fn normalized(text: &str, selection: Selection, mode: &'static str) -> Selection {
+        let rope = Rope::from_str(text);
+        HelixMovement::default().normalize_selection(selection, rope.slice(..), &ModeId::new(mode))
+    }
+
+    #[test]
+    fn normal_and_select_mode_widen_a_bare_cursor_onto_its_grapheme() {
+        for mode in [EditorNormal::ID, EditorSelect::ID] {
+            assert_eq!(
+                normalized("hello", Selection::point(1), mode).primary(),
+                Range::new(1, 2),
+                "{mode} draws a block cursor, so the block is what is selected",
+            );
+        }
+    }
+
+    #[test]
+    fn insert_mode_leaves_the_caret_a_point() {
+        // The bar cursor sits between graphemes, and `TextState`-style editing depends
+        // on inserting at a zero-width position rather than replacing a range.
+        assert_eq!(
+            normalized("hello", Selection::point(1), EditorInsert::ID).primary(),
+            Range::point(1),
+        );
+    }
+
+    #[test]
+    fn normalizing_leaves_a_real_selection_and_the_end_of_the_buffer_alone() {
+        assert_eq!(
+            normalized("hello", Selection::single(1, 4), EditorNormal::ID).primary(),
+            Range::new(1, 4),
+        );
+        assert_eq!(
+            normalized("hello", Selection::point(5), EditorNormal::ID).primary(),
+            Range::point(5),
+        );
+    }
 
     /// Every default binding parses (`KeySequence`'s `From<&str>` panics on
     /// a malformed chord) and no two bindings in the same mode claim the

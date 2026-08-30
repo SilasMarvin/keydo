@@ -54,6 +54,25 @@ pub trait EditorMovement: Send + Sync + 'static {
     fn cursor_style(&self, _mode: &ModeId) -> crate::tui::widget::cursor::CursorStyle {
         crate::tui::widget::cursor::CursorStyle::Block
     }
+
+    /// Bring `selection` back to what `mode` considers well-formed. Defaults to
+    /// leaving it alone.
+    ///
+    /// The runner calls this once after every action, event, and input that could
+    /// have touched an editor's selection, so an implementation states the shape a
+    /// mode's selections have rather than every operation re-deriving it. A block
+    /// cursor mode widens bare cursors here (see [`Selection::min_width_1`]) and
+    /// every operation downstream reads the range it is given.
+    ///
+    /// Must be idempotent: it runs against its own output on the next action.
+    fn normalize_selection(
+        &self,
+        selection: Selection,
+        _text: ropey::RopeSlice,
+        _mode: &ModeId,
+    ) -> Selection {
+        selection
+    }
 }
 
 pub trait EditorMovementFactory: Send + Sync + 'static {

@@ -1,4 +1,5 @@
 use std::any::TypeId;
+use std::iter;
 use std::sync::Arc;
 
 use ahash::AHashMap;
@@ -13,6 +14,7 @@ use ratatui::layout::Position;
 use ratatui::layout::Rect;
 use ratatui::widgets::Clear;
 use ratatui::widgets::Widget;
+use smallvec::SmallVec;
 use snafu::Location;
 use snafu::ResultExt;
 use snafu::Snafu;
@@ -774,6 +776,30 @@ impl Window {
 
     pub fn get_focus_entry<'a>(&'a self, focus_id: FocusId) -> Option<FocusEntryRef<'a>> {
         self.focus_entry_ref_by_widget_id(focus_id.widget_id())
+    }
+
+    /// Re-establish every editor's per-mode selection invariants. See
+    /// [`Editor::normalize_selection`].
+    ///
+    /// Every editor, not just the focused one: an action or event listener can move
+    /// the selection of an editor it isn't focused on -- buffer search does exactly
+    /// that from its prompt.
+    ///
+    /// Detached slots are skipped, so this must run between units of work rather
+    /// than inside one. The runner calls it after each action, event, and input.
+    pub fn normalize_selections(&mut self) {
+        let focus_ids: SmallVec<[FocusId; 4]> = iter::once(self.main_widget.0)
+            .chain(self.docked_widgets.keys().copied().map(FocusId::new))
+            .chain(self.floating_widgets.keys().copied().map(FocusId::new))
+            .collect();
+
+        for focus_id in focus_ids {
+            let Some(mut entry) = self.get_focus_entry_mut(focus_id) else { continue };
+            let mode = entry.modes_mut().current();
+            if let Some(editor) = entry.widget_mut().as_any_mut().downcast_mut::<Editor>() {
+                editor.normalize_selection(&mode);
+            }
+        }
     }
 
     pub fn main_focus_id(&self) -> FocusId {

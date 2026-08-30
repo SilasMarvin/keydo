@@ -13,7 +13,6 @@ use smallvec::SmallVec;
 
 use crate::Tendril;
 use crate::config::EditorConfig;
-use crate::graphemes::next_grapheme_boundary;
 use crate::line_ending;
 use crate::movement;
 use crate::movement::Direction;
@@ -530,23 +529,20 @@ impl Editor {
         self.set_selection(selection);
     }
 
-    /// Delete the selected text. Empty (point) ranges delete the grapheme
-    /// under the block cursor.
+    /// Delete the selected text.
+    ///
+    /// An empty range deletes nothing. In a block-cursor mode the grapheme under the
+    /// cursor is already inside the range (see
+    /// [`crate::selection::Range::min_width_1`]); a range that is still empty is one
+    /// at the end of the buffer, where there is nothing under the cursor to delete.
     pub fn delete_selection(&mut self, runtime: &GlobalRuntime) {
         let edit = {
             let buffer_guard = self.document.buffer.read();
-            let slice = buffer_guard.rope.slice(..);
             PreparedEdit::new(
                 Transaction::delete_by_selection(
                     &buffer_guard.rope,
                     self.document.selection(),
-                    |range| {
-                        if range.is_empty() {
-                            (range.from(), next_grapheme_boundary(slice, range.from()))
-                        } else {
-                            (range.from(), range.to())
-                        }
-                    },
+                    |range| (range.from(), range.to()),
                 ),
                 buffer_guard.history.current_revision(),
                 buffer_guard.history.mutation_epoch(),
@@ -814,6 +810,32 @@ mod test {
         j(&mut editor, &config);
         assert_eq!(cursor_line(&editor), 4);
         assert_eq!(cursor_col(&editor), 4);
+    }
+
+    /// Stand in for the runner's post-action normalize in a block-cursor mode.
+    fn widen(editor: &mut Editor) {
+        let selection = {
+            let buffer_guard = editor.document.buffer.read();
+            editor.document.selection().clone().min_width_1(buffer_guard.rope.slice(..))
+        };
+        editor.set_selection(selection);
+    }
+
+    #[test]
+    fn test_sticky_column_survives_widening_between_moves() {
+        // Widening moves `head` forward a grapheme but leaves `cursor()` and the sticky
+        // column where they were, so a j/k chain columns the same as without it.
+        let mut editor = editor("hello\nhi\nworld\nhi\nfive\n", 20, 10);
+        let config = EditorConfig::default();
+        editor.set_selection(Selection::point(4));
+        widen(&mut editor);
+
+        for (line, col) in [(1, 2), (2, 4), (3, 2), (4, 4)] {
+            j(&mut editor, &config);
+            widen(&mut editor);
+            assert_eq!(cursor_line(&editor), line);
+            assert_eq!(cursor_col(&editor), col);
+        }
     }
 
     #[test]

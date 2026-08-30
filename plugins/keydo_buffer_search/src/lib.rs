@@ -424,9 +424,12 @@ fn word_bounded(escaped: &str, raw: &str) -> String {
 
 /// `*` / `A-*`: set the buffer's last-search to the current selection(s),
 /// regex-escaped and joined with `|`. With `word_boundary`, each fragment is
-/// `\b`-wrapped where it abuts a word character. Empty (cursor) ranges are
-/// skipped; if nothing is selected this is a no-op. Does not move — like Helix,
-/// it only sets the register, so `n`/`N` then navigate.
+/// `\b`-wrapped where it abuts a word character. Does not move — like Helix, it only
+/// sets the register, so `n`/`N` then navigate.
+///
+/// Empty ranges are skipped, and if that leaves nothing this is a no-op. A bare
+/// cursor is not empty in a block-cursor mode — it covers its own grapheme — so this
+/// only skips ranges with genuinely nothing under them.
 fn search_selection(editor: &mut Editor, word_boundary: bool) {
     let buffer = editor.document.buffer.clone();
     let pattern = {
