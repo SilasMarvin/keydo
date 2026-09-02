@@ -1,5 +1,8 @@
 use std::path::PathBuf;
 
+use keydo_loader::grammar::tools::GrammarConfiguration;
+use keydo_loader::grammar::tools::get_grammar_configs;
+use keydo_loader::grammar::tools::inspect_source;
 use snafu::Snafu;
 use toml::Value;
 
@@ -7,13 +10,11 @@ use toml::Value;
 pub enum HealthError {
     #[snafu(transparent)]
     Config { source: keydo_loader::config::ConfigError },
+
+    #[snafu(transparent)]
+    GrammarTools { source: keydo_loader::grammar::tools::GrammarToolsError },
 }
 
-// TODO: Put a toml deserializable struct here that has grammar and langauge configuration if we
-// don't put one elsewhere.
-
-/// Status of a language's parser, resolved through the *same* runtime-file
-/// search the editor uses at load time (not a single hard-coded directory).
 enum GrammarStatus {
     /// No `[[grammar]]` is configured for this language.
     NotConfigured,
@@ -37,60 +38,71 @@ impl GrammarStatus {
 }
 
 pub fn check() -> Result<(), HealthError> {
-    // TODO: Use some helper that actually deserializes the configuration
-    //
-    // Or put the struct as mentioned in the comment above and deserialize into this
     let config = keydo_loader::config::user_lang_config()?;
 
     let languages = config.get("language").and_then(Value::as_array).cloned().unwrap_or_default();
-    let grammars = config.get("grammar").and_then(Value::as_array).cloned().unwrap_or_default();
 
-    let grammar_names = grammars
-        .iter()
-        .filter_map(|value| value.get("name").and_then(Value::as_str))
-        .collect::<std::collections::HashSet<_>>();
+    let configured_grammars = get_grammar_configs()?;
+    let grammars_by_name: std::collections::HashMap<&str, &GrammarConfiguration> =
+        configured_grammars.iter().map(|g| (g.grammar_id.as_str(), g)).collect();
 
-    println!("{:<20} {:<10} {:<12}", "language", "grammar", "highlights");
-    println!("{:-<20} {:-<10} {:-<12}", "", "", "");
+    println!("{:<20} {:<10} {:<10} {:<12}", "language", "source", "grammar", "highlights");
+    println!("{:-<20} {:-<10} {:-<10} {:-<12}", "", "", "", "");
 
-    let mut any_problem = false;
+    let mut needs_help = false;
     let mut load_errors = Vec::new();
+    let mut source_warnings = Vec::new();
+    let mut inspect_errors = Vec::new();
 
     for entry in languages {
         let name = entry.get("name").and_then(Value::as_str).unwrap_or("<unknown>");
-        // A language may point at a differently-named parser via its own `grammar` key;
-        // fall back to the language name, mirroring `compile_syntax_config`.
+        // Fall back to the language name when the language declares its own
+        // `grammar` key naming a different parser (mirrors `compile_syntax_config`).
         let parser_name = entry.get("grammar").and_then(Value::as_str).unwrap_or(name);
 
-        let grammar = if grammar_names.contains(parser_name) || entry.get("grammar").is_some() {
-            // Actually load it — the only honest test of "will this work".
-            match keydo_loader::grammar::runtime::get_language(parser_name) {
-                Ok(Some(_)) => GrammarStatus::Loaded,
-                Ok(None) => GrammarStatus::Missing,
-                Err(err) => GrammarStatus::Error(err.to_string()),
+        let grammar =
+            if grammars_by_name.contains_key(parser_name) || entry.get("grammar").is_some() {
+                // The only honest test of "will this load at startup".
+                match keydo_loader::grammar::runtime::get_language(parser_name) {
+                    Ok(Some(_)) => GrammarStatus::Loaded,
+                    Ok(None) => GrammarStatus::Missing,
+                    Err(err) => GrammarStatus::Error(err.to_string()),
+                }
+            } else {
+                GrammarStatus::NotConfigured
+            };
+
+        let source = grammars_by_name.get(parser_name).map(|g| inspect_source(g));
+        let (source_label, source_actionable) = match &source {
+            None => ("NONE", false),
+            Some(Ok(status)) => (status.label(), status.is_actionable()),
+            Some(Err(err)) => {
+                inspect_errors.push((name.to_string(), err.to_string()));
+                ("ERROR", true)
             }
-        } else {
-            GrammarStatus::NotConfigured
         };
 
-        // Highlights are keyed by language name and resolved across all runtime dirs.
         let highlights_rel = PathBuf::from("queries").join(name).join("highlights.scm");
         let highlights = keydo_loader::find_existing_runtime_file(&highlights_rel).is_some();
 
-        // A grammar with no highlights query is the silent-no-highlighting trap.
+        // A `Loaded` grammar with no highlights query is the silent-no-highlighting trap.
         if matches!(grammar, GrammarStatus::Loaded) && !highlights {
-            any_problem = true;
+            needs_help = true;
         }
         if matches!(grammar, GrammarStatus::Missing | GrammarStatus::Error(_)) {
-            any_problem = true;
+            needs_help = true;
+        }
+        if source_actionable {
+            source_warnings.push((name.to_string(), source_label.to_string()));
         }
         if let GrammarStatus::Error(err) = &grammar {
             load_errors.push((name.to_string(), err.clone()));
         }
 
         println!(
-            "{:<20} {:<10} {:<12}",
+            "{:<20} {:<10} {:<10} {:<12}",
             name,
+            source_label,
             grammar.label(),
             if highlights { "yes" } else { "MISSING" },
         );
@@ -100,7 +112,21 @@ pub fn check() -> Result<(), HealthError> {
         println!("\n  grammar load error for '{name}': {err}");
     }
 
-    if any_problem {
+    if !source_warnings.is_empty() {
+        println!("\nSource problems:");
+        for (name, label) in &source_warnings {
+            println!("  {name:<20} {label}");
+        }
+    }
+
+    if !inspect_errors.is_empty() {
+        println!("\nSource inspection errors:");
+        for (name, err) in &inspect_errors {
+            println!("  {name:<20} {err}");
+        }
+    }
+
+    if needs_help || !source_warnings.is_empty() {
         println!("\nRuntime directories searched (highest priority first):");
         for (index, dir) in keydo_loader::runtime_dirs().iter().enumerate() {
             let exists = if dir.exists() { "exists" } else { "missing" };
@@ -110,7 +136,9 @@ pub fn check() -> Result<(), HealthError> {
             "\nA 'loaded' grammar with 'MISSING' highlights means the parser is present but no \
              queries/<lang>/highlights.scm was found in any directory above — the file will open \
              without syntax highlighting. Place the queries in one of those dirs or set \
-             KEYDO_RUNTIME."
+             KEYDO_RUNTIME.\nA 'MISSING' or 'STALE' source means `kdc --grammar --fetch` has not \
+             been run (or the configured revision changed); `kdc --grammar --build` cannot \
+             succeed until the source is fetched."
         );
     }
 
