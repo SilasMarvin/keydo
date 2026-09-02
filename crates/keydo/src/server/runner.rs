@@ -454,22 +454,25 @@ impl ServerRunner {
             },
         );
         self.dispatch_bus(window_id).dispatch_event::<WindowOpened>(window_id);
-        self.normalize_selections(window_id);
+        self.settle_widgets(window_id);
 
         Ok(window_id)
     }
 
-    /// Re-establish the per-mode selection invariants of `window_id`'s editors.
-    ///
-    /// Called after each unit of work that can reach a selection -- an action, an
-    /// event, a claimed key -- rather than from the render path. A mode-change action
-    /// is free to move the cursor before or after it changes the mode; only once it
-    /// has returned is the pair settled enough to normalize against. Doing this per
-    /// frame instead is what `6e65343` had to revert.
-    fn normalize_selections(&mut self, window_id: WindowId) {
-        if let Some(window_state) = self.windows.get_mut(&window_id) {
-            window_state.window.normalize_selections();
-        }
+    /// After each unit of work rather than per frame: an action may move a cursor and
+    /// change the mode in either order, and only once it returns is the pair
+    /// consistent enough to settle against.
+    fn settle_widgets(&mut self, window_id: WindowId) {
+        let Some(window_state) = self.windows.get_mut(&window_id) else { return };
+        let workspace = self
+            .workspace_cache
+            .snapshot_for_window(window_state.window.active_buffer_id, &self.env.buffers);
+        let env = RenderEnv {
+            env: &self.env,
+            workspace,
+            pending_keys: window_state.pending_keys.snapshot(),
+        };
+        window_state.window.settle_widgets(&env);
     }
 
     fn handle_client_event(
@@ -552,7 +555,7 @@ impl ServerRunner {
         dispatch: &DispatchBus,
     ) -> Result<(), RunnerError> {
         let result = self.dispatch_invocation(window_id, invocation, pending_keys, dispatch);
-        self.normalize_selections(window_id);
+        self.settle_widgets(window_id);
         if let Err(err) = result {
             self.notify_error(window_id, format!("Action failed: {err}"));
             return Err(err);
@@ -655,7 +658,7 @@ impl ServerRunner {
         dispatch: &DispatchBus,
     ) -> Result<(), RunnerError> {
         let result = self.deliver_event(window_id, event, dispatch);
-        self.normalize_selections(window_id);
+        self.settle_widgets(window_id);
         result
     }
 
@@ -887,7 +890,7 @@ impl ServerRunner {
         dispatch: &DispatchBus,
     ) -> Result<(), RunnerError> {
         let result = self.deliver_active_claim(window_id, chord, dispatch);
-        self.normalize_selections(window_id);
+        self.settle_widgets(window_id);
         result
     }
 

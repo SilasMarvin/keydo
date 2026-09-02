@@ -527,6 +527,20 @@ pub trait Renderable: Any + Send + Sync + 'static {
         render_context: &RenderContext,
         current_widget_context: CurrentWidgetRenderContext,
     );
+
+    /// Bring derived state back into agreement with its sources.
+    ///
+    /// Gets no payload: a settle asks "am I well-formed now", never "what just
+    /// happened". Must be idempotent, and must not reach outside `self`.
+    ///
+    /// Runs more often than `render`, so gate anything expensive.
+    fn settle(
+        &mut self,
+        _render_context: &RenderContext,
+        _current_widget_context: CurrentWidgetRenderContext,
+    ) {
+    }
+
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }

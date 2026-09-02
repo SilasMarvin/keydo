@@ -110,11 +110,6 @@ impl Editor {
     /// Re-establish `mode`'s selection invariants, delegating the rule to the
     /// movement provider. Idempotent, and a no-op for modes that declare none.
     ///
-    /// Called from the runner after each action, event, and input rather than from
-    /// the render path or from `set_selection`: an action is free to move the cursor
-    /// and change the mode in either order, and only once it has returned is the
-    /// pair settled enough to normalize against.
-    ///
     /// Writes through `Document` rather than [`Self::set_selection`] so that
     /// normalizing is inert -- it must not break an in-progress typing coalesce.
     pub fn normalize_selection(&mut self, mode: &ModeId) {
@@ -309,6 +304,16 @@ impl Renderable for Editor {
             ctx,
             current_widget_context.widget.get_mode().map(|mode| self.movement.cursor_style(&mode)),
         );
+    }
+
+    fn settle(
+        &mut self,
+        _render_context: &RenderContext,
+        current_widget_context: CurrentWidgetRenderContext,
+    ) {
+        if let Some(mode) = current_widget_context.widget.get_mode() {
+            self.normalize_selection(&mode);
+        }
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

@@ -778,27 +778,21 @@ impl Window {
         self.focus_entry_ref_by_widget_id(focus_id.widget_id())
     }
 
-    /// Re-establish every editor's per-mode selection invariants. See
-    /// [`Editor::normalize_selection`].
-    ///
-    /// Every editor, not just the focused one: an action or event listener can move
-    /// the selection of an editor it isn't focused on -- buffer search does exactly
-    /// that from its prompt.
-    ///
-    /// Detached slots are skipped, so this must run between units of work rather
-    /// than inside one. The runner calls it after each action, event, and input.
-    pub fn normalize_selections(&mut self) {
-        let focus_ids: SmallVec<[FocusId; 4]> = iter::once(self.main_widget.0)
-            .chain(self.docked_widgets.keys().copied().map(FocusId::new))
-            .chain(self.floating_widgets.keys().copied().map(FocusId::new))
+    /// Settle every widget, not just the focused one -- work reaches widgets that
+    /// aren't. Each is detached for its own call so it can read the rest of the
+    /// window without aliasing itself.
+    pub fn settle_widgets(&mut self, env: &RenderEnv<'_>) {
+        let widget_ids: SmallVec<[WidgetId; 4]> = iter::once(self.main_widget.0.widget_id())
+            .chain(self.docked_widgets.keys().copied())
+            .chain(self.floating_widgets.keys().copied())
             .collect();
 
-        for focus_id in focus_ids {
-            let Some(mut entry) = self.get_focus_entry_mut(focus_id) else { continue };
-            let mode = entry.modes_mut().current();
-            if let Some(editor) = entry.widget_mut().as_any_mut().downcast_mut::<Editor>() {
-                editor.normalize_selection(&mode);
-            }
+        for widget_id in widget_ids {
+            let _ = self.with_detached(widget_id, |taken, window| {
+                let current = taken.render_context(widget_id);
+                let ctx = RenderContext::new(env, window);
+                taken.as_renderable_mut().settle(&ctx, current);
+            });
         }
     }
 
@@ -1360,6 +1354,7 @@ mod tests {
     #[derive(Default)]
     struct Counter {
         hits: u32,
+        settles: u32,
     }
 
     impl Renderable for Counter {
@@ -1371,12 +1366,51 @@ mod tests {
             _current_widget_context: CurrentWidgetRenderContext,
         ) {
         }
+        fn settle(
+            &mut self,
+            _render_context: &RenderContext,
+            _current_widget_context: CurrentWidgetRenderContext,
+        ) {
+            self.settles += 1;
+        }
         fn as_any(&self) -> &dyn std::any::Any {
             self
         }
         fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
             self
         }
+    }
+
+    fn settle_once(window: &mut Window) {
+        let roots = ahash::AHashMap::default();
+        let env = RenderEnv {
+            env: test_env(),
+            workspace: WorkspaceSnapshot::new(PathBuf::new(), &roots),
+            pending_keys: crate::keymap::PendingKeysSnapshot::default(),
+        };
+        window.settle_widgets(&env);
+    }
+
+    #[test]
+    fn settle_reaches_render_only_widgets_every_pass() {
+        let mut window = make_window();
+        let docked_id: WidgetId = 4243;
+        window.add_docked_widget_with_id(
+            docked_id,
+            DockedEntry::Render(RenderEntry::new(Box::new(Counter::default()))),
+            DockPosition::Bottom,
+            1,
+            50,
+        );
+
+        settle_once(&mut window);
+        settle_once(&mut window);
+
+        assert_eq!(
+            window.widget_any_mut(docked_id).unwrap().downcast_ref::<Counter>().unwrap().settles,
+            2,
+            "render-only widgets settle too, on every pass"
+        );
     }
 
     #[test]

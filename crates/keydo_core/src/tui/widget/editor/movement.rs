@@ -58,13 +58,12 @@ pub trait EditorMovement: Send + Sync + 'static {
     /// Bring `selection` back to what `mode` considers well-formed. Defaults to
     /// leaving it alone.
     ///
-    /// The runner calls this once after every action, event, and input that could
-    /// have touched an editor's selection, so an implementation states the shape a
-    /// mode's selections have rather than every operation re-deriving it. A block
-    /// cursor mode widens bare cursors here (see [`Selection::min_width_1`]) and
-    /// every operation downstream reads the range it is given.
+    /// States the shape a mode's selections have, rather than every operation
+    /// re-deriving it: a block cursor mode widens bare cursors here (see
+    /// [`Selection::min_width_1`]) and everything downstream reads the range it is
+    /// given.
     ///
-    /// Must be idempotent: it runs against its own output on the next action.
+    /// Must be idempotent.
     fn normalize_selection(
         &self,
         selection: Selection,
