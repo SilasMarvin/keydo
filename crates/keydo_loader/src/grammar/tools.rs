@@ -134,6 +134,16 @@ pub enum GrammarToolsError {
         #[snafu(implicit)]
         location: Location,
     },
+
+    #[snafu(display("Failed to inspect grammar source at {path:?} ({which}): {source}"))]
+    InspectSource {
+        path: PathBuf,
+        which: &'static str,
+        #[snafu(source(from(GrammarToolsError, Box::new)))]
+        source: Box<GrammarToolsError>,
+        #[snafu(implicit)]
+        location: Location,
+    },
 }
 
 type Result<T> = std::result::Result<T, GrammarToolsError>;
@@ -288,11 +298,10 @@ pub fn build_grammars() -> Result<()> {
     Ok(())
 }
 
-// Returns the set of grammar configurations the user requests.
-// Grammars are configured in the default and user `languages.toml` and are
-// merged. The `grammar_selection` key of the config is then used to filter
-// down all grammars into a subset of the user's choosing.
-fn get_grammar_configs() -> Result<Vec<GrammarConfiguration>> {
+/// Returns the configured grammar list, honoring any `use-grammars` filter
+/// declared in `languages.toml`. Each entry is the typed
+/// [`GrammarConfiguration`] with its source already deserialized.
+pub fn get_grammar_configs() -> Result<Vec<GrammarConfiguration>> {
     let config: Configuration = crate::config::user_lang_config()
         .context(ConfigSnafu)?
         .try_into()
@@ -361,6 +370,113 @@ where
     rx.iter().collect()
 }
 
+/// Resolved status of a configured grammar's source on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceStatus {
+    /// No `[[grammar]]` is configured for this name.
+    NotConfigured,
+    /// The grammar source directory does not exist on disk.
+    Missing,
+    /// The cached git source is on the configured remote and revision.
+    Fetched { revision: String, remote: String },
+    /// The source directory exists but is on the wrong revision, remote, or
+    /// not a git checkout at all.
+    Stale { detail: String },
+    /// A local grammar whose `path` does not exist.
+    LocalMissing { path: PathBuf },
+    /// A local grammar whose `path` is present.
+    Local { path: PathBuf },
+}
+
+impl SourceStatus {
+    pub fn label(&self) -> &'static str {
+        match self {
+            SourceStatus::NotConfigured => "NONE",
+            SourceStatus::Missing => "MISSING",
+            SourceStatus::Fetched { .. } => "FETCHED",
+            SourceStatus::Stale { .. } => "STALE",
+            SourceStatus::LocalMissing { .. } => "MISSING",
+            SourceStatus::Local { .. } => "LOCAL",
+        }
+    }
+
+    /// True when the parser cannot be loaded yet because the source is
+    /// missing or out of sync with the configuration.
+    pub fn is_actionable(&self) -> bool {
+        matches!(
+            self,
+            SourceStatus::Missing | SourceStatus::Stale { .. } | SourceStatus::LocalMissing { .. }
+        )
+    }
+}
+
+/// Resolves to where the source for `grammar` lives on disk.
+pub fn grammar_source_dir(grammar: &GrammarConfiguration) -> PathBuf {
+    match &grammar.source {
+        GrammarSource::Local { path } => PathBuf::from(path),
+        GrammarSource::Git { .. } => crate::config::cache_runtime_dir()
+            .join("grammars")
+            .join("sources")
+            .join(&grammar.grammar_id),
+    }
+}
+
+/// Inspects the on-disk source for `grammar` without mutating it.
+pub fn inspect_source(grammar: &GrammarConfiguration) -> Result<SourceStatus> {
+    inspect_source_at(grammar, None)
+}
+
+/// Like [`inspect_source`] but inspects the git checkout at `dir` instead of
+/// the one resolved from the cache runtime layout.
+fn inspect_source_at(grammar: &GrammarConfiguration, dir: Option<&Path>) -> Result<SourceStatus> {
+    match &grammar.source {
+        GrammarSource::Local { path } => {
+            let path = PathBuf::from(path);
+            if path.exists() {
+                Ok(SourceStatus::Local { path })
+            } else {
+                Ok(SourceStatus::LocalMissing { path })
+            }
+        }
+        GrammarSource::Git { remote, revision, .. } => {
+            let dir = dir.map_or_else(|| grammar_source_dir(grammar), Path::to_path_buf);
+            if !dir.exists() {
+                return Ok(SourceStatus::Missing);
+            }
+            let current_rev = git(&dir, ["rev-parse", "HEAD"])
+                .context(InspectSourceSnafu { path: dir.clone(), which: "rev-parse HEAD" })?;
+            let current_remote =
+                git(&dir, ["remote", "get-url", REMOTE_NAME]).context(InspectSourceSnafu {
+                    path: dir.clone(),
+                    which: "remote get-url origin",
+                })?;
+            // Resolve the configured `revision` to the same SHA `HEAD` would
+            // resolve to. Without this, a configured branch name (or anything
+            // else non-SHA) would compare unequal to the SHA that
+            // `fetch_grammar` checks out.
+            let target_rev = git(&dir, ["rev-parse", "--verify", revision.as_str()]).context(
+                InspectSourceSnafu { path: dir.clone(), which: "rev-parse --verify <revision>" },
+            )?;
+
+            if current_rev != target_rev {
+                Ok(SourceStatus::Stale {
+                    detail: format!(
+                        "on {current_rev}, expected {revision} ({target_rev}); run `kdc --grammar --fetch`"
+                    ),
+                })
+            } else if canonical_remote(&current_remote) != canonical_remote(remote) {
+                Ok(SourceStatus::Stale {
+                    detail: format!(
+                        "remote is {current_remote}, expected {remote}; run `kdc --grammar --fetch`"
+                    ),
+                })
+            } else {
+                Ok(SourceStatus::Fetched { revision: target_rev, remote: current_remote })
+            }
+        }
+    }
+}
+
 enum FetchStatus {
     GitUpToDate,
     GitUpdated { revision: String },
@@ -368,34 +484,24 @@ enum FetchStatus {
 }
 
 fn fetch_grammar(grammar: GrammarConfiguration) -> Result<FetchStatus> {
-    if let GrammarSource::Git { remote, revision, .. } = grammar.source {
-        let grammar_dir = crate::config::cache_runtime_dir()
-            .join("grammars")
-            .join("sources")
-            .join(&grammar.grammar_id);
-
+    let grammar_dir = grammar_source_dir(&grammar);
+    if let GrammarSource::Git { remote, revision, .. } = &grammar.source {
         fs::create_dir_all(&grammar_dir)
             .context(CreateGrammarDirSnafu { path: grammar_dir.clone() })?;
 
-        // create the grammar dir contains a git directory
         if !grammar_dir.join(".git").exists() {
             git(&grammar_dir, ["init"])?;
         }
 
-        // ensure the remote matches the configured remote
-        if get_remote_url(&grammar_dir).as_ref() != Some(&remote) {
-            set_remote(&grammar_dir, &remote)?;
+        if get_remote_url(&grammar_dir).as_ref() != Some(remote) {
+            set_remote(&grammar_dir, remote)?;
         }
 
-        // ensure the revision matches the configured revision
-        if get_revision(&grammar_dir).as_ref() != Some(&revision) {
-            // Fetch the exact revision from the remote.
-            // Supported by server-side git since v2.5.0 (July 2015),
-            // enabled by default on major git hosts.
-            git(&grammar_dir, ["fetch", "--depth", "1", REMOTE_NAME, &revision])?;
-            git(&grammar_dir, ["checkout", &revision])?;
+        if get_revision(&grammar_dir).as_ref() != Some(revision) {
+            git(&grammar_dir, ["fetch", "--depth", "1", REMOTE_NAME, revision.as_str()])?;
+            git(&grammar_dir, ["checkout", revision.as_str()])?;
 
-            Ok(FetchStatus::GitUpdated { revision })
+            Ok(FetchStatus::GitUpdated { revision: revision.to_string() })
         } else {
             Ok(FetchStatus::GitUpToDate)
         }
@@ -404,8 +510,6 @@ fn fetch_grammar(grammar: GrammarConfiguration) -> Result<FetchStatus> {
     }
 }
 
-// Sets the remote for a repository to the given URL, creating the remote if
-// it does not yet exist.
 fn set_remote(repository_dir: &Path, remote_url: &str) -> Result<String> {
     git(repository_dir, ["remote", "set-url", REMOTE_NAME, remote_url])
         .or_else(|_| git(repository_dir, ["remote", "add", REMOTE_NAME, remote_url]))
@@ -419,8 +523,24 @@ fn get_revision(repository_dir: &Path) -> Option<String> {
     git(repository_dir, ["rev-parse", "HEAD"]).ok()
 }
 
-// A wrapper around 'git' commands which returns stdout in success and a
-// helpful error message showing the command, stdout, and stderr in error.
+/// Strips scheme/userinfo differences so `https://github.com/X/Y` and
+/// `ssh://git@github.com/X/Y` compare equal. git itself silently rewrites
+/// one to the other when the user's `url.*.insteadOf` config says so, so
+/// equality on the original strings is not what we want.
+fn canonical_remote(url: &str) -> String {
+    let trimmed = url.trim().trim_end_matches('/').trim_end_matches(".git");
+    let without_user = trimmed
+        .strip_prefix("ssh://git@")
+        .or_else(|| trimmed.strip_prefix("git@"))
+        .unwrap_or(trimmed);
+    without_user
+        .strip_prefix("https://")
+        .or_else(|| without_user.strip_prefix("http://"))
+        .or_else(|| without_user.strip_prefix("ssh://"))
+        .unwrap_or(without_user)
+        .to_string()
+}
+
 fn git<I, S>(repository_dir: &Path, args: I) -> Result<String>
 where
     I: IntoIterator<Item = S>,
@@ -461,14 +581,7 @@ enum BuildStatus {
 }
 
 fn build_grammar(grammar: GrammarConfiguration) -> Result<BuildStatus> {
-    let grammar_dir = if let GrammarSource::Local { path } = &grammar.source {
-        PathBuf::from(&path)
-    } else {
-        crate::config::cache_runtime_dir()
-            .join("grammars")
-            .join("sources")
-            .join(&grammar.grammar_id)
-    };
+    let grammar_dir = grammar_source_dir(&grammar);
 
     let grammar_dir_entries =
         grammar_dir.read_dir().context(ReadGrammarDirSnafu { path: grammar_dir.clone() })?;
@@ -671,4 +784,156 @@ fn needs_recompile(
 fn mtime(path: &Path) -> Result<SystemTime> {
     let metadata = fs::metadata(path).context(MetadataSnafu { path: path.to_path_buf() })?;
     metadata.modified().context(ModifiedTimeSnafu { path: path.to_path_buf() })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn run(cmd: &mut Command) {
+        let status = cmd.status().expect("spawn git");
+        assert!(status.success(), "git failed: {cmd:?}");
+    }
+
+    fn init_repo_with_empty_commit(dir: &Path, remote: &str) {
+        run(Command::new("git").current_dir(dir).args(["init", "-q"]));
+        run(Command::new("git").current_dir(dir).args([
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "user.name=t",
+            "commit",
+            "--allow-empty",
+            "-q",
+            "-m",
+            "init",
+        ]));
+        run(Command::new("git").current_dir(dir).args(["remote", "add", REMOTE_NAME, remote]));
+    }
+
+    #[test]
+    fn canonical_remote_treats_https_and_ssh_github_as_equal() {
+        assert_eq!(
+            canonical_remote("https://github.com/X/Y.git"),
+            canonical_remote("ssh://git@github.com/X/Y.git"),
+        );
+        assert_eq!(
+            canonical_remote("https://github.com/X/Y"),
+            canonical_remote("ssh://git@github.com/X/Y"),
+        );
+    }
+
+    #[test]
+    fn inspect_source_reports_missing_when_dir_absent() {
+        let grammar = GrammarConfiguration {
+            grammar_id: "x".into(),
+            source: GrammarSource::Git {
+                remote: "git@example.com:x.git".into(),
+                revision: "abc".into(),
+                subpath: None,
+            },
+        };
+        assert_eq!(inspect_source(&grammar).unwrap(), SourceStatus::Missing);
+    }
+
+    #[test]
+    fn inspect_source_reports_fetched_when_revision_matches() {
+        let remote = "git@example.com:x.git";
+        let dir = TempDir::new().unwrap();
+        init_repo_with_empty_commit(dir.path(), remote);
+
+        // Use the SHA the empty commit actually produced so the configured
+        // revision resolves to what `rev-parse HEAD` returns.
+        let rev = String::from_utf8(
+            Command::new("git")
+                .current_dir(dir.path())
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_string();
+        let grammar = GrammarConfiguration {
+            grammar_id: "x".into(),
+            source: GrammarSource::Git {
+                remote: remote.into(),
+                revision: rev.clone(),
+                subpath: None,
+            },
+        };
+
+        let resolved = inspect_source_at(&grammar, Some(dir.path())).unwrap();
+        match resolved {
+            SourceStatus::Fetched { revision, remote: r } => {
+                assert_eq!(revision, rev);
+                assert_eq!(r, remote);
+            }
+            other => panic!("expected Fetched, got {other:?}"),
+        }
+        // dir is dropped here and removed.
+    }
+
+    #[test]
+    fn inspect_source_reports_stale_when_revision_does_not_resolve() {
+        let remote = "git@example.com:x.git";
+        let dir = TempDir::new().unwrap();
+        init_repo_with_empty_commit(dir.path(), remote);
+
+        let grammar = GrammarConfiguration {
+            grammar_id: "x".into(),
+            source: GrammarSource::Git {
+                remote: remote.into(),
+                revision: "deadbeef0000000000000000000000000000aaaa".into(),
+                subpath: None,
+            },
+        };
+        let resolved = inspect_source_at(&grammar, Some(dir.path())).unwrap();
+        assert!(matches!(resolved, SourceStatus::Stale { .. }), "got {resolved:?}");
+    }
+
+    #[test]
+    fn inspect_source_propagates_rev_parse_failure() {
+        let remote = "git@example.com:x.git";
+        // Bare directory; not a git checkout, so `rev-parse HEAD` fails.
+        let dir = TempDir::new().unwrap();
+        let grammar = GrammarConfiguration {
+            grammar_id: "x".into(),
+            source: GrammarSource::Git {
+                remote: remote.into(),
+                revision: "main".into(),
+                subpath: None,
+            },
+        };
+        let err = inspect_source_at(&grammar, Some(dir.path()))
+            .expect_err("non-checkout dir should propagate the git failure");
+        assert!(err.to_string().contains("rev-parse HEAD"), "got: {err}");
+    }
+
+    #[test]
+    fn inspect_source_reports_local_missing() {
+        // Path that does not exist; TempDir guarantees no parent pollution.
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("does_not_exist");
+        let grammar = GrammarConfiguration {
+            grammar_id: "x".into(),
+            source: GrammarSource::Local { path: path.to_string_lossy().into() },
+        };
+        assert!(matches!(inspect_source(&grammar).unwrap(), SourceStatus::LocalMissing { .. }));
+    }
+
+    #[test]
+    fn inspect_source_reports_local_present() {
+        let dir = TempDir::new().unwrap();
+        let grammar = GrammarConfiguration {
+            grammar_id: "x".into(),
+            source: GrammarSource::Local { path: dir.path().to_string_lossy().into() },
+        };
+        assert!(matches!(inspect_source(&grammar).unwrap(), SourceStatus::Local { .. }));
+    }
 }
