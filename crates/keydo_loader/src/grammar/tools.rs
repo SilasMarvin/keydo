@@ -422,9 +422,13 @@ pub fn grammar_source_dir(grammar: &GrammarConfiguration) -> PathBuf {
 }
 
 /// Inspects the on-disk source for `grammar` without mutating it.
-pub fn inspect_source(
-    grammar: &GrammarConfiguration,
-) -> std::result::Result<SourceStatus, GrammarToolsError> {
+pub fn inspect_source(grammar: &GrammarConfiguration) -> Result<SourceStatus> {
+    inspect_source_at(grammar, None)
+}
+
+/// Like [`inspect_source`] but inspects the git checkout at `dir` instead of
+/// the one resolved from the cache runtime layout.
+fn inspect_source_at(grammar: &GrammarConfiguration, dir: Option<&Path>) -> Result<SourceStatus> {
     match &grammar.source {
         GrammarSource::Local { path } => {
             let path = PathBuf::from(path);
@@ -435,7 +439,7 @@ pub fn inspect_source(
             }
         }
         GrammarSource::Git { remote, revision, .. } => {
-            let dir = grammar_source_dir(grammar);
+            let dir = dir.map_or_else(|| grammar_source_dir(grammar), Path::to_path_buf);
             if !dir.exists() {
                 return Ok(SourceStatus::Missing);
             }
@@ -864,7 +868,7 @@ mod tests {
             },
         };
 
-        let resolved = inspect_source_with_dir_override(&grammar, dir.path()).unwrap();
+        let resolved = inspect_source_at(&grammar, Some(dir.path())).unwrap();
         match resolved {
             SourceStatus::Fetched { revision, remote: r } => {
                 assert_eq!(revision, rev);
@@ -889,7 +893,7 @@ mod tests {
                 subpath: None,
             },
         };
-        let resolved = inspect_source_with_dir_override(&grammar, dir.path()).unwrap();
+        let resolved = inspect_source_at(&grammar, Some(dir.path())).unwrap();
         assert!(matches!(resolved, SourceStatus::Stale { .. }), "got {resolved:?}");
     }
 
@@ -906,7 +910,7 @@ mod tests {
                 subpath: None,
             },
         };
-        let err = inspect_source_with_dir_override(&grammar, dir.path())
+        let err = inspect_source_at(&grammar, Some(dir.path()))
             .expect_err("non-checkout dir should propagate the git failure");
         assert!(err.to_string().contains("rev-parse HEAD"), "got: {err}");
     }
@@ -931,42 +935,5 @@ mod tests {
             source: GrammarSource::Local { path: dir.path().to_string_lossy().into() },
         };
         assert!(matches!(inspect_source(&grammar).unwrap(), SourceStatus::Local { .. }));
-    }
-
-    /// Mirror of `inspect_source` that lets the test point at an arbitrary
-    /// checkout, so tests don't depend on the cache runtime dir.
-    fn inspect_source_with_dir_override(
-        grammar: &GrammarConfiguration,
-        dir: &Path,
-    ) -> std::result::Result<SourceStatus, GrammarToolsError> {
-        match &grammar.source {
-            GrammarSource::Local { path } => {
-                let path = PathBuf::from(path);
-                if path.exists() {
-                    Ok(SourceStatus::Local { path })
-                } else {
-                    Ok(SourceStatus::LocalMissing { path })
-                }
-            }
-            GrammarSource::Git { remote, revision, .. } => {
-                if !dir.exists() {
-                    return Ok(SourceStatus::Missing);
-                }
-                let rev = git(dir, ["rev-parse", "HEAD"])?;
-                let remote_url = git(dir, ["remote", "get-url", REMOTE_NAME])?;
-                let target = git(dir, ["rev-parse", "--verify", revision.as_str()])?;
-                if rev != target {
-                    Ok(SourceStatus::Stale {
-                        detail: format!("on {rev}, expected {revision} ({target})"),
-                    })
-                } else if canonical_remote(&remote_url) != canonical_remote(remote) {
-                    Ok(SourceStatus::Stale {
-                        detail: format!("remote is {remote_url}, expected {remote}"),
-                    })
-                } else {
-                    Ok(SourceStatus::Fetched { revision: target, remote: remote_url })
-                }
-            }
-        }
     }
 }
