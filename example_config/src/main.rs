@@ -153,6 +153,10 @@ fn build_editor() -> Result<Keydo, Error> {
     layer.bind::<Splash>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
     layer
         .bind::<Splash>()
+        .action_with_payload::<OpenChangedFiles, _>(BaseArgs::default())
+        .keys("s");
+    layer
+        .bind::<Splash>()
         .func(|ctx| {
             let mut command = Command::new("yazi");
             command.env("KEYDO_YAZI_CONTEXT", "picker");
