@@ -20,7 +20,7 @@ use keydo_core::multiplexer::MultiplexerConfig;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::text::Span;
-use keydo_core::tui::widget::RenderContext;
+use keydo_core::tui::widget::ViewContext;
 use keydo_core_actions::CloseWindowArgs;
 use keydo_core_actions::CoreActionsPlugin;
 use keydo_file_search::FileSearchPlugin;
@@ -228,7 +228,7 @@ const GIT_ICON: &str = "";
 const POSITION_WIDTH: usize = 6;
 
 /// The mode block's style, resolved from the theme
-fn mode_style(ctx: &RenderContext<'_>) -> Style {
+fn mode_style(ctx: &ViewContext<'_>) -> Style {
     let theme = ctx.runtime().theme();
     let scope = format!("ui.statusline.mode.{}", mode_text(ctx).to_lowercase());
     theme
@@ -246,13 +246,13 @@ fn separator(glyph: &'static str, block: Style, behind: Style) -> Span<'static> 
 
 /// The solid background painted across the whole bar: the theme's own status
 /// line style, so the bar follows the theme like every other block.
-fn bar_background(ctx: &RenderContext<'_>) -> Style {
+fn bar_background(ctx: &ViewContext<'_>) -> Style {
     Style { bg: ctx.runtime().theme().get("ui.statusline").bg, ..Style::default() }
 }
 
 /// The accent used by the cursor blocks (as their background) and the branch
 /// (as its text color): the background of `ui.statusline.mode`.
-fn accent_style(ctx: &RenderContext<'_>) -> Style {
+fn accent_style(ctx: &ViewContext<'_>) -> Style {
     ctx.runtime().theme().get("ui.statusline.mode")
 }
 

@@ -33,7 +33,7 @@ use keydo_core::server::ServerAction;
 use keydo_core::term::TerminalEvent;
 use keydo_core::tui::widget::Flow;
 use keydo_core::tui::widget::KeyClaim;
-use keydo_core::tui::widget::RenderEnv;
+use keydo_core::tui::widget::ViewEnv;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::window::ActiveWidget;
 use keydo_core::window::Window;
@@ -467,7 +467,7 @@ impl ServerRunner {
         let workspace = self
             .workspace_cache
             .snapshot_for_window(window_state.window.active_buffer_id, &self.env.buffers);
-        let env = RenderEnv {
+        let env = ViewEnv {
             env: &self.env,
             workspace,
             pending_keys: window_state.pending_keys.snapshot(),
@@ -976,12 +976,12 @@ impl ServerRunner {
         let workspace = self
             .workspace_cache
             .snapshot_for_window(window_state.window.active_buffer_id, &self.env.buffers);
-        let render_env = RenderEnv {
+        let view_env = ViewEnv {
             env: &self.env,
             workspace,
             pending_keys: window_state.pending_keys.snapshot(),
         };
-        let cursor = window_state.window.render(&render_env, &mut buffer, area);
+        let cursor = window_state.window.render(&view_env, &mut buffer, area);
 
         Ok((buffer, cursor))
     }

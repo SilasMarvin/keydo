@@ -5,7 +5,7 @@ use keydo_core::extensions::Extensible;
 use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Span;
-use keydo_core::tui::widget::RenderContext;
+use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::gutter::GutterContext;
 use keydo_core::tui::widget::document::gutter::GutterItem;
 use keydo_core::tui::widget::document::gutter::GutterLineContext;
@@ -54,7 +54,7 @@ impl GutterRenderer for GitSignsGutter {
 
     fn on_line(
         &mut self,
-        render_ctx: &RenderContext,
+        render_ctx: &ViewContext,
         gutter_ctx: &GutterContext<'_>,
         line_ctx: &GutterLineContext,
         items: &mut Vec<GutterItem>,

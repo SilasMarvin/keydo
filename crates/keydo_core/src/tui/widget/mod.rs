@@ -112,10 +112,9 @@ impl CurrentWidget {
     }
 }
 
-/// The render-tick environment: everything a render pass needs that is *not* the
-/// live window. Built once per frame by the runner and lent to [`Window::render`],
-/// which pairs it with a `&Window` to form a per-widget [`RenderContext`].
-pub struct RenderEnv<'a> {
+/// Everything a widget may read that is *not* the live window. Paired with a
+/// `&Window` to form a per-widget [`ViewContext`].
+pub struct ViewEnv<'a> {
     pub env: &'a RuntimeEnv,
     pub workspace: WorkspaceSnapshot<'a>,
     /// The frame's pending-key snapshot — runtime input, surfaced to widgets via
@@ -124,16 +123,16 @@ pub struct RenderEnv<'a> {
     pub pending_keys: PendingKeysSnapshot,
 }
 
-/// Read-only context passed to a widget's `render`. A thin per-widget view: the
-/// shared render [`RenderEnv`] plus a live `&Window` with the widget currently
-/// being rendered detached, so the window reads cannot alias it.
-pub struct RenderContext<'a> {
-    frame: &'a RenderEnv<'a>,
+/// The read-only context a widget is handed; [`crate::context::ExecutionContext`]
+/// is the write side. The shared [`ViewEnv`] plus a live `&Window` with the widget
+/// currently in flight detached, so the window reads cannot alias it.
+pub struct ViewContext<'a> {
+    frame: &'a ViewEnv<'a>,
     window: &'a Window,
 }
 
-impl<'a> RenderContext<'a> {
-    pub fn new(frame: &'a RenderEnv<'a>, window: &'a Window) -> Self {
+impl<'a> ViewContext<'a> {
+    pub fn new(frame: &'a ViewEnv<'a>, window: &'a Window) -> Self {
         Self { frame, window }
     }
 
@@ -509,11 +508,11 @@ impl FloatingEntry {
 }
 
 #[derive(Clone, Debug)]
-pub struct CurrentWidgetRenderContext {
+pub struct CurrentWidgetContext {
     pub widget: CurrentWidget,
 }
 
-impl CurrentWidgetRenderContext {
+impl CurrentWidgetContext {
     pub fn new(widget: CurrentWidget) -> Self {
         Self { widget }
     }
@@ -524,8 +523,8 @@ pub trait Renderable: Any + Send + Sync + 'static {
         &mut self,
         area: Rect,
         buf: &mut Buffer,
-        render_context: &RenderContext,
-        current_widget_context: CurrentWidgetRenderContext,
+        view_context: &ViewContext,
+        current_widget_context: CurrentWidgetContext,
     );
 
     /// Bring derived state back into agreement with its sources.
@@ -536,8 +535,8 @@ pub trait Renderable: Any + Send + Sync + 'static {
     /// Runs more often than `render`, so gate anything expensive.
     fn settle(
         &mut self,
-        _render_context: &RenderContext,
-        _current_widget_context: CurrentWidgetRenderContext,
+        _view_context: &ViewContext,
+        _current_widget_context: CurrentWidgetContext,
     ) {
     }
 
@@ -550,7 +549,7 @@ pub trait Focusable: Renderable {
 
     fn on_blur(&mut self) {}
 
-    fn cursor(&self, _area: Rect, _ctx: &RenderContext) -> Option<Cursor> {
+    fn cursor(&self, _area: Rect, _ctx: &ViewContext) -> Option<Cursor> {
         None
     }
 

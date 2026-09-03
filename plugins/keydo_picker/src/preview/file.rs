@@ -19,9 +19,9 @@ use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::selection::Selection;
-use keydo_core::tui::widget::CurrentWidgetRenderContext;
-use keydo_core::tui::widget::RenderContext;
+use keydo_core::tui::widget::CurrentWidgetContext;
 use keydo_core::tui::widget::Renderable;
+use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::Document;
 use keydo_core::tui::widget::document::builder::DocumentBuilder;
 
@@ -290,8 +290,8 @@ impl<T: PickerItem> Renderable for FilePreviewWidget<T> {
         &mut self,
         area: Rect,
         buf: &mut Buffer,
-        ctx: &RenderContext,
-        _current_widget_context: CurrentWidgetRenderContext,
+        ctx: &ViewContext,
+        _current_widget_context: CurrentWidgetContext,
     ) {
         let preview_block = Block::default().borders(Borders::ALL).title("Preview");
         let preview_area = preview_block.inner(area);

@@ -11,11 +11,11 @@ use keydo_core::plugin::deps::ratatui::widgets::Row;
 use keydo_core::plugin::deps::ratatui::widgets::Table;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::register_mode;
-use keydo_core::tui::widget::CurrentWidgetRenderContext;
+use keydo_core::tui::widget::CurrentWidgetContext;
 use keydo_core::tui::widget::FocusEntry;
 use keydo_core::tui::widget::Focusable;
-use keydo_core::tui::widget::RenderContext;
 use keydo_core::tui::widget::Renderable;
+use keydo_core::tui::widget::ViewContext;
 
 const INLINE_ACTION_TITLE: &str = "Inline Action";
 const COLUMN_SPACING: u16 = 5;
@@ -60,8 +60,8 @@ impl Renderable for SplashWidget {
         &mut self,
         area: Rect,
         buf: &mut Buffer,
-        ctx: &RenderContext,
-        _current_widget_context: CurrentWidgetRenderContext,
+        ctx: &ViewContext,
+        _current_widget_context: CurrentWidgetContext,
     ) {
         if area.width == 0 || area.height == 0 {
             return;

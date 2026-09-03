@@ -5,7 +5,7 @@ use ropey::RopeSlice;
 
 use crate::buffer::BufferId;
 use crate::mode::ModeId;
-use crate::tui::widget::RenderContext;
+use crate::tui::widget::ViewContext;
 use crate::tui::widget::document::ViewPosition;
 
 pub struct GutterItem {
@@ -14,7 +14,7 @@ pub struct GutterItem {
 }
 
 pub trait GutterRenderer: Send + Sync {
-    fn enabled(&self, _render_ctx: &RenderContext, _ctx: &GutterContext<'_>) -> bool {
+    fn enabled(&self, _render_ctx: &ViewContext, _ctx: &GutterContext<'_>) -> bool {
         true
     }
 
@@ -22,7 +22,7 @@ pub trait GutterRenderer: Send + Sync {
 
     fn on_line(
         &mut self,
-        render_ctx: &RenderContext,
+        render_ctx: &ViewContext,
         gutter_ctx: &GutterContext<'_>,
         line_ctx: &GutterLineContext,
         items: &mut Vec<GutterItem>,
@@ -45,7 +45,7 @@ impl GlobalGutterRegistry {
 
     pub fn begin_frame<'a>(
         &'a self,
-        render_ctx: &RenderContext,
+        render_ctx: &ViewContext,
         ctx: &GutterContext<'_>,
     ) -> GutterFrame<'a> {
         let guard = self.gutters.write();

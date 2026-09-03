@@ -43,11 +43,11 @@ use keydo_core::selection::select_on_matches;
 use keydo_core::selection::split_on_matches;
 use keydo_core::term::InputResult;
 use keydo_core::term::TerminalInput;
-use keydo_core::tui::widget::CurrentWidgetRenderContext;
+use keydo_core::tui::widget::CurrentWidgetContext;
 use keydo_core::tui::widget::DockPosition;
 use keydo_core::tui::widget::Focusable;
-use keydo_core::tui::widget::RenderContext;
 use keydo_core::tui::widget::Renderable;
+use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::document::ViewPosition;
@@ -296,8 +296,8 @@ impl Renderable for SearchPrompt {
         &mut self,
         area: Rect,
         buf: &mut keydo_core::plugin::deps::ratatui::buffer::Buffer,
-        ctx: &RenderContext,
-        _current_widget_context: CurrentWidgetRenderContext,
+        ctx: &ViewContext,
+        _current_widget_context: CurrentWidgetContext,
     ) {
         let theme = ctx.runtime().theme();
         let text_style = theme.get("ui.text");
@@ -327,7 +327,7 @@ impl Renderable for SearchPrompt {
 }
 
 impl Focusable for SearchPrompt {
-    fn cursor(&self, area: Rect, ctx: &RenderContext) -> Option<Cursor> {
+    fn cursor(&self, area: Rect, ctx: &ViewContext) -> Option<Cursor> {
         self.input.cursor(area, ctx)
     }
 

@@ -23,10 +23,10 @@ use keydo_core::plugin::deps::ratatui::widgets::Borders;
 use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::plugin::deps::ratatui::widgets::Wrap;
-use keydo_core::tui::widget::CurrentWidgetRenderContext;
+use keydo_core::tui::widget::CurrentWidgetContext;
 use keydo_core::tui::widget::Floatable;
-use keydo_core::tui::widget::RenderContext;
 use keydo_core::tui::widget::Renderable;
+use keydo_core::tui::widget::ViewContext;
 use keydo_core::window::WindowOpened;
 
 const TOAST_WIDTH: u16 = 64;
@@ -120,8 +120,8 @@ impl Renderable for ToastWidget {
         &mut self,
         area: Rect,
         buf: &mut Buffer,
-        ctx: &RenderContext,
-        _current_widget_context: CurrentWidgetRenderContext,
+        ctx: &ViewContext,
+        _current_widget_context: CurrentWidgetContext,
     ) {
         self.prune_expired();
         let mut heights = Vec::new();

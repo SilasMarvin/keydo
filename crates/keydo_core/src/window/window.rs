@@ -50,8 +50,8 @@ use crate::tui::widget::FocusEntry;
 use crate::tui::widget::FocusEntryMut;
 use crate::tui::widget::FocusEntryRef;
 use crate::tui::widget::Focusable;
-use crate::tui::widget::RenderContext;
-use crate::tui::widget::RenderEnv;
+use crate::tui::widget::ViewContext;
+use crate::tui::widget::ViewEnv;
 use crate::tui::widget::WidgetId;
 use crate::tui::widget::editor::Editor;
 use crate::window::CursorRenderInfo;
@@ -781,7 +781,7 @@ impl Window {
     /// Settle every widget, not just the focused one -- work reaches widgets that
     /// aren't. Each is detached for its own call so it can read the rest of the
     /// window without aliasing itself.
-    pub fn settle_widgets(&mut self, env: &RenderEnv<'_>) {
+    pub fn settle_widgets(&mut self, env: &ViewEnv<'_>) {
         let widget_ids: SmallVec<[WidgetId; 4]> = iter::once(self.main_widget.0.widget_id())
             .chain(self.docked_widgets.keys().copied())
             .chain(self.floating_widgets.keys().copied())
@@ -789,8 +789,8 @@ impl Window {
 
         for widget_id in widget_ids {
             let _ = self.with_detached(widget_id, |taken, window| {
-                let current = taken.render_context(widget_id);
-                let ctx = RenderContext::new(env, window);
+                let current = taken.current_widget_context(widget_id);
+                let ctx = ViewContext::new(env, window);
                 taken.as_renderable_mut().settle(&ctx, current);
             });
         }
@@ -1078,7 +1078,7 @@ impl Window {
 
     pub fn render(
         &mut self,
-        env: &RenderEnv,
+        env: &ViewEnv,
         buffer: &mut ratatui::buffer::Buffer,
         area: Rect,
     ) -> Option<CursorRenderInfo> {
@@ -1125,7 +1125,7 @@ impl Window {
         }
 
         // Render pass: `render_widget` detaches each widget so a `&Window` (with
-        // it absent) can back its `RenderContext` without aliasing its `&mut`.
+        // it absent) can back its `ViewContext` without aliasing its `&mut`.
         for (id, rect) in render_queue {
             self.render_widget(id, rect, env, buffer);
         }
@@ -1155,7 +1155,7 @@ impl Window {
 
         // Nothing is detached here (all restored above), so window reads resolve
         // live.
-        let ctx = RenderContext::new(env, &*self);
+        let ctx = ViewContext::new(env, &*self);
         self.compute_cursor(&ctx)
     }
 
@@ -1166,12 +1166,12 @@ impl Window {
         &mut self,
         id: WidgetId,
         rect: Rect,
-        env: &RenderEnv,
+        env: &ViewEnv,
         buffer: &mut ratatui::buffer::Buffer,
     ) {
         let rendered = self.with_detached(id, |taken, window| {
-            let current = taken.render_context(id);
-            let ctx = RenderContext::new(env, window);
+            let current = taken.current_widget_context(id);
+            let ctx = ViewContext::new(env, window);
             taken.as_renderable_mut().render(rect, buffer, &ctx, current);
         });
         if rendered.is_none() {
@@ -1181,7 +1181,7 @@ impl Window {
         self.widget_rects.insert(id, rect);
     }
 
-    pub fn compute_cursor(&self, ctx: &RenderContext) -> Option<CursorRenderInfo> {
+    pub fn compute_cursor(&self, ctx: &ViewContext) -> Option<CursorRenderInfo> {
         let focused_id = self.focus_current();
         let rect = self.widget_rects.get(&focused_id.widget_id())?;
 
@@ -1242,10 +1242,10 @@ mod tests {
     use crate::server::ServerSnapshot;
     use crate::term::InputResult;
     use crate::term::TerminalEvent;
-    use crate::tui::widget::CurrentWidgetRenderContext;
-    use crate::tui::widget::RenderContext;
+    use crate::tui::widget::CurrentWidgetContext;
     use crate::tui::widget::RenderEntry;
     use crate::tui::widget::Renderable;
+    use crate::tui::widget::ViewContext;
     use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
     use crate::tui::widget::document::gutter::GlobalGutterRegistry;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
@@ -1262,8 +1262,8 @@ mod tests {
             &mut self,
             _area: Rect,
             _buf: &mut Buffer,
-            _ctx: &RenderContext,
-            _current_widget_context: CurrentWidgetRenderContext,
+            _ctx: &ViewContext,
+            _current_widget_context: CurrentWidgetContext,
         ) {
         }
 
@@ -1306,8 +1306,8 @@ mod tests {
             &mut self,
             _area: Rect,
             _buf: &mut Buffer,
-            _ctx: &RenderContext,
-            _current_widget_context: CurrentWidgetRenderContext,
+            _ctx: &ViewContext,
+            _current_widget_context: CurrentWidgetContext,
         ) {
         }
 
@@ -1362,14 +1362,14 @@ mod tests {
             &mut self,
             _area: Rect,
             _buf: &mut Buffer,
-            _ctx: &RenderContext,
-            _current_widget_context: CurrentWidgetRenderContext,
+            _ctx: &ViewContext,
+            _current_widget_context: CurrentWidgetContext,
         ) {
         }
         fn settle(
             &mut self,
-            _render_context: &RenderContext,
-            _current_widget_context: CurrentWidgetRenderContext,
+            _view_context: &ViewContext,
+            _current_widget_context: CurrentWidgetContext,
         ) {
             self.settles += 1;
         }
@@ -1383,7 +1383,7 @@ mod tests {
 
     fn settle_once(window: &mut Window) {
         let roots = ahash::AHashMap::default();
-        let env = RenderEnv {
+        let env = ViewEnv {
             env: test_env(),
             workspace: WorkspaceSnapshot::new(PathBuf::new(), &roots),
             pending_keys: crate::keymap::PendingKeysSnapshot::default(),
@@ -1677,8 +1677,8 @@ mod tests {
             &mut self,
             _area: Rect,
             _buf: &mut Buffer,
-            _ctx: &RenderContext,
-            _current_widget_context: CurrentWidgetRenderContext,
+            _ctx: &ViewContext,
+            _current_widget_context: CurrentWidgetContext,
         ) {
         }
 

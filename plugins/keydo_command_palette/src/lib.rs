@@ -48,10 +48,10 @@ use keydo_core::register_mode;
 use keydo_core::register_widget_action_in;
 use keydo_core::term::InputResult;
 use keydo_core::term::TerminalInput;
-use keydo_core::tui::widget::CurrentWidgetRenderContext;
+use keydo_core::tui::widget::CurrentWidgetContext;
 use keydo_core::tui::widget::Focusable;
-use keydo_core::tui::widget::RenderContext;
 use keydo_core::tui::widget::Renderable;
+use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::input_line::InputLine;
@@ -384,7 +384,7 @@ impl CommandPaletteWidget {
         if self.action_index.contains_key(first) { first.to_string() } else { trimmed.to_string() }
     }
 
-    fn build_input_line(&self, ctx: &RenderContext) -> Line<'static> {
+    fn build_input_line(&self, ctx: &ViewContext) -> Line<'static> {
         let theme = ctx.runtime().theme();
         let base = theme.get("ui.text.focus");
         Line::from(vec![Span::styled(self.input.text(), base)])
@@ -462,8 +462,8 @@ impl Renderable for CommandPaletteWidget {
         &mut self,
         area: Rect,
         buf: &mut Buffer,
-        ctx: &RenderContext,
-        _current_widget_context: CurrentWidgetRenderContext,
+        ctx: &ViewContext,
+        _current_widget_context: CurrentWidgetContext,
     ) {
         let outer = Layout::default()
             .direction(Direction::Horizontal)
@@ -668,7 +668,7 @@ impl Renderable for CommandPaletteWidget {
 }
 
 impl Focusable for CommandPaletteWidget {
-    fn cursor(&self, area: Rect, ctx: &RenderContext) -> Option<Cursor> {
+    fn cursor(&self, area: Rect, ctx: &ViewContext) -> Option<Cursor> {
         let layout = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Length(1), Constraint::Min(1)])

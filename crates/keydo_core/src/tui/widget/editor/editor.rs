@@ -15,10 +15,10 @@ use crate::selection::Selection;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
 use crate::transaction::Transaction;
-use crate::tui::widget::CurrentWidgetRenderContext;
+use crate::tui::widget::CurrentWidgetContext;
 use crate::tui::widget::Focusable;
-use crate::tui::widget::RenderContext;
 use crate::tui::widget::Renderable;
+use crate::tui::widget::ViewContext;
 use crate::tui::widget::cursor::Cursor;
 use crate::tui::widget::document::Document;
 use crate::tui::widget::document::builder::DocumentBuilder;
@@ -295,8 +295,8 @@ impl Renderable for Editor {
         &mut self,
         area: Rect,
         buf: &mut ratatui::buffer::Buffer,
-        ctx: &RenderContext,
-        current_widget_context: CurrentWidgetRenderContext,
+        ctx: &ViewContext,
+        current_widget_context: CurrentWidgetContext,
     ) {
         self.document.render_with_context(
             area,
@@ -308,8 +308,8 @@ impl Renderable for Editor {
 
     fn settle(
         &mut self,
-        _render_context: &RenderContext,
-        current_widget_context: CurrentWidgetRenderContext,
+        _view_context: &ViewContext,
+        current_widget_context: CurrentWidgetContext,
     ) {
         if let Some(mode) = current_widget_context.widget.get_mode() {
             self.normalize_selection(&mode);
@@ -326,7 +326,7 @@ impl Renderable for Editor {
 }
 
 impl Focusable for Editor {
-    fn cursor(&self, area: Rect, ctx: &RenderContext) -> Option<Cursor> {
+    fn cursor(&self, area: Rect, ctx: &ViewContext) -> Option<Cursor> {
         let buffer_guard = self.document.buffer.read();
         let rope = buffer_guard.rope.slice(..);
         let width_ctx = GutterContext {
