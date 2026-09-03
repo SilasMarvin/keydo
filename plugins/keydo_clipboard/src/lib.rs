@@ -28,6 +28,7 @@ pub use register::YankRegister;
 pub use yank::Yank;
 pub use yank::YankToSystemClipboard;
 pub use yank::YankToSystemPrimary;
+pub use yank::write_to_system_clipboard;
 pub use yank::yank_into_register;
 
 /// The provider every yank and paste goes through, resolved on first use.
