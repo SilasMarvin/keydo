@@ -153,6 +153,20 @@ We accept these tradeoffs because they preserve modularity and keep feature code
 5. The action binding validates the widget type + mode.
 6. The action handler runs with a widget or plugin context.
 
+## Client/server split (kdc + keydo_user_instance)
+
+The editor runs as two processes: `kdc` (terminal client) and a detached `keydo_user_instance`
+daemon per workspace, speaking tarpc over Unix sockets in both directions (requests one way,
+render callbacks the other). The wire types live in `keydo_server_common`.
+
+**Constraint:** the two binaries are built from different Cargo lockfiles (the workspace builds
+`kdc`; `example_config` builds the daemon). The wire types embed third-party serde shapes (e.g.
+`ratatui::buffer::Cell` inside `RenderPayload`), so if the two lockfiles resolve those crates to
+different versions, the pair fails mid-session with opaque deserialization errors. The lockfiles
+must keep the ratatui family (and any other crate whose types appear in `keydo_server_common`)
+at identical versions — when bumping one side, bump both and rebuild/reinstall both binaries.
+Reinstall with `--locked` so neither binary re-resolves dependencies on its own.
+
 ## References
 
 - `crates/keydo_core/src/mode.rs` (mode identifiers + non‑empty mode stack)

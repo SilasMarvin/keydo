@@ -20,6 +20,7 @@ use keydo_core_actions::OpenFileArgs;
 use keydo_loader::config::fallback_base_dir;
 use keydo_loader::find_workspace_in;
 use keydo_server_common::ClientEvent;
+use keydo_server_common::InitRequest;
 use keydo_server_common::KeydoClient;
 use keydo_server_common::KeydoServerClient;
 use keydo_server_common::RenderPayload;
@@ -65,6 +66,15 @@ pub enum RunError {
         location: Location,
     },
 
+    #[snafu(display(
+        "Init RPC failed: {source:?}. This usually means the running keydo server is from an incompatible build; kill the keydo_user_instance process and retry."
+    ))]
+    InitRpc {
+        source: tarpc::client::RpcError,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
     #[snafu(display("Error reading terminal event: {source:?}"))]
     CrosstermEvent {
         source: io::Error,
@@ -100,6 +110,8 @@ enum ClientPush {
     /// Raw bytes to write to this client's terminal. See
     /// [`KeydoClient::write_terminal`].
     Terminal(Vec<u8>),
+    /// The callback connection died.
+    Fatal(String),
 }
 
 enum InputMsg {
@@ -322,6 +334,12 @@ async fn start_callback_server() -> Result<(PathBuf, mpsc::Receiver<ClientPush>)
                         }
                         Err(err) => {
                             tracing::error!("Callback RPC transport error: {err:?}");
+                            let _ = callback
+                                .push_tx
+                                .send(ClientPush::Fatal(format!(
+                                    "callback connection failed: {err:?}"
+                                )))
+                                .await;
                             break;
                         }
                     }
@@ -464,18 +482,14 @@ pub async fn run(
     if let Some(action) = action {
         starting_action_requests.push(ActionRequest::command_line(action));
     }
-    match client
-        .init(
-            context::current(),
-            terminal_width,
-            terminal_height,
-            callback_socket,
-            origin_window_id,
-            starting_action_requests,
-        )
-        .await
-        .context(RpcSnafu)?
-    {
+    let init_request = InitRequest {
+        width: terminal_width,
+        height: terminal_height,
+        callback_socket,
+        origin_window_id,
+        starting_action_requests,
+    };
+    match client.init(context::current(), init_request).await.context(InitRpcSnafu)? {
         ServerResponse::Ok(_window_id) => {}
         ServerResponse::Err(e) => {
             return Err(RunError::Generic { message: e, source: None });
@@ -499,6 +513,9 @@ pub async fn run(
                 write_terminal(&mut render_state, &bytes)?;
             }
             Some(ClientPush::Exit) => return Ok(()),
+            Some(ClientPush::Fatal(message)) => {
+                return Err(RunError::Generic { message, source: None });
+            }
             None => {
                 return Err(RunError::Generic {
                     message: "Callback channel closed before initial render".to_string(),
@@ -560,6 +577,9 @@ pub async fn run(
                         write_terminal(&mut render_state, &bytes)?;
                     }
                     ClientPush::Exit => break,
+                    ClientPush::Fatal(message) => {
+                        return Err(RunError::Generic { message, source: None });
+                    }
                 }
             }
         }

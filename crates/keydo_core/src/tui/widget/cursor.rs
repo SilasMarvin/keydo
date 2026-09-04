@@ -2,7 +2,7 @@ use ratatui::layout::Position;
 use serde::Deserialize;
 use serde::Serialize;
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum CursorStyle {
     Block,
     Underline,

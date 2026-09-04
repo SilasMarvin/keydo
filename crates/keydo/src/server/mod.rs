@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 use keydo_core::action::ActionRequest;
 use keydo_core::window::WindowId;
 use keydo_server_common::ClientEvent;
+use keydo_server_common::InitRequest;
 use keydo_server_common::KeydoServer;
 use keydo_server_common::ServerResponse;
 use tokio::sync::mpsc;
@@ -37,21 +38,10 @@ impl KeydoServer for KeydoServerHandle {
     async fn init(
         self,
         _: tarpc::context::Context,
-        width: u16,
-        height: u16,
-        callback_socket: std::path::PathBuf,
-        origin_window_id: Option<WindowId>,
-        starting_action_requests: Vec<ActionRequest>,
+        request: InitRequest,
     ) -> ServerResponse<WindowId> {
         let (reply_tx, reply_rx) = oneshot::channel();
-        let msg = ServerMsg::Init {
-            width,
-            height,
-            callback_socket,
-            origin_window_id,
-            starting_action_requests,
-            reply: reply_tx,
-        };
+        let msg = ServerMsg::Init { request, reply: reply_tx };
         if self.tx.send(msg).is_err() {
             return ServerResponse::Err("Server runner unavailable".into());
         }
