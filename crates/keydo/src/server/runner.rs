@@ -43,6 +43,7 @@ use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
 use keydo_server_common::BufferCellUpdate;
 use keydo_server_common::ClientEvent;
+use keydo_server_common::InitRequest;
 use keydo_server_common::KeydoClientClient;
 use keydo_server_common::RenderPayload;
 use keydo_server_common::RenderResult;
@@ -212,11 +213,7 @@ enum RunnerError {
 pub enum ServerMsg {
     /// Initialize a new window and bootstrap the server-side state.
     Init {
-        width: u16,
-        height: u16,
-        callback_socket: PathBuf,
-        origin_window_id: Option<WindowId>,
-        starting_action_requests: Vec<ActionRequest>,
+        request: InitRequest,
         reply: oneshot::Sender<ServerResponse<WindowId>>,
     },
     /// Close a window
@@ -303,21 +300,21 @@ impl ServerRunner {
 
             while let Some(msg) = batch.pop_front() {
                 match msg {
-                    ServerMsg::Init {
-                        width,
-                        height,
-                        callback_socket,
-                        origin_window_id,
-                        starting_action_requests,
-                        reply,
-                    } => {
+                    ServerMsg::Init { request, reply } => {
                         let span = tracing::info_span!(
                             "server_init",
-                            width = width,
-                            height = height,
-                            callback_socket = %callback_socket.display()
+                            width = request.width,
+                            height = request.height,
+                            callback_socket = %request.callback_socket.display()
                         );
                         let _guard = span.enter();
+                        let InitRequest {
+                            width,
+                            height,
+                            callback_socket,
+                            origin_window_id,
+                            starting_action_requests,
+                        } = request;
                         let response = match self
                             .handle_init(width, height, callback_socket, origin_window_id)
                             .await
