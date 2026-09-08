@@ -20,7 +20,7 @@
 #  - `ui.statusline`            the bar background / neutral section style.
 #  - `ui.statusline.mode`       generic accent for the mode block
 #  - `ui.statusline.mode.insert` / `.mode.select`  the two near-universal modal
-#                               states, so modal editors (vim/helix-style) get
+#                               states, so modal editors (vim-style) get
 #                               distinct colors out of the box.
 # A bar should resolve its mode block as `ui.statusline.mode.<mode>` → `ui.statusline.mode`
 "ui.statusline" = { fg = "white", bg = "dark-gray" }
@@ -52,3 +52,24 @@
 "type.builtin" = { fg = "light-yellow" }
 "attribute" = { fg = "light-magenta" }
 "module" = { fg = "light-blue" }
+
+# Markup scopes — used by markdown and other lightweight-markup languages.
+# Fall back to the generic scope when the specific variant is missing,
+# e.g. `markup.heading.1` → `markup.heading`.
+"markup.heading" = { fg = "blue", modifiers = ["bold"] }
+"markup.heading.marker" = { fg = "magenta", modifiers = ["bold"] }
+"markup.italic" = { modifiers = ["italic"] }
+"markup.bold" = { modifiers = ["bold"] }
+"markup.strikethrough" = { modifiers = ["crossed_out"] }
+"markup.quote" = { fg = "yellow", modifiers = ["italic"] }
+"markup.list" = { fg = "magenta" }
+"markup.list.unnumbered" = { fg = "magenta" }
+"markup.list.numbered" = { fg = "magenta" }
+"markup.list.checked" = { fg = "green", modifiers = ["bold"] }
+"markup.list.unchecked" = { fg = "yellow", modifiers = ["bold"] }
+"markup.raw" = { fg = "green" }
+"markup.raw.block" = { fg = "green" }
+"markup.raw.inline" = { fg = "green" }
+"markup.link.text" = { fg = "light-blue" }
+"markup.link.label" = { fg = "cyan" }
+"markup.link.url" = { fg = "yellow", modifiers = ["underlined"] }

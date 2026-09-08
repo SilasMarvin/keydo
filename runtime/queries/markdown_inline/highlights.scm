@@ -1,37 +1,37 @@
-;; From nvim-treesitter/nvim-treesitter
 [
   (code_span)
   (link_title)
-] @text.literal
+] @markup.raw.inline
 
 [
   (emphasis_delimiter)
   (code_span_delimiter)
-] @punctuation.delimiter
+] @punctuation.bracket
 
-(emphasis) @text.emphasis
+(emphasis) @markup.italic
 
-(strong_emphasis) @text.strong
+(strong_emphasis) @markup.bold
+
+(strikethrough) @markup.strikethrough
 
 [
   (link_destination)
   (uri_autolink)
-] @text.uri
+] @markup.link.url
 
 [
-  (link_label)
   (link_text)
   (image_description)
-] @text.reference
+] @markup.link.text
+
+(link_label) @markup.link.label
 
 [
   (backslash_escape)
   (hard_line_break)
-] @string.escape
+] @constant.character.escape
 
-(image ["!" "[" "]" "(" ")"] @punctuation.delimiter)
-(inline_link ["[" "]" "(" ")"] @punctuation.delimiter)
-(shortcut_link ["[" "]"] @punctuation.delimiter)
-
-; NOTE: extension not enabled by default
-; (wiki_link ["[" "|" "]"] @punctuation.delimiter)
+(image ["[" "]" "(" ")"] @punctuation.bracket)
+(image "!" @punctuation.special)
+(inline_link ["[" "]" "(" ")"] @punctuation.bracket)
+(shortcut_link ["[" "]"] @punctuation.bracket)
