@@ -165,16 +165,16 @@ fn draw(
 ) -> Result<(), RunError> {
     let RenderResult { payload, cursor } = render;
 
-    match payload {
+    match &payload {
         RenderPayload::Full { buffer } => {
-            state.buffer = Some(buffer);
+            state.buffer = Some(buffer.clone());
         }
         RenderPayload::Diff { area, updates } => {
             let Some(buffer) = state.buffer.as_mut() else {
                 tracing::warn!("Dropping render diff: no local buffer initialized");
                 return Ok(());
             };
-            if buffer.area != area {
+            if buffer.area != *area {
                 tracing::warn!(
                     "Dropping render diff: area mismatch (local {:?}, diff {:?})",
                     buffer.area,
@@ -184,7 +184,7 @@ fn draw(
             }
             for update in updates {
                 if let Some(cell) = buffer.cell_mut((update.x, update.y)) {
-                    *cell = update.cell;
+                    *cell = update.cell.clone();
                 }
             }
         }
@@ -194,19 +194,6 @@ fn draw(
         tracing::warn!("Skipping render: no local buffer initialized");
         return Ok(());
     };
-
-    // Skip painting a frame the server laid out for a different terminal size.
-    let size = terminal.size().context(DrawTerminalSnafu)?;
-    if buffer.area.width != size.width || buffer.area.height != size.height {
-        tracing::debug!(
-            "Skipping render: buffer {}x{} does not match terminal {}x{}",
-            buffer.area.width,
-            buffer.area.height,
-            size.width,
-            size.height
-        );
-        return Ok(());
-    }
 
     terminal
         .draw(|frame| {
@@ -236,34 +223,6 @@ fn end_sync(state: &mut ClientRenderState) -> Result<(), RunError> {
         execute!(std::io::stdout(), Print("\x1b[?2026l")).context(DrawTerminalSnafu)?;
         state.sync_open = false;
     }
-    Ok(())
-}
-
-/// Repaint the last frame we were given, unconditionally.
-fn repaint(
-    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
-    state: &ClientRenderState,
-) -> Result<(), RunError> {
-    terminal.clear().context(DrawTerminalSnafu)?;
-
-    let Some(buffer) = state.buffer.as_ref() else {
-        return Ok(());
-    };
-
-    // Never paint a frame laid out for a different size.
-    let size = terminal.size().context(DrawTerminalSnafu)?;
-    if buffer.area.width != size.width || buffer.area.height != size.height {
-        return Ok(());
-    }
-
-    terminal
-        .draw(|frame| {
-            frame.buffer_mut().merge(buffer);
-        })
-        .context(DrawTerminalSnafu)?;
-
-    apply_cursor(&state.cursor)?;
-
     Ok(())
 }
 
@@ -550,9 +509,8 @@ pub async fn run(
             Some(msg) = input_rx.recv() => {
                 match msg {
                     InputMsg::Event(event) => {
-                       if matches!(event, Event::Resize(..)) {
+                        if matches!(event, Event::Resize(..)) {
                             begin_sync(&mut render_state)?;
-                            repaint(&mut terminal, &render_state)?;
                         }
                         let res = client
                             .handle_event(context::current(), ClientEvent::Term(event))
