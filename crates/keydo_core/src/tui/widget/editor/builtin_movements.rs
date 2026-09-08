@@ -1111,8 +1111,7 @@ mod test {
         assert_eq!(slice.to_string(), "hello\n\n\nworld");
         let ranges = editor.document.selection().ranges();
         assert_eq!(ranges.len(), 2);
-        let positions: Vec<usize> =
-            ranges.iter().map(|r| r.cursor(slice)).collect();
+        let positions: Vec<usize> = ranges.iter().map(|r| r.cursor(slice)).collect();
         assert_eq!(positions, vec![6, 7], "each cursor lands on its own new blank line");
     }
 
