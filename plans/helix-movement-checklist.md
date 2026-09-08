@@ -13,8 +13,8 @@ Legend:
 Known cross-cutting blockers (from v1 deferred scope):
 1. ~~**Count prefixes** (`3w`, `G`, `g|`)~~ — DONE: `PendingKeys` accumulates counts in modes that opt in (`Mode::COUNTS`); the firing snapshot (keys + count) rides `DispatchMessage::Keybind` into `ExecutionContext::pending_keys()`.
 2. ~~**Pending-char input** (`f`/`t`/`F`/`T`)~~ — DONE via the **key-claim** mechanism: an action returns `WidgetActionOutcome::claim(closure)`; the runner routes subsequent keys straight to the closure (bypassing the keymap trie) until it returns `Flow::Done`. `Flow::Continue` keeps the claim alive for multi-key capture. See `WidgetActionOutcome`/`KeyClaim` (`action/mod.rs`, `tui/widget/mod.rs`) and `runner.rs::run_active_claim`. Still pending: `r` (replace) is an edit, not movement.
-3. **Select mode** (`v`) — `move_horizontally`/`move_vertically`/gotos already take `Movement::Extend`, but word motions don't; needs an `EditorSelect` mode + extend variants/transform.
-4. **Regex prompt UI** — `s`, `S`, `K`, `Alt-K` need an interactive prompt widget.
+3. ~~**Select mode** (`v`)~~ — DONE: `EditorSelect` mode + extend variants of every motion/goto/page/view binding.
+4. ~~**Regex prompt UI**~~ — DONE in `keydo_buffer_search` (`SearchPrompt` widget, `CommitSearch`/`CancelSearch` actions). Bindings for `s`/`S`/`K`/`Alt-K`/`*`/`Alt-*`/`/`/`?`/`n`/`N` live in that plugin's defaults layer.
 5. **Jumplist** — `Ctrl-i`/`Ctrl-o`, `ga`, `gm`, `g.` need jump/file history infra.
 6. **Syntax-tree navigation** — tree-sitter + tree-house are already deps and `syntax/` exists (used for highlighting); TS motions need ported tree-walking primitives from helix.
 
@@ -32,7 +32,7 @@ Known cross-cutting blockers (from v1 deferred scope):
 - [x] `W` — move_next_long_word_start
 - [x] `B` — move_prev_long_word_start
 - [x] `E` — move_next_long_word_end
-- [x] (unbound in helix) move_prev_word_end / move_prev_long_word_end — 🟢 pure fns already exist in `movement.rs`; just need `Editor` wrappers + actions if we want them rebindable
+- [x] (unbound in helix) move_prev_word_end / move_prev_long_word_end — 🟢 pure fns, `Editor` wrappers, and `MovePrevWordEnd`/`MovePrevLongWordEnd` actions all exist; no binding in this plugin (Helix doesn't bind these either).
 - [x] `f` — find_next_char — via key-claim (blocker 2 resolved); normal + extend variants
 - [x] `F` — find_prev_char — via key-claim; normal + extend variants
 - [x] `t` — find_till_char — via key-claim; normal + extend variants
@@ -88,6 +88,8 @@ Done via `align_on_next_render` (generalized from `center_on_next_render`) + `Ed
 
 - [ ] `Z` — sticky view mode — 🟠 sticky minor modes
 
+Sticky `Z` group would mirror every `z` binding (`Zz`/`Zc`/`Zt`/`Zb`/`Zm`/`Zj`/`Zk`/page-scroll) but keep the view position persistent across subsequent commands.
+
 - [x] `zz`/`zc` — align_view_center
 - [x] `zt` — align_view_top
 - [x] `zb` — align_view_bottom
@@ -136,25 +138,72 @@ Done via `align_on_next_render` (generalized from `center_on_next_render`) + `Ed
 - [ ] `Alt-(` / `Alt-)` — rotate_selection_contents — 🟡 edit, not movement; defer
 - [x] `Alt--` — merge_selections — 🟢
 - [x] `Alt-_` — merge_consecutive_selections — 🟢
-- [ ] `s` — select_regex — 🟠 blocker 4 (prompt UI)
-- [ ] `S` — split_selection — 🟠 blocker 4
+- [x] `s` — select_regex — bound in `keydo_buffer_search` defaults (blocker 4 resolved)
+- [x] `S` — split_selection — same
 - [x] `Alt-s` — split_selection_on_newline — 🟢 no prompt needed
-- [ ] `K` / `Alt-K` — keep/remove_selections (regex) — 🟠 blocker 4
+- [x] `K` / `Alt-K` — keep/remove_selections — bound in `keydo_buffer_search` defaults
 - [ ] `Alt-o`/`Alt-i`/`Alt-p`/`Alt-n`/`Alt-a`/`Alt-I` — syntax-node selection — 🟡 blocker 6
 - [ ] `Alt-e` / `Alt-b` — move_parent_node_end/start — 🟡 blocker 6
 
-Out of scope for this plugin (edits, not movement): `J`, `Alt-J`, `Ctrl-c`, `select_regex`'s edit cousins, yank/paste/registers, undo (`u` — TODO.md #6).
+## Mode changes (normal + select modes)
+
+- [x] `i` — `InsertBefore` — insert before cursor / collapse
+- [x] `a` — `AppendAfter` — append after cursor (previously named `InsertAfter`; renamed for Helix fidelity)
+- [x] `I` — `InsertAtLineStart` — insert at first non-whitespace of each line
+- [x] `A` — `AppendAtLineEnd` — append one past last char of each line
+- [x] `o` / `O` — `OpenBelow` / `OpenAbove`
+- [x] `c` / `Alt-c` — `ChangeSelection` / `ChangeSelectionNoYank`
+- [ ] `r` — replace char under cursor — 🟡 needs new editor method (`replace_with_char`); edit, not movement
+- [ ] `>` / `<` — indent / unindent — 🟡 needs indent editor method (uses `EditorConfig::indent_style`)
+- [ ] `=` — format_selections — 🟠 needs formatter integration (likely its own plugin)
+- [ ] `~` / `` ` `` / `A-` `` ` `` — switch_case / switch_to_lowercase / switch_to_uppercase — 🟡 needs case-transform editor method
+- [ ] `Ctrl-a` / `Ctrl-x` — increment / decrement (number under cursor) — 🟡 needs number-parsing editor method
+- [ ] `Alt-u` / `Alt-U` — earlier / later (undo tree navigation) — 🟠 depends on history shape (TODO.md #6)
+- [ ] `Alt-.` — repeat_last_motion — 🟠 needs last-motion memory slot; unblocked now that motions exist
+
+## Bracket-line keys (`[` / `]` space)
+
+- [x] `[ Space` / `] Space` — `InsertNewlineAbove` / `InsertNewlineBelow` — wraps new `Editor::insert_newline_above/below` methods; inserts the blank line **without moving the cursor** (matches helix's `add_newline_impl`, which applies `Transaction::change` without `with_selection`); one change per selection range (so multiple cursors on the same line produce multiple new blank lines, per helix issue #12448 / PR #12465); collapses the selection and exits select mode. Keymap parser uses capitalized `"Space"`.
+
+## Insert-mode editing keys (Helix default keymap)
+
+Currently only movement keys are bound in insert mode; Helix also binds these editing keys. All 🟡 unless noted.
+
+- [ ] `Ctrl-h` / `Backspace` / `Shift-Backspace` — delete_char_backward
+- [ ] `Ctrl-d` / `Del` — delete_char_forward
+- [ ] `Ctrl-w` / `Alt-Backspace` — delete_word_backward
+- [ ] `Alt-d` / `Alt-Del` — delete_word_forward
+- [ ] `Ctrl-u` — kill_to_line_start
+- [ ] `Ctrl-k` — kill_to_line_end
+- [ ] `Ctrl-s` — commit_undo_checkpoint
+- [ ] `Ctrl-r` — insert_register (paste a named register at cursor)
+- [ ] `Tab` / `Shift-Tab` — smart_tab / insert_tab
+- [ ] `Ctrl-j` / `Enter` — insert_newline (may already fall through; verify)
+
+Out of scope for this plugin (edits, not movement): `J`, `Alt-J` (join selections), `Ctrl-c` (toggle comments), `select_regex`'s edit cousins, yank/paste/registers, undo (`u` — TODO.md #6).
 
 ---
 
 ## Suggested attack order
 
-1. **🟢 batch, no blockers** (~1 PR): page_up/page_down, `X`, `Alt-x`, `Alt-;`, `Alt-:`, `%`, `_`, `,`, `Alt-,`, `Alt--`, `Alt-_`, `Alt-s`, `(`/`)`, `gj`/`gk`, `gt`/`gc`/`gb`, `]p`/`[p`, insert-mode Home/PageUp/PageDown, prev_word_end wrappers.
-2. **View mode** (`z`): one core primitive (view_position control) unlocks ten bindings. Decide on sticky `Z` separately.
-3. **Select mode** (`v`): extend variants — biggest UX win; pairs with TODO.md #3 (render selections).
-4. ~~**Pending-char input** (`f`/`t`/`F`/`T`)~~ — DONE via the key-claim mechanism (see blocker 2 above).
-5. ~~**Count prefixes** (`G`, `g|`, `3w`)~~ — done.
-6. **mm bracket-scan fallback**, then TS navigation (blocker 6) for the full match/unimpaired/syntax-node set.
-7. **Jumplist** (`Ctrl-i`/`Ctrl-o`, `ga`/`gm`), prompt UI (`s`/`S`/`K`), `gw` labels — independent infra projects, order by appetite.
+1. ~~**🟢 batch, no blockers**~~ — DONE (this was the first PR; all entries shipped).
+2. ~~**View mode** (`z`)~~ — DONE (`align_on_next_render` + `scroll_view`).
+3. ~~**Select mode** (`v`)~~ — DONE (blocker 3 resolved).
+4. ~~**Pending-char input** (`f`/`t`/`F`/`T`)~~ — DONE via the key-claim mechanism (blocker 2).
+5. ~~**Count prefixes** (`G`, `g|`, `3w`)~~ — DONE (blocker 1).
+6. ~~**mm bracket-scan fallback**~~ — DONE (plaintext depth-counting port; TS-aware version still behind blocker 6).
+7. ~~**Prompt UI** (`s`/`S`/`K`)~~ — DONE in `keydo_buffer_search` (blocker 4).
+8. **Next cheap wins** (still 🟢 or one-editor-method 🟡):
+   - `r` — one new `Editor::replace_with_char` method + action
+   - `~` / `` ` `` / `A-` `` ` `` — one new `Editor::change_case` method + three actions
+   - `Ctrl-a` / `Ctrl-x` — one new `Editor::increment/decrement_number` method + two actions
+   - `>` / `<` — one new `Editor::indent/unindent` method + two actions
+   - Insert-mode editing keys (`Ctrl-h` / `Ctrl-w` / `Ctrl-u` / `Ctrl-k` / etc.) — each maps to an existing transaction primitive; pure binding work
+9. **Independent infra projects** (pick by appetite):
+   - Jumplist (`Ctrl-i`/`Ctrl-o`, `ga`, `gm`, `g.`) — blocker 5
+   - `Alt-.` repeat-last-motion — new memory slot
+   - `gw` goto_word — overlay/decoration UI
+   - Sticky `Z` view mode — sticky minor modes in keymap layer
+10. **TS navigation** (blocker 6): all unimpaired `[f`/`]f`/`[t`/`]t`/`[a`/`]a`/`[c`/`]c`/`[T`/`]T` + syntax-node selection (`Alt-o`/`Alt-i`/`Alt-p`/`Alt-n`/`Alt-a`/`Alt-I`/`Alt-e`/`Alt-b`).
 
 Not feasible until their subsystems exist: LSP gotos/diagnostics, VCS change motions.

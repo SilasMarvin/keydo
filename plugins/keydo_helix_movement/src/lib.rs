@@ -171,6 +171,10 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<MoveNextParagraph>().keys("] p");
     layer.bind::<EditorNormal>().action::<MovePrevParagraph>().keys("[ p");
 
+    // Unimpaired: add a blank line without entering insert mode.
+    layer.bind::<EditorNormal>().action::<InsertNewlineBelow>().keys("] Space");
+    layer.bind::<EditorNormal>().action::<InsertNewlineAbove>().keys("[ Space");
+
     // Goto: lines and the document.
     layer.bind::<EditorNormal>().action::<GotoLineStart>().keys("g h");
     layer.bind::<EditorNormal>().action::<GotoLineStart>().keys("Home");
@@ -303,6 +307,10 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
 
     layer.bind::<EditorSelect>().action::<ExtendNextParagraph>().keys("] p");
     layer.bind::<EditorSelect>().action::<ExtendPrevParagraph>().keys("[ p");
+
+    // Unimpaired: add a blank line without entering insert mode.
+    layer.bind::<EditorSelect>().action::<InsertNewlineBelow>().keys("] Space");
+    layer.bind::<EditorSelect>().action::<InsertNewlineAbove>().keys("[ Space");
 
     // Find/till char: same keystream claim, but extend the selection.
     layer.bind::<EditorSelect>().action::<ExtendFindNextChar>().keys("f");
