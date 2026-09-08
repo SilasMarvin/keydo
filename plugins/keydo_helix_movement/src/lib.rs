@@ -273,7 +273,9 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<InsertBefore>().keys("i");
     layer.bind::<EditorNormal>().action::<ChangeSelection>().keys("c");
     layer.bind::<EditorNormal>().action::<ChangeSelectionNoYank>().keys("Alt+c");
-    layer.bind::<EditorNormal>().action::<InsertAfter>().keys("a");
+    layer.bind::<EditorNormal>().action::<AppendAfter>().keys("a");
+    layer.bind::<EditorNormal>().action::<InsertAtLineStart>().keys("I");
+    layer.bind::<EditorNormal>().action::<AppendAtLineEnd>().keys("A");
     layer.bind::<EditorNormal>().action::<OpenBelow>().keys("o");
     layer.bind::<EditorNormal>().action::<OpenAbove>().keys("O");
     layer.bind::<EditorNormal>().action::<EnterSelectMode>().keys("v");
@@ -388,7 +390,9 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorSelect>().action::<PasteSystemClipboardBefore>().keys("Leader P");
     layer.bind::<EditorSelect>().action::<ReplaceWithSystemClipboard>().keys("Leader R");
     layer.bind::<EditorSelect>().action::<InsertBefore>().keys("i");
-    layer.bind::<EditorSelect>().action::<InsertAfter>().keys("a");
+    layer.bind::<EditorSelect>().action::<AppendAfter>().keys("a");
+    layer.bind::<EditorSelect>().action::<InsertAtLineStart>().keys("I");
+    layer.bind::<EditorSelect>().action::<AppendAtLineEnd>().keys("A");
     layer.bind::<EditorSelect>().action::<OpenBelow>().keys("o");
     layer.bind::<EditorSelect>().action::<OpenAbove>().keys("O");
 
