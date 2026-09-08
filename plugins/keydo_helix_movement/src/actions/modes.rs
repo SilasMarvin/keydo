@@ -154,6 +154,30 @@ editor_action!(
 );
 
 editor_action!(
+    InsertNewlineBelow,
+    "keydo_helix_movement.insert_newline_below",
+    "Insert Newline Below",
+    "Insert a blank line below the cursor's line without moving the cursor.",
+    "Modes",
+    |editor, ctx| {
+        editor.insert_newline_below(ctx.runtime());
+        exit_select_mode_if_active(ctx)?;
+    }
+);
+
+editor_action!(
+    InsertNewlineAbove,
+    "keydo_helix_movement.insert_newline_above",
+    "Insert Newline Above",
+    "Insert a blank line above the cursor's line without moving the cursor.",
+    "Modes",
+    |editor, ctx| {
+        editor.insert_newline_above(ctx.runtime());
+        exit_select_mode_if_active(ctx)?;
+    }
+);
+
+editor_action!(
     ExitInsertMode,
     "keydo_helix_movement.exit_insert_mode",
     "Exit Insert Mode",
