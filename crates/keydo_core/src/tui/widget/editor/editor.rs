@@ -307,6 +307,8 @@ impl Renderable for Editor {
     }
 
     fn settle(&mut self, view_context: &ViewContext, current_widget_context: CurrentWidgetContext) {
+        // Clamp before widening: widening reads grapheme boundaries, so the selection
+        // has to be in bounds first.
         self.document.settle(view_context, current_widget_context.clone());
         if let Some(mode) = current_widget_context.widget.get_mode() {
             self.normalize_selection(&mode);
@@ -555,9 +557,9 @@ mod tests {
 
     #[test]
     fn normalize_selection_between_keystrokes_does_not_break_typing_coalesce() {
-        // The runner normalizes after every input. In a point-cursor mode that is a
-        // no-op, and it must stay one: writing the selection back would end the
-        // in-progress undo step and turn each keystroke into its own history entry.
+        // Normalizing between keystrokes is a no-op in a point-cursor mode, and must
+        // stay one: writing the selection back would end the in-progress undo step and
+        // turn each keystroke into its own history entry.
         let mut editor = block_cursor_editor_with("");
         let point = crate::mode::ModeId::new(POINT_MODE);
         editor.set_selection(Selection::point(0));
@@ -602,8 +604,8 @@ mod tests {
 
     #[test]
     fn normalizing_a_multi_cursor_selection_keeps_every_cursor_through_a_delete() {
-        // The `6e65343` regression, end to end: widen, delete, widen again. Cursors one
-        // grapheme apart must not merge, and none may be dropped.
+        // Widen, delete, widen again: cursors one grapheme apart must not merge, and
+        // none may be dropped.
         use crate::selection::Range;
 
         let mut editor = block_cursor_editor_with("abcdef");

@@ -531,10 +531,8 @@ impl Editor {
 
     /// Delete the selected text.
     ///
-    /// An empty range deletes nothing. In a block-cursor mode the grapheme under the
-    /// cursor is already inside the range (see
-    /// [`crate::selection::Range::min_width_1`]); a range that is still empty is one
-    /// at the end of the buffer, where there is nothing under the cursor to delete.
+    /// An empty range deletes nothing. In a block-cursor mode a bare cursor is not
+    /// empty -- it covers its grapheme (see [`crate::selection::Range::min_width_1`]).
     pub fn delete_selection(&mut self, runtime: &GlobalRuntime) {
         let edit = {
             let buffer_guard = self.document.buffer.read();
@@ -812,7 +810,7 @@ mod test {
         assert_eq!(cursor_col(&editor), 4);
     }
 
-    /// Stand in for the runner's post-action normalize in a block-cursor mode.
+    /// Apply what a block-cursor mode's settle would.
     fn widen(editor: &mut Editor) {
         let selection = {
             let buffer_guard = editor.document.buffer.read();
@@ -823,8 +821,8 @@ mod test {
 
     #[test]
     fn test_sticky_column_survives_widening_between_moves() {
-        // Widening moves `head` forward a grapheme but leaves `cursor()` and the sticky
-        // column where they were, so a j/k chain columns the same as without it.
+        // Widening moves `head` but leaves `cursor()` and the sticky column alone, so a
+        // j/k chain keeps its column either way.
         let mut editor = editor("hello\nhi\nworld\nhi\nfive\n", 20, 10);
         let config = EditorConfig::default();
         editor.set_selection(Selection::point(4));

@@ -411,9 +411,8 @@ mod test {
 
     #[test]
     fn a_bare_cursor_covers_the_grapheme_under_it() {
-        // In a block-cursor mode the cursor arrives here already covering its grapheme
-        // -- the mode widens it, this does not. So pasting after a bare cursor means
-        // after the character it is drawn over, and replacing replaces that character.
+        // A bare cursor arrives already covering its grapheme, so pasting after it goes
+        // after that character and replacing overwrites it.
         let cursor = Selection::single(1, 2);
 
         assert_eq!(paste_into("abc", cursor.clone(), &["X"], PastePlacement::After), "abXc");
@@ -423,9 +422,8 @@ mod test {
 
     #[test]
     fn an_empty_range_pastes_around_the_position_and_replaces_nothing() {
-        // The range that survives widening is one at the end of the buffer, where there
-        // is no grapheme under the cursor. Pasting still inserts; replacing has nothing
-        // to overwrite.
+        // At the end of the buffer the range stays empty. Pasting still inserts;
+        // replacing has nothing to overwrite.
         let eof = Selection::point(3);
 
         assert_eq!(paste_into("abc", eof.clone(), &["X"], PastePlacement::After), "abcX");

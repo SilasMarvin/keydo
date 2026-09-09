@@ -428,8 +428,7 @@ fn word_bounded(escaped: &str, raw: &str) -> String {
 /// sets the register, so `n`/`N` then navigate.
 ///
 /// Empty ranges are skipped, and if that leaves nothing this is a no-op. A bare
-/// cursor is not empty in a block-cursor mode — it covers its own grapheme — so this
-/// only skips ranges with genuinely nothing under them.
+/// cursor is not empty in a block-cursor mode — it covers its own grapheme.
 fn search_selection(editor: &mut Editor, word_boundary: bool) {
     let buffer = editor.document.buffer.clone();
     let pattern = {

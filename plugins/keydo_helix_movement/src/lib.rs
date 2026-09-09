@@ -113,12 +113,11 @@ impl EditorMovement for HelixMovement {
         if *mode == EditorInsert::ID.into() { CursorStyle::Bar } else { CursorStyle::Block }
     }
 
-    /// Normal and select mode draw a block cursor, and in helix the block *is* the
-    /// selection: a bare cursor selects the grapheme it sits on. Widening here is
-    /// what lets `d`, `y`, `R`, `*` and `_` all read the range they are handed
-    /// instead of each deciding what an empty one means.
+    /// In helix the block cursor *is* the selection: a bare cursor selects the
+    /// grapheme it sits on, so every operation downstream can read the range it is
+    /// handed instead of deciding what an empty one means.
     ///
-    /// Insert mode's caret is a genuine zero-width position and is left alone.
+    /// An insert-mode caret is a genuine zero-width position, and is left alone.
     fn normalize_selection(
         &self,
         selection: Selection,

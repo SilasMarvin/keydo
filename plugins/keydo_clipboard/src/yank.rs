@@ -129,8 +129,7 @@ fn yank_to_system(editor: &Editor, ctx: &mut dyn ExecutionContext, target: Clipb
 
 /// The text under each selection range.
 ///
-/// A bare cursor already covers the grapheme it is drawn on -- the editor's mode
-/// widens it (see `Range::min_width_1`) -- so this reads the range as given.
+/// A bare cursor already covers its grapheme, so this reads the range as given.
 fn selection_values(editor: &Editor) -> Vec<String> {
     let buffer = editor.document.buffer.read();
     let slice = buffer.rope.slice(..);
