@@ -14,6 +14,7 @@ use smallvec::SmallVec;
 use crate::Tendril;
 use crate::config::EditorConfig;
 use crate::graphemes::next_grapheme_boundary;
+use crate::graphemes::nth_next_grapheme_boundary;
 use crate::line_ending;
 use crate::movement;
 use crate::movement::Direction;
@@ -548,6 +549,38 @@ impl Editor {
                         }
                     },
                 ),
+                buffer_guard.history.current_revision(),
+                buffer_guard.history.mutation_epoch(),
+            )
+        };
+        let _ = self.apply_prepared_edit(&edit, runtime);
+    }
+
+    /// Replace characters starting at the cursor with copies of `ch`.
+    pub fn replace_with_char(&mut self, ch: char, count: u16, runtime: &GlobalRuntime) {
+        let spans = count.max(1) as usize;
+        let edit = {
+            let buffer_guard = self.document.buffer.read();
+            let slice = buffer_guard.rope.slice(..);
+            let text_count: Tendril = ch.to_string().repeat(spans).into();
+
+            let txn = Transaction::change_by_selection(
+                &buffer_guard.rope,
+                self.document.selection(),
+                |range| {
+                    if range.is_empty() {
+                        let end = nth_next_grapheme_boundary(slice, range.from(), spans);
+                        (range.from(), end, Some(text_count.clone()))
+                    } else {
+                        let span = range.to() - range.from();
+                        let text: Tendril = ch.to_string().repeat(span).into();
+                        (range.from(), range.to(), Some(text))
+                    }
+                },
+            );
+
+            PreparedEdit::new(
+                txn,
                 buffer_guard.history.current_revision(),
                 buffer_guard.history.mutation_epoch(),
             )
@@ -1115,6 +1148,56 @@ mod test {
         assert_eq!(positions, vec![6, 7], "each cursor lands on its own new blank line");
     }
 
+    #[test]
+    fn test_replace_with_char_point_with_count() {
+        let mut editor = editor("hello", 20, 10);
+        editor.set_selection(Selection::point(0));
+        let runtime = test_runtime();
+
+        editor.replace_with_char('x', 3, runtime);
+
+        let buffer_guard = editor.document.buffer.read();
+        let slice = buffer_guard.rope.slice(..);
+        assert_eq!(slice.to_string(), "xxxlo");
+        let range = editor.document.selection().primary();
+        assert!(range.is_empty());
+        assert_eq!(range.head, 0);
+    }
+
+    #[test]
+    fn test_replace_with_char_point_count_expands_to_count() {
+        let mut editor = editor("abc", 20, 10);
+        editor.set_selection(Selection::point(1));
+        let runtime = test_runtime();
+
+        editor.replace_with_char('x', 5, runtime);
+
+        let buffer_guard = editor.document.buffer.read();
+        let slice = buffer_guard.rope.slice(..);
+        assert_eq!(slice.to_string(), "axxxxx");
+        let range = editor.document.selection().primary();
+        assert!(range.is_empty());
+        assert_eq!(range.head, 1);
+    }
+
+    #[test]
+    fn test_replace_with_char_non_empty_replaces_each_char() {
+        // Each char in a non-empty selection is replaced with one copy of the
+        // typed char; the selection range stays in place over the new text.
+        let mut editor = editor("hello world", 20, 10);
+        editor.set_selection(Selection::single(0, 5));
+        let runtime = test_runtime();
+
+        editor.replace_with_char('x', 1, runtime);
+
+        let buffer_guard = editor.document.buffer.read();
+        let slice = buffer_guard.rope.slice(..);
+        assert_eq!(slice.to_string(), "xxxxx world");
+        let range = editor.document.selection().primary();
+        assert_eq!(range.anchor, 0, "selection anchor stays");
+        assert_eq!(range.head, 5, "selection head stays");
+    }
+
     fn test_runtime() -> &'static GlobalRuntime {
         use std::sync::OnceLock;
         static RUNTIME: OnceLock<GlobalRuntime> = OnceLock::new();
@@ -1133,5 +1216,23 @@ mod test {
             };
             GlobalRuntime::new(&config).expect("test runtime")
         })
+    }
+
+    #[test]
+    fn test_replace_with_char_multi_range_non_empty() {
+        // Two 5-char non-empty selections: each char in each selection
+        // becomes `t`, the gap chars stay. Buffer length is unchanged and
+        // both ranges stay where they were.
+        let mut ed = editor("abcde12345fghij", 20, 10);
+        let sel = Selection::new(smallvec![Range::new(0, 5), Range::new(10, 15)], 0);
+        ed.set_selection(sel);
+        ed.replace_with_char('t', 1, test_runtime());
+        let buffer_guard = ed.document.buffer.read();
+        let slice = buffer_guard.rope.slice(..);
+        assert_eq!(slice.to_string(), "ttttt12345ttttt");
+        let ranges = ed.document.selection().ranges();
+        assert_eq!(ranges.len(), 2);
+        assert_eq!((ranges[0].anchor, ranges[0].head), (0, 5));
+        assert_eq!((ranges[1].anchor, ranges[1].head), (10, 15));
     }
 }

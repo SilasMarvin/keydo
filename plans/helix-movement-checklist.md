@@ -153,7 +153,7 @@ Sticky `Z` group would mirror every `z` binding (`Zz`/`Zc`/`Zt`/`Zb`/`Zm`/`Zj`/`
 - [x] `A` — `AppendAtLineEnd` — append one past last char of each line
 - [x] `o` / `O` — `OpenBelow` / `OpenAbove`
 - [x] `c` / `Alt-c` — `ChangeSelection` / `ChangeSelectionNoYank`
-- [ ] `r` — replace char under cursor — 🟡 needs new editor method (`replace_with_char`); edit, not movement
+- [x] `r` — replace_char — `Editor::replace_with_char` (point range + count → N graphemes → N copies; non-empty range → each char becomes one `ch`, length preserved, count ignored, selection stays); key-claim capture (matches the `f`/`t` pattern); bound in `EditorNormal` and `EditorSelect`; select mode stays.
 - [ ] `>` / `<` — indent / unindent — 🟡 needs indent editor method (uses `EditorConfig::indent_style`)
 - [ ] `=` — format_selections — 🟠 needs formatter integration (likely its own plugin)
 - [ ] `~` / `` ` `` / `A-` `` ` `` — switch_case / switch_to_lowercase / switch_to_uppercase — 🟡 needs case-transform editor method

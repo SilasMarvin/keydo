@@ -204,6 +204,9 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<FindTillChar>().keys("t");
     layer.bind::<EditorNormal>().action::<TillPrevChar>().keys("T");
 
+    // Replace char
+    layer.bind::<EditorNormal>().action::<ReplaceChar>().keys("r");
+
     // Movement: pages.
     layer.bind::<EditorNormal>().action::<MoveHalfPageUp>().keys("Ctrl+u");
     layer.bind::<EditorNormal>().action::<MoveHalfPageDown>().keys("Ctrl+d");
@@ -317,6 +320,9 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorSelect>().action::<ExtendFindPrevChar>().keys("F");
     layer.bind::<EditorSelect>().action::<ExtendFindTillChar>().keys("t");
     layer.bind::<EditorSelect>().action::<ExtendTillPrevChar>().keys("T");
+
+    // Replace char
+    layer.bind::<EditorSelect>().action::<ReplaceChar>().keys("r");
 
     layer.bind::<EditorSelect>().action::<ExtendLineStart>().keys("g h");
     layer.bind::<EditorSelect>().action::<ExtendLineStart>().keys("Home");
