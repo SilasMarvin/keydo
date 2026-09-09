@@ -320,6 +320,12 @@ impl<T: PickerItem> Renderable for FilePreviewWidget<T> {
         }
     }
 
+    fn settle(&mut self, view_context: &ViewContext, current_widget_context: CurrentWidgetContext) {
+        if let PreviewState::Ready { document, .. } = &mut self.preview_state {
+            document.settle(view_context, current_widget_context);
+        }
+    }
+
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }

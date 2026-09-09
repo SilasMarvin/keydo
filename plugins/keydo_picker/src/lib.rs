@@ -462,6 +462,12 @@ impl<T: PickerItem, M: PickerMatcher<T>> Renderable for PickerWidget<M, T> {
         }
     }
 
+    fn settle(&mut self, view_context: &ViewContext, current_widget_context: CurrentWidgetContext) {
+        if let Some(preview_widget) = &mut self.config.preview {
+            preview_widget.settle(view_context, current_widget_context);
+        }
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }

@@ -261,7 +261,6 @@ impl Document {
         render_ctx: &ViewContext,
         cursor_style: Option<CursorStyle>,
     ) {
-        self.clamp_selection();
         let config = render_ctx.config();
         let theme = render_ctx.runtime().theme();
         let loader = render_ctx.runtime().syntax_loader();
@@ -803,6 +802,14 @@ impl Renderable for Document {
         _current_widget_context: CurrentWidgetContext,
     ) {
         self.render_with_context(area, buf, ctx, None);
+    }
+
+    fn settle(
+        &mut self,
+        _view_context: &ViewContext,
+        _current_widget_context: CurrentWidgetContext,
+    ) {
+        self.clamp_selection();
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

@@ -1413,6 +1413,60 @@ mod tests {
         );
     }
 
+    fn window_with_editor_main(text: &str) -> Window {
+        let buffer = crate::buffer::core::Buffer::from_rope_with_source(
+            crate::buffer::core::BufferSource::Memory { name: "settle-test".into() },
+            ropey::Rope::from_str(text),
+            None,
+        );
+        let editor = Editor::new(
+            Arc::new(RwLock::new(buffer)),
+            crate::tui::widget::editor::movement::EditorMovementFactory::create(
+                &NoopEditorMovementFactory,
+            ),
+        );
+        Window::new(
+            100,
+            40,
+            FocusEntry::new(Box::new(editor), OTHER_WIDGET_MODE_ID.into()),
+            Arc::new(NoopDispatchSink),
+            None,
+            None,
+        )
+    }
+
+    #[test]
+    fn settling_a_window_reaches_a_document_owned_by_a_widget() {
+        // The document is not in the store -- the editor holds it -- so it only
+        // settles because the editor forwards.
+        let mut window = window_with_editor_main("abc");
+        let main_id = window.main_widget_id();
+
+        window
+            .widget_any_mut(main_id)
+            .unwrap()
+            .downcast_mut::<Editor>()
+            .unwrap()
+            .document
+            .set_selection(crate::selection::Selection::single(10, 12));
+
+        settle_once(&mut window);
+
+        let selection = window
+            .widget_any_mut(main_id)
+            .unwrap()
+            .downcast_ref::<Editor>()
+            .unwrap()
+            .document
+            .selection()
+            .clone();
+        assert_eq!(
+            (selection.primary().anchor, selection.primary().head),
+            (3, 3),
+            "a selection past the end of the rope is clamped by settling, not by rendering"
+        );
+    }
+
     #[test]
     fn widget_any_mut_resolves_docked_and_main_and_misses_gone() {
         let mut window = make_window();

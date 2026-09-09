@@ -306,11 +306,8 @@ impl Renderable for Editor {
         );
     }
 
-    fn settle(
-        &mut self,
-        _view_context: &ViewContext,
-        current_widget_context: CurrentWidgetContext,
-    ) {
+    fn settle(&mut self, view_context: &ViewContext, current_widget_context: CurrentWidgetContext) {
+        self.document.settle(view_context, current_widget_context.clone());
         if let Some(mode) = current_widget_context.widget.get_mode() {
             self.normalize_selection(&mode);
         }
