@@ -250,7 +250,7 @@ impl NotificationToastPlugin {
     ) -> PluginResult {
         let max_visible = self.max_visible;
         let widget = ToastWidget::new(self.duration, max_visible);
-        let handle = ctx.window().add_floating_render(widget, 250);
+        let handle = ctx.window().add_floating_render_only(widget, 250);
 
         ctx.window()
             .on::<UserNotification>()

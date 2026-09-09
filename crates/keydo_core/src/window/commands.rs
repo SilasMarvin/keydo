@@ -5,9 +5,9 @@ use crate::mode::ModeId;
 use crate::selection::Selection;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::FloatingFocusEntry;
-use crate::tui::widget::FloatingRenderEntry;
+use crate::tui::widget::FloatingRenderOnlyEntry;
 use crate::tui::widget::FocusEntry;
-use crate::tui::widget::RenderEntry;
+use crate::tui::widget::RenderOnlyEntry;
 use crate::tui::widget::WidgetId;
 use crate::window::FocusId;
 use crate::window::listener::RunnableEventListener;
@@ -18,9 +18,9 @@ pub type ReachFn = Box<dyn FnOnce(&mut dyn Any) + Send>;
 /// Runtime-private queued mutation. Drained by
 /// [`Window::apply_window_ops`](crate::window::Window::apply_window_ops).
 pub enum WindowOp {
-    AddDockedRender {
+    AddDockedRenderOnly {
         widget_id: WidgetId,
-        widget: RenderEntry,
+        widget: RenderOnlyEntry,
         position: DockPosition,
         size: u16,
         priority: u8,
@@ -32,9 +32,9 @@ pub enum WindowOp {
         size: u16,
         priority: u8,
     },
-    AddFloatingRender {
+    AddFloatingRenderOnly {
         widget_id: WidgetId,
-        widget: FloatingRenderEntry,
+        widget: FloatingRenderOnlyEntry,
         z_index: u8,
     },
     AddFloatingFocus {

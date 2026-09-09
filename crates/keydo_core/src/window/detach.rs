@@ -31,7 +31,7 @@ use crate::tui::widget::FocusEntry;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::Renderable;
 use crate::tui::widget::WidgetId;
-use crate::tui::widget::WidgetRenderInfo;
+use crate::tui::widget::WidgetInfo;
 use crate::window::ActiveWidget;
 use crate::window::FocusHandle;
 use crate::window::FocusId;
@@ -74,11 +74,11 @@ impl TakenWidget {
         match self {
             TakenWidget::Docked(_, w) => match &mut w.widget {
                 DockedEntry::Focus(e) => Some(&mut *e.widget),
-                DockedEntry::Render(_) => None,
+                DockedEntry::RenderOnly(_) => None,
             },
             TakenWidget::Floating(_, w) => match &mut w.widget {
                 FloatingEntry::Focus(e) => Some(&mut *e.widget),
-                FloatingEntry::Render(_) => None,
+                FloatingEntry::RenderOnly(_) => None,
             },
             TakenWidget::Main(_, e) => Some(&mut *e.widget),
         }
@@ -107,11 +107,11 @@ impl TakenWidget {
         match self {
             TakenWidget::Docked(_, w) => match &w.widget {
                 DockedEntry::Focus(e) => Some(e.modes.current()),
-                DockedEntry::Render(_) => None,
+                DockedEntry::RenderOnly(_) => None,
             },
             TakenWidget::Floating(_, w) => match &w.widget {
                 FloatingEntry::Focus(e) => Some(e.modes.current()),
-                FloatingEntry::Render(_) => None,
+                FloatingEntry::RenderOnly(_) => None,
             },
             TakenWidget::Main(_, e) => Some(e.modes.current()),
         }
@@ -140,7 +140,7 @@ impl TakenWidget {
     /// main.
     pub(crate) fn current_widget_context(&self, id: WidgetId) -> CurrentWidgetContext {
         match self.current_mode() {
-            None => CurrentWidgetContext::new(CurrentWidget::Render(WidgetRenderInfo::new(
+            None => CurrentWidgetContext::new(CurrentWidget::RenderOnly(WidgetInfo::new(
                 id,
                 self.widget_type(),
             ))),

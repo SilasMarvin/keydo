@@ -509,10 +509,10 @@ impl Window {
         let mut error: Option<WindowCommandError> = None;
         for op in ops {
             match op {
-                WindowOp::AddDockedRender { widget_id, widget, position, size, priority } => {
+                WindowOp::AddDockedRenderOnly { widget_id, widget, position, size, priority } => {
                     self.add_docked_widget_with_id(
                         widget_id,
-                        DockedEntry::Render(widget),
+                        DockedEntry::RenderOnly(widget),
                         position,
                         size,
                         priority,
@@ -527,7 +527,7 @@ impl Window {
                         priority,
                     );
                 }
-                WindowOp::AddFloatingRender { widget_id, widget, z_index } => {
+                WindowOp::AddFloatingRenderOnly { widget_id, widget, z_index } => {
                     self.add_floating_widget_with_id(widget_id, widget.into(), z_index);
                 }
                 WindowOp::AddFloatingFocus { focus_id, widget, z_index } => {
@@ -1243,7 +1243,7 @@ mod tests {
     use crate::term::InputResult;
     use crate::term::TerminalEvent;
     use crate::tui::widget::CurrentWidgetContext;
-    use crate::tui::widget::RenderEntry;
+    use crate::tui::widget::RenderOnlyEntry;
     use crate::tui::widget::Renderable;
     use crate::tui::widget::ViewContext;
     use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
@@ -1397,7 +1397,7 @@ mod tests {
         let docked_id: WidgetId = 4243;
         window.add_docked_widget_with_id(
             docked_id,
-            DockedEntry::Render(RenderEntry::new(Box::new(Counter::default()))),
+            DockedEntry::RenderOnly(RenderOnlyEntry::new(Box::new(Counter::default()))),
             DockPosition::Bottom,
             1,
             50,
@@ -1421,7 +1421,7 @@ mod tests {
         let docked_id: WidgetId = 4242;
         window.add_docked_widget_with_id(
             docked_id,
-            DockedEntry::Render(RenderEntry::new(Box::new(Counter::default()))),
+            DockedEntry::RenderOnly(RenderOnlyEntry::new(Box::new(Counter::default()))),
             DockPosition::Bottom,
             1,
             50,
@@ -1591,7 +1591,7 @@ mod tests {
         let render_id: WidgetId = 4444;
         window.add_docked_widget_with_id(
             render_id,
-            DockedEntry::Render(RenderEntry::new(Box::new(Widget2))),
+            DockedEntry::RenderOnly(RenderOnlyEntry::new(Box::new(Widget2))),
             DockPosition::Bottom,
             1,
             50,
@@ -1697,7 +1697,7 @@ mod tests {
             _input: &TerminalInput,
             ctx: &mut dyn ExecutionContext,
         ) -> InputResult {
-            ctx.window().add_docked_render(Counter::default(), DockPosition::Bottom, 1, 50);
+            ctx.window().add_docked_render_only(Counter::default(), DockPosition::Bottom, 1, 50);
             InputResult::Handled
         }
     }
