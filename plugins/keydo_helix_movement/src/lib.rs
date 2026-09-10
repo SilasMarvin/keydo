@@ -265,6 +265,12 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<keydo_core_actions::Undo>().keys("u");
     layer.bind::<EditorNormal>().action::<keydo_core_actions::Redo>().keys("U");
 
+    // Case switching: toggle / lowercase / uppercase. Same action in normal
+    // and select mode; the keymap layer binds both.
+    layer.bind::<EditorNormal>().action::<SwitchCase>().keys("~");
+    layer.bind::<EditorNormal>().action::<SwitchToLowercase>().keys("`");
+    layer.bind::<EditorNormal>().action::<SwitchToUppercase>().keys("Alt+`");
+
     // Yank and paste: the bare keys use keydo's own register, the leader keys the system
     // clipboard.
     layer.bind::<EditorNormal>().action::<Yank>().keys("y");
@@ -392,6 +398,10 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorSelect>().action::<DeleteSelectionNoYank>().keys("Alt+d");
     layer.bind::<EditorSelect>().action::<keydo_core_actions::Undo>().keys("u");
     layer.bind::<EditorSelect>().action::<keydo_core_actions::Redo>().keys("U");
+
+    layer.bind::<EditorSelect>().action::<SwitchCase>().keys("~");
+    layer.bind::<EditorSelect>().action::<SwitchToLowercase>().keys("`");
+    layer.bind::<EditorSelect>().action::<SwitchToUppercase>().keys("Alt+`");
     layer.bind::<EditorSelect>().action::<ChangeSelection>().keys("c");
     layer.bind::<EditorSelect>().action::<ChangeSelectionNoYank>().keys("Alt+c");
 

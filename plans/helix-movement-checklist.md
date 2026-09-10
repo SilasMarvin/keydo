@@ -156,7 +156,7 @@ Sticky `Z` group would mirror every `z` binding (`Zz`/`Zc`/`Zt`/`Zb`/`Zm`/`Zj`/`
 - [x] `r` — replace_char — `Editor::replace_with_char` (point range + count → N graphemes → N copies; non-empty range → each char becomes one `ch`, length preserved, count ignored, selection stays); key-claim capture (matches the `f`/`t` pattern); bound in `EditorNormal` and `EditorSelect`; select mode stays.
 - [ ] `>` / `<` — indent / unindent — 🟡 needs indent editor method (uses `EditorConfig::indent_style`)
 - [ ] `=` — format_selections — 🟠 needs formatter integration (likely its own plugin)
-- [ ] `~` / `` ` `` / `A-` `` ` `` — switch_case / switch_to_lowercase / switch_to_uppercase — 🟡 needs case-transform editor method
+- [x] `~` / `` ` `` / `A-` `` ` `` — switch_case / switch_to_lowercase / switch_to_uppercase — pure-fn transforms in `keydo_core::movement::case` (`Toggle`/`Upper`/`Lower`); `Editor::change_case` wraps them with the established `change_by_selection` + `apply_prepared_edit` pattern; `SwitchCase`/`SwitchToUppercase`/`SwitchToLowercase` actions bound in both `EditorNormal` and `EditorSelect`; select mode exits on apply (matches helix). Count prefixes are intentionally ignored, matching helix source (verified in `helix-term/src/commands.rs::switch_case_impl`).
 - [ ] `Ctrl-a` / `Ctrl-x` — increment / decrement (number under cursor) — 🟡 needs number-parsing editor method
 - [ ] `Alt-u` / `Alt-U` — earlier / later (undo tree navigation) — 🟠 depends on history shape (TODO.md #6)
 - [ ] `Alt-.` — repeat_last_motion — 🟠 needs last-motion memory slot; unblocked now that motions exist
@@ -194,8 +194,8 @@ Out of scope for this plugin (edits, not movement): `J`, `Alt-J` (join selection
 6. ~~**mm bracket-scan fallback**~~ — DONE (plaintext depth-counting port; TS-aware version still behind blocker 6).
 7. ~~**Prompt UI** (`s`/`S`/`K`)~~ — DONE in `keydo_buffer_search` (blocker 4).
 8. **Next cheap wins** (still 🟢 or one-editor-method 🟡):
-   - `r` — one new `Editor::replace_with_char` method + action
-   - `~` / `` ` `` / `A-` `` ` `` — one new `Editor::change_case` method + three actions
+   - ~~`r` — one new `Editor::replace_with_char` method + action~~ — DONE
+   - ~~`~` / `` ` `` / `A-` `` ` `` — one new `Editor::change_case` method + three actions~~ — DONE
    - `Ctrl-a` / `Ctrl-x` — one new `Editor::increment/decrement_number` method + two actions
    - `>` / `<` — one new `Editor::indent/unindent` method + two actions
    - Insert-mode editing keys (`Ctrl-h` / `Ctrl-w` / `Ctrl-u` / `Ctrl-k` / etc.) — each maps to an existing transaction primitive; pure binding work

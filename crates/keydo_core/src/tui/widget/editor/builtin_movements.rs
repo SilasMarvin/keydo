@@ -588,6 +588,33 @@ impl Editor {
         let _ = self.apply_prepared_edit(&edit, runtime);
     }
 
+    /// Apply a case transform (toggle/upper/lower) to the selected text in
+    /// every range.
+    pub fn change_case(
+        &mut self,
+        kind: crate::movement::case::CaseTransform,
+        runtime: &GlobalRuntime,
+    ) {
+        let edit = {
+            let buffer_guard = self.document.buffer.read();
+            let txn = Transaction::change_by_selection(
+                &buffer_guard.rope,
+                self.document.selection(),
+                |range| {
+                    let slice = range.slice(buffer_guard.rope.slice(..));
+                    let text = crate::movement::case::transform(slice, kind);
+                    (range.from(), range.to(), Some(text))
+                },
+            );
+            PreparedEdit::new(
+                txn,
+                buffer_guard.history.current_revision(),
+                buffer_guard.history.mutation_epoch(),
+            )
+        };
+        let _ = self.apply_prepared_edit(&edit, runtime);
+    }
+
     /// Insert a new blank line below each cursor's line and move the cursor
     /// onto it.
     pub fn open_line_below(&mut self, runtime: &GlobalRuntime) {
@@ -1230,6 +1257,75 @@ mod test {
         let buffer_guard = ed.document.buffer.read();
         let slice = buffer_guard.rope.slice(..);
         assert_eq!(slice.to_string(), "ttttt12345ttttt");
+        let ranges = ed.document.selection().ranges();
+        assert_eq!(ranges.len(), 2);
+        assert_eq!((ranges[0].anchor, ranges[0].head), (0, 5));
+        assert_eq!((ranges[1].anchor, ranges[1].head), (10, 15));
+    }
+
+    #[test]
+    fn test_change_case_toggle_on_selection() {
+        let mut ed = editor("Hello, World!", 20, 10);
+        ed.set_selection(Selection::single(0, 5));
+        ed.change_case(crate::movement::case::CaseTransform::Toggle, test_runtime());
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "hELLO, World!");
+        // Selection stays where it was; non-selected chars untouched.
+        assert_eq!(ed.document.selection().primary().from(), 0);
+        assert_eq!(ed.document.selection().primary().to(), 5);
+    }
+
+    #[test]
+    fn test_change_case_to_uppercase_and_lowercase() {
+        let mut ed = editor("Hello, World!", 20, 10);
+        ed.set_selection(Selection::single(0, 5));
+        ed.change_case(crate::movement::case::CaseTransform::Upper, test_runtime());
+        {
+            let buffer_guard = ed.document.buffer.read();
+            assert_eq!(buffer_guard.rope.to_string(), "HELLO, World!");
+        }
+        ed.change_case(crate::movement::case::CaseTransform::Lower, test_runtime());
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "hello, World!");
+    }
+
+    #[test]
+    fn test_change_case_point_range_is_noop() {
+        // Helix ignores count prefixes for these commands and does not
+        // extend a point range — so a point cursor must not change anything.
+        let mut ed = editor("hello", 20, 10);
+        ed.set_selection(Selection::point(2));
+        ed.change_case(crate::movement::case::CaseTransform::Toggle, test_runtime());
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "hello");
+        assert_eq!(ed.document.selection().primary().cursor(buffer_guard.rope.slice(..)), 2);
+    }
+
+    #[test]
+    fn test_change_case_handles_unicode_length_change() {
+        // `ß` uppercases to "SS" (1 -> 2 chars). The transaction's
+        // selection-offset tracking should move the range to cover the
+        // expanded text.
+        let mut ed = editor("straße", 20, 10);
+        ed.set_selection(Selection::single(0, 6));
+        ed.change_case(crate::movement::case::CaseTransform::Upper, test_runtime());
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "STRASSE");
+        // Selection moved from [0, 6) to [0, 7) to cover the inserted char.
+        assert_eq!(ed.document.selection().primary().from(), 0);
+        assert_eq!(ed.document.selection().primary().to(), 7);
+    }
+
+    #[test]
+    fn test_change_case_multi_range() {
+        // Two non-empty ranges: each range is case-transformed in place;
+        // the gap between them is untouched.
+        let mut ed = editor("abcde12345FGHIJ", 20, 10);
+        let sel = Selection::new(smallvec![Range::new(0, 5), Range::new(10, 15)], 0);
+        ed.set_selection(sel);
+        ed.change_case(crate::movement::case::CaseTransform::Upper, test_runtime());
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "ABCDE12345FGHIJ");
         let ranges = ed.document.selection().ranges();
         assert_eq!(ranges.len(), 2);
         assert_eq!((ranges[0].anchor, ranges[0].head), (0, 5));
