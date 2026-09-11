@@ -47,6 +47,7 @@ variable = { fg = "fg" }
 "markup.link.text" = { fg = "teal" }
 "markup.link.url" = { underline = { style = "line" } }
 "markup.list" = { fg = "orange", modifiers = ["bold"] }
+"markup.quote" = { fg = "teal", modifiers = ["italic"] }
 "markup.normal.completion" = { fg = "comment" }
 "markup.normal.hover" = { fg = "fg-dark" }
 "markup.raw" = { fg = "teal" }

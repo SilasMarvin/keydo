@@ -110,6 +110,16 @@ fn yank_to_system(editor: &Editor, ctx: &mut dyn ExecutionContext, target: Clipb
         return;
     }
 
+    write_to_system_clipboard(content, ctx, target);
+}
+
+pub fn write_to_system_clipboard<T: ToString>(
+    content: T,
+    ctx: &mut dyn ExecutionContext,
+    target: ClipboardTarget,
+) {
+    let content = content.to_string();
+
     // Cached before the write is attempted so a paste inside keydo returns what the user yanked
     // even when the system clipboard is unreachable or write-only.
     ctx.globals().write().get_or_default::<ClipboardCache>().set(target, content.clone());

@@ -4,6 +4,7 @@ use keydo_clipboard::yank_into_register;
 use keydo_core::graphemes::prev_grapheme_boundary;
 use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
+use keydo_core::movement::Movement;
 use keydo_core::plugin::PluginResult;
 use keydo_core::selection::Range;
 use keydo_core::tui::widget::editor::Editor;
@@ -54,15 +55,39 @@ editor_action!(
 );
 
 editor_action!(
-    InsertAfter,
-    "keydo_helix_movement.insert_after",
-    "Insert After",
+    AppendAfter,
+    "keydo_helix_movement.append_after",
+    "Append After",
     "Enter insert mode after the selection.",
     "Modes",
     |editor, ctx| {
         let selection =
             editor.document.selection().clone().transform(|range| Range::point(range.to()));
         editor.set_selection(selection);
+        set_editor_mode(ctx, EditorInsert::ID.into())?;
+    }
+);
+
+editor_action!(
+    InsertAtLineStart,
+    "keydo_helix_movement.insert_at_line_start",
+    "Insert at Line Start",
+    "Enter insert mode at the first non-whitespace character of each selected line.",
+    "Modes",
+    |editor, ctx| {
+        editor.goto_first_nonwhitespace(Movement::Move);
+        set_editor_mode(ctx, EditorInsert::ID.into())?;
+    }
+);
+
+editor_action!(
+    AppendAtLineEnd,
+    "keydo_helix_movement.append_at_line_end",
+    "Append at Line End",
+    "Enter insert mode one past the last character of each selected line.",
+    "Modes",
+    |editor, ctx| {
+        editor.goto_line_end_newline(Movement::Move);
         set_editor_mode(ctx, EditorInsert::ID.into())?;
     }
 );
@@ -113,6 +138,30 @@ editor_action!(
     |editor, ctx| {
         editor.open_line_above(ctx.runtime());
         set_editor_mode(ctx, EditorInsert::ID.into())?;
+    }
+);
+
+editor_action!(
+    InsertNewlineBelow,
+    "keydo_helix_movement.insert_newline_below",
+    "Insert Newline Below",
+    "Insert a blank line below the cursor's line without moving the cursor.",
+    "Modes",
+    |editor, ctx| {
+        editor.insert_newline_below(ctx.runtime());
+        exit_select_mode_if_active(ctx)?;
+    }
+);
+
+editor_action!(
+    InsertNewlineAbove,
+    "keydo_helix_movement.insert_newline_above",
+    "Insert Newline Above",
+    "Insert a blank line above the cursor's line without moving the cursor.",
+    "Modes",
+    |editor, ctx| {
+        editor.insert_newline_above(ctx.runtime());
+        exit_select_mode_if_active(ctx)?;
     }
 );
 

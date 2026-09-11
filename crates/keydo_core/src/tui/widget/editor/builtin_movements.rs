@@ -13,6 +13,7 @@ use smallvec::SmallVec;
 
 use crate::Tendril;
 use crate::config::EditorConfig;
+use crate::graphemes::nth_next_grapheme_boundary;
 use crate::line_ending;
 use crate::movement;
 use crate::movement::Direction;
@@ -549,19 +550,94 @@ impl Editor {
         let _ = self.apply_prepared_edit(&edit, runtime);
     }
 
+    /// Replace characters starting at the cursor with copies of `ch`.
+    ///
+    /// A count spans that many graphemes forward from the start of each range.
+    /// Without one the range is replaced as it stands, which in a block-cursor mode
+    /// is already the grapheme under the cursor.
+    pub fn replace_with_char(&mut self, ch: char, count: u16, runtime: &GlobalRuntime) {
+        let spans = count.max(1) as usize;
+        let edit = {
+            let buffer_guard = self.document.buffer.read();
+            let slice = buffer_guard.rope.slice(..);
+            let text_count: Tendril = ch.to_string().repeat(spans).into();
+
+            let txn = Transaction::change_by_selection(
+                &buffer_guard.rope,
+                self.document.selection(),
+                |range| {
+                    if spans > 1 {
+                        let end = nth_next_grapheme_boundary(slice, range.from(), spans);
+                        (range.from(), end, Some(text_count.clone()))
+                    } else {
+                        let span = range.to() - range.from();
+                        let text: Tendril = ch.to_string().repeat(span).into();
+                        (range.from(), range.to(), Some(text))
+                    }
+                },
+            );
+
+            PreparedEdit::new(
+                txn,
+                buffer_guard.history.current_revision(),
+                buffer_guard.history.mutation_epoch(),
+            )
+        };
+        let _ = self.apply_prepared_edit(&edit, runtime);
+    }
+
+    /// Apply a case transform (toggle/upper/lower) to the selected text in
+    /// every range.
+    pub fn change_case(
+        &mut self,
+        kind: crate::movement::case::CaseTransform,
+        runtime: &GlobalRuntime,
+    ) {
+        let edit = {
+            let buffer_guard = self.document.buffer.read();
+            let txn = Transaction::change_by_selection(
+                &buffer_guard.rope,
+                self.document.selection(),
+                |range| {
+                    let slice = range.slice(buffer_guard.rope.slice(..));
+                    let text = crate::movement::case::transform(slice, kind);
+                    (range.from(), range.to(), Some(text))
+                },
+            );
+            PreparedEdit::new(
+                txn,
+                buffer_guard.history.current_revision(),
+                buffer_guard.history.mutation_epoch(),
+            )
+        };
+        let _ = self.apply_prepared_edit(&edit, runtime);
+    }
+
     /// Insert a new blank line below each cursor's line and move the cursor
     /// onto it.
     pub fn open_line_below(&mut self, runtime: &GlobalRuntime) {
-        self.open_line(runtime, OpenLine::Below);
+        self.open_line(runtime, OpenLine::Below, true);
     }
 
     /// Insert a new blank line above each cursor's line and move the cursor
     /// onto it.
     pub fn open_line_above(&mut self, runtime: &GlobalRuntime) {
-        self.open_line(runtime, OpenLine::Above);
+        self.open_line(runtime, OpenLine::Above, true);
     }
 
-    fn open_line(&mut self, runtime: &GlobalRuntime, position: OpenLine) {
+    /// Insert a blank line below each cursor's line without moving the
+    /// cursor.
+    pub fn insert_newline_below(&mut self, runtime: &GlobalRuntime) {
+        self.open_line(runtime, OpenLine::Below, false);
+    }
+
+    /// Insert a blank line above each cursor's line without moving the
+    /// cursor.
+    pub fn insert_newline_above(&mut self, runtime: &GlobalRuntime) {
+        self.open_line(runtime, OpenLine::Above, false);
+    }
+
+    fn open_line(&mut self, runtime: &GlobalRuntime, position: OpenLine, move_cursor: bool) {
         let edit = {
             let buffer_guard = self.document.buffer.read();
             let slice = buffer_guard.rope.slice(..);
@@ -578,28 +654,29 @@ impl Editor {
                     OpenLine::Above => slice.line_to_char(line),
                 };
 
-                // Two cursors on the same line need only one new line.
-                if changes.last().is_some_and(|(from, _, _)| *from == insert_at) {
-                    continue;
+                if move_cursor {
+                    let head = match position {
+                        // Below: the cursor lands at the start of the new line,
+                        // just after the inserted line ending.
+                        OpenLine::Below => insert_at + offset + line_ending_len,
+                        // Above: the new blank line occupies the insert position.
+                        OpenLine::Above => insert_at + offset,
+                    };
+                    heads.push(Range::point(head));
                 }
 
-                let head = match position {
-                    // Below: the cursor lands at the start of the new line,
-                    // just after the inserted line ending.
-                    OpenLine::Below => insert_at + offset + line_ending_len,
-                    // Above: the new blank line occupies the insert position.
-                    OpenLine::Above => insert_at + offset,
-                };
-
+                // One change per selection range.
                 changes.push((insert_at, insert_at, Some(Tendril::from(line_ending_str))));
-                heads.push(Range::point(head));
                 offset += line_ending_len;
             }
 
-            let primary_index = self.document.selection().primary_index().min(heads.len() - 1);
+            let mut txn = Transaction::change(&buffer_guard.rope, changes.into_iter());
+            if move_cursor {
+                let primary_index = self.document.selection().primary_index().min(heads.len() - 1);
+                txn = txn.with_selection(Selection::new(heads, primary_index));
+            }
             PreparedEdit::new(
-                Transaction::change(&buffer_guard.rope, changes.into_iter())
-                    .with_selection(Selection::new(heads, primary_index)),
+                txn,
                 buffer_guard.history.current_revision(),
                 buffer_guard.history.mutation_epoch(),
             )
@@ -626,6 +703,11 @@ mod test {
     use super::*;
     use crate::buffer::core::Buffer;
     use crate::buffer::core::BufferSource;
+    use crate::config::GlobalConfig;
+    use crate::config::ThemeConfig;
+    use crate::keymap::default_leader_sequence;
+    use crate::multiplexer::CommandTemplate;
+    use crate::multiplexer::MultiplexerConfig;
     use crate::position::Position;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
     use crate::tui::widget::editor::movement::EditorMovementFactory;
@@ -963,5 +1045,339 @@ mod test {
 
         assert_eq!(slice.char_to_line(second_pos), 3);
         assert_eq!(ranges[1].old_visual_position, Some(Position::new(0, 1)));
+    }
+
+    // open_line_below: inserts a blank line below the cursor's line and
+    // lands the cursor at column 0 of the new blank line.
+    #[test]
+    fn test_open_line_below_inserts_blank_line_and_places_cursor_at_col0() {
+        let mut editor = editor("hello\nworld", 20, 10);
+        editor.set_selection(Selection::point(2)); // middle of "hello"
+        let runtime = test_runtime();
+
+        editor.open_line_below(runtime);
+
+        let buffer_guard = editor.document.buffer.read();
+        let slice = buffer_guard.rope.slice(..);
+        assert_eq!(slice.to_string(), "hello\n\nworld");
+        let pos = editor.document.selection().primary().cursor(slice);
+        assert_eq!(slice.char_to_line(pos), 1, "cursor should land on the new blank line");
+        assert_eq!(pos - slice.line_to_char(1), 0, "cursor should be at column 0");
+    }
+
+    // open_line_above: inserts a blank line above the cursor's line and
+    // lands the cursor at column 0 of the new blank line.
+    #[test]
+    fn test_open_line_above_inserts_blank_line_and_places_cursor_at_col0() {
+        let mut editor = editor("hello\nworld", 20, 10);
+        editor.set_selection(Selection::point(7)); // middle of "world"
+        let runtime = test_runtime();
+
+        editor.open_line_above(runtime);
+
+        let buffer_guard = editor.document.buffer.read();
+        let slice = buffer_guard.rope.slice(..);
+        assert_eq!(slice.to_string(), "hello\n\nworld");
+        let pos = editor.document.selection().primary().cursor(slice);
+        assert_eq!(slice.char_to_line(pos), 1, "cursor should land on the new blank line");
+        assert_eq!(pos - slice.line_to_char(1), 0, "cursor should be at column 0");
+    }
+
+    // open_line_below with multi-cursor: each cursor produces its own blank
+    // line; cursors collapse to single points at col 0 of each new line.
+    #[test]
+    fn test_open_line_below_multi_cursor() {
+        let mut editor = editor("aaa\nbbb\nccc", 20, 10);
+        let sel = Selection::new(smallvec![Range::point(1), Range::point(5)], 0);
+        editor.set_selection(sel);
+        let runtime = test_runtime();
+
+        editor.open_line_below(runtime);
+
+        let buffer_guard = editor.document.buffer.read();
+        let slice = buffer_guard.rope.slice(..);
+        // Each cursor's line gets a blank line inserted below it; the inserted
+        // blank lines stack up.
+        assert_eq!(slice.to_string(), "aaa\n\nbbb\n\nccc");
+        let ranges = editor.document.selection().ranges();
+        assert_eq!(ranges.len(), 2);
+        for range in ranges {
+            let pos = range.cursor(slice);
+            assert_eq!(pos - slice.line_to_char(slice.char_to_line(pos)), 0);
+        }
+    }
+
+    // insert_newline_below: inserts a blank line below the cursor's line
+    // WITHOUT moving the cursor.
+    #[test]
+    fn test_insert_newline_below_leaves_cursor_in_place() {
+        let mut editor = editor("hello\nworld", 20, 10);
+        editor.set_selection(Selection::point(2)); // middle of "hello"
+        let runtime = test_runtime();
+
+        editor.insert_newline_below(runtime);
+
+        let buffer_guard = editor.document.buffer.read();
+        let slice = buffer_guard.rope.slice(..);
+        assert_eq!(slice.to_string(), "hello\n\nworld");
+        let pos = editor.document.selection().primary().cursor(slice);
+        assert_eq!(slice.char_to_line(pos), 0, "cursor should stay on its original line");
+        assert_eq!(
+            pos - slice.line_to_char(0),
+            2,
+            "cursor column relative to its line should be unchanged",
+        );
+    }
+
+    // insert_newline_above: inserts a blank line above the cursor's line
+    // WITHOUT moving the cursor.
+    #[test]
+    fn test_insert_newline_above_leaves_cursor_in_place() {
+        let mut editor = editor("hello\nworld", 20, 10);
+        editor.set_selection(Selection::point(7)); // middle of "world"
+        let runtime = test_runtime();
+
+        editor.insert_newline_above(runtime);
+
+        let buffer_guard = editor.document.buffer.read();
+        let slice = buffer_guard.rope.slice(..);
+        assert_eq!(slice.to_string(), "hello\n\nworld");
+        let pos = editor.document.selection().primary().cursor(slice);
+        // After inserting above the cursor's line, the cursor's character
+        // position advances by one line ending, but it remains on "world"
+        // at the same column.
+        assert_eq!(slice.char_to_line(pos), 2, "cursor should still be on 'world'");
+        assert_eq!(
+            pos - slice.line_to_char(2),
+            1,
+            "cursor column relative to 'world' should be unchanged",
+        );
+    }
+
+    // Two cursors on the same line should produce ONE new line per cursor
+    #[test]
+    fn test_insert_newline_below_same_line_cursors_yield_two_lines() {
+        let mut editor = editor("hello\nworld", 20, 10);
+        let sel = Selection::new(smallvec![Range::point(1), Range::point(4)], 0);
+        editor.set_selection(sel);
+        let runtime = test_runtime();
+
+        editor.insert_newline_below(runtime);
+
+        let buffer_guard = editor.document.buffer.read();
+        let slice = buffer_guard.rope.slice(..);
+        assert_eq!(
+            slice.to_string(),
+            "hello\n\n\nworld",
+            "two cursors on the same line should produce two new blank lines",
+        );
+        let ranges = editor.document.selection().ranges();
+        assert_eq!(ranges.len(), 2);
+        for range in ranges {
+            let pos = range.cursor(slice);
+            assert_eq!(slice.char_to_line(pos), 0, "cursors should stay on their original line");
+        }
+    }
+
+    // Two cursors on the same line pressing `o` should produce two new lines
+    // with each cursor landing on its own new line.
+    #[test]
+    fn test_open_line_below_same_line_cursors_yield_two_lines() {
+        let mut editor = editor("hello\nworld", 20, 10);
+        let sel = Selection::new(smallvec![Range::point(1), Range::point(4)], 0);
+        editor.set_selection(sel);
+        let runtime = test_runtime();
+
+        editor.open_line_below(runtime);
+
+        let buffer_guard = editor.document.buffer.read();
+        let slice = buffer_guard.rope.slice(..);
+        assert_eq!(slice.to_string(), "hello\n\n\nworld");
+        let ranges = editor.document.selection().ranges();
+        assert_eq!(ranges.len(), 2);
+        let positions: Vec<usize> = ranges.iter().map(|r| r.cursor(slice)).collect();
+        assert_eq!(positions, vec![6, 7], "each cursor lands on its own new blank line");
+    }
+
+    #[test]
+    fn test_replace_with_char_point_with_count() {
+        let mut editor = editor("hello", 20, 10);
+        editor.set_selection(Selection::point(0));
+        let runtime = test_runtime();
+
+        editor.replace_with_char('x', 3, runtime);
+
+        let buffer_guard = editor.document.buffer.read();
+        let slice = buffer_guard.rope.slice(..);
+        assert_eq!(slice.to_string(), "xxxlo");
+        let range = editor.document.selection().primary();
+        assert!(range.is_empty());
+        assert_eq!(range.head, 0);
+    }
+
+    #[test]
+    fn test_replace_with_char_point_count_expands_to_count() {
+        let mut editor = editor("abc", 20, 10);
+        editor.set_selection(Selection::point(1));
+        let runtime = test_runtime();
+
+        editor.replace_with_char('x', 5, runtime);
+
+        let buffer_guard = editor.document.buffer.read();
+        let slice = buffer_guard.rope.slice(..);
+        assert_eq!(slice.to_string(), "axxxxx");
+        let range = editor.document.selection().primary();
+        assert!(range.is_empty());
+        assert_eq!(range.head, 1);
+    }
+
+    #[test]
+    fn test_replace_with_char_counts_from_a_widened_cursor() {
+        // A block-cursor mode hands this a one-grapheme range, not an empty one, so a
+        // count has to span from the range's start rather than key off emptiness.
+        let mut editor = editor("hello", 20, 10);
+        editor.set_selection(Selection::point(0));
+        widen(&mut editor);
+
+        editor.replace_with_char('x', 3, test_runtime());
+
+        let buffer_guard = editor.document.buffer.read();
+        assert_eq!(buffer_guard.rope.slice(..).to_string(), "xxxlo");
+    }
+
+    #[test]
+    fn test_replace_with_char_without_a_count_replaces_the_grapheme_under_the_cursor() {
+        let mut editor = editor("hello", 20, 10);
+        editor.set_selection(Selection::point(1));
+        widen(&mut editor);
+
+        editor.replace_with_char('x', 1, test_runtime());
+
+        let buffer_guard = editor.document.buffer.read();
+        assert_eq!(buffer_guard.rope.slice(..).to_string(), "hxllo");
+    }
+
+    #[test]
+    fn test_replace_with_char_non_empty_replaces_each_char() {
+        // Each char in a non-empty selection is replaced with one copy of the
+        // typed char; the selection range stays in place over the new text.
+        let mut editor = editor("hello world", 20, 10);
+        editor.set_selection(Selection::single(0, 5));
+        let runtime = test_runtime();
+
+        editor.replace_with_char('x', 1, runtime);
+
+        let buffer_guard = editor.document.buffer.read();
+        let slice = buffer_guard.rope.slice(..);
+        assert_eq!(slice.to_string(), "xxxxx world");
+        let range = editor.document.selection().primary();
+        assert_eq!(range.anchor, 0, "selection anchor stays");
+        assert_eq!(range.head, 5, "selection head stays");
+    }
+
+    fn test_runtime() -> &'static GlobalRuntime {
+        use std::sync::OnceLock;
+        static RUNTIME: OnceLock<GlobalRuntime> = OnceLock::new();
+        RUNTIME.get_or_init(|| {
+            let multiplexer = MultiplexerConfig::new(
+                CommandTemplate { program: "true", args: &["{script}"] },
+                CommandTemplate { program: "true", args: &["{script}"] },
+            )
+            .expect("test multiplexer config");
+            let config = GlobalConfig {
+                editor_movement: Arc::new(NoopEditorMovementFactory),
+                editor: EditorConfig::default(),
+                leader: default_leader_sequence(),
+                multiplexer,
+                theme: ThemeConfig::default(),
+            };
+            GlobalRuntime::new(&config).expect("test runtime")
+        })
+    }
+
+    #[test]
+    fn test_replace_with_char_multi_range_non_empty() {
+        // Two 5-char non-empty selections: each char in each selection
+        // becomes `t`, the gap chars stay. Buffer length is unchanged and
+        // both ranges stay where they were.
+        let mut ed = editor("abcde12345fghij", 20, 10);
+        let sel = Selection::new(smallvec![Range::new(0, 5), Range::new(10, 15)], 0);
+        ed.set_selection(sel);
+        ed.replace_with_char('t', 1, test_runtime());
+        let buffer_guard = ed.document.buffer.read();
+        let slice = buffer_guard.rope.slice(..);
+        assert_eq!(slice.to_string(), "ttttt12345ttttt");
+        let ranges = ed.document.selection().ranges();
+        assert_eq!(ranges.len(), 2);
+        assert_eq!((ranges[0].anchor, ranges[0].head), (0, 5));
+        assert_eq!((ranges[1].anchor, ranges[1].head), (10, 15));
+    }
+
+    #[test]
+    fn test_change_case_toggle_on_selection() {
+        let mut ed = editor("Hello, World!", 20, 10);
+        ed.set_selection(Selection::single(0, 5));
+        ed.change_case(crate::movement::case::CaseTransform::Toggle, test_runtime());
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "hELLO, World!");
+        // Selection stays where it was; non-selected chars untouched.
+        assert_eq!(ed.document.selection().primary().from(), 0);
+        assert_eq!(ed.document.selection().primary().to(), 5);
+    }
+
+    #[test]
+    fn test_change_case_to_uppercase_and_lowercase() {
+        let mut ed = editor("Hello, World!", 20, 10);
+        ed.set_selection(Selection::single(0, 5));
+        ed.change_case(crate::movement::case::CaseTransform::Upper, test_runtime());
+        {
+            let buffer_guard = ed.document.buffer.read();
+            assert_eq!(buffer_guard.rope.to_string(), "HELLO, World!");
+        }
+        ed.change_case(crate::movement::case::CaseTransform::Lower, test_runtime());
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "hello, World!");
+    }
+
+    #[test]
+    fn test_change_case_point_range_is_noop() {
+        // change_case replaces what it is given and never extends.
+        let mut ed = editor("hello", 20, 10);
+        ed.set_selection(Selection::point(2));
+        ed.change_case(crate::movement::case::CaseTransform::Toggle, test_runtime());
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "hello");
+        assert_eq!(ed.document.selection().primary().cursor(buffer_guard.rope.slice(..)), 2);
+    }
+
+    #[test]
+    fn test_change_case_handles_unicode_length_change() {
+        // `ß` uppercases to "SS" (1 -> 2 chars). The transaction's
+        // selection-offset tracking should move the range to cover the
+        // expanded text.
+        let mut ed = editor("straße", 20, 10);
+        ed.set_selection(Selection::single(0, 6));
+        ed.change_case(crate::movement::case::CaseTransform::Upper, test_runtime());
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "STRASSE");
+        // Selection moved from [0, 6) to [0, 7) to cover the inserted char.
+        assert_eq!(ed.document.selection().primary().from(), 0);
+        assert_eq!(ed.document.selection().primary().to(), 7);
+    }
+
+    #[test]
+    fn test_change_case_multi_range() {
+        // Two non-empty ranges: each range is case-transformed in place;
+        // the gap between them is untouched.
+        let mut ed = editor("abcde12345FGHIJ", 20, 10);
+        let sel = Selection::new(smallvec![Range::new(0, 5), Range::new(10, 15)], 0);
+        ed.set_selection(sel);
+        ed.change_case(crate::movement::case::CaseTransform::Upper, test_runtime());
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "ABCDE12345FGHIJ");
+        let ranges = ed.document.selection().ranges();
+        assert_eq!(ranges.len(), 2);
+        assert_eq!((ranges[0].anchor, ranges[0].head), (0, 5));
+        assert_eq!((ranges[1].anchor, ranges[1].head), (10, 15));
     }
 }

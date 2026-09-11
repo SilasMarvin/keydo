@@ -7,16 +7,19 @@ use keydo::Keydo;
 use keydo::LoggingConfig;
 use keydo_buffer_search::BufferSearchPlugin;
 use keydo_command_palette::CommandPalettePlugin;
+use keydo_core::buffer::core::BufferSource;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::config::EditorConfig;
 use keydo_core::config::GlobalConfig;
 use keydo_core::config::ThemeConfig;
+use keydo_core::context::ExecutionContext;
 use keydo_core::keymap::KeySequence;
 use keydo_core::keymap::LayerId;
 use keydo_core::mode::Mode;
 use keydo_core::multiplexer::CommandTemplate;
 use keydo_core::multiplexer::MultiplexerConfig;
+use keydo_core::plugin::deps::anyhow::Context;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::text::Span;
@@ -150,6 +153,10 @@ fn build_editor() -> Result<Keydo, Error> {
     layer.bind::<Splash>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
     layer
         .bind::<Splash>()
+        .action_with_payload::<OpenChangedFiles, _>(BaseArgs::default())
+        .keys("s");
+    layer
+        .bind::<Splash>()
         .func(|ctx| {
             let mut command = Command::new("yazi");
             command.env("KEYDO_YAZI_CONTEXT", "picker");
@@ -192,6 +199,27 @@ fn build_editor() -> Result<Keydo, Error> {
     layer.bind::<EditorNormal>().action::<keydo_file_search::OpenFileSearch>().keys("Leader f");
     layer.bind::<EditorNormal>().action::<keydo_live_grep::OpenLiveGrep>().keys("Leader /");
     layer.bind::<EditorNormal>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
+
+    layer
+        .bind::<EditorNormal>()
+        .func(|ctx| {
+            let buffer_id = ctx.window().active_buffer_id().context("Getting active buffer id")?;
+            let buffer_arc = ctx.buffers().get(buffer_id).context("Getting active buffer")?;
+            let buffer = buffer_arc.read();
+            let name = match &buffer.source {
+                BufferSource::File { path, .. } => {
+                    path.clone().into_string().ok().context("Invalid path")?
+                }
+                BufferSource::Memory { .. } => return Ok(()),
+            };
+            keydo_clipboard::write_to_system_clipboard(
+                name,
+                ctx,
+                keydo_clipboard::ClipboardTarget::System,
+            );
+            Ok(())
+        })
+        .keys("Leader p");
 
     //////////////////////////////////////////////////////////
     // Keymaps: Git

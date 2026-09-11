@@ -33,34 +33,37 @@ pub enum ServerResponse<T> {
     Err(String),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RenderResult {
     pub payload: RenderPayload,
     pub cursor: Option<keydo_core::window::CursorRenderInfo>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum RenderPayload {
     Full { buffer: ratatui::buffer::Buffer },
     Diff { area: ratatui::layout::Rect, updates: Vec<BufferCellUpdate> },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BufferCellUpdate {
     pub x: u16,
     pub y: u16,
     pub cell: ratatui::buffer::Cell,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InitRequest {
+    pub width: u16,
+    pub height: u16,
+    pub callback_socket: PathBuf,
+    pub origin_window_id: Option<keydo_core::window::WindowId>,
+    pub starting_action_requests: Vec<ActionRequest>,
+}
+
 #[tarpc::service]
 pub trait KeydoServer {
-    async fn init(
-        width: u16,
-        height: u16,
-        callback_socket: PathBuf,
-        origin_window_id: Option<keydo_core::window::WindowId>,
-        starting_action_requests: Vec<ActionRequest>,
-    ) -> ServerResponse<keydo_core::window::WindowId>;
+    async fn init(request: InitRequest) -> ServerResponse<keydo_core::window::WindowId>;
     async fn handle_event(event: ClientEvent) -> ServerResponse<()>;
     async fn dispatch_action(
         window_id: keydo_core::window::WindowId,

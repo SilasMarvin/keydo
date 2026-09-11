@@ -191,6 +191,10 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<MoveNextParagraph>().keys("] p");
     layer.bind::<EditorNormal>().action::<MovePrevParagraph>().keys("[ p");
 
+    // Unimpaired: add a blank line without entering insert mode.
+    layer.bind::<EditorNormal>().action::<InsertNewlineBelow>().keys("] Space");
+    layer.bind::<EditorNormal>().action::<InsertNewlineAbove>().keys("[ Space");
+
     // Goto: lines and the document.
     layer.bind::<EditorNormal>().action::<GotoLineStart>().keys("g h");
     layer.bind::<EditorNormal>().action::<GotoLineStart>().keys("Home");
@@ -219,6 +223,9 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<FindPrevChar>().keys("F");
     layer.bind::<EditorNormal>().action::<FindTillChar>().keys("t");
     layer.bind::<EditorNormal>().action::<TillPrevChar>().keys("T");
+
+    // Replace char
+    layer.bind::<EditorNormal>().action::<ReplaceChar>().keys("r");
 
     // Movement: pages.
     layer.bind::<EditorNormal>().action::<MoveHalfPageUp>().keys("Ctrl+u");
@@ -278,6 +285,12 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<keydo_core_actions::Undo>().keys("u");
     layer.bind::<EditorNormal>().action::<keydo_core_actions::Redo>().keys("U");
 
+    // Case switching: toggle / lowercase / uppercase. Same action in normal
+    // and select mode; the keymap layer binds both.
+    layer.bind::<EditorNormal>().action::<SwitchCase>().keys("~");
+    layer.bind::<EditorNormal>().action::<SwitchToLowercase>().keys("`");
+    layer.bind::<EditorNormal>().action::<SwitchToUppercase>().keys("Alt+`");
+
     // Yank and paste: the bare keys use keydo's own register, the leader keys the system
     // clipboard.
     layer.bind::<EditorNormal>().action::<Yank>().keys("y");
@@ -293,7 +306,9 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<InsertBefore>().keys("i");
     layer.bind::<EditorNormal>().action::<ChangeSelection>().keys("c");
     layer.bind::<EditorNormal>().action::<ChangeSelectionNoYank>().keys("Alt+c");
-    layer.bind::<EditorNormal>().action::<InsertAfter>().keys("a");
+    layer.bind::<EditorNormal>().action::<AppendAfter>().keys("a");
+    layer.bind::<EditorNormal>().action::<InsertAtLineStart>().keys("I");
+    layer.bind::<EditorNormal>().action::<AppendAtLineEnd>().keys("A");
     layer.bind::<EditorNormal>().action::<OpenBelow>().keys("o");
     layer.bind::<EditorNormal>().action::<OpenAbove>().keys("O");
     layer.bind::<EditorNormal>().action::<EnterSelectMode>().keys("v");
@@ -322,11 +337,18 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorSelect>().action::<ExtendNextParagraph>().keys("] p");
     layer.bind::<EditorSelect>().action::<ExtendPrevParagraph>().keys("[ p");
 
+    // Unimpaired: add a blank line without entering insert mode.
+    layer.bind::<EditorSelect>().action::<InsertNewlineBelow>().keys("] Space");
+    layer.bind::<EditorSelect>().action::<InsertNewlineAbove>().keys("[ Space");
+
     // Find/till char: same keystream claim, but extend the selection.
     layer.bind::<EditorSelect>().action::<ExtendFindNextChar>().keys("f");
     layer.bind::<EditorSelect>().action::<ExtendFindPrevChar>().keys("F");
     layer.bind::<EditorSelect>().action::<ExtendFindTillChar>().keys("t");
     layer.bind::<EditorSelect>().action::<ExtendTillPrevChar>().keys("T");
+
+    // Replace char
+    layer.bind::<EditorSelect>().action::<ReplaceChar>().keys("r");
 
     layer.bind::<EditorSelect>().action::<ExtendLineStart>().keys("g h");
     layer.bind::<EditorSelect>().action::<ExtendLineStart>().keys("Home");
@@ -396,6 +418,10 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorSelect>().action::<DeleteSelectionNoYank>().keys("Alt+d");
     layer.bind::<EditorSelect>().action::<keydo_core_actions::Undo>().keys("u");
     layer.bind::<EditorSelect>().action::<keydo_core_actions::Redo>().keys("U");
+
+    layer.bind::<EditorSelect>().action::<SwitchCase>().keys("~");
+    layer.bind::<EditorSelect>().action::<SwitchToLowercase>().keys("`");
+    layer.bind::<EditorSelect>().action::<SwitchToUppercase>().keys("Alt+`");
     layer.bind::<EditorSelect>().action::<ChangeSelection>().keys("c");
     layer.bind::<EditorSelect>().action::<ChangeSelectionNoYank>().keys("Alt+c");
 
@@ -408,7 +434,9 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorSelect>().action::<PasteSystemClipboardBefore>().keys("Leader P");
     layer.bind::<EditorSelect>().action::<ReplaceWithSystemClipboard>().keys("Leader R");
     layer.bind::<EditorSelect>().action::<InsertBefore>().keys("i");
-    layer.bind::<EditorSelect>().action::<InsertAfter>().keys("a");
+    layer.bind::<EditorSelect>().action::<AppendAfter>().keys("a");
+    layer.bind::<EditorSelect>().action::<InsertAtLineStart>().keys("I");
+    layer.bind::<EditorSelect>().action::<AppendAtLineEnd>().keys("A");
     layer.bind::<EditorSelect>().action::<OpenBelow>().keys("o");
     layer.bind::<EditorSelect>().action::<OpenAbove>().keys("O");
 

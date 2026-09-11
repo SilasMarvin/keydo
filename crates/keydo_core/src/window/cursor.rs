@@ -6,12 +6,12 @@ use serde::Serialize;
 
 use crate::tui::widget::cursor::CursorStyle;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CursorRenderInfo {
     pub primary: PrimaryCursor,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PrimaryCursor {
     pub position: (u16, u16),
     pub style: CursorStyle,

@@ -20,6 +20,7 @@ use keydo_core_actions::OpenFileArgs;
 use keydo_loader::config::fallback_base_dir;
 use keydo_loader::find_workspace_in;
 use keydo_server_common::ClientEvent;
+use keydo_server_common::InitRequest;
 use keydo_server_common::KeydoClient;
 use keydo_server_common::KeydoServerClient;
 use keydo_server_common::RenderPayload;
@@ -65,6 +66,15 @@ pub enum RunError {
         location: Location,
     },
 
+    #[snafu(display(
+        "Init RPC failed: {source:?}. This usually means the running keydo server is from an incompatible build; kill the keydo_user_instance process and retry."
+    ))]
+    InitRpc {
+        source: tarpc::client::RpcError,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
     #[snafu(display("Error reading terminal event: {source:?}"))]
     CrosstermEvent {
         source: io::Error,
@@ -100,6 +110,8 @@ enum ClientPush {
     /// Raw bytes to write to this client's terminal. See
     /// [`KeydoClient::write_terminal`].
     Terminal(Vec<u8>),
+    /// The callback connection died.
+    Fatal(String),
 }
 
 enum InputMsg {
@@ -153,16 +165,16 @@ fn draw(
 ) -> Result<(), RunError> {
     let RenderResult { payload, cursor } = render;
 
-    match payload {
+    match &payload {
         RenderPayload::Full { buffer } => {
-            state.buffer = Some(buffer);
+            state.buffer = Some(buffer.clone());
         }
         RenderPayload::Diff { area, updates } => {
             let Some(buffer) = state.buffer.as_mut() else {
                 tracing::warn!("Dropping render diff: no local buffer initialized");
                 return Ok(());
             };
-            if buffer.area != area {
+            if buffer.area != *area {
                 tracing::warn!(
                     "Dropping render diff: area mismatch (local {:?}, diff {:?})",
                     buffer.area,
@@ -172,7 +184,7 @@ fn draw(
             }
             for update in updates {
                 if let Some(cell) = buffer.cell_mut((update.x, update.y)) {
-                    *cell = update.cell;
+                    *cell = update.cell.clone();
                 }
             }
         }
@@ -182,19 +194,6 @@ fn draw(
         tracing::warn!("Skipping render: no local buffer initialized");
         return Ok(());
     };
-
-    // Skip painting a frame the server laid out for a different terminal size.
-    let size = terminal.size().context(DrawTerminalSnafu)?;
-    if buffer.area.width != size.width || buffer.area.height != size.height {
-        tracing::debug!(
-            "Skipping render: buffer {}x{} does not match terminal {}x{}",
-            buffer.area.width,
-            buffer.area.height,
-            size.width,
-            size.height
-        );
-        return Ok(());
-    }
 
     terminal
         .draw(|frame| {
@@ -224,34 +223,6 @@ fn end_sync(state: &mut ClientRenderState) -> Result<(), RunError> {
         execute!(std::io::stdout(), Print("\x1b[?2026l")).context(DrawTerminalSnafu)?;
         state.sync_open = false;
     }
-    Ok(())
-}
-
-/// Repaint the last frame we were given, unconditionally.
-fn repaint(
-    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
-    state: &ClientRenderState,
-) -> Result<(), RunError> {
-    terminal.clear().context(DrawTerminalSnafu)?;
-
-    let Some(buffer) = state.buffer.as_ref() else {
-        return Ok(());
-    };
-
-    // Never paint a frame laid out for a different size.
-    let size = terminal.size().context(DrawTerminalSnafu)?;
-    if buffer.area.width != size.width || buffer.area.height != size.height {
-        return Ok(());
-    }
-
-    terminal
-        .draw(|frame| {
-            frame.buffer_mut().merge(buffer);
-        })
-        .context(DrawTerminalSnafu)?;
-
-    apply_cursor(&state.cursor)?;
-
     Ok(())
 }
 
@@ -322,6 +293,12 @@ async fn start_callback_server() -> Result<(PathBuf, mpsc::Receiver<ClientPush>)
                         }
                         Err(err) => {
                             tracing::error!("Callback RPC transport error: {err:?}");
+                            let _ = callback
+                                .push_tx
+                                .send(ClientPush::Fatal(format!(
+                                    "callback connection failed: {err:?}"
+                                )))
+                                .await;
                             break;
                         }
                     }
@@ -464,18 +441,14 @@ pub async fn run(
     if let Some(action) = action {
         starting_action_requests.push(ActionRequest::command_line(action));
     }
-    match client
-        .init(
-            context::current(),
-            terminal_width,
-            terminal_height,
-            callback_socket,
-            origin_window_id,
-            starting_action_requests,
-        )
-        .await
-        .context(RpcSnafu)?
-    {
+    let init_request = InitRequest {
+        width: terminal_width,
+        height: terminal_height,
+        callback_socket,
+        origin_window_id,
+        starting_action_requests,
+    };
+    match client.init(context::current(), init_request).await.context(InitRpcSnafu)? {
         ServerResponse::Ok(_window_id) => {}
         ServerResponse::Err(e) => {
             return Err(RunError::Generic { message: e, source: None });
@@ -499,6 +472,9 @@ pub async fn run(
                 write_terminal(&mut render_state, &bytes)?;
             }
             Some(ClientPush::Exit) => return Ok(()),
+            Some(ClientPush::Fatal(message)) => {
+                return Err(RunError::Generic { message, source: None });
+            }
             None => {
                 return Err(RunError::Generic {
                     message: "Callback channel closed before initial render".to_string(),
@@ -533,9 +509,8 @@ pub async fn run(
             Some(msg) = input_rx.recv() => {
                 match msg {
                     InputMsg::Event(event) => {
-                       if matches!(event, Event::Resize(..)) {
+                        if matches!(event, Event::Resize(..)) {
                             begin_sync(&mut render_state)?;
-                            repaint(&mut terminal, &render_state)?;
                         }
                         let res = client
                             .handle_event(context::current(), ClientEvent::Term(event))
@@ -560,6 +535,9 @@ pub async fn run(
                         write_terminal(&mut render_state, &bytes)?;
                     }
                     ClientPush::Exit => break,
+                    ClientPush::Fatal(message) => {
+                        return Err(RunError::Generic { message, source: None });
+                    }
                 }
             }
         }

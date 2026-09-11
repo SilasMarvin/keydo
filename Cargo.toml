@@ -31,10 +31,10 @@ futures = "0.3.31"
 serde = "1.0.228"
 serde_json = "1.0.145"
 rand = "0.9.2"
-ratatui = "0.30.0"
+ratatui = "0.30.2"
 # Pin to 0.3.0: 0.3.1 added a Shadow effect to Block holding an Arc<dyn CellEffect>
 # that is neither Send nor Sync, which breaks our `Renderable: Send + Sync` widgets.
-ratatui-widgets = "=0.3.0"
+ratatui-widgets = "=0.3.2"
 tracing-subscriber = "0.3.22"
 async-trait = "0.1.89"
 anyhow = "1.0.100"

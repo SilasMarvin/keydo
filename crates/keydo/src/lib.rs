@@ -26,6 +26,7 @@ use tarpc::server::Channel;
 use tarpc::tokio_util;
 use tokio::net::UnixListener;
 use tokio::sync::Notify;
+use tokio_serde::formats::MessagePack;
 
 pub mod builder;
 mod server;
@@ -264,7 +265,7 @@ impl Keydo {
                         let codec_builder = tokio_util::codec::LengthDelimitedCodec::builder();
                         let server_transport = serde_transport::new(
                             codec_builder.new_framed(stream),
-                            tokio_serde::formats::MessagePack::default(),
+                            MessagePack::default(),
                         );
 
                         let server = tarpc::server::BaseChannel::with_defaults(server_transport);

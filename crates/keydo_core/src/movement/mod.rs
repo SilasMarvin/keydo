@@ -35,6 +35,7 @@ use crate::graphemes::prev_grapheme_boundary;
 use crate::line_ending;
 use crate::selection::Range;
 
+pub mod case;
 pub mod vertical;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]

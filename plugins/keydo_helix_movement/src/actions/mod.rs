@@ -4,20 +4,24 @@
 //! modes (the mode-gating happens in the keymap layer), so users can rebind
 //! any of them in whichever mode they like.
 
+pub mod case;
 pub mod edit;
 pub mod extend;
 pub mod find_char;
 pub mod modes;
 pub mod movement;
+pub mod replace_char;
 pub mod selection;
 pub mod syntax;
 pub mod view;
 
+pub use case::*;
 pub use edit::*;
 pub use extend::*;
 pub use find_char::*;
 pub use modes::*;
 pub use movement::*;
+pub use replace_char::*;
 pub use selection::*;
 pub use syntax::*;
 pub use view::*;

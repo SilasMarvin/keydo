@@ -34,7 +34,7 @@ use keydo_core_actions::FilePosition;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
 use keydo_picker::ColumnSpec;
-use keydo_picker::NucleoMatcher;
+use keydo_picker::NoOpMatcher;
 use keydo_picker::PickerConfig;
 use keydo_picker::PickerInjector;
 use keydo_picker::PickerItem;
@@ -55,7 +55,7 @@ register_mode! {
         const ID: &'static str = "keydo_picker.grep";
         const TITLE: &'static str = "Live Grep";
         const DESCRIPTION: &'static str = "Live grep picker modal context.";
-        type Widget = PickerWidget<NucleoMatcher<GrepItem>, GrepItem>;
+        type Widget = PickerWidget<NoOpMatcher<GrepItem>, GrepItem>;
     }
 }
 
@@ -92,7 +92,7 @@ impl KeydoAction for GrepOpenInCurrent {
     const CATEGORY: &'static str = "Live Grep";
     const SEARCHABLE: bool = false;
     type Params = ();
-    type Target = WidgetTarget<PickerWidget<NucleoMatcher<GrepItem>, GrepItem>>;
+    type Target = WidgetTarget<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>;
 }
 register_widget_action_in!(GrepOpenInCurrent, GrepPickerMode, open_in_current);
 
@@ -104,7 +104,7 @@ impl KeydoAction for GrepOpenInNewPane {
     const CATEGORY: &'static str = "Live Grep";
     const SEARCHABLE: bool = false;
     type Params = ();
-    type Target = WidgetTarget<PickerWidget<NucleoMatcher<GrepItem>, GrepItem>>;
+    type Target = WidgetTarget<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>;
 }
 register_widget_action_in!(GrepOpenInNewPane, GrepPickerMode, open_in_new_pane);
 
@@ -116,12 +116,12 @@ impl KeydoAction for GrepCancel {
     const CATEGORY: &'static str = "Live Grep";
     const SEARCHABLE: bool = false;
     type Params = ();
-    type Target = WidgetTarget<PickerWidget<NucleoMatcher<GrepItem>, GrepItem>>;
+    type Target = WidgetTarget<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>;
 }
 register_widget_action_in!(
     GrepCancel,
     GrepPickerMode,
-    PickerWidget::<NucleoMatcher<GrepItem>, GrepItem>::cancel
+    PickerWidget::<NoOpMatcher<GrepItem>, GrepItem>::cancel
 );
 
 pub struct GrepNext;
@@ -132,12 +132,12 @@ impl KeydoAction for GrepNext {
     const CATEGORY: &'static str = "Live Grep";
     const SEARCHABLE: bool = false;
     type Params = ();
-    type Target = WidgetTarget<PickerWidget<NucleoMatcher<GrepItem>, GrepItem>>;
+    type Target = WidgetTarget<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>;
 }
 register_widget_action_in!(
     GrepNext,
     GrepPickerMode,
-    PickerWidget::<NucleoMatcher<GrepItem>, GrepItem>::select_next
+    PickerWidget::<NoOpMatcher<GrepItem>, GrepItem>::select_next
 );
 
 pub struct GrepPrev;
@@ -148,12 +148,12 @@ impl KeydoAction for GrepPrev {
     const CATEGORY: &'static str = "Live Grep";
     const SEARCHABLE: bool = false;
     type Params = ();
-    type Target = WidgetTarget<PickerWidget<NucleoMatcher<GrepItem>, GrepItem>>;
+    type Target = WidgetTarget<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>;
 }
 register_widget_action_in!(
     GrepPrev,
     GrepPickerMode,
-    PickerWidget::<NucleoMatcher<GrepItem>, GrepItem>::select_prev
+    PickerWidget::<NoOpMatcher<GrepItem>, GrepItem>::select_prev
 );
 
 // ── GrepItem ────────────────────────────────────────────────────────────────
@@ -397,7 +397,7 @@ impl LiveGrepPlugin {
             }
         });
 
-        let (widget, _injector): (PickerWidget<NucleoMatcher<GrepItem>, GrepItem>, _) =
+        let (widget, _injector): (PickerWidget<NoOpMatcher<GrepItem>, GrepItem>, _) =
             PickerWidget::new(config, None, Some(on_query_change), dispatch.clone());
 
         let handle = ctx.window().set_main_focus::<GrepPickerMode>(widget);
@@ -407,7 +407,7 @@ impl LiveGrepPlugin {
         ctx.window()
             .on::<PickerRefresh>()
             .target_focus(handle)
-            .call(PickerWidget::<NucleoMatcher<GrepItem>, GrepItem>::on_refresh);
+            .call(PickerWidget::<NoOpMatcher<GrepItem>, GrepItem>::on_refresh);
 
         Ok(PluginActionOutcome::Done)
     }
@@ -428,11 +428,11 @@ impl Plugin for LiveGrepPlugin {
 }
 
 pub fn open_in_current(
-    picker_widget: &mut PickerWidget<NucleoMatcher<GrepItem>, GrepItem>,
+    picker_widget: &mut PickerWidget<NoOpMatcher<GrepItem>, GrepItem>,
     widget_id: WidgetId,
     _: &(),
     ctx: &mut dyn keydo_core::context::ExecutionContext,
-) -> WidgetActionResult<PickerWidget<NucleoMatcher<GrepItem>, GrepItem>> {
+) -> WidgetActionResult<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>> {
     if let Some(item) = picker_widget.selected_item() {
         let absolute =
             std::path::absolute(&item.path).context("Failed to resolve absolute path")?;
@@ -455,11 +455,11 @@ pub fn open_in_current(
 }
 
 pub fn open_in_new_pane(
-    picker_widget: &mut PickerWidget<NucleoMatcher<GrepItem>, GrepItem>,
+    picker_widget: &mut PickerWidget<NoOpMatcher<GrepItem>, GrepItem>,
     widget_id: WidgetId,
     _: &(),
     ctx: &mut dyn keydo_core::context::ExecutionContext,
-) -> WidgetActionResult<PickerWidget<NucleoMatcher<GrepItem>, GrepItem>> {
+) -> WidgetActionResult<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>> {
     if let Some(item) = picker_widget.selected_item() {
         let mut command = std::process::Command::new("kdc");
         command.add_server_arg(ctx);
