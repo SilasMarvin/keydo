@@ -50,7 +50,7 @@ impl Default for EditorConfig {
             text_width: 80,
             soft_wrap: SoftWrapConfig::default(),
             whitespace: WhitespaceConfig::default(),
-            indent_style: IndentStyle::Tabs,
+            indent_style: IndentStyle::Spaces(4),
             indent_width: 4,
             indent_guides: IndentGuidesConfig::default(),
         }

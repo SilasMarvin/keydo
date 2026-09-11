@@ -640,9 +640,10 @@ impl Editor {
                         ));
                     }
                     Some(new_text) => {
+                        let new_char_len = new_text.as_str().chars().count();
                         let original_len = range.to() - range.from();
-                        cumulative_length_diff += new_text.len() as i128 - original_len as i128;
-                        new_ranges.push(Range::new(new_from, new_from + new_text.len()));
+                        cumulative_length_diff += new_char_len as i128 - original_len as i128;
+                        new_ranges.push(Range::new(new_from, new_from + new_char_len));
                         changes.push((range.from(), range.to(), Some(new_text)));
                     }
                 }
@@ -690,6 +691,95 @@ impl Editor {
     /// cursor.
     pub fn insert_newline_above(&mut self, runtime: &GlobalRuntime) {
         self.open_line(runtime, OpenLine::Above, false);
+    }
+
+    /// Indent every line touched by the selection by `count` levels. Blank
+    /// lines are skipped. The selection's column positions shift by the
+    /// inserted width on each affected line.
+    pub fn indent(&mut self, count: u16, config: &EditorConfig, runtime: &GlobalRuntime) -> bool {
+        self.indent_inner(count, config, runtime, false)
+    }
+
+    /// Remove up to `count` indent levels of leading whitespace from every
+    /// line touched by the selection. Blank lines and lines with no
+    /// leading whitespace are skipped.
+    pub fn unindent(&mut self, count: u16, config: &EditorConfig, runtime: &GlobalRuntime) -> bool {
+        self.indent_inner(count, config, runtime, true)
+    }
+
+    fn indent_inner(
+        &mut self,
+        count: u16,
+        config: &EditorConfig,
+        runtime: &GlobalRuntime,
+        unindent: bool,
+    ) -> bool {
+        let count = count.max(1) as usize;
+        let tab_width = config.indent_width as usize;
+        let level_width = config.indent_style.indent_width(tab_width) as u16;
+        let (changes, any_change) = {
+            let buffer_guard = self.document.buffer.read();
+            let slice = buffer_guard.rope.slice(..);
+            let selection = self.document.selection();
+            let mut changes: Vec<Change> = Vec::new();
+            let mut seen_lines = std::collections::HashSet::new();
+            let mut any_change = false;
+
+            for range in selection.iter() {
+                let (start_line, end_line) = range.line_range(slice);
+                for line in start_line..=end_line {
+                    if !seen_lines.insert(line) {
+                        continue;
+                    }
+                    if unindent {
+                        let Some(chars_to_drop) = crate::movement::indent::unindent_leading_chars(
+                            slice,
+                            line,
+                            tab_width,
+                            count,
+                            level_width,
+                        ) else {
+                            continue;
+                        };
+                        if chars_to_drop == 0 {
+                            continue;
+                        }
+                        let start = slice.line_to_char(line);
+                        changes.push((start, start + chars_to_drop, None));
+                        any_change = true;
+                    } else {
+                        let Some(unit) = crate::movement::indent::indent_unit(
+                            slice,
+                            line,
+                            config.indent_style,
+                            count,
+                        ) else {
+                            continue;
+                        };
+                        let pos = slice.line_to_char(line);
+                        changes.push((pos, pos, Some(unit)));
+                        any_change = true;
+                    }
+                }
+            }
+
+            (changes, any_change)
+        };
+
+        if !any_change {
+            return false;
+        }
+
+        let edit = {
+            let buffer_guard = self.document.buffer.read();
+            let txn = Transaction::change(&buffer_guard.rope, changes.into_iter());
+            PreparedEdit::new(
+                txn,
+                buffer_guard.history.current_revision(),
+                buffer_guard.history.mutation_epoch(),
+            )
+        };
+        self.apply_prepared_edit(&edit, runtime)
     }
 
     fn open_line(&mut self, runtime: &GlobalRuntime, position: OpenLine, move_cursor: bool) {
@@ -760,6 +850,7 @@ mod test {
     use crate::buffer::core::BufferSource;
     use crate::config::GlobalConfig;
     use crate::config::ThemeConfig;
+    use crate::indent::IndentStyle;
     use crate::keymap::default_leader_sequence;
     use crate::multiplexer::CommandTemplate;
     use crate::multiplexer::MultiplexerConfig;
@@ -1470,23 +1561,34 @@ mod test {
     }
 
     #[test]
-    fn test_increment_number_point_range_returns_false_without_changing_buffer() {
-        let mut ed = editor("n = 5", 20, 10);
-        ed.set_selection(Selection::point(4));
-        assert!(!ed.increment_number(1, test_runtime()));
-        let buffer_guard = ed.document.buffer.read();
-        assert_eq!(buffer_guard.rope.to_string(), "n = 5");
-        assert_eq!(ed.document.selection().primary().from(), 4);
-        assert_eq!(ed.document.selection().primary().to(), 4);
-    }
-
-    #[test]
     fn test_increment_number_unparseable_text_returns_false_without_changing_buffer() {
         let mut ed = editor("hello world", 20, 10);
         ed.set_selection(Selection::single(0, 5));
         assert!(!ed.increment_number(1, test_runtime()));
         let buffer_guard = ed.document.buffer.read();
         assert_eq!(buffer_guard.rope.to_string(), "hello world");
+    }
+
+    #[test]
+    fn test_increment_number_at_end_of_buffer_is_noop() {
+        let mut ed = editor("n = 5", 20, 10);
+        ed.set_selection(Selection::point(5));
+        assert!(!ed.increment_number(1, test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "n = 5");
+        assert_eq!(ed.document.selection().primary().from(), 5);
+        assert_eq!(ed.document.selection().primary().to(), 5);
+    }
+
+    #[test]
+    fn test_increment_number_tracks_char_positions_around_multibyte_text() {
+        let mut ed = editor("é = 5", 20, 10);
+        ed.set_selection(Selection::single(4, 5));
+        assert!(ed.increment_number(1, test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "é = 6");
+        assert_eq!(ed.document.selection().primary().from(), 4);
+        assert_eq!(ed.document.selection().primary().to(), 5);
     }
 
     #[test]
@@ -1572,5 +1674,155 @@ mod test {
         let buffer_guard = ed.document.buffer.read();
         assert_eq!(buffer_guard.rope.to_string(), "hello world");
         assert_eq!(buffer_guard.history.current_revision(), base_revision);
+    }
+
+    #[test]
+    fn test_indent_inserts_one_indent_level_at_line_start() {
+        let mut ed = editor("hello", 20, 10);
+        ed.set_selection(Selection::point(2));
+        assert!(ed.indent(1, &EditorConfig::default(), test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "    hello");
+    }
+
+    #[test]
+    fn test_indent_with_tabs_style_inserts_a_tab() {
+        let config = EditorConfig { indent_style: IndentStyle::Tabs, ..EditorConfig::default() };
+        let mut ed = editor("hello", 20, 10);
+        ed.set_selection(Selection::point(2));
+        assert!(ed.indent(1, &config, test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "\thello");
+    }
+
+    #[test]
+    fn test_indent_with_spaces_uses_indent_width() {
+        let config =
+            EditorConfig { indent_style: IndentStyle::Spaces(2), ..EditorConfig::default() };
+        let mut ed = editor("hello", 20, 10);
+        ed.set_selection(Selection::point(2));
+        assert!(ed.indent(1, &config, test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "  hello");
+    }
+
+    #[test]
+    fn test_indent_count_multiplies_level() {
+        let mut ed = editor("hello", 20, 10);
+        ed.set_selection(Selection::point(2));
+        assert!(ed.indent(3, &EditorConfig::default(), test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "            hello");
+    }
+
+    #[test]
+    fn test_indent_multi_line_selection() {
+        let mut ed = editor("a\nb\nc", 20, 10);
+        ed.set_selection(Selection::single(0, 5));
+        assert!(ed.indent(1, &EditorConfig::default(), test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "    a\n    b\n    c");
+    }
+
+    #[test]
+    fn test_indent_skips_blank_lines() {
+        let mut ed = editor("a\n\nb", 20, 10);
+        ed.set_selection(Selection::single(0, 4));
+        assert!(ed.indent(1, &EditorConfig::default(), test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "    a\n\n    b");
+    }
+
+    #[test]
+    fn test_indent_blanks_only_returns_false() {
+        let mut ed = editor("\n\n\n", 20, 10);
+        ed.set_selection(Selection::single(0, 0));
+        let base_revision = ed.document.buffer.read().history.current_revision();
+        assert!(!ed.indent(1, &EditorConfig::default(), test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "\n\n\n");
+        assert_eq!(buffer_guard.history.current_revision(), base_revision);
+    }
+
+    #[test]
+    fn test_indent_dedups_multi_range_same_line() {
+        // Three cursors on the same line should produce ONE indent level, not three.
+        let mut ed = editor("hello", 20, 10);
+        let sel = Selection::new(smallvec![Range::point(1), Range::point(2), Range::point(3)], 0);
+        ed.set_selection(sel);
+        assert!(ed.indent(1, &EditorConfig::default(), test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "    hello");
+    }
+
+    #[test]
+    fn test_unindent_removes_one_indent_level() {
+        let mut ed = editor("    hello", 20, 10);
+        ed.set_selection(Selection::point(4));
+        assert!(ed.unindent(1, &EditorConfig::default(), test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "hello");
+    }
+
+    #[test]
+    fn test_unindent_with_spaces_removes_indent_width() {
+        let config =
+            EditorConfig { indent_style: IndentStyle::Spaces(2), ..EditorConfig::default() };
+        let mut ed = editor("    hello", 20, 10);
+        ed.set_selection(Selection::point(4));
+        assert!(ed.unindent(1, &config, test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "  hello");
+    }
+
+    #[test]
+    fn test_unindent_stops_at_first_non_whitespace() {
+        let mut ed = editor("  hello", 20, 10);
+        ed.set_selection(Selection::point(2));
+        assert!(ed.unindent(1, &EditorConfig::default(), test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "hello");
+    }
+
+    #[test]
+    fn test_unindent_no_leading_whitespace_returns_false() {
+        let mut ed = editor("hello", 20, 10);
+        ed.set_selection(Selection::point(2));
+        let base_revision = ed.document.buffer.read().history.current_revision();
+        assert!(!ed.unindent(1, &EditorConfig::default(), test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "hello");
+        assert_eq!(buffer_guard.history.current_revision(), base_revision);
+    }
+
+    #[test]
+    fn test_unindent_skips_blank_lines() {
+        let mut ed = editor("    a\n\n    b", 20, 10);
+        ed.set_selection(Selection::single(0, 10));
+        assert!(ed.unindent(1, &EditorConfig::default(), test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "a\n\nb");
+    }
+
+    #[test]
+    fn test_indent_shifts_cursor_with_inserted_indent() {
+        let mut ed = editor("hello", 20, 10);
+        ed.set_selection(Selection::point(2));
+        assert!(ed.indent(1, &EditorConfig::default(), test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "    hello");
+        assert_eq!(ed.document.selection().primary().from(), 6);
+        assert_eq!(ed.document.selection().primary().to(), 6);
+    }
+
+    #[test]
+    fn test_unindent_shifts_cursor_with_removed_indent() {
+        let mut ed = editor("    hello", 20, 10);
+        ed.set_selection(Selection::point(6));
+        assert!(ed.unindent(1, &EditorConfig::default(), test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "hello");
+        assert_eq!(ed.document.selection().primary().from(), 2);
+        assert_eq!(ed.document.selection().primary().to(), 2);
     }
 }

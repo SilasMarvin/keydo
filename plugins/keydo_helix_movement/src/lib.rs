@@ -295,6 +295,10 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<IncrementNumber>().keys("Ctrl+a");
     layer.bind::<EditorNormal>().action::<DecrementNumber>().keys("Ctrl+x");
 
+    // Indent / unindent.
+    layer.bind::<EditorNormal>().action::<IndentSelection>().keys(">");
+    layer.bind::<EditorNormal>().action::<UnindentSelection>().keys("<");
+
     // Yank and paste: the bare keys use keydo's own register, the leader keys the system
     // clipboard.
     layer.bind::<EditorNormal>().action::<Yank>().keys("y");
@@ -428,6 +432,8 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorSelect>().action::<SwitchToUppercase>().keys("Alt+`");
     layer.bind::<EditorSelect>().action::<IncrementNumber>().keys("Ctrl+a");
     layer.bind::<EditorSelect>().action::<DecrementNumber>().keys("Ctrl+x");
+    layer.bind::<EditorSelect>().action::<IndentSelection>().keys(">");
+    layer.bind::<EditorSelect>().action::<UnindentSelection>().keys("<");
     layer.bind::<EditorSelect>().action::<ChangeSelection>().keys("c");
     layer.bind::<EditorSelect>().action::<ChangeSelectionNoYank>().keys("Alt+c");
 

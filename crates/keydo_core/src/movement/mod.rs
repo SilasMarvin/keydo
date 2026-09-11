@@ -37,6 +37,7 @@ use crate::selection::Range;
 
 pub mod case;
 pub mod increment;
+pub mod indent;
 pub mod vertical;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]

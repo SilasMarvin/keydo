@@ -154,7 +154,7 @@ Sticky `Z` group would mirror every `z` binding (`Zz`/`Zc`/`Zt`/`Zb`/`Zm`/`Zj`/`
 - [x] `o` / `O` — `OpenBelow` / `OpenAbove`
 - [x] `c` / `Alt-c` — `ChangeSelection` / `ChangeSelectionNoYank`
 - [x] `r` — replace_char — `Editor::replace_with_char` (point range + count → N graphemes → N copies; non-empty range → each char becomes one `ch`, length preserved, count ignored, selection stays); key-claim capture (matches the `f`/`t` pattern); bound in `EditorNormal` and `EditorSelect`; select mode stays.
-- [ ] `>` / `<` — indent / unindent — 🟡 needs indent editor method (uses `EditorConfig::indent_style`)
+- [x] `>` / `<` — indent / unindent — `Editor::indent` / `Editor::unindent` (with `EditorConfig` for `indent_style` and `indent_width`) wrap `keydo_core::movement::indent::{indent_unit, unindent_leading_chars}`; `IndentSelection`/`UnindentSelection` actions apply the count prefix and exit select mode only when the transaction was applied. Bound in `EditorNormal` and `EditorSelect`.
 - [ ] `=` — format_selections — 🟠 needs formatter integration (likely its own plugin)
 - [x] `~` / `` ` `` / `A-` `` ` `` — switch_case / switch_to_lowercase / switch_to_uppercase — pure-fn transforms in `keydo_core::movement::case` (`Toggle`/`Upper`/`Lower`); `Editor::change_case` wraps them with the established `change_by_selection` + `apply_prepared_edit` pattern; `SwitchCase`/`SwitchToUppercase`/`SwitchToLowercase` actions bound in both `EditorNormal` and `EditorSelect`; select mode exits on apply (matches helix). Count prefixes are intentionally ignored, matching helix source (verified in `helix-term/src/commands.rs::switch_case_impl`).
 - [x] `Ctrl-a` / `Ctrl-x` — increment / decrement (number under cursor) — `Editor::increment_number` (signed `i64` amount) wraps `keydo_core::movement::increment::integer`; `IncrementNumber`/`DecrementNumber` actions apply the count prefix (with sign) and exit select mode only when the transaction was actually applied. Bound in `EditorNormal` and `EditorSelect`.
@@ -197,7 +197,7 @@ Out of scope for this plugin (edits, not movement): `J`, `Alt-J` (join selection
    - ~~`r` — one new `Editor::replace_with_char` method + action~~ — DONE
    - ~~`~` / `` ` `` / `A-` `` ` `` — one new `Editor::change_case` method + three actions~~ — DONE
    - ~~`Ctrl-a` / `Ctrl-x` — one new `Editor::increment_number` method + two actions~~ — DONE
-   - `>` / `<` — one new `Editor::indent/unindent` method + two actions
+   - ~~`>` / `<` — one new `Editor::indent` / `unindent` method + two actions~~ — DONE
    - Insert-mode editing keys (`Ctrl-h` / `Ctrl-w` / `Ctrl-u` / `Ctrl-k` / etc.) — each maps to an existing transaction primitive; pure binding work
 9. **Independent infra projects** (pick by appetite):
    - Jumplist (`Ctrl-i`/`Ctrl-o`, `ga`, `gm`, `g.`) — blocker 5
