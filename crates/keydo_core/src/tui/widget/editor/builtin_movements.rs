@@ -613,6 +613,61 @@ impl Editor {
         let _ = self.apply_prepared_edit(&edit, runtime);
     }
 
+    /// Add `amount` to the integer in every selected range. Negative
+    /// amounts subtract. Ranges whose text is empty or does not parse as
+    /// a supported integer literal are left unchanged. When no range is
+    /// incremented the buffer is not modified and `false` is returned.
+    ///
+    /// The selection is updated to cover the rewritten text in each range
+    /// that was changed, matching the change in length.
+    pub fn increment_number(&mut self, amount: i64, runtime: &GlobalRuntime) -> bool {
+        let (changes, new_selection) = {
+            let buffer_guard = self.document.buffer.read();
+            let slice = buffer_guard.rope.slice(..);
+            let selection = self.document.selection();
+            let mut changes: Vec<Change> = Vec::with_capacity(selection.len());
+            let mut new_ranges: SmallVec<[Range; 1]> = SmallVec::with_capacity(selection.len());
+            let mut cumulative_length_diff: i128 = 0;
+
+            for range in selection.iter() {
+                let new_from = ((range.from() as i128) + cumulative_length_diff) as usize;
+                let new_text = crate::movement::increment::integer(&range.fragment(slice), amount);
+                match new_text {
+                    None => {
+                        new_ranges.push(Range::new(
+                            new_from,
+                            ((range.to() as i128) + cumulative_length_diff) as usize,
+                        ));
+                    }
+                    Some(new_text) => {
+                        let original_len = range.to() - range.from();
+                        cumulative_length_diff += new_text.len() as i128 - original_len as i128;
+                        new_ranges.push(Range::new(new_from, new_from + new_text.len()));
+                        changes.push((range.from(), range.to(), Some(new_text)));
+                    }
+                }
+            }
+
+            (changes, Selection::new(new_ranges, selection.primary_index()))
+        };
+
+        if changes.iter().all(|(_, _, t)| t.is_none()) {
+            return false;
+        }
+
+        let edit = {
+            let buffer_guard = self.document.buffer.read();
+            let txn = Transaction::change(&buffer_guard.rope, changes.into_iter())
+                .with_selection(new_selection);
+            PreparedEdit::new(
+                txn,
+                buffer_guard.history.current_revision(),
+                buffer_guard.history.mutation_epoch(),
+            )
+        };
+        self.apply_prepared_edit(&edit, runtime)
+    }
+
     /// Insert a new blank line below each cursor's line and move the cursor
     /// onto it.
     pub fn open_line_below(&mut self, runtime: &GlobalRuntime) {
@@ -1378,5 +1433,144 @@ mod test {
         assert_eq!(ranges.len(), 2);
         assert_eq!((ranges[0].anchor, ranges[0].head), (0, 5));
         assert_eq!((ranges[1].anchor, ranges[1].head), (10, 15));
+    }
+
+    #[test]
+    fn test_increment_number_basic() {
+        let mut ed = editor("count = 42", 20, 10);
+        ed.set_selection(Selection::single(8, 10));
+        assert!(ed.increment_number(1, test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "count = 43");
+        // Selection covers the rewritten text.
+        assert_eq!(ed.document.selection().primary().from(), 8);
+        assert_eq!(ed.document.selection().primary().to(), 10);
+    }
+
+    #[test]
+    fn test_increment_number_negative_amount_decrements() {
+        let mut ed = editor("count = 42", 20, 10);
+        ed.set_selection(Selection::single(8, 10));
+        assert!(ed.increment_number(-3, test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "count = 39");
+    }
+
+    #[test]
+    fn test_increment_number_zero_amount_keeps_buffer_and_selection() {
+        // A zero amount still parses as the same number, so a transaction
+        // is applied; the buffer and selection are unchanged.
+        let mut ed = editor("n = 5", 20, 10);
+        ed.set_selection(Selection::single(4, 5));
+        assert!(ed.increment_number(0, test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "n = 5");
+        assert_eq!(ed.document.selection().primary().from(), 4);
+        assert_eq!(ed.document.selection().primary().to(), 5);
+    }
+
+    #[test]
+    fn test_increment_number_point_range_returns_false_without_changing_buffer() {
+        let mut ed = editor("n = 5", 20, 10);
+        ed.set_selection(Selection::point(4));
+        assert!(!ed.increment_number(1, test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "n = 5");
+        assert_eq!(ed.document.selection().primary().from(), 4);
+        assert_eq!(ed.document.selection().primary().to(), 4);
+    }
+
+    #[test]
+    fn test_increment_number_unparseable_text_returns_false_without_changing_buffer() {
+        let mut ed = editor("hello world", 20, 10);
+        ed.set_selection(Selection::single(0, 5));
+        assert!(!ed.increment_number(1, test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "hello world");
+    }
+
+    #[test]
+    fn test_increment_number_hex_literal() {
+        let mut ed = editor("mask = 0x00ff", 20, 10);
+        ed.set_selection(Selection::single(7, 13));
+        assert!(ed.increment_number(1, test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "mask = 0x0100");
+        assert_eq!(ed.document.selection().primary().from(), 7);
+        assert_eq!(ed.document.selection().primary().to(), 13);
+    }
+
+    #[test]
+    fn test_increment_number_hex_grows_length_selection_follows() {
+        // 0xff -> 0x100: width grows from 4 to 5. The selection follows
+        // the rewritten text.
+        let mut ed = editor("0xff", 20, 10);
+        ed.set_selection(Selection::single(0, 4));
+        assert!(ed.increment_number(1, test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "0x100");
+        assert_eq!(ed.document.selection().primary().from(), 0);
+        assert_eq!(ed.document.selection().primary().to(), 5);
+    }
+
+    #[test]
+    fn test_increment_number_hex_clamped_at_zero() {
+        let mut ed = editor("0x0001", 20, 10);
+        ed.set_selection(Selection::single(0, 6));
+        assert!(ed.increment_number(-5, test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "0x0000");
+    }
+
+    #[test]
+    fn test_increment_number_multi_range_mixed_parseable() {
+        // First range parses ("10"), second does not ("abc"). Only the
+        // first is rewritten; the unparseable range passes through
+        // unchanged and the gap between them stays intact.
+        let mut ed = editor("10 -- abc", 20, 10);
+        let sel = Selection::new(smallvec![Range::new(0, 2), Range::new(6, 9)], 0);
+        ed.set_selection(sel);
+        assert!(ed.increment_number(1, test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "11 -- abc");
+        let ranges = ed.document.selection().ranges();
+        assert_eq!(ranges.len(), 2);
+        // "10" -> "11" preserves length, so the second range's offset is
+        // unchanged.
+        assert_eq!(ranges[0].from(), 0);
+        assert_eq!(ranges[0].to(), 2);
+        assert_eq!(ranges[1].from(), 6);
+        assert_eq!(ranges[1].to(), 9);
+    }
+
+    #[test]
+    fn test_increment_number_multi_range_all_parseable() {
+        // +10 turns single-digit numbers into two-digit numbers, so the
+        // first range's length growth must shift the offsets of the
+        // later ranges.
+        let mut ed = editor("1, 2, 3", 20, 10);
+        let sel =
+            Selection::new(smallvec![Range::new(0, 1), Range::new(3, 4), Range::new(6, 7)], 0);
+        ed.set_selection(sel);
+        assert!(ed.increment_number(10, test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "11, 12, 13");
+        let ranges = ed.document.selection().ranges();
+        assert_eq!(ranges.len(), 3);
+        assert_eq!((ranges[0].from(), ranges[0].to()), (0, 2));
+        assert_eq!((ranges[1].from(), ranges[1].to()), (4, 6));
+        assert_eq!((ranges[2].from(), ranges[2].to()), (8, 10));
+    }
+
+    #[test]
+    fn test_increment_number_returns_false_and_skips_history_when_no_range_parses() {
+        let mut ed = editor("hello world", 20, 10);
+        let sel = Selection::new(smallvec![Range::new(0, 5), Range::new(6, 11)], 0);
+        ed.set_selection(sel);
+        let base_revision = ed.document.buffer.read().history.current_revision();
+        assert!(!ed.increment_number(1, test_runtime()));
+        let buffer_guard = ed.document.buffer.read();
+        assert_eq!(buffer_guard.rope.to_string(), "hello world");
+        assert_eq!(buffer_guard.history.current_revision(), base_revision);
     }
 }

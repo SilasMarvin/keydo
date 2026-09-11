@@ -157,7 +157,7 @@ Sticky `Z` group would mirror every `z` binding (`Zz`/`Zc`/`Zt`/`Zb`/`Zm`/`Zj`/`
 - [ ] `>` / `<` — indent / unindent — 🟡 needs indent editor method (uses `EditorConfig::indent_style`)
 - [ ] `=` — format_selections — 🟠 needs formatter integration (likely its own plugin)
 - [x] `~` / `` ` `` / `A-` `` ` `` — switch_case / switch_to_lowercase / switch_to_uppercase — pure-fn transforms in `keydo_core::movement::case` (`Toggle`/`Upper`/`Lower`); `Editor::change_case` wraps them with the established `change_by_selection` + `apply_prepared_edit` pattern; `SwitchCase`/`SwitchToUppercase`/`SwitchToLowercase` actions bound in both `EditorNormal` and `EditorSelect`; select mode exits on apply (matches helix). Count prefixes are intentionally ignored, matching helix source (verified in `helix-term/src/commands.rs::switch_case_impl`).
-- [ ] `Ctrl-a` / `Ctrl-x` — increment / decrement (number under cursor) — 🟡 needs number-parsing editor method
+- [x] `Ctrl-a` / `Ctrl-x` — increment / decrement (number under cursor) — `Editor::increment_number` (signed `i64` amount) wraps `keydo_core::movement::increment::integer`; `IncrementNumber`/`DecrementNumber` actions apply the count prefix (with sign) and exit select mode only when the transaction was actually applied. Bound in `EditorNormal` and `EditorSelect`.
 - [ ] `Alt-u` / `Alt-U` — earlier / later (undo tree navigation) — 🟠 depends on history shape (TODO.md #6)
 - [ ] `Alt-.` — repeat_last_motion — 🟠 needs last-motion memory slot; unblocked now that motions exist
 
@@ -196,7 +196,7 @@ Out of scope for this plugin (edits, not movement): `J`, `Alt-J` (join selection
 8. **Next cheap wins** (still 🟢 or one-editor-method 🟡):
    - ~~`r` — one new `Editor::replace_with_char` method + action~~ — DONE
    - ~~`~` / `` ` `` / `A-` `` ` `` — one new `Editor::change_case` method + three actions~~ — DONE
-   - `Ctrl-a` / `Ctrl-x` — one new `Editor::increment/decrement_number` method + two actions
+   - ~~`Ctrl-a` / `Ctrl-x` — one new `Editor::increment_number` method + two actions~~ — DONE
    - `>` / `<` — one new `Editor::indent/unindent` method + two actions
    - Insert-mode editing keys (`Ctrl-h` / `Ctrl-w` / `Ctrl-u` / `Ctrl-k` / etc.) — each maps to an existing transaction primitive; pure binding work
 9. **Independent infra projects** (pick by appetite):
