@@ -12,10 +12,10 @@ use crate::input::TextInputMapper;
 use crate::input::TextState;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
-use crate::tui::widget::CurrentWidgetRenderContext;
+use crate::tui::widget::CurrentWidgetContext;
 use crate::tui::widget::Focusable;
-use crate::tui::widget::RenderContext;
 use crate::tui::widget::Renderable;
+use crate::tui::widget::ViewContext;
 use crate::tui::widget::cursor::Cursor;
 use crate::tui::widget::cursor::CursorStyle;
 
@@ -83,7 +83,7 @@ impl InputLine {
         &mut self.text
     }
 
-    pub fn render_with<F>(&mut self, area: Rect, buf: &mut Buffer, _ctx: &RenderContext, f: F)
+    pub fn render_with<F>(&mut self, area: Rect, buf: &mut Buffer, _ctx: &ViewContext, f: F)
     where
         F: FnOnce(LineRenderParams<'_>) -> Line<'static>,
     {
@@ -177,8 +177,8 @@ impl Renderable for InputLine {
         &mut self,
         area: Rect,
         buf: &mut Buffer,
-        _ctx: &RenderContext,
-        _current_widget_context: CurrentWidgetRenderContext,
+        _ctx: &ViewContext,
+        _current_widget_context: CurrentWidgetContext,
     ) {
         let inner = if let Some(block) = &self.block {
             let inner = block.inner(area);
@@ -201,7 +201,7 @@ impl Renderable for InputLine {
 }
 
 impl Focusable for InputLine {
-    fn cursor(&self, area: Rect, _ctx: &RenderContext) -> Option<Cursor> {
+    fn cursor(&self, area: Rect, _ctx: &ViewContext) -> Option<Cursor> {
         let inner = if let Some(block) = &self.block { block.inner(area) } else { area };
         self.cursor_position(inner)
     }

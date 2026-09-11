@@ -13,7 +13,6 @@ use smallvec::SmallVec;
 
 use crate::Tendril;
 use crate::config::EditorConfig;
-use crate::graphemes::next_grapheme_boundary;
 use crate::graphemes::nth_next_grapheme_boundary;
 use crate::line_ending;
 use crate::movement;
@@ -531,23 +530,18 @@ impl Editor {
         self.set_selection(selection);
     }
 
-    /// Delete the selected text. Empty (point) ranges delete the grapheme
-    /// under the block cursor.
+    /// Delete the selected text.
+    ///
+    /// An empty range deletes nothing. In a block-cursor mode a bare cursor is not
+    /// empty -- it covers its grapheme (see [`crate::selection::Range::min_width_1`]).
     pub fn delete_selection(&mut self, runtime: &GlobalRuntime) {
         let edit = {
             let buffer_guard = self.document.buffer.read();
-            let slice = buffer_guard.rope.slice(..);
             PreparedEdit::new(
                 Transaction::delete_by_selection(
                     &buffer_guard.rope,
                     self.document.selection(),
-                    |range| {
-                        if range.is_empty() {
-                            (range.from(), next_grapheme_boundary(slice, range.from()))
-                        } else {
-                            (range.from(), range.to())
-                        }
-                    },
+                    |range| (range.from(), range.to()),
                 ),
                 buffer_guard.history.current_revision(),
                 buffer_guard.history.mutation_epoch(),
@@ -557,6 +551,10 @@ impl Editor {
     }
 
     /// Replace characters starting at the cursor with copies of `ch`.
+    ///
+    /// A count spans that many graphemes from the start of each range. Without one the
+    /// range is replaced as it stands -- in a block-cursor mode, the grapheme under the
+    /// cursor.
     pub fn replace_with_char(&mut self, ch: char, count: u16, runtime: &GlobalRuntime) {
         let spans = count.max(1) as usize;
         let edit = {
@@ -568,7 +566,7 @@ impl Editor {
                 &buffer_guard.rope,
                 self.document.selection(),
                 |range| {
-                    if range.is_empty() {
+                    if spans > 1 {
                         let end = nth_next_grapheme_boundary(slice, range.from(), spans);
                         (range.from(), end, Some(text_count.clone()))
                     } else {
@@ -894,6 +892,32 @@ mod test {
         assert_eq!(cursor_col(&editor), 4);
     }
 
+    /// Apply what a block-cursor mode's settle would.
+    fn widen(editor: &mut Editor) {
+        let selection = {
+            let buffer_guard = editor.document.buffer.read();
+            editor.document.selection().clone().min_width_1(buffer_guard.rope.slice(..))
+        };
+        editor.set_selection(selection);
+    }
+
+    #[test]
+    fn test_sticky_column_survives_widening_between_moves() {
+        // Widening moves `head` but leaves `cursor()` and the sticky column alone, so a
+        // j/k chain keeps its column either way.
+        let mut editor = editor("hello\nhi\nworld\nhi\nfive\n", 20, 10);
+        let config = EditorConfig::default();
+        editor.set_selection(Selection::point(4));
+        widen(&mut editor);
+
+        for (line, col) in [(1, 2), (2, 4), (3, 2), (4, 4)] {
+            j(&mut editor, &config);
+            widen(&mut editor);
+            assert_eq!(cursor_line(&editor), line);
+            assert_eq!(cursor_col(&editor), col);
+        }
+    }
+
     #[test]
     fn test_visual_line_j_soft_wrap() {
         // Editor config uses `wrap_indicator = "-> "` (3 chars) by default,
@@ -1208,6 +1232,32 @@ mod test {
     }
 
     #[test]
+    fn test_replace_with_char_counts_from_a_widened_cursor() {
+        // A block-cursor mode hands this a one-grapheme range, not an empty one, so a
+        // count has to span from the range's start rather than key off emptiness.
+        let mut editor = editor("hello", 20, 10);
+        editor.set_selection(Selection::point(0));
+        widen(&mut editor);
+
+        editor.replace_with_char('x', 3, test_runtime());
+
+        let buffer_guard = editor.document.buffer.read();
+        assert_eq!(buffer_guard.rope.slice(..).to_string(), "xxxlo");
+    }
+
+    #[test]
+    fn test_replace_with_char_without_a_count_replaces_the_grapheme_under_the_cursor() {
+        let mut editor = editor("hello", 20, 10);
+        editor.set_selection(Selection::point(1));
+        widen(&mut editor);
+
+        editor.replace_with_char('x', 1, test_runtime());
+
+        let buffer_guard = editor.document.buffer.read();
+        assert_eq!(buffer_guard.rope.slice(..).to_string(), "hxllo");
+    }
+
+    #[test]
     fn test_replace_with_char_non_empty_replaces_each_char() {
         // Each char in a non-empty selection is replaced with one copy of the
         // typed char; the selection range stays in place over the new text.
@@ -1291,8 +1341,6 @@ mod test {
 
     #[test]
     fn test_change_case_point_range_is_noop() {
-        // Helix ignores count prefixes for these commands and does not
-        // extend a point range — so a point cursor must not change anything.
         let mut ed = editor("hello", 20, 10);
         ed.set_selection(Selection::point(2));
         ed.change_case(crate::movement::case::CaseTransform::Toggle, test_runtime());

@@ -33,7 +33,7 @@ use keydo_core::server::ServerAction;
 use keydo_core::term::TerminalEvent;
 use keydo_core::tui::widget::Flow;
 use keydo_core::tui::widget::KeyClaim;
-use keydo_core::tui::widget::RenderEnv;
+use keydo_core::tui::widget::ViewEnv;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::window::ActiveWidget;
 use keydo_core::window::Window;
@@ -451,8 +451,25 @@ impl ServerRunner {
             },
         );
         self.dispatch_bus(window_id).dispatch_event::<WindowOpened>(window_id);
+        self.settle_widgets(window_id);
 
         Ok(window_id)
+    }
+
+    /// After each unit of work rather than per frame: an action may move a cursor and
+    /// change the mode in either order, and only once it returns is the pair
+    /// consistent enough to settle against.
+    fn settle_widgets(&mut self, window_id: WindowId) {
+        let Some(window_state) = self.windows.get_mut(&window_id) else { return };
+        let workspace = self
+            .workspace_cache
+            .snapshot_for_window(window_state.window.active_buffer_id, &self.env.buffers);
+        let env = ViewEnv {
+            env: &self.env,
+            workspace,
+            pending_keys: window_state.pending_keys.snapshot(),
+        };
+        window_state.window.settle_widgets(&env);
     }
 
     fn handle_client_event(
@@ -534,7 +551,9 @@ impl ServerRunner {
         pending_keys: PendingKeysSnapshot,
         dispatch: &DispatchBus,
     ) -> Result<(), RunnerError> {
-        if let Err(err) = self.dispatch_invocation(window_id, invocation, pending_keys, dispatch) {
+        let result = self.dispatch_invocation(window_id, invocation, pending_keys, dispatch);
+        self.settle_widgets(window_id);
+        if let Err(err) = result {
             self.notify_error(window_id, format!("Action failed: {err}"));
             return Err(err);
         }
@@ -630,6 +649,17 @@ impl ServerRunner {
     }
 
     fn process_event(
+        &mut self,
+        window_id: WindowId,
+        event: &Event,
+        dispatch: &DispatchBus,
+    ) -> Result<(), RunnerError> {
+        let result = self.deliver_event(window_id, event, dispatch);
+        self.settle_widgets(window_id);
+        result
+    }
+
+    fn deliver_event(
         &mut self,
         window_id: WindowId,
         event: &Event,
@@ -856,6 +886,17 @@ impl ServerRunner {
         chord: KeyChord,
         dispatch: &DispatchBus,
     ) -> Result<(), RunnerError> {
+        let result = self.deliver_active_claim(window_id, chord, dispatch);
+        self.settle_widgets(window_id);
+        result
+    }
+
+    fn deliver_active_claim(
+        &mut self,
+        window_id: WindowId,
+        chord: KeyChord,
+        dispatch: &DispatchBus,
+    ) -> Result<(), RunnerError> {
         let window_state =
             self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
         let Some(mut claim) = window_state.active_claim.take() else { return Ok(()) };
@@ -932,12 +973,12 @@ impl ServerRunner {
         let workspace = self
             .workspace_cache
             .snapshot_for_window(window_state.window.active_buffer_id, &self.env.buffers);
-        let render_env = RenderEnv {
+        let view_env = ViewEnv {
             env: &self.env,
             workspace,
             pending_keys: window_state.pending_keys.snapshot(),
         };
-        let cursor = window_state.window.render(&render_env, &mut buffer, area);
+        let cursor = window_state.window.render(&view_env, &mut buffer, area);
 
         Ok((buffer, cursor))
     }

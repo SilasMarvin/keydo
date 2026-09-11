@@ -15,10 +15,10 @@ use crate::selection::Selection;
 use crate::term::InputResult;
 use crate::term::TerminalInput;
 use crate::transaction::Transaction;
-use crate::tui::widget::CurrentWidgetRenderContext;
+use crate::tui::widget::CurrentWidgetContext;
 use crate::tui::widget::Focusable;
-use crate::tui::widget::RenderContext;
 use crate::tui::widget::Renderable;
+use crate::tui::widget::ViewContext;
 use crate::tui::widget::cursor::Cursor;
 use crate::tui::widget::document::Document;
 use crate::tui::widget::document::builder::DocumentBuilder;
@@ -105,6 +105,25 @@ impl Editor {
     pub fn set_selection(&mut self, selection: Selection) {
         self.coalesce_state = None;
         self.document.set_selection(selection);
+    }
+
+    /// Re-establish `mode`'s selection invariants, delegating the rule to the
+    /// movement provider. Idempotent, and a no-op for modes that declare none.
+    ///
+    /// Writes through `Document` rather than [`Self::set_selection`] so that
+    /// normalizing is inert -- it must not break an in-progress typing coalesce.
+    pub fn normalize_selection(&mut self, mode: &ModeId) {
+        let normalized = {
+            let buffer_guard = self.document.buffer.read();
+            self.movement.normalize_selection(
+                self.document.selection().clone(),
+                buffer_guard.rope.slice(..),
+                mode,
+            )
+        };
+        if normalized != *self.document.selection() {
+            self.document.set_selection(normalized);
+        }
     }
 
     pub fn apply_change(
@@ -276,8 +295,8 @@ impl Renderable for Editor {
         &mut self,
         area: Rect,
         buf: &mut ratatui::buffer::Buffer,
-        ctx: &RenderContext,
-        current_widget_context: CurrentWidgetRenderContext,
+        ctx: &ViewContext,
+        current_widget_context: CurrentWidgetContext,
     ) {
         self.document.render_with_context(
             area,
@@ -285,6 +304,15 @@ impl Renderable for Editor {
             ctx,
             current_widget_context.widget.get_mode().map(|mode| self.movement.cursor_style(&mode)),
         );
+    }
+
+    fn settle(&mut self, view_context: &ViewContext, current_widget_context: CurrentWidgetContext) {
+        // Clamp before widening: widening reads grapheme boundaries, so the selection
+        // has to be in bounds first.
+        self.document.settle(view_context, current_widget_context.clone());
+        if let Some(mode) = current_widget_context.widget.get_mode() {
+            self.normalize_selection(&mode);
+        }
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -297,7 +325,7 @@ impl Renderable for Editor {
 }
 
 impl Focusable for Editor {
-    fn cursor(&self, area: Rect, ctx: &RenderContext) -> Option<Cursor> {
+    fn cursor(&self, area: Rect, ctx: &ViewContext) -> Option<Cursor> {
         let buffer_guard = self.document.buffer.read();
         let rope = buffer_guard.rope.slice(..);
         let width_ctx = GutterContext {
@@ -404,6 +432,44 @@ mod tests {
         Editor::new(Arc::new(RwLock::new(buffer)), NoopEditorMovementFactory.create())
     }
 
+    struct BlockCursorMovement;
+
+    const BLOCK_MODE: &str = "test.block";
+    const POINT_MODE: &str = "test.point";
+
+    impl crate::tui::widget::editor::movement::EditorMovement for BlockCursorMovement {
+        fn handle_input(
+            &mut self,
+            _input: &crate::term::TerminalInput,
+            _view: crate::tui::widget::editor::movement::EditorView<'_>,
+            _ctx: &crate::tui::widget::editor::movement::EditorInputContext<'_>,
+        ) -> Option<crate::tui::widget::editor::movement::MovementOutcome> {
+            None
+        }
+
+        fn normalize_selection(
+            &self,
+            selection: Selection,
+            text: ropey::RopeSlice,
+            mode: &crate::mode::ModeId,
+        ) -> Selection {
+            if *mode == crate::mode::ModeId::new(BLOCK_MODE) {
+                selection.min_width_1(text)
+            } else {
+                selection
+            }
+        }
+    }
+
+    fn block_cursor_editor_with(text: &str) -> Editor {
+        let buffer = Buffer::from_rope_with_source(
+            BufferSource::Memory { name: "normalize-test".into() },
+            Rope::from_str(text),
+            None,
+        );
+        Editor::new(Arc::new(RwLock::new(buffer)), Box::new(BlockCursorMovement))
+    }
+
     fn editor_pair_with(text: &str) -> (Editor, Editor) {
         let buffer = Arc::new(RwLock::new(Buffer::from_rope_with_source(
             BufferSource::Memory { name: "undo-redo-shared-test".into() },
@@ -446,6 +512,138 @@ mod tests {
             )
         };
         editor.apply_prepared_edit(&edit, test_runtime())
+    }
+
+    #[test]
+    fn normalize_selection_applies_the_modes_rule_and_only_that_modes() {
+        let mut editor = block_cursor_editor_with("hello");
+        editor.set_selection(Selection::point(2));
+
+        editor.normalize_selection(&crate::mode::ModeId::new(POINT_MODE));
+        assert_eq!(
+            editor.document.selection().primary(),
+            crate::selection::Range::point(2),
+            "a mode that declares no invariant leaves the selection alone"
+        );
+
+        editor.normalize_selection(&crate::mode::ModeId::new(BLOCK_MODE));
+        assert_eq!(
+            editor.document.selection().primary(),
+            crate::selection::Range::new(2, 3),
+            "a block-cursor mode widens the bare cursor onto its grapheme"
+        );
+    }
+
+    #[test]
+    fn normalize_selection_is_idempotent_and_leaves_eof_alone() {
+        let mut editor = block_cursor_editor_with("hello");
+        let block = crate::mode::ModeId::new(BLOCK_MODE);
+
+        editor.set_selection(Selection::point(2));
+        editor.normalize_selection(&block);
+        editor.normalize_selection(&block);
+        assert_eq!(editor.document.selection().primary(), crate::selection::Range::new(2, 3));
+
+        editor.set_selection(Selection::point(5));
+        editor.normalize_selection(&block);
+        assert_eq!(
+            editor.document.selection().primary(),
+            crate::selection::Range::point(5),
+            "nothing under the cursor past the last grapheme, so nothing to widen onto"
+        );
+    }
+
+    #[test]
+    fn normalize_selection_between_keystrokes_does_not_break_typing_coalesce() {
+        // Normalizing between keystrokes is a no-op in a point-cursor mode, and must
+        // stay one: writing the selection back would end the in-progress undo step and
+        // turn each keystroke into its own history entry.
+        let mut editor = block_cursor_editor_with("");
+        let point = crate::mode::ModeId::new(POINT_MODE);
+        editor.set_selection(Selection::point(0));
+
+        for ch in ["a", "b", "c"] {
+            let txn = insert_txn(&rope(&editor), editor.document.selection(), ch);
+            apply(&mut editor, txn);
+            editor.normalize_selection(&point);
+        }
+
+        assert_eq!(rope(&editor).to_string(), "abc");
+        assert_eq!(
+            editor.document.buffer.read().history.current_revision().index(),
+            1,
+            "three keystrokes, one undo step"
+        );
+    }
+
+    #[test]
+    fn delete_selection_after_normalizing_removes_the_grapheme_under_the_cursor() {
+        let mut editor = block_cursor_editor_with("hello");
+        let block = crate::mode::ModeId::new(BLOCK_MODE);
+
+        editor.set_selection(Selection::point(1));
+        editor.normalize_selection(&block);
+        editor.delete_selection(test_runtime());
+
+        assert_eq!(rope(&editor).to_string(), "hllo");
+    }
+
+    #[test]
+    fn delete_selection_at_the_end_of_the_buffer_deletes_nothing() {
+        let mut editor = block_cursor_editor_with("hello");
+        let block = crate::mode::ModeId::new(BLOCK_MODE);
+
+        editor.set_selection(Selection::point(5));
+        editor.normalize_selection(&block);
+        editor.delete_selection(test_runtime());
+
+        assert_eq!(rope(&editor).to_string(), "hello", "nothing under the cursor to delete");
+    }
+
+    #[test]
+    fn normalizing_a_multi_cursor_selection_keeps_every_cursor_through_a_delete() {
+        use crate::selection::Range;
+
+        let mut editor = block_cursor_editor_with("abcdef");
+        let block = crate::mode::ModeId::new(BLOCK_MODE);
+
+        editor.set_selection(Selection::point(1).push(Range::point(2)).push(Range::point(4)));
+        editor.normalize_selection(&block);
+        assert_eq!(
+            editor.document.selection().ranges(),
+            &[Range::new(1, 2), Range::new(2, 3), Range::new(4, 5)],
+            "cursors one grapheme apart widen into ranges that share an edge without merging",
+        );
+
+        editor.delete_selection(test_runtime());
+        assert_eq!(rope(&editor).to_string(), "adf");
+        assert_eq!(
+            editor.document.selection().ranges(),
+            &[Range::point(1), Range::point(2)],
+            "the two cursors over adjacent deleted text land on the same position and merge",
+        );
+
+        editor.normalize_selection(&block);
+        assert_eq!(
+            editor.document.selection().ranges(),
+            &[Range::new(1, 2), Range::new(2, 3)],
+            "and re-widening the survivors keeps them apart",
+        );
+    }
+
+    #[test]
+    fn deleting_at_separated_cursors_keeps_all_of_them() {
+        use crate::selection::Range;
+
+        let mut editor = block_cursor_editor_with("abcdef");
+        let block = crate::mode::ModeId::new(BLOCK_MODE);
+
+        editor.set_selection(Selection::point(1).push(Range::point(4)));
+        editor.normalize_selection(&block);
+        editor.delete_selection(test_runtime());
+
+        assert_eq!(rope(&editor).to_string(), "acdf");
+        assert_eq!(editor.document.selection().ranges(), &[Range::point(1), Range::point(3)]);
     }
 
     #[test]

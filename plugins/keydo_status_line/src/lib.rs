@@ -12,17 +12,17 @@ use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
-use keydo_core::tui::widget::CurrentWidgetRenderContext;
+use keydo_core::tui::widget::CurrentWidgetContext;
 use keydo_core::tui::widget::DockPosition;
-use keydo_core::tui::widget::RenderContext;
 use keydo_core::tui::widget::Renderable;
+use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::CursorLocation;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
 
 /// The boxed render function backing a [`Segment`].
-type SegmentFn = Box<dyn Fn(&RenderContext<'_>) -> Option<Line<'static>> + Send + Sync>;
+type SegmentFn = Box<dyn Fn(&ViewContext<'_>) -> Option<Line<'static>> + Send + Sync>;
 
 /// One piece of the status line: a function of the render context producing styled
 /// text, or `None` to render nothing this frame. A `&str`/`String`/`Line` coerces
@@ -32,12 +32,12 @@ pub struct Segment(SegmentFn);
 
 impl Segment {
     pub fn new(
-        f: impl Fn(&RenderContext<'_>) -> Option<Line<'static>> + Send + Sync + 'static,
+        f: impl Fn(&ViewContext<'_>) -> Option<Line<'static>> + Send + Sync + 'static,
     ) -> Self {
         Self(Box::new(f))
     }
 
-    fn render(&self, ctx: &RenderContext<'_>) -> Option<Line<'static>> {
+    fn render(&self, ctx: &ViewContext<'_>) -> Option<Line<'static>> {
         (self.0)(ctx)
     }
 }
@@ -82,7 +82,7 @@ pub struct CursorReadout {
 /// Deliberately the *main* widget rather than the focused one: the status line
 /// describes the window's document, so the readout should hold steady while a
 /// picker or palette has focus.
-pub fn cursor_readout(ctx: &RenderContext<'_>) -> Option<CursorReadout> {
+pub fn cursor_readout(ctx: &ViewContext<'_>) -> Option<CursorReadout> {
     let window = ctx.window();
     let location = window.main_ref::<Editor>()?.document.cursor_location();
     let CursorLocation { coords, last_content_line } = location;
@@ -104,14 +104,14 @@ fn position_percentage(row: usize, last_content_line: usize) -> usize {
 }
 
 /// The focused widget's mode title (e.g. `Normal`).
-pub fn mode_text(ctx: &RenderContext<'_>) -> &'static str {
+pub fn mode_text(ctx: &ViewContext<'_>) -> &'static str {
     ctx.window().focused_widget().mode.title()
 }
 
 /// The focused buffer's name: the path relative to the active workspace root
 /// (e.g. `src/main.rs`), or the buffer name for scratch buffers. `None` when
 /// there is no active buffer. The raw datum behind [`file_name`].
-pub fn file_name_text(ctx: &RenderContext<'_>) -> Option<String> {
+pub fn file_name_text(ctx: &ViewContext<'_>) -> Option<String> {
     let buffer_id = ctx.window().active_buffer_id()?;
     let buffer_arc = ctx.buffers().get(buffer_id)?;
     let buffer = buffer_arc.read();
@@ -126,7 +126,7 @@ pub fn file_name_text(ctx: &RenderContext<'_>) -> Option<String> {
 }
 
 /// The keys typed so far in a multi-key sequence, empty when idle
-pub fn pending_keys_text(ctx: &RenderContext<'_>) -> String {
+pub fn pending_keys_text(ctx: &ViewContext<'_>) -> String {
     ctx.window().pending_keys().to_string()
 }
 
@@ -158,7 +158,7 @@ enum Region {
 /// Resolves the bar's background for a frame. A function of the render context
 /// like [`Segment`], so the background can follow the theme rather than being
 /// frozen at config time.
-type BackgroundFn = Box<dyn Fn(&RenderContext<'_>) -> Style + Send + Sync>;
+type BackgroundFn = Box<dyn Fn(&ViewContext<'_>) -> Style + Send + Sync>;
 
 struct StatusLineLayout {
     left: Vec<Segment>,
@@ -193,7 +193,7 @@ impl StatusLineLayout {
 
 /// Concatenate a region's segments into a single line, dropping the ones that
 /// render nothing this frame.
-fn line_for(segments: &[Segment], ctx: &RenderContext<'_>) -> Line<'static> {
+fn line_for(segments: &[Segment], ctx: &ViewContext<'_>) -> Line<'static> {
     let mut spans = Vec::new();
     for segment in segments {
         if let Some(line) = segment.render(ctx) {
@@ -219,8 +219,8 @@ impl Renderable for StatusLineWidget {
         &mut self,
         area: Rect,
         buf: &mut Buffer,
-        ctx: &RenderContext,
-        _current_widget_context: CurrentWidgetRenderContext,
+        ctx: &ViewContext,
+        _current_widget_context: CurrentWidgetContext,
     ) {
         if area.width == 0 {
             return;
@@ -308,7 +308,7 @@ impl StatusLinePlugin {
     /// default.
     pub fn background(
         mut self,
-        f: impl Fn(&RenderContext<'_>) -> Style + Send + Sync + 'static,
+        f: impl Fn(&ViewContext<'_>) -> Style + Send + Sync + 'static,
     ) -> Self {
         self.layout.background = Box::new(f);
         self
@@ -328,7 +328,7 @@ impl StatusLinePlugin {
         // hand every window a clone of that `Arc`.
         let shared = self.shared.get_or_insert_with(|| Arc::new(std::mem::take(&mut self.layout)));
         let widget = StatusLineWidget { layout: Arc::clone(shared) };
-        ctx.window().add_docked_render(widget, DockPosition::Bottom, 1, 100);
+        ctx.window().add_docked_render_only(widget, DockPosition::Bottom, 1, 100);
         Ok(())
     }
 }

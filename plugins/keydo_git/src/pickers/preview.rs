@@ -26,9 +26,9 @@ use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::syntax::Syntax;
-use keydo_core::tui::widget::CurrentWidgetRenderContext;
-use keydo_core::tui::widget::RenderContext;
+use keydo_core::tui::widget::CurrentWidgetContext;
 use keydo_core::tui::widget::Renderable;
+use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::highlight::highlight_lines;
 use keydo_picker::PickerItem;
 use keydo_picker::PickerRefresh;
@@ -300,17 +300,17 @@ impl<T: PickerItem> PreviewWidget<T> for GitDiffPreview<T> {
 }
 
 /// A foreground color from a theme key (its fg, else bg), or a fallback.
-fn key_fg(ctx: &RenderContext, key: &str, fallback: Color) -> Color {
+fn key_fg(ctx: &ViewContext, key: &str, fallback: Color) -> Color {
     ctx.runtime().theme().try_get(key).and_then(|style| style.fg.or(style.bg)).unwrap_or(fallback)
 }
 
 /// A background color from a theme key, or a fallback.
-fn key_bg(ctx: &RenderContext, key: &str, fallback: Color) -> Color {
+fn key_bg(ctx: &ViewContext, key: &str, fallback: Color) -> Color {
     ctx.runtime().theme().try_get(key).and_then(|style| style.bg).unwrap_or(fallback)
 }
 
 impl<T: PickerItem> GitDiffPreview<T> {
-    fn render_diff(&self, prepared: &Prepared, inner: Rect, buf: &mut Buffer, ctx: &RenderContext) {
+    fn render_diff(&self, prepared: &Prepared, inner: Rect, buf: &mut Buffer, ctx: &ViewContext) {
         let num_style = Style::new().fg(key_fg(ctx, "ui.linenr", Color::DarkGray));
         let muted = Style::new().fg(key_fg(ctx, "ui.text.muted", Color::DarkGray));
         let plus_bg = key_bg(ctx, "diff.plus", Color::Rgb(20, 48, 28));
@@ -373,8 +373,8 @@ impl<T: PickerItem> Renderable for GitDiffPreview<T> {
         &mut self,
         area: Rect,
         buf: &mut Buffer,
-        ctx: &RenderContext,
-        _current_widget_context: CurrentWidgetRenderContext,
+        ctx: &ViewContext,
+        _current_widget_context: CurrentWidgetContext,
     ) {
         let title = match &self.state {
             PreviewState::Ready(prepared) => prepared.title.as_str(),

@@ -1,7 +1,6 @@
 //! Mode-change actions: entering and leaving insert and select mode.
 
 use keydo_clipboard::yank_into_register;
-use keydo_core::graphemes::next_grapheme_boundary;
 use keydo_core::graphemes::prev_grapheme_boundary;
 use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
@@ -62,19 +61,8 @@ editor_action!(
     "Enter insert mode after the selection.",
     "Modes",
     |editor, ctx| {
-        let selection = {
-            let buffer_guard = editor.document.buffer.read();
-            let slice = buffer_guard.rope.slice(..);
-            editor.document.selection().clone().transform(|range| {
-                // For a bare cursor, "after" means past the grapheme under it.
-                let pos = if range.is_empty() {
-                    next_grapheme_boundary(slice, range.from())
-                } else {
-                    range.to()
-                };
-                Range::point(pos)
-            })
-        };
+        let selection =
+            editor.document.selection().clone().transform(|range| Range::point(range.to()));
         editor.set_selection(selection);
         set_editor_mode(ctx, EditorInsert::ID.into())?;
     }

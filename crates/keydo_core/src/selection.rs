@@ -296,6 +296,28 @@ impl Range {
     //--------------------------------
     // Block-cursor methods.
 
+    /// Widen a zero-width range forward by one grapheme, so it covers the grapheme
+    /// the block cursor is drawn on rather than the gap beside it.
+    ///
+    /// A zero-width range at the end of the buffer stays empty: there is no grapheme
+    /// there, and staying empty is how "past the last grapheme" is spelled.
+    ///
+    /// A mode-level invariant, not a universal one -- an insert-mode caret is
+    /// genuinely zero-width.
+    #[must_use]
+    #[inline]
+    pub fn min_width_1(&self, slice: RopeSlice) -> Self {
+        if self.anchor == self.head {
+            Range {
+                anchor: self.anchor,
+                head: next_grapheme_boundary(slice, self.head),
+                old_visual_position: self.old_visual_position,
+            }
+        } else {
+            *self
+        }
+    }
+
     /// Gets the left-side position of the block cursor.
     #[must_use]
     #[inline]
@@ -606,6 +628,11 @@ impl Selection {
     /// [`Range`]'s contract.
     pub fn ensure_invariants(self, text: RopeSlice) -> Self {
         self.transform(|r| r.grapheme_aligned(text)).normalize()
+    }
+
+    #[must_use]
+    pub fn min_width_1(self, text: RopeSlice) -> Self {
+        self.transform(|range| range.min_width_1(text))
     }
 
     /// Transforms the selection into all of the left-side head positions,
@@ -1243,6 +1270,55 @@ mod test {
         let slice = rope.slice(..);
         let sel = Selection::point(2).ensure_invariants(slice);
         assert_eq!(sel.ranges()[0], Range::point(2));
+    }
+
+    #[test]
+    fn test_min_width_1_widens_only_bare_cursors() {
+        let rope = Rope::from_str("hello");
+        let slice = rope.slice(..);
+
+        assert_eq!(Range::point(2).min_width_1(slice), Range::new(2, 3));
+        assert_eq!(Range::new(1, 4).min_width_1(slice), Range::new(1, 4));
+        assert_eq!(Range::new(4, 1).min_width_1(slice), Range::new(4, 1));
+        assert_eq!(Range::point(5).min_width_1(slice), Range::point(5));
+    }
+
+    #[test]
+    fn test_min_width_1_widens_by_grapheme_not_char() {
+        // "a", then the three code points of a ZWJ emoji cluster, then "b".
+        let rope = Rope::from_str("a\u{1f469}\u{200d}\u{1f4bb}b");
+        let slice = rope.slice(..);
+
+        assert_eq!(
+            Range::point(1).min_width_1(slice),
+            Range::new(1, 4),
+            "the whole cluster is covered, not its first code point"
+        );
+    }
+
+    #[test]
+    fn test_min_width_1_keeps_adjacent_cursors_apart() {
+        // Ranges are exclusive on the right, so `[3,4)` and `[4,5)` share an edge
+        // without overlapping, and `normalize` leaves them apart.
+        let rope = Rope::from_str("hello world");
+        let slice = rope.slice(..);
+        let selection =
+            Selection::point(3).push(Range::point(4)).push(Range::point(10)).min_width_1(slice);
+
+        assert_eq!(
+            selection.ranges(),
+            &[Range::new(3, 4), Range::new(4, 5), Range::new(10, 11)],
+            "every cursor survives widening as its own range"
+        );
+    }
+
+    #[test]
+    fn test_min_width_1_is_idempotent() {
+        let rope = Rope::from_str("hello");
+        let slice = rope.slice(..);
+        let once = Selection::point(0).push(Range::point(5)).min_width_1(slice);
+
+        assert_eq!(once.clone().min_width_1(slice), once);
     }
 
     #[test]

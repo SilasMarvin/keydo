@@ -22,7 +22,7 @@ use std::any::TypeId;
 
 use crate::mode::ModeId;
 use crate::tui::widget::CurrentWidget;
-use crate::tui::widget::CurrentWidgetRenderContext;
+use crate::tui::widget::CurrentWidgetContext;
 use crate::tui::widget::DockedEntry;
 use crate::tui::widget::DockedWidget;
 use crate::tui::widget::FloatingEntry;
@@ -31,7 +31,7 @@ use crate::tui::widget::FocusEntry;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::Renderable;
 use crate::tui::widget::WidgetId;
-use crate::tui::widget::WidgetRenderInfo;
+use crate::tui::widget::WidgetInfo;
 use crate::window::ActiveWidget;
 use crate::window::FocusHandle;
 use crate::window::FocusId;
@@ -74,11 +74,11 @@ impl TakenWidget {
         match self {
             TakenWidget::Docked(_, w) => match &mut w.widget {
                 DockedEntry::Focus(e) => Some(&mut *e.widget),
-                DockedEntry::Render(_) => None,
+                DockedEntry::RenderOnly(_) => None,
             },
             TakenWidget::Floating(_, w) => match &mut w.widget {
                 FloatingEntry::Focus(e) => Some(&mut *e.widget),
-                FloatingEntry::Render(_) => None,
+                FloatingEntry::RenderOnly(_) => None,
             },
             TakenWidget::Main(_, e) => Some(&mut *e.widget),
         }
@@ -102,16 +102,16 @@ impl TakenWidget {
 
     /// The current mode of the widget if it is focusable (`None` for a
     /// render-only widget). Doubles as the render/focus discriminant when
-    /// rebuilding a [`CurrentWidgetRenderContext`].
+    /// rebuilding a [`CurrentWidgetContext`].
     fn current_mode(&self) -> Option<ModeId> {
         match self {
             TakenWidget::Docked(_, w) => match &w.widget {
                 DockedEntry::Focus(e) => Some(e.modes.current()),
-                DockedEntry::Render(_) => None,
+                DockedEntry::RenderOnly(_) => None,
             },
             TakenWidget::Floating(_, w) => match &w.widget {
                 FloatingEntry::Focus(e) => Some(e.modes.current()),
-                FloatingEntry::Render(_) => None,
+                FloatingEntry::RenderOnly(_) => None,
             },
             TakenWidget::Main(_, e) => Some(e.modes.current()),
         }
@@ -138,13 +138,13 @@ impl TakenWidget {
     /// The per-widget render context for this detached widget, built from the
     /// widget itself so it describes whichever slot is out — docked, floating or
     /// main.
-    pub(crate) fn render_context(&self, id: WidgetId) -> CurrentWidgetRenderContext {
+    pub(crate) fn current_widget_context(&self, id: WidgetId) -> CurrentWidgetContext {
         match self.current_mode() {
-            None => CurrentWidgetRenderContext::new(CurrentWidget::Render(WidgetRenderInfo::new(
+            None => CurrentWidgetContext::new(CurrentWidget::RenderOnly(WidgetInfo::new(
                 id,
                 self.widget_type(),
             ))),
-            Some(mode) => CurrentWidgetRenderContext::new(CurrentWidget::Focus(ActiveWidget::new(
+            Some(mode) => CurrentWidgetContext::new(CurrentWidget::Focus(ActiveWidget::new(
                 FocusId::new(id),
                 self.widget_type(),
                 mode,

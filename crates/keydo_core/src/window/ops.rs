@@ -12,10 +12,10 @@ use crate::selection::Selection;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::Floatable;
 use crate::tui::widget::FloatingFocusEntry;
-use crate::tui::widget::FloatingRenderEntry;
+use crate::tui::widget::FloatingRenderOnlyEntry;
 use crate::tui::widget::FocusEntry;
 use crate::tui::widget::Focusable;
-use crate::tui::widget::RenderEntry;
+use crate::tui::widget::RenderOnlyEntry;
 use crate::tui::widget::Renderable;
 use crate::tui::widget::WidgetId;
 use crate::window::ActiveWidget;
@@ -181,7 +181,7 @@ impl<'a> WindowContext<'a> {
 
     // ----- Queued writes -----
 
-    pub fn add_docked_render<T: Renderable>(
+    pub fn add_docked_render_only<T: Renderable>(
         &mut self,
         widget: T,
         position: DockPosition,
@@ -190,8 +190,8 @@ impl<'a> WindowContext<'a> {
     ) -> RenderHandle<T> {
         let widget_id = rand::random();
         let widget_type = TypeId::of::<T>();
-        let entry = RenderEntry { widget: Box::new(widget), widget_type };
-        self.pending.push(WindowOp::AddDockedRender {
+        let entry = RenderOnlyEntry { widget: Box::new(widget), widget_type };
+        self.pending.push(WindowOp::AddDockedRenderOnly {
             widget_id,
             widget: entry,
             position,
@@ -225,15 +225,15 @@ impl<'a> WindowContext<'a> {
         FocusHandle::new(focus_id)
     }
 
-    pub fn add_floating_render<T: Renderable + Floatable>(
+    pub fn add_floating_render_only<T: Renderable + Floatable>(
         &mut self,
         widget: T,
         z_index: u8,
     ) -> RenderHandle<T> {
         let widget_id = rand::random();
         let widget_type = TypeId::of::<T>();
-        let entry = FloatingRenderEntry { widget: Box::new(widget), widget_type };
-        self.pending.push(WindowOp::AddFloatingRender { widget_id, widget: entry, z_index });
+        let entry = FloatingRenderOnlyEntry { widget: Box::new(widget), widget_type };
+        self.pending.push(WindowOp::AddFloatingRenderOnly { widget_id, widget: entry, z_index });
         RenderHandle::new(widget_id)
     }
 

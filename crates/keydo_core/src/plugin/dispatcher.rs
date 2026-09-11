@@ -260,8 +260,8 @@ pub(crate) mod tests {
                 &mut self,
                 _area: ratatui::layout::Rect,
                 _buf: &mut ratatui::buffer::Buffer,
-                _ctx: &widget::RenderContext,
-                _current_widget_context: widget::CurrentWidgetRenderContext,
+                _ctx: &widget::ViewContext,
+                _current_widget_context: widget::CurrentWidgetContext,
             ) {
             }
             fn as_any(&self) -> &dyn std::any::Any {

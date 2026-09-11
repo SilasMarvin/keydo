@@ -86,12 +86,12 @@ pub fn widget_claim<W: Focusable>(
 /// drained by the runtime after the handler returns.
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct WidgetRenderInfo {
+pub struct WidgetInfo {
     pub id: WidgetId,
     pub widget_type: TypeId,
 }
 
-impl WidgetRenderInfo {
+impl WidgetInfo {
     pub fn new(id: WidgetId, widget_type: TypeId) -> Self {
         Self { id, widget_type }
     }
@@ -99,23 +99,22 @@ impl WidgetRenderInfo {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum CurrentWidget {
-    Render(WidgetRenderInfo),
+    RenderOnly(WidgetInfo),
     Focus(ActiveWidget),
 }
 
 impl CurrentWidget {
     fn get_mode(&self) -> Option<ModeId> {
         match &self {
-            CurrentWidget::Render(_) => None,
+            CurrentWidget::RenderOnly(_) => None,
             CurrentWidget::Focus(active_widget) => Some(active_widget.mode),
         }
     }
 }
 
-/// The render-tick environment: everything a render pass needs that is *not* the
-/// live window. Built once per frame by the runner and lent to [`Window::render`],
-/// which pairs it with a `&Window` to form a per-widget [`RenderContext`].
-pub struct RenderEnv<'a> {
+/// Everything a widget may read that is *not* the live window. Paired with a
+/// `&Window` to form a per-widget [`ViewContext`].
+pub struct ViewEnv<'a> {
     pub env: &'a RuntimeEnv,
     pub workspace: WorkspaceSnapshot<'a>,
     /// The frame's pending-key snapshot — runtime input, surfaced to widgets via
@@ -124,16 +123,16 @@ pub struct RenderEnv<'a> {
     pub pending_keys: PendingKeysSnapshot,
 }
 
-/// Read-only context passed to a widget's `render`. A thin per-widget view: the
-/// shared render [`RenderEnv`] plus a live `&Window` with the widget currently
-/// being rendered detached, so the window reads cannot alias it.
-pub struct RenderContext<'a> {
-    frame: &'a RenderEnv<'a>,
+/// The read-only context a widget is handed; [`crate::context::ExecutionContext`]
+/// is the write side. The shared [`ViewEnv`] plus a live `&Window` with the widget
+/// currently in flight detached, so the window reads cannot alias it.
+pub struct ViewContext<'a> {
+    frame: &'a ViewEnv<'a>,
     window: &'a Window,
 }
 
-impl<'a> RenderContext<'a> {
-    pub fn new(frame: &'a RenderEnv<'a>, window: &'a Window) -> Self {
+impl<'a> ViewContext<'a> {
+    pub fn new(frame: &'a ViewEnv<'a>, window: &'a Window) -> Self {
         Self { frame, window }
     }
 
@@ -206,12 +205,12 @@ pub struct FloatingWidget {
     pub z_index: u8,
 }
 
-pub struct RenderEntry {
+pub struct RenderOnlyEntry {
     pub widget: Box<dyn Renderable>,
     pub widget_type: TypeId,
 }
 
-impl RenderEntry {
+impl RenderOnlyEntry {
     pub fn new(widget: Box<dyn Renderable>) -> Self {
         let widget_type = widget.as_any().type_id();
         Self { widget, widget_type }
@@ -306,18 +305,18 @@ impl FocusEntryMut<'_> {
 }
 
 pub enum DockedEntry {
-    Render(RenderEntry),
+    RenderOnly(RenderOnlyEntry),
     Focus(FocusEntry),
 }
 
 pub enum FloatingEntry {
-    Render(FloatingRenderEntry),
+    RenderOnly(FloatingRenderOnlyEntry),
     Focus(FloatingFocusEntry),
 }
 
-impl From<RenderEntry> for DockedEntry {
-    fn from(entry: RenderEntry) -> Self {
-        DockedEntry::Render(entry)
+impl From<RenderOnlyEntry> for DockedEntry {
+    fn from(entry: RenderOnlyEntry) -> Self {
+        DockedEntry::RenderOnly(entry)
     }
 }
 
@@ -327,9 +326,9 @@ impl From<FocusEntry> for DockedEntry {
     }
 }
 
-impl From<FloatingRenderEntry> for FloatingEntry {
-    fn from(entry: FloatingRenderEntry) -> Self {
-        FloatingEntry::Render(entry)
+impl From<FloatingRenderOnlyEntry> for FloatingEntry {
+    fn from(entry: FloatingRenderOnlyEntry) -> Self {
+        FloatingEntry::RenderOnly(entry)
     }
 }
 
@@ -339,12 +338,12 @@ impl From<FloatingFocusEntry> for FloatingEntry {
     }
 }
 
-pub struct FloatingRenderEntry {
+pub struct FloatingRenderOnlyEntry {
     pub widget: Box<dyn Floatable>,
     pub widget_type: TypeId,
 }
 
-impl FloatingRenderEntry {
+impl FloatingRenderOnlyEntry {
     pub fn new(widget: Box<dyn Floatable>) -> Self {
         let widget_type = widget.as_any().type_id();
         Self { widget, widget_type }
@@ -367,28 +366,28 @@ impl FloatingFocusEntry {
 impl DockedEntry {
     pub fn widget_type_id(&self) -> TypeId {
         match self {
-            DockedEntry::Render(entry) => entry.widget_type,
+            DockedEntry::RenderOnly(entry) => entry.widget_type,
             DockedEntry::Focus(entry) => entry.widget_type,
         }
     }
 
     pub fn as_any(&self) -> &dyn Any {
         match self {
-            DockedEntry::Render(entry) => entry.widget.as_any(),
+            DockedEntry::RenderOnly(entry) => entry.widget.as_any(),
             DockedEntry::Focus(entry) => entry.widget.as_any(),
         }
     }
 
     pub fn as_any_mut(&mut self) -> &mut dyn Any {
         match self {
-            DockedEntry::Render(entry) => entry.widget.as_any_mut(),
+            DockedEntry::RenderOnly(entry) => entry.widget.as_any_mut(),
             DockedEntry::Focus(entry) => entry.widget.as_any_mut(),
         }
     }
 
     pub fn as_render_mut(&mut self) -> Option<&mut dyn Renderable> {
         match self {
-            DockedEntry::Render(entry) => Some(&mut *entry.widget),
+            DockedEntry::RenderOnly(entry) => Some(&mut *entry.widget),
             DockedEntry::Focus(_) => None,
         }
     }
@@ -397,7 +396,7 @@ impl DockedEntry {
     /// are `Renderable` too, via trait upcast).
     pub fn as_renderable_mut(&mut self) -> &mut dyn Renderable {
         match self {
-            DockedEntry::Render(entry) => &mut *entry.widget,
+            DockedEntry::RenderOnly(entry) => &mut *entry.widget,
             DockedEntry::Focus(entry) => &mut *entry.widget,
         }
     }
@@ -405,7 +404,7 @@ impl DockedEntry {
     /// The widget as `&dyn Renderable`, regardless of variant.
     pub fn as_renderable(&self) -> &dyn Renderable {
         match self {
-            DockedEntry::Render(entry) => &*entry.widget,
+            DockedEntry::RenderOnly(entry) => &*entry.widget,
             DockedEntry::Focus(entry) => &*entry.widget,
         }
     }
@@ -414,21 +413,21 @@ impl DockedEntry {
     pub fn as_focusable(&self) -> Option<&dyn Focusable> {
         match self {
             DockedEntry::Focus(entry) => Some(&*entry.widget),
-            DockedEntry::Render(_) => None,
+            DockedEntry::RenderOnly(_) => None,
         }
     }
 
     pub fn as_focus_mut(&mut self) -> Option<FocusEntryMut<'_>> {
         match self {
             DockedEntry::Focus(entry) => Some(FocusEntryMut::Standard(entry)),
-            DockedEntry::Render(_) => None,
+            DockedEntry::RenderOnly(_) => None,
         }
     }
 
     pub fn as_focus(&self) -> Option<FocusEntryRef<'_>> {
         match self {
             DockedEntry::Focus(entry) => Some(FocusEntryRef::Standard(entry)),
-            DockedEntry::Render(_) => None,
+            DockedEntry::RenderOnly(_) => None,
         }
     }
 }
@@ -436,28 +435,28 @@ impl DockedEntry {
 impl FloatingEntry {
     pub fn widget_type_id(&self) -> TypeId {
         match self {
-            FloatingEntry::Render(entry) => entry.widget_type,
+            FloatingEntry::RenderOnly(entry) => entry.widget_type,
             FloatingEntry::Focus(entry) => entry.widget_type,
         }
     }
 
     pub fn as_any(&self) -> &dyn Any {
         match self {
-            FloatingEntry::Render(entry) => entry.widget.as_any(),
+            FloatingEntry::RenderOnly(entry) => entry.widget.as_any(),
             FloatingEntry::Focus(entry) => entry.widget.as_any(),
         }
     }
 
     pub fn as_any_mut(&mut self) -> &mut dyn Any {
         match self {
-            FloatingEntry::Render(entry) => entry.widget.as_any_mut(),
+            FloatingEntry::RenderOnly(entry) => entry.widget.as_any_mut(),
             FloatingEntry::Focus(entry) => entry.widget.as_any_mut(),
         }
     }
 
     pub fn as_render_mut(&mut self) -> Option<&mut dyn Renderable> {
         match self {
-            FloatingEntry::Render(entry) => Some(&mut *entry.widget),
+            FloatingEntry::RenderOnly(entry) => Some(&mut *entry.widget),
             FloatingEntry::Focus(_) => None,
         }
     }
@@ -465,7 +464,7 @@ impl FloatingEntry {
     /// The widget as `&mut dyn Renderable`, regardless of variant.
     pub fn as_renderable_mut(&mut self) -> &mut dyn Renderable {
         match self {
-            FloatingEntry::Render(entry) => &mut *entry.widget,
+            FloatingEntry::RenderOnly(entry) => &mut *entry.widget,
             FloatingEntry::Focus(entry) => &mut *entry.widget,
         }
     }
@@ -473,7 +472,7 @@ impl FloatingEntry {
     /// The widget as `&dyn Renderable`, regardless of variant.
     pub fn as_renderable(&self) -> &dyn Renderable {
         match self {
-            FloatingEntry::Render(entry) => &*entry.widget,
+            FloatingEntry::RenderOnly(entry) => &*entry.widget,
             FloatingEntry::Focus(entry) => &*entry.widget,
         }
     }
@@ -482,38 +481,38 @@ impl FloatingEntry {
     pub fn as_focusable(&self) -> Option<&dyn Focusable> {
         match self {
             FloatingEntry::Focus(entry) => Some(&*entry.widget),
-            FloatingEntry::Render(_) => None,
+            FloatingEntry::RenderOnly(_) => None,
         }
     }
 
     pub fn as_focus_mut(&mut self) -> Option<FocusEntryMut<'_>> {
         match self {
             FloatingEntry::Focus(entry) => Some(FocusEntryMut::Floating(entry)),
-            FloatingEntry::Render(_) => None,
+            FloatingEntry::RenderOnly(_) => None,
         }
     }
 
     pub fn as_focus(&self) -> Option<FocusEntryRef<'_>> {
         match self {
             FloatingEntry::Focus(entry) => Some(FocusEntryRef::Floating(entry)),
-            FloatingEntry::Render(_) => None,
+            FloatingEntry::RenderOnly(_) => None,
         }
     }
 
     pub fn floating_area(&self, full: Rect) -> Rect {
         match self {
-            FloatingEntry::Render(entry) => entry.widget.floating_area(full),
+            FloatingEntry::RenderOnly(entry) => entry.widget.floating_area(full),
             FloatingEntry::Focus(entry) => entry.widget.floating_area(full),
         }
     }
 }
 
 #[derive(Clone, Debug)]
-pub struct CurrentWidgetRenderContext {
+pub struct CurrentWidgetContext {
     pub widget: CurrentWidget,
 }
 
-impl CurrentWidgetRenderContext {
+impl CurrentWidgetContext {
     pub fn new(widget: CurrentWidget) -> Self {
         Self { widget }
     }
@@ -524,9 +523,23 @@ pub trait Renderable: Any + Send + Sync + 'static {
         &mut self,
         area: Rect,
         buf: &mut Buffer,
-        render_context: &RenderContext,
-        current_widget_context: CurrentWidgetRenderContext,
+        view_context: &ViewContext,
+        current_widget_context: CurrentWidgetContext,
     );
+
+    /// Bring derived state back into agreement with its sources.
+    ///
+    /// Gets no payload: a settle asks "am I well-formed now", never "what just
+    /// happened". Must be idempotent, and must not reach outside `self`.
+    ///
+    /// Runs more often than `render`, so gate anything expensive.
+    fn settle(
+        &mut self,
+        _view_context: &ViewContext,
+        _current_widget_context: CurrentWidgetContext,
+    ) {
+    }
+
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }
@@ -536,7 +549,7 @@ pub trait Focusable: Renderable {
 
     fn on_blur(&mut self) {}
 
-    fn cursor(&self, _area: Rect, _ctx: &RenderContext) -> Option<Cursor> {
+    fn cursor(&self, _area: Rect, _ctx: &ViewContext) -> Option<Cursor> {
         None
     }
 

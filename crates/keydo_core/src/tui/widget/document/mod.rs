@@ -20,9 +20,9 @@ use crate::selection::Range;
 use crate::selection::Selection;
 use crate::syntax::Highlighter;
 use crate::theme::Theme;
-use crate::tui::widget::CurrentWidgetRenderContext;
-use crate::tui::widget::RenderContext;
+use crate::tui::widget::CurrentWidgetContext;
 use crate::tui::widget::Renderable;
+use crate::tui::widget::ViewContext;
 use crate::tui::widget::cursor::CursorStyle;
 use crate::tui::widget::document::decoration::DecorationContext;
 use crate::tui::widget::document::decoration::LoweredDecorations;
@@ -169,7 +169,7 @@ impl Document {
     /// built from it (its reservation borrows the owned `virt` Vec).
     fn frame_decorations(
         &self,
-        render_ctx: &RenderContext,
+        render_ctx: &ViewContext,
         buffer: &crate::buffer::core::Buffer,
         height: u16,
     ) -> LoweredDecorations {
@@ -207,7 +207,7 @@ impl Document {
     pub fn cursor_position(
         &self,
         area: Rect,
-        render_ctx: &RenderContext,
+        render_ctx: &ViewContext,
     ) -> Option<ratatui::layout::Position> {
         if area.width == 0 || area.height == 0 {
             return None;
@@ -258,10 +258,9 @@ impl Document {
         &mut self,
         area: Rect,
         buf: &mut TuiBuffer,
-        render_ctx: &RenderContext,
+        render_ctx: &ViewContext,
         cursor_style: Option<CursorStyle>,
     ) {
-        self.clamp_selection();
         let config = render_ctx.config();
         let theme = render_ctx.runtime().theme();
         let loader = render_ctx.runtime().syntax_loader();
@@ -383,7 +382,7 @@ impl Document {
         lowered: &LoweredDecorations,
         theme: &Theme,
         syntax_highlighter: Option<Highlighter<'_>>,
-        render_ctx: &RenderContext,
+        render_ctx: &ViewContext,
         gutter_ctx: GutterContext<'_>,
         gutter_width: u16,
         cursor_style: Option<CursorStyle>,
@@ -574,7 +573,7 @@ impl Document {
 #[allow(clippy::too_many_arguments)]
 fn render_gutter_line(
     text_renderer: &mut TextRenderer<'_>,
-    render_ctx: &RenderContext,
+    render_ctx: &ViewContext,
     gutter_ctx: &GutterContext<'_>,
     selection_cursor: &mut SelectionCursor,
     has_cursor: bool,
@@ -799,10 +798,18 @@ impl Renderable for Document {
         &mut self,
         area: Rect,
         buf: &mut TuiBuffer,
-        ctx: &RenderContext,
-        _current_widget_context: CurrentWidgetRenderContext,
+        ctx: &ViewContext,
+        _current_widget_context: CurrentWidgetContext,
     ) {
         self.render_with_context(area, buf, ctx, None);
+    }
+
+    fn settle(
+        &mut self,
+        _view_context: &ViewContext,
+        _current_widget_context: CurrentWidgetContext,
+    ) {
+        self.clamp_selection();
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

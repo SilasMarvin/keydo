@@ -1548,6 +1548,7 @@ dependencies = [
  "keydo_clipboard",
  "keydo_core",
  "keydo_core_actions",
+ "ropey",
  "serde",
 ]
 

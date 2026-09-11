@@ -25,10 +25,10 @@ use keydo_core::plugin::deps::ratatui::widgets::StatefulWidget;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::term::InputResult;
 use keydo_core::term::TerminalInput;
-use keydo_core::tui::widget::CurrentWidgetRenderContext;
+use keydo_core::tui::widget::CurrentWidgetContext;
 use keydo_core::tui::widget::Focusable;
-use keydo_core::tui::widget::RenderContext;
 use keydo_core::tui::widget::Renderable;
+use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::input_line::InputLine;
@@ -427,8 +427,8 @@ impl<T: PickerItem, M: PickerMatcher<T>> Renderable for PickerWidget<M, T> {
         &mut self,
         area: Rect,
         buf: &mut Buffer,
-        ctx: &RenderContext,
-        current_widget_context: CurrentWidgetRenderContext,
+        ctx: &ViewContext,
+        current_widget_context: CurrentWidgetContext,
     ) {
         self.matcher.tick(0);
         let snapshot = self.matcher.snapshot();
@@ -459,6 +459,12 @@ impl<T: PickerItem, M: PickerMatcher<T>> Renderable for PickerWidget<M, T> {
             && let Some(preview_widget) = &mut self.config.preview
         {
             preview_widget.render(preview_area, buf, ctx, current_widget_context);
+        }
+    }
+
+    fn settle(&mut self, view_context: &ViewContext, current_widget_context: CurrentWidgetContext) {
+        if let Some(preview_widget) = &mut self.config.preview {
+            preview_widget.settle(view_context, current_widget_context);
         }
     }
 
@@ -500,8 +506,8 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         config: &PickerConfig<T>,
         area: Rect,
         buf: &mut Buffer,
-        ctx: &RenderContext,
-        current_widget_context: CurrentWidgetRenderContext,
+        ctx: &ViewContext,
+        current_widget_context: CurrentWidgetContext,
     ) {
         let layout = Layout::default()
             .direction(Direction::Vertical)
@@ -553,7 +559,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
 }
 
 impl<T: PickerItem, M: PickerMatcher<T>> Focusable for PickerWidget<M, T> {
-    fn cursor(&self, area: Rect, ctx: &RenderContext) -> Option<Cursor> {
+    fn cursor(&self, area: Rect, ctx: &ViewContext) -> Option<Cursor> {
         let has_preview = self.config.preview.is_some();
         let input_area = Self::input_area(area, has_preview);
         self.input.cursor(input_area, ctx)

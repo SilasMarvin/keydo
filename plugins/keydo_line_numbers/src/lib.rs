@@ -2,7 +2,7 @@ use keydo_core::mode::ModeId;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::deps::ratatui::text::Span;
-use keydo_core::tui::widget::RenderContext;
+use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::gutter::GutterContext;
 use keydo_core::tui::widget::document::gutter::GutterItem;
 use keydo_core::tui::widget::document::gutter::GutterLineContext;
@@ -97,7 +97,7 @@ impl GutterRenderer for LineNumberGutter {
 
     fn on_line(
         &mut self,
-        render_ctx: &RenderContext,
+        render_ctx: &ViewContext,
         gutter_ctx: &GutterContext<'_>,
         line_ctx: &GutterLineContext,
         items: &mut Vec<GutterItem>,

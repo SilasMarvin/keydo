@@ -1,4 +1,5 @@
 use std::any::TypeId;
+use std::iter;
 use std::sync::Arc;
 
 use ahash::AHashMap;
@@ -13,6 +14,7 @@ use ratatui::layout::Position;
 use ratatui::layout::Rect;
 use ratatui::widgets::Clear;
 use ratatui::widgets::Widget;
+use smallvec::SmallVec;
 use snafu::Location;
 use snafu::ResultExt;
 use snafu::Snafu;
@@ -48,8 +50,8 @@ use crate::tui::widget::FocusEntry;
 use crate::tui::widget::FocusEntryMut;
 use crate::tui::widget::FocusEntryRef;
 use crate::tui::widget::Focusable;
-use crate::tui::widget::RenderContext;
-use crate::tui::widget::RenderEnv;
+use crate::tui::widget::ViewContext;
+use crate::tui::widget::ViewEnv;
 use crate::tui::widget::WidgetId;
 use crate::tui::widget::editor::Editor;
 use crate::window::CursorRenderInfo;
@@ -507,10 +509,10 @@ impl Window {
         let mut error: Option<WindowCommandError> = None;
         for op in ops {
             match op {
-                WindowOp::AddDockedRender { widget_id, widget, position, size, priority } => {
+                WindowOp::AddDockedRenderOnly { widget_id, widget, position, size, priority } => {
                     self.add_docked_widget_with_id(
                         widget_id,
-                        DockedEntry::Render(widget),
+                        DockedEntry::RenderOnly(widget),
                         position,
                         size,
                         priority,
@@ -525,7 +527,7 @@ impl Window {
                         priority,
                     );
                 }
-                WindowOp::AddFloatingRender { widget_id, widget, z_index } => {
+                WindowOp::AddFloatingRenderOnly { widget_id, widget, z_index } => {
                     self.add_floating_widget_with_id(widget_id, widget.into(), z_index);
                 }
                 WindowOp::AddFloatingFocus { focus_id, widget, z_index } => {
@@ -774,6 +776,24 @@ impl Window {
 
     pub fn get_focus_entry<'a>(&'a self, focus_id: FocusId) -> Option<FocusEntryRef<'a>> {
         self.focus_entry_ref_by_widget_id(focus_id.widget_id())
+    }
+
+    /// Settle every widget, not just the focused one -- work reaches widgets that
+    /// aren't. Each is detached for its own call so it can read the rest of the
+    /// window without aliasing itself.
+    pub fn settle_widgets(&mut self, env: &ViewEnv<'_>) {
+        let widget_ids: SmallVec<[WidgetId; 4]> = iter::once(self.main_widget.0.widget_id())
+            .chain(self.docked_widgets.keys().copied())
+            .chain(self.floating_widgets.keys().copied())
+            .collect();
+
+        for widget_id in widget_ids {
+            let _ = self.with_detached(widget_id, |taken, window| {
+                let current = taken.current_widget_context(widget_id);
+                let ctx = ViewContext::new(env, window);
+                taken.as_renderable_mut().settle(&ctx, current);
+            });
+        }
     }
 
     pub fn main_focus_id(&self) -> FocusId {
@@ -1058,7 +1078,7 @@ impl Window {
 
     pub fn render(
         &mut self,
-        env: &RenderEnv,
+        env: &ViewEnv,
         buffer: &mut ratatui::buffer::Buffer,
         area: Rect,
     ) -> Option<CursorRenderInfo> {
@@ -1105,7 +1125,7 @@ impl Window {
         }
 
         // Render pass: `render_widget` detaches each widget so a `&Window` (with
-        // it absent) can back its `RenderContext` without aliasing its `&mut`.
+        // it absent) can back its `ViewContext` without aliasing its `&mut`.
         for (id, rect) in render_queue {
             self.render_widget(id, rect, env, buffer);
         }
@@ -1135,7 +1155,7 @@ impl Window {
 
         // Nothing is detached here (all restored above), so window reads resolve
         // live.
-        let ctx = RenderContext::new(env, &*self);
+        let ctx = ViewContext::new(env, &*self);
         self.compute_cursor(&ctx)
     }
 
@@ -1146,12 +1166,12 @@ impl Window {
         &mut self,
         id: WidgetId,
         rect: Rect,
-        env: &RenderEnv,
+        env: &ViewEnv,
         buffer: &mut ratatui::buffer::Buffer,
     ) {
         let rendered = self.with_detached(id, |taken, window| {
-            let current = taken.render_context(id);
-            let ctx = RenderContext::new(env, window);
+            let current = taken.current_widget_context(id);
+            let ctx = ViewContext::new(env, window);
             taken.as_renderable_mut().render(rect, buffer, &ctx, current);
         });
         if rendered.is_none() {
@@ -1161,7 +1181,7 @@ impl Window {
         self.widget_rects.insert(id, rect);
     }
 
-    pub fn compute_cursor(&self, ctx: &RenderContext) -> Option<CursorRenderInfo> {
+    pub fn compute_cursor(&self, ctx: &ViewContext) -> Option<CursorRenderInfo> {
         let focused_id = self.focus_current();
         let rect = self.widget_rects.get(&focused_id.widget_id())?;
 
@@ -1222,10 +1242,10 @@ mod tests {
     use crate::server::ServerSnapshot;
     use crate::term::InputResult;
     use crate::term::TerminalEvent;
-    use crate::tui::widget::CurrentWidgetRenderContext;
-    use crate::tui::widget::RenderContext;
-    use crate::tui::widget::RenderEntry;
+    use crate::tui::widget::CurrentWidgetContext;
+    use crate::tui::widget::RenderOnlyEntry;
     use crate::tui::widget::Renderable;
+    use crate::tui::widget::ViewContext;
     use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
     use crate::tui::widget::document::gutter::GlobalGutterRegistry;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
@@ -1242,8 +1262,8 @@ mod tests {
             &mut self,
             _area: Rect,
             _buf: &mut Buffer,
-            _ctx: &RenderContext,
-            _current_widget_context: CurrentWidgetRenderContext,
+            _ctx: &ViewContext,
+            _current_widget_context: CurrentWidgetContext,
         ) {
         }
 
@@ -1286,8 +1306,8 @@ mod tests {
             &mut self,
             _area: Rect,
             _buf: &mut Buffer,
-            _ctx: &RenderContext,
-            _current_widget_context: CurrentWidgetRenderContext,
+            _ctx: &ViewContext,
+            _current_widget_context: CurrentWidgetContext,
         ) {
         }
 
@@ -1334,6 +1354,7 @@ mod tests {
     #[derive(Default)]
     struct Counter {
         hits: u32,
+        settles: u32,
     }
 
     impl Renderable for Counter {
@@ -1341,9 +1362,16 @@ mod tests {
             &mut self,
             _area: Rect,
             _buf: &mut Buffer,
-            _ctx: &RenderContext,
-            _current_widget_context: CurrentWidgetRenderContext,
+            _ctx: &ViewContext,
+            _current_widget_context: CurrentWidgetContext,
         ) {
+        }
+        fn settle(
+            &mut self,
+            _view_context: &ViewContext,
+            _current_widget_context: CurrentWidgetContext,
+        ) {
+            self.settles += 1;
         }
         fn as_any(&self) -> &dyn std::any::Any {
             self
@@ -1351,6 +1379,92 @@ mod tests {
         fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
             self
         }
+    }
+
+    fn settle_once(window: &mut Window) {
+        let roots = ahash::AHashMap::default();
+        let env = ViewEnv {
+            env: test_env(),
+            workspace: WorkspaceSnapshot::new(PathBuf::new(), &roots),
+            pending_keys: crate::keymap::PendingKeysSnapshot::default(),
+        };
+        window.settle_widgets(&env);
+    }
+
+    #[test]
+    fn settle_reaches_render_only_widgets_every_pass() {
+        let mut window = make_window();
+        let docked_id: WidgetId = 4243;
+        window.add_docked_widget_with_id(
+            docked_id,
+            DockedEntry::RenderOnly(RenderOnlyEntry::new(Box::new(Counter::default()))),
+            DockPosition::Bottom,
+            1,
+            50,
+        );
+
+        settle_once(&mut window);
+        settle_once(&mut window);
+
+        assert_eq!(
+            window.widget_any_mut(docked_id).unwrap().downcast_ref::<Counter>().unwrap().settles,
+            2,
+            "render-only widgets settle too, on every pass"
+        );
+    }
+
+    fn window_with_editor_main(text: &str) -> Window {
+        let buffer = crate::buffer::core::Buffer::from_rope_with_source(
+            crate::buffer::core::BufferSource::Memory { name: "settle-test".into() },
+            ropey::Rope::from_str(text),
+            None,
+        );
+        let editor = Editor::new(
+            Arc::new(RwLock::new(buffer)),
+            crate::tui::widget::editor::movement::EditorMovementFactory::create(
+                &NoopEditorMovementFactory,
+            ),
+        );
+        Window::new(
+            100,
+            40,
+            FocusEntry::new(Box::new(editor), OTHER_WIDGET_MODE_ID.into()),
+            Arc::new(NoopDispatchSink),
+            None,
+            None,
+        )
+    }
+
+    #[test]
+    fn settling_a_window_reaches_a_document_owned_by_a_widget() {
+        // The document is not in the store -- the editor holds it -- so it only
+        // settles because the editor forwards.
+        let mut window = window_with_editor_main("abc");
+        let main_id = window.main_widget_id();
+
+        window
+            .widget_any_mut(main_id)
+            .unwrap()
+            .downcast_mut::<Editor>()
+            .unwrap()
+            .document
+            .set_selection(crate::selection::Selection::single(10, 12));
+
+        settle_once(&mut window);
+
+        let selection = window
+            .widget_any_mut(main_id)
+            .unwrap()
+            .downcast_ref::<Editor>()
+            .unwrap()
+            .document
+            .selection()
+            .clone();
+        assert_eq!(
+            (selection.primary().anchor, selection.primary().head),
+            (3, 3),
+            "a selection past the end of the rope is clamped by settling, not by rendering"
+        );
     }
 
     #[test]
@@ -1361,7 +1475,7 @@ mod tests {
         let docked_id: WidgetId = 4242;
         window.add_docked_widget_with_id(
             docked_id,
-            DockedEntry::Render(RenderEntry::new(Box::new(Counter::default()))),
+            DockedEntry::RenderOnly(RenderOnlyEntry::new(Box::new(Counter::default()))),
             DockPosition::Bottom,
             1,
             50,
@@ -1531,7 +1645,7 @@ mod tests {
         let render_id: WidgetId = 4444;
         window.add_docked_widget_with_id(
             render_id,
-            DockedEntry::Render(RenderEntry::new(Box::new(Widget2))),
+            DockedEntry::RenderOnly(RenderOnlyEntry::new(Box::new(Widget2))),
             DockPosition::Bottom,
             1,
             50,
@@ -1617,8 +1731,8 @@ mod tests {
             &mut self,
             _area: Rect,
             _buf: &mut Buffer,
-            _ctx: &RenderContext,
-            _current_widget_context: CurrentWidgetRenderContext,
+            _ctx: &ViewContext,
+            _current_widget_context: CurrentWidgetContext,
         ) {
         }
 
@@ -1637,7 +1751,7 @@ mod tests {
             _input: &TerminalInput,
             ctx: &mut dyn ExecutionContext,
         ) -> InputResult {
-            ctx.window().add_docked_render(Counter::default(), DockPosition::Bottom, 1, 50);
+            ctx.window().add_docked_render_only(Counter::default(), DockPosition::Bottom, 1, 50);
             InputResult::Handled
         }
     }

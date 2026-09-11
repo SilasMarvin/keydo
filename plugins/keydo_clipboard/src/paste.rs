@@ -23,7 +23,6 @@ use crate::ClipboardTarget;
 use crate::YankRegister;
 use crate::provider;
 use crate::provider::ClipboardError;
-use crate::yank::cursor_range;
 
 /// Where pasted text lands relative to each selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -307,10 +306,7 @@ fn replaced_range(
     placement: PastePlacement,
 ) -> (usize, usize) {
     match placement {
-        PastePlacement::Replace => {
-            let covered = cursor_range(slice, range);
-            (covered.from(), covered.to())
-        }
+        PastePlacement::Replace => (range.from(), range.to()),
         PastePlacement::Before if linewise => {
             let start = slice.line_to_char(range.line_range(slice).0);
             (start, start)
@@ -323,10 +319,7 @@ fn replaced_range(
             let start = slice.line_to_char(below);
             (start, start)
         }
-        PastePlacement::After => {
-            let end = cursor_range(slice, range).to();
-            (end, end)
-        }
+        PastePlacement::After => (range.to(), range.to()),
     }
 }
 
@@ -418,13 +411,24 @@ mod test {
 
     #[test]
     fn a_bare_cursor_covers_the_grapheme_under_it() {
-        // The block cursor is drawn over a character; pasting after it means after that
-        // character, and replacing means replacing it.
-        let cursor = Selection::point(1);
+        // A bare cursor arrives already covering its grapheme, so pasting after it goes
+        // after that character and replacing overwrites it.
+        let cursor = Selection::single(1, 2);
 
         assert_eq!(paste_into("abc", cursor.clone(), &["X"], PastePlacement::After), "abXc");
         assert_eq!(paste_into("abc", cursor.clone(), &["X"], PastePlacement::Before), "aXbc");
         assert_eq!(paste_into("abc", cursor, &["X"], PastePlacement::Replace), "aXc");
+    }
+
+    #[test]
+    fn an_empty_range_pastes_around_the_position_and_replaces_nothing() {
+        // At the end of the buffer the range stays empty. Pasting still inserts;
+        // replacing has nothing to overwrite.
+        let eof = Selection::point(3);
+
+        assert_eq!(paste_into("abc", eof.clone(), &["X"], PastePlacement::After), "abcX");
+        assert_eq!(paste_into("abc", eof.clone(), &["X"], PastePlacement::Before), "abcX");
+        assert_eq!(paste_into("abc", eof, &["X"], PastePlacement::Replace), "abcX");
     }
 
     #[test]

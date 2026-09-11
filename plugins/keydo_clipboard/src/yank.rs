@@ -3,14 +3,11 @@ use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::ExecutionContext;
-use keydo_core::graphemes::next_grapheme_boundary;
 use keydo_core::line_ending::NATIVE_LINE_ENDING;
 use keydo_core::register_widget_action_in;
-use keydo_core::selection::Range;
 use keydo_core::server::ServerAction;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::editor::Editor;
-use ropey::RopeSlice;
 
 use crate::ClipboardCache;
 use crate::ClipboardTarget;
@@ -141,26 +138,11 @@ pub fn write_to_system_clipboard<T: ToString>(
 }
 
 /// The text under each selection range.
+///
+/// A bare cursor already covers its grapheme, so this reads the range as given.
 fn selection_values(editor: &Editor) -> Vec<String> {
     let buffer = editor.document.buffer.read();
     let slice = buffer.rope.slice(..);
 
-    editor
-        .document
-        .selection()
-        .iter()
-        .map(|range| cursor_range(slice, range).fragment(slice).into_owned())
-        .collect()
-}
-
-/// What the block cursor covers: the selection, or the grapheme it sits on when there is none.
-///
-/// The same rule the editor deletes by, so a bare cursor yanks and replaces exactly the character
-/// drawn under it.
-pub(crate) fn cursor_range(slice: RopeSlice, range: &Range) -> Range {
-    if range.is_empty() {
-        Range::new(range.from(), next_grapheme_boundary(slice, range.from()))
-    } else {
-        *range
-    }
+    editor.document.selection().iter().map(|range| range.fragment(slice).into_owned()).collect()
 }

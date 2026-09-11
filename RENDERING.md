@@ -10,9 +10,9 @@ The main render path is in `crates/keydo_core/src/tui/widget/document/mod.rs` an
 Rendering in keydo is widget-driven. Every widget implements `Renderable` and receives:
 - `area: Rect` (the allocated region),
 - `buf: ratatui::buffer::Buffer` (the draw target),
-- `ctx: RenderContext` (config/theme/runtime access, plus live reads of the *other* widgets in
+- `ctx: ViewContext` (config/theme/runtime access, plus live reads of the *other* widgets in
   the window — see 0.1),
-- `current_widget_context: CurrentWidgetRenderContext` (this widget's own id, type, and mode).
+- `current_widget_context: CurrentWidgetContext` (this widget's own id, type, and mode).
 
 The last two are a pair: a widget cannot look itself up through `ctx`, so its own identity is
 handed to it directly. Section 0.1 explains why.
@@ -28,7 +28,7 @@ overall terminal frame and should never rely on global coordinates or side effec
 
 ### 0.1) Reading other widgets: the detach invariant
 
-A widget renders through `&mut self`, but `RenderContext::window()` hands it a `WindowView` backed
+A widget renders through `&mut self`, but `ViewContext::window()` hands it a `WindowView` backed
 by a live `&Window`. Those two borrows would alias, so for the duration of its own `render` (or its
 own event/input handler) the widget is **detached**: lifted out of its store slot, leaving `None`
 behind. The `&Window` therefore cannot reach it, and the two borrows are disjoint.
@@ -40,7 +40,7 @@ What a widget author can rely on:
 - Every *other* widget in the window is readable: `read_focus` / `read_render` by handle,
   `iter_focus` / `iter_render` by type, `main_ref` for the window's primary surface.
 - Reading **yourself** returns `None` — you already hold your own `&mut`. This is not an error and
-  is logged only at debug level. Your own id/type/mode arrive via `CurrentWidgetRenderContext`.
+  is logged only at debug level. Your own id/type/mode arrive via `CurrentWidgetContext`.
 - Identity reads (`focused_widget`, `main_widget`) stay correct even when they name the widget that
   is currently detached. Nothing downstream carries a "who is detached" token.
 
@@ -225,7 +225,7 @@ same pull-registry shape as gutters (section 6).
 - Trait: `DecorationProvider`, with `enabled` as a cheap early-out and `decorate` doing
   the work.
 - Registry: `GlobalDecorationRegistry`, threaded as an `Arc` and reached from a render
-  context via `RenderContext::decorations()`. Plugins register with
+  context via `ViewContext::decorations()`. Plugins register with
   `PluginRegistrar::register_decoration`.
 
 A provider reads `DecorationContext` — rope, selection, mode, resolved language and
@@ -269,7 +269,7 @@ Key points:
   reduces the text viewport accordingly.
 - For each visual line (including virtual lines inserted by annotations), the document
   renderer calls each gutter renderer’s `on_line` callback if `enabled` is true.
-- Each `on_line` receives `RenderContext`, `GutterContext` (rope slice, view state, areas),
+- Each `on_line` receives `ViewContext`, `GutterContext` (rope slice, view state, areas),
   and `GutterLineContext` (doc/visual line, virtual/soft-wrap flags, selection/cursor info).
 - Renderers push `GutterItem` values (ordered `Span<'static>`), which are sorted and
   rendered left-to-right into the gutter area.
