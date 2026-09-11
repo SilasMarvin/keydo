@@ -208,7 +208,7 @@ fn build_editor() -> Result<Keydo, Error> {
             let buffer = buffer_arc.read();
             let name = match &buffer.source {
                 BufferSource::File { path, .. } => {
-                    path.clone().into_string().ok().context("Invalid path")?
+                    path.to_str().context("Invalid path")?.to_string()
                 }
                 BufferSource::Memory { .. } => return Ok(()),
             };
