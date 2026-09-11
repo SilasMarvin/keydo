@@ -630,7 +630,6 @@ impl Selection {
         self.transform(|r| r.grapheme_aligned(text)).normalize()
     }
 
-    /// Widen every zero-width range by one grapheme. See [`Range::min_width_1`].
     #[must_use]
     pub fn min_width_1(self, text: RopeSlice) -> Self {
         self.transform(|range| range.min_width_1(text))
@@ -1299,9 +1298,8 @@ mod test {
 
     #[test]
     fn test_min_width_1_keeps_adjacent_cursors_apart() {
-        // Widening a multi-cursor selection must not let `normalize` merge it. Ranges
-        // are exclusive on the right, so `[3,4)` and `[4,5)` share an edge without
-        // overlapping.
+        // Ranges are exclusive on the right, so `[3,4)` and `[4,5)` share an edge
+        // without overlapping, and `normalize` leaves them apart.
         let rope = Rope::from_str("hello world");
         let slice = rope.slice(..);
         let selection =

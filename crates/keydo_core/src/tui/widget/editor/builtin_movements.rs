@@ -552,9 +552,9 @@ impl Editor {
 
     /// Replace characters starting at the cursor with copies of `ch`.
     ///
-    /// A count spans that many graphemes forward from the start of each range.
-    /// Without one the range is replaced as it stands, which in a block-cursor mode
-    /// is already the grapheme under the cursor.
+    /// A count spans that many graphemes from the start of each range. Without one the
+    /// range is replaced as it stands -- in a block-cursor mode, the grapheme under the
+    /// cursor.
     pub fn replace_with_char(&mut self, ch: char, count: u16, runtime: &GlobalRuntime) {
         let spans = count.max(1) as usize;
         let edit = {
@@ -1341,7 +1341,6 @@ mod test {
 
     #[test]
     fn test_change_case_point_range_is_noop() {
-        // change_case replaces what it is given and never extends.
         let mut ed = editor("hello", 20, 10);
         ed.set_selection(Selection::point(2));
         ed.change_case(crate::movement::case::CaseTransform::Toggle, test_runtime());

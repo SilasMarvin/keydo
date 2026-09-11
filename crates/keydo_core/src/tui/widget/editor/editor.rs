@@ -432,8 +432,6 @@ mod tests {
         Editor::new(Arc::new(RwLock::new(buffer)), NoopEditorMovementFactory.create())
     }
 
-    /// A movement provider with helix's rule: one mode draws a block cursor and
-    /// widens bare cursors, the other leaves them as points.
     struct BlockCursorMovement;
 
     const BLOCK_MODE: &str = "test.block";
@@ -604,8 +602,6 @@ mod tests {
 
     #[test]
     fn normalizing_a_multi_cursor_selection_keeps_every_cursor_through_a_delete() {
-        // Widen, delete, widen again: cursors one grapheme apart must not merge, and
-        // none may be dropped.
         use crate::selection::Range;
 
         let mut editor = block_cursor_editor_with("abcdef");

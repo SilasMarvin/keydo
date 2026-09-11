@@ -476,8 +476,7 @@ mod test {
 
     #[test]
     fn insert_mode_leaves_the_caret_a_point() {
-        // The bar cursor sits between graphemes, and `TextState`-style editing depends
-        // on inserting at a zero-width position rather than replacing a range.
+        // Insert-mode editing inserts at a position rather than replacing a range.
         assert_eq!(
             normalized("hello", Selection::point(1), EditorInsert::ID).primary(),
             Range::point(1),
