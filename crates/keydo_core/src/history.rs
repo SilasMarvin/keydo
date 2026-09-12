@@ -192,14 +192,17 @@ impl History {
     }
 
     /// Record what applying this revision's inversion destroyed, for a later redo to replay.
+    #[inline]
     pub(crate) fn set_redo_salvage(&mut self, revision: RevisionId, salvage: Vec<SalvageEntry>) {
         self.revisions[revision.0].mark_salvage.redo = salvage;
     }
 
+    #[inline]
     pub(crate) fn undo_salvage(&self, revision: RevisionId) -> &[SalvageEntry] {
         &self.revisions[revision.0].mark_salvage.undo
     }
 
+    #[inline]
     pub(crate) fn redo_salvage(&self, revision: RevisionId) -> &[SalvageEntry] {
         &self.revisions[revision.0].mark_salvage.redo
     }
