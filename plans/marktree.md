@@ -271,8 +271,8 @@ impl<P> MarkTree<P> {
     pub fn clear(&mut self);
 
     // ---- splice ----
-    /// Map every mark through `changes`, then normalize. O(log n + k), k = marks
-    /// inside changed regions. Appends salvage entries for `undo_restore` marks.
+    /// Map every mark through `changes`, then normalize. Appends salvage entries for
+    /// `undo_restore` marks.
     pub(crate) fn apply(&mut self, changes: &ChangeSet, salvage: &mut Vec<SalvageEntry>);
 
     // ---- queries ----
@@ -598,13 +598,38 @@ proves its shape — these are named with an evolution path rather than built sp
 | op | complexity |
 |---|---|
 | `insert` / `remove` / `relocate` | O(log n) |
-| `extend` / `replace_all` (sorted) | O(m + log n) |
-| `apply` (splice) | O(log n + k) |
+| `extend` | O(m log n) — m separate descents |
+| `replace_all` | O(m log m) — the sort dominates the bulk build |
+| `apply` (splice) | O(log n + k·\|ops\|) — see below |
 | `overlapping` / `at` | O(log n + out) |
 | `get` / `payload` | O(1) payload, O(log n) position |
 | `next_from` / `prev_from` | O(log n) |
 
 ---
+
+### Known gaps
+
+Two costs the splice pays that the table above makes explicit, both deliberate and both
+cheap to remove when a profile says so.
+
+**Mapping re-walks the changeset per endpoint.** Each touched mark calls `ChangeSet::map_pos`
+twice, and each call is a full `update_positions` walk — so `k·|ops|`, not `k`.
+`update_positions` exists to map a *sorted batch* in `O(N+M)`; using it that way means
+collecting `touched` in sorted order and feeding starts and ends as two passes. Worth doing
+before a namespace holds tens of thousands of marks; not worth entangling with the
+correctness work that established the mapping.
+
+**The oracle test is one layer, not two.** `splice_agrees_with_mapping_every_mark_directly`
+compares the tree's output against `map_range`, which is what `apply` calls — so it is a real
+check of the shift walk and the touched set, and no check at all of normalization. The two
+hand-written normalization cases in `mark/mod.rs` cover that instead. Restoring the second
+layer means mapping endpoints through `update_positions` directly and asserting the
+normalization rules independently.
+
+Also unenforced: interior nodes with a single child are never collapsed (only the root is),
+so depth tracks the tree's historical maximum rather than its current size; and every query
+materializes a `Vec` behind its `impl Iterator` signature, which the per-frame render path
+will eventually notice.
 
 ## Testing
 
