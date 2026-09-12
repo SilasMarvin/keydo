@@ -15,7 +15,20 @@ use crate::transaction::ChangeSet;
 
 const CAPACITY: usize = 16;
 
-type NodeIdx = usize;
+/// Leaves and internal nodes live in separate arenas so that "a parent is always internal"
+/// and "the id index names a leaf" are facts the compiler checks, not comments. A match on
+/// [`NodeRef`] then appears only where the kind is genuinely unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LeafIdx(usize);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct InternalIdx(usize);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NodeRef {
+    Leaf(LeafIdx),
+    Internal(InternalIdx),
+}
 
 /// A position in some node's own coordinate space.
 type Pos = i64;
@@ -78,7 +91,7 @@ impl Placed {
 
 #[derive(Debug, Clone, Copy)]
 struct Child {
-    node: NodeIdx,
+    node: NodeRef,
     /// Pending shift for this entire subtree.
     shift: Pos,
     /// Subtree bounds, already expressed in the *parent's* coordinate.
@@ -87,9 +100,15 @@ struct Child {
 }
 
 #[derive(Debug)]
-enum Node {
-    Leaf { entries: Vec<Entry>, parent: Option<NodeIdx> },
-    Internal { children: Vec<Child>, parent: Option<NodeIdx> },
+struct Leaf {
+    entries: Vec<Entry>,
+    parent: Option<InternalIdx>,
+}
+
+#[derive(Debug)]
+struct Internal {
+    children: Vec<Child>,
+    parent: Option<InternalIdx>,
 }
 
 /// Marks for one namespace, plus their payloads.
@@ -97,10 +116,12 @@ enum Node {
 pub struct MarkTree<P> {
     /// Options [`Self::insert`] applies, declared by the owning namespace.
     defaults: MarkOptions,
-    nodes: Vec<Node>,
-    free: Vec<NodeIdx>,
-    root: NodeIdx,
-    leaf_of: AHashMap<MarkId, NodeIdx>,
+    leaves: Vec<Leaf>,
+    internals: Vec<Internal>,
+    free_leaves: Vec<LeafIdx>,
+    free_internals: Vec<InternalIdx>,
+    root: NodeRef,
+    leaf_of: AHashMap<MarkId, LeafIdx>,
     payloads: AHashMap<MarkId, P>,
     len: usize,
 }
@@ -109,9 +130,11 @@ impl<P> MarkTree<P> {
     pub(crate) fn new(defaults: MarkOptions) -> Self {
         Self {
             defaults,
-            nodes: vec![Node::Leaf { entries: Vec::new(), parent: None }],
-            free: Vec::new(),
-            root: 0,
+            leaves: vec![Leaf { entries: Vec::new(), parent: None }],
+            internals: Vec::new(),
+            free_leaves: Vec::new(),
+            free_internals: Vec::new(),
+            root: NodeRef::Leaf(LeafIdx(0)),
             leaf_of: AHashMap::new(),
             payloads: AHashMap::new(),
             len: 0,
@@ -159,7 +182,7 @@ impl<P> MarkTree<P> {
         }
     }
 
-    /// Drop every mark and bulk-load a new set. `marks` must be sorted by start.
+    /// Drop every mark and bulk-load a new set, in any order.
     pub fn replace_all(&mut self, marks: impl IntoIterator<Item = (Range, P)>) {
         let defaults = self.defaults;
         self.replace_all_with(marks.into_iter().map(|(range, payload)| (range, defaults, payload)));
@@ -173,10 +196,7 @@ impl<P> MarkTree<P> {
         }
         let ids = MarkId::reserve(incoming.len() as u64);
         let mut built = Vec::with_capacity(incoming.len());
-        let mut last_start = 0;
         for (id, (range, opts, payload)) in ids.zip(incoming) {
-            debug_assert!(range.start >= last_start, "bulk load requires marks sorted by start");
-            last_start = range.start;
             self.payloads.insert(id, payload);
             built.push(Entry {
                 id,
@@ -187,6 +207,7 @@ impl<P> MarkTree<P> {
                 generation: 0,
             });
         }
+        built.sort_unstable_by_key(|entry| (entry.start, entry.id));
         self.len = built.len();
         self.bulk_build(built);
     }
@@ -219,10 +240,12 @@ impl<P> MarkTree<P> {
     }
 
     pub fn clear(&mut self) {
-        self.nodes.clear();
-        self.nodes.push(Node::Leaf { entries: Vec::new(), parent: None });
-        self.free.clear();
-        self.root = 0;
+        self.leaves.clear();
+        self.leaves.push(Leaf { entries: Vec::new(), parent: None });
+        self.internals.clear();
+        self.free_leaves.clear();
+        self.free_internals.clear();
+        self.root = NodeRef::Leaf(LeafIdx(0));
         self.leaf_of.clear();
         self.payloads.clear();
         self.len = 0;
@@ -379,29 +402,33 @@ impl<P> MarkTree<P> {
 
     // ----- Tree internals -----
 
-    fn parent_of(&self, node: NodeIdx) -> Option<NodeIdx> {
-        match &self.nodes[node] {
-            Node::Leaf { parent, .. } | Node::Internal { parent, .. } => *parent,
+    fn parent_of(&self, node: NodeRef) -> Option<InternalIdx> {
+        match node {
+            NodeRef::Leaf(leaf) => self.leaves[leaf.0].parent,
+            NodeRef::Internal(internal) => self.internals[internal.0].parent,
         }
     }
 
-    fn set_parent(&mut self, node: NodeIdx, value: Option<NodeIdx>) {
-        match &mut self.nodes[node] {
-            Node::Leaf { parent, .. } | Node::Internal { parent, .. } => *parent = value,
+    fn set_parent(&mut self, node: NodeRef, value: Option<InternalIdx>) {
+        match node {
+            NodeRef::Leaf(leaf) => self.leaves[leaf.0].parent = value,
+            NodeRef::Internal(internal) => self.internals[internal.0].parent = value,
         }
     }
 
-    fn child_index(&self, parent: NodeIdx, child: NodeIdx) -> usize {
-        let Node::Internal { children, .. } = &self.nodes[parent] else {
-            unreachable!("a parent is always internal")
-        };
-        children.iter().position(|c| c.node == child).expect("child is linked to its parent")
+    fn child_index(&self, parent: InternalIdx, child: NodeRef) -> usize {
+        self.internals[parent.0]
+            .children
+            .iter()
+            .position(|c| c.node == child)
+            .expect("a child is linked to its parent")
     }
 
     /// Bounds in the node's own coordinate. `None` when the subtree holds no marks.
-    fn bounds(&self, node: NodeIdx) -> Option<(Pos, Pos)> {
-        match &self.nodes[node] {
-            Node::Leaf { entries, .. } => {
+    fn bounds(&self, node: NodeRef) -> Option<(Pos, Pos)> {
+        match node {
+            NodeRef::Leaf(leaf) => {
+                let entries = &self.leaves[leaf.0].entries;
                 let first = entries.first()?;
                 let mut min = first.start;
                 let mut max = first.end;
@@ -411,7 +438,8 @@ impl<P> MarkTree<P> {
                 }
                 Some((min, max))
             }
-            Node::Internal { children, .. } => {
+            NodeRef::Internal(internal) => {
+                let children = &self.internals[internal.0].children;
                 let first = children.first()?;
                 let mut min = first.min_start;
                 let mut max = first.max_end;
@@ -425,23 +453,26 @@ impl<P> MarkTree<P> {
     }
 
     /// Accumulated shift from the root down to `node`, so stored + acc is absolute.
-    fn acc_of(&self, node: NodeIdx) -> Pos {
+    fn acc_of(&self, node: NodeRef) -> Pos {
         let mut acc = 0;
         let mut cur = node;
         while let Some(parent) = self.parent_of(cur) {
             let idx = self.child_index(parent, cur);
-            let Node::Internal { children, .. } = &self.nodes[parent] else { unreachable!() };
-            acc += children[idx].shift;
-            cur = parent;
+            acc += self.internals[parent.0].children[idx].shift;
+            cur = NodeRef::Internal(parent);
         }
         acc
     }
 
-    fn descend(&self, pos: usize) -> (NodeIdx, Pos) {
+    fn descend(&self, pos: usize) -> (LeafIdx, Pos) {
         let mut node = self.root;
         let mut acc = 0;
         loop {
-            let Node::Internal { children, .. } = &self.nodes[node] else { return (node, acc) };
+            let internal = match node {
+                NodeRef::Leaf(leaf) => return (leaf, acc),
+                NodeRef::Internal(internal) => internal,
+            };
+            let children = &self.internals[internal.0].children;
             let mut idx = 0;
             for (i, child) in children.iter().enumerate() {
                 if child.min_start + acc <= pos as Pos {
@@ -458,103 +489,98 @@ impl<P> MarkTree<P> {
     fn attach(&mut self, placed: Placed) {
         let (leaf, acc) = self.descend(placed.range.start);
         let local = placed.local(acc);
-        let Node::Leaf { entries, .. } = &mut self.nodes[leaf] else { unreachable!() };
+        let entries = &mut self.leaves[leaf.0].entries;
         let at = entries
             .binary_search_by(|probe| (probe.start, probe.id).cmp(&(local.start, local.id)))
             .unwrap_or_else(|slot| slot);
         entries.insert(at, local);
         self.leaf_of.insert(placed.id, leaf);
-        self.refresh_from(leaf);
-        self.split_if_needed(leaf);
+        self.refresh_from(NodeRef::Leaf(leaf));
+        self.split_leaf_if_needed(leaf);
     }
 
     /// Remove a mark from the tree, keeping its payload.
     fn detach(&mut self, id: MarkId) -> Option<Placed> {
         let leaf = self.leaf_of.remove(&id)?;
-        let acc = self.acc_of(leaf);
-        let Node::Leaf { entries, .. } = &mut self.nodes[leaf] else { unreachable!() };
+        let acc = self.acc_of(NodeRef::Leaf(leaf));
+        let entries = &mut self.leaves[leaf.0].entries;
         let at = entries
             .iter()
             .position(|entry| entry.id == id)
             .expect("the id index names the leaf holding the mark");
         let local = entries.remove(at);
         let emptied = entries.is_empty();
-        if emptied && self.parent_of(leaf).is_some() {
-            self.detach_node(leaf);
+        if emptied && self.leaves[leaf.0].parent.is_some() {
+            self.detach_node(NodeRef::Leaf(leaf));
         } else {
-            self.refresh_from(leaf);
+            self.refresh_from(NodeRef::Leaf(leaf));
         }
         Some(local.place(acc))
     }
 
     fn lookup(&self, id: MarkId) -> Option<Placed> {
         let leaf = *self.leaf_of.get(&id)?;
-        let acc = self.acc_of(leaf);
-        let Node::Leaf { entries, .. } = &self.nodes[leaf] else { unreachable!() };
-        let entry = entries.iter().find(|entry| entry.id == id)?;
+        let acc = self.acc_of(NodeRef::Leaf(leaf));
+        let entry = self.leaves[leaf.0].entries.iter().find(|entry| entry.id == id)?;
         Some(entry.place(acc))
     }
 
-    fn refresh_from(&mut self, node: NodeIdx) {
+    fn refresh_from(&mut self, node: NodeRef) {
         let mut cur = node;
         while let Some(parent) = self.parent_of(cur) {
             let Some((min, max)) = self.bounds(cur) else { break };
             let idx = self.child_index(parent, cur);
-            let Node::Internal { children, .. } = &mut self.nodes[parent] else { unreachable!() };
-            let shift = children[idx].shift;
-            children[idx].min_start = min + shift;
-            children[idx].max_end = max + shift;
-            cur = parent;
+            let child = &mut self.internals[parent.0].children[idx];
+            child.min_start = min + child.shift;
+            child.max_end = max + child.shift;
+            cur = NodeRef::Internal(parent);
         }
     }
 
-    fn detach_node(&mut self, node: NodeIdx) {
+    fn detach_node(&mut self, node: NodeRef) {
         let Some(parent) = self.parent_of(node) else { return };
         let idx = self.child_index(parent, node);
-        let Node::Internal { children, .. } = &mut self.nodes[parent] else { unreachable!() };
-        children.remove(idx);
-        let remaining = children.len();
-        self.free.push(node);
+        self.internals[parent.0].children.remove(idx);
+        let remaining = self.internals[parent.0].children.len();
+        self.release(node);
 
         if remaining == 0 {
-            match self.parent_of(parent) {
-                Some(_) => self.detach_node(parent),
+            match self.internals[parent.0].parent {
+                Some(_) => self.detach_node(NodeRef::Internal(parent)),
                 None => {
                     // The whole tree emptied; start over from a single empty leaf.
-                    self.free.push(parent);
-                    let leaf = self.alloc(Node::Leaf { entries: Vec::new(), parent: None });
-                    self.root = leaf;
+                    self.free_internals.push(parent);
+                    self.root = NodeRef::Leaf(self.alloc_leaf(Vec::new(), None));
                 }
             }
             return;
         }
-        if remaining == 1 && parent == self.root {
+        if remaining == 1 && self.root == NodeRef::Internal(parent) {
             // Collapse a root that no longer branches, so repeated deletion cannot leave a
             // tall spine of single-child nodes.
-            let Node::Internal { children, .. } = &self.nodes[parent] else { unreachable!() };
-            let only = children[0];
+            let only = self.internals[parent.0].children[0];
             if only.shift != 0 {
                 self.push_shift(only.node, only.shift);
             }
             self.root = only.node;
             self.set_parent(only.node, None);
-            self.free.push(parent);
+            self.free_internals.push(parent);
             return;
         }
-        self.refresh_from(parent);
+        self.refresh_from(NodeRef::Internal(parent));
     }
 
     /// Fold a pending shift into a node's own stored coordinates.
-    fn push_shift(&mut self, node: NodeIdx, delta: Pos) {
-        match &mut self.nodes[node] {
-            Node::Leaf { entries, .. } => {
-                for entry in entries {
+    fn push_shift(&mut self, node: NodeRef, delta: Pos) {
+        match node {
+            NodeRef::Leaf(leaf) => {
+                for entry in &mut self.leaves[leaf.0].entries {
                     entry.start += delta;
                     entry.end += delta;
                 }
             }
-            Node::Internal { children, .. } => {
-                for child in children {
+            NodeRef::Internal(internal) => {
+                for child in &mut self.internals[internal.0].children {
                     child.shift += delta;
                     child.min_start += delta;
                     child.max_end += delta;
@@ -563,65 +589,86 @@ impl<P> MarkTree<P> {
         }
     }
 
-    fn alloc(&mut self, node: Node) -> NodeIdx {
-        match self.free.pop() {
+    fn alloc_leaf(&mut self, entries: Vec<Entry>, parent: Option<InternalIdx>) -> LeafIdx {
+        let leaf = Leaf { entries, parent };
+        match self.free_leaves.pop() {
             Some(idx) => {
-                self.nodes[idx] = node;
+                self.leaves[idx.0] = leaf;
                 idx
             }
             None => {
-                self.nodes.push(node);
-                self.nodes.len() - 1
+                self.leaves.push(leaf);
+                LeafIdx(self.leaves.len() - 1)
             }
         }
     }
 
-    fn split_if_needed(&mut self, node: NodeIdx) {
-        let over = match &self.nodes[node] {
-            Node::Leaf { entries, .. } => entries.len() > CAPACITY,
-            Node::Internal { children, .. } => children.len() > CAPACITY,
-        };
-        if !over {
+    fn alloc_internal(&mut self, children: Vec<Child>, parent: Option<InternalIdx>) -> InternalIdx {
+        let internal = Internal { children, parent };
+        match self.free_internals.pop() {
+            Some(idx) => {
+                self.internals[idx.0] = internal;
+                idx
+            }
+            None => {
+                self.internals.push(internal);
+                InternalIdx(self.internals.len() - 1)
+            }
+        }
+    }
+
+    fn release(&mut self, node: NodeRef) {
+        match node {
+            NodeRef::Leaf(leaf) => self.free_leaves.push(leaf),
+            NodeRef::Internal(internal) => self.free_internals.push(internal),
+        }
+    }
+
+    fn split_leaf_if_needed(&mut self, leaf: LeafIdx) {
+        if self.leaves[leaf.0].entries.len() <= CAPACITY {
             return;
         }
+        let parent = self.leaves[leaf.0].parent;
+        let entries = &mut self.leaves[leaf.0].entries;
+        let upper = entries.split_off(entries.len() / 2);
+        let sibling = self.alloc_leaf(upper, parent);
 
-        let parent = self.parent_of(node);
-        let sibling = match &mut self.nodes[node] {
-            Node::Leaf { entries, .. } => {
-                let upper = entries.split_off(entries.len() / 2);
-                Node::Leaf { entries: upper, parent }
-            }
-            Node::Internal { children, .. } => {
-                let upper = children.split_off(children.len() / 2);
-                Node::Internal { children: upper, parent }
-            }
-        };
-        let sibling = self.alloc(sibling);
-
-        match &self.nodes[sibling] {
-            Node::Leaf { entries, .. } => {
-                let ids: Vec<MarkId> = entries.iter().map(|entry| entry.id).collect();
-                for id in ids {
-                    self.leaf_of.insert(id, sibling);
-                }
-            }
-            Node::Internal { children, .. } => {
-                let moved: Vec<NodeIdx> = children.iter().map(|child| child.node).collect();
-                for child in moved {
-                    self.set_parent(child, Some(sibling));
-                }
-            }
+        let moved: Vec<MarkId> =
+            self.leaves[sibling.0].entries.iter().map(|entry| entry.id).collect();
+        for id in moved {
+            self.leaf_of.insert(id, sibling);
         }
 
+        self.link_sibling(NodeRef::Leaf(leaf), NodeRef::Leaf(sibling), parent);
+    }
+
+    fn split_internal_if_needed(&mut self, internal: InternalIdx) {
+        if self.internals[internal.0].children.len() <= CAPACITY {
+            return;
+        }
+        let parent = self.internals[internal.0].parent;
+        let children = &mut self.internals[internal.0].children;
+        let upper = children.split_off(children.len() / 2);
+        let sibling = self.alloc_internal(upper, parent);
+
+        let moved: Vec<NodeRef> =
+            self.internals[sibling.0].children.iter().map(|child| child.node).collect();
+        for child in moved {
+            self.set_parent(child, Some(sibling));
+        }
+
+        self.link_sibling(NodeRef::Internal(internal), NodeRef::Internal(sibling), parent);
+    }
+
+    /// Put a freshly split half beside its original, growing a new root if there was none.
+    fn link_sibling(&mut self, node: NodeRef, sibling: NodeRef, parent: Option<InternalIdx>) {
         let (node_min, node_max) = self.bounds(node).expect("a split half is never empty");
         let (sib_min, sib_max) = self.bounds(sibling).expect("a split half is never empty");
 
         match parent {
             Some(parent) => {
                 let idx = self.child_index(parent, node);
-                let Node::Internal { children, .. } = &mut self.nodes[parent] else {
-                    unreachable!()
-                };
+                let children = &mut self.internals[parent.0].children;
                 // Both halves keep the coordinate space the original child had, so they
                 // share its shift.
                 let shift = children[idx].shift;
@@ -636,20 +683,20 @@ impl<P> MarkTree<P> {
                         max_end: sib_max + shift,
                     },
                 );
-                self.refresh_from(parent);
-                self.split_if_needed(parent);
+                self.refresh_from(NodeRef::Internal(parent));
+                self.split_internal_if_needed(parent);
             }
             None => {
-                let root = self.alloc(Node::Internal {
-                    children: vec![
+                let root = self.alloc_internal(
+                    vec![
                         Child { node, shift: 0, min_start: node_min, max_end: node_max },
                         Child { node: sibling, shift: 0, min_start: sib_min, max_end: sib_max },
                     ],
-                    parent: None,
-                });
+                    None,
+                );
                 self.set_parent(node, Some(root));
                 self.set_parent(sibling, Some(root));
-                self.root = root;
+                self.root = NodeRef::Internal(root);
             }
         }
     }
@@ -657,11 +704,10 @@ impl<P> MarkTree<P> {
     /// Shift every mark whose start is strictly after `pos`.
     ///
     /// Marks straddling `pos` must already be detached; this moves whole marks only.
-    fn shift_after(&mut self, node: NodeIdx, acc: Pos, pos: usize, delta: Pos) {
-        let children = match &self.nodes[node] {
-            Node::Leaf { .. } => {
-                let Node::Leaf { entries, .. } = &mut self.nodes[node] else { unreachable!() };
-                for entry in entries.iter_mut() {
+    fn shift_after(&mut self, node: NodeRef, acc: Pos, pos: usize, delta: Pos) {
+        let internal = match node {
+            NodeRef::Leaf(leaf) => {
+                for entry in &mut self.leaves[leaf.0].entries {
                     if entry.start + acc > pos as Pos {
                         entry.start += delta;
                         entry.end += delta;
@@ -669,13 +715,13 @@ impl<P> MarkTree<P> {
                 }
                 return;
             }
-            Node::Internal { children, .. } => children.clone(),
+            NodeRef::Internal(internal) => internal,
         };
 
         // Children partition marks by start, so only the last child starting at or before
         // `pos` can hold marks on both sides of it; everything after shifts wholesale.
         let mut straddling = None;
-        for (i, child) in children.iter().enumerate() {
+        for (i, child) in self.internals[internal.0].children.iter().enumerate() {
             if child.min_start + acc <= pos as Pos {
                 straddling = Some(i);
             } else {
@@ -684,20 +730,19 @@ impl<P> MarkTree<P> {
         }
 
         let first_whole = straddling.map_or(0, |i| i + 1);
-        let Node::Internal { children, .. } = &mut self.nodes[node] else { unreachable!() };
-        for child in children.iter_mut().skip(first_whole) {
+        for child in self.internals[internal.0].children.iter_mut().skip(first_whole) {
             child.shift += delta;
             child.min_start += delta;
             child.max_end += delta;
         }
 
         if let Some(idx) = straddling {
-            let child = children[idx];
+            let child = self.internals[internal.0].children[idx];
             self.shift_after(child.node, acc + child.shift, pos, delta);
             if let Some((min, max)) = self.bounds(child.node) {
-                let Node::Internal { children, .. } = &mut self.nodes[node] else { unreachable!() };
-                children[idx].min_start = min + child.shift;
-                children[idx].max_end = max + child.shift;
+                let slot = &mut self.internals[internal.0].children[idx];
+                slot.min_start = min + child.shift;
+                slot.max_end = max + child.shift;
             }
         }
     }
@@ -709,17 +754,17 @@ impl<P> MarkTree<P> {
         out
     }
 
-    fn collect_into(&self, node: NodeIdx, acc: Pos, lo: Pos, hi: Pos, out: &mut Vec<Placed>) {
-        match &self.nodes[node] {
-            Node::Leaf { entries, .. } => {
-                for entry in entries {
+    fn collect_into(&self, node: NodeRef, acc: Pos, lo: Pos, hi: Pos, out: &mut Vec<Placed>) {
+        match node {
+            NodeRef::Leaf(leaf) => {
+                for entry in &self.leaves[leaf.0].entries {
                     if entry.end + acc >= lo && entry.start + acc <= hi {
                         out.push(entry.place(acc));
                     }
                 }
             }
-            Node::Internal { children, .. } => {
-                for child in children {
+            NodeRef::Internal(internal) => {
+                for child in &self.internals[internal.0].children {
                     if child.min_start + acc > hi {
                         break;
                     }
@@ -754,23 +799,24 @@ impl<P> MarkTree<P> {
         out
     }
 
-    fn collect_all_into(&self, node: NodeIdx, acc: Pos, out: &mut Vec<Placed>) {
-        match &self.nodes[node] {
-            Node::Leaf { entries, .. } => {
-                out.extend(entries.iter().map(|entry| entry.place(acc)));
+    fn collect_all_into(&self, node: NodeRef, acc: Pos, out: &mut Vec<Placed>) {
+        match node {
+            NodeRef::Leaf(leaf) => {
+                out.extend(self.leaves[leaf.0].entries.iter().map(|entry| entry.place(acc)));
             }
-            Node::Internal { children, .. } => {
-                for child in children {
+            NodeRef::Internal(internal) => {
+                for child in &self.internals[internal.0].children {
                     self.collect_all_into(child.node, acc + child.shift, out);
                 }
             }
         }
     }
 
-    fn step(&self, node: NodeIdx, acc: Pos, pos: usize, forward: bool) -> Option<Mark> {
-        match &self.nodes[node] {
-            Node::Leaf { entries, .. } => {
-                let mut matching = entries
+    fn step(&self, node: NodeRef, acc: Pos, pos: usize, forward: bool) -> Option<Mark> {
+        match node {
+            NodeRef::Leaf(leaf) => {
+                let mut matching = self.leaves[leaf.0]
+                    .entries
                     .iter()
                     .filter(|entry| {
                         let start = entry.start + acc;
@@ -780,7 +826,8 @@ impl<P> MarkTree<P> {
                 if forward { matching.next() } else { matching.next_back() }
                     .map(|placed| placed.mark())
             }
-            Node::Internal { children, .. } => {
+            NodeRef::Internal(internal) => {
+                let children = &self.internals[internal.0].children;
                 // Children before the one covering `pos` hold only smaller starts, and those
                 // after it only larger, so the search starts there and fans out one way.
                 let mut covering = 0;
@@ -808,22 +855,23 @@ impl<P> MarkTree<P> {
     }
 
     fn bulk_build(&mut self, entries: Vec<Entry>) {
-        self.nodes.clear();
-        self.free.clear();
+        self.leaves.clear();
+        self.internals.clear();
+        self.free_leaves.clear();
+        self.free_internals.clear();
         self.leaf_of.clear();
 
         let per_leaf = CAPACITY * 3 / 4;
-        let mut level: Vec<NodeIdx> = Vec::new();
+        let mut level: Vec<NodeRef> = Vec::new();
         for chunk in entries.chunks(per_leaf) {
-            let leaf = self.alloc(Node::Leaf { entries: chunk.to_vec(), parent: None });
+            let leaf = self.alloc_leaf(chunk.to_vec(), None);
             for entry in chunk {
                 self.leaf_of.insert(entry.id, leaf);
             }
-            level.push(leaf);
+            level.push(NodeRef::Leaf(leaf));
         }
         if level.is_empty() {
-            self.nodes.push(Node::Leaf { entries: Vec::new(), parent: None });
-            self.root = 0;
+            self.root = NodeRef::Leaf(self.alloc_leaf(Vec::new(), None));
             return;
         }
 
@@ -837,11 +885,11 @@ impl<P> MarkTree<P> {
                         Child { node, shift: 0, min_start: min, max_end: max }
                     })
                     .collect();
-                let parent = self.alloc(Node::Internal { children, parent: None });
+                let parent = self.alloc_internal(children, None);
                 for &node in chunk {
                     self.set_parent(node, Some(parent));
                 }
-                parents.push(parent);
+                parents.push(NodeRef::Internal(parent));
             }
             level = parents;
         }
@@ -858,20 +906,27 @@ impl<P> MarkTree<P> {
         assert_eq!(self.payloads.len(), self.len, "payload table disagrees with the tree");
         assert!(self.parent_of(self.root).is_none(), "the root has a parent");
 
-        let mut free = self.free.clone();
-        free.sort_unstable();
-        let distinct = free.len();
-        free.dedup();
-        assert_eq!(free.len(), distinct, "the free list holds a duplicate index");
+        let mut free_leaves: Vec<usize> = self.free_leaves.iter().map(|idx| idx.0).collect();
+        free_leaves.sort_unstable();
+        let distinct = free_leaves.len();
+        free_leaves.dedup();
+        assert_eq!(free_leaves.len(), distinct, "the leaf free list holds a duplicate index");
+
+        let mut free_internals: Vec<usize> = self.free_internals.iter().map(|idx| idx.0).collect();
+        free_internals.sort_unstable();
+        let distinct = free_internals.len();
+        free_internals.dedup();
+        assert_eq!(
+            free_internals.len(),
+            distinct,
+            "the internal free list holds a duplicate index"
+        );
 
         for placed in self.collect_all() {
             assert!(placed.range.start <= placed.range.end, "mark {:?} is inverted", placed.id);
             let leaf = self.leaf_of.get(&placed.id).expect("every mark is in the id index");
-            let Node::Leaf { entries, .. } = &self.nodes[*leaf] else {
-                panic!("the id index points at an internal node")
-            };
             assert!(
-                entries.iter().any(|entry| entry.id == placed.id),
+                self.leaves[leaf.0].entries.iter().any(|entry| entry.id == placed.id),
                 "the id index points at the wrong leaf for {:?}",
                 placed.id
             );
@@ -880,10 +935,13 @@ impl<P> MarkTree<P> {
 
     /// Greatest mark start in the subtree, in the node's own coordinate.
     #[cfg(test)]
-    fn max_start(&self, node: NodeIdx) -> Option<Pos> {
-        match &self.nodes[node] {
-            Node::Leaf { entries, .. } => entries.iter().map(|entry| entry.start).max(),
-            Node::Internal { children, .. } => children
+    fn max_start(&self, node: NodeRef) -> Option<Pos> {
+        match node {
+            NodeRef::Leaf(leaf) => {
+                self.leaves[leaf.0].entries.iter().map(|entry| entry.start).max()
+            }
+            NodeRef::Internal(internal) => self.internals[internal.0]
+                .children
                 .iter()
                 .filter_map(|child| Some(self.max_start(child.node)? + child.shift))
                 .max(),
@@ -891,9 +949,10 @@ impl<P> MarkTree<P> {
     }
 
     #[cfg(test)]
-    fn check_node(&self, node: NodeIdx, seen: &mut usize) {
-        match &self.nodes[node] {
-            Node::Leaf { entries, .. } => {
+    fn check_node(&self, node: NodeRef, seen: &mut usize) {
+        match node {
+            NodeRef::Leaf(leaf) => {
+                let entries = &self.leaves[leaf.0].entries;
                 *seen += entries.len();
                 assert!(entries.len() <= CAPACITY, "a leaf is over capacity");
                 for pair in entries.windows(2) {
@@ -903,12 +962,13 @@ impl<P> MarkTree<P> {
                     );
                 }
             }
-            Node::Internal { children, .. } => {
+            NodeRef::Internal(internal) => {
+                let children = &self.internals[internal.0].children;
                 assert!(!children.is_empty(), "an internal node was left with no children");
                 for child in children {
                     assert_eq!(
                         self.parent_of(child.node),
-                        Some(node),
+                        Some(internal),
                         "a child does not point back at its parent"
                     );
                     let (min, max) = self.bounds(child.node).expect("a linked node is never empty");

@@ -81,20 +81,17 @@ impl MarkStore {
     /// The namespace's tree, created on first use.
     pub fn get_mut<N: MarkNamespace>(&mut self) -> &mut MarkTree<N::Payload> {
         let key = TypeId::of::<N>();
-        if !self.namespaces.contains_key(&key) {
-            let id = self.allocate_namespace();
-            self.namespaces.insert(
-                key,
-                Namespace {
-                    id,
-                    name: N::NAME,
-                    tree: Box::new(MarkTree::<N::Payload>::new(N::defaults())),
-                },
-            );
-        }
+        let id = match self.namespaces.get(&key) {
+            Some(namespace) => namespace.id,
+            None => self.allocate_namespace(),
+        };
         self.namespaces
-            .get_mut(&key)
-            .expect("just inserted")
+            .entry(key)
+            .or_insert_with(|| Namespace {
+                id,
+                name: N::NAME,
+                tree: Box::new(MarkTree::<N::Payload>::new(N::defaults())),
+            })
             .tree
             .as_any_mut()
             .downcast_mut::<MarkTree<N::Payload>>()
