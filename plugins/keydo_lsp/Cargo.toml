@@ -1,14 +1,17 @@
 [package]
-name = "keydo_lsp_client"
+name = "keydo_lsp"
 edition = "2024"
 version = "0.0.1"
 
 [dependencies]
-lsp-types = "0.97"
+keydo_core = { path = "../../crates/keydo_core" }
+keydo_loader = { path = "../../crates/keydo_loader" }
+
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
 snafu = "0.8.9"
 tokio = { version = "1.48", features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+toml = "0.9.8"
 tracing = "0.1"
 
 [dev-dependencies]

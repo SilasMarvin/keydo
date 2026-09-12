@@ -67,10 +67,6 @@ impl Message {
         Self::Notification { method: method.into(), params }
     }
 
-    pub fn ok(id: RequestId, result: Value) -> Self {
-        Self::Response { id, result: Ok(result) }
-    }
-
     pub fn err(id: RequestId, error: ResponseError) -> Self {
         Self::Response { id, result: Err(error) }
     }
@@ -171,7 +167,7 @@ mod tests {
         let cases = [
             Message::request(1, "textDocument/hover", json!({"a": 1})),
             Message::notification("textDocument/didChange", json!({"b": 2})),
-            Message::ok(RequestId::Number(1), json!({"contents": "hi"})),
+            Message::Response { id: RequestId::Number(1), result: Ok(json!({"contents": "hi"})) },
             Message::err(
                 RequestId::Number(2),
                 ResponseError { code: -32601, message: "method not found".into(), data: None },
@@ -188,13 +184,19 @@ mod tests {
         // as a failed request.
         let decoded: Message =
             serde_json::from_str(r#"{"jsonrpc":"2.0","id":7,"result":null}"#).expect("decode");
-        assert_eq!(decoded, Message::ok(RequestId::Number(7), Value::Null));
+        assert_eq!(
+            decoded,
+            Message::Response { id: RequestId::Number(7), result: Ok(Value::Null) }
+        );
     }
 
     #[test]
     fn an_absent_result_is_also_a_result() {
         let decoded: Message = serde_json::from_str(r#"{"jsonrpc":"2.0","id":7}"#).expect("decode");
-        assert_eq!(decoded, Message::ok(RequestId::Number(7), Value::Null));
+        assert_eq!(
+            decoded,
+            Message::Response { id: RequestId::Number(7), result: Ok(Value::Null) }
+        );
     }
 
     #[test]
@@ -209,7 +211,10 @@ mod tests {
     fn a_string_id_survives() {
         let decoded: Message =
             serde_json::from_str(r#"{"jsonrpc":"2.0","id":"abc","result":1}"#).expect("decode");
-        assert_eq!(decoded, Message::ok(RequestId::String("abc".into()), json!(1)));
+        assert_eq!(
+            decoded,
+            Message::Response { id: RequestId::String("abc".into()), result: Ok(json!(1)) }
+        );
     }
 
     #[test]

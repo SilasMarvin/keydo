@@ -2758,6 +2758,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "keydo_lsp"
+version = "0.0.1"
+dependencies = [
+ "keydo_core",
+ "keydo_loader",
+ "serde",
+ "serde_json",
+ "snafu",
+ "tokio",
+ "toml",
+ "tracing",
+]
+
+[[package]]
 name = "keydo_notification_toast"
 version = "0.0.1"
 dependencies = [
@@ -2833,6 +2847,7 @@ dependencies = [
  "keydo_helix_movement",
  "keydo_line_numbers",
  "keydo_live_grep",
+ "keydo_lsp",
  "keydo_notification_toast",
  "keydo_splash",
  "keydo_status_line",

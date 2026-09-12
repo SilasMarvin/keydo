@@ -41,6 +41,7 @@ use keydo_line_numbers::LineNumberPlugin;
 use keydo_line_numbers::RelativeConfig;
 use keydo_line_numbers::RelativeCurrentLine;
 use keydo_live_grep::LiveGrepPlugin;
+use keydo_lsp::LspPlugin;
 use keydo_notification_toast::NotificationToastPlugin;
 use keydo_splash::Splash;
 use keydo_splash::build_splash_factory;
@@ -82,6 +83,7 @@ fn build_editor() -> Result<Keydo, Error> {
     builder.add_plugin(BufferSearchPlugin)?;
 
     builder.add_plugin(GitPlugin::new())?;
+    builder.add_plugin(LspPlugin::new())?;
 
     let toast = NotificationToastPlugin::new(Duration::from_secs(3), 3);
     builder.add_plugin(toast)?;

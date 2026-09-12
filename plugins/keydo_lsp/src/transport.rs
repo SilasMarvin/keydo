@@ -42,13 +42,11 @@ pub enum TransportError {
     Body { source: serde_json::Error },
 }
 
-/// The two pumps driving one server connection. Dropping the sender closes the writer; the
-/// receiver ends when the server closes its output.
+/// One server connection. Dropping the sender closes the writer; the receiver ends when the
+/// server closes its output, which is how a crash surfaces.
 pub struct Transport {
     pub outgoing: mpsc::UnboundedSender<Message>,
     pub incoming: mpsc::UnboundedReceiver<Message>,
-    pub reader: JoinHandle<Result<(), TransportError>>,
-    pub writer: JoinHandle<Result<(), TransportError>>,
 }
 
 pub fn spawn<R, W>(reader: R, writer: W) -> Transport
@@ -59,31 +57,36 @@ where
     let (incoming_tx, incoming) = mpsc::unbounded_channel();
     let (outgoing, mut outgoing_rx) = mpsc::unbounded_channel();
 
-    let reader = tokio::spawn(async move {
+    tokio::spawn(async move {
         let mut reader = BufReader::new(reader);
         loop {
             match read_message(&mut reader).await {
                 Ok(Some(message)) => {
                     if incoming_tx.send(message).is_err() {
-                        // Nobody is listening any more; unwinding here is the shutdown path.
-                        return Ok(());
+                        // Nobody is listening any more; this is the shutdown path.
+                        return;
                     }
                 }
-                Ok(None) => return Ok(()),
-                Err(err) => return Err(err),
+                Ok(None) => return,
+                Err(err) => {
+                    tracing::error!("language server transport failed: {err}");
+                    return;
+                }
             }
         }
     });
 
-    let writer = tokio::spawn(async move {
+    tokio::spawn(async move {
         let mut writer = writer;
         while let Some(message) = outgoing_rx.recv().await {
-            write_message(&mut writer, &message).await?;
+            if let Err(err) = write_message(&mut writer, &message).await {
+                tracing::error!("writing to language server: {err}");
+                return;
+            }
         }
-        Ok(())
     });
 
-    Transport { outgoing, incoming, reader, writer }
+    Transport { outgoing, incoming }
 }
 
 /// Reads one framed message, or `None` at a clean end of stream.
@@ -181,7 +184,10 @@ mod tests {
     async fn reads_a_framed_message() {
         let bytes = framed(r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#);
         let message = decode(&bytes).await.expect("read").expect("a message");
-        assert_eq!(message, Message::ok(RequestId::Number(1), json!({"ok": true})));
+        assert_eq!(
+            message,
+            Message::Response { id: RequestId::Number(1), result: Ok(json!({"ok": true})) }
+        );
     }
 
     #[tokio::test]
@@ -244,7 +250,10 @@ mod tests {
 
         let mut incoming = transport.incoming;
         let reply = incoming.recv().await.expect("a reply");
-        assert_eq!(reply, Message::ok(RequestId::Number(1), json!({"capabilities": {}})));
+        assert_eq!(
+            reply,
+            Message::Response { id: RequestId::Number(1), result: Ok(json!({"capabilities": {}})) }
+        );
     }
 
     #[tokio::test]
@@ -256,7 +265,10 @@ mod tests {
         let mut reader = BufReader::new(&bytes[..]);
         for i in 1..=3 {
             let message = read_message(&mut reader).await.expect("read").expect("a message");
-            assert_eq!(message, Message::ok(RequestId::Number(i), json!(i)));
+            assert_eq!(
+                message,
+                Message::Response { id: RequestId::Number(i), result: Ok(json!(i)) }
+            );
         }
         assert!(read_message(&mut reader).await.expect("read").is_none());
     }
