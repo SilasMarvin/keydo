@@ -16,8 +16,7 @@ use crate::transaction::ChangeSet;
 const CAPACITY: usize = 16;
 
 /// Leaves and internal nodes live in separate arenas so that "a parent is always internal"
-/// and "the id index names a leaf" are facts the compiler checks, not comments. A match on
-/// [`NodeRef`] then appears only where the kind is genuinely unknown.
+/// and "the id index names a leaf" are facts the compiler checks, not comments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LeafIdx(usize);
 
