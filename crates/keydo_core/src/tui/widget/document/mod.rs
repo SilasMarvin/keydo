@@ -181,6 +181,7 @@ impl Document {
             language: language.map(|state| &state.language),
             syntax: language.and_then(|state| state.syntax.as_ref()),
             selection: &self.selection,
+            marks: &buffer.marks,
             visible_doc_lines: self.visible_doc_lines(doc, height),
             mode: render_ctx.window().focused_widget().mode,
             view_ext: self.extensions(),

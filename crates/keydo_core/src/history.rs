@@ -5,6 +5,8 @@ use std::time::Instant;
 use regex::Regex;
 use ropey::Rope;
 
+use crate::mark::RevisionSalvage;
+use crate::mark::SalvageEntry;
 use crate::transaction::Assoc;
 use crate::transaction::ChangeSet;
 use crate::transaction::Transaction;
@@ -65,6 +67,9 @@ struct Revision {
     transaction: Transaction,
     inversion: Transaction,
     timestamp: Instant,
+    /// Marks whose position this revision destroys in each direction. Two-sided because
+    /// undo is itself an edit: the inversion deletes what the transaction inserted.
+    mark_salvage: RevisionSalvage,
 }
 
 /// Outcome of a successful [`History::commit_revision`] call.
@@ -84,6 +89,7 @@ impl Default for History {
                 transaction: Transaction::from(ChangeSet::new("".into())),
                 inversion: Transaction::from(ChangeSet::new("".into())),
                 timestamp: Instant::now(),
+                mark_salvage: RevisionSalvage::default(),
             }],
             current: 0,
             mutation_epoch: 0,
@@ -124,6 +130,13 @@ impl History {
             current.transaction = old_transaction.compose(transaction.clone());
             current.inversion = new_inversion;
             current.timestamp = timestamp;
+            // Coalescing needs both sides insert-only, so the forward edit destroys nothing;
+            // and `try_coalesce` refuses a revision with a child, so it has never been undone
+            // and its redo side has never been filled either.
+            debug_assert!(
+                current.mark_salvage.is_empty(),
+                "a coalesced revision cannot carry mark salvage"
+            );
             self.mutation_epoch = self.mutation_epoch.saturating_add(1);
             return CommitOutcome { new_revision: RevisionId(self.current) };
         }
@@ -137,6 +150,7 @@ impl History {
             transaction: transaction.clone(),
             inversion: transaction.invert(original_doc),
             timestamp,
+            mark_salvage: RevisionSalvage::default(),
         });
         self.current = new_index;
         let new_revision = RevisionId(self.current);
@@ -167,6 +181,27 @@ impl History {
             return false;
         }
         true
+    }
+
+    #[inline]
+    /// Record what applying this revision's transaction destroyed, for a later undo to
+    /// replay. Replaces rather than appends: redo re-applies the same transaction and
+    /// destroys the same marks.
+    pub(crate) fn set_undo_salvage(&mut self, revision: RevisionId, salvage: Vec<SalvageEntry>) {
+        self.revisions[revision.0].mark_salvage.undo = salvage;
+    }
+
+    /// Record what applying this revision's inversion destroyed, for a later redo to replay.
+    pub(crate) fn set_redo_salvage(&mut self, revision: RevisionId, salvage: Vec<SalvageEntry>) {
+        self.revisions[revision.0].mark_salvage.redo = salvage;
+    }
+
+    pub(crate) fn undo_salvage(&self, revision: RevisionId) -> &[SalvageEntry] {
+        &self.revisions[revision.0].mark_salvage.undo
+    }
+
+    pub(crate) fn redo_salvage(&self, revision: RevisionId) -> &[SalvageEntry] {
+        &self.revisions[revision.0].mark_salvage.redo
     }
 
     #[inline]

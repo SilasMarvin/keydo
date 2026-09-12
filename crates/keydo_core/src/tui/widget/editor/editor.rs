@@ -175,9 +175,11 @@ impl Editor {
 
         let next_selection =
             txn.selection().cloned().unwrap_or_else(|| selection.clone().map(txn.changes()));
-        if !apply_txn_to_buffer(&mut buffer, selection, txn, runtime, next_selection) {
+        let Some(salvage) =
+            apply_txn_to_buffer(&mut buffer, selection, txn, runtime, next_selection)
+        else {
             return false;
-        }
+        };
 
         let redo_selection = selection.clone();
         let outcome = buffer.history.commit_revision(
@@ -187,6 +189,7 @@ impl Editor {
             COALESCE_WINDOW,
         );
         let current_revision = outcome.new_revision;
+        buffer.history.set_undo_salvage(current_revision, salvage);
         let current_epoch = buffer.history.mutation_epoch();
 
         buffer.record_edit(txn.changes().clone());
@@ -223,11 +226,17 @@ impl Editor {
             .get(&undone_revision)
             .map(|selections| selections.undo.clone())
             .unwrap_or_else(|| selection.clone().map(inversion.changes()));
-        if !apply_txn_to_buffer(&mut buffer, selection, &inversion, runtime, next_selection) {
+        let Some(salvage) =
+            apply_txn_to_buffer(&mut buffer, selection, &inversion, runtime, next_selection)
+        else {
             return false;
-        }
+        };
         // Advance history only after a successful apply.
         buffer.history.commit_undo();
+        // The inversion destroyed positions of its own; redo will need them back.
+        buffer.history.set_redo_salvage(undone_revision, salvage);
+        let restore = buffer.history.undo_salvage(undone_revision).to_vec();
+        buffer.marks.restore(&restore);
         buffer.record_edit(inversion.changes().clone());
         *coalesce_state = None;
         true
@@ -246,10 +255,15 @@ impl Editor {
             .get(&target_revision)
             .map(|selections| selections.redo.clone())
             .unwrap_or_else(|| selection.clone().map(txn.changes()));
-        if !apply_txn_to_buffer(&mut buffer, selection, &txn, runtime, next_selection) {
+        let Some(salvage) =
+            apply_txn_to_buffer(&mut buffer, selection, &txn, runtime, next_selection)
+        else {
             return false;
-        }
+        };
         buffer.history.commit_redo();
+        buffer.history.set_undo_salvage(target_revision, salvage);
+        let restore = buffer.history.redo_salvage(target_revision).to_vec();
+        buffer.marks.restore(&restore);
         buffer.record_edit(txn.changes().clone());
         *coalesce_state = None;
         true
@@ -262,7 +276,7 @@ fn apply_txn_to_buffer(
     txn: &crate::transaction::Transaction,
     runtime: &GlobalRuntime,
     next_selection: Selection,
-) -> bool {
+) -> Option<Vec<crate::mark::SalvageEntry>> {
     let edits = buffer
         .language
         .as_ref()
@@ -270,8 +284,10 @@ fn apply_txn_to_buffer(
         .map(|_| crate::syntax::generate_input_edits(buffer.rope.slice(..), txn.changes()));
 
     if !txn.apply(&mut buffer.rope) {
-        return false;
+        return None;
     }
+    // Same borrow as the rope, so nothing can observe the two disagreeing.
+    let salvage = buffer.marks.apply(txn.changes());
     *selection = next_selection;
 
     if let Some(edits) = edits {
@@ -287,7 +303,7 @@ fn apply_txn_to_buffer(
         }
     }
 
-    true
+    Some(salvage)
 }
 
 impl Renderable for Editor {
@@ -990,6 +1006,95 @@ mod tests {
         assert!(apply(&mut right, insert_b));
         assert_eq!(rope(&right).to_string(), "ab");
         assert_eq!(right.document.buffer.read().history.current_revision().index(), 2);
+    }
+
+    struct TestMarks;
+
+    impl crate::mark::MarkNamespace for TestMarks {
+        const NAME: &'static str = "test.editor.marks";
+        type Payload = ();
+    }
+
+    fn mark_at(editor: &Editor, range: std::ops::Range<usize>) -> crate::mark::MarkId {
+        editor
+            .document
+            .buffer
+            .write()
+            .marks
+            .get_mut::<TestMarks>()
+            .insert(keydo_stdx::range::Range { start: range.start, end: range.end }, ())
+    }
+
+    fn mark_range(editor: &Editor, id: crate::mark::MarkId) -> Option<keydo_stdx::range::Range> {
+        editor.document.buffer.read().marks.resolve(id).map(|mark| mark.range)
+    }
+
+    #[test]
+    fn an_edit_moves_marks_after_it() {
+        let mut editor = editor_with("hello world");
+        let id = mark_at(&editor, 6..11);
+
+        editor.set_selection(Selection::point(0));
+        let sel = editor.document.selection().clone();
+        let txn = insert_txn(&rope(&editor), &sel, "ab");
+        assert!(apply(&mut editor, txn));
+
+        assert_eq!(mark_range(&editor, id), Some(keydo_stdx::range::Range { start: 8, end: 13 }));
+    }
+
+    #[test]
+    fn undo_restores_a_mark_the_edit_destroyed() {
+        let mut editor = editor_with("fn main() { body }");
+        let id = mark_at(&editor, 12..16);
+
+        let doc = rope(&editor);
+        let erase = Transaction::change(&doc, [(12, 16, None)].into_iter());
+        assert!(apply(&mut editor, erase));
+        assert!(mark_range(&editor, id).unwrap().is_empty(), "the mark collapsed with its text");
+
+        assert!(editor.undo(test_runtime()));
+        assert_eq!(
+            mark_range(&editor, id),
+            Some(keydo_stdx::range::Range { start: 12, end: 16 }),
+            "undo put the mark back where it was"
+        );
+    }
+
+    #[test]
+    fn redo_restores_a_mark_the_undo_destroyed() {
+        // The mark lives inside text the forward edit inserted, so it is the *inversion*
+        // that destroys it and redo that has to put it back.
+        let mut editor = editor_with("ab");
+        editor.set_selection(Selection::point(1));
+        let sel = editor.document.selection().clone();
+        let txn = insert_txn(&rope(&editor), &sel, "XYZ");
+        assert!(apply(&mut editor, txn));
+        assert_eq!(rope(&editor).to_string(), "aXYZb");
+
+        let id = mark_at(&editor, 1..4);
+
+        assert!(editor.undo(test_runtime()));
+        assert_eq!(rope(&editor).to_string(), "ab");
+        assert!(mark_range(&editor, id).unwrap().is_empty());
+
+        assert!(editor.redo(test_runtime()));
+        assert_eq!(rope(&editor).to_string(), "aXYZb");
+        assert_eq!(
+            mark_range(&editor, id),
+            Some(keydo_stdx::range::Range { start: 1, end: 4 }),
+            "redo put the mark back inside the reinserted text"
+        );
+    }
+
+    #[test]
+    fn a_failed_edit_leaves_marks_untouched() {
+        let mut editor = editor_with("hello");
+        let id = mark_at(&editor, 1..3);
+        let stale =
+            Transaction::change(&Rope::from("a much longer document"), [(0, 1, None)].into_iter());
+
+        assert!(!apply(&mut editor, stale));
+        assert_eq!(mark_range(&editor, id), Some(keydo_stdx::range::Range { start: 1, end: 3 }));
     }
 
     #[test]

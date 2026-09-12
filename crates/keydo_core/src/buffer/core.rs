@@ -25,6 +25,7 @@ use crate::history::History;
 use crate::line_ending::LineEnding;
 use crate::line_ending::NATIVE_LINE_ENDING;
 use crate::line_ending::auto_detect_line_ending;
+use crate::mark::store::MarkStore;
 use crate::syntax::Language;
 use crate::syntax::Loader;
 use crate::syntax::Syntax;
@@ -95,6 +96,8 @@ pub struct Buffer {
     pub language: Option<LanguageState>,
     pub tags: AHashSet<&'static str>,
     pub history: History,
+    /// Positions and ranges that track the text. Spliced in the same borrow as `rope`.
+    pub marks: MarkStore,
     extensions: Extensions,
     /// Edits applied since the last drain, awaiting broadcast as `EditedBuffer` events.
     pending_edits: Vec<super::events::BufferEdit>,
@@ -292,6 +295,7 @@ impl<'a> BufferBuilder<'a, FileSource> {
             tags: self.tags,
             history: History::default(),
             extensions: Extensions::new(),
+            marks: MarkStore::new(),
             pending_edits: Vec::new(),
         })
     }
@@ -324,6 +328,7 @@ impl<'a> BufferBuilder<'a, MemorySource> {
             tags: self.tags,
             history: History::default(),
             extensions: Extensions::new(),
+            marks: MarkStore::new(),
             pending_edits: Vec::new(),
         })
     }
@@ -371,6 +376,7 @@ impl Buffer {
             tags: AHashSet::new(),
             history: History::default(),
             extensions: Extensions::new(),
+            marks: MarkStore::new(),
             pending_edits: Vec::new(),
         }
     }
@@ -437,6 +443,7 @@ impl Buffer {
 
         self.source = BufferSource::File { path, load: FileLoad::Complete };
         self.rope = rope;
+        self.marks.clear_all();
         self.line_ending = line_ending;
         self.exists = exists;
         self.last_saved_time = last_saved_time;

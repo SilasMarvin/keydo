@@ -85,7 +85,11 @@ impl MarkStore {
             let id = self.allocate_namespace();
             self.namespaces.insert(
                 key,
-                Namespace { id, name: N::NAME, tree: Box::new(MarkTree::<N::Payload>::new()) },
+                Namespace {
+                    id,
+                    name: N::NAME,
+                    tree: Box::new(MarkTree::<N::Payload>::new(N::defaults())),
+                },
             );
         }
         self.namespaces
@@ -172,6 +176,7 @@ mod tests {
 
     use super::*;
     use crate::Tendril;
+    use crate::mark::MarkOptions;
     use crate::mark::SalvageEntry;
     use crate::transaction::Transaction;
 
@@ -204,6 +209,28 @@ mod tests {
         let names: Vec<_> = store.namespaces().map(|(_, name, len)| (name, len)).collect();
         assert!(names.contains(&("test.diagnostics", 1)));
         assert!(names.contains(&("test.bookmarks", 1)));
+    }
+
+    #[test]
+    fn a_namespace_declares_the_options_insert_uses() {
+        struct Greedy;
+        impl MarkNamespace for Greedy {
+            const NAME: &'static str = "test.greedy";
+            type Payload = u32;
+            fn defaults() -> MarkOptions {
+                MarkOptions { undo_restore: false, ..MarkOptions::default() }
+            }
+        }
+
+        let document = Rope::from("0123456789");
+        let mut store = MarkStore::new();
+        store.get_mut::<Greedy>().insert(Range { start: 3, end: 6 }, 0);
+        store.get_mut::<Diagnostics>().insert(Range { start: 3, end: 6 }, 0);
+
+        let changes = Transaction::change(&document, [(2, 8, None)].into_iter()).changes().clone();
+        let salvage = store.apply(&changes);
+
+        assert_eq!(salvage.len(), 1, "only the namespace that opted in is salvaged");
     }
 
     #[test]

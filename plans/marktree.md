@@ -705,9 +705,11 @@ this use, no new dependency.
 1. **Done.** `keydo_core/src/mark/` — types, tree, splice, normalization, salvage, property
    tests. No integration; the splice and salvage entry points are `pub(crate)` and currently
    warn as dead code until step 2 wires them.
-2. `Buffer::marks`, the synchronous splice at `editor.rs:272`, two-sided salvage threaded through
-   `History`, `clear_all` wired into `refresh_from_disk`.
-3. `DecorationContext::marks`, then **port `keydo_git`'s diff decoration onto marks**. It is the
+2. **Done.** `Buffer::marks`, the synchronous splice inside `apply_txn_to_buffer`, two-sided
+   salvage on `Revision` threaded through `apply_prepared_edit`/`undo`/`redo`, `clear_all` in
+   `refresh_from_disk`, `marks` on `DecorationContext`, and `MarkNamespace::defaults` reaching
+   `insert` via `MarkStore::get_mut`.
+3. **Port `keydo_git`'s diff decoration onto marks.** It is the
    only `DecorationProvider` in the repo and its hunks are exactly the unremapped-absolute-range
    bug this primitive exists to fix, so it exercises the public API against a real payload before
    any LSP work — rather than shipping a public plugin surface with no consumer.
