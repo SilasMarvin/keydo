@@ -26,6 +26,7 @@ use crate::buffer::BufferId;
 use crate::config::EditorConfig;
 use crate::extensions::Extensions;
 use crate::graphemes::Grapheme;
+use crate::mark::store::MarkStore;
 use crate::mode::ModeId;
 use crate::position::Position;
 use crate::selection::Selection;
@@ -67,6 +68,8 @@ pub struct DecorationContext<'a> {
     pub view_ext: &'a Extensions,
     /// Per-buffer (Buffer) bag — e.g. cached diff hunks.
     pub buffer_ext: &'a Extensions,
+    /// Marks for this buffer. A provider reads its own namespace and joins its own payloads.
+    pub marks: &'a MarkStore,
     pub theme: &'a Theme,
     pub config: &'a EditorConfig,
 }
