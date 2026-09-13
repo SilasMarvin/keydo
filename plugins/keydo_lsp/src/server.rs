@@ -62,6 +62,7 @@ pub enum Notice {
     DidOpen { uri: String, language_id: String, version: i64, text: String },
     DidChange { uri: String, version: i64, text: String },
     DidSave { uri: String },
+    DidClose { uri: String },
 }
 
 impl Notice {
@@ -87,6 +88,10 @@ impl Notice {
             ),
             Self::DidSave { uri } => Message::notification(
                 "textDocument/didSave",
+                json!({ "textDocument": { "uri": uri } }),
+            ),
+            Self::DidClose { uri } => Message::notification(
+                "textDocument/didClose",
                 json!({ "textDocument": { "uri": uri } }),
             ),
         }

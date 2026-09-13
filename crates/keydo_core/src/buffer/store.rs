@@ -11,6 +11,7 @@ use super::BufferMap;
 pub struct BufferStore {
     buffers: RwLock<BufferMap>,
     leases: RwLock<LeaseRegistry>,
+    closed: RwLock<Vec<BufferId>>,
 }
 
 impl BufferStore {
@@ -18,6 +19,7 @@ impl BufferStore {
         Self {
             buffers: RwLock::new(BufferMap::default()),
             leases: RwLock::new(LeaseRegistry::new()),
+            closed: RwLock::new(Vec::new()),
         }
     }
 
@@ -53,8 +55,26 @@ impl BufferStore {
     }
 
     pub fn remove(&self, id: BufferId) {
-        self.buffers.write().remove(&id);
+        let existed = self.buffers.write().remove(&id).is_some();
         self.leases.write().remove_all(id);
+        if existed {
+            self.closed.write().push(id);
+        }
+    }
+
+    /// Takes the buffers closed since the last call, so an event can be fired for each.
+    ///
+    /// A buffer closes when its last handle drops, which is a `Drop` deep inside a window being
+    /// torn down: there is no context there to dispatch from, so the ids wait here instead.
+    pub fn take_closed(&self) -> Vec<BufferId> {
+        std::mem::take(&mut *self.closed.write())
+    }
+
+    /// Puts ids back at the front of the queue, for a drain that found no one to tell.
+    pub fn defer_closed(&self, ids: Vec<BufferId>) {
+        let mut closed = self.closed.write();
+        let pending = std::mem::replace(&mut *closed, ids);
+        closed.extend(pending);
     }
 }
 
@@ -124,8 +144,73 @@ impl Drop for BufferHandle {
             let mut leases = self.owner.leases.write();
             leases.release(self.id, self.lease_id)
         };
-        if should_remove {
-            self.owner.buffers.write().remove(&self.id);
+        if should_remove && self.owner.buffers.write().remove(&self.id).is_some() {
+            self.owner.closed.write().push(self.id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ropey::Rope;
+
+    use super::*;
+
+    fn store() -> Arc<BufferStore> {
+        Arc::new(BufferStore::new())
+    }
+
+    fn buffer() -> Buffer {
+        Buffer::builder().from_rope("test", Rope::new()).build().expect("buffer")
+    }
+
+    #[test]
+    fn a_buffer_closes_when_its_last_handle_drops() {
+        let store = store();
+        let handle = store.insert(buffer());
+        let id = handle.id();
+        let second = handle.clone();
+
+        drop(handle);
+        assert!(store.take_closed().is_empty(), "one of two holders let go");
+
+        drop(second);
+        assert_eq!(store.take_closed(), [id]);
+    }
+
+    #[test]
+    fn draining_twice_reports_a_close_once() {
+        let store = store();
+        let id = store.insert(buffer()).id();
+
+        assert_eq!(store.take_closed(), [id]);
+        assert!(store.take_closed().is_empty());
+    }
+
+    /// `remove` is the forcible path, and a buffer the store no longer has cannot close again.
+    #[test]
+    fn removing_a_buffer_closes_it_exactly_once() {
+        let store = store();
+        let handle = store.insert(buffer());
+        let id = handle.id();
+
+        store.remove(id);
+        store.remove(id);
+
+        assert_eq!(store.take_closed(), [id]);
+        drop(handle);
+        assert!(store.take_closed().is_empty());
+    }
+
+    /// A drain that found no window to tell puts the ids back, and they stay ahead of whatever
+    /// closed while they waited.
+    #[test]
+    fn deferred_closes_are_delivered_before_later_ones() {
+        let store = store();
+        let later = store.insert(buffer()).id();
+
+        store.defer_closed(vec![7, 9]);
+
+        assert_eq!(store.take_closed(), [7, 9, later]);
     }
 }

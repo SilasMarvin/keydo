@@ -13,6 +13,7 @@ use keydo_core::action::WidgetDispatch;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferBuilder;
 use keydo_core::buffer::core::BufferBuilderError;
+use keydo_core::buffer::events::ClosedBuffer;
 use keydo_core::buffer::events::EditedBuffer;
 use keydo_core::buffer::events::OpenedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
@@ -337,6 +338,7 @@ impl ServerRunner {
                     }
                     ServerMsg::CloseWindow { window_id } => {
                         self.windows.remove(&window_id);
+                        self.flush_closed_buffers(window_id);
                     }
                     ServerMsg::ClientEvent { window_id, event } => {
                         let span =
@@ -346,6 +348,7 @@ impl ServerRunner {
                             tracing::error!("Error handling client event {e:?}");
                         }
                         self.flush_buffer_edits(window_id);
+                        self.flush_closed_buffers(window_id);
                         if self.windows.contains_key(&window_id) {
                             render_windows.insert(window_id);
                         }
@@ -356,6 +359,7 @@ impl ServerRunner {
                         let _guard = span.enter();
                         let response = self.handle_action_request(window_id, request).await;
                         self.flush_buffer_edits(window_id);
+                        self.flush_closed_buffers(window_id);
                         let should_render = matches!(response, ServerResponse::Ok(()));
                         if !should_render && let ServerResponse::Err(err) = response {
                             tracing::warn!("Action request rejected: {err}");
@@ -373,6 +377,7 @@ impl ServerRunner {
                             render_windows.insert(window_id);
                         }
                         self.flush_buffer_edits(window_id);
+                        self.flush_closed_buffers(window_id);
                     }
                 }
             }
@@ -933,6 +938,32 @@ impl ServerRunner {
 
     fn dispatch_bus(&self, window_id: WindowId) -> DispatchBus {
         DispatchBus::new(window_id, self.dispatch_sink.clone())
+    }
+
+    /// Dispatch one `ClosedBuffer` per buffer the store has dropped since the last drain.
+    ///
+    /// A buffer closes when its last handle drops, which happens while the window that held it
+    /// is itself being torn down — so `preferred` is often already gone. The event is about a
+    /// buffer rather than a window, and any live window can carry it. With no windows left
+    /// there is no one to tell, and the ids wait for the next one.
+    fn flush_closed_buffers(&self, preferred: WindowId) {
+        let closed = self.env.buffers.take_closed();
+        if closed.is_empty() {
+            return;
+        }
+        let target = if self.windows.contains_key(&preferred) {
+            Some(preferred)
+        } else {
+            self.windows.keys().copied().next()
+        };
+        let Some(target) = target else {
+            self.env.buffers.defer_closed(closed);
+            return;
+        };
+        let bus = self.dispatch_bus(target);
+        for buffer_id in closed {
+            bus.dispatch_event::<ClosedBuffer>(buffer_id);
+        }
     }
 
     /// Drain each buffer's edit outbox and dispatch one `EditedBuffer` per edit on

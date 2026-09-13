@@ -8,6 +8,15 @@ impl KeydoEvent for OpenedBuffer {
     type Payload = BufferId;
 }
 
+/// Fired once per buffer the editor has dropped, after the fact: a buffer closes when the last
+/// handle to it goes away, so there is nothing left to read by the time this arrives — only the
+/// id, to forget it by.
+pub struct ClosedBuffer;
+
+impl KeydoEvent for ClosedBuffer {
+    type Payload = BufferId;
+}
+
 pub struct FocusedBuffer;
 
 impl KeydoEvent for FocusedBuffer {

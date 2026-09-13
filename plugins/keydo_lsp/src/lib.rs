@@ -24,6 +24,7 @@ use std::path::PathBuf;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferSource;
 use keydo_core::buffer::events::BufferEdit;
+use keydo_core::buffer::events::ClosedBuffer;
 use keydo_core::buffer::events::EditedBuffer;
 use keydo_core::buffer::events::OpenedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
@@ -84,7 +85,6 @@ impl LspPlugin {
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
         courier().refresh(ctx.dispatch());
-        self.forget_closed_buffers(ctx);
         let Some(buffer_arc) = ctx.buffers().get(*buffer_id) else {
             return Ok(());
         };
@@ -168,13 +168,31 @@ impl LspPlugin {
         Ok(())
     }
 
-    /// Drops tracking for buffers the editor no longer holds. There is no close event to hang
-    /// this on, so it runs when a buffer opens: the map is only read by path, and a dead entry
-    /// would keep answering for a file whose diagnostics belong to whatever is open now.
-    fn forget_closed_buffers(&mut self, ctx: &mut dyn ExecutionContext) {
-        let buffers = ctx.buffers();
-        self.tracked.retain(|buffer_id, _| buffers.contains(*buffer_id));
-        self.published.retain(|path, _| self.tracked.values().any(|tracked| tracked.path == *path));
+    /// Tells the servers a file is gone once the last buffer holding it closes. A file open in
+    /// two places is still open after one of them goes, so the notice waits for the last: a
+    /// server that is told a document closed drops its diagnostics for it.
+    fn on_buffer_closed(
+        &mut self,
+        buffer_id: &BufferId,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginResult {
+        courier().refresh(ctx.dispatch());
+        let Some(closed) = self.tracked.remove(buffer_id) else {
+            return Ok(());
+        };
+        if !self.buffers_for_path(&closed.path).is_empty() {
+            return Ok(());
+        }
+
+        self.published.remove(&closed.path);
+        for attached in &closed.servers {
+            self.servers.notify(
+                &attached.name,
+                &attached.root,
+                Notice::DidClose { uri: closed.uri.clone() },
+            );
+        }
+        Ok(())
     }
 
     fn on_buffer_edited(
@@ -319,6 +337,7 @@ impl Plugin for LspPlugin {
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
         self.config = Config::load()?;
         registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
+        registrar.on::<ClosedBuffer>().call(Self::on_buffer_closed);
         registrar.on::<EditedBuffer>().call(Self::on_buffer_edited);
         registrar.on::<SavedBuffer>().call(Self::on_buffer_saved);
         registrar.on::<DiagnosticsPublished>().call(Self::on_diagnostics_published);
