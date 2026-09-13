@@ -10,6 +10,9 @@ use std::path::PathBuf;
 use std::process::Stdio;
 
 use keydo_core::dispatch::DispatchBus;
+use keydo_core::notification::Notification;
+use keydo_core::notification::UserNotification;
+use serde_json::Value;
 use serde_json::json;
 use snafu::Snafu;
 use tokio::process::Command;
@@ -21,6 +24,12 @@ use crate::diagnostic::PublishDiagnosticsParams;
 use crate::diagnostic::PublishedDiagnostics;
 use crate::jsonrpc::Message;
 use crate::jsonrpc::RequestId;
+use crate::progress::ProgressParams;
+use crate::progress::WorkDone;
+use crate::status::ServerKey as StatusKey;
+use crate::status::ServerStatusChanged;
+use crate::status::State;
+use crate::status::shared as status;
 use crate::transport;
 use crate::uri;
 
@@ -124,6 +133,7 @@ impl Servers {
             return Err(StartError::MissingPipes { command: config.command.clone() });
         };
 
+        let notify_starting = dispatch.clone();
         let connection = transport::spawn(stdout, stdin);
         transport::drain_stderr(name.to_string(), stderr);
 
@@ -136,9 +146,15 @@ impl Servers {
             notices: notices_rx,
             dispatch,
         };
+        status()
+            .set(StatusKey { name: name.to_string(), root: root.to_path_buf() }, State::Starting);
+        notify_starting
+            .dispatch_event::<UserNotification>(Notification::info(format!("{name}: starting")));
         let name_for_log = name.to_string();
         handle.spawn(async move {
+            let key = session.status_key();
             session.run().await;
+            status().remove(&key);
             // The server closed its output: it exited, or crashed. `child` is held across
             // the session so `kill_on_drop` cannot fire while the connection is live.
             match child.try_wait() {
@@ -240,6 +256,7 @@ impl Session {
                             root = %self.root.display(),
                             "initialized"
                         );
+                        self.set_state(State::Ready);
                         let _ = self.outgoing.send(Message::notification("initialized", json!({})));
                         *ready = true;
                         for notice in queued.drain(..) {
@@ -252,9 +269,15 @@ impl Session {
                             "initialize failed: {}",
                             error.message
                         );
+                        self.set_state(State::Failed(error.message.clone()));
                         return std::ops::ControlFlow::Break(());
                     }
                 }
+            }
+            Message::Request { id, method, .. } if method == "window/workDoneProgress/create" => {
+                // Consent to the server opening a progress stream. Refusing it here would
+                // stop the `$/progress` notifications the statusline reads.
+                let _ = self.outgoing.send(Message::ok(id, Value::Null));
             }
             Message::Request { id, method, .. } => {
                 // Every server request needs an answer or the server blocks waiting. Until
@@ -273,6 +296,9 @@ impl Session {
                 if method == "textDocument/publishDiagnostics" =>
             {
                 self.publish_diagnostics(params);
+            }
+            Message::Notification { method, params } if method == "$/progress" => {
+                self.progress(params);
             }
             Message::Notification { method, .. } => {
                 tracing::trace!(server = %self.name, "notification: {method}");
@@ -305,6 +331,62 @@ impl Session {
         });
     }
 
+    /// Record a lifecycle change in the shared map the statusline reads, and tell the user
+    /// about the ones worth interrupting them for.
+    fn set_state(&self, state: State) {
+        let announce = match &state {
+            State::Ready => Some(Notification::info(format!("{} ready", self.name))),
+            State::Failed(reason) => {
+                Some(Notification::error(format!("{} failed: {reason}", self.name)))
+            }
+            // Progress is continuous; the statusline carries it, a toast per tick would not.
+            State::Starting | State::Busy { .. } => None,
+        };
+        status().set(self.status_key(), state);
+        if let Some(notification) = announce {
+            self.dispatch.dispatch_event::<UserNotification>(notification);
+        }
+    }
+
+    fn status_key(&self) -> StatusKey {
+        StatusKey { name: self.name.clone(), root: self.root.clone() }
+    }
+
+    /// Fold one progress report into the server's state. A stream that ends puts the server
+    /// back to ready, which is the only "done indexing" signal the protocol gives.
+    fn progress(&self, params: Value) {
+        let params: ProgressParams = match serde_json::from_value(params) {
+            Ok(params) => params,
+            Err(source) => {
+                tracing::debug!(server = %self.name, "malformed $/progress: {source}");
+                return;
+            }
+        };
+        let Some(work) = params.work_done() else {
+            return;
+        };
+        let state = match work {
+            WorkDone::Begin { title, percentage, .. } => State::Busy { title, percentage },
+            WorkDone::Report { percentage, .. } => {
+                // A report names no title; keep the one `begin` set.
+                match status().state_of(&self.status_key()) {
+                    Some(State::Busy { title, .. }) => State::Busy { title, percentage },
+                    _ => return,
+                }
+            }
+            WorkDone::End { .. } => State::Ready,
+        };
+        // rust-analyzer reports once per proc-macro it loads, most of which land on the same
+        // percentage. Each dispatch costs a full redraw, so only spend one on a real change.
+        let key = self.status_key();
+        if status().state_of(&key).as_ref() == Some(&state) {
+            return;
+        }
+        status().set(key, state);
+        // The statusline only redraws when something reaches the main loop.
+        self.dispatch.dispatch_event::<ServerStatusChanged>(());
+    }
+
     fn initialize_request(&self) -> Message {
         Message::request(
             INITIALIZE_ID,
@@ -313,6 +395,9 @@ impl Session {
                 "processId": std::process::id(),
                 "rootUri": uri::from_path(&self.root),
                 "capabilities": {
+                    // Without this rust-analyzer stays silent through the minute it spends
+                    // fetching metadata and indexing, and the editor looks broken.
+                    "window": { "workDoneProgress": true },
                     "textDocument": {
                         "synchronization": { "didSave": true },
                     },
@@ -366,18 +451,25 @@ mod tests {
         to_session: mpsc::UnboundedSender<Message>,
         from_session: mpsc::UnboundedReceiver<Message>,
         events: Arc<Collector>,
+        key: StatusKey,
     }
 
     fn harness() -> Harness {
+        harness_named("fake", "/work")
+    }
+
+    /// Tests share the process-global status map, so each one takes its own (name, root).
+    fn harness_named(name: &str, root: &str) -> Harness {
         let (outgoing, from_session) = mpsc::unbounded_channel();
         let (to_session, incoming) = mpsc::unbounded_channel();
         let (notices_tx, notices) = mpsc::unbounded_channel();
         let (events, dispatch) = collector();
 
+        let key = StatusKey { name: name.to_string(), root: PathBuf::from(root) };
         tokio::spawn(
             Session {
-                name: "fake".into(),
-                root: PathBuf::from("/work"),
+                name: name.to_string(),
+                root: PathBuf::from(root),
                 outgoing,
                 incoming,
                 notices,
@@ -386,7 +478,23 @@ mod tests {
             .run(),
         );
 
-        Harness { notices: notices_tx, to_session, from_session, events }
+        Harness { notices: notices_tx, to_session, from_session, events, key }
+    }
+
+    /// Waits for the session to reach `predicate`, so a test never races the task.
+    async fn await_state(key: &StatusKey, predicate: impl Fn(&State) -> bool) -> State {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(state) = status().state_of(key)
+                    && predicate(&state)
+                {
+                    return state;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the session should reach the expected state within 5s")
     }
 
     /// The next message the session sends, or a panic if it stalls — a hang here would
@@ -498,11 +606,16 @@ mod tests {
             ))
             .expect("session alive");
 
-        // Nothing comes back over the wire, so poll the collector instead.
+        // Nothing comes back over the wire, so poll the collector instead. Other events
+        // (the readiness toast) share the bus, so pick out the one under test.
         let published = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
-                if let Some(event) = harness.events.events.lock().expect("not poisoned").pop() {
-                    return event;
+                let found =
+                    harness.events.events.lock().expect("not poisoned").iter().position(|event| {
+                        event.payload.downcast_ref::<PublishedDiagnostics>().is_some()
+                    });
+                if let Some(index) = found {
+                    return harness.events.events.lock().expect("not poisoned").remove(index);
                 }
                 tokio::task::yield_now().await;
             }
@@ -584,6 +697,87 @@ mod tests {
         assert!(!servers.ensure_started("cat", &config, root, dispatch()).expect("second start"));
         assert_eq!(servers.len(), 1);
         assert!(servers.is_running("cat", root));
+    }
+
+    #[tokio::test]
+    async fn the_handshake_marks_the_server_ready() {
+        let mut harness = harness_named("ready-test", "/ready");
+        let _initialize = next(&mut harness).await;
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+
+        assert_eq!(await_state(&harness.key, |state| *state == State::Ready).await, State::Ready);
+    }
+
+    #[tokio::test]
+    async fn a_failed_handshake_is_reported_with_its_reason() {
+        let mut harness = harness_named("failed-test", "/failed");
+        let _initialize = next(&mut harness).await;
+        harness
+            .to_session
+            .send(Message::err(
+                RequestId::Number(INITIALIZE_ID),
+                crate::jsonrpc::ResponseError {
+                    code: -32603,
+                    message: "no workspace".into(),
+                    data: None,
+                },
+            ))
+            .expect("session alive");
+
+        let state = await_state(&harness.key, |state| matches!(state, State::Failed(_))).await;
+        assert_eq!(state, State::Failed("no workspace".into()));
+    }
+
+    #[tokio::test]
+    async fn progress_moves_the_server_through_busy_and_back_to_ready() {
+        let mut harness = harness_named("progress-test", "/progress");
+        let _initialize = next(&mut harness).await;
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+        let _initialized = next(&mut harness).await;
+        await_state(&harness.key, |state| *state == State::Ready).await;
+
+        let progress = |value: serde_json::Value| {
+            Message::notification("$/progress", json!({ "token": "t", "value": value }))
+        };
+
+        harness
+            .to_session
+            .send(progress(json!({ "kind": "begin", "title": "Indexing", "percentage": 0 })))
+            .expect("session alive");
+        let state = await_state(&harness.key, |state| matches!(state, State::Busy { .. })).await;
+        assert_eq!(state, State::Busy { title: "Indexing".into(), percentage: Some(0) });
+
+        // A report names no title; the one `begin` set has to survive it.
+        harness
+            .to_session
+            .send(progress(json!({ "kind": "report", "percentage": 60 })))
+            .expect("session alive");
+        let state = await_state(&harness.key, |state| {
+            matches!(state, State::Busy { percentage: Some(60), .. })
+        })
+        .await;
+        assert_eq!(state, State::Busy { title: "Indexing".into(), percentage: Some(60) });
+
+        harness.to_session.send(progress(json!({ "kind": "end" }))).expect("session alive");
+        assert_eq!(await_state(&harness.key, |state| *state == State::Ready).await, State::Ready);
+    }
+
+    #[tokio::test]
+    async fn a_progress_create_request_is_granted_not_refused() {
+        // Refusing this is how a client accidentally silences every `$/progress` that follows.
+        let mut harness = harness_named("create-test", "/create");
+        let _initialize = next(&mut harness).await;
+
+        harness
+            .to_session
+            .send(Message::request(7, "window/workDoneProgress/create", json!({ "token": "t" })))
+            .expect("session alive");
+
+        let Message::Response { id, result } = next(&mut harness).await else {
+            panic!("a request gets a response");
+        };
+        assert_eq!(id, RequestId::Number(7));
+        assert_eq!(result.expect("granted"), Value::Null);
     }
 
     #[test]

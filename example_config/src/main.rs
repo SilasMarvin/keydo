@@ -21,6 +21,7 @@ use keydo_core::multiplexer::CommandTemplate;
 use keydo_core::multiplexer::MultiplexerConfig;
 use keydo_core::multiplexer::MultiplexerResult;
 use keydo_core::plugin::deps::anyhow::Context;
+use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::text::Span;
@@ -275,6 +276,10 @@ fn detect_multiplexer() -> MultiplexerResult<MultiplexerConfig> {
 const SEP_RIGHT: &str = "";
 const SEP_LEFT: &str = "";
 const GIT_ICON: &str = "";
+const ERROR_ICON: &str = "";
+const WARNING_ICON: &str = "";
+const INFO_ICON: &str = "";
+const HINT_ICON: &str = "";
 
 /// Minimum width reserved for the `row:col` readout so its powerline wedge stays
 /// put as the digit count changes, rather than jittering on every cursor move.
@@ -341,6 +346,45 @@ fn fancy_status_line() -> StatusLinePlugin {
         Some(Line::from(Span::styled(format!(" {GIT_ICON} {branch} "), style)))
     });
 
+    // Diagnostics: one count per severity, each in its own `diagnostic.*` color, hidden
+    // entirely when the buffer is clean so a healthy file costs no statusline width.
+    let diagnostics_block = Segment::new(|ctx| {
+        let counts = keydo_lsp::diagnostic_counts(ctx);
+        if counts.is_empty() {
+            return None;
+        }
+        let theme = ctx.runtime().theme();
+        let severity = |key: &str, fallback: Color| {
+            // Themes style `diagnostic.*` as an underline for inline use; the statusline
+            // needs a foreground, so take the underline color when that is all there is.
+            let style = theme.try_get(key);
+            let color =
+                style.and_then(|style| style.fg.or(style.underline_color)).unwrap_or(fallback);
+            Style { fg: Some(color), ..Style::default() }
+        };
+        let mut spans = Vec::new();
+        for (count, icon, key, fallback) in [
+            (counts.errors, ERROR_ICON, "diagnostic.error", Color::Red),
+            (counts.warnings, WARNING_ICON, "diagnostic.warning", Color::Yellow),
+            (counts.infos, INFO_ICON, "diagnostic.info", Color::Blue),
+            (counts.hints, HINT_ICON, "diagnostic.hint", Color::Cyan),
+        ] {
+            if count > 0 {
+                spans.push(Span::styled(format!(" {icon} {count}"), severity(key, fallback)));
+            }
+        }
+        spans.push(Span::raw(" "));
+        Some(Line::from(spans))
+    });
+
+    // Language servers: their name once ready, what they are doing before that. Muted, so a
+    // ready server reads as background information rather than competing with the branch.
+    let lsp_block = Segment::new(|ctx| {
+        let status = keydo_lsp::server_status_text(ctx)?;
+        let style = ctx.runtime().theme().get("ui.text.muted");
+        Some(Line::from(Span::styled(format!(" {status} "), style)))
+    });
+
     let keys = Segment::new(|ctx| {
         let keys = pending_keys_text(ctx);
         (!keys.is_empty())
@@ -375,6 +419,8 @@ fn fancy_status_line() -> StatusLinePlugin {
         .left(mode_block)
         .left(file_block)
         .center(keys)
+        .right(lsp_block)
+        .right(diagnostics_block)
         .right(git_block)
         .right(position_block)
         .right(percent_block)

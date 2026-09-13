@@ -67,6 +67,10 @@ impl Message {
         Self::Notification { method: method.into(), params }
     }
 
+    pub fn ok(id: RequestId, result: Value) -> Self {
+        Self::Response { id, result: Ok(result) }
+    }
+
     pub fn err(id: RequestId, error: ResponseError) -> Self {
         Self::Response { id, result: Err(error) }
     }

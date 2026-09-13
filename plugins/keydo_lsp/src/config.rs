@@ -35,27 +35,31 @@ pub struct ServerConfig {
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
-    /// Files that mark a project root, searched upward from the file being opened. The
-    /// editor's own root is where a file happens to be opened from, which is not where a
-    /// server wants to be pointed: rust-analyzer given `src/` finds no `Cargo.toml` above it
-    /// and analyzes nothing.
+    /// Files that mark a project root, searched upward from the file being opened, **in the
+    /// order given**: every ancestor is tried against the first marker before the second is
+    /// considered at all.
+    ///
+    /// The editor's own root is wherever a file happened to be opened from, which is not
+    /// where a server wants to be pointed — rust-analyzer given `src/` finds no `Cargo.toml`
+    /// above it and analyzes nothing. The ordering is what separates a workspace from its
+    /// members: `Cargo.lock` sits only at the workspace root, so listing it first means every
+    /// crate in a workspace shares one server instead of starting one apiece.
     #[serde(default)]
     pub roots: Vec<String>,
 }
 
 impl ServerConfig {
-    /// The nearest ancestor of `file` holding one of `roots`, or `fallback` when the file is
-    /// outside any project (or the server declares no markers).
+    /// The root to start this server in for `file`: the nearest ancestor holding the
+    /// earliest-listed marker that matches anywhere, or `fallback` when none does.
     pub fn root_for(&self, file: &Path, fallback: &Path) -> PathBuf {
-        if self.roots.is_empty() {
-            return fallback.to_path_buf();
-        }
-        let mut dir = file.parent();
-        while let Some(candidate) = dir {
-            if self.roots.iter().any(|marker| candidate.join(marker).exists()) {
-                return candidate.to_path_buf();
+        for marker in &self.roots {
+            let mut dir = file.parent();
+            while let Some(candidate) = dir {
+                if candidate.join(marker).exists() {
+                    return candidate.to_path_buf();
+                }
+                dir = candidate.parent();
             }
-            dir = candidate.parent();
         }
         fallback.to_path_buf()
     }
@@ -180,6 +184,50 @@ mod tests {
         };
         let root = config.root_for(&deep.join("a.rs"), dir.path());
         assert_eq!(root, project, "the marker's directory wins over the editor's root");
+    }
+
+    #[test]
+    fn an_earlier_marker_beats_a_nearer_one() {
+        // The shape of a cargo workspace: the lockfile is at the root, the member has only a
+        // manifest. Listing the lockfile first keeps every member on one server.
+        let dir = tempfile::tempdir().expect("temp dir");
+        let workspace = dir.path().join("workspace");
+        let member = workspace.join("crates").join("member");
+        std::fs::create_dir_all(member.join("src")).expect("dirs");
+        std::fs::write(workspace.join("Cargo.toml"), "[workspace]").expect("root manifest");
+        std::fs::write(workspace.join("Cargo.lock"), "").expect("lockfile");
+        std::fs::write(member.join("Cargo.toml"), "[package]").expect("member manifest");
+
+        let config = ServerConfig {
+            command: "rust-analyzer".into(),
+            args: Vec::new(),
+            roots: vec!["Cargo.lock".into(), "Cargo.toml".into()],
+        };
+        assert_eq!(
+            config.root_for(&member.join("src").join("lib.rs"), dir.path()),
+            workspace,
+            "the workspace root wins over the member the file sits in"
+        );
+    }
+
+    #[test]
+    fn a_crate_outside_the_workspace_keeps_its_own_root() {
+        // An excluded crate carries its own lockfile, which is exactly how it is told apart
+        // from a member of the workspace above it.
+        let dir = tempfile::tempdir().expect("temp dir");
+        let workspace = dir.path().join("workspace");
+        let excluded = workspace.join("plugins").join("thing");
+        std::fs::create_dir_all(excluded.join("src")).expect("dirs");
+        std::fs::write(workspace.join("Cargo.lock"), "").expect("workspace lockfile");
+        std::fs::write(excluded.join("Cargo.lock"), "").expect("own lockfile");
+        std::fs::write(excluded.join("Cargo.toml"), "[package]").expect("own manifest");
+
+        let config = ServerConfig {
+            command: "rust-analyzer".into(),
+            args: Vec::new(),
+            roots: vec!["Cargo.lock".into(), "Cargo.toml".into()],
+        };
+        assert_eq!(config.root_for(&excluded.join("src").join("lib.rs"), dir.path()), excluded);
     }
 
     #[test]

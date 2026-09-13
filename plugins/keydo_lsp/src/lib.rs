@@ -10,7 +10,9 @@ mod decoration;
 mod diagnostic;
 mod jsonrpc;
 mod position;
+mod progress;
 mod server;
+mod status;
 mod transport;
 mod uri;
 
@@ -38,6 +40,7 @@ use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::PublishedDiagnostics;
 use crate::server::Notice;
 use crate::server::Servers;
+use crate::status::Counts;
 
 /// A buffer the servers have been told about, so an edit can be forwarded without going back
 /// to the config or re-deriving the language.
@@ -237,6 +240,19 @@ impl LspPlugin {
     fn buffer_for_path(&self, path: &Path) -> Option<BufferId> {
         self.tracked.iter().find(|(_, tracked)| tracked.path == path).map(|(id, _)| *id)
     }
+}
+
+/// Language-server state for a statusline segment, or `None` when no server is running. Reads
+/// as just the server's name once it is ready, and says what it is doing until then:
+/// `rust-analyzer: indexing 42%`.
+pub fn server_status_text(_ctx: &keydo_core::tui::widget::ViewContext<'_>) -> Option<String> {
+    status::status_text()
+}
+
+/// How many diagnostics of each severity the focused buffer holds. Zeroed rather than `None`
+/// when a buffer has a server but nothing wrong with it — "no errors" is an answer.
+pub fn diagnostic_counts(ctx: &keydo_core::tui::widget::ViewContext<'_>) -> Counts {
+    status::counts_for(ctx)
 }
 
 impl Plugin for LspPlugin {

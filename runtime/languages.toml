@@ -43,4 +43,4 @@ source = { git = "https://github.com/tree-sitter-grammars/tree-sitter-markdown",
 # definition lives here because one server often serves several languages.
 [language-server.rust-analyzer]
 command = "rust-analyzer"
-roots = ["Cargo.toml"]
+roots = ["Cargo.lock", "Cargo.toml"]
