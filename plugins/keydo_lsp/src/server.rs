@@ -8,6 +8,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::AtomicI64;
+use std::sync::atomic::Ordering;
 
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::notification::Notification;
@@ -100,9 +102,44 @@ impl Notice {
     }
 }
 
+/// What the editor answers a request with, or why it never will.
+pub type Answer = Result<Value, RequestFailed>;
+
+#[derive(Debug, Snafu)]
+pub enum RequestFailed {
+    #[snafu(display("{method} failed: {message}"))]
+    Server { method: &'static str, message: String },
+    #[snafu(display("{method} was dropped: the server connection ended"))]
+    Disconnected { method: &'static str },
+}
+
+/// Runs when a request is answered, on whichever task owns the connection. Its job is to get
+/// the answer onto the main loop, which is what the session's [`DispatchBus`] is for.
+pub type OnAnswer = Box<dyn FnOnce(Answer) + Send>;
+
+/// Something to send a server.
+pub enum Outbound {
+    Notice(Notice),
+    /// A request the server must answer. The id is allocated before sending so the caller can
+    /// cancel it, and the reply runs when the answer arrives — or when the session ends
+    /// without one, so nothing waits on a connection that has gone.
+    Request {
+        id: i64,
+        method: &'static str,
+        params: Value,
+        reply: OnAnswer,
+    },
+    Cancel {
+        id: i64,
+    },
+}
+
 #[derive(Default)]
 pub struct Servers {
-    running: HashMap<ServerKey, mpsc::UnboundedSender<Notice>>,
+    running: HashMap<ServerKey, mpsc::UnboundedSender<Outbound>>,
+    /// Request ids, unique across every connection. They need only be unique per connection;
+    /// one counter is simpler and makes an id unambiguous in a log.
+    next_id: AtomicI64,
 }
 
 impl Servers {
@@ -143,16 +180,17 @@ impl Servers {
         let connection = transport::spawn(stdout, stdin);
         transport::drain_stderr(name.to_string(), stderr);
 
-        let (notices_tx, notices_rx) = mpsc::unbounded_channel();
+        let (outbound_tx, outbound_rx) = mpsc::unbounded_channel();
         let session = Session {
             name: name.to_string(),
             root: root.to_path_buf(),
             outgoing: connection.outgoing,
             incoming: connection.incoming,
-            notices: notices_rx,
+            outgoing_queue: outbound_rx,
             dispatch: dispatch.clone(),
             handshaken: false,
             queued: Vec::new(),
+            pending: HashMap::new(),
             reports_status: false,
             documents: HashMap::new(),
         };
@@ -173,20 +211,51 @@ impl Servers {
             }
         });
 
-        self.running.insert(key, notices_tx);
+        self.running.insert(key, outbound_tx);
         Ok(true)
     }
 
-    /// Hands `notice` to a running server. A closed channel means the session ended, so the
-    /// entry is dropped and the next buffer that needs this server restarts it.
+    /// Hands `notice` to a running server.
     pub fn notify(&mut self, name: &str, root: &Path, notice: Notice) {
+        self.send(name, root, Outbound::Notice(notice));
+    }
+
+    /// Asks a running server something. `reply` runs when it answers, or with
+    /// [`RequestFailed::Disconnected`] if the connection ends first — never not at all.
+    ///
+    /// Returns the id, so a caller that has since moved on can [`cancel`](Self::cancel) it.
+    /// `None` means no such server is running and `reply` was never registered.
+    pub fn request(
+        &mut self,
+        name: &str,
+        root: &Path,
+        method: &'static str,
+        params: Value,
+        reply: OnAnswer,
+    ) -> Option<i64> {
+        // Starts past `INITIALIZE_ID`, which each session allocates for itself.
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + INITIALIZE_ID + 1;
+        self.send(name, root, Outbound::Request { id, method, params, reply }).then_some(id)
+    }
+
+    /// Tells a server to stop working on a request whose answer is no longer wanted.
+    pub fn cancel(&mut self, name: &str, root: &Path, id: i64) {
+        self.send(name, root, Outbound::Cancel { id });
+    }
+
+    /// A closed channel means the session ended, so the entry is dropped and the next buffer
+    /// that needs this server restarts it.
+    fn send(&mut self, name: &str, root: &Path, outbound: Outbound) -> bool {
         let key = ServerKey { root: root.to_path_buf(), name: name.to_string() };
-        if let Some(sender) = self.running.get(&key)
-            && sender.send(notice).is_err()
-        {
+        let Some(sender) = self.running.get(&key) else {
+            return false;
+        };
+        if sender.send(outbound).is_err() {
             tracing::warn!(server = name, "session ended; dropping the connection");
             self.running.remove(&key);
+            return false;
         }
+        true
     }
 
     #[cfg(test)]
@@ -211,15 +280,18 @@ struct Session {
     root: PathBuf,
     outgoing: mpsc::UnboundedSender<Message>,
     incoming: mpsc::UnboundedReceiver<Message>,
-    notices: mpsc::UnboundedReceiver<Notice>,
+    outgoing_queue: mpsc::UnboundedReceiver<Outbound>,
     /// Gets results to the editor. A session outlives any window, and this has no window in
     /// it, so it keeps working for as long as the server does.
     dispatch: DispatchBus,
     /// The handshake is answered; notices can go out instead of waiting.
     handshaken: bool,
-    /// Notices that arrived before the handshake. A server may reject anything sent before
+    /// What arrived before the handshake. A server may reject anything sent before
     /// `initialized`, and the editor opens the buffer that started it well before then.
-    queued: Vec<Notice>,
+    queued: Vec<Outbound>,
+    /// Requests sent and not yet answered, by id. Every one of these is called exactly once:
+    /// with the server's answer, or with a failure when the session ends.
+    pending: HashMap<i64, (&'static str, OnAnswer)>,
     /// This server sends `experimental/serverStatus`, so it — rather than the end of a
     /// progress stream — says when loading is over. Servers without the extension fall back
     /// to the last progress stream ending.
@@ -242,7 +314,7 @@ const INITIALIZE_ID: i64 = 1;
 /// Which side of the session had something for us.
 enum Event {
     Received(Message),
-    ToSend(Notice),
+    ToSend(Outbound),
 }
 
 /// rust-analyzer's `experimental/serverStatus` payload.
@@ -268,7 +340,7 @@ impl Session {
             // runs after, where the whole session is reachable.
             let next = tokio::select! {
                 message = self.incoming.recv() => message.map(Event::Received),
-                notice = self.notices.recv() => notice.map(Event::ToSend),
+                outbound = self.outgoing_queue.recv() => outbound.map(Event::ToSend),
             };
             // `None` from either side means that end is gone — the server exited, or the
             // editor dropped this server's handle. Either way the connection is done.
@@ -279,19 +351,55 @@ impl Session {
                         break;
                     }
                 }
-                Event::ToSend(notice) => self.send(notice),
+                Event::ToSend(outbound) => self.send(outbound),
             }
+        }
+        self.abandon_pending();
+    }
+
+    /// Sends something, or holds it until the handshake comes back.
+    fn send(&mut self, outbound: Outbound) {
+        if let Outbound::Notice(notice) = &outbound {
+            self.remember(notice);
+        }
+        if !self.handshaken {
+            self.queued.push(outbound);
+            return;
+        }
+        self.write(outbound);
+    }
+
+    /// Puts one thing on the wire, registering a request so its answer can be matched back.
+    fn write(&mut self, outbound: Outbound) {
+        let message = match outbound {
+            Outbound::Notice(notice) => notice.into_message(),
+            Outbound::Request { id, method, params, reply } => {
+                self.pending.insert(id, (method, reply));
+                Message::request(id, method, params)
+            }
+            Outbound::Cancel { id } => {
+                // Nothing is expecting this answer any more, so stop matching it — the server
+                // may already have sent one, and may answer the cancellation with an error.
+                self.answer(id, Err(RequestFailed::Disconnected { method: "cancelled" }));
+                Message::notification("$/cancelRequest", json!({ "id": id }))
+            }
+        };
+        let _ = self.outgoing.send(message);
+    }
+
+    /// Calls a pending request's reply, once.
+    fn answer(&mut self, id: i64, answer: Answer) {
+        if let Some((_, reply)) = self.pending.remove(&id) {
+            reply(answer);
         }
     }
 
-    /// Sends a notice, or holds it until the handshake comes back.
-    fn send(&mut self, notice: Notice) {
-        self.remember(&notice);
-        if !self.handshaken {
-            self.queued.push(notice);
-            return;
+    /// Fails everything still waiting. The connection is gone, and a reply that never runs is
+    /// a caller that waits forever.
+    fn abandon_pending(&mut self) {
+        for (_, (method, reply)) in std::mem::take(&mut self.pending) {
+            reply(Err(RequestFailed::Disconnected { method }));
         }
-        let _ = self.outgoing.send(notice.into_message());
     }
 
     /// Tracks what the server has been told each document holds.
@@ -365,8 +473,8 @@ impl Session {
                         self.set_state(State::Loading { activity: None });
                         let _ = self.outgoing.send(Message::notification("initialized", json!({})));
                         self.handshaken = true;
-                        for notice in std::mem::take(&mut self.queued) {
-                            let _ = self.outgoing.send(notice.into_message());
+                        for outbound in std::mem::take(&mut self.queued) {
+                            self.write(outbound);
                         }
                     }
                     Err(error) => {
@@ -411,6 +519,17 @@ impl Session {
             }
             Message::Notification { method, .. } => {
                 tracing::trace!(server = %self.name, "notification: {method}");
+            }
+            Message::Response { id: RequestId::Number(id), result } => {
+                if self.pending.contains_key(&id) {
+                    let answer = result.map_err(|error| RequestFailed::Server {
+                        method: self.pending.get(&id).map(|(method, _)| *method).unwrap_or("?"),
+                        message: error.message,
+                    });
+                    self.answer(id, answer);
+                } else {
+                    tracing::debug!(server = %self.name, "response to unknown request {id}");
+                }
             }
             Message::Response { id, .. } => {
                 tracing::debug!(server = %self.name, "response to unknown request {id}");
@@ -600,7 +719,7 @@ mod tests {
     /// A session wired to channels instead of a process, plus the two ends a fake server
     /// needs: what the session sends, and what the session is told.
     struct Harness {
-        notices: mpsc::UnboundedSender<Notice>,
+        outbound: mpsc::UnboundedSender<Outbound>,
         to_session: mpsc::UnboundedSender<Message>,
         from_session: mpsc::UnboundedReceiver<Message>,
         events: Arc<Collector>,
@@ -610,6 +729,15 @@ mod tests {
     /// A bus a test can hand to a server without caring what reaches it.
     fn bus() -> DispatchBus {
         DispatchBus::new(Arc::new(Collector::default()))
+    }
+
+    /// A harness whose session has completed the handshake, so requests go straight out.
+    async fn handshaken(name: &str, root: &str) -> Harness {
+        let mut harness = harness_named(name, root);
+        let _initialize = next(&mut harness).await;
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+        let _initialized = next(&mut harness).await;
+        harness
     }
 
     fn harness() -> Harness {
@@ -633,17 +761,18 @@ mod tests {
                 root: PathBuf::from(root),
                 outgoing,
                 incoming,
-                notices,
+                outgoing_queue: notices,
                 dispatch,
                 handshaken: false,
                 queued: Vec::new(),
+                pending: HashMap::new(),
                 reports_status: false,
                 documents: HashMap::new(),
             }
             .run(),
         );
 
-        Harness { notices: notices_tx, to_session, from_session, events, key }
+        Harness { outbound: notices_tx, to_session, from_session, events, key }
     }
 
     /// Waits for the session to reach `predicate`, so a test never races the task.
@@ -697,21 +826,21 @@ mod tests {
 
         // Both arrive before the server has answered: the editor does not wait on us.
         harness
-            .notices
-            .send(Notice::DidOpen {
+            .outbound
+            .send(Outbound::Notice(Notice::DidOpen {
                 uri: "file:///work/a.rs".into(),
                 language_id: "rust".into(),
                 version: 1,
                 text: "fn a() {}".into(),
-            })
+            }))
             .expect("session alive");
         harness
-            .notices
-            .send(Notice::DidChange {
+            .outbound
+            .send(Outbound::Notice(Notice::DidChange {
                 uri: "file:///work/a.rs".into(),
                 version: 2,
                 text: "fn ab() {}".into(),
-            })
+            }))
             .expect("session alive");
 
         harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
@@ -742,8 +871,8 @@ mod tests {
         let _initialized = next(&mut harness).await;
 
         harness
-            .notices
-            .send(Notice::DidSave { uri: "file:///work/a.rs".into() })
+            .outbound
+            .send(Outbound::Notice(Notice::DidSave { uri: "file:///work/a.rs".into() }))
             .expect("session alive");
 
         let Message::Notification { method, .. } = next(&mut harness).await else {
@@ -890,13 +1019,13 @@ mod tests {
         let _initialized = next(&mut harness).await;
 
         harness
-            .notices
-            .send(Notice::DidOpen {
+            .outbound
+            .send(Outbound::Notice(Notice::DidOpen {
                 uri: "file:///quiescent/a.rs".into(),
                 language_id: "rust".into(),
                 version: 1,
                 text: "fn a() {".into(),
-            })
+            }))
             .expect("session alive");
         let _did_open = next(&mut harness).await;
 
@@ -926,6 +1055,125 @@ mod tests {
         assert_eq!(params["textDocument"]["text"], "fn a() {");
 
         assert_eq!(await_state(&harness.key, |state| *state == State::Ready).await, State::Ready);
+    }
+
+    /// Sends a request through the harness and hands back where its answer will land.
+    fn ask(harness: &Harness, id: i64, method: &'static str) -> Arc<Mutex<Option<Answer>>> {
+        let landed = Arc::new(Mutex::new(None));
+        let sink = Arc::clone(&landed);
+        harness
+            .outbound
+            .send(Outbound::Request {
+                id,
+                method,
+                params: json!({}),
+                reply: Box::new(move |answer| {
+                    *sink.lock().expect("not poisoned") = Some(answer);
+                }),
+            })
+            .expect("session alive");
+        landed
+    }
+
+    async fn settled(landed: &Arc<Mutex<Option<Answer>>>) -> Answer {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(answer) = landed.lock().expect("not poisoned").take() {
+                    return answer;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the reply never ran")
+    }
+
+    #[tokio::test]
+    async fn a_request_is_answered_by_the_response_that_matches_its_id() {
+        let mut harness = handshaken("request-test", "/request").await;
+
+        let first = ask(&harness, 7, "textDocument/hover");
+        let second = ask(&harness, 8, "textDocument/definition");
+        let _ = next(&mut harness).await;
+        let _ = next(&mut harness).await;
+
+        // Answered out of order, which the protocol allows and the id is there to survive.
+        harness
+            .to_session
+            .send(Message::Response {
+                id: RequestId::Number(8),
+                result: Ok(json!({ "which": "second" })),
+            })
+            .expect("session alive");
+
+        assert_eq!(settled(&second).await.expect("answered")["which"], "second");
+        assert!(
+            first.lock().expect("not poisoned").is_none(),
+            "the unanswered request is still waiting"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_error_response_reaches_the_caller_as_a_failure() {
+        let mut harness = handshaken("error-test", "/error").await;
+
+        let landed = ask(&harness, 9, "textDocument/hover");
+        let _ = next(&mut harness).await;
+        harness
+            .to_session
+            .send(Message::Response {
+                id: RequestId::Number(9),
+                result: Err(crate::jsonrpc::ResponseError {
+                    code: -32601,
+                    message: "no hover here".into(),
+                    data: None,
+                }),
+            })
+            .expect("session alive");
+
+        let Err(RequestFailed::Server { method, message }) = settled(&landed).await else {
+            panic!("expected the server's error");
+        };
+        assert_eq!(method, "textDocument/hover");
+        assert_eq!(message, "no hover here");
+    }
+
+    /// A reply that never runs is a caller that waits forever, so the connection ending has to
+    /// count as an answer.
+    #[tokio::test]
+    async fn a_request_outstanding_when_the_session_ends_is_failed_not_forgotten() {
+        let mut harness = handshaken("dropped-test", "/dropped").await;
+
+        let landed = ask(&harness, 11, "textDocument/definition");
+        let _ = next(&mut harness).await;
+        drop(harness);
+
+        let Err(RequestFailed::Disconnected { method }) = settled(&landed).await else {
+            panic!("expected a disconnect");
+        };
+        assert_eq!(method, "textDocument/definition");
+    }
+
+    #[tokio::test]
+    async fn cancelling_tells_the_server_and_stops_waiting_for_an_answer() {
+        let mut harness = handshaken("cancel-test", "/cancel").await;
+
+        let landed = ask(&harness, 13, "textDocument/hover");
+        let _ = next(&mut harness).await;
+        harness.outbound.send(Outbound::Cancel { id: 13 }).expect("session alive");
+
+        let Message::Notification { method, params } = next(&mut harness).await else {
+            panic!("expected a notification");
+        };
+        assert_eq!(method, "$/cancelRequest");
+        assert_eq!(params["id"], 13);
+        assert!(settled(&landed).await.is_err(), "the caller is told rather than left waiting");
+
+        // A late answer to a cancelled request is not matched to anything.
+        harness
+            .to_session
+            .send(Message::Response { id: RequestId::Number(13), result: Ok(json!({})) })
+            .expect("session alive");
     }
 
     #[tokio::test]
