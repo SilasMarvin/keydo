@@ -438,12 +438,12 @@ impl Session {
     /// about the ones worth interrupting them for.
     fn set_state(&self, state: State) {
         let announce = match &state {
-            State::Ready => Some(Notification::info(format!("{} ready", self.name))),
             State::Failed(reason) => {
                 Some(Notification::error(format!("{} failed: {reason}", self.name)))
             }
-            // Progress is continuous; the statusline carries it, a toast per tick would not.
-            State::Starting | State::Loading { .. } => None,
+            // Getting ready is what the loading panel is for, and it says so by disappearing.
+            // Only a failure is worth a toast: nothing else on screen would report it.
+            State::Ready | State::Starting | State::Loading { .. } => None,
         };
         status().set(self.status_key(), state);
         if let Some(notification) = announce {

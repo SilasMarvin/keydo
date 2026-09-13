@@ -33,8 +33,13 @@ use crate::status::shared as status;
 const WIDTH: u16 = 38;
 /// The floating area is the whole window, statusline included, so leave the bottom row alone.
 const BOTTOM_MARGIN: u16 = 1;
-const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const TICK: Duration = Duration::from_millis(110);
+const FILLED: char = '█';
+const TRACK: char = '░';
+/// How much of an indeterminate bar the moving block covers, as a fraction of its width.
+const SWEEP_DIVISOR: usize = 5;
+/// Every row is a label and a bar under it.
+const ROW_HEIGHT: u16 = 2;
 
 /// Advances the spinner. Carries nothing: what is drawn comes from the shared server states.
 pub struct LoadingTick;
@@ -43,10 +48,14 @@ impl KeydoEvent for LoadingTick {
     type Payload = ();
 }
 
-/// One line of the panel.
+/// One server's entry in the panel.
 struct Row {
     name: String,
-    detail: Option<String>,
+    /// What the server says it is doing, when it says.
+    title: Option<String>,
+    /// How far along, when the server reports it. `$/progress` makes this optional and plenty
+    /// of servers never send it, so the bar has to mean something either way.
+    percentage: Option<u32>,
 }
 
 pub struct LoadingWidget {
@@ -63,12 +72,7 @@ impl LoadingWidget {
 
     /// The servers still getting ready, in the order the statusline lists them.
     fn rows() -> Vec<Row> {
-        status()
-            .worst_by_name()
-            .into_iter()
-            .filter(|(_, state)| state.is_loading())
-            .map(|(name, state)| Row { name, detail: detail(&state) })
-            .collect()
+        rows_from(status().worst_by_name())
     }
 
     pub fn on_status_changed(
@@ -129,15 +133,62 @@ impl Default for LoadingWidget {
     }
 }
 
-/// What a loading server is doing, when it says.
-fn detail(state: &State) -> Option<String> {
+/// Keeps the servers that are still getting ready. Everything the panel shows is derived
+/// here, so what it draws is a function of the server states and nothing else.
+fn rows_from(servers: Vec<(String, State)>) -> Vec<Row> {
+    servers
+        .into_iter()
+        .filter(|(_, state)| state.is_loading())
+        .map(|(name, state)| row(name, &state))
+        .collect()
+}
+
+fn row(name: String, state: &State) -> Row {
     match state {
-        State::Loading { activity: Some(activity) } => Some(match activity.percentage {
-            Some(percentage) => format!("{} {percentage}%", activity.title),
-            None => activity.title.clone(),
-        }),
-        _ => None,
+        State::Loading { activity: Some(activity) } => {
+            Row { name, title: Some(activity.title.clone()), percentage: activity.percentage }
+        }
+        _ => Row { name, title: None, percentage: None },
     }
+}
+
+/// The filled span of a bar `width` cells wide, as a half-open range.
+///
+/// A stage that reports a percentage fills from the left. One that does not gets a block that
+/// slides back and forth: it says "still working" without claiming to know how much is left.
+fn fill(width: usize, percentage: Option<u32>, frame: usize) -> std::ops::Range<usize> {
+    if width == 0 {
+        return 0..0;
+    }
+    if let Some(percentage) = percentage {
+        return 0..(width * percentage.min(100) as usize).div_ceil(100);
+    }
+    let span = (width / SWEEP_DIVISOR).max(1).min(width);
+    let travel = width - span;
+    if travel == 0 {
+        return 0..width;
+    }
+    // Back and forth rather than wrapping, so the block never jumps the full width in one
+    // frame.
+    let position = frame % (travel * 2);
+    let start = if position <= travel { position } else { travel * 2 - position };
+    start..(start + span)
+}
+
+/// `name    stage   52%`, with the stage trimmed to whatever is left between the two.
+fn label(row: &Row, width: usize) -> Line<'static> {
+    let percentage = row.percentage.map(|p| format!("{}%", p.min(100))).unwrap_or_default();
+    let mut left = row.name.clone();
+    if let Some(title) = &row.title {
+        left.push_str("  ");
+        left.push_str(title);
+    }
+    let room = width.saturating_sub(percentage.chars().count() + 1);
+    if left.chars().count() > room {
+        left = left.chars().take(room.saturating_sub(1)).chain(['…']).collect();
+    }
+    let gap = width.saturating_sub(left.chars().count() + percentage.chars().count());
+    Line::from(vec![Span::raw(left), Span::raw(" ".repeat(gap)), Span::raw(percentage)])
 }
 
 impl Renderable for LoadingWidget {
@@ -154,27 +205,29 @@ impl Renderable for LoadingWidget {
         }
 
         let theme = ctx.runtime().theme();
-        let spinner_style = theme.get("ui.notification.info");
+        let accent = theme.get("ui.notification.info");
         let text_style = theme.get("ui.notification.text");
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(spinner_style);
+            .border_style(accent);
         let inner = block.inner(area);
         block.render(area, buf);
+        let width = inner.width as usize;
+        if width == 0 {
+            return;
+        }
 
-        let spinner = FRAMES[self.frame % FRAMES.len()];
-        let lines: Vec<Line> = rows
-            .into_iter()
-            .map(|row| {
-                let mut spans =
-                    vec![Span::styled(format!("{spinner} "), spinner_style), Span::raw(row.name)];
-                if let Some(detail) = row.detail {
-                    spans.push(Span::raw(format!("  {detail}")));
-                }
-                Line::from(spans)
-            })
-            .collect();
+        let mut lines: Vec<Line> = Vec::with_capacity(rows.len() * ROW_HEIGHT as usize);
+        for row in rows {
+            lines.push(label(&row, width));
+            let filled = fill(width, row.percentage, self.frame);
+            lines.push(Line::from(vec![
+                Span::styled(TRACK.to_string().repeat(filled.start), text_style),
+                Span::styled(FILLED.to_string().repeat(filled.len()), accent),
+                Span::styled(TRACK.to_string().repeat(width - filled.end), text_style),
+            ]));
+        }
         Paragraph::new(lines).style(text_style).render(inner, buf);
     }
 
@@ -187,79 +240,173 @@ impl Renderable for LoadingWidget {
     }
 }
 
+/// Bottom right, sized to however many servers are loading. Zero when none is, which is how
+/// the panel goes away.
+fn area_for(rows: usize, full: Rect) -> Rect {
+    if rows == 0 {
+        return Rect { x: full.x, y: full.y, width: 0, height: 0 };
+    }
+    let width = full.width.min(WIDTH);
+    let wanted = (rows as u16).saturating_mul(ROW_HEIGHT).saturating_add(2);
+    let height = wanted.min(full.height.saturating_sub(BOTTOM_MARGIN));
+    let x = full.x + full.width.saturating_sub(width);
+    let y = full.y + full.height.saturating_sub(height + BOTTOM_MARGIN);
+    Rect { x, y, width, height }
+}
+
 impl Floatable for LoadingWidget {
-    /// Bottom right, sized to whatever is loading. Zero height when nothing is, which is how
-    /// the panel goes away.
     fn floating_area(&self, full: Rect) -> Rect {
-        let rows = Self::rows().len() as u16;
-        if rows == 0 {
-            return Rect { x: full.x, y: full.y, width: 0, height: 0 };
-        }
-        let width = full.width.min(WIDTH);
-        let height = rows.saturating_add(2).min(full.height.saturating_sub(BOTTOM_MARGIN));
-        let x = full.x + full.width.saturating_sub(width);
-        let y = full.y + full.height.saturating_sub(height + BOTTOM_MARGIN);
-        Rect { x, y, width, height }
+        area_for(Self::rows().len(), full)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
     use crate::status::Activity;
-    use crate::status::ServerKey;
-
-    fn key(name: &str) -> ServerKey {
-        ServerKey { name: name.into(), root: PathBuf::from("/work") }
-    }
 
     fn full() -> Rect {
         Rect { x: 0, y: 0, width: 120, height: 40 }
     }
 
-    /// The panel is only there while something is loading; a ready server leaves nothing.
+    /// The panel is only there while something is loading; a ready server leaves nothing to
+    /// draw, and an area of nothing is how it goes away.
     #[test]
-    fn a_ready_server_gives_the_panel_no_area() {
-        status().remove(&key("rust-analyzer"));
-        status().set(key("rust-analyzer"), State::Ready);
-
-        let area = LoadingWidget::new().floating_area(full());
+    fn nothing_loading_gives_the_panel_no_area() {
+        let area = area_for(0, full());
 
         assert_eq!(area.height, 0);
         assert_eq!(area.width, 0);
-        status().remove(&key("rust-analyzer"));
     }
 
     #[test]
-    fn a_loading_server_sits_above_the_status_line_on_the_right() {
-        status().set(key("rust-analyzer"), State::Loading { activity: None });
+    fn the_panel_sits_above_the_status_line_on_the_right() {
+        let area = area_for(1, full());
 
-        let area = LoadingWidget::new().floating_area(full());
-
-        assert_eq!(area.height, 3, "one row, plus a border top and bottom");
+        assert_eq!(area.height, ROW_HEIGHT + 2, "a label and a bar, plus the border");
         assert_eq!(area.y + area.height, full().height - BOTTOM_MARGIN, "clear of the status line");
         assert_eq!(area.x + area.width, full().width, "flush right");
-        status().remove(&key("rust-analyzer"));
     }
 
     #[test]
-    fn what_the_server_is_doing_is_shown_when_it_says() {
-        assert_eq!(detail(&State::Loading { activity: None }), None);
-        assert_eq!(
-            detail(&State::Loading {
-                activity: Some(Activity { title: "Indexing".into(), percentage: Some(42) })
-            })
-            .as_deref(),
-            Some("Indexing 42%")
-        );
-        assert_eq!(
-            detail(&State::Loading {
-                activity: Some(Activity { title: "Fetching".into(), percentage: None })
-            })
-            .as_deref(),
-            Some("Fetching")
-        );
+    fn a_second_server_makes_the_panel_taller_not_wider() {
+        let one = area_for(1, full());
+        let two = area_for(2, full());
+
+        assert_eq!(two.height, one.height + ROW_HEIGHT);
+        assert_eq!(two.width, one.width);
+        assert_eq!(two.y + two.height, one.y + one.height, "both still clear the status line");
+    }
+
+    /// A window too short for every server still has to leave the status line alone.
+    #[test]
+    fn the_panel_never_grows_into_the_status_line() {
+        let cramped = Rect { x: 0, y: 0, width: 40, height: 6 };
+
+        let area = area_for(8, cramped);
+
+        assert!(area.y + area.height <= cramped.height - BOTTOM_MARGIN);
+    }
+
+    #[test]
+    fn only_the_servers_that_are_still_getting_ready_are_listed() {
+        let servers = vec![
+            ("done".to_string(), State::Ready),
+            ("broken".to_string(), State::Failed("no manifest".into())),
+            ("waking".to_string(), State::Starting),
+            (
+                "working".to_string(),
+                State::Loading {
+                    activity: Some(Activity { title: "Indexing".into(), percentage: Some(42) }),
+                },
+            ),
+        ];
+
+        let rows = rows_from(servers);
+
+        let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(names, ["waking", "working"], "ready and failed are not loading");
+        assert_eq!(rows[0].percentage, None, "nothing reported yet");
+        assert_eq!(rows[1].percentage, Some(42));
+        assert_eq!(rows[1].title.as_deref(), Some("Indexing"));
+    }
+
+    /// A bar for a stage that says how far along it is.
+    #[test]
+    fn a_reported_percentage_fills_the_bar_from_the_left() {
+        assert_eq!(fill(20, Some(0), 0), 0..0);
+        assert_eq!(fill(20, Some(50), 0), 0..10);
+        assert_eq!(fill(20, Some(100), 0), 0..20);
+    }
+
+    /// Anything the server reports as started is worth a cell, so 1% never reads as nothing.
+    #[test]
+    fn a_barely_started_stage_still_shows() {
+        assert_eq!(fill(20, Some(1), 0), 0..1);
+    }
+
+    #[test]
+    fn a_percentage_past_the_end_is_clamped_rather_than_overflowing() {
+        assert_eq!(fill(20, Some(250), 0), 0..20);
+    }
+
+    /// `$/progress` makes the percentage optional and plenty of servers never send one. That
+    /// stage still has to look like it is working.
+    #[test]
+    fn a_stage_with_no_percentage_sweeps_back_and_forth() {
+        let width = 20;
+        let span = fill(width, None, 0).len();
+        assert!(span > 0 && span < width, "a block, not the whole bar and not nothing");
+
+        let starts: Vec<usize> = (0..64).map(|frame| fill(width, None, frame).start).collect();
+        assert_eq!(starts[0], 0, "starts at the left");
+        assert!(starts.iter().any(|start| start + span == width), "reaches the right");
+        for pair in starts.windows(2) {
+            assert!(pair[1].abs_diff(pair[0]) <= 1, "moves one cell at a time: {pair:?}");
+        }
+        for start in &starts {
+            assert!(start + span <= width, "never runs past the end");
+        }
+    }
+
+    #[test]
+    fn a_bar_with_no_room_asks_for_nothing() {
+        assert_eq!(fill(0, Some(50), 0), 0..0);
+        assert_eq!(fill(0, None, 3), 0..0);
+    }
+
+    fn rendered(line: &Line<'_>) -> String {
+        line.spans.iter().map(|span| span.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn the_label_puts_the_percentage_on_the_right() {
+        let row = Row {
+            name: "rust-analyzer".into(),
+            title: Some("Indexing".into()),
+            percentage: Some(52),
+        };
+        let line = rendered(&label(&row, 30));
+        assert_eq!(line, "rust-analyzer  Indexing    52%");
+        assert_eq!(line.chars().count(), 30);
+    }
+
+    #[test]
+    fn a_label_too_long_for_the_panel_is_trimmed_not_wrapped() {
+        let row = Row {
+            name: "rust-analyzer".into(),
+            title: Some("Building compile-time-deps".into()),
+            percentage: Some(7),
+        };
+        let line = rendered(&label(&row, 24));
+        assert_eq!(line.chars().count(), 24, "one line, exactly the width");
+        assert!(line.ends_with("7%"), "the number survives the trim: {line}");
+        assert!(line.contains('…'), "and the text says it was trimmed: {line}");
+    }
+
+    #[test]
+    fn a_stage_with_no_percentage_leaves_the_right_empty() {
+        let row = Row { name: "gopls".into(), title: None, percentage: None };
+        assert_eq!(rendered(&label(&row, 12)), "gopls       ");
     }
 }
