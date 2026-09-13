@@ -69,13 +69,6 @@ impl BufferStore {
     pub fn take_closed(&self) -> Vec<BufferId> {
         std::mem::take(&mut *self.closed.write())
     }
-
-    /// Puts ids back at the front of the queue, for a drain that found no one to tell.
-    pub fn defer_closed(&self, ids: Vec<BufferId>) {
-        let mut closed = self.closed.write();
-        let pending = std::mem::replace(&mut *closed, ids);
-        closed.extend(pending);
-    }
 }
 
 impl Default for BufferStore {
@@ -200,17 +193,5 @@ mod tests {
         assert_eq!(store.take_closed(), [id]);
         drop(handle);
         assert!(store.take_closed().is_empty());
-    }
-
-    /// A drain that found no window to tell puts the ids back, and they stay ahead of whatever
-    /// closed while they waited.
-    #[test]
-    fn deferred_closes_are_delivered_before_later_ones() {
-        let store = store();
-        let later = store.insert(buffer()).id();
-
-        store.defer_closed(vec![7, 9]);
-
-        assert_eq!(store.take_closed(), [7, 9, later]);
     }
 }

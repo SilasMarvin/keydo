@@ -17,6 +17,11 @@ impl KeydoEvent for ClosedBuffer {
     type Payload = BufferId;
 }
 
+/// A buffer became the one being edited.
+///
+/// Carries only the buffer, because that is all any listener has wanted: which window did the
+/// focusing is not in the payload and so is not knowable here. If that is ever needed, it
+/// belongs in the payload rather than in how the event is delivered.
 pub struct FocusedBuffer;
 
 impl KeydoEvent for FocusedBuffer {

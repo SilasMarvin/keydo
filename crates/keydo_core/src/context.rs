@@ -11,6 +11,7 @@ use crate::buffer::store::BufferHandle;
 use crate::buffer::store::BufferStore;
 use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
+use crate::dispatch::WindowDispatch;
 use crate::extensions::GlobalExtensions;
 use crate::keymap::KeymapRegistry;
 use crate::keymap::PendingKeysSnapshot;
@@ -31,8 +32,12 @@ use crate::window::WindowOp;
 use crate::window::WindowView;
 use crate::workspace::WorkspaceSnapshot;
 
-/// Common runtime surface for all execution contexts (plugin, widget input, keybind).
-pub trait ExecutionContext {
+/// Everything the editor holds that is true regardless of where anyone is looking.
+///
+/// Buffers, config, the runtime, the workspace: none of it belongs to a window, and all of it
+/// is reachable without one. Handlers for events that are not about a window get this and only
+/// this, so there is no window for them to read by accident.
+pub trait KeydoContext {
     fn buffers(&self) -> &Arc<BufferStore>;
     fn config(&self) -> &Arc<GlobalConfig>;
     fn runtime(&self) -> &Arc<GlobalRuntime>;
@@ -40,10 +45,18 @@ pub trait ExecutionContext {
     fn server(&self) -> &ServerSnapshot;
     fn workspace(&self) -> &WorkspaceSnapshot<'_>;
     fn globals(&self) -> &GlobalExtensions;
-    fn window(&mut self) -> WindowContext<'_>;
+    /// Gets events onto the main loop. Safe to keep: there is no window in it to go stale.
     fn dispatch(&self) -> &DispatchBus;
     // TODO: Change to actions
     fn action_registry(&self) -> &ActionRegistry;
+}
+
+/// A [`KeydoContext`] running inside a window, which actions and window events get.
+pub trait ExecutionContext: KeydoContext {
+    fn window(&mut self) -> WindowContext<'_>;
+    /// Speaks for this window. Anything sent through it is dropped once the window closes, so
+    /// do not store it past the handler — keep [`KeydoContext::dispatch`] instead.
+    fn window_dispatch(&self) -> &WindowDispatch;
 }
 
 /// The runtime's long-lived global handles, grouped so they can be lent as a
@@ -63,7 +76,7 @@ pub struct RuntimeEnv {
 /// The concrete context the runtime constructs and hands to handlers.
 pub struct ExecutionContextInner<'a> {
     env: &'a RuntimeEnv,
-    dispatch: &'a DispatchBus,
+    dispatch: &'a WindowDispatch,
     workspace_snapshot: &'a WorkspaceSnapshot<'a>,
     /// The frame's pending-key snapshot — runtime input, not window state, so it
     /// is carried alongside rather than read off `window`.
@@ -87,14 +100,14 @@ impl ExecutionContextInner<'_> {
 
 pub struct ExecutionContextFactory<'a> {
     env: &'a RuntimeEnv,
-    dispatch: &'a DispatchBus,
+    dispatch: &'a WindowDispatch,
     pending_keys: PendingKeysSnapshot,
 }
 
 impl<'a> ExecutionContextFactory<'a> {
     pub fn new(
         env: &'a RuntimeEnv,
-        dispatch: &'a DispatchBus,
+        dispatch: &'a WindowDispatch,
         pending_keys: PendingKeysSnapshot,
     ) -> Self {
         Self { env, dispatch, pending_keys }
@@ -168,7 +181,7 @@ impl<'a> ExecutionContextFactory<'a> {
     }
 }
 
-impl ExecutionContext for ExecutionContextInner<'_> {
+impl KeydoContext for ExecutionContextInner<'_> {
     fn buffers(&self) -> &Arc<BufferStore> {
         &self.env.buffers
     }
@@ -197,9 +210,74 @@ impl ExecutionContext for ExecutionContextInner<'_> {
         &self.env.globals
     }
 
+    fn dispatch(&self) -> &DispatchBus {
+        self.dispatch.bus()
+    }
+
+    fn action_registry(&self) -> &ActionRegistry {
+        &self.env.actions
+    }
+}
+
+impl ExecutionContext for ExecutionContextInner<'_> {
     fn window(&mut self) -> WindowContext<'_> {
         let view = WindowView::new(self.window, self.pending_keys);
         WindowContext::new(view, &mut self.pending)
+    }
+
+    fn window_dispatch(&self) -> &WindowDispatch {
+        self.dispatch
+    }
+}
+
+/// The context for an event that is not about any window.
+///
+/// There is no window field, which is the whole point: a handler here cannot read one, so it
+/// cannot read the wrong one. `workspace` is rooted at the editor's working directory rather
+/// than at whatever buffer some window happens to be showing.
+pub struct GlobalContextInner<'a> {
+    env: &'a RuntimeEnv,
+    dispatch: &'a DispatchBus,
+    workspace_snapshot: &'a WorkspaceSnapshot<'a>,
+}
+
+impl<'a> GlobalContextInner<'a> {
+    pub fn new(
+        env: &'a RuntimeEnv,
+        dispatch: &'a DispatchBus,
+        workspace_snapshot: &'a WorkspaceSnapshot<'a>,
+    ) -> Self {
+        Self { env, dispatch, workspace_snapshot }
+    }
+}
+
+impl KeydoContext for GlobalContextInner<'_> {
+    fn buffers(&self) -> &Arc<BufferStore> {
+        &self.env.buffers
+    }
+
+    fn config(&self) -> &Arc<GlobalConfig> {
+        &self.env.config
+    }
+
+    fn runtime(&self) -> &Arc<GlobalRuntime> {
+        &self.env.runtime
+    }
+
+    fn keymaps(&self) -> &Arc<KeymapRegistry> {
+        &self.env.keymaps
+    }
+
+    fn server(&self) -> &ServerSnapshot {
+        &self.env.server_snapshot
+    }
+
+    fn workspace(&self) -> &WorkspaceSnapshot<'_> {
+        self.workspace_snapshot
+    }
+
+    fn globals(&self) -> &GlobalExtensions {
+        &self.env.globals
     }
 
     fn dispatch(&self) -> &DispatchBus {

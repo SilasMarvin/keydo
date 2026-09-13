@@ -19,7 +19,9 @@ use crate::action::PluginActionOutcome;
 use crate::action::PluginTargetOf;
 use crate::config::GlobalConfig;
 use crate::context::ExecutionContext;
+use crate::context::KeydoContext;
 use crate::event::KeydoEvent;
+use crate::event::WindowEvent;
 use crate::keymap::KeymapRegistry;
 use crate::plugin::ActionHandlerFn;
 use crate::plugin::EventListenerFn;
@@ -27,8 +29,10 @@ use crate::plugin::Plugin;
 use crate::plugin::PluginActionRegistration;
 use crate::plugin::PluginDispatchError;
 use crate::plugin::PluginResult;
+use crate::plugin::WindowEventListenerFn;
 use crate::plugin::handler::ActionHandler;
 use crate::plugin::handler::EventHandler;
+use crate::plugin::handler::WindowEventHandler;
 use crate::tui::widget::document::decoration::DecorationProvider;
 use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
 use crate::tui::widget::document::gutter::GlobalGutterRegistry;
@@ -36,6 +40,24 @@ use crate::tui::widget::document::gutter::GutterRenderer;
 
 /// Helper struct used to chain event registration via
 /// `registrar.on::<Event>().call(handler)`.
+/// Chains registration for a [`WindowEvent`] via `registrar.on_window::<E>().call(handler)`.
+pub struct WindowEventBinder<'r, 's, P, E> {
+    pub registrar: &'r mut PluginRegistrar<'s, P>,
+    _marker: PhantomData<E>,
+}
+
+impl<'r, 's, P: Plugin, E: WindowEvent> WindowEventBinder<'r, 's, P, E> {
+    /// Registers the handler. Same four shapes as [`EventBinder::call`], but the context is a
+    /// full [`ExecutionContext`].
+    pub fn call<H, M>(self, handler: H)
+    where
+        H: WindowEventHandler<P, E, M> + 'static,
+        E::Payload: Send + Sync + 'static,
+    {
+        self.registrar.register_window_handler::<E, H, M>(handler);
+    }
+}
+
 pub struct EventBinder<'r, 's, P, E> {
     pub registrar: &'r mut PluginRegistrar<'s, P>,
     _marker: PhantomData<E>,
@@ -66,6 +88,7 @@ pub struct PluginRegistrar<'a, P> {
     gutters: Arc<GlobalGutterRegistry>,
     decorations: Arc<GlobalDecorationRegistry>,
     pub listeners: HashMap<TypeId, Vec<EventListenerFn<P>>>,
+    pub window_listeners: HashMap<TypeId, Vec<WindowEventListenerFn<P>>>,
     pub action_handlers: HashMap<ActionId, (std::any::TypeId, ActionHandlerFn<P>)>,
 }
 
@@ -84,6 +107,7 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
             gutters,
             decorations,
             listeners: HashMap::default(),
+            window_listeners: HashMap::default(),
             action_handlers: HashMap::default(),
         }
     }
@@ -137,8 +161,16 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
     /// # Example
     /// registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
     /// ```
+    /// Listens for an event that is not about a window. The handler is given a
+    /// [`KeydoContext`], which has no window in it to read.
     pub fn on<'r, E: KeydoEvent>(&'r mut self) -> EventBinder<'r, 'a, P, E> {
         EventBinder { registrar: self, _marker: PhantomData }
+    }
+
+    /// Listens for a [`WindowEvent`]. The handler is given a full [`ExecutionContext`], with
+    /// the window the event happened in.
+    pub fn on_window<'r, E: WindowEvent>(&'r mut self) -> WindowEventBinder<'r, 'a, P, E> {
+        WindowEventBinder { registrar: self, _marker: PhantomData }
     }
 
     /// Internal helper to register the actual handler logic.
@@ -149,31 +181,52 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         H: EventHandler<P, E, M> + 'static,
     {
         let event_type = TypeId::of::<E>();
+        let trampoline: EventListenerFn<P> = Box::new(
+            move |plugin: &mut P,
+                  any_payload: &(dyn Any + Send + Sync),
+                  ctx: &mut dyn KeydoContext| {
+                let Some(payload) = any_payload.downcast_ref::<E::Payload>() else {
+                    tracing::error!("Payload type mismatch for event {:?}", event_type);
+                    return Ok(());
+                };
+                handler.call(plugin, payload, ctx).map_err(|source| {
+                    PluginDispatchError::EventHandlerFailed {
+                        event_type,
+                        source,
+                        location: location!(),
+                    }
+                })
+            },
+        );
+        self.listeners.entry(event_type).or_default().push(trampoline);
+    }
 
-        // The "Trampoline":
-        // 1. Accepts generic `dyn Any` from the engine.
-        // 2. Downcasts it to the concrete `E::Payload`.
-        // 3. Passes it along with `&mut dyn ExecutionContext` to the user's strongly-typed handler.
-        let trampoline = Box::new(
+    /// The same, for an event that carries its window.
+    fn register_window_handler<E, H, M>(&mut self, handler: H)
+    where
+        E: WindowEvent,
+        E::Payload: Send + Sync + 'static,
+        H: WindowEventHandler<P, E, M> + 'static,
+    {
+        let event_type = TypeId::of::<E>();
+        let trampoline: WindowEventListenerFn<P> = Box::new(
             move |plugin: &mut P,
                   any_payload: &(dyn Any + Send + Sync),
                   ctx: &mut dyn ExecutionContext| {
-                if let Some(payload) = any_payload.downcast_ref::<E::Payload>() {
-                    handler.call(plugin, payload, ctx).map_err(|source| {
-                        PluginDispatchError::EventHandlerFailed {
-                            event_type,
-                            source,
-                            location: location!(),
-                        }
-                    })
-                } else {
+                let Some(payload) = any_payload.downcast_ref::<E::Payload>() else {
                     tracing::error!("Payload type mismatch for event {:?}", event_type);
-                    Ok(())
-                }
+                    return Ok(());
+                };
+                handler.call(plugin, payload, ctx).map_err(|source| {
+                    PluginDispatchError::EventHandlerFailed {
+                        event_type,
+                        source,
+                        location: location!(),
+                    }
+                })
             },
         );
-
-        self.listeners.entry(event_type).or_default().push(trampoline);
+        self.window_listeners.entry(event_type).or_default().push(trampoline);
     }
 
     pub fn register_typed_action<A, H, M>(&mut self, handler: H) -> PluginResult

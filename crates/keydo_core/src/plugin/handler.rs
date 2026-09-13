@@ -5,21 +5,11 @@
 use crate::action::KeydoAction;
 use crate::action::PluginActionResult;
 use crate::context::ExecutionContext;
+use crate::context::KeydoContext;
 use crate::event::KeydoEvent;
 use crate::plugin::PluginResult;
 
 // --- Event handlers ---
-
-/// Normalizes event-handler closures of four shapes (stateless / stateful,
-/// with or without context) into a single `call` signature.
-pub trait EventHandler<P, E: KeydoEvent, M>: Send + Sync {
-    fn call(
-        &self,
-        plugin: &mut P,
-        payload: &E::Payload,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult;
-}
 
 // Marker types to disambiguate trait implementations.
 pub struct Stateless;
@@ -27,65 +17,89 @@ pub struct Stateful;
 pub struct StatelessWithContext;
 pub struct StatefulWithContext;
 
-impl<P, E, F> EventHandler<P, E, Stateless> for F
-where
-    E: KeydoEvent,
-    F: Fn(&E::Payload) -> PluginResult + Send + Sync,
-{
-    fn call(
-        &self,
-        _plugin: &mut P,
-        payload: &E::Payload,
-        _ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
-        (self)(payload)
-    }
+/// Defines a handler ladder: normalizes closures of four shapes (stateless / stateful, with or
+/// without context) into one `call` signature over a given context.
+///
+/// There are two of these because the context a handler receives is decided by the event, and
+/// `&mut dyn Trait` is invariant in the trait object's lifetime — one ladder generic over the
+/// context cannot be written without pinning that lifetime to `'static`.
+macro_rules! event_handler_ladder {
+    ($handler:ident, $ctx:path) => {
+        pub trait $handler<P, E: KeydoEvent, M>: Send + Sync {
+            fn call(
+                &self,
+                plugin: &mut P,
+                payload: &E::Payload,
+                ctx: &mut dyn $ctx,
+            ) -> PluginResult;
+        }
+
+        impl<P, E, F> $handler<P, E, Stateless> for F
+        where
+            E: KeydoEvent,
+            F: Fn(&E::Payload) -> PluginResult + Send + Sync,
+        {
+            fn call(
+                &self,
+                _plugin: &mut P,
+                payload: &E::Payload,
+                _ctx: &mut dyn $ctx,
+            ) -> PluginResult {
+                (self)(payload)
+            }
+        }
+
+        impl<P, E, F> $handler<P, E, Stateful> for F
+        where
+            E: KeydoEvent,
+            F: Fn(&mut P, &E::Payload) -> PluginResult + Send + Sync,
+        {
+            fn call(
+                &self,
+                plugin: &mut P,
+                payload: &E::Payload,
+                _ctx: &mut dyn $ctx,
+            ) -> PluginResult {
+                (self)(plugin, payload)
+            }
+        }
+
+        impl<P, E, F> $handler<P, E, StatelessWithContext> for F
+        where
+            E: KeydoEvent,
+            F: Fn(&E::Payload, &mut dyn $ctx) -> PluginResult + Send + Sync,
+        {
+            fn call(
+                &self,
+                _plugin: &mut P,
+                payload: &E::Payload,
+                ctx: &mut dyn $ctx,
+            ) -> PluginResult {
+                (self)(payload, ctx)
+            }
+        }
+
+        impl<P, E, F> $handler<P, E, StatefulWithContext> for F
+        where
+            E: KeydoEvent,
+            F: Fn(&mut P, &E::Payload, &mut dyn $ctx) -> PluginResult + Send + Sync,
+        {
+            fn call(
+                &self,
+                plugin: &mut P,
+                payload: &E::Payload,
+                ctx: &mut dyn $ctx,
+            ) -> PluginResult {
+                (self)(plugin, payload, ctx)
+            }
+        }
+    };
 }
 
-impl<P, E, F> EventHandler<P, E, Stateful> for F
-where
-    E: KeydoEvent,
-    F: Fn(&mut P, &E::Payload) -> PluginResult + Send + Sync,
-{
-    fn call(
-        &self,
-        plugin: &mut P,
-        payload: &E::Payload,
-        _ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
-        (self)(plugin, payload)
-    }
-}
-
-impl<P, E, F> EventHandler<P, E, StatelessWithContext> for F
-where
-    E: KeydoEvent,
-    F: Fn(&E::Payload, &mut dyn ExecutionContext) -> PluginResult + Send + Sync,
-{
-    fn call(
-        &self,
-        _plugin: &mut P,
-        payload: &E::Payload,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
-        (self)(payload, ctx)
-    }
-}
-
-impl<P, E, F> EventHandler<P, E, StatefulWithContext> for F
-where
-    E: KeydoEvent,
-    F: Fn(&mut P, &E::Payload, &mut dyn ExecutionContext) -> PluginResult + Send + Sync,
-{
-    fn call(
-        &self,
-        plugin: &mut P,
-        payload: &E::Payload,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
-        (self)(plugin, payload, ctx)
-    }
-}
+// For events that are not about a window: no window in the context.
+event_handler_ladder!(EventHandler, KeydoContext);
+// For window events: the full context, window included.
+event_handler_ladder!(WindowEventHandler, ExecutionContext);
 
 // --- Action handlers ---
 

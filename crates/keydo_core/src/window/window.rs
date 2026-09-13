@@ -30,9 +30,9 @@ use crate::buffer::store::BufferStore;
 use crate::config::GlobalConfig;
 use crate::context::ExecutionContextFactory;
 use crate::context::RuntimeEnv;
-use crate::dispatch::DispatchBus;
 use crate::dispatch::DispatchMessage;
 use crate::dispatch::DispatchSink;
+use crate::dispatch::WindowDispatch;
 use crate::event::Event;
 use crate::event::KeydoEvent;
 use crate::extensions::Extensible;
@@ -169,6 +169,8 @@ pub enum WindowEventDispatchError {
 }
 
 pub struct WindowOpened;
+impl crate::event::WindowEvent for WindowOpened {}
+
 impl KeydoEvent for WindowOpened {
     type Payload = WindowId;
 }
@@ -401,7 +403,7 @@ impl Window {
         &mut self,
         event: &Event,
         env: &RuntimeEnv,
-        dispatch: &DispatchBus,
+        dispatch: &WindowDispatch,
         workspace_snapshot: &WorkspaceSnapshot<'_>,
     ) -> Result<(), WindowEventDispatchError> {
         let factory = ExecutionContextFactory::new(
@@ -504,7 +506,7 @@ impl Window {
         ops: Vec<WindowOp>,
         buffers: &Arc<BufferStore>,
         config: &GlobalConfig,
-        dispatch: &DispatchBus,
+        dispatch: &WindowDispatch,
     ) -> Result<(), WindowCommandError> {
         let mut error: Option<WindowCommandError> = None;
         for op in ops {
@@ -670,7 +672,7 @@ impl Window {
         // If we remove the main widget we close the window
         if widget_id == self.main_widget_id() {
             self.dispatch_sink.dispatch(
-                self.id,
+                crate::dispatch::Audience::Window(self.id),
                 DispatchMessage::ServerAction(crate::server::ServerAction::CloseWindow {
                     id: self.id,
                 }),
@@ -860,7 +862,7 @@ impl Window {
         &mut self,
         buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
         handle: BufferHandle,
-        dispatch: &DispatchBus,
+        dispatch: &WindowDispatch,
         config: &GlobalConfig,
     ) -> Result<(), WindowError> {
         self.set_active_buffer_inner(buffer, handle, None, dispatch, config)
@@ -871,7 +873,7 @@ impl Window {
         buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
         handle: BufferHandle,
         selection: crate::selection::Selection,
-        dispatch: &DispatchBus,
+        dispatch: &WindowDispatch,
         config: &GlobalConfig,
     ) -> Result<(), WindowError> {
         self.set_active_buffer_inner(buffer, handle, Some(selection), dispatch, config)
@@ -882,7 +884,7 @@ impl Window {
         buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
         handle: BufferHandle,
         selection: Option<crate::selection::Selection>,
-        dispatch: &DispatchBus,
+        dispatch: &WindowDispatch,
         config: &GlobalConfig,
     ) -> Result<(), WindowError> {
         let buffer_id = buffer.read().id;
@@ -905,9 +907,9 @@ impl Window {
         self.active_buffer_handle = Some(handle);
 
         if let Some(previous) = previous {
-            dispatch.dispatch_event::<UnfocusedBuffer>(previous);
+            dispatch.bus().dispatch_event::<UnfocusedBuffer>(previous);
         }
-        dispatch.dispatch_event::<FocusedBuffer>(buffer_id);
+        dispatch.bus().dispatch_event::<FocusedBuffer>(buffer_id);
         Ok(())
     }
 
@@ -1337,7 +1339,7 @@ mod tests {
     struct NoopDispatchSink;
 
     impl DispatchSink for NoopDispatchSink {
-        fn dispatch(&self, _window_id: WindowId, _message: DispatchMessage) {}
+        fn dispatch(&self, _audience: crate::dispatch::Audience, _message: DispatchMessage) {}
     }
 
     fn make_window() -> Window {
@@ -1850,7 +1852,7 @@ mod tests {
     fn dispatch_applies_queued_ops() {
         let mut window = window_with_queueing_main();
         let env = test_env();
-        let dispatch = DispatchBus::new(0, Arc::new(NoopDispatchSink));
+        let dispatch = crate::dispatch::WindowDispatch::new(0, Arc::new(NoopDispatchSink));
         let roots = ahash::AHashMap::default();
         let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
 
@@ -1867,7 +1869,7 @@ mod tests {
         // event half applied.
         let mut window = window_with_queueing_main();
         let env = test_env();
-        let dispatch = DispatchBus::new(0, Arc::new(NoopDispatchSink));
+        let dispatch = crate::dispatch::WindowDispatch::new(0, Arc::new(NoopDispatchSink));
         let roots = ahash::AHashMap::default();
         let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
 

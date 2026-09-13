@@ -9,6 +9,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
 
+use keydo_core::dispatch::DispatchBus;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use serde::Deserialize;
@@ -19,7 +20,6 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 
 use crate::config::ServerConfig;
-use crate::courier::courier;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::PublishDiagnosticsParams;
 use crate::diagnostic::PublishedDiagnostics;
@@ -113,6 +113,7 @@ impl Servers {
         name: &str,
         config: &ServerConfig,
         root: &Path,
+        dispatch: &DispatchBus,
     ) -> Result<bool, StartError> {
         let key = ServerKey { root: root.to_path_buf(), name: name.to_string() };
         if self.running.contains_key(&key) {
@@ -149,6 +150,7 @@ impl Servers {
             outgoing: connection.outgoing,
             incoming: connection.incoming,
             notices: notices_rx,
+            dispatch: dispatch.clone(),
             handshaken: false,
             queued: Vec::new(),
             reports_status: false,
@@ -156,7 +158,8 @@ impl Servers {
         };
         status()
             .set(StatusKey { name: name.to_string(), root: root.to_path_buf() }, State::Starting);
-        courier().send::<UserNotification>(Notification::info(format!("{name}: starting")));
+        dispatch
+            .dispatch_event::<UserNotification>(Notification::info(format!("{name}: starting")));
         let name_for_log = name.to_string();
         handle.spawn(async move {
             let key = session.status_key();
@@ -209,6 +212,9 @@ struct Session {
     outgoing: mpsc::UnboundedSender<Message>,
     incoming: mpsc::UnboundedReceiver<Message>,
     notices: mpsc::UnboundedReceiver<Notice>,
+    /// Gets results to the editor. A session outlives any window, and this has no window in
+    /// it, so it keeps working for as long as the server does.
+    dispatch: DispatchBus,
     /// The handshake is answered; notices can go out instead of waiting.
     handshaken: bool,
     /// Notices that arrived before the handshake. A server may reject anything sent before
@@ -427,7 +433,7 @@ impl Session {
             tracing::debug!(server = %self.name, "diagnostics for a non-file uri: {}", params.uri);
             return;
         };
-        courier().send::<DiagnosticsPublished>(PublishedDiagnostics {
+        self.dispatch.dispatch_event::<DiagnosticsPublished>(PublishedDiagnostics {
             server: self.name.clone(),
             path,
             diagnostics: params.diagnostics,
@@ -447,7 +453,7 @@ impl Session {
         };
         status().set(self.status_key(), state);
         if let Some(notification) = announce {
-            courier().send::<UserNotification>(notification);
+            self.dispatch.dispatch_event::<UserNotification>(notification);
         }
     }
 
@@ -495,7 +501,7 @@ impl Session {
         }
         status().set(key, state);
         // The statusline only redraws when something reaches the main loop.
-        courier().send::<ServerStatusChanged>(());
+        self.dispatch.dispatch_event::<ServerStatusChanged>(());
     }
 
     /// Fold rust-analyzer's own readiness signal into the server's state.
@@ -569,11 +575,11 @@ mod tests {
     use std::sync::Arc;
     use std::sync::Mutex;
 
+    use keydo_core::dispatch::Audience;
     use keydo_core::dispatch::DispatchBus;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
     use keydo_core::event::Event;
-    use keydo_core::window::WindowId;
 
     use super::*;
 
@@ -584,26 +590,11 @@ mod tests {
     }
 
     impl DispatchSink for Collector {
-        fn dispatch(&self, _window_id: WindowId, message: DispatchMessage) {
+        fn dispatch(&self, _audience: Audience, message: DispatchMessage) {
             if let DispatchMessage::Event(event) = message {
                 self.events.lock().expect("not poisoned").push(event);
             }
         }
-    }
-
-    /// The courier is process-global, so a test that asserts on what was delivered has to be
-    /// the only one pointing it anywhere. Session tests hold this for their duration.
-    static COURIER: Mutex<()> = Mutex::new(());
-
-    fn take_courier() -> std::sync::MutexGuard<'static, ()> {
-        COURIER.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    /// Points the courier at a fresh collector, so a test reads only its own events.
-    fn collector(window: WindowId) -> Arc<Collector> {
-        let sink = Arc::new(Collector::default());
-        courier().refresh(&DispatchBus::new(window, sink.clone()));
-        sink
     }
 
     /// A session wired to channels instead of a process, plus the two ends a fake server
@@ -614,7 +605,11 @@ mod tests {
         from_session: mpsc::UnboundedReceiver<Message>,
         events: Arc<Collector>,
         key: StatusKey,
-        _courier: std::sync::MutexGuard<'static, ()>,
+    }
+
+    /// A bus a test can hand to a server without caring what reaches it.
+    fn bus() -> DispatchBus {
+        DispatchBus::new(Arc::new(Collector::default()))
     }
 
     fn harness() -> Harness {
@@ -626,8 +621,10 @@ mod tests {
         let (outgoing, from_session) = mpsc::unbounded_channel();
         let (to_session, incoming) = mpsc::unbounded_channel();
         let (notices_tx, notices) = mpsc::unbounded_channel();
-        let guard = take_courier();
-        let events = collector(WINDOW.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        // Each session gets its own bus, so a test reads only its own events. Nothing here is
+        // process-global: the bus names no window, so there is nothing to share or contend on.
+        let events = Arc::new(Collector::default());
+        let dispatch = DispatchBus::new(events.clone());
 
         let key = StatusKey { name: name.to_string(), root: PathBuf::from(root) };
         tokio::spawn(
@@ -637,6 +634,7 @@ mod tests {
                 outgoing,
                 incoming,
                 notices,
+                dispatch,
                 handshaken: false,
                 queued: Vec::new(),
                 reports_status: false,
@@ -645,10 +643,8 @@ mod tests {
             .run(),
         );
 
-        Harness { notices: notices_tx, to_session, from_session, events, key, _courier: guard }
+        Harness { notices: notices_tx, to_session, from_session, events, key }
     }
-
-    static WINDOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
     /// Waits for the session to reach `predicate`, so a test never races the task.
     async fn await_state(key: &StatusKey, predicate: impl Fn(&State) -> bool) -> State {
@@ -854,7 +850,7 @@ mod tests {
             args: Vec::new(),
             roots: Vec::new(),
         };
-        let result = servers.ensure_started("missing", &config, Path::new("."));
+        let result = servers.ensure_started("missing", &config, Path::new("."), &bus());
         assert!(matches!(result, Err(StartError::Spawn { .. })));
         assert!(servers.is_empty(), "a server that failed to spawn is not recorded as running");
     }
@@ -866,8 +862,8 @@ mod tests {
         let config = ServerConfig { command: "cat".into(), args: Vec::new(), roots: Vec::new() };
         let root = Path::new(".");
 
-        assert!(servers.ensure_started("cat", &config, root).expect("first start"));
-        assert!(!servers.ensure_started("cat", &config, root).expect("second start"));
+        assert!(servers.ensure_started("cat", &config, root, &bus()).expect("first start"));
+        assert!(!servers.ensure_started("cat", &config, root, &bus()).expect("second start"));
         assert_eq!(servers.len(), 1);
         assert!(servers.is_running("cat", root));
     }

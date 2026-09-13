@@ -6,7 +6,6 @@
 //! until the server publishes again.
 
 mod config;
-mod courier;
 mod decoration;
 mod diagnostic;
 mod jsonrpc;
@@ -21,6 +20,8 @@ mod uri;
 use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferSource;
@@ -30,6 +31,7 @@ use keydo_core::buffer::events::EditedBuffer;
 use keydo_core::buffer::events::OpenedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::context::ExecutionContext;
+use keydo_core::context::KeydoContext;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
@@ -38,7 +40,6 @@ use keydo_core::window::WindowOpened;
 use keydo_stdx::range::Range;
 
 use crate::config::Config;
-use crate::courier::courier;
 use crate::decoration::DiagnosticDecorationProvider;
 use crate::diagnostic::Diagnostic;
 use crate::diagnostic::Diagnostics;
@@ -78,6 +79,9 @@ pub struct LspPlugin {
     /// publishes once per change, not once per reader, so a buffer that opens a file the
     /// server has already diagnosed would otherwise sit undecorated until the next edit.
     published: HashMap<PathBuf, HashMap<String, Vec<WireDiagnostic>>>,
+    /// Whether the loading panels' animation is already running. One ticker drives every
+    /// window's panel, so this is what keeps there being exactly one.
+    ticking: Arc<AtomicBool>,
 }
 
 impl LspPlugin {
@@ -88,9 +92,8 @@ impl LspPlugin {
     fn on_buffer_opened(
         &mut self,
         buffer_id: &BufferId,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut dyn KeydoContext,
     ) -> PluginResult {
-        courier().refresh(ctx.dispatch());
         let Some(buffer_arc) = ctx.buffers().get(*buffer_id) else {
             return Ok(());
         };
@@ -135,7 +138,7 @@ impl LspPlugin {
         let mut started = Vec::new();
         for (name, server) in configured {
             let root = server.root_for(&path, &editor_root);
-            match self.servers.ensure_started(&name, &server, &root) {
+            match self.servers.ensure_started(&name, &server, &root, ctx.dispatch()) {
                 Ok(true) => {
                     tracing::info!(server = %name, root = %root.display(), "starting language server");
                 }
@@ -180,9 +183,8 @@ impl LspPlugin {
     fn on_buffer_closed(
         &mut self,
         buffer_id: &BufferId,
-        ctx: &mut dyn ExecutionContext,
+        _ctx: &mut dyn KeydoContext,
     ) -> PluginResult {
-        courier().refresh(ctx.dispatch());
         let Some(closed) = self.tracked.remove(buffer_id) else {
             return Ok(());
         };
@@ -201,12 +203,7 @@ impl LspPlugin {
         Ok(())
     }
 
-    fn on_buffer_edited(
-        &mut self,
-        edit: &BufferEdit,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
-        courier().refresh(ctx.dispatch());
+    fn on_buffer_edited(&mut self, edit: &BufferEdit, ctx: &mut dyn KeydoContext) -> PluginResult {
         let Some(tracked) = self.tracked.get(&edit.buffer_id) else {
             return Ok(());
         };
@@ -227,9 +224,8 @@ impl LspPlugin {
     fn on_buffer_saved(
         &mut self,
         buffer_id: &BufferId,
-        ctx: &mut dyn ExecutionContext,
+        _ctx: &mut dyn KeydoContext,
     ) -> PluginResult {
-        courier().refresh(ctx.dispatch());
         let Some(tracked) = self.tracked.get(buffer_id) else {
             return Ok(());
         };
@@ -250,9 +246,8 @@ impl LspPlugin {
     fn on_diagnostics_published(
         &mut self,
         published: &PublishedDiagnostics,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut dyn KeydoContext,
     ) -> PluginResult {
-        courier().refresh(ctx.dispatch());
         let buffer_ids = self.buffers_for_path(&published.path);
         if buffer_ids.is_empty() {
             // Diagnostics for a file no buffer holds — a dependency, or a closed tab.
@@ -290,6 +285,12 @@ impl LspPlugin {
         Ok(())
     }
 
+    /// Starts the loading animation when a server changes state, if it is not already running.
+    fn on_status_changed(&mut self, _payload: &(), ctx: &mut dyn KeydoContext) -> PluginResult {
+        loading::start_ticking(ctx.dispatch(), &self.ticking);
+        Ok(())
+    }
+
     /// Puts the loading indicator in each window as it opens. A floating widget belongs to a
     /// window, so there is one per window rather than one for the editor.
     fn on_window_opened(
@@ -298,10 +299,6 @@ impl LspPlugin {
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
         let handle = ctx.window().add_floating_render_only(LoadingWidget::new(), 240);
-        ctx.window()
-            .on::<ServerStatusChanged>()
-            .target_render(handle)
-            .call(LoadingWidget::on_status_changed);
         ctx.window().on::<LoadingTick>().target_render(handle).call(LoadingWidget::on_tick);
         Ok(())
     }
@@ -358,7 +355,8 @@ pub fn diagnostic_counts(ctx: &keydo_core::tui::widget::ViewContext<'_>) -> Coun
 impl Plugin for LspPlugin {
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
         self.config = Config::load()?;
-        registrar.on::<WindowOpened>().call(Self::on_window_opened);
+        registrar.on_window::<WindowOpened>().call(Self::on_window_opened);
+        registrar.on::<ServerStatusChanged>().call(Self::on_status_changed);
         registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
         registrar.on::<ClosedBuffer>().call(Self::on_buffer_closed);
         registrar.on::<EditedBuffer>().call(Self::on_buffer_edited);

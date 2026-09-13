@@ -30,9 +30,19 @@ use crate::action::ActionId;
 use crate::action::ActionRegistryError;
 use crate::action::PluginActionOutcome;
 use crate::context::ExecutionContext;
+use crate::context::KeydoContext;
 
 // Type aliases for complex callback types used in plugin event/action handlers
 pub type EventListenerFn<P> = Box<
+    dyn Fn(
+            &mut P,
+            &(dyn Any + Send + Sync),
+            &mut dyn KeydoContext,
+        ) -> Result<(), PluginDispatchError>
+        + Send
+        + Sync,
+>;
+pub type WindowEventListenerFn<P> = Box<
     dyn Fn(
             &mut P,
             &(dyn Any + Send + Sync),

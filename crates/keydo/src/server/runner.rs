@@ -18,10 +18,13 @@ use keydo_core::buffer::events::EditedBuffer;
 use keydo_core::buffer::events::OpenedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::context::ExecutionContextFactory;
+use keydo_core::context::GlobalContextInner;
 use keydo_core::context::RuntimeEnv;
+use keydo_core::dispatch::Audience;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::dispatch::DispatchMessage;
 use keydo_core::dispatch::DispatchSink;
+use keydo_core::dispatch::WindowDispatch;
 use keydo_core::event::Event;
 use keydo_core::keymap::BindingInvocation;
 use keydo_core::keymap::KeyChord;
@@ -236,7 +239,7 @@ pub enum ServerMsg {
     },
     // /// Internal dispatch message produced by the dispatch bus once inputs are resolved.
     Dispatch {
-        window_id: WindowId,
+        audience: Audience,
         message: DispatchMessage,
     },
 }
@@ -338,7 +341,7 @@ impl ServerRunner {
                     }
                     ServerMsg::CloseWindow { window_id } => {
                         self.windows.remove(&window_id);
-                        self.flush_closed_buffers(window_id);
+                        self.flush_closed_buffers_globally();
                     }
                     ServerMsg::ClientEvent { window_id, event } => {
                         let span =
@@ -347,8 +350,8 @@ impl ServerRunner {
                         if let Err(e) = self.handle_client_event(window_id, event) {
                             tracing::error!("Error handling client event {e:?}");
                         }
-                        self.flush_buffer_edits(window_id);
-                        self.flush_closed_buffers(window_id);
+                        self.flush_buffer_edits_globally();
+                        self.flush_closed_buffers_globally();
                         if self.windows.contains_key(&window_id) {
                             render_windows.insert(window_id);
                         }
@@ -358,8 +361,8 @@ impl ServerRunner {
                             tracing::info_span!("server_action_request", window_id = window_id);
                         let _guard = span.enter();
                         let response = self.handle_action_request(window_id, request).await;
-                        self.flush_buffer_edits(window_id);
-                        self.flush_closed_buffers(window_id);
+                        self.flush_buffer_edits_globally();
+                        self.flush_closed_buffers_globally();
                         let should_render = matches!(response, ServerResponse::Ok(()));
                         if !should_render && let ServerResponse::Err(err) = response {
                             tracing::warn!("Action request rejected: {err}");
@@ -368,17 +371,31 @@ impl ServerRunner {
                             render_windows.insert(window_id);
                         }
                     }
-                    ServerMsg::Dispatch { window_id, message } => {
-                        let span = tracing::info_span!("server_dispatch", window_id = window_id);
-                        let _guard = span.enter();
-                        if let Err(err) = self.handle_dispatch(window_id, message).await {
-                            tracing::error!("Dispatch error for window {window_id}: {err}");
-                        } else if self.windows.contains_key(&window_id) {
-                            render_windows.insert(window_id);
+                    ServerMsg::Dispatch { audience, message } => match audience {
+                        Audience::Window(window_id) => {
+                            let span =
+                                tracing::info_span!("server_dispatch", window_id = window_id);
+                            let _guard = span.enter();
+                            if let Err(err) = self.handle_dispatch(window_id, message).await {
+                                tracing::error!("Dispatch error for window {window_id}: {err}");
+                            } else if self.windows.contains_key(&window_id) {
+                                render_windows.insert(window_id);
+                            }
+                            self.flush_buffer_edits_globally();
+                            self.flush_closed_buffers_globally();
                         }
-                        self.flush_buffer_edits(window_id);
-                        self.flush_closed_buffers(window_id);
-                    }
+                        Audience::Global => {
+                            let span = tracing::info_span!("global_dispatch");
+                            let _guard = span.enter();
+                            if let Err(err) = self.handle_global_dispatch(message) {
+                                tracing::error!("Dispatch error: {err}");
+                            }
+                            // Anything could be showing the buffer this was about.
+                            render_windows.extend(self.windows.keys().copied());
+                            self.flush_buffer_edits_globally();
+                            self.flush_closed_buffers_globally();
+                        }
+                    },
                 }
             }
 
@@ -494,11 +511,10 @@ impl ServerRunner {
     ) -> ServerResponse<()> {
         let invocation = match request.resolve(&self.env.actions) {
             Ok(invocation) => invocation,
-            Err(err) => return self.reject_action_request(window_id, err.to_string()),
+            Err(err) => return self.reject_action_request(err.to_string()),
         };
         let Some(invocation) = invocation else {
             return self.reject_action_request(
-                window_id,
                 "Command line was empty (expected an action id)".to_string(),
             );
         };
@@ -509,8 +525,8 @@ impl ServerRunner {
         }
     }
 
-    fn reject_action_request(&self, window_id: WindowId, message: String) -> ServerResponse<()> {
-        self.notify_error(window_id, format!("Action failed: {message}"));
+    fn reject_action_request(&self, message: String) -> ServerResponse<()> {
+        self.notify_error(format!("Action failed: {message}"));
         ServerResponse::Err(message)
     }
 
@@ -554,12 +570,12 @@ impl ServerRunner {
         window_id: WindowId,
         invocation: &ActionInvocation,
         pending_keys: PendingKeysSnapshot,
-        dispatch: &DispatchBus,
+        dispatch: &WindowDispatch,
     ) -> Result<(), RunnerError> {
         let result = self.dispatch_invocation(window_id, invocation, pending_keys, dispatch);
         self.settle_widgets(window_id);
         if let Err(err) = result {
-            self.notify_error(window_id, format!("Action failed: {err}"));
+            self.notify_error(format!("Action failed: {err}"));
             return Err(err);
         }
         Ok(())
@@ -627,7 +643,7 @@ impl ServerRunner {
         window_id: WindowId,
         invocation: BindingInvocation,
         pending_keys: PendingKeysSnapshot,
-        dispatch: &DispatchBus,
+        dispatch: &WindowDispatch,
     ) -> Result<(), RunnerError> {
         match invocation {
             BindingInvocation::Action(invocation) => {
@@ -657,7 +673,7 @@ impl ServerRunner {
         &mut self,
         window_id: WindowId,
         event: &Event,
-        dispatch: &DispatchBus,
+        dispatch: &WindowDispatch,
     ) -> Result<(), RunnerError> {
         let result = self.deliver_event(window_id, event, dispatch);
         self.settle_widgets(window_id);
@@ -668,7 +684,7 @@ impl ServerRunner {
         &mut self,
         window_id: WindowId,
         event: &Event,
-        dispatch: &DispatchBus,
+        dispatch: &WindowDispatch,
     ) -> Result<(), RunnerError> {
         self.update_workspace_cache_for_event(event);
         let window_state =
@@ -684,7 +700,9 @@ impl ServerRunner {
         let (plugin_event_result, ops) =
             factory.with_window(&mut window_state.window, &plugin_workspace_snapshot, |ctx| {
                 for plugin in plugins.plugins_mut().iter_mut() {
-                    if let Err(err) = plugin.handle_event(event.event_type, &*event.payload, ctx) {
+                    if let Err(err) =
+                        plugin.handle_window_event(event.event_type, &*event.payload, ctx)
+                    {
                         match err {
                             PluginDispatchError::EventHandlerFailed { source, .. } => {
                                 return Err(RunnerError::PluginEvent {
@@ -749,7 +767,7 @@ impl ServerRunner {
         window_id: WindowId,
         invocation: &ActionInvocation,
         pending_keys: PendingKeysSnapshot,
-        dispatch: &DispatchBus,
+        dispatch: &WindowDispatch,
     ) -> Result<(), RunnerError> {
         let registered = self
             .env
@@ -889,7 +907,7 @@ impl ServerRunner {
         &mut self,
         window_id: WindowId,
         chord: KeyChord,
-        dispatch: &DispatchBus,
+        dispatch: &WindowDispatch,
     ) -> Result<(), RunnerError> {
         let result = self.deliver_active_claim(window_id, chord, dispatch);
         self.settle_widgets(window_id);
@@ -900,7 +918,7 @@ impl ServerRunner {
         &mut self,
         window_id: WindowId,
         chord: KeyChord,
-        dispatch: &DispatchBus,
+        dispatch: &WindowDispatch,
     ) -> Result<(), RunnerError> {
         let window_state =
             self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
@@ -936,40 +954,88 @@ impl ServerRunner {
         Ok(())
     }
 
-    fn dispatch_bus(&self, window_id: WindowId) -> DispatchBus {
-        DispatchBus::new(window_id, self.dispatch_sink.clone())
+    /// Delivers a message that named no window.
+    ///
+    /// Plugin state is one per editor, so plugin handlers run once, against a context with no
+    /// window in it. Widget state is one per window, so widgets see it in every window.
+    fn handle_global_dispatch(&mut self, message: DispatchMessage) -> Result<(), RunnerError> {
+        let DispatchMessage::Event(event) = message else {
+            // Actions and server actions run somewhere; there is no "somewhere" here.
+            tracing::error!("only events can be dispatched without a window");
+            return Ok(());
+        };
+        tracing::info!("Dispatching event: {}", event.event_name);
+        self.update_workspace_cache_for_event(&event);
+
+        let bus = self.global_bus();
+        let workspace = self.workspace_cache.snapshot_for_window(None, &self.env.buffers);
+        let mut ctx = GlobalContextInner::new(&self.env, &bus, &workspace);
+        let mut failure = None;
+        for plugin in self.plugins.plugins_mut().iter_mut() {
+            if let Err(err) = plugin.handle_event(event.event_type, &*event.payload, &mut ctx) {
+                match err {
+                    PluginDispatchError::EventHandlerFailed { source, .. } => {
+                        failure.get_or_insert(RunnerError::PluginEvent {
+                            source,
+                            location: location!(),
+                        });
+                    }
+                    _ => {
+                        tracing::error!("Plugin event dispatch failed: {err}");
+                        failure.get_or_insert(RunnerError::PluginDispatch {
+                            source: Box::new(err),
+                            location: location!(),
+                        });
+                    }
+                }
+            }
+        }
+
+        let window_ids: Vec<WindowId> = self.windows.keys().copied().collect();
+        for window_id in window_ids {
+            let dispatch = self.dispatch_bus(window_id);
+            let Some(window_state) = self.windows.get_mut(&window_id) else { continue };
+            let snapshot = self
+                .workspace_cache
+                .snapshot_for_window(window_state.window.active_buffer_id, &self.env.buffers);
+            if let Err(err) =
+                window_state.window.dispatch_widget_event(&event, &self.env, &dispatch, &snapshot)
+            {
+                tracing::error!("Widget event dispatch failed in window {window_id}: {err}");
+            }
+            self.settle_widgets(window_id);
+        }
+
+        match failure {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+
+    fn dispatch_bus(&self, window_id: WindowId) -> WindowDispatch {
+        WindowDispatch::new(window_id, self.dispatch_sink.clone())
+    }
+
+    /// The window-independent bus, for delivering an event that names no window.
+    fn global_bus(&self) -> DispatchBus {
+        DispatchBus::new(self.dispatch_sink.clone())
     }
 
     /// Dispatch one `ClosedBuffer` per buffer the store has dropped since the last drain.
     ///
-    /// A buffer closes when its last handle drops, which happens while the window that held it
-    /// is itself being torn down — so `preferred` is often already gone. The event is about a
-    /// buffer rather than a window, and any live window can carry it. With no windows left
-    /// there is no one to tell, and the ids wait for the next one.
-    fn flush_closed_buffers(&self, preferred: WindowId) {
-        let closed = self.env.buffers.take_closed();
-        if closed.is_empty() {
-            return;
-        }
-        let target = if self.windows.contains_key(&preferred) {
-            Some(preferred)
-        } else {
-            self.windows.keys().copied().next()
-        };
-        let Some(target) = target else {
-            self.env.buffers.defer_closed(closed);
-            return;
-        };
-        let bus = self.dispatch_bus(target);
-        for buffer_id in closed {
+    /// A buffer closes when its last handle drops, which is a `Drop` with no context in reach,
+    /// so the store queues the ids and this hands them on. Nothing here names a window: a
+    /// buffer closing is not a window's news, even when a closing window is what caused it.
+    fn flush_closed_buffers_globally(&self) {
+        let bus = self.global_bus();
+        for buffer_id in self.env.buffers.take_closed() {
             bus.dispatch_event::<ClosedBuffer>(buffer_id);
         }
     }
 
-    /// Drain each buffer's edit outbox and dispatch one `EditedBuffer` per edit on
-    /// `window_id`'s bus.
-    fn flush_buffer_edits(&self, window_id: WindowId) {
-        let bus = self.dispatch_bus(window_id);
+    /// Drain each buffer's edit outbox and dispatch one `EditedBuffer` per edit.
+    fn flush_buffer_edits_globally(&self) {
+        let bus = self.global_bus();
         for buffer in self.env.buffers.values() {
             for edit in buffer.write().take_pending_edits() {
                 bus.dispatch_event::<EditedBuffer>(edit);
@@ -977,12 +1043,13 @@ impl ServerRunner {
         }
     }
 
-    fn notify(&self, window_id: WindowId, notification: Notification) {
-        self.dispatch_bus(window_id).dispatch_event::<UserNotification>(notification);
+    /// A notification is the editor's news, not a window's: every window shows it.
+    fn notify(&self, notification: Notification) {
+        self.global_bus().dispatch_event::<UserNotification>(notification);
     }
 
-    fn notify_error(&self, window_id: WindowId, message: impl Into<String>) {
-        self.notify(window_id, Notification::error(message));
+    fn notify_error(&self, message: impl Into<String>) {
+        self.notify(Notification::error(message));
     }
 
     fn do_render(
@@ -1112,9 +1179,9 @@ impl RunnerDispatchSink {
 }
 
 impl DispatchSink for RunnerDispatchSink {
-    fn dispatch(&self, window_id: WindowId, message: DispatchMessage) {
-        if self.tx.send(ServerMsg::Dispatch { window_id, message }).is_err() {
-            tracing::error!("Failed to dispatch message for window {window_id}");
+    fn dispatch(&self, audience: Audience, message: DispatchMessage) {
+        if self.tx.send(ServerMsg::Dispatch { audience, message }).is_err() {
+            tracing::error!("Failed to dispatch message for {audience:?}");
         }
     }
 }

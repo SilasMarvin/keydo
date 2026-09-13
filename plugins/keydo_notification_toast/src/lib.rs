@@ -33,6 +33,8 @@ const TOAST_WIDTH: u16 = 64;
 
 pub struct ToastRefresh;
 
+impl keydo_core::event::WindowEvent for ToastRefresh {}
+
 impl KeydoEvent for ToastRefresh {
     type Payload = ();
 }
@@ -237,7 +239,7 @@ impl Default for NotificationToastPlugin {
 
 impl Plugin for NotificationToastPlugin {
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
-        registrar.on::<WindowOpened>().call(Self::on_window_opened);
+        registrar.on_window::<WindowOpened>().call(Self::on_window_opened);
         Ok(())
     }
 }

@@ -124,7 +124,9 @@ pub fn write_to_system_clipboard<T: ToString>(
     // even when the system clipboard is unreachable or write-only.
     ctx.globals().write().get_or_default::<ClipboardCache>().set(target, content.clone());
 
-    let dispatch = ctx.dispatch().clone();
+    // Writing to the terminal is this window's client or nobody's, so this keeps the
+    // window-bound handle: if the window has gone, so has the terminal to write to.
+    let dispatch = ctx.window_dispatch().clone();
     spawn("keydo.clipboard-write", move || match provider().write(&content, target) {
         Ok(WriteOutcome::Written) => {}
         Ok(WriteOutcome::DelegateToTerminal) => {

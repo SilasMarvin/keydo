@@ -10,9 +10,11 @@ use ahash::HashMap;
 use crate::action::ActionId;
 use crate::action::PluginActionOutcome;
 use crate::context::ExecutionContext;
+use crate::context::KeydoContext;
 use crate::plugin::ActionHandlerFn;
 use crate::plugin::EventListenerFn;
 use crate::plugin::PluginDispatchError;
+use crate::plugin::WindowEventListenerFn;
 
 /// A trait-object-safe interface for the engine to hold plugins.
 pub trait RunnablePlugin: Send + Sync + 'static {
@@ -20,6 +22,14 @@ pub trait RunnablePlugin: Send + Sync + 'static {
     fn type_id(&self) -> TypeId;
 
     fn handle_event(
+        &mut self,
+        event_type: TypeId,
+        payload: &(dyn Any + Send + Sync),
+        ctx: &mut dyn KeydoContext,
+    ) -> Result<(), PluginDispatchError>;
+
+    /// The same, for a [`WindowEvent`](crate::event::WindowEvent).
+    fn handle_window_event(
         &mut self,
         event_type: TypeId,
         payload: &(dyn Any + Send + Sync),
@@ -40,6 +50,7 @@ pub trait RunnablePlugin: Send + Sync + 'static {
 pub struct PluginWrapper<P: crate::plugin::Plugin> {
     pub instance: P,
     pub listeners: HashMap<TypeId, Vec<EventListenerFn<P>>>,
+    pub window_listeners: HashMap<TypeId, Vec<WindowEventListenerFn<P>>>,
     pub action_handlers: HashMap<ActionId, (std::any::TypeId, ActionHandlerFn<P>)>,
 }
 
@@ -52,9 +63,23 @@ impl<P: crate::plugin::Plugin> RunnablePlugin for PluginWrapper<P> {
         &mut self,
         event_type: TypeId,
         payload: &(dyn Any + Send + Sync),
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut dyn KeydoContext,
     ) -> Result<(), PluginDispatchError> {
         if let Some(listeners) = self.listeners.get(&event_type) {
+            for listener in listeners {
+                (listener)(&mut self.instance, payload, ctx)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_window_event(
+        &mut self,
+        event_type: TypeId,
+        payload: &(dyn Any + Send + Sync),
+        ctx: &mut dyn ExecutionContext,
+    ) -> Result<(), PluginDispatchError> {
+        if let Some(listeners) = self.window_listeners.get(&event_type) {
             for listener in listeners {
                 (listener)(&mut self.instance, payload, ctx)?;
             }

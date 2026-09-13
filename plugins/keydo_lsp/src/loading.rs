@@ -11,6 +11,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use keydo_core::context::ExecutionContext;
+use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
 use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
@@ -60,14 +61,11 @@ struct Row {
 
 pub struct LoadingWidget {
     frame: usize,
-    /// Whether a ticker thread is already running for this widget. One is enough, and one is
-    /// all there should ever be: two would animate at twice the rate and redraw twice as often.
-    ticking: Arc<AtomicBool>,
 }
 
 impl LoadingWidget {
     pub fn new() -> Self {
-        Self { frame: 0, ticking: Arc::new(AtomicBool::new(false)) }
+        Self { frame: 0 }
     }
 
     /// The servers still getting ready, in the order the statusline lists them.
@@ -75,56 +73,47 @@ impl LoadingWidget {
         rows_from(status().worst_by_name())
     }
 
-    pub fn on_status_changed(
-        &mut self,
-        _payload: &(),
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
-        self.start_ticking(ctx);
-        Ok(())
-    }
-
     pub fn on_tick(&mut self, _payload: &(), _ctx: &mut dyn ExecutionContext) -> PluginResult {
         self.frame = self.frame.wrapping_add(1);
         Ok(())
     }
+}
 
-    /// Runs the spinner while something is loading, and not a frame longer.
-    ///
-    /// A tick is what makes the main loop redraw, so one that kept arriving after the servers
-    /// settled would have the editor redrawing an idle screen ten times a second forever.
-    fn start_ticking(&mut self, ctx: &mut dyn ExecutionContext) {
-        if Self::rows().is_empty() {
-            return;
-        }
-        if self.ticking.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err()
-        {
-            return;
-        }
-        let ticking = Arc::clone(&self.ticking);
-        let dispatch = ctx.dispatch().clone();
-        std::thread::spawn(move || {
-            loop {
-                std::thread::sleep(TICK);
-                if Self::rows().is_empty() {
-                    // Give the flag up before the last look, so a server that starts loading
-                    // in the gap either finds it clear and starts its own ticker or is caught
-                    // by this one below. Clearing it afterwards could lose both.
-                    ticking.store(false, Ordering::Release);
-                    if Self::rows().is_empty() {
-                        return;
-                    }
-                    if ticking
-                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                        .is_err()
-                    {
-                        return;
-                    }
-                }
-                dispatch.dispatch_event::<LoadingTick>(());
-            }
-        });
+/// Runs the spinner while something is loading, and not a frame longer.
+///
+/// One ticker for the editor rather than one per window: a tick reaches every window's panel,
+/// so a second ticker would animate them all at twice the rate. `ticking` is what makes that
+/// "one" true, and the plugin owns it.
+pub fn start_ticking(dispatch: &DispatchBus, ticking: &Arc<AtomicBool>) {
+    if LoadingWidget::rows().is_empty() {
+        return;
     }
+    if ticking.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return;
+    }
+    let ticking = Arc::clone(ticking);
+    let dispatch = dispatch.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(TICK);
+            if LoadingWidget::rows().is_empty() {
+                // Give the flag up before the last look, so a server that starts loading in
+                // the gap either finds it clear and starts its own ticker or is caught by this
+                // one below. Clearing it afterwards could lose both.
+                ticking.store(false, Ordering::Release);
+                if LoadingWidget::rows().is_empty() {
+                    return;
+                }
+                if ticking
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            dispatch.dispatch_event::<LoadingTick>(());
+        }
+    });
 }
 
 impl Default for LoadingWidget {

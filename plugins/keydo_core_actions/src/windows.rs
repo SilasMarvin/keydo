@@ -35,6 +35,6 @@ fn close_window(
     ctx: &mut dyn keydo_core::context::ExecutionContext,
 ) -> PluginActionResult {
     let window_id = params.params.window_id.unwrap_or(ctx.window().id());
-    ctx.dispatch().dispatch_server_action(ServerAction::CloseWindow { id: window_id });
+    ctx.window_dispatch().dispatch_server_action(ServerAction::CloseWindow { id: window_id });
     Ok(PluginActionOutcome::Done)
 }
