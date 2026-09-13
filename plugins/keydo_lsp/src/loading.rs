@@ -152,27 +152,62 @@ fn row(name: String, state: &State) -> Row {
     }
 }
 
-/// The filled span of a bar `width` cells wide, as a half-open range.
+/// The filled part of a bar, left to right.
 ///
-/// A stage that reports a percentage fills from the left. One that does not gets a block that
-/// slides back and forth: it says "still working" without claiming to know how much is left.
-fn fill(width: usize, percentage: Option<u32>, frame: usize) -> std::ops::Range<usize> {
+/// One span covers every case but a travelling block straddling the ends of the track, which
+/// is two — and never more, which is why this is not a list.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Fill {
+    left: Option<std::ops::Range<usize>>,
+    right: Option<std::ops::Range<usize>>,
+}
+
+impl Fill {
+    fn empty() -> Self {
+        Self::default()
+    }
+
+    fn one(span: std::ops::Range<usize>) -> Self {
+        if span.is_empty() {
+            return Self::empty();
+        }
+        Self { left: Some(span), right: None }
+    }
+
+    fn split(left: std::ops::Range<usize>, right: std::ops::Range<usize>) -> Self {
+        Self { left: Some(left), right: Some(right) }
+    }
+
+    /// The filled spans, in order and disjoint.
+    fn spans(&self) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+        self.left.iter().chain(self.right.iter()).cloned()
+    }
+}
+
+/// What of a bar `width` cells wide is filled on `frame`.
+///
+/// A stage that reports a percentage fills from the left. One that does not gets a block
+/// travelling rightwards forever: it says "still working" without claiming to know how much is
+/// left. The block wraps around the ends rather than snapping back, so it keeps its size and
+/// its direction and there is no frame where it is missing or doubling back.
+fn fill(width: usize, percentage: Option<u32>, frame: usize) -> Fill {
     if width == 0 {
-        return 0..0;
+        return Fill::empty();
     }
     if let Some(percentage) = percentage {
-        return 0..(width * percentage.min(100) as usize).div_ceil(100);
+        return Fill::one(0..(width * percentage.min(100) as usize).div_ceil(100));
     }
-    let span = (width / SWEEP_DIVISOR).max(1).min(width);
-    let travel = width - span;
-    if travel == 0 {
-        return 0..width;
+    let span = (width / SWEEP_DIVISOR).clamp(1, width);
+    if span == width {
+        return Fill::one(0..width);
     }
-    // Back and forth rather than wrapping, so the block never jumps the full width in one
-    // frame.
-    let position = frame % (travel * 2);
-    let start = if position <= travel { position } else { travel * 2 - position };
-    start..(start + span)
+    let start = frame % width;
+    let end = start + span;
+    if end <= width {
+        return Fill::one(start..end);
+    }
+    // Off the right edge and back on at the left, in the same step.
+    Fill::split(0..(end - width), start..width)
 }
 
 /// `name    stage   52%`, with the stage trimmed to whatever is left between the two.
@@ -221,12 +256,15 @@ impl Renderable for LoadingWidget {
         let mut lines: Vec<Line> = Vec::with_capacity(rows.len() * ROW_HEIGHT as usize);
         for row in rows {
             lines.push(label(&row, width));
-            let filled = fill(width, row.percentage, self.frame);
-            lines.push(Line::from(vec![
-                Span::styled(TRACK.to_string().repeat(filled.start), text_style),
-                Span::styled(FILLED.to_string().repeat(filled.len()), accent),
-                Span::styled(TRACK.to_string().repeat(width - filled.end), text_style),
-            ]));
+            let mut spans = Vec::new();
+            let mut at = 0;
+            for filled in fill(width, row.percentage, self.frame).spans() {
+                spans.push(Span::styled(TRACK.to_string().repeat(filled.start - at), text_style));
+                spans.push(Span::styled(FILLED.to_string().repeat(filled.len()), accent));
+                at = filled.end;
+            }
+            spans.push(Span::styled(TRACK.to_string().repeat(width - at), text_style));
+            lines.push(Line::from(spans));
         }
         Paragraph::new(lines).style(text_style).render(inner, buf);
     }
@@ -331,48 +369,78 @@ mod tests {
         assert_eq!(rows[1].title.as_deref(), Some("Indexing"));
     }
 
+    /// Renders a bar the way the widget does, so a test reads what the user sees.
+    fn bar(width: usize, percentage: Option<u32>, frame: usize) -> String {
+        let mut cells = vec![TRACK; width];
+        for span in fill(width, percentage, frame).spans() {
+            for cell in &mut cells[span] {
+                *cell = FILLED;
+            }
+        }
+        cells.into_iter().collect()
+    }
+
     /// A bar for a stage that says how far along it is.
     #[test]
     fn a_reported_percentage_fills_the_bar_from_the_left() {
-        assert_eq!(fill(20, Some(0), 0), 0..0);
-        assert_eq!(fill(20, Some(50), 0), 0..10);
-        assert_eq!(fill(20, Some(100), 0), 0..20);
+        assert_eq!(bar(10, Some(0), 0), "░░░░░░░░░░");
+        assert_eq!(bar(10, Some(50), 0), "█████░░░░░");
+        assert_eq!(bar(10, Some(100), 0), "██████████");
     }
 
     /// Anything the server reports as started is worth a cell, so 1% never reads as nothing.
     #[test]
     fn a_barely_started_stage_still_shows() {
-        assert_eq!(fill(20, Some(1), 0), 0..1);
+        assert_eq!(bar(10, Some(1), 0), "█░░░░░░░░░");
     }
 
     #[test]
     fn a_percentage_past_the_end_is_clamped_rather_than_overflowing() {
-        assert_eq!(fill(20, Some(250), 0), 0..20);
+        assert_eq!(bar(10, Some(250), 0), "██████████");
     }
 
     /// `$/progress` makes the percentage optional and plenty of servers never send one. That
     /// stage still has to look like it is working.
     #[test]
-    fn a_stage_with_no_percentage_sweeps_back_and_forth() {
-        let width = 20;
-        let span = fill(width, None, 0).len();
+    fn a_stage_with_no_percentage_moves_a_block_rightwards() {
+        assert_eq!(bar(10, None, 0), "██░░░░░░░░");
+        assert_eq!(bar(10, None, 1), "░██░░░░░░░");
+        assert_eq!(bar(10, None, 2), "░░██░░░░░░");
+    }
+
+    /// The block leaves at the right and arrives at the left in the same step. It never
+    /// doubles back, and there is no frame where the bar is empty or the block is short.
+    #[test]
+    fn the_block_wraps_around_the_end_rather_than_reversing() {
+        assert_eq!(bar(10, None, 8), "░░░░░░░░██");
+        assert_eq!(bar(10, None, 9), "█░░░░░░░░█");
+        assert_eq!(bar(10, None, 10), "██░░░░░░░░", "back to where it started, still rightwards");
+    }
+
+    #[test]
+    fn the_travelling_block_keeps_its_size_and_never_runs_past_the_end() {
+        let width = 23;
+        let cells = |frame| fill(width, None, frame).spans().map(|span| span.len()).sum::<usize>();
+        let span = cells(0);
         assert!(span > 0 && span < width, "a block, not the whole bar and not nothing");
 
-        let starts: Vec<usize> = (0..64).map(|frame| fill(width, None, frame).start).collect();
-        assert_eq!(starts[0], 0, "starts at the left");
-        assert!(starts.iter().any(|start| start + span == width), "reaches the right");
-        for pair in starts.windows(2) {
-            assert!(pair[1].abs_diff(pair[0]) <= 1, "moves one cell at a time: {pair:?}");
-        }
-        for start in &starts {
-            assert!(start + span <= width, "never runs past the end");
+        for frame in 0..width * 3 {
+            let filled = fill(width, None, frame);
+            assert_eq!(cells(frame), span, "frame {frame} changed size");
+            let spans: Vec<_> = filled.spans().collect();
+            for range in &spans {
+                assert!(range.end <= width, "frame {frame} ran past the end");
+            }
+            for pair in spans.windows(2) {
+                assert!(pair[0].end <= pair[1].start, "frame {frame} overlaps: {spans:?}");
+            }
         }
     }
 
     #[test]
     fn a_bar_with_no_room_asks_for_nothing() {
-        assert_eq!(fill(0, Some(50), 0), 0..0);
-        assert_eq!(fill(0, None, 3), 0..0);
+        assert_eq!(fill(0, Some(50), 0), Fill::empty());
+        assert_eq!(fill(0, None, 3), Fill::empty());
     }
 
     fn rendered(line: &Line<'_>) -> String {
