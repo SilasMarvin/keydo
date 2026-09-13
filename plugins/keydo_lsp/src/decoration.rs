@@ -104,43 +104,55 @@ fn displayed_span(text: RopeSlice, range: Range) -> std::ops::Range<usize> {
         return range.start..range.end.min(len);
     }
 
+    // Whatever is drawn stays on the point's own line. Reaching onto the line above would
+    // put the squiggle where the user is not looking — and a syntax error at the start of a
+    // line is exactly the case where the scan below would do that.
     let point = range.start.min(len);
-    let start = word_start(text, point);
-    let end = word_end(text, point);
+    let line = text.char_to_line(point);
+    let line_start = text.line_to_char(line);
+    let line_end = text.line_to_char((line + 1).min(text.len_lines())).max(line_start);
+
+    let start = word_start(text, point, line_start);
+    let end = word_end(text, point, line_end);
     if start < end {
         return start..end;
     }
 
     // The point is on whitespace or punctuation. The token that broke parsing is behind it.
-    let before = skip_back_while(text, point, |c| c.is_whitespace());
-    let start = word_start(text, before);
+    let before = skip_back_while(text, point, line_start, |c| c.is_whitespace());
+    let start = word_start(text, before, line_start);
     if start < before {
         return start..before;
     }
 
-    point..(point + 1).min(len)
+    point..(point + 1).min(line_end).max(point)
 }
 
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-fn word_start(text: RopeSlice, pos: usize) -> usize {
-    skip_back_while(text, pos, is_word)
+fn word_start(text: RopeSlice, pos: usize, floor: usize) -> usize {
+    skip_back_while(text, pos, floor, is_word)
 }
 
-fn word_end(text: RopeSlice, pos: usize) -> usize {
+fn word_end(text: RopeSlice, pos: usize, ceiling: usize) -> usize {
     let mut end = pos;
-    while end < text.len_chars() && is_word(text.char(end)) {
+    while end < ceiling && is_word(text.char(end)) {
         end += 1;
     }
     end
 }
 
-/// Walks left from `pos` while `keep` holds for the character before it.
-fn skip_back_while(text: RopeSlice, pos: usize, keep: impl Fn(char) -> bool) -> usize {
+/// Walks left from `pos` while `keep` holds for the character before it, stopping at `floor`.
+fn skip_back_while(
+    text: RopeSlice,
+    pos: usize,
+    floor: usize,
+    keep: impl Fn(char) -> bool,
+) -> usize {
     let mut start = pos.min(text.len_chars());
-    while start > 0 && keep(text.char(start - 1)) {
+    while start > floor && keep(text.char(start - 1)) {
         start -= 1;
     }
     start
@@ -186,6 +198,23 @@ mod tests {
     #[test]
     fn a_point_with_no_word_behind_it_falls_back_to_one_char() {
         assert_eq!(span("{{{", 2, 2), 2..3);
+    }
+
+    #[test]
+    fn a_point_at_the_start_of_a_line_never_reaches_onto_the_line_above() {
+        // Deleting `use keydo_server_common:` leaves `:KeydoServer;` — the error is a point
+        // at the colon, and the word behind it is on the previous line.
+        let text = "use keydo_loader::config;\n:KeydoServer;\n";
+        let point =
+            text.find(':').unwrap() + text[text.find(':').unwrap()..].find('\n').unwrap() + 1;
+        assert_eq!(span(text, point, point), point..point + 1, "the colon itself, nothing above");
+    }
+
+    #[test]
+    fn a_point_on_an_empty_line_draws_nothing_from_the_line_above() {
+        let text = "fn main() {}\n\nlet x = 1;\n";
+        let empty = 13;
+        assert_eq!(span(text, empty, empty), empty..empty + 1);
     }
 
     #[test]
