@@ -43,6 +43,7 @@ use keydo_core::tui::widget::ViewEnv;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::window::ActiveWidget;
 use keydo_core::window::Window;
+use keydo_core::window::WindowClosed;
 use keydo_core::window::WindowCommandError;
 use keydo_core::window::WindowEventDispatchError;
 use keydo_core::window::WindowId;
@@ -340,7 +341,13 @@ impl ServerRunner {
             let mut did_work = false;
 
             while let Some(msg) = batch.pop_front() {
-                did_work |= !matches!(msg, ServerMsg::Idle { .. });
+                did_work |= match &msg {
+                    ServerMsg::Idle { .. } => false,
+                    ServerMsg::Dispatch { message: DispatchMessage::Event(event), .. } => {
+                        event.busy
+                    }
+                    _ => true,
+                };
                 match msg {
                     ServerMsg::Init { request, reply } => {
                         let span = tracing::info_span!(
@@ -379,6 +386,7 @@ impl ServerRunner {
                     }
                     ServerMsg::CloseWindow { window_id } => {
                         self.windows.remove(&window_id);
+                        self.global_bus().dispatch_event::<WindowClosed>(window_id);
                         self.flush_closed_buffers_globally();
                     }
                     ServerMsg::ClientEvent { window_id, event } => {
@@ -410,8 +418,9 @@ impl ServerRunner {
                         }
                     }
                     ServerMsg::Idle { generation } => {
-                        // Superseded: real work arrived after this was scheduled.
-                        if generation == self.idle_generation {
+                        // Superseded either by a newer timer, or by work drained into this
+                        // same batch — the generation is only bumped once the batch ends.
+                        if generation == self.idle_generation && !did_work {
                             let span = tracing::info_span!("idle_dispatch");
                             let _guard = span.enter();
                             if let Err(err) =
@@ -424,6 +433,10 @@ impl ServerRunner {
                                 tracing::error!("Idle dispatch error: {err:#}");
                             }
                             render_windows.extend(self.windows.keys().copied());
+                            // An idle handler can close a buffer or queue an edit like any
+                            // other; without these the news of it waits for the next keypress.
+                            self.flush_buffer_edits_globally();
+                            self.flush_closed_buffers_globally();
                         }
                     }
                     ServerMsg::Dispatch { audience, message } => match audience {

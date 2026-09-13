@@ -57,8 +57,6 @@ pub struct Capabilities {
     pub signature_help: bool,
     /// Serves `textDocument/diagnostic`, so diagnostics can be asked for rather than waited on.
     pub pull_diagnostics: bool,
-    /// Wants `textDocument/didSave`. Servers that run checks on save say so here.
-    pub save: bool,
 }
 
 impl Default for Capabilities {
@@ -77,7 +75,6 @@ impl Default for Capabilities {
             inlay_hint: false,
             signature_help: false,
             pull_diagnostics: false,
-            save: false,
         }
     }
 }
@@ -105,16 +102,7 @@ impl Capabilities {
             inlay_hint: offered(capabilities, "inlayHintProvider"),
             signature_help: offered(capabilities, "signatureHelpProvider"),
             pull_diagnostics: offered(capabilities, "diagnosticProvider"),
-            save: save_wanted(capabilities.get("textDocumentSync")),
         }
-    }
-}
-
-/// `save` lives inside the sync options, and like the rest is `true | {options}`.
-fn save_wanted(sync: Option<&Value>) -> bool {
-    match sync {
-        Some(Value::Object(options)) => offered(&Value::Object(options.clone()), "save"),
-        _ => false,
     }
 }
 
@@ -225,7 +213,6 @@ mod tests {
             "capabilities": { "textDocumentSync": { "change": 1, "save": true } }
         }));
         assert_eq!(nested.sync, Sync::Full);
-        assert!(nested.save, "a server that wants saves says so inside the sync options");
     }
 
     /// Not telling a server about a change is a correctness bug; telling one that did not ask

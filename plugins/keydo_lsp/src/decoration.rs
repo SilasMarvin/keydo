@@ -50,10 +50,14 @@ impl DecorationProvider for DiagnosticDecorationProvider {
             return;
         };
 
+        // The end runs to the end of the last visible line, not to its start. Clamping it to
+        // `line_to_char(last_line)` stops one line short, and since the query is half-open a
+        // diagnostic on the final line of a file with no trailing newline falls outside it —
+        // leaving a gutter sign with no squiggle and no message to explain it.
         let last_line = cx.text.len_lines().saturating_sub(1);
         let visible = Range {
             start: cx.text.line_to_char(cx.visible_doc_lines.start.min(last_line)),
-            end: cx.text.line_to_char(cx.visible_doc_lines.end.min(last_line)),
+            end: line_end(cx.text, cx.visible_doc_lines.end.saturating_sub(1).min(last_line)),
         };
 
         let cursor = cx.selection.primary().cursor(cx.text);
@@ -126,6 +130,11 @@ fn displayed_span(text: RopeSlice, range: Range) -> std::ops::Range<usize> {
     }
 
     point..(point + 1).min(line_end).max(point)
+}
+
+/// The char just past the end of `line`, including its terminator.
+fn line_end(text: RopeSlice, line: usize) -> usize {
+    if line + 1 < text.len_lines() { text.line_to_char(line + 1) } else { text.len_chars() }
 }
 
 fn is_word(c: char) -> bool {

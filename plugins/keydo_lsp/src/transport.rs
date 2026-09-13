@@ -68,6 +68,12 @@ where
                     }
                 }
                 Ok(None) => return,
+                // One message the client could not read. The frame boundary is known, so the
+                // next one is still readable; giving up here would take down a session over a
+                // notification nobody was waiting for.
+                Err(TransportError::Body { source }) => {
+                    tracing::warn!("skipping an unreadable message from the server: {source}");
+                }
                 Err(err) => {
                     tracing::error!("language server transport failed: {err}");
                     return;
@@ -95,6 +101,7 @@ where
     R: AsyncRead + Unpin,
 {
     let mut content_length = None;
+    let mut saw_header = false;
     loop {
         // Headers are ASCII and `\r\n` terminated, but a server that dies mid-header would
         // hand us a partial line, so read bytes and validate rather than assuming UTF-8.
@@ -110,8 +117,16 @@ where
             String::from_utf8(line).map_err(|source| TransportError::HeaderEncoding { source })?;
         let line = line.trim_end_matches(['\r', '\n']);
         if line.is_empty() {
+            // A blank line ends the headers — unless none have been seen, in which case it is
+            // stray output before the message (a wrapper script echoing a newline) and the
+            // headers have not started. A header block that omits `Content-Length` still has
+            // to be an error rather than a wait for one that never comes.
+            if !saw_header {
+                continue;
+            }
             break;
         }
+        saw_header = true;
         let Some((name, value)) = line.split_once(':') else {
             // The spec defines only Content-Length and Content-Type; anything unrecognised
             // is ignored rather than fatal.
@@ -132,9 +147,13 @@ where
     let length = content_length.ok_or(TransportError::MissingContentLength)?;
     let mut body = vec![0; length];
     reader.read_exact(&mut body).await.map_err(|source| TransportError::Read { source })?;
-    let message =
-        serde_json::from_slice(&body).map_err(|source| TransportError::Body { source })?;
-    Ok(Some(message))
+    // The framing already said where this message ends, so one the client cannot make sense of
+    // costs that message and not the connection. `Ok(None)` here would mean end of stream, so
+    // an undecodable body is reported as itself and the caller reads on.
+    match serde_json::from_slice(&body) {
+        Ok(message) => Ok(Some(message)),
+        Err(source) => Err(TransportError::Body { source }),
+    }
 }
 
 async fn write_message<W>(writer: &mut W, message: &Message) -> Result<(), TransportError>
@@ -205,6 +224,41 @@ mod tests {
     #[tokio::test]
     async fn a_clean_end_of_stream_is_not_an_error() {
         assert!(decode(b"").await.expect("read").is_none());
+    }
+
+    /// The frame said where this message ends, so the next one is still readable. Reporting
+    /// the body separately is what lets the reader carry on instead of dropping the session.
+    #[tokio::test]
+    async fn an_unreadable_body_is_reported_as_itself() {
+        let bytes = framed("{not json at all");
+
+        assert!(matches!(decode(&bytes).await, Err(TransportError::Body { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_message_after_an_unreadable_one_is_still_read() {
+        let mut bytes = framed("{not json at all");
+        bytes.extend(framed(r#"{"jsonrpc":"2.0","method":"after","params":{}}"#));
+        let mut reader = BufReader::new(&bytes[..]);
+
+        assert!(matches!(read_message(&mut reader).await, Err(TransportError::Body { .. })));
+        let Ok(Some(Message::Notification { method, .. })) = read_message(&mut reader).await else {
+            panic!("the next message should still be readable");
+        };
+        assert_eq!(method, "after");
+    }
+
+    /// A wrapper script echoing a newline before the server's own output should not take the
+    /// connection down.
+    #[tokio::test]
+    async fn stray_blank_lines_before_the_headers_are_skipped() {
+        let mut bytes = b"\r\n\r\n".to_vec();
+        bytes.extend(framed(r#"{"jsonrpc":"2.0","method":"late","params":{}}"#));
+
+        let Ok(Some(Message::Notification { method, .. })) = decode(&bytes).await else {
+            panic!("expected the message after the noise");
+        };
+        assert_eq!(method, "late");
     }
 
     #[tokio::test]

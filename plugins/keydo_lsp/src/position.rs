@@ -30,7 +30,9 @@ pub fn position_to_char(text: RopeSlice, pos: Position) -> Option<usize> {
         return None;
     }
     let line_start = text.line_to_char(pos.line);
-    let column = pos.character.min(text.line(pos.line).len_utf16_cu());
+    // Measured without the line terminator: counting it would let a column past the end of a
+    // line resolve onto the next one, which is the opposite of clamping.
+    let column = pos.character.min(line_len_utf16(text, pos.line));
     Some(text.utf16_cu_to_char(text.char_to_utf16_cu(line_start) + column))
 }
 
@@ -45,6 +47,20 @@ pub fn char_to_position(text: RopeSlice, char_idx: usize) -> Position {
     let line_start = text.line_to_char(line);
     let character = text.char_to_utf16_cu(char_idx) - text.char_to_utf16_cu(line_start);
     Position { line, character }
+}
+
+/// A line's length in UTF-16 code units, not counting the newline that ends it.
+fn line_len_utf16(text: RopeSlice, line: usize) -> usize {
+    let slice = text.line(line);
+    let mut units = slice.len_utf16_cu();
+    let mut chars = slice.chars_at(slice.len_chars());
+    if chars.prev() == Some('\n') {
+        units -= 1;
+        if chars.prev() == Some('\r') {
+            units -= 1;
+        }
+    }
+    units
 }
 
 /// The char range of `range`, clamped to keep `start <= end`. `None` when either endpoint
@@ -85,11 +101,37 @@ mod tests {
         assert_eq!(position_to_char(rope.slice(..), pos(0, 1)), Some(1));
     }
 
+    /// The clamp lands on the last character of the line, not on its newline and not past it.
+    /// `<=` here would pass on the answer that swallows the terminator.
     #[test]
     fn a_column_past_the_line_end_clamps_to_that_line() {
         let rope = Rope::from_str("ab\ncd\n");
-        let line_1_end = position_to_char(rope.slice(..), pos(0, 99)).expect("line 0 exists");
-        assert!(line_1_end <= 3, "clamped inside line 0, got {line_1_end}");
+
+        let clamped = position_to_char(rope.slice(..), pos(0, 99)).expect("line 0 exists");
+
+        assert_eq!(clamped, 2, "the end of \"ab\", before its newline");
+        assert_eq!(rope.char(clamped), '\n', "and the newline is still the next char");
+    }
+
+    /// A range ending at a line end must not absorb the newline: a diagnostic or a format edit
+    /// that does joins the line to the one after it.
+    #[test]
+    fn a_range_ending_at_a_line_end_stops_before_the_newline() {
+        let rope = Rope::from_str("ab\ncd\n");
+
+        let range = range_to_chars(rope.slice(..), Range { start: pos(0, 0), end: pos(0, 7) })
+            .expect("both endpoints exist");
+
+        assert_eq!(rope.slice(range), "ab");
+    }
+
+    #[test]
+    fn a_crlf_line_end_is_not_counted_either() {
+        let rope = Rope::from_str("ab\r\ncd\r\n");
+
+        let clamped = position_to_char(rope.slice(..), pos(0, 99)).expect("line 0 exists");
+
+        assert_eq!(clamped, 2, "before the carriage return, not after it");
     }
 
     #[test]

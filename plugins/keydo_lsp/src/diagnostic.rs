@@ -69,6 +69,10 @@ pub struct WireDiagnostic {
 #[serde(rename_all = "camelCase")]
 pub struct PublishDiagnosticsParams {
     pub uri: String,
+    /// Read one at a time. A whole-collection deserialize means one item the client cannot
+    /// read — an unknown severity, a `code` in a shape serde does not expect — discards every
+    /// other diagnostic in the file, and the user sees a clean file that is not clean.
+    #[serde(deserialize_with = "each_readable")]
     pub diagnostics: Vec<WireDiagnostic>,
     /// The document version these were computed against, when the server echoes it back.
     /// Optional in the protocol and not sent by every server, so its absence means "no idea",
@@ -240,6 +244,29 @@ mod tests {
     }
 }
 
+/// Keeps the diagnostics that can be read and drops the ones that cannot, one by one.
+fn each_readable<'de, D>(deserializer: D) -> Result<Vec<WireDiagnostic>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let items = Vec::<Value>::deserialize(deserializer)?;
+    Ok(readable(items))
+}
+
+/// The diagnostics in `items` this client understands.
+pub fn readable(items: Vec<Value>) -> Vec<WireDiagnostic> {
+    items
+        .into_iter()
+        .filter_map(|item| match serde_json::from_value::<WireDiagnostic>(item) {
+            Ok(diagnostic) => Some(diagnostic),
+            Err(source) => {
+                tracing::debug!("skipping an unreadable diagnostic: {source}");
+                None
+            }
+        })
+        .collect()
+}
+
 /// A server said what it knows may have gone out of date, so it should be asked again.
 pub struct DiagnosticsStale;
 
@@ -287,11 +314,10 @@ impl Report {
             Some("unchanged") => Some(Self::Unchanged { result_id: result_id? }),
             // `full` is the default when a server omits the kind.
             _ => {
-                let diagnostics = result.get("items")?;
-                Some(Self::Full {
-                    result_id,
-                    diagnostics: serde_json::from_value(diagnostics.clone()).ok()?,
-                })
+                let Some(Value::Array(items)) = result.get("items") else {
+                    return None;
+                };
+                Some(Self::Full { result_id, diagnostics: readable(items.clone()) })
             }
         }
     }
@@ -301,6 +327,59 @@ impl Report {
             Self::Full { result_id, .. } => result_id.as_deref(),
             Self::Unchanged { result_id } => Some(result_id),
         }
+    }
+}
+
+#[cfg(test)]
+mod readable_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn item(message: &str, severity: i32) -> Value {
+        json!({
+            "range": {
+                "start": { "line": 0, "character": 0 },
+                "end": { "line": 0, "character": 1 },
+            },
+            "message": message,
+            "severity": severity,
+        })
+    }
+
+    /// One item the client cannot read must not take the rest of the file's errors with it.
+    #[test]
+    fn an_unreadable_diagnostic_does_not_discard_the_readable_ones() {
+        // Severity 0 is not a severity; 1 and 2 are error and warning.
+        let items = vec![item("first", 1), item("nonsense", 0), item("third", 2)];
+
+        let kept = readable(items);
+
+        let messages: Vec<&str> = kept.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(messages, ["first", "third"]);
+    }
+
+    #[test]
+    fn a_publish_reads_the_diagnostics_it_can() {
+        let params: PublishDiagnosticsParams = serde_json::from_value(json!({
+            "uri": "file:///w/a.rs",
+            "diagnostics": [item("kept", 1), item("dropped", 99)],
+        }))
+        .expect("the publish itself is readable");
+
+        assert_eq!(params.diagnostics.len(), 1);
+        assert_eq!(params.diagnostics[0].message, "kept");
+    }
+
+    #[test]
+    fn a_pulled_report_reads_the_diagnostics_it_can() {
+        let result = json!({ "kind": "full", "items": [item("kept", 1), item("dropped", 0)] });
+
+        let Some(Report::Full { diagnostics, .. }) = Report::from_wire(&result) else {
+            panic!("expected a full report");
+        };
+
+        assert_eq!(diagnostics.len(), 1);
     }
 }
 

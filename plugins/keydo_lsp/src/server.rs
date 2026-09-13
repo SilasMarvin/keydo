@@ -24,6 +24,7 @@ use tokio::sync::mpsc;
 use crate::capabilities::Capabilities;
 use crate::capabilities::LearnedCapabilities;
 use crate::capabilities::ServerCapabilities;
+use crate::capabilities::Sync;
 use crate::config::ServerConfig;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::DiagnosticsStale;
@@ -116,6 +117,9 @@ pub enum RequestFailed {
     Server { method: &'static str, message: String },
     #[snafu(display("{method} was dropped: the server connection ended"))]
     Disconnected { method: &'static str },
+    /// Superseded by a newer question. Nothing is wrong, and nobody needs telling.
+    #[snafu(display("superseded"))]
+    Cancelled,
 }
 
 /// Runs when a request is answered, on whichever task owns the connection. Its job is to get
@@ -160,9 +164,13 @@ impl Servers {
         dispatch: &DispatchBus,
     ) -> Result<bool, StartError> {
         let key = ServerKey { root: root.to_path_buf(), name: name.to_string() };
-        if self.running.contains_key(&key) {
+        // A closed channel is a session that has ended — the process crashed, or was wound
+        // down. Reading that as "already up" would hand every later notice to a connection
+        // that is gone, and the buffer would never hear from a server again.
+        if self.running.get(&key).is_some_and(|sender| !sender.is_closed()) {
             return Ok(false);
         }
+        self.running.remove(&key);
 
         // Handlers run inside the daemon's runtime; if that ever stops being true, failing
         // here is better than the panic `tokio::spawn` would raise.
@@ -210,7 +218,18 @@ impl Servers {
         let name_for_log = name.to_string();
         handle.spawn(async move {
             let key = session.status_key();
-            session.run().await;
+            let dispatch = session.dispatch.clone();
+            let ended = session.run().await;
+            // A server that goes away without being asked leaves hover and goto quiet and the
+            // statusline empty, with only a log line to explain it. One we wound down, or one
+            // that already reported why it failed, needs no second announcement.
+            if ended == Ended::Unexpectedly
+                && !matches!(status().state_of(&key), Some(State::Failed(_)))
+            {
+                dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
+                    "{name_for_log}: connection closed"
+                )));
+            }
             status().remove(&key);
             // The server closed its output: it exited, or crashed. `child` is held across
             // the session so `kill_on_drop` cannot fire while the connection is live.
@@ -356,11 +375,18 @@ struct ServerStatus {
     message: Option<String>,
 }
 
+/// Why a session stopped, which decides whether the user hears about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    AsAsked,
+    Unexpectedly,
+}
+
 impl Session {
-    async fn run(mut self) {
+    async fn run(mut self) -> Ended {
         if self.outgoing.send(self.initialize_request()).is_err() {
             tracing::error!(server = %self.name, "connection closed before initialize was sent");
-            return;
+            return Ended::Unexpectedly;
         }
 
         loop {
@@ -368,7 +394,12 @@ impl Session {
             // runs after, where the whole session is reachable.
             let next = tokio::select! {
                 message = self.incoming.recv() => message.map(Event::Received),
-                outbound = self.outgoing_queue.recv() => outbound.map(Event::ToSend),
+                // Once `shutdown` has gone out there is nothing more to send, and the editor
+                // has already dropped its handle — so the closed queue is expected rather than
+                // a reason to stop waiting for the answer that ends the session properly.
+                outbound = self.outgoing_queue.recv(), if !self.shutting_down => {
+                    outbound.map(Event::ToSend)
+                }
             };
             // `None` from either side means that end is gone — the server exited, or the
             // editor dropped this server's handle. Either way the connection is done.
@@ -383,11 +414,15 @@ impl Session {
             }
         }
         self.abandon_pending();
+        if self.shutting_down { Ended::AsAsked } else { Ended::Unexpectedly }
     }
 
     /// Sends something, or holds it until the handshake comes back.
     fn send(&mut self, outbound: Outbound) {
         if let Outbound::Notice(notice) = &outbound {
+            if !self.wants(notice) {
+                return;
+            }
             self.remember(notice);
         }
         if !self.handshaken {
@@ -416,7 +451,7 @@ impl Session {
             Outbound::Cancel { id } => {
                 // Nothing is expecting this answer any more, so stop matching it — the server
                 // may already have sent one, and may answer the cancellation with an error.
-                self.answer(id, Err(RequestFailed::Disconnected { method: "cancelled" }));
+                self.answer(id, Err(RequestFailed::Cancelled));
                 Message::notification("$/cancelRequest", json!({ "id": id }))
             }
         };
@@ -435,6 +470,20 @@ impl Session {
     fn abandon_pending(&mut self) {
         for (_, (method, reply)) in std::mem::take(&mut self.pending) {
             reply(Err(RequestFailed::Disconnected { method }));
+        }
+    }
+
+    /// Whether the server asked to hear this.
+    ///
+    /// Only the outright refusal is honoured. `save` is deliberately not checked: a server
+    /// that declares its sync as a bare kind rather than an options object says nothing about
+    /// saves, and reading that as "no" would stop the `didSave` that makes rust-analyzer run
+    /// `cargo check` — every type error in the file, gone, for a conformance point no server
+    /// is asking us to make.
+    fn wants(&self, notice: &Notice) -> bool {
+        match notice {
+            Notice::DidSave { .. } => true,
+            _ => self.capabilities.sync != Sync::None,
         }
     }
 
@@ -742,6 +791,10 @@ impl Session {
                     "window": { "workDoneProgress": true },
                     "textDocument": {
                         "synchronization": { "didSave": true },
+                        // Plain text, because the panel shows the answer as it arrives rather
+                        // than rendering markdown. Saying so gets prose meant for a plain
+                        // reader instead of fences and link syntax to strip.
+                        "hover": { "contentFormat": ["plaintext"] },
                         // Asking for diagnostics rather than waiting to be told.
                         "diagnostic": { "dynamicRegistration": false },
                     },

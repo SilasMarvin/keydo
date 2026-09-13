@@ -23,6 +23,7 @@ pub use window::ActiveWidget;
 pub use window::FocusId;
 pub use window::OriginContext;
 pub use window::Window;
+pub use window::WindowClosed;
 pub use window::WindowCommandError;
 pub use window::WindowError;
 pub use window::WindowEventDispatchError;

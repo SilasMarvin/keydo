@@ -47,6 +47,11 @@ pub struct LoadingTick;
 
 impl KeydoEvent for LoadingTick {
     type Payload = ();
+
+    /// The spinner is the editor talking to itself. Counting a frame as activity would keep
+    /// the editor from ever being quiet, and everything waiting on quiet — asking a server for
+    /// diagnostics, most of all — would starve for exactly as long as the spinner is up.
+    const BUSY: bool = false;
 }
 
 /// One server's entry in the panel.

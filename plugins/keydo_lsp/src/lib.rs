@@ -31,10 +31,12 @@ use std::sync::atomic::AtomicBool;
 
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferSource;
+use keydo_core::buffer::core::FileLoad;
 use keydo_core::buffer::events::BufferEdit;
 use keydo_core::buffer::events::ClosedBuffer;
 use keydo_core::buffer::events::EditedBuffer;
 use keydo_core::buffer::events::OpenedBuffer;
+use keydo_core::buffer::events::RefreshedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::context::ExecutionContext;
 use keydo_core::context::KeydoContext;
@@ -48,6 +50,7 @@ use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::anyhow;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::RenderHandle;
+use keydo_core::window::WindowClosed;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
 use keydo_core_actions::FilePosition;
@@ -85,6 +88,7 @@ use crate::hover::panel::HoverPanel;
 use crate::loading::LoadingTick;
 use crate::loading::LoadingWidget;
 use crate::server::Notice;
+use crate::server::RequestFailed;
 use crate::server::Servers;
 use crate::status::Counts;
 use crate::status::ServerStatusChanged;
@@ -151,10 +155,18 @@ impl LspPlugin {
         };
         let (path, language_id, version, text) = {
             let buffer = buffer_arc.read();
-            let BufferSource::File { path, .. } = &buffer.source else {
+            let BufferSource::File { path, load } = &buffer.source else {
                 // A scratch buffer has no URI to name, so no server can be told about it.
                 return Ok(());
             };
+            // A picker preview is a few hundred lines of a file, loaded to be looked at. The
+            // protocol has one document per URI and the client's text is its truth, so
+            // announcing a fragment would replace the server's view of the whole file with it
+            // — and arrowing down a file list would do that to every file in turn.
+            if !matches!(load, FileLoad::Complete) {
+                tracing::trace!(path = %path.display(), "not telling servers about a partial load");
+                return Ok(());
+            }
             let Some(language) = buffer.language.as_ref() else {
                 return Ok(());
             };
@@ -226,6 +238,9 @@ impl LspPlugin {
         }
 
         self.tracked.insert(*buffer_id, Tracked { uri, path, servers: started });
+        // A server that answers diagnostics on request says nothing until asked, so a file
+        // just opened would sit undiagnosed until its first keystroke.
+        self.pulls_due.insert(*buffer_id);
         Ok(())
     }
 
@@ -254,10 +269,16 @@ impl LspPlugin {
             // A language server with nothing open is a long-running process holding a whole
             // project's analysis for nobody. Starting one again is slow, but paying that when
             // a file is reopened beats paying for it the whole time it is not.
+            // What a result id described belongs to the server that minted it; handing one to
+            // a process that has since restarted asks it to compare against nothing it has.
+            self.result_ids.remove(&(attached.clone(), closed.path.clone()));
             if !self.tracked.values().any(|tracked| tracked.servers.contains(attached)) {
                 tracing::info!(server = %attached.name, "last document closed; winding down");
                 self.servers.shutdown(&attached.name, &attached.root);
                 self.capabilities.remove(attached);
+                self.result_ids.retain(|(server, _), _| server != attached);
+                self.in_flight_definition.remove(attached);
+                self.in_flight_hover.remove(attached);
             }
         }
         Ok(())
@@ -277,6 +298,34 @@ impl LspPlugin {
             self.servers.notify(&attached.name, &attached.root, notice.clone());
         }
         self.pulls_due.insert(edit.buffer_id);
+        Ok(())
+    }
+
+    /// Tells the servers what a buffer now holds after it was reloaded from disk.
+    ///
+    /// A refresh replaces the rope wholesale and clears every mark, so without this the server
+    /// keeps analysing the text from before the reload and every position it reports — every
+    /// squiggle, hover and jump — is computed against a file that is no longer there.
+    fn on_buffer_refreshed(
+        &mut self,
+        buffer_id: &BufferId,
+        ctx: &mut dyn KeydoContext,
+    ) -> PluginResult {
+        let Some(tracked) = self.tracked.get(buffer_id) else {
+            return Ok(());
+        };
+        let Some(buffer_arc) = ctx.buffers().get(*buffer_id) else {
+            return Ok(());
+        };
+        let (version, text) = {
+            let buffer = buffer_arc.read();
+            (buffer.history.mutation_epoch() as i64, buffer.rope.to_string())
+        };
+        let notice = Notice::DidChange { uri: tracked.uri.clone(), version, text };
+        for attached in tracked.servers.clone() {
+            self.servers.notify(&attached.name, &attached.root, notice.clone());
+        }
+        self.pulls_due.insert(*buffer_id);
         Ok(())
     }
 
@@ -421,6 +470,9 @@ impl LspPlugin {
                             ));
                         }
                     }
+                    // A superseded question is not a failure: the user asked again, which is
+                    // the answer they wanted.
+                    Err(RequestFailed::Cancelled) => {}
                     Err(err) => {
                         dispatch.dispatch_event::<UserNotification>(Notification::error(
                             err.to_string(),
@@ -428,9 +480,10 @@ impl LspPlugin {
                     }
                 }),
             );
-            if let Some(id) = id {
-                self.in_flight_definition.insert(attached, id);
-            }
+            // `None` means the connection was gone, so nothing was asked and nothing will
+            // answer. Counting it would leave the user with neither a jump nor an error.
+            let Some(id) = id else { continue };
+            self.in_flight_definition.insert(attached, id);
             asked = true;
         }
         if !asked {
@@ -495,6 +548,7 @@ impl LspPlugin {
                         });
                     }
                 }
+                Err(RequestFailed::Cancelled) => {}
                 Err(err) => {
                     dispatch
                         .dispatch_event::<UserNotification>(Notification::error(err.to_string()));
@@ -576,9 +630,8 @@ impl LspPlugin {
                     Err(err) => tracing::debug!("hover failed: {err}"),
                 }),
             );
-            if let Some(id) = id {
-                self.in_flight_hover.insert(attached, id);
-            }
+            let Some(id) = id else { continue };
+            self.in_flight_hover.insert(attached, id);
             asked = true;
         }
         if !asked {
@@ -754,8 +807,18 @@ impl LspPlugin {
             .flat_map(|tracked| tracked.servers.iter())
             .find(|attached| attached.name == reported.server)
             .cloned();
-        if let (Some(attached), Some(result_id)) = (attached, reported.report.result_id()) {
-            self.result_ids.insert((attached, reported.path.clone()), result_id.to_string());
+        if let Some(attached) = attached {
+            let key = (attached, reported.path.clone());
+            match reported.report.result_id() {
+                Some(result_id) => {
+                    self.result_ids.insert(key, result_id.to_string());
+                }
+                // This report supersedes whatever the stored id described, and naming that id
+                // again would ask the server to compare against something it has replaced.
+                None => {
+                    self.result_ids.remove(&key);
+                }
+            }
         }
 
         let diagnostic::Report::Full { diagnostics, .. } = &reported.report else {
@@ -769,8 +832,7 @@ impl LspPlugin {
         let Some(buffer_arc) = ctx.buffers().get(reported.buffer_id) else {
             return Ok(());
         };
-        let resolved =
-            apply_diagnostics(&mut buffer_arc.write(), &reported.server, diagnostics);
+        let resolved = apply_diagnostics(&mut buffer_arc.write(), &reported.server, diagnostics);
         tracing::debug!(
             server = %reported.server,
             "{} of {} diagnostics resolved into marks",
@@ -798,6 +860,16 @@ impl LspPlugin {
         // What the server compared against is gone, so ask for everything afresh.
         self.result_ids.retain(|(server, _), _| *server != attached);
         self.pulls_due.extend(due);
+        Ok(())
+    }
+
+    /// Lets go of a closed window's panel.
+    fn on_window_closed(
+        &mut self,
+        window_id: &WindowId,
+        _ctx: &mut dyn KeydoContext,
+    ) -> PluginResult {
+        self.hover_panels.remove(window_id);
         Ok(())
     }
 
@@ -886,6 +958,7 @@ impl Plugin for LspPlugin {
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
         self.config = Config::load()?;
         registrar.on_window::<WindowOpened>().call(Self::on_window_opened);
+        registrar.on::<WindowClosed>().call(Self::on_window_closed);
         registrar.on::<ServerStatusChanged>().call(Self::on_status_changed);
         registrar.on::<ServerCapabilities>().call(Self::on_server_capabilities);
         registrar.on::<DefinitionResolved>().call(Self::on_definition_resolved);
@@ -898,6 +971,7 @@ impl Plugin for LspPlugin {
         registrar.on::<ClosedBuffer>().call(Self::on_buffer_closed);
         registrar.on::<EditedBuffer>().call(Self::on_buffer_edited);
         registrar.on::<SavedBuffer>().call(Self::on_buffer_saved);
+        registrar.on::<RefreshedBuffer>().call(Self::on_buffer_refreshed);
         registrar.on::<DiagnosticsPublished>().call(Self::on_diagnostics_published);
         registrar.register_decoration(DiagnosticDecorationProvider);
         registrar.register_gutter(DiagnosticGutter::new());
