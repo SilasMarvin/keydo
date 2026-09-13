@@ -40,6 +40,9 @@ shift
 
 SERVER_ID=""
 PROFILE="false"
+# macOS ships bash 3.2, where `"${ARGS[@]}"` on an empty array trips `set -u` ("unbound
+# variable") instead of expanding to nothing; bash 4.4 fixed that. Every expansion below uses
+# `${ARGS[@]+...}`, the portable spelling, so running with no `-- <args>` works here too.
 ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -72,7 +75,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-for arg in "${ARGS[@]}"; do
+for arg in ${ARGS[@]+"${ARGS[@]}"}; do
   if [[ "$arg" == "--server" || "$arg" == "-s" ]]; then
     echo "error: pass --server before --" >&2
     exit 1
@@ -139,15 +142,15 @@ PY
 
   if [[ "${PROFILE}" == "true" ]]; then
     samply record --save-only -o "${REPO_ROOT}/kdc.json" -- \
-      kdc --server "${SERVER_ID}" "${ARGS[@]}"
+      kdc --server "${SERVER_ID}" ${ARGS[@]+"${ARGS[@]}"}
   else
-    kdc --server "${SERVER_ID}" "${ARGS[@]}"
+    kdc --server "${SERVER_ID}" ${ARGS[@]+"${ARGS[@]}"}
   fi
 else
   if [[ "${PROFILE}" == "true" ]]; then
     samply record --save-only -o "${REPO_ROOT}/kdc.json" -- \
-      kdc "${ARGS[@]}"
+      kdc ${ARGS[@]+"${ARGS[@]}"}
   else
-    kdc "${ARGS[@]}"
+    kdc ${ARGS[@]+"${ARGS[@]}"}
   fi
 fi
