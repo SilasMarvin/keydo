@@ -69,6 +69,11 @@ pub struct WireDiagnostic {
 pub struct PublishDiagnosticsParams {
     pub uri: String,
     pub diagnostics: Vec<WireDiagnostic>,
+    /// The document version these were computed against, when the server echoes it back.
+    /// Optional in the protocol and not sent by every server, so its absence means "no idea",
+    /// not "current".
+    #[serde(default)]
+    pub version: Option<i64>,
 }
 
 /// A diagnostic anchored in the buffer: the [`Mark`] carries the range, this carries the rest.
@@ -141,6 +146,8 @@ pub struct PublishedDiagnostics {
     pub server: String,
     pub path: PathBuf,
     pub diagnostics: Vec<WireDiagnostic>,
+    /// What the server had when it computed these, if it said.
+    pub version: Option<i64>,
 }
 
 impl KeydoEvent for DiagnosticsPublished {

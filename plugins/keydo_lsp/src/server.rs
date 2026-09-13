@@ -601,6 +601,7 @@ impl Session {
             server: self.name.clone(),
             path,
             diagnostics: params.diagnostics,
+            version: params.version,
         });
     }
 

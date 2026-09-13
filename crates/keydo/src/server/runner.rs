@@ -388,7 +388,7 @@ impl ServerRunner {
                             let span = tracing::info_span!("global_dispatch");
                             let _guard = span.enter();
                             if let Err(err) = self.handle_global_dispatch(message) {
-                                tracing::error!("Dispatch error: {err}");
+                                tracing::error!("Dispatch error: {err:#}");
                             }
                             // Anything could be showing the buffer this was about.
                             render_windows.extend(self.windows.keys().copied());

@@ -9,6 +9,7 @@ mod capabilities;
 mod config;
 mod decoration;
 mod diagnostic;
+pub mod format;
 pub mod goto;
 mod gutter;
 pub mod hover;
@@ -36,6 +37,7 @@ use keydo_core::buffer::events::OpenedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::context::ExecutionContext;
 use keydo_core::context::KeydoContext;
+use keydo_core::indent::IndentStyle;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
@@ -62,6 +64,10 @@ use crate::diagnostic::Diagnostics;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::PublishedDiagnostics;
 use crate::diagnostic::WireDiagnostic;
+use crate::format::ApplyFormatting;
+use crate::format::ApplyFormattingArgs;
+use crate::format::FormattingResolved;
+use crate::format::ResolvedFormatting;
 use crate::goto::DefinitionResolved;
 use crate::goto::ResolvedDefinition;
 use crate::gutter::DiagnosticGutter;
@@ -312,6 +318,17 @@ impl LspPlugin {
             let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
                 continue;
             };
+            if is_stale(&buffer_arc.read(), published.version) {
+                // Computed against text the buffer has moved on from. Resolving it now would
+                // put the squiggles at coordinates that mean something else; the server has
+                // our newer version already and will say so again.
+                tracing::debug!(
+                    server = %published.server,
+                    "dropping diagnostics for version {:?}; the buffer has moved on",
+                    published.version
+                );
+                continue;
+            }
             let resolved = apply_diagnostics(
                 &mut buffer_arc.write(),
                 &published.server,
@@ -410,6 +427,86 @@ impl LspPlugin {
             ));
         }
         Ok(keydo_core::action::PluginActionOutcome::Done)
+    }
+
+    /// Asks the server to reformat this document.
+    pub fn format(
+        &mut self,
+        _payload: &(),
+        ctx: &mut dyn ExecutionContext,
+    ) -> keydo_core::action::PluginActionResult {
+        let window_id = ctx.window_dispatch().window_id();
+        let Some(buffer_id) = ctx.window().active_buffer_id() else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+        let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+        let editor_config = &ctx.config().editor;
+        let indent_width = editor_config.indent_width as u64;
+        let insert_spaces = !matches!(editor_config.indent_style, IndentStyle::Tabs);
+        let base_epoch = buffer_arc.read().history.mutation_epoch();
+        let Some(tracked) = self.tracked.get(&buffer_id) else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+
+        let uri = tracked.uri.clone();
+        let servers: Vec<Attached> = tracked.servers.clone();
+        let dispatch = ctx.dispatch().clone();
+        // One formatter: two servers both reformatting the same file would fight.
+        let Some(attached) =
+            servers.into_iter().find(|attached| self.offers(attached, Feature::Formatting))
+        else {
+            return Err(anyhow::anyhow!(
+                "No language server here offers {}",
+                Feature::Formatting.label()
+            ));
+        };
+        let params = serde_json::json!({
+            "textDocument": { "uri": uri },
+            "options": { "tabSize": indent_width, "insertSpaces": insert_spaces },
+        });
+        self.servers.request(
+            &attached.name,
+            &attached.root,
+            "textDocument/formatting",
+            params,
+            Box::new(move |answer| match answer {
+                Ok(result) => {
+                    let edits = format::edits_of(&result);
+                    if !edits.is_empty() {
+                        dispatch.dispatch_event::<FormattingResolved>(ResolvedFormatting {
+                            window_id,
+                            base_epoch,
+                            edits,
+                        });
+                    }
+                }
+                Err(err) => {
+                    dispatch
+                        .dispatch_event::<UserNotification>(Notification::error(err.to_string()));
+                }
+            }),
+        );
+        Ok(keydo_core::action::PluginActionOutcome::Done)
+    }
+
+    /// Hands formatting edits to the window that asked for them.
+    fn on_formatting_resolved(
+        &mut self,
+        resolved: &ResolvedFormatting,
+        ctx: &mut dyn KeydoContext,
+    ) -> PluginResult {
+        let request = keydo_core::action::ActionRequest::typed_widget::<ApplyFormatting, _>(
+            ApplyFormattingArgs {
+                base_epoch: resolved.base_epoch,
+                edits: serde_json::to_string(&resolved.edits)?,
+            },
+        )?;
+        if let Some(invocation) = request.resolve(ctx.action_registry())? {
+            ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
+        }
+        Ok(())
     }
 
     /// Asks what the symbol under the cursor is.
@@ -607,6 +704,17 @@ impl LspPlugin {
     }
 }
 
+/// Whether a publish describes text the buffer no longer has.
+///
+/// A server that does not echo the version leaves nothing to compare, and its answer is taken:
+/// refusing everything from such a server would mean showing nothing at all.
+fn is_stale(buffer: &keydo_core::buffer::core::Buffer, published: Option<i64>) -> bool {
+    let Some(published) = published else {
+        return false;
+    };
+    published < buffer.history.mutation_epoch() as i64
+}
+
 /// Resolves `diagnostics` against the buffer's current text and replaces `server`'s marks with
 /// them, leaving other servers' marks alone. Returns how many resolved: a range naming a line
 /// the buffer no longer has is stale past saving, and is dropped rather than clamped.
@@ -657,6 +765,7 @@ impl Plugin for LspPlugin {
         registrar.on::<ServerCapabilities>().call(Self::on_server_capabilities);
         registrar.on::<DefinitionResolved>().call(Self::on_definition_resolved);
         registrar.on::<HoverResolved>().call(Self::on_hover_resolved);
+        registrar.on::<FormattingResolved>().call(Self::on_formatting_resolved);
         registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
         registrar.on::<ClosedBuffer>().call(Self::on_buffer_closed);
         registrar.on::<EditedBuffer>().call(Self::on_buffer_edited);
@@ -701,6 +810,27 @@ mod tests {
         ids.into_iter()
             .filter_map(|id| tree.payload(id).map(|diagnostic| diagnostic.message.clone()))
             .collect()
+    }
+
+    /// A publish computed against text the buffer has moved on from would land its squiggles
+    /// at coordinates that now mean something else.
+    #[test]
+    fn diagnostics_for_a_version_the_buffer_has_passed_are_dropped() {
+        let buffer = buffer("one\n");
+        let epoch = buffer.history.mutation_epoch() as i64;
+
+        assert!(is_stale(&buffer, Some(epoch - 1)), "older than the buffer");
+        assert!(!is_stale(&buffer, Some(epoch)), "exactly what the buffer has");
+        assert!(!is_stale(&buffer, Some(epoch + 1)), "newer than we know about, so not stale");
+    }
+
+    /// Plenty of servers never echo a version. Refusing everything from one would mean showing
+    /// nothing at all.
+    #[test]
+    fn a_server_that_names_no_version_is_believed() {
+        let buffer = buffer("one\n");
+
+        assert!(!is_stale(&buffer, None));
     }
 
     /// The reopen case: a buffer that opens a file the server already diagnosed is handed the
