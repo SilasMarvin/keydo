@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use keydo_core::event::KeydoEvent;
 use keydo_core::mark::MarkNamespace;
+use keydo_core::mark::MarkOptions;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -119,8 +120,18 @@ pub struct Diagnostics;
 impl MarkNamespace for Diagnostics {
     const NAME: &'static str = "lsp.diagnostics";
     type Payload = Diagnostic;
-    // The defaults suit a diagnostic: typing at either edge does not widen it, and text
-    // typed inside it stays covered.
+
+    fn defaults() -> MarkOptions {
+        MarkOptions {
+            // A diagnostic describes text. Delete all of it and the diagnostic no longer has
+            // anything to point at, so hide it rather than let it collapse to a point and
+            // re-widen onto whatever is adjacent. Undo brings both the text and it back.
+            invalidate: true,
+            // The rest of the defaults suit a diagnostic as they are: typing at either edge
+            // does not widen the mark, and text typed inside it stays covered.
+            ..MarkOptions::default()
+        }
+    }
 }
 
 /// Diagnostics from one server for one file, dispatched from the server's task.
@@ -198,6 +209,16 @@ mod tests {
             "message": "expected `i32`\n   found `&str`",
         }));
         assert_eq!(Diagnostic::from_wire(diagnostic, "x").label(), "expected `i32`");
+    }
+
+    #[test]
+    fn a_diagnostic_hides_when_its_text_is_deleted_but_survives_undo() {
+        // `invalidate` is what stops a diagnostic whose span was deleted from collapsing to a
+        // point and re-widening onto whatever is now adjacent; `undo_restore` is what brings
+        // it back with the text. The marktree's own tests cover how the two behave.
+        let options = Diagnostics::defaults();
+        assert!(options.invalidate);
+        assert!(options.undo_restore);
     }
 
     #[test]
