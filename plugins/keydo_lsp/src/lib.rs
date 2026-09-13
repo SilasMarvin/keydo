@@ -10,6 +10,8 @@ mod config;
 mod decoration;
 mod diagnostic;
 pub mod goto;
+mod gutter;
+pub mod hover;
 mod jsonrpc;
 mod loading;
 mod position;
@@ -41,6 +43,7 @@ use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::anyhow;
 use keydo_core::tui::widget::editor::Editor;
+use keydo_core::window::RenderHandle;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
 use keydo_core_actions::FilePosition;
@@ -61,6 +64,12 @@ use crate::diagnostic::PublishedDiagnostics;
 use crate::diagnostic::WireDiagnostic;
 use crate::goto::DefinitionResolved;
 use crate::goto::ResolvedDefinition;
+use crate::gutter::DiagnosticGutter;
+use crate::hover::HoverResolved;
+use crate::hover::ResolvedHover;
+use crate::hover::ShowHover;
+use crate::hover::ShowHoverArgs;
+use crate::hover::panel::HoverPanel;
 use crate::loading::LoadingTick;
 use crate::loading::LoadingWidget;
 use crate::server::Notice;
@@ -97,6 +106,10 @@ pub struct LspPlugin {
     /// The goto request in flight for each server, so a second one supersedes rather than
     /// races the first. Two answers to the same question is two jumps.
     in_flight_definition: HashMap<Attached, i64>,
+    /// The same, for hover.
+    in_flight_hover: HashMap<Attached, i64>,
+    /// Each window's hover panel, so an answer can be put in the one that asked.
+    hover_panels: HashMap<WindowId, RenderHandle<HoverPanel>>,
     /// What each running server said it can do, so a feature it never offered is reported as
     /// that rather than sent and failed.
     capabilities: HashMap<Attached, Capabilities>,
@@ -399,6 +412,128 @@ impl LspPlugin {
         Ok(keydo_core::action::PluginActionOutcome::Done)
     }
 
+    /// Asks what the symbol under the cursor is.
+    pub fn hover(
+        &mut self,
+        _payload: &(),
+        ctx: &mut dyn ExecutionContext,
+    ) -> keydo_core::action::PluginActionResult {
+        let window_id = ctx.window_dispatch().window_id();
+        let Some(buffer_id) = ctx.window().active_buffer_id() else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+        let Some(cursor) = self.cursor_char(buffer_id, ctx) else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+        let Some(position) = self.cursor_position(buffer_id, ctx) else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+        let Some(tracked) = self.tracked.get(&buffer_id) else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+
+        let uri = tracked.uri.clone();
+        let servers: Vec<Attached> = tracked.servers.clone();
+        let dispatch = ctx.dispatch().clone();
+        let mut asked = false;
+        for attached in servers {
+            if !self.offers(&attached, Feature::Hover) {
+                continue;
+            }
+            if let Some(previous) = self.in_flight_hover.remove(&attached) {
+                self.servers.cancel(&attached.name, &attached.root, previous);
+            }
+            let dispatch = dispatch.clone();
+            let params = serde_json::json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": position.line, "character": position.character },
+            });
+            let id = self.servers.request(
+                &attached.name,
+                &attached.root,
+                "textDocument/hover",
+                params,
+                Box::new(move |answer| match answer {
+                    Ok(result) => {
+                        if let Some(contents) = hover::contents_of(&result) {
+                            dispatch.dispatch_event::<HoverResolved>(ResolvedHover {
+                                window_id,
+                                asked_at: cursor,
+                                contents,
+                            });
+                        }
+                    }
+                    Err(err) => tracing::debug!("hover failed: {err}"),
+                }),
+            );
+            if let Some(id) = id {
+                self.in_flight_hover.insert(attached, id);
+            }
+            asked = true;
+        }
+        if !asked {
+            return Err(anyhow::anyhow!(
+                "No language server here offers {}",
+                Feature::Hover.label()
+            ));
+        }
+        Ok(keydo_core::action::PluginActionOutcome::Done)
+    }
+
+    /// Shows what a server said, unless the cursor has moved since it was asked.
+    ///
+    /// A hover describes one position. An answer that arrives after the cursor has left it is
+    /// about somewhere the user is no longer looking, and showing it would be a lie rather
+    /// than a delay.
+    fn on_hover_resolved(
+        &mut self,
+        resolved: &ResolvedHover,
+        ctx: &mut dyn KeydoContext,
+    ) -> PluginResult {
+        self.in_flight_hover.clear();
+        let request =
+            keydo_core::action::ActionRequest::typed_plugin::<ShowHover, _>(ShowHoverArgs {
+                asked_at: resolved.asked_at,
+                contents: resolved.contents.clone(),
+            })?;
+        if let Some(invocation) = request.resolve(ctx.action_registry())? {
+            ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
+        }
+        Ok(())
+    }
+
+    /// Puts the answer in this window's panel, if the cursor is still where it was asked.
+    pub fn show_hover(
+        &mut self,
+        payload: &keydo_core::action::ParsedActionParams<ShowHoverArgs>,
+        ctx: &mut dyn ExecutionContext,
+    ) -> keydo_core::action::PluginActionResult {
+        let still_there = ctx
+            .window()
+            .active_buffer_id()
+            .and_then(|buffer_id| self.cursor_char(buffer_id, ctx))
+            .is_some_and(|cursor| cursor == payload.params.asked_at);
+        if !still_there {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        }
+        let contents = payload.params.contents.clone();
+        let asked_at = payload.params.asked_at;
+        if let Some(handle) = self.hover_panels.get(&ctx.window_dispatch().window_id()).copied() {
+            ctx.window().with_render(handle, move |panel| panel.show(contents, asked_at));
+        }
+        Ok(keydo_core::action::PluginActionOutcome::Done)
+    }
+
+    /// Where the cursor is, as a char offset.
+    fn cursor_char(&self, buffer_id: BufferId, ctx: &mut dyn ExecutionContext) -> Option<usize> {
+        let buffer_arc = ctx.buffers().get(buffer_id)?;
+        let window = ctx.window();
+        let editor = window.main_ref::<Editor>()?;
+        let selection = editor.document.selection().clone();
+        let buffer = buffer_arc.read();
+        Some(selection.primary().cursor(buffer.rope.slice(..)))
+    }
+
     /// Opens what a server pointed at, in the window that asked.
     ///
     /// The window is named rather than assumed, and a window that has closed simply does not
@@ -454,11 +589,14 @@ impl LspPlugin {
     /// window, so there is one per window rather than one for the editor.
     fn on_window_opened(
         &mut self,
-        _window_id: &WindowId,
+        window_id: &WindowId,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
         let handle = ctx.window().add_floating_render_only(LoadingWidget::new(), 240);
         ctx.window().on::<LoadingTick>().target_render(handle).call(LoadingWidget::on_tick);
+
+        let hover = ctx.window().add_floating_render_only(HoverPanel::new(), 245);
+        self.hover_panels.insert(*window_id, hover);
         Ok(())
     }
 
@@ -518,12 +656,14 @@ impl Plugin for LspPlugin {
         registrar.on::<ServerStatusChanged>().call(Self::on_status_changed);
         registrar.on::<ServerCapabilities>().call(Self::on_server_capabilities);
         registrar.on::<DefinitionResolved>().call(Self::on_definition_resolved);
+        registrar.on::<HoverResolved>().call(Self::on_hover_resolved);
         registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
         registrar.on::<ClosedBuffer>().call(Self::on_buffer_closed);
         registrar.on::<EditedBuffer>().call(Self::on_buffer_edited);
         registrar.on::<SavedBuffer>().call(Self::on_buffer_saved);
         registrar.on::<DiagnosticsPublished>().call(Self::on_diagnostics_published);
         registrar.register_decoration(DiagnosticDecorationProvider);
+        registrar.register_gutter(DiagnosticGutter::new());
 
         Ok(())
     }
