@@ -46,9 +46,8 @@ pub use matcher::PickerMatcher;
 pub use matcher::PickerSnapshot;
 
 pub struct PickerRefresh;
-impl keydo_core::event::WindowEvent for PickerRefresh {}
-
 impl KeydoEvent for PickerRefresh {
+    type Scope = keydo_core::event::Global;
     type Payload = ();
 }
 

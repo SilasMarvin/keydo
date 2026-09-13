@@ -46,6 +46,7 @@ const ROW_HEIGHT: u16 = 2;
 pub struct LoadingTick;
 
 impl KeydoEvent for LoadingTick {
+    type Scope = keydo_core::event::Global;
     type Payload = ();
 
     /// The spinner is the editor talking to itself. Counting a frame as activity would keep

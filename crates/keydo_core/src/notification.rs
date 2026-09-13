@@ -34,5 +34,6 @@ impl Notification {
 pub struct UserNotification;
 
 impl KeydoEvent for UserNotification {
+    type Scope = crate::event::Global;
     type Payload = Notification;
 }

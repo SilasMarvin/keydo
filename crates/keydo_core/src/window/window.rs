@@ -169,9 +169,8 @@ pub enum WindowEventDispatchError {
 }
 
 pub struct WindowOpened;
-impl crate::event::WindowEvent for WindowOpened {}
-
 impl KeydoEvent for WindowOpened {
+    type Scope = crate::event::PerWindow;
     type Payload = WindowId;
 }
 
@@ -181,6 +180,7 @@ impl KeydoEvent for WindowOpened {
 pub struct WindowClosed;
 
 impl KeydoEvent for WindowClosed {
+    type Scope = crate::event::Global;
     type Payload = WindowId;
 }
 

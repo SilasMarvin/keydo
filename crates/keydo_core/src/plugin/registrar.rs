@@ -20,8 +20,9 @@ use crate::action::PluginTargetOf;
 use crate::config::GlobalConfig;
 use crate::context::ExecutionContext;
 use crate::context::KeydoContext;
+use crate::event::Global;
 use crate::event::KeydoEvent;
-use crate::event::WindowEvent;
+use crate::event::PerWindow;
 use crate::keymap::KeymapRegistry;
 use crate::plugin::ActionHandlerFn;
 use crate::plugin::EventListenerFn;
@@ -46,7 +47,7 @@ pub struct WindowEventBinder<'r, 's, P, E> {
     _marker: PhantomData<E>,
 }
 
-impl<'r, 's, P: Plugin, E: WindowEvent> WindowEventBinder<'r, 's, P, E> {
+impl<'r, 's, P: Plugin, E: KeydoEvent<Scope = PerWindow>> WindowEventBinder<'r, 's, P, E> {
     /// Registers the handler. Same four shapes as [`EventBinder::call`], but the context is a
     /// full [`ExecutionContext`].
     pub fn call<H, M>(self, handler: H)
@@ -63,7 +64,7 @@ pub struct EventBinder<'r, 's, P, E> {
     _marker: PhantomData<E>,
 }
 
-impl<'r, 's, P: Plugin, E: KeydoEvent> EventBinder<'r, 's, P, E> {
+impl<'r, 's, P: Plugin, E: KeydoEvent<Scope = Global>> EventBinder<'r, 's, P, E> {
     /// Registers the specific handler for this event.
     ///
     /// The handler can be a closure or function with one of four signatures:
@@ -156,27 +157,33 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         self.register_typed_action::<A, H, M>(handler)
     }
 
-    /// Selects an event type to listen for.
+    /// Listens for an event that is not about a window, such as a buffer being opened or a
+    /// language server answering. The handler is given a [`KeydoContext`], which has no window
+    /// in it to read.
     ///
-    /// # Example
+    /// ```ignore
     /// registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
     /// ```
-    /// Listens for an event that is not about a window. The handler is given a
-    /// [`KeydoContext`], which has no window in it to read.
-    pub fn on<'r, E: KeydoEvent>(&'r mut self) -> EventBinder<'r, 'a, P, E> {
+    pub fn on<'r, E: KeydoEvent<Scope = Global>>(&'r mut self) -> EventBinder<'r, 'a, P, E> {
         EventBinder { registrar: self, _marker: PhantomData }
     }
 
-    /// Listens for a [`WindowEvent`]. The handler is given a full [`ExecutionContext`], with
-    /// the window the event happened in.
-    pub fn on_window<'r, E: WindowEvent>(&'r mut self) -> WindowEventBinder<'r, 'a, P, E> {
+    /// Listens for a [`PerWindow`] event: input a window received, or a refresh for a widget
+    /// it holds. The handler is given a full [`ExecutionContext`], with that window.
+    ///
+    /// ```ignore
+    /// registrar.on_window::<WindowOpened>().call(Self::on_window_opened);
+    /// ```
+    pub fn on_window<'r, E: KeydoEvent<Scope = PerWindow>>(
+        &'r mut self,
+    ) -> WindowEventBinder<'r, 'a, P, E> {
         WindowEventBinder { registrar: self, _marker: PhantomData }
     }
 
     /// Internal helper to register the actual handler logic.
     fn register_handler<E, H, M>(&mut self, handler: H)
     where
-        E: KeydoEvent,
+        E: KeydoEvent<Scope = Global>,
         E::Payload: Send + Sync + 'static,
         H: EventHandler<P, E, M> + 'static,
     {
@@ -204,7 +211,7 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
     /// The same, for an event that carries its window.
     fn register_window_handler<E, H, M>(&mut self, handler: H)
     where
-        E: WindowEvent,
+        E: KeydoEvent<Scope = PerWindow>,
         E::Payload: Send + Sync + 'static,
         H: WindowEventHandler<P, E, M> + 'static,
     {

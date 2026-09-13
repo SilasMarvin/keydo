@@ -33,9 +33,8 @@ const TOAST_WIDTH: u16 = 64;
 
 pub struct ToastRefresh;
 
-impl keydo_core::event::WindowEvent for ToastRefresh {}
-
 impl KeydoEvent for ToastRefresh {
+    type Scope = keydo_core::event::Global;
     type Payload = ();
 }
 

@@ -13,5 +13,6 @@ use crate::event::KeydoEvent;
 pub struct EditorIdle;
 
 impl KeydoEvent for EditorIdle {
+    type Scope = crate::event::Global;
     type Payload = ();
 }

@@ -29,6 +29,7 @@ pub struct TextEdit {
 pub struct FormattingResolved;
 
 impl KeydoEvent for FormattingResolved {
+    type Scope = keydo_core::event::Global;
     type Payload = ResolvedFormatting;
 }
 

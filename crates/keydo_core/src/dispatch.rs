@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use crate::action::ActionInvocation;
 use crate::event::Event;
+use crate::event::Global;
 use crate::event::KeydoEvent;
-use crate::event::WindowEvent;
+use crate::event::PerWindow;
 use crate::server::ServerAction;
 use crate::window::WindowId;
 
@@ -49,9 +50,9 @@ impl DispatchBus {
 
     /// Dispatches an event that is not about any one window.
     ///
-    /// A [`WindowEvent`] cannot go through here; it needs a [`WindowDispatch`], which only a
-    /// handler running inside that window can hand out.
-    pub fn dispatch_event<E: KeydoEvent>(&self, payload: E::Payload)
+    /// A [`PerWindow`] event cannot go through here; it needs a [`WindowDispatch`], which only
+    /// a handler running inside that window can hand out.
+    pub fn dispatch_event<E: KeydoEvent<Scope = Global>>(&self, payload: E::Payload)
     where
         E::Payload: Send + Sync + 'static,
     {
@@ -95,7 +96,7 @@ impl WindowDispatch {
     }
 
     /// Dispatches an event about this window: input it received, or a widget it holds.
-    pub fn dispatch_event<E: WindowEvent>(&self, payload: E::Payload)
+    pub fn dispatch_event<E: KeydoEvent<Scope = PerWindow>>(&self, payload: E::Payload)
     where
         E::Payload: Send + Sync + 'static,
     {

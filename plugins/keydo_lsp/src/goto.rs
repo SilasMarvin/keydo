@@ -29,6 +29,7 @@ pub struct Target {
 pub struct DefinitionResolved;
 
 impl KeydoEvent for DefinitionResolved {
+    type Scope = keydo_core::event::Global;
     type Payload = ResolvedDefinition;
 }
 

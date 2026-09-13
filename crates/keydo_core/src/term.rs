@@ -2,9 +2,8 @@ use crate::event::KeydoEvent;
 
 pub struct TerminalEvent;
 
-impl crate::event::WindowEvent for TerminalEvent {}
-
 impl KeydoEvent for TerminalEvent {
+    type Scope = crate::event::PerWindow;
     type Payload = crossterm::event::Event;
 }
 

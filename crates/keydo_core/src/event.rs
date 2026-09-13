@@ -11,6 +11,12 @@ use std::any::TypeId;
 pub trait KeydoEvent: Send + Sync + 'static {
     type Payload: Send + Sync + 'static;
 
+    /// Who this is for. The handle it can be sent through and the registration it can be
+    /// listened for with both follow from this, so the two cannot disagree: a
+    /// [`PerWindow`] event sent on a window-independent bus, or listened for with `on`
+    /// rather than `on_window`, does not compile.
+    type Scope: Scope;
+
     /// Whether this counts as the editor being busy.
     ///
     /// Almost everything does. A self-scheduled tick — an animation frame, a poll — does not:
@@ -20,15 +26,48 @@ pub trait KeydoEvent: Send + Sync + 'static {
     const BUSY: bool = true;
 }
 
-/// An event that means nothing outside the window it happened in.
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for super::Global {}
+    impl Sealed for super::PerWindow {}
+}
+
+/// Who an event is for. One of [`Global`] or [`PerWindow`], and nothing else.
 ///
-/// Input the window received, or a refresh for a widget it holds. These are delivered to that
-/// window or not at all — if it has closed, so has the widget the event was for.
+/// The scope decides both how an event is sent and how it is listened for, so the two cannot
+/// drift apart. Listening for a per-window event as though it were global does not compile:
 ///
-/// Implementing this changes how the event is dispatched and registered: it needs a
-/// `WindowDispatch` to send and `registrar.on_window` to listen for, and its handlers get a
-/// context that has a window in it.
-pub trait WindowEvent: KeydoEvent {}
+/// ```compile_fail
+/// use keydo_core::event::Global;
+/// use keydo_core::event::KeydoEvent;
+/// use keydo_core::window::WindowOpened;
+///
+/// fn listen_globally<E: KeydoEvent<Scope = Global>>() {}
+/// listen_globally::<WindowOpened>();
+/// ```
+///
+/// Nor does sending a global one as though it belonged to a window:
+///
+/// ```compile_fail
+/// use keydo_core::buffer::events::SavedBuffer;
+/// use keydo_core::event::KeydoEvent;
+/// use keydo_core::event::PerWindow;
+///
+/// fn send_to_one_window<E: KeydoEvent<Scope = PerWindow>>() {}
+/// send_to_one_window::<SavedBuffer>();
+/// ```
+pub trait Scope: sealed::Sealed + Send + Sync + 'static {}
+
+/// Not about any one window. Delivered once to plugin handlers, against a context with no
+/// window in it, and to every window's widgets.
+pub struct Global;
+impl Scope for Global {}
+
+/// About the window it happened in, and meaningless anywhere else: input that window received,
+/// or a refresh for a widget it holds. Delivered to that window or not at all — if it has
+/// closed, so has the widget the event was for.
+pub struct PerWindow;
+impl Scope for PerWindow {}
 
 /// Represents a single, type-erased event instance.
 #[derive(Debug)]

@@ -23,6 +23,7 @@ const MAX_LINE: usize = 200;
 pub struct HoverResolved;
 
 impl KeydoEvent for HoverResolved {
+    type Scope = keydo_core::event::Global;
     type Payload = ResolvedHover;
 }
 

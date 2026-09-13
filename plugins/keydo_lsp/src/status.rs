@@ -22,6 +22,7 @@ use crate::diagnostic::Severity;
 pub struct ServerStatusChanged;
 
 impl KeydoEvent for ServerStatusChanged {
+    type Scope = keydo_core::event::Global;
     type Payload = ();
 }
 

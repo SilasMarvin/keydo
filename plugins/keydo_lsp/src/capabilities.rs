@@ -154,6 +154,7 @@ impl Feature {
 pub struct ServerCapabilities;
 
 impl KeydoEvent for ServerCapabilities {
+    type Scope = keydo_core::event::Global;
     type Payload = LearnedCapabilities;
 }
 
