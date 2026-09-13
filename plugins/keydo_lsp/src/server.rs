@@ -9,7 +9,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
 
-use keydo_core::dispatch::DispatchBus;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use serde_json::Value;
@@ -19,6 +18,7 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 
 use crate::config::ServerConfig;
+use crate::courier::courier;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::PublishDiagnosticsParams;
 use crate::diagnostic::PublishedDiagnostics;
@@ -106,7 +106,6 @@ impl Servers {
         name: &str,
         config: &ServerConfig,
         root: &Path,
-        dispatch: DispatchBus,
     ) -> Result<bool, StartError> {
         let key = ServerKey { root: root.to_path_buf(), name: name.to_string() };
         if self.running.contains_key(&key) {
@@ -133,7 +132,6 @@ impl Servers {
             return Err(StartError::MissingPipes { command: config.command.clone() });
         };
 
-        let notify_starting = dispatch.clone();
         let connection = transport::spawn(stdout, stdin);
         transport::drain_stderr(name.to_string(), stderr);
 
@@ -144,12 +142,10 @@ impl Servers {
             outgoing: connection.outgoing,
             incoming: connection.incoming,
             notices: notices_rx,
-            dispatch,
         };
         status()
             .set(StatusKey { name: name.to_string(), root: root.to_path_buf() }, State::Starting);
-        notify_starting
-            .dispatch_event::<UserNotification>(Notification::info(format!("{name}: starting")));
+        courier().send::<UserNotification>(Notification::info(format!("{name}: starting")));
         let name_for_log = name.to_string();
         handle.spawn(async move {
             let key = session.status_key();
@@ -202,7 +198,6 @@ struct Session {
     outgoing: mpsc::UnboundedSender<Message>,
     incoming: mpsc::UnboundedReceiver<Message>,
     notices: mpsc::UnboundedReceiver<Notice>,
-    dispatch: DispatchBus,
 }
 
 const INITIALIZE_ID: i64 = 1;
@@ -324,7 +319,7 @@ impl Session {
             tracing::debug!(server = %self.name, "diagnostics for a non-file uri: {}", params.uri);
             return;
         };
-        self.dispatch.dispatch_event::<DiagnosticsPublished>(PublishedDiagnostics {
+        courier().send::<DiagnosticsPublished>(PublishedDiagnostics {
             server: self.name.clone(),
             path,
             diagnostics: params.diagnostics,
@@ -344,7 +339,7 @@ impl Session {
         };
         status().set(self.status_key(), state);
         if let Some(notification) = announce {
-            self.dispatch.dispatch_event::<UserNotification>(notification);
+            courier().send::<UserNotification>(notification);
         }
     }
 
@@ -384,7 +379,7 @@ impl Session {
         }
         status().set(key, state);
         // The statusline only redraws when something reaches the main loop.
-        self.dispatch.dispatch_event::<ServerStatusChanged>(());
+        courier().send::<ServerStatusChanged>(());
     }
 
     fn initialize_request(&self) -> Message {
@@ -413,6 +408,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::Mutex;
 
+    use keydo_core::dispatch::DispatchBus;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
     use keydo_core::event::Event;
@@ -434,14 +430,19 @@ mod tests {
         }
     }
 
-    fn collector() -> (Arc<Collector>, DispatchBus) {
-        let sink = Arc::new(Collector::default());
-        let bus = DispatchBus::new(WindowId::default(), sink.clone());
-        (sink, bus)
+    /// The courier is process-global, so a test that asserts on what was delivered has to be
+    /// the only one pointing it anywhere. Session tests hold this for their duration.
+    static COURIER: Mutex<()> = Mutex::new(());
+
+    fn take_courier() -> std::sync::MutexGuard<'static, ()> {
+        COURIER.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn dispatch() -> DispatchBus {
-        collector().1
+    /// Points the courier at a fresh collector, so a test reads only its own events.
+    fn collector(window: WindowId) -> Arc<Collector> {
+        let sink = Arc::new(Collector::default());
+        courier().refresh(&DispatchBus::new(window, sink.clone()));
+        sink
     }
 
     /// A session wired to channels instead of a process, plus the two ends a fake server
@@ -452,6 +453,7 @@ mod tests {
         from_session: mpsc::UnboundedReceiver<Message>,
         events: Arc<Collector>,
         key: StatusKey,
+        _courier: std::sync::MutexGuard<'static, ()>,
     }
 
     fn harness() -> Harness {
@@ -463,7 +465,8 @@ mod tests {
         let (outgoing, from_session) = mpsc::unbounded_channel();
         let (to_session, incoming) = mpsc::unbounded_channel();
         let (notices_tx, notices) = mpsc::unbounded_channel();
-        let (events, dispatch) = collector();
+        let guard = take_courier();
+        let events = collector(WINDOW.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
 
         let key = StatusKey { name: name.to_string(), root: PathBuf::from(root) };
         tokio::spawn(
@@ -473,13 +476,14 @@ mod tests {
                 outgoing,
                 incoming,
                 notices,
-                dispatch,
             }
             .run(),
         );
 
-        Harness { notices: notices_tx, to_session, from_session, events, key }
+        Harness { notices: notices_tx, to_session, from_session, events, key, _courier: guard }
     }
+
+    static WINDOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
     /// Waits for the session to reach `predicate`, so a test never races the task.
     async fn await_state(key: &StatusKey, predicate: impl Fn(&State) -> bool) -> State {
@@ -681,7 +685,7 @@ mod tests {
             args: Vec::new(),
             roots: Vec::new(),
         };
-        let result = servers.ensure_started("missing", &config, Path::new("."), dispatch());
+        let result = servers.ensure_started("missing", &config, Path::new("."));
         assert!(matches!(result, Err(StartError::Spawn { .. })));
         assert!(servers.is_empty(), "a server that failed to spawn is not recorded as running");
     }
@@ -693,8 +697,8 @@ mod tests {
         let config = ServerConfig { command: "cat".into(), args: Vec::new(), roots: Vec::new() };
         let root = Path::new(".");
 
-        assert!(servers.ensure_started("cat", &config, root, dispatch()).expect("first start"));
-        assert!(!servers.ensure_started("cat", &config, root, dispatch()).expect("second start"));
+        assert!(servers.ensure_started("cat", &config, root).expect("first start"));
+        assert!(!servers.ensure_started("cat", &config, root).expect("second start"));
         assert_eq!(servers.len(), 1);
         assert!(servers.is_running("cat", root));
     }

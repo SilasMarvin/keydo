@@ -6,6 +6,7 @@
 //! until the server publishes again.
 
 mod config;
+mod courier;
 mod decoration;
 mod diagnostic;
 mod jsonrpc;
@@ -33,6 +34,7 @@ use keydo_core::plugin::PluginResult;
 use keydo_stdx::range::Range;
 
 use crate::config::Config;
+use crate::courier::courier;
 use crate::decoration::DiagnosticDecorationProvider;
 use crate::diagnostic::Diagnostic;
 use crate::diagnostic::Diagnostics;
@@ -76,6 +78,7 @@ impl LspPlugin {
         buffer_id: &BufferId,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
+        courier().refresh(ctx.dispatch());
         let Some(buffer_arc) = ctx.buffers().get(*buffer_id) else {
             return Ok(());
         };
@@ -110,12 +113,17 @@ impl LspPlugin {
         // through a symlink would never match what comes back. Canonicalize once, here, and
         // let both the URI we send and the path we match on come from it.
         let path = path.canonicalize().unwrap_or(path);
+        // Reopening a file — a new split, or a window replacing a closed one — fires this
+        // again for a document the server already holds. Telling it twice is an error on its
+        // side, and the buffer's marks survived anyway, so only the tracking is refreshed.
+        let already_open = self.buffer_for_path(&path).is_some();
+
         let editor_root = ctx.workspace().active_root().clone();
         let uri = uri::from_path(&path);
         let mut started = Vec::new();
         for (name, server) in configured {
             let root = server.root_for(&path, &editor_root);
-            match self.servers.ensure_started(&name, &server, &root, ctx.dispatch().clone()) {
+            match self.servers.ensure_started(&name, &server, &root) {
                 Ok(true) => {
                     tracing::info!(server = %name, root = %root.display(), "starting language server");
                 }
@@ -125,16 +133,18 @@ impl LspPlugin {
                     continue;
                 }
             }
-            self.servers.notify(
-                &name,
-                &root,
-                Notice::DidOpen {
-                    uri: uri.clone(),
-                    language_id: language_id.clone(),
-                    version,
-                    text: text.clone(),
-                },
-            );
+            if !already_open {
+                self.servers.notify(
+                    &name,
+                    &root,
+                    Notice::DidOpen {
+                        uri: uri.clone(),
+                        language_id: language_id.clone(),
+                        version,
+                        text: text.clone(),
+                    },
+                );
+            }
             started.push(Attached { name, root });
         }
         if started.is_empty() {
@@ -150,6 +160,7 @@ impl LspPlugin {
         edit: &BufferEdit,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
+        courier().refresh(ctx.dispatch());
         let Some(tracked) = self.tracked.get(&edit.buffer_id) else {
             return Ok(());
         };
@@ -170,8 +181,9 @@ impl LspPlugin {
     fn on_buffer_saved(
         &mut self,
         buffer_id: &BufferId,
-        _ctx: &mut dyn ExecutionContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
+        courier().refresh(ctx.dispatch());
         let Some(tracked) = self.tracked.get(buffer_id) else {
             return Ok(());
         };
@@ -194,6 +206,7 @@ impl LspPlugin {
         published: &PublishedDiagnostics,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
+        courier().refresh(ctx.dispatch());
         let Some(buffer_id) = self.buffer_for_path(&published.path) else {
             // Diagnostics for a file no buffer holds — a dependency, or a closed tab.
             tracing::debug!(
