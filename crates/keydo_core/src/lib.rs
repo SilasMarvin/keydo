@@ -9,6 +9,7 @@ pub mod event;
 pub mod extensions;
 pub mod graphemes;
 pub mod history;
+pub mod idle;
 pub mod indent;
 pub mod input;
 pub mod keymap;

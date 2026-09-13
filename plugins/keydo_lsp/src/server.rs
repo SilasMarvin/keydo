@@ -26,8 +26,10 @@ use crate::capabilities::LearnedCapabilities;
 use crate::capabilities::ServerCapabilities;
 use crate::config::ServerConfig;
 use crate::diagnostic::DiagnosticsPublished;
+use crate::diagnostic::DiagnosticsStale;
 use crate::diagnostic::PublishDiagnosticsParams;
 use crate::diagnostic::PublishedDiagnostics;
+use crate::diagnostic::StaleDiagnostics;
 use crate::jsonrpc::Message;
 use crate::jsonrpc::RequestId;
 use crate::progress::ProgressParams;
@@ -528,6 +530,16 @@ impl Session {
                     }
                 }
             }
+            Message::Request { id, method, .. } if method == "workspace/diagnostic/refresh" => {
+                // "Ask me again": what the server has may have changed for reasons the editor
+                // never saw, like a dependency being rebuilt. Answering is the whole contract;
+                // the asking is the editor's, on its own schedule.
+                let _ = self.outgoing.send(Message::ok(id, Value::Null));
+                self.dispatch.dispatch_event::<DiagnosticsStale>(StaleDiagnostics {
+                    server: self.name.clone(),
+                    root: self.root.clone(),
+                });
+            }
             Message::Request { id, method, .. } if method == "window/workDoneProgress/create" => {
                 // Consent to the server opening a progress stream. Refusing it here would
                 // stop the `$/progress` notifications the statusline reads.
@@ -697,7 +709,9 @@ impl Session {
         }
         let became_ready = state == State::Ready;
         self.set_state(state);
-        if became_ready {
+        // A server that answers diagnostics on request is asked; one that only pushes gets the
+        // documents handed back, because nothing else would prompt it to look again.
+        if became_ready && !self.capabilities.pull_diagnostics {
             self.reannounce_documents();
         }
     }
@@ -718,11 +732,18 @@ impl Session {
                 "processId": std::process::id(),
                 "rootUri": uri::from_path(&self.root),
                 "capabilities": {
+                    "workspace": {
+                        // Lets a server say "ask me again" rather than pushing on a schedule
+                        // it has to guess at.
+                        "diagnostics": { "refreshSupport": true },
+                    },
                     // Without this rust-analyzer stays silent through the minute it spends
                     // fetching metadata and indexing, and the editor looks broken.
                     "window": { "workDoneProgress": true },
                     "textDocument": {
                         "synchronization": { "didSave": true },
+                        // Asking for diagnostics rather than waiting to be told.
+                        "diagnostic": { "dynamicRegistration": false },
                     },
                     // rust-analyzer's own signal for "done loading, ask me anything".
                     // Nothing in the standard protocol distinguishes a server that has
@@ -1136,6 +1157,80 @@ mod tests {
         .expect("the reply never ran")
     }
 
+    /// "Ask me again" has to be answered, or the server blocks waiting, and it has to reach
+    /// the editor, or nothing does the asking.
+    #[tokio::test]
+    async fn a_refresh_request_is_answered_and_passed_on() {
+        let mut harness = handshaken("refresh-test", "/refresh").await;
+
+        harness
+            .to_session
+            .send(Message::Request {
+                id: RequestId::Number(77),
+                method: "workspace/diagnostic/refresh".into(),
+                params: Value::Null,
+            })
+            .expect("session alive");
+
+        let Message::Response { id, result } = next(&mut harness).await else {
+            panic!("expected a response");
+        };
+        assert_eq!(id, RequestId::Number(77));
+        assert!(result.is_ok(), "refusing this leaves the server waiting");
+
+        let told = harness
+            .events
+            .events
+            .lock()
+            .expect("not poisoned")
+            .iter()
+            .any(|event| event.payload.downcast_ref::<StaleDiagnostics>().is_some());
+        assert!(told, "the editor has to hear about it to do the asking");
+    }
+
+    /// A server that answers on request is asked; one that only pushes is handed the documents
+    /// back, because nothing else would make it look again.
+    #[tokio::test]
+    async fn a_pull_server_is_not_handed_its_documents_back() {
+        let mut harness = harness_named("pull-test", "/pull");
+        let _initialize = next(&mut harness).await;
+        harness
+            .to_session
+            .send(Message::Response {
+                id: RequestId::Number(INITIALIZE_ID),
+                result: Ok(json!({ "capabilities": { "diagnosticProvider": {} } })),
+            })
+            .expect("session alive");
+        let _initialized = next(&mut harness).await;
+
+        harness
+            .outbound
+            .send(Outbound::Notice(Notice::DidOpen {
+                uri: "file:///pull/a.rs".into(),
+                language_id: "rust".into(),
+                version: 1,
+                text: "fn a() {".into(),
+            }))
+            .expect("session alive");
+        let _did_open = next(&mut harness).await;
+
+        harness
+            .to_session
+            .send(Message::notification(
+                "experimental/serverStatus",
+                json!({ "health": "ok", "quiescent": true }),
+            ))
+            .expect("session alive");
+        await_state(&harness.key, |state| *state == State::Ready).await;
+
+        // Nothing further should go out: no didClose, no second didOpen.
+        harness.outbound.send(Outbound::Cancel { id: 999 }).expect("session alive");
+        let Message::Notification { method, .. } = next(&mut harness).await else {
+            panic!("expected a notification");
+        };
+        assert_eq!(method, "$/cancelRequest", "the documents were not re-announced");
+    }
+
     #[tokio::test]
     async fn the_handshake_records_what_the_server_can_do() {
         let mut harness = harness_named("caps-test", "/caps");
@@ -1145,7 +1240,16 @@ mod tests {
             .send(Message::Response {
                 id: RequestId::Number(INITIALIZE_ID),
                 result: Ok(json!({
-                    "capabilities": { "hoverProvider": true, "definitionProvider": false }
+                    "capabilities": {
+                    "workspace": {
+                        // Lets a server say "ask me again" rather than pushing on a schedule
+                        // it has to guess at.
+                        "diagnostics": { "refreshSupport": true },
+                    },
+                    "textDocument": {
+                        // Asking for diagnostics rather than waiting to be told.
+                        "diagnostic": { "dynamicRegistration": false },
+                    }, "hoverProvider": true, "definitionProvider": false }
                 })),
             })
             .expect("session alive");

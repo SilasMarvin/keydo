@@ -234,7 +234,7 @@ impl Keydo {
             server_snapshot: ServerSnapshot::new(args.server, self.logging),
         };
         let runner = ServerRunner::new(env, self.plugins, dispatch_sink, self.splash_factory);
-        tokio::spawn(runner.run(runner_rx));
+        tokio::spawn(runner.run(runner_rx, runner_tx.clone()));
 
         let connection_guard_state = Arc::new(ConnectionGuardState {
             shutdown_notify: Notify::new(),

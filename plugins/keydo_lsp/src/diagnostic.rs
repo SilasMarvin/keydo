@@ -49,7 +49,7 @@ impl TryFrom<u8> for Severity {
 }
 
 /// One diagnostic as it arrives, positions still in LSP coordinates.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WireDiagnostic {
     pub range: Range,
@@ -236,5 +236,119 @@ mod tests {
         }))
         .expect("params");
         assert!(params.diagnostics.is_empty());
+    }
+}
+
+/// A server said what it knows may have gone out of date, so it should be asked again.
+pub struct DiagnosticsStale;
+
+impl KeydoEvent for DiagnosticsStale {
+    type Payload = StaleDiagnostics;
+}
+
+pub struct StaleDiagnostics {
+    pub server: String,
+    pub root: PathBuf,
+}
+
+/// A server answered a `textDocument/diagnostic` request.
+pub struct DiagnosticsReported;
+
+impl KeydoEvent for DiagnosticsReported {
+    type Payload = ReportedDiagnostics;
+}
+
+pub struct ReportedDiagnostics {
+    pub server: String,
+    pub path: PathBuf,
+    pub report: Report,
+}
+
+/// A `DocumentDiagnosticReport`, the answer to `textDocument/diagnostic`.
+///
+/// Two shapes: `full`, which carries the diagnostics, and `unchanged`, which says "the same as
+/// last time you asked" and carries none. The result id identifies what the server compared
+/// against, and is handed back on the next request so it can answer `unchanged` again.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Report {
+    Full { result_id: Option<String>, diagnostics: Vec<WireDiagnostic> },
+    Unchanged { result_id: String },
+}
+
+impl Report {
+    pub fn from_wire(result: &Value) -> Option<Self> {
+        let result_id = result.get("resultId").and_then(Value::as_str).map(ToString::to_string);
+        match result.get("kind").and_then(Value::as_str) {
+            Some("unchanged") => Some(Self::Unchanged { result_id: result_id? }),
+            // `full` is the default when a server omits the kind.
+            _ => {
+                let diagnostics = result.get("items")?;
+                Some(Self::Full {
+                    result_id,
+                    diagnostics: serde_json::from_value(diagnostics.clone()).ok()?,
+                })
+            }
+        }
+    }
+
+    pub fn result_id(&self) -> Option<&str> {
+        match self {
+            Self::Full { result_id, .. } => result_id.as_deref(),
+            Self::Unchanged { result_id } => Some(result_id),
+        }
+    }
+}
+
+#[cfg(test)]
+mod report_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn item(message: &str) -> Value {
+        json!({
+            "range": {
+                "start": { "line": 0, "character": 0 },
+                "end": { "line": 0, "character": 1 },
+            },
+            "message": message,
+        })
+    }
+
+    #[test]
+    fn a_full_report_carries_its_diagnostics() {
+        let result = json!({ "kind": "full", "resultId": "r1", "items": [item("bad")] });
+
+        let Some(Report::Full { result_id, diagnostics }) = Report::from_wire(&result) else {
+            panic!("expected a full report");
+        };
+        assert_eq!(result_id.as_deref(), Some("r1"));
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].message, "bad");
+    }
+
+    /// Servers may omit the kind, and `full` is what that means.
+    #[test]
+    fn a_report_with_no_kind_is_full() {
+        let result = json!({ "items": [item("bad")] });
+
+        assert!(matches!(Report::from_wire(&result), Some(Report::Full { .. })));
+    }
+
+    /// The point of the pull model: the server says "nothing changed" instead of resending.
+    #[test]
+    fn an_unchanged_report_carries_only_its_id() {
+        let result = json!({ "kind": "unchanged", "resultId": "r2" });
+
+        let report = Report::from_wire(&result).expect("a report");
+
+        assert_eq!(report, Report::Unchanged { result_id: "r2".into() });
+        assert_eq!(report.result_id(), Some("r2"));
+    }
+
+    #[test]
+    fn something_that_is_not_a_report_is_not_read_as_one() {
+        assert_eq!(Report::from_wire(&Value::Null), None);
+        assert_eq!(Report::from_wire(&json!({ "kind": "unchanged" })), None);
     }
 }

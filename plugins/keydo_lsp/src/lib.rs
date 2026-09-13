@@ -23,6 +23,7 @@ mod transport;
 mod uri;
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -37,6 +38,7 @@ use keydo_core::buffer::events::OpenedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::context::ExecutionContext;
 use keydo_core::context::KeydoContext;
+use keydo_core::idle::EditorIdle;
 use keydo_core::indent::IndentStyle;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
@@ -62,7 +64,11 @@ use crate::decoration::DiagnosticDecorationProvider;
 use crate::diagnostic::Diagnostic;
 use crate::diagnostic::Diagnostics;
 use crate::diagnostic::DiagnosticsPublished;
+use crate::diagnostic::DiagnosticsReported;
+use crate::diagnostic::DiagnosticsStale;
 use crate::diagnostic::PublishedDiagnostics;
+use crate::diagnostic::ReportedDiagnostics;
+use crate::diagnostic::StaleDiagnostics;
 use crate::diagnostic::WireDiagnostic;
 use crate::format::ApplyFormatting;
 use crate::format::ApplyFormattingArgs;
@@ -109,6 +115,12 @@ pub struct LspPlugin {
     /// publishes once per change, not once per reader, so a buffer that opens a file the
     /// server has already diagnosed would otherwise sit undecorated until the next edit.
     published: HashMap<PathBuf, HashMap<String, Vec<WireDiagnostic>>>,
+    /// Buffers edited since the last quiet moment, waiting to be asked about. Only servers
+    /// that serve `textDocument/diagnostic` use this; the rest push without being asked.
+    pulls_due: HashSet<BufferId>,
+    /// The last `resultId` each server gave for a file, handed back so it can answer
+    /// "unchanged" rather than resending a whole file's diagnostics.
+    result_ids: HashMap<(Attached, PathBuf), String>,
     /// The goto request in flight for each server, so a second one supersedes rather than
     /// races the first. Two answers to the same question is two jumps.
     in_flight_definition: HashMap<Attached, i64>,
@@ -264,6 +276,7 @@ impl LspPlugin {
         for attached in tracked.servers.clone() {
             self.servers.notify(&attached.name, &attached.root, notice.clone());
         }
+        self.pulls_due.insert(edit.buffer_id);
         Ok(())
     }
 
@@ -676,6 +689,111 @@ impl LspPlugin {
         Some(position::char_to_position(text, selection.primary().cursor(text)))
     }
 
+    /// Asks for diagnostics once the editing stops.
+    ///
+    /// A server that serves them on request is not told to work on every keystroke: it is
+    /// asked once the user pauses, which is the difference between a responsive editor and one
+    /// that recomputes a file's analysis per character.
+    fn on_idle(&mut self, _payload: &(), ctx: &mut dyn KeydoContext) -> PluginResult {
+        for buffer_id in std::mem::take(&mut self.pulls_due) {
+            self.pull_diagnostics(buffer_id, ctx);
+        }
+        Ok(())
+    }
+
+    /// Asks every attached server that serves diagnostics about one buffer.
+    fn pull_diagnostics(&mut self, buffer_id: BufferId, ctx: &mut dyn KeydoContext) {
+        let Some(tracked) = self.tracked.get(&buffer_id) else {
+            return;
+        };
+        let uri = tracked.uri.clone();
+        let path = tracked.path.clone();
+        let servers: Vec<Attached> = tracked.servers.clone();
+        let dispatch = ctx.dispatch().clone();
+        for attached in servers {
+            if !self.capabilities.get(&attached).is_some_and(|caps| caps.pull_diagnostics) {
+                continue;
+            }
+            let previous = self.result_ids.get(&(attached.clone(), path.clone())).cloned();
+            let mut params = serde_json::json!({ "textDocument": { "uri": uri } });
+            if let Some(previous) = previous {
+                params["previousResultId"] = serde_json::Value::String(previous);
+            }
+            let dispatch = dispatch.clone();
+            let server = attached.name.clone();
+            let path = path.clone();
+            self.servers.request(
+                &attached.name,
+                &attached.root,
+                "textDocument/diagnostic",
+                params,
+                Box::new(move |answer| {
+                    let Ok(result) = answer else { return };
+                    let Some(report) = diagnostic::Report::from_wire(&result) else { return };
+                    dispatch.dispatch_event::<DiagnosticsReported>(ReportedDiagnostics {
+                        server,
+                        path,
+                        report,
+                    });
+                }),
+            );
+        }
+    }
+
+    /// Folds a pulled report into the marks, the same as a pushed publish.
+    fn on_diagnostics_reported(
+        &mut self,
+        reported: &ReportedDiagnostics,
+        ctx: &mut dyn KeydoContext,
+    ) -> PluginResult {
+        let attached = self
+            .tracked
+            .values()
+            .filter(|tracked| tracked.path == reported.path)
+            .flat_map(|tracked| tracked.servers.iter())
+            .find(|attached| attached.name == reported.server)
+            .cloned();
+        if let (Some(attached), Some(result_id)) = (attached, reported.report.result_id()) {
+            self.result_ids.insert((attached, reported.path.clone()), result_id.to_string());
+        }
+
+        let diagnostic::Report::Full { diagnostics, .. } = &reported.report else {
+            // "Unchanged": what is on screen is still right.
+            return Ok(());
+        };
+        self.on_diagnostics_published(
+            &PublishedDiagnostics {
+                server: reported.server.clone(),
+                path: reported.path.clone(),
+                diagnostics: diagnostics.clone(),
+                // A pulled report answers a question asked about the buffer as it is now.
+                version: None,
+            },
+            ctx,
+        )
+    }
+
+    /// Re-asks a server that said its answers may have gone stale.
+    fn on_diagnostics_stale(
+        &mut self,
+        stale: &StaleDiagnostics,
+        _ctx: &mut dyn KeydoContext,
+    ) -> PluginResult {
+        let attached = Attached { name: stale.server.clone(), root: stale.root.clone() };
+        // Every buffer this server holds, at the next quiet moment rather than right now: a
+        // refresh often arrives in a burst as a build finishes.
+        let due: Vec<BufferId> = self
+            .tracked
+            .iter()
+            .filter(|(_, tracked)| tracked.servers.contains(&attached))
+            .map(|(buffer_id, _)| *buffer_id)
+            .collect();
+        // What the server compared against is gone, so ask for everything afresh.
+        self.result_ids.retain(|(server, _), _| *server != attached);
+        self.pulls_due.extend(due);
+        Ok(())
+    }
+
     /// Starts the loading animation when a server changes state, if it is not already running.
     fn on_status_changed(&mut self, _payload: &(), ctx: &mut dyn KeydoContext) -> PluginResult {
         loading::start_ticking(ctx.dispatch(), &self.ticking);
@@ -766,6 +884,9 @@ impl Plugin for LspPlugin {
         registrar.on::<DefinitionResolved>().call(Self::on_definition_resolved);
         registrar.on::<HoverResolved>().call(Self::on_hover_resolved);
         registrar.on::<FormattingResolved>().call(Self::on_formatting_resolved);
+        registrar.on::<DiagnosticsReported>().call(Self::on_diagnostics_reported);
+        registrar.on::<DiagnosticsStale>().call(Self::on_diagnostics_stale);
+        registrar.on::<EditorIdle>().call(Self::on_idle);
         registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
         registrar.on::<ClosedBuffer>().call(Self::on_buffer_closed);
         registrar.on::<EditedBuffer>().call(Self::on_buffer_edited);

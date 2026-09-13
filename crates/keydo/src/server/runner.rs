@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ahash::AHashMap;
 use crossterm::event::Event as CrosstermEvent;
@@ -26,6 +27,7 @@ use keydo_core::dispatch::DispatchMessage;
 use keydo_core::dispatch::DispatchSink;
 use keydo_core::dispatch::WindowDispatch;
 use keydo_core::event::Event;
+use keydo_core::idle::EditorIdle;
 use keydo_core::keymap::BindingInvocation;
 use keydo_core::keymap::KeyChord;
 use keydo_core::keymap::PendingKeysSnapshot;
@@ -242,6 +244,12 @@ pub enum ServerMsg {
         audience: Audience,
         message: DispatchMessage,
     },
+    /// A quiet moment: nothing has arrived for [`ServerRunner::IDLE_AFTER`]. Carries the
+    /// generation it was scheduled at, so one scheduled before newer work is discarded
+    /// instead of firing during it.
+    Idle {
+        generation: u64,
+    },
 }
 
 pub struct WindowState {
@@ -256,6 +264,8 @@ pub struct ServerRunner {
     env: RuntimeEnv,
     plugins: keydo_core::plugin::PluginRegistry,
     windows: AHashMap<WindowId, WindowState>,
+    /// Bumped every batch; an idle timer fires only if its generation is still current.
+    idle_generation: u64,
     dispatch_sink: Arc<dyn DispatchSink>,
     splash_factory: Option<crate::SplashFactory>,
     workspace_cache: WorkspaceCache,
@@ -263,6 +273,9 @@ pub struct ServerRunner {
 
 impl ServerRunner {
     const MAX_BATCH: usize = 256;
+    /// How long nothing has to happen before the editor counts as idle. Short enough that
+    /// work waiting on it feels immediate, long enough not to fire between keystrokes.
+    const IDLE_AFTER: Duration = Duration::from_millis(250);
 
     /// The standard path is [`crate::KeydoBuilder::build`], which validates
     /// that every plugin action has a loaded owner before constructing the
@@ -277,13 +290,33 @@ impl ServerRunner {
             env,
             plugins,
             windows: AHashMap::new(),
+            idle_generation: 0,
             dispatch_sink,
             splash_factory,
             workspace_cache: WorkspaceCache::new(),
         }
     }
 
-    pub async fn run(mut self, mut rx: mpsc::UnboundedReceiver<ServerMsg>) {
+    /// Arranges for an [`EditorIdle`] once the editor has been quiet for a moment.
+    ///
+    /// Every batch supersedes the last, so the event fires once things settle rather than
+    /// once per keystroke. Work that should wait for a pause — asking a server something
+    /// about where the cursor has come to rest — hangs off this.
+    fn schedule_idle(&mut self, idle_tx: &mpsc::UnboundedSender<ServerMsg>) {
+        self.idle_generation = self.idle_generation.wrapping_add(1);
+        let generation = self.idle_generation;
+        let idle_tx = idle_tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Self::IDLE_AFTER).await;
+            let _ = idle_tx.send(ServerMsg::Idle { generation });
+        });
+    }
+
+    pub async fn run(
+        mut self,
+        mut rx: mpsc::UnboundedReceiver<ServerMsg>,
+        idle_tx: mpsc::UnboundedSender<ServerMsg>,
+    ) {
         while let Some(first) = rx.recv().await {
             let mut batch = VecDeque::with_capacity(Self::MAX_BATCH);
             batch.push_back(first);
@@ -301,8 +334,13 @@ impl ServerRunner {
             }
 
             let mut render_windows = HashSet::new();
+            // An idle arriving is not work, and must not arm another: re-arming on every
+            // batch would have each timer superseded by the arrival of the one before it, so
+            // the generation would run ahead of the timers and none would ever match.
+            let mut did_work = false;
 
             while let Some(msg) = batch.pop_front() {
+                did_work |= !matches!(msg, ServerMsg::Idle { .. });
                 match msg {
                     ServerMsg::Init { request, reply } => {
                         let span = tracing::info_span!(
@@ -371,6 +409,23 @@ impl ServerRunner {
                             render_windows.insert(window_id);
                         }
                     }
+                    ServerMsg::Idle { generation } => {
+                        // Superseded: real work arrived after this was scheduled.
+                        if generation == self.idle_generation {
+                            let span = tracing::info_span!("idle_dispatch");
+                            let _guard = span.enter();
+                            if let Err(err) =
+                                self.handle_global_dispatch(DispatchMessage::Event(Event::new::<
+                                    EditorIdle,
+                                >(
+                                    ()
+                                )))
+                            {
+                                tracing::error!("Idle dispatch error: {err:#}");
+                            }
+                            render_windows.extend(self.windows.keys().copied());
+                        }
+                    }
                     ServerMsg::Dispatch { audience, message } => match audience {
                         Audience::Window(window_id) => {
                             let span =
@@ -403,6 +458,10 @@ impl ServerRunner {
                 if let Err(err) = self.push_render(window_id).await {
                     tracing::error!("Render error for window {window_id}: {err}");
                 }
+            }
+
+            if did_work {
+                self.schedule_idle(&idle_tx);
             }
 
             if disconnected {
