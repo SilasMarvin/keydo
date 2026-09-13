@@ -10,6 +10,7 @@ mod courier;
 mod decoration;
 mod diagnostic;
 mod jsonrpc;
+mod loading;
 mod position;
 mod progress;
 mod server;
@@ -32,6 +33,8 @@ use keydo_core::context::ExecutionContext;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
+use keydo_core::window::WindowId;
+use keydo_core::window::WindowOpened;
 use keydo_stdx::range::Range;
 
 use crate::config::Config;
@@ -42,9 +45,12 @@ use crate::diagnostic::Diagnostics;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::PublishedDiagnostics;
 use crate::diagnostic::WireDiagnostic;
+use crate::loading::LoadingTick;
+use crate::loading::LoadingWidget;
 use crate::server::Notice;
 use crate::server::Servers;
 use crate::status::Counts;
+use crate::status::ServerStatusChanged;
 
 /// A buffer the servers have been told about, so an edit can be forwarded without going back
 /// to the config or re-deriving the language.
@@ -284,6 +290,22 @@ impl LspPlugin {
         Ok(())
     }
 
+    /// Puts the loading indicator in each window as it opens. A floating widget belongs to a
+    /// window, so there is one per window rather than one for the editor.
+    fn on_window_opened(
+        &mut self,
+        _window_id: &WindowId,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginResult {
+        let handle = ctx.window().add_floating_render_only(LoadingWidget::new(), 240);
+        ctx.window()
+            .on::<ServerStatusChanged>()
+            .target_render(handle)
+            .call(LoadingWidget::on_status_changed);
+        ctx.window().on::<LoadingTick>().target_render(handle).call(LoadingWidget::on_tick);
+        Ok(())
+    }
+
     /// Every buffer holding this file. The same file can be open more than once — a split, or
     /// a picker preview left behind — and a diagnostic belongs in all of them.
     fn buffers_for_path(&self, path: &Path) -> Vec<BufferId> {
@@ -336,6 +358,7 @@ pub fn diagnostic_counts(ctx: &keydo_core::tui::widget::ViewContext<'_>) -> Coun
 impl Plugin for LspPlugin {
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
         self.config = Config::load()?;
+        registrar.on::<WindowOpened>().call(Self::on_window_opened);
         registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
         registrar.on::<ClosedBuffer>().call(Self::on_buffer_closed);
         registrar.on::<EditedBuffer>().call(Self::on_buffer_edited);

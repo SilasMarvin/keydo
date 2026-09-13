@@ -11,6 +11,7 @@ use std::process::Stdio;
 
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
+use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
 use snafu::Snafu;
@@ -26,6 +27,7 @@ use crate::jsonrpc::Message;
 use crate::jsonrpc::RequestId;
 use crate::progress::ProgressParams;
 use crate::progress::WorkDone;
+use crate::status::Activity;
 use crate::status::ServerKey as StatusKey;
 use crate::status::ServerStatusChanged;
 use crate::status::State;
@@ -147,6 +149,10 @@ impl Servers {
             outgoing: connection.outgoing,
             incoming: connection.incoming,
             notices: notices_rx,
+            handshaken: false,
+            queued: Vec::new(),
+            reports_status: false,
+            documents: HashMap::new(),
         };
         status()
             .set(StatusKey { name: name.to_string(), root: root.to_path_buf() }, State::Starting);
@@ -203,9 +209,46 @@ struct Session {
     outgoing: mpsc::UnboundedSender<Message>,
     incoming: mpsc::UnboundedReceiver<Message>,
     notices: mpsc::UnboundedReceiver<Notice>,
+    /// The handshake is answered; notices can go out instead of waiting.
+    handshaken: bool,
+    /// Notices that arrived before the handshake. A server may reject anything sent before
+    /// `initialized`, and the editor opens the buffer that started it well before then.
+    queued: Vec<Notice>,
+    /// This server sends `experimental/serverStatus`, so it — rather than the end of a
+    /// progress stream — says when loading is over. Servers without the extension fall back
+    /// to the last progress stream ending.
+    reports_status: bool,
+    /// What each open document currently holds, as last sent. Kept so the documents can be
+    /// announced again once the server is finally able to analyse them.
+    documents: HashMap<String, OpenDocument>,
+}
+
+/// One document the server has been told about.
+#[derive(Clone)]
+struct OpenDocument {
+    language_id: String,
+    version: i64,
+    text: String,
 }
 
 const INITIALIZE_ID: i64 = 1;
+
+/// Which side of the session had something for us.
+enum Event {
+    Received(Message),
+    ToSend(Notice),
+}
+
+/// rust-analyzer's `experimental/serverStatus` payload.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerStatus {
+    /// `"ok"`, `"warning"` or `"error"`.
+    health: String,
+    /// Every queued task is done: an answer now is a real answer.
+    quiescent: bool,
+    message: Option<String>,
+}
 
 impl Session {
     async fn run(mut self) {
@@ -214,39 +257,95 @@ impl Session {
             return;
         }
 
-        // A server may reject anything sent before `initialized`, and the editor opens the
-        // buffer that started it before the handshake finishes — so hold notices until then.
-        let mut queued: Vec<Notice> = Vec::new();
-        let mut ready = false;
-
         loop {
-            tokio::select! {
-                message = self.incoming.recv() => {
-                    let Some(message) = message else { break };
-                    if self.handle(message, &mut ready, &mut queued).is_break() {
+            // Both arms borrow `self`, so the select only picks what happened; handling it
+            // runs after, where the whole session is reachable.
+            let next = tokio::select! {
+                message = self.incoming.recv() => message.map(Event::Received),
+                notice = self.notices.recv() => notice.map(Event::ToSend),
+            };
+            // `None` from either side means that end is gone — the server exited, or the
+            // editor dropped this server's handle. Either way the connection is done.
+            let Some(next) = next else { break };
+            match next {
+                Event::Received(message) => {
+                    if self.handle(message).is_break() {
                         break;
                     }
                 }
-                notice = self.notices.recv() => {
-                    // `None` means the editor dropped this server's handle: nothing more is
-                    // coming, so shut the connection down.
-                    let Some(notice) = notice else { break };
-                    if ready {
-                        let _ = self.outgoing.send(notice.into_message());
-                    } else {
-                        queued.push(notice);
-                    }
-                }
+                Event::ToSend(notice) => self.send(notice),
             }
         }
     }
 
-    fn handle(
-        &self,
-        message: Message,
-        ready: &mut bool,
-        queued: &mut Vec<Notice>,
-    ) -> std::ops::ControlFlow<()> {
+    /// Sends a notice, or holds it until the handshake comes back.
+    fn send(&mut self, notice: Notice) {
+        self.remember(&notice);
+        if !self.handshaken {
+            self.queued.push(notice);
+            return;
+        }
+        let _ = self.outgoing.send(notice.into_message());
+    }
+
+    /// Tracks what the server has been told each document holds.
+    fn remember(&mut self, notice: &Notice) {
+        match notice {
+            Notice::DidOpen { uri, language_id, version, text } => {
+                self.documents.insert(
+                    uri.clone(),
+                    OpenDocument {
+                        language_id: language_id.clone(),
+                        version: *version,
+                        text: text.clone(),
+                    },
+                );
+            }
+            Notice::DidChange { uri, version, text } => {
+                if let Some(document) = self.documents.get_mut(uri) {
+                    document.version = *version;
+                    document.text = text.clone();
+                }
+            }
+            Notice::DidClose { uri } => {
+                self.documents.remove(uri);
+            }
+            Notice::DidSave { .. } => {}
+        }
+    }
+
+    /// Closes and reopens every document the server holds.
+    ///
+    /// rust-analyzer publishes a file's diagnostics when it analyses it, and an edit that
+    /// lands while it is still loading is taken into the document but never published: the
+    /// analysis that would have said so was superseded by the load finishing. Nothing
+    /// prompts another one, so the error stays invisible until the next keystroke. Handing
+    /// the documents back — closed, then opened at their current text — is the plain way to
+    /// say "these are open, and this is what they say" to a server that can finally answer.
+    fn reannounce_documents(&mut self) {
+        if self.documents.is_empty() {
+            return;
+        }
+        tracing::debug!(
+            server = %self.name,
+            "re-announcing {} document(s) now the server is ready",
+            self.documents.len()
+        );
+        for (uri, document) in self.documents.clone() {
+            let _ = self.outgoing.send(Notice::DidClose { uri: uri.clone() }.into_message());
+            let _ = self.outgoing.send(
+                Notice::DidOpen {
+                    uri,
+                    language_id: document.language_id,
+                    version: document.version,
+                    text: document.text,
+                }
+                .into_message(),
+            );
+        }
+    }
+
+    fn handle(&mut self, message: Message) -> std::ops::ControlFlow<()> {
         match message {
             Message::Response { id, result } if id == RequestId::Number(INITIALIZE_ID) => {
                 match result {
@@ -256,10 +355,11 @@ impl Session {
                             root = %self.root.display(),
                             "initialized"
                         );
-                        self.set_state(State::Ready);
+                        // Answering `initialize` is not being ready; it is being reachable.
+                        self.set_state(State::Loading { activity: None });
                         let _ = self.outgoing.send(Message::notification("initialized", json!({})));
-                        *ready = true;
-                        for notice in queued.drain(..) {
+                        self.handshaken = true;
+                        for notice in std::mem::take(&mut self.queued) {
                             let _ = self.outgoing.send(notice.into_message());
                         }
                     }
@@ -299,6 +399,9 @@ impl Session {
             }
             Message::Notification { method, params } if method == "$/progress" => {
                 self.progress(params);
+            }
+            Message::Notification { method, params } if method == "experimental/serverStatus" => {
+                self.server_status(params);
             }
             Message::Notification { method, .. } => {
                 tracing::trace!(server = %self.name, "notification: {method}");
@@ -340,7 +443,7 @@ impl Session {
                 Some(Notification::error(format!("{} failed: {reason}", self.name)))
             }
             // Progress is continuous; the statusline carries it, a toast per tick would not.
-            State::Starting | State::Busy { .. } => None,
+            State::Starting | State::Loading { .. } => None,
         };
         status().set(self.status_key(), state);
         if let Some(notification) = announce {
@@ -366,14 +469,22 @@ impl Session {
             return;
         };
         let state = match work {
-            WorkDone::Begin { title, percentage, .. } => State::Busy { title, percentage },
+            WorkDone::Begin { title, percentage, .. } => {
+                State::Loading { activity: Some(Activity { title, percentage }) }
+            }
             WorkDone::Report { percentage, .. } => {
                 // A report names no title; keep the one `begin` set.
                 match status().state_of(&self.status_key()) {
-                    Some(State::Busy { title, .. }) => State::Busy { title, percentage },
+                    Some(State::Loading { activity: Some(activity) }) => State::Loading {
+                        activity: Some(Activity { title: activity.title, percentage }),
+                    },
                     _ => return,
                 }
             }
+            // One stream ending is only the end of loading for a server that has no better
+            // way to say so. rust-analyzer runs several, and finishing the first would
+            // otherwise read as ready a minute early.
+            WorkDone::End { .. } if self.reports_status => State::Loading { activity: None },
             WorkDone::End { .. } => State::Ready,
         };
         // rust-analyzer reports once per proc-macro it loads, most of which land on the same
@@ -385,6 +496,47 @@ impl Session {
         status().set(key, state);
         // The statusline only redraws when something reaches the main loop.
         courier().send::<ServerStatusChanged>(());
+    }
+
+    /// Fold rust-analyzer's own readiness signal into the server's state.
+    ///
+    /// `quiescent` is the thing no standard message says: all the queued work is done and an
+    /// answer now will be a real answer. It arrives again whenever that stops being true, so
+    /// a later cache prime or metadata reload puts the indicator back.
+    fn server_status(&mut self, params: Value) {
+        let status_report: ServerStatus = match serde_json::from_value(params) {
+            Ok(report) => report,
+            Err(source) => {
+                tracing::debug!(server = %self.name, "malformed serverStatus: {source}");
+                return;
+            }
+        };
+        self.reports_status = true;
+
+        let state = match (status_report.health.as_str(), status_report.quiescent) {
+            ("error", _) => State::Failed(
+                status_report.message.unwrap_or_else(|| "server reported an error".to_string()),
+            ),
+            (_, true) => State::Ready,
+            (_, false) => State::Loading { activity: self.current_activity() },
+        };
+        let key = self.status_key();
+        if status().state_of(&key).as_ref() == Some(&state) {
+            return;
+        }
+        let became_ready = state == State::Ready;
+        self.set_state(state);
+        if became_ready {
+            self.reannounce_documents();
+        }
+    }
+
+    /// The progress stream currently in flight, if the server is loading.
+    fn current_activity(&self) -> Option<Activity> {
+        match status().state_of(&self.status_key()) {
+            Some(State::Loading { activity }) => activity,
+            _ => None,
+        }
     }
 
     fn initialize_request(&self) -> Message {
@@ -401,6 +553,10 @@ impl Session {
                     "textDocument": {
                         "synchronization": { "didSave": true },
                     },
+                    // rust-analyzer's own signal for "done loading, ask me anything".
+                    // Nothing in the standard protocol distinguishes a server that has
+                    // answered `initialize` from one that can actually analyse.
+                    "experimental": { "serverStatusNotification": true },
                 },
                 "clientInfo": { "name": "keydo" },
             }),
@@ -481,6 +637,10 @@ mod tests {
                 outgoing,
                 incoming,
                 notices,
+                handshaken: false,
+                queued: Vec::new(),
+                reports_status: false,
+                documents: HashMap::new(),
             }
             .run(),
         );
@@ -513,6 +673,10 @@ mod tests {
             .await
             .expect("the session should answer within 5s")
             .expect("the session should not close its outgoing channel")
+    }
+
+    fn loading(title: &str, percentage: Option<u32>) -> State {
+        State::Loading { activity: Some(Activity { title: title.into(), percentage }) }
     }
 
     fn ok_response(id: i64) -> Message {
@@ -709,10 +873,82 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_handshake_marks_the_server_ready() {
+    /// Answering `initialize` means reachable, not ready: rust-analyzer answers it in a
+    /// tenth of a second and then spends a minute becoming able to say anything useful.
+    async fn the_handshake_leaves_the_server_loading() {
         let mut harness = harness_named("ready-test", "/ready");
         let _initialize = next(&mut harness).await;
         harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+
+        let state = await_state(&harness.key, |state| *state != State::Starting).await;
+        assert_eq!(state, State::Loading { activity: None });
+    }
+
+    #[tokio::test]
+    /// The server's own quiescence signal is what readiness means, and reaching it hands the
+    /// open documents back so anything edited while it was loading finally gets diagnosed.
+    async fn quiescence_makes_the_server_ready_and_reopens_what_is_open() {
+        let mut harness = harness_named("quiescent-test", "/quiescent");
+        let _initialize = next(&mut harness).await;
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+        let _initialized = next(&mut harness).await;
+
+        harness
+            .notices
+            .send(Notice::DidOpen {
+                uri: "file:///quiescent/a.rs".into(),
+                language_id: "rust".into(),
+                version: 1,
+                text: "fn a() {".into(),
+            })
+            .expect("session alive");
+        let _did_open = next(&mut harness).await;
+
+        harness
+            .to_session
+            .send(Message::notification(
+                "experimental/serverStatus",
+                json!({ "health": "ok", "quiescent": false }),
+            ))
+            .expect("session alive");
+        harness
+            .to_session
+            .send(Message::notification(
+                "experimental/serverStatus",
+                json!({ "health": "ok", "quiescent": true }),
+            ))
+            .expect("session alive");
+
+        let Message::Notification { method, .. } = next(&mut harness).await else {
+            panic!("expected a notification");
+        };
+        assert_eq!(method, "textDocument/didClose");
+        let Message::Notification { method, params } = next(&mut harness).await else {
+            panic!("expected a notification");
+        };
+        assert_eq!(method, "textDocument/didOpen");
+        assert_eq!(params["textDocument"]["text"], "fn a() {");
+
+        assert_eq!(await_state(&harness.key, |state| *state == State::Ready).await, State::Ready);
+    }
+
+    #[tokio::test]
+    /// A server that never reports status still has to reach ready, or the indicator would
+    /// spin forever for everything that is not rust-analyzer.
+    async fn a_server_without_the_status_extension_is_ready_when_progress_ends() {
+        let mut harness = harness_named("no-status-test", "/no-status");
+        let _initialize = next(&mut harness).await;
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+        let _initialized = next(&mut harness).await;
+
+        let progress = |value: serde_json::Value| {
+            Message::notification("$/progress", json!({ "token": "t", "value": value }))
+        };
+        harness
+            .to_session
+            .send(progress(json!({ "kind": "begin", "title": "Indexing" })))
+            .expect("session alive");
+        harness.to_session.send(progress(json!({ "kind": "end" }))).expect("session alive");
 
         assert_eq!(await_state(&harness.key, |state| *state == State::Ready).await, State::Ready);
     }
@@ -743,7 +979,7 @@ mod tests {
         let _initialize = next(&mut harness).await;
         harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
         let _initialized = next(&mut harness).await;
-        await_state(&harness.key, |state| *state == State::Ready).await;
+        await_state(&harness.key, |state| *state == State::Loading { activity: None }).await;
 
         let progress = |value: serde_json::Value| {
             Message::notification("$/progress", json!({ "token": "t", "value": value }))
@@ -753,8 +989,11 @@ mod tests {
             .to_session
             .send(progress(json!({ "kind": "begin", "title": "Indexing", "percentage": 0 })))
             .expect("session alive");
-        let state = await_state(&harness.key, |state| matches!(state, State::Busy { .. })).await;
-        assert_eq!(state, State::Busy { title: "Indexing".into(), percentage: Some(0) });
+        let state = await_state(&harness.key, |state| {
+            matches!(state, State::Loading { activity: Some(_) })
+        })
+        .await;
+        assert_eq!(state, loading("Indexing", Some(0)));
 
         // A report names no title; the one `begin` set has to survive it.
         harness
@@ -762,10 +1001,10 @@ mod tests {
             .send(progress(json!({ "kind": "report", "percentage": 60 })))
             .expect("session alive");
         let state = await_state(&harness.key, |state| {
-            matches!(state, State::Busy { percentage: Some(60), .. })
+            matches!(state, State::Loading { activity: Some(activity) } if activity.percentage == Some(60))
         })
         .await;
-        assert_eq!(state, State::Busy { title: "Indexing".into(), percentage: Some(60) });
+        assert_eq!(state, loading("Indexing", Some(60)));
 
         harness.to_session.send(progress(json!({ "kind": "end" }))).expect("session alive");
         assert_eq!(await_state(&harness.key, |state| *state == State::Ready).await, State::Ready);

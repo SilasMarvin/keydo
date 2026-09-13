@@ -25,6 +25,17 @@ impl KeydoEvent for ServerStatusChanged {
     type Payload = ();
 }
 
+/// One `$/progress` stream in flight — indexing, fetching metadata, building.
+///
+/// The report's `message` is deliberately not kept: rust-analyzer's is a full path to the
+/// proc-macro shared object it is loading, which is both unbounded and useless to read. The
+/// title says what is happening and the percentage says how far along.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Activity {
+    pub title: String,
+    pub percentage: Option<u32>,
+}
+
 /// Where a server is in its lifecycle. Ordered worst-first so folding several servers with
 /// `min` surfaces the one the user most needs to know about.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -32,16 +43,23 @@ pub enum State {
     Failed(String),
     /// Spawned; the handshake has not come back yet.
     Starting,
-    /// Reporting `$/progress` — indexing, fetching metadata, building.
+    /// Answering, but not yet able to answer well: still indexing, fetching metadata or
+    /// building. `activity` is whatever it is reporting right now, if anything.
     ///
-    /// The report's `message` is deliberately not kept: rust-analyzer's is a full path to the
-    /// proc-macro shared object it is loading, which is both unbounded and useless on a
-    /// status bar. The title says what is happening and the percentage says how far along.
-    Busy {
-        title: String,
-        percentage: Option<u32>,
+    /// The handshake is not the end of this. rust-analyzer replies to `initialize` in about a
+    /// tenth of a second and then spends a minute becoming useful, so a client that calls that
+    /// ready says ready through the whole window where nothing works.
+    Loading {
+        activity: Option<Activity>,
     },
     Ready,
+}
+
+impl State {
+    /// Whether the server is up but still getting there — what the loading indicator shows.
+    pub fn is_loading(&self) -> bool {
+        matches!(self, Self::Starting | Self::Loading { .. })
+    }
 }
 
 /// A title is server-controlled text on a shared status bar; cap it so one server cannot
@@ -61,9 +79,10 @@ impl State {
         match self {
             Self::Failed(_) => format!("{server}: failed"),
             Self::Starting => format!("{server}: starting"),
-            Self::Busy { title, percentage } => {
-                let title = truncate(&title.to_lowercase(), MAX_TITLE);
-                match percentage {
+            Self::Loading { activity: None } => format!("{server}: loading"),
+            Self::Loading { activity: Some(activity) } => {
+                let title = truncate(&activity.title.to_lowercase(), MAX_TITLE);
+                match activity.percentage {
                     Some(percentage) => format!("{server}: {title} {percentage}%"),
                     None => format!("{server}: {title}"),
                 }
@@ -193,7 +212,7 @@ mod tests {
     }
 
     fn busy(title: &str, percentage: Option<u32>) -> State {
-        State::Busy { title: title.into(), percentage }
+        State::Loading { activity: Some(Activity { title: title.into(), percentage }) }
     }
 
     #[test]
@@ -208,6 +227,17 @@ mod tests {
             "rust-analyzer: indexing 42%"
         );
         assert_eq!(busy("Loading", None).label("gopls"), "gopls: loading");
+        assert_eq!(State::Loading { activity: None }.label("gopls"), "gopls: loading");
+    }
+
+    /// The handshake coming back is not readiness, and the indicator keys off this.
+    #[test]
+    fn a_server_that_is_up_but_still_indexing_is_not_ready() {
+        assert!(State::Starting.is_loading());
+        assert!(State::Loading { activity: None }.is_loading());
+        assert!(busy("Indexing", Some(42)).is_loading());
+        assert!(!State::Ready.is_loading());
+        assert!(!State::Failed("no manifest".into()).is_loading());
     }
 
     #[test]
