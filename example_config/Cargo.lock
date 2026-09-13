@@ -2763,6 +2763,8 @@ version = "0.0.1"
 dependencies = [
  "keydo_core",
  "keydo_loader",
+ "keydo_stdx",
+ "ropey",
  "serde",
  "serde_json",
  "snafu",

@@ -42,3 +42,22 @@ pub enum FileType {
     Extension(String),
     Glob { glob: String },
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_built_in_languages_file_deserializes() {
+        // `GlobalRuntime::new` unwraps this conversion, so a languages.toml key that does not
+        // fit the schema is a startup panic rather than an error. Plugins add their own keys
+        // here (`language-servers`, `[language-server.*]`); serde must keep ignoring them.
+        let config: Configuration = keydo_loader::config::default_lang_config()
+            .try_into()
+            .expect("runtime/languages.toml matches Configuration");
+        assert!(
+            config.language.iter().any(|language| language.name == "rust"),
+            "rust should be among the built-in languages"
+        );
+    }
+}

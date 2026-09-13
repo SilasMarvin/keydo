@@ -81,6 +81,14 @@ pub struct LineHighlight {
     pub priority: i32,
 }
 
+/// An inline style patched over one char range (e.g. a diagnostic squiggle).
+pub struct RangeHighlight {
+    /// Half-open char range in the document.
+    pub range: Range<usize>,
+    pub style: Style,
+    pub priority: i32,
+}
+
 /// One virtual (non-document) display line: a sequence of styled spans.
 pub struct VirtualLine {
     pub spans: Vec<(String, Style)>,
@@ -97,6 +105,7 @@ pub struct VirtualLines {
 #[derive(Default)]
 pub struct DecorationSink {
     pub line_highlights: Vec<LineHighlight>,
+    pub range_highlights: Vec<RangeHighlight>,
     pub virtual_lines: Vec<VirtualLines>,
 }
 
@@ -104,6 +113,12 @@ impl DecorationSink {
     /// A full-width background highlight over `doc_line`.
     pub fn line_highlight(&mut self, doc_line: usize, style: Style, priority: i32) {
         self.line_highlights.push(LineHighlight { doc_line, style, priority });
+    }
+
+    /// An inline style over `range` (char coordinates), patched onto the text's own style.
+    /// Use modifiers (underline, italic) or a bg; a fg here erases syntax highlighting.
+    pub fn range_highlight(&mut self, range: Range<usize>, style: Style, priority: i32) {
+        self.range_highlights.push(RangeHighlight { range, style, priority });
     }
 
     /// Virtual lines drawn after `anchor_doc_line` (e.g. deleted text at a diff deletion).
@@ -172,6 +187,9 @@ pub struct LoweredDecorations {
     /// Doc line → priority-merged background style. Painted full-width under the line's
     /// glyphs; the text draw patches its own fg (and any bg) on top.
     line_bg: HashMap<usize, Style>,
+    /// Disjoint char ranges, sorted by start, each carrying the style of every highlight
+    /// covering it merged low→high priority.
+    ranges: Vec<(Range<usize>, Style)>,
 }
 
 impl LoweredDecorations {
@@ -220,12 +238,17 @@ impl LoweredDecorations {
                 .or_insert(h.style);
         }
 
-        Self { virt, line_bg }
+        Self { virt, line_bg, ranges: flatten_ranges(sink.range_highlights) }
     }
 
     /// The priority-merged background style for `doc_line`, if any provider highlighted it.
     pub fn line_background(&self, doc_line: usize) -> Option<Style> {
         self.line_bg.get(&doc_line).copied()
+    }
+
+    /// Walks this frame's inline range styles in render order.
+    pub fn range_styles(&self) -> RangeStyleCursor<'_> {
+        RangeStyleCursor { segments: &self.ranges, idx: 0 }
     }
 
     /// A [`LineAnnotation`] reserving the rows this frame's virtual lines need, borrowing
@@ -297,11 +320,83 @@ pub fn draw_virtual_lines(renderer: &mut TextRenderer, lowered: &LoweredDecorati
     }
 }
 
+/// Flattens (possibly overlapping) range highlights into disjoint segments by sweeping the
+/// endpoints. Within a segment the covering styles *patch* low→high priority, so a low
+/// priority underline and a high priority bg both survive — the same rule line highlights use.
+fn flatten_ranges(highlights: Vec<RangeHighlight>) -> Vec<(Range<usize>, Style)> {
+    let highlights: Vec<RangeHighlight> =
+        highlights.into_iter().filter(|h| h.range.start < h.range.end).collect();
+    if highlights.is_empty() {
+        return Vec::new();
+    }
+
+    // (position, +1 open / -1 close, index). Closes sort before opens at the same position
+    // so a range ending where the next begins does not merge the two.
+    let mut events: Vec<(usize, i8, usize)> = Vec::with_capacity(highlights.len() * 2);
+    for (i, h) in highlights.iter().enumerate() {
+        events.push((h.range.start, 1, i));
+        events.push((h.range.end, -1, i));
+    }
+    events.sort_unstable_by_key(|&(pos, delta, _)| (pos, delta));
+
+    let mut segments: Vec<(Range<usize>, Style)> = Vec::new();
+    let mut active: Vec<usize> = Vec::new();
+    let mut prev = events[0].0;
+    let mut i = 0;
+    while i < events.len() {
+        let pos = events[i].0;
+        if pos > prev && !active.is_empty() {
+            active.sort_unstable_by_key(|&idx| highlights[idx].priority);
+            let style = active
+                .iter()
+                .fold(Style::default(), |merged, &idx| merged.patch(highlights[idx].style));
+            match segments.last_mut() {
+                // Coalesce a run of identical styles so the cursor walks fewer segments.
+                Some((range, last)) if range.end == prev && *last == style => range.end = pos,
+                _ => segments.push((prev..pos, style)),
+            }
+        }
+        while i < events.len() && events[i].0 == pos {
+            let (_, delta, idx) = events[i];
+            if delta > 0 {
+                active.push(idx);
+            } else if let Some(at) = active.iter().position(|&a| a == idx) {
+                active.swap_remove(at);
+            }
+            i += 1;
+        }
+        prev = pos;
+    }
+    segments
+}
+
+/// Advances through the lowered range styles to style graphemes as they draw. Mirrors the
+/// selection cursor: `char_idx` must be non-decreasing across calls.
+pub struct RangeStyleCursor<'a> {
+    segments: &'a [(Range<usize>, Style)],
+    idx: usize,
+}
+
+impl RangeStyleCursor<'_> {
+    pub fn style_for(&mut self, char_idx: usize) -> Option<Style> {
+        while let Some((range, _)) = self.segments.get(self.idx) {
+            if char_idx < range.end {
+                break;
+            }
+            self.idx += 1;
+        }
+        self.segments
+            .get(self.idx)
+            .and_then(|(range, style)| range.contains(&char_idx).then_some(*style))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use ratatui::buffer::Buffer as RBuffer;
     use ratatui::layout::Rect;
     use ratatui::style::Color;
+    use ratatui::style::Modifier;
     use ropey::Rope;
 
     use super::*;
@@ -323,7 +418,7 @@ mod tests {
                 })
                 .collect();
             virt.sort_by_key(|block| block.anchor_end_char);
-            Self { virt, line_bg: HashMap::new() }
+            Self { virt, line_bg: HashMap::new(), ranges: Vec::new() }
         }
     }
 
@@ -414,6 +509,63 @@ mod tests {
         assert_eq!(bg.bg, Some(Color::Green), "higher priority bg wins");
         assert_eq!(bg.fg, Some(Color::Red), "lower priority fg preserved — patch, not replace");
         assert!(lowered.line_background(1).is_none(), "unhighlighted line has no bg");
+    }
+
+    fn styles_at(lowered: &LoweredDecorations, positions: &[usize]) -> Vec<Option<Style>> {
+        let mut cursor = lowered.range_styles();
+        positions.iter().map(|&pos| cursor.style_for(pos)).collect()
+    }
+
+    #[test]
+    fn a_range_highlight_covers_exactly_its_half_open_range() {
+        let rope = Rope::from_str("abcdef");
+        let mut sink = DecorationSink::default();
+        sink.range_highlight(2..4, Style::new().bg(Color::Red), 0);
+
+        let lowered = LoweredDecorations::lower(sink, rope.slice(..));
+        let red = Some(Style::new().bg(Color::Red));
+        assert_eq!(styles_at(&lowered, &[0, 1, 2, 3, 4, 5]), [None, None, red, red, None, None]);
+    }
+
+    #[test]
+    fn overlapping_ranges_patch_low_to_high_priority() {
+        let rope = Rope::from_str("abcdef");
+        let mut sink = DecorationSink::default();
+        // A warning underline across the whole span, an error bg on its middle.
+        sink.range_highlight(0..6, Style::new().add_modifier(Modifier::UNDERLINED), 1);
+        sink.range_highlight(2..4, Style::new().bg(Color::Red), 5);
+
+        let lowered = LoweredDecorations::lower(sink, rope.slice(..));
+        let styles = styles_at(&lowered, &[0, 2, 5]);
+
+        assert_eq!(styles[0].expect("outside the error").bg, None);
+        let inner = styles[1].expect("inside both");
+        assert_eq!(inner.bg, Some(Color::Red), "higher priority bg applies");
+        assert!(inner.add_modifier.contains(Modifier::UNDERLINED), "lower priority modifier kept");
+        assert_eq!(styles[2].expect("past the error").bg, None, "bg ends with its range");
+    }
+
+    #[test]
+    fn abutting_ranges_do_not_bleed_into_each_other() {
+        let rope = Rope::from_str("abcdef");
+        let mut sink = DecorationSink::default();
+        sink.range_highlight(0..3, Style::new().bg(Color::Red), 0);
+        sink.range_highlight(3..6, Style::new().bg(Color::Blue), 0);
+
+        let lowered = LoweredDecorations::lower(sink, rope.slice(..));
+        let styles = styles_at(&lowered, &[2, 3]);
+        assert_eq!(styles[0].expect("first range").bg, Some(Color::Red));
+        assert_eq!(styles[1].expect("second range").bg, Some(Color::Blue));
+    }
+
+    #[test]
+    fn an_empty_range_highlights_nothing() {
+        let rope = Rope::from_str("abcdef");
+        let mut sink = DecorationSink::default();
+        sink.range_highlight(3..3, Style::new().bg(Color::Red), 0);
+
+        let lowered = LoweredDecorations::lower(sink, rope.slice(..));
+        assert_eq!(styles_at(&lowered, &[2, 3, 4]), [None, None, None]);
     }
 
     #[test]

@@ -6,7 +6,9 @@ version = "0.0.1"
 [dependencies]
 keydo_core = { path = "../../crates/keydo_core" }
 keydo_loader = { path = "../../crates/keydo_loader" }
+keydo_stdx = { path = "../../crates/keydo_stdx" }
 
+ropey = "1.6.1"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
 snafu = "0.8.9"
@@ -15,4 +17,5 @@ toml = "0.9.8"
 tracing = "0.1"
 
 [dev-dependencies]
+tempfile = "3"
 tokio = { version = "1.48", features = ["rt-multi-thread", "macros", "io-util", "time"] }

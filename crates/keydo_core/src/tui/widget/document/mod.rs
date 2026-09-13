@@ -412,6 +412,7 @@ impl Document {
                 .map(|(i, range)| (*range, i == primary_idx))
                 .collect(),
         );
+        let mut range_style_cursor = lowered.range_styles();
 
         let mut formatter =
             DocumentFormatter::new_at_prev_checkpoint(doc, text_fmt, annotations, view_pos.anchor);
@@ -525,7 +526,9 @@ impl Document {
                 }
                 GraphemeStyle { syntax_style: style, overlay_style: Style::default() }
             } else {
-                let overlay_style = match selection_style_cursor.style_for(grapheme.char_idx, doc) {
+                let selection_overlay = match selection_style_cursor
+                    .style_for(grapheme.char_idx, doc)
+                {
                     Some((_, true)) => match cursor_style {
                         Some(CursorStyle::Bar) => Style::default(),
                         Some(CursorStyle::Block) => primary_selection_style.unwrap_or_default(),
@@ -536,6 +539,11 @@ impl Document {
                     Some((_, false)) => selection_style.unwrap_or_default(),
                     None => Style::default(),
                 };
+                // Decorations sit under the selection: a selected diagnostic keeps its
+                // underline but takes the selection's background.
+                let overlay_style = range_style_cursor
+                    .style_for(grapheme.char_idx)
+                    .map_or(selection_overlay, |decoration| decoration.patch(selection_overlay));
                 GraphemeStyle { syntax_style: syntax_highlighter.style, overlay_style }
             };
 

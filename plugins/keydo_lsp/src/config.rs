@@ -11,12 +11,15 @@
 //!
 //! [language-server.rust-analyzer]
 //! command = "rust-analyzer"
+//! roots = ["Cargo.toml"]
 //! ```
 //!
 //! One server serves several languages, which is why the definitions are a separate table
 //! rather than nested under each language.
 
 use std::collections::HashMap;
+use std::path::Path;
+use std::path::PathBuf;
 
 use serde::Deserialize;
 use snafu::Snafu;
@@ -32,6 +35,30 @@ pub struct ServerConfig {
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
+    /// Files that mark a project root, searched upward from the file being opened. The
+    /// editor's own root is where a file happens to be opened from, which is not where a
+    /// server wants to be pointed: rust-analyzer given `src/` finds no `Cargo.toml` above it
+    /// and analyzes nothing.
+    #[serde(default)]
+    pub roots: Vec<String>,
+}
+
+impl ServerConfig {
+    /// The nearest ancestor of `file` holding one of `roots`, or `fallback` when the file is
+    /// outside any project (or the server declares no markers).
+    pub fn root_for(&self, file: &Path, fallback: &Path) -> PathBuf {
+        if self.roots.is_empty() {
+            return fallback.to_path_buf();
+        }
+        let mut dir = file.parent();
+        while let Some(candidate) = dir {
+            if self.roots.iter().any(|marker| candidate.join(marker).exists()) {
+                return candidate.to_path_buf();
+            }
+            dir = candidate.parent();
+        }
+        fallback.to_path_buf()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -139,6 +166,41 @@ mod tests {
     }
 
     #[test]
+    fn the_root_is_the_nearest_ancestor_holding_a_marker() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let project = dir.path().join("project");
+        let deep = project.join("src").join("nested");
+        std::fs::create_dir_all(&deep).expect("dirs");
+        std::fs::write(project.join("Cargo.toml"), "[package]").expect("marker");
+
+        let config = ServerConfig {
+            command: "rust-analyzer".into(),
+            args: Vec::new(),
+            roots: vec!["Cargo.toml".into()],
+        };
+        let root = config.root_for(&deep.join("a.rs"), dir.path());
+        assert_eq!(root, project, "the marker's directory wins over the editor's root");
+    }
+
+    #[test]
+    fn a_file_outside_any_project_falls_back_to_the_editor_root() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let config = ServerConfig {
+            command: "rust-analyzer".into(),
+            args: Vec::new(),
+            roots: vec!["Cargo.toml".into()],
+        };
+        assert_eq!(config.root_for(&dir.path().join("loose.rs"), dir.path()), dir.path());
+    }
+
+    #[test]
+    fn a_server_with_no_markers_takes_the_editor_root_as_is() {
+        let config = ServerConfig { command: "x".into(), args: Vec::new(), roots: Vec::new() };
+        let fallback = Path::new("/work");
+        assert_eq!(config.root_for(Path::new("/work/deep/a.rs"), fallback), fallback);
+    }
+
+    #[test]
     fn one_server_can_back_several_languages() {
         let config = parse(
             r#"
@@ -187,9 +249,10 @@ mod tests {
     }
 
     #[test]
-    fn the_built_in_languages_file_parses() {
-        // It configures no servers yet; what matters is that reading it is not an error.
+    fn the_built_in_languages_file_wires_rust_to_rust_analyzer() {
         let config = Config::from_toml(&keydo_loader::config::default_lang_config());
-        assert!(config.servers_for("rust").is_empty());
+        let servers = config.servers_for("rust");
+        assert_eq!(servers.len(), 1, "runtime/languages.toml configures rust-analyzer");
+        assert_eq!(servers[0].1.command, "rust-analyzer");
     }
 }

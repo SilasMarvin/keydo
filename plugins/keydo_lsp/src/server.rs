@@ -4,20 +4,25 @@
 //! it is opened and shared by every later buffer. The connection is owned by a task; the
 //! editor side holds only a channel, so nothing on the main loop ever waits on a server.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
 
+use keydo_core::dispatch::DispatchBus;
 use serde_json::json;
 use snafu::Snafu;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
 use crate::config::ServerConfig;
+use crate::diagnostic::DiagnosticsPublished;
+use crate::diagnostic::PublishDiagnosticsParams;
+use crate::diagnostic::PublishedDiagnostics;
 use crate::jsonrpc::Message;
 use crate::jsonrpc::RequestId;
 use crate::transport;
+use crate::uri;
 
 #[derive(Debug, Snafu)]
 pub enum StartError {
@@ -38,9 +43,50 @@ struct ServerKey {
     name: String,
 }
 
+/// What the editor tells a server about a document. Full text on every change: the servers
+/// we care about accept a rangeless change event as a whole-document replacement, and
+/// incremental sync would need the *pre-edit* rope to turn char offsets into positions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+// The shared prefix is the protocol's: these are `textDocument/did*` notifications.
+#[allow(clippy::enum_variant_names)]
+pub enum Notice {
+    DidOpen { uri: String, language_id: String, version: i64, text: String },
+    DidChange { uri: String, version: i64, text: String },
+    DidSave { uri: String },
+}
+
+impl Notice {
+    fn into_message(self) -> Message {
+        match self {
+            Self::DidOpen { uri, language_id, version, text } => Message::notification(
+                "textDocument/didOpen",
+                json!({
+                    "textDocument": {
+                        "uri": uri,
+                        "languageId": language_id,
+                        "version": version,
+                        "text": text,
+                    }
+                }),
+            ),
+            Self::DidChange { uri, version, text } => Message::notification(
+                "textDocument/didChange",
+                json!({
+                    "textDocument": { "uri": uri, "version": version },
+                    "contentChanges": [{ "text": text }],
+                }),
+            ),
+            Self::DidSave { uri } => Message::notification(
+                "textDocument/didSave",
+                json!({ "textDocument": { "uri": uri } }),
+            ),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Servers {
-    running: HashSet<ServerKey>,
+    running: HashMap<ServerKey, mpsc::UnboundedSender<Notice>>,
 }
 
 impl Servers {
@@ -51,9 +97,10 @@ impl Servers {
         name: &str,
         config: &ServerConfig,
         root: &Path,
+        dispatch: DispatchBus,
     ) -> Result<bool, StartError> {
         let key = ServerKey { root: root.to_path_buf(), name: name.to_string() };
-        if self.running.contains(&key) {
+        if self.running.contains_key(&key) {
             return Ok(false);
         }
 
@@ -80,23 +127,45 @@ impl Servers {
         let connection = transport::spawn(stdout, stdin);
         transport::drain_stderr(name.to_string(), stderr);
 
+        let (notices_tx, notices_rx) = mpsc::unbounded_channel();
         let session = Session {
             name: name.to_string(),
             root: root.to_path_buf(),
             outgoing: connection.outgoing,
             incoming: connection.incoming,
+            notices: notices_rx,
+            dispatch,
         };
+        let name_for_log = name.to_string();
         handle.spawn(async move {
-            session.run(child).await;
+            session.run().await;
+            // The server closed its output: it exited, or crashed. `child` is held across
+            // the session so `kill_on_drop` cannot fire while the connection is live.
+            match child.try_wait() {
+                Ok(Some(status)) => tracing::warn!(server = %name_for_log, "exited: {status}"),
+                _ => tracing::warn!(server = %name_for_log, "connection closed"),
+            }
         });
 
-        self.running.insert(key);
+        self.running.insert(key, notices_tx);
         Ok(true)
+    }
+
+    /// Hands `notice` to a running server. A closed channel means the session ended, so the
+    /// entry is dropped and the next buffer that needs this server restarts it.
+    pub fn notify(&mut self, name: &str, root: &Path, notice: Notice) {
+        let key = ServerKey { root: root.to_path_buf(), name: name.to_string() };
+        if let Some(sender) = self.running.get(&key)
+            && sender.send(notice).is_err()
+        {
+            tracing::warn!(server = name, "session ended; dropping the connection");
+            self.running.remove(&key);
+        }
     }
 
     #[cfg(test)]
     fn is_running(&self, name: &str, root: &Path) -> bool {
-        self.running.contains(&ServerKey { root: root.to_path_buf(), name: name.to_string() })
+        self.running.contains_key(&ServerKey { root: root.to_path_buf(), name: name.to_string() })
     }
 
     #[cfg(test)]
@@ -116,59 +185,124 @@ struct Session {
     root: PathBuf,
     outgoing: mpsc::UnboundedSender<Message>,
     incoming: mpsc::UnboundedReceiver<Message>,
+    notices: mpsc::UnboundedReceiver<Notice>,
+    dispatch: DispatchBus,
 }
 
 const INITIALIZE_ID: i64 = 1;
 
 impl Session {
-    async fn run(mut self, mut child: tokio::process::Child) {
+    async fn run(mut self) {
         if self.outgoing.send(self.initialize_request()).is_err() {
             tracing::error!(server = %self.name, "connection closed before initialize was sent");
             return;
         }
 
-        while let Some(message) = self.incoming.recv().await {
-            match message {
-                Message::Response { id, result } if id == RequestId::Number(INITIALIZE_ID) => {
-                    match result {
-                        Ok(_) => {
-                            tracing::info!(server = %self.name, root = %self.root.display(), "initialized");
-                            let _ =
-                                self.outgoing.send(Message::notification("initialized", json!({})));
-                        }
-                        Err(error) => {
-                            tracing::error!(server = %self.name, "initialize failed: {}", error.message);
-                            return;
-                        }
+        // A server may reject anything sent before `initialized`, and the editor opens the
+        // buffer that started it before the handshake finishes — so hold notices until then.
+        let mut queued: Vec<Notice> = Vec::new();
+        let mut ready = false;
+
+        loop {
+            tokio::select! {
+                message = self.incoming.recv() => {
+                    let Some(message) = message else { break };
+                    if self.handle(message, &mut ready, &mut queued).is_break() {
+                        break;
                     }
                 }
-                Message::Request { id, method, .. } => {
-                    // Every server request needs an answer or the server blocks waiting. Until
-                    // the handled set grows, refuse by method-not-found rather than ignoring.
-                    tracing::debug!(server = %self.name, "unhandled server request: {method}");
-                    let _ = self.outgoing.send(Message::err(
-                        id,
-                        crate::jsonrpc::ResponseError {
-                            code: -32601,
-                            message: format!("{method} is not handled"),
-                            data: None,
-                        },
-                    ));
-                }
-                Message::Notification { method, .. } => {
-                    tracing::trace!(server = %self.name, "notification: {method}");
-                }
-                Message::Response { id, .. } => {
-                    tracing::debug!(server = %self.name, "response to unknown request {id}");
+                notice = self.notices.recv() => {
+                    // `None` means the editor dropped this server's handle: nothing more is
+                    // coming, so shut the connection down.
+                    let Some(notice) = notice else { break };
+                    if ready {
+                        let _ = self.outgoing.send(notice.into_message());
+                    } else {
+                        queued.push(notice);
+                    }
                 }
             }
         }
+    }
 
-        // The server closed its output: it exited, or crashed.
-        match child.try_wait() {
-            Ok(Some(status)) => tracing::warn!(server = %self.name, "exited: {status}"),
-            _ => tracing::warn!(server = %self.name, "connection closed"),
+    fn handle(
+        &self,
+        message: Message,
+        ready: &mut bool,
+        queued: &mut Vec<Notice>,
+    ) -> std::ops::ControlFlow<()> {
+        match message {
+            Message::Response { id, result } if id == RequestId::Number(INITIALIZE_ID) => {
+                match result {
+                    Ok(_) => {
+                        tracing::info!(
+                            server = %self.name,
+                            root = %self.root.display(),
+                            "initialized"
+                        );
+                        let _ = self.outgoing.send(Message::notification("initialized", json!({})));
+                        *ready = true;
+                        for notice in queued.drain(..) {
+                            let _ = self.outgoing.send(notice.into_message());
+                        }
+                    }
+                    Err(error) => {
+                        tracing::error!(
+                            server = %self.name,
+                            "initialize failed: {}",
+                            error.message
+                        );
+                        return std::ops::ControlFlow::Break(());
+                    }
+                }
+            }
+            Message::Request { id, method, .. } => {
+                // Every server request needs an answer or the server blocks waiting. Until
+                // the handled set grows, refuse by method-not-found rather than ignoring.
+                tracing::debug!(server = %self.name, "unhandled server request: {method}");
+                let _ = self.outgoing.send(Message::err(
+                    id,
+                    crate::jsonrpc::ResponseError {
+                        code: -32601,
+                        message: format!("{method} is not handled"),
+                        data: None,
+                    },
+                ));
+            }
+            Message::Notification { method, params }
+                if method == "textDocument/publishDiagnostics" =>
+            {
+                self.publish_diagnostics(params);
+            }
+            Message::Notification { method, .. } => {
+                tracing::trace!(server = %self.name, "notification: {method}");
+            }
+            Message::Response { id, .. } => {
+                tracing::debug!(server = %self.name, "response to unknown request {id}");
+            }
         }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    /// Hands one publish over to the main loop. Positions stay in LSP coordinates: only the
+    /// main loop knows which rope they should be resolved against.
+    fn publish_diagnostics(&self, params: serde_json::Value) {
+        let params: PublishDiagnosticsParams = match serde_json::from_value(params) {
+            Ok(params) => params,
+            Err(source) => {
+                tracing::error!(server = %self.name, "malformed publishDiagnostics: {source}");
+                return;
+            }
+        };
+        let Some(path) = uri::to_path(&params.uri) else {
+            tracing::debug!(server = %self.name, "diagnostics for a non-file uri: {}", params.uri);
+            return;
+        };
+        self.dispatch.dispatch_event::<DiagnosticsPublished>(PublishedDiagnostics {
+            server: self.name.clone(),
+            path,
+            diagnostics: params.diagnostics,
+        });
     }
 
     fn initialize_request(&self) -> Message {
@@ -177,53 +311,264 @@ impl Session {
             "initialize",
             json!({
                 "processId": std::process::id(),
-                "rootUri": file_uri(&self.root),
-                "capabilities": {},
+                "rootUri": uri::from_path(&self.root),
+                "capabilities": {
+                    "textDocument": {
+                        "synchronization": { "didSave": true },
+                    },
+                },
                 "clientInfo": { "name": "keydo" },
             }),
         )
     }
 }
 
-/// `file://` URI for a path. The protocol wants RFC 3986, so anything outside the unreserved
-/// set is percent-encoded.
-fn file_uri(path: &Path) -> String {
-    let mut uri = String::from("file://");
-    for byte in path.to_string_lossy().as_bytes() {
-        match byte {
-            b'/' | b'-' | b'.' | b'_' | b'~' => uri.push(*byte as char),
-            b if b.is_ascii_alphanumeric() => uri.push(*b as char),
-            other => uri.push_str(&format!("%{other:02X}")),
-        }
-    }
-    uri
-}
-
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::Mutex;
+
+    use keydo_core::dispatch::DispatchMessage;
+    use keydo_core::dispatch::DispatchSink;
+    use keydo_core::event::Event;
+    use keydo_core::window::WindowId;
+
     use super::*;
 
-    #[test]
-    fn a_plain_path_is_left_alone() {
-        assert_eq!(file_uri(Path::new("/home/me/project")), "file:///home/me/project");
+    /// Collects dispatched events so a test can assert on what reached the main loop.
+    #[derive(Default)]
+    struct Collector {
+        events: Mutex<Vec<Event>>,
     }
 
-    #[test]
-    fn a_space_is_encoded() {
-        assert_eq!(file_uri(Path::new("/my project")), "file:///my%20project");
+    impl DispatchSink for Collector {
+        fn dispatch(&self, _window_id: WindowId, message: DispatchMessage) {
+            if let DispatchMessage::Event(event) = message {
+                self.events.lock().expect("not poisoned").push(event);
+            }
+        }
     }
 
-    #[test]
-    fn non_ascii_is_percent_encoded_per_byte() {
-        assert_eq!(file_uri(Path::new("/café")), "file:///caf%C3%A9");
+    fn collector() -> (Arc<Collector>, DispatchBus) {
+        let sink = Arc::new(Collector::default());
+        let bus = DispatchBus::new(WindowId::default(), sink.clone());
+        (sink, bus)
+    }
+
+    fn dispatch() -> DispatchBus {
+        collector().1
+    }
+
+    /// A session wired to channels instead of a process, plus the two ends a fake server
+    /// needs: what the session sends, and what the session is told.
+    struct Harness {
+        notices: mpsc::UnboundedSender<Notice>,
+        to_session: mpsc::UnboundedSender<Message>,
+        from_session: mpsc::UnboundedReceiver<Message>,
+        events: Arc<Collector>,
+    }
+
+    fn harness() -> Harness {
+        let (outgoing, from_session) = mpsc::unbounded_channel();
+        let (to_session, incoming) = mpsc::unbounded_channel();
+        let (notices_tx, notices) = mpsc::unbounded_channel();
+        let (events, dispatch) = collector();
+
+        tokio::spawn(
+            Session {
+                name: "fake".into(),
+                root: PathBuf::from("/work"),
+                outgoing,
+                incoming,
+                notices,
+                dispatch,
+            }
+            .run(),
+        );
+
+        Harness { notices: notices_tx, to_session, from_session, events }
+    }
+
+    /// The next message the session sends, or a panic if it stalls — a hang here would
+    /// otherwise show up as a test that never finishes.
+    async fn next(harness: &mut Harness) -> Message {
+        tokio::time::timeout(std::time::Duration::from_secs(5), harness.from_session.recv())
+            .await
+            .expect("the session should answer within 5s")
+            .expect("the session should not close its outgoing channel")
+    }
+
+    fn ok_response(id: i64) -> Message {
+        Message::Response { id: RequestId::Number(id), result: Ok(json!({ "capabilities": {} })) }
+    }
+
+    #[tokio::test]
+    async fn the_session_opens_with_initialize() {
+        let mut harness = harness();
+        let Message::Request { id, method, params } = next(&mut harness).await else {
+            panic!("initialize is a request");
+        };
+        assert_eq!(method, "initialize");
+        assert_eq!(id, RequestId::Number(INITIALIZE_ID));
+        assert_eq!(params["rootUri"], "file:///work");
+    }
+
+    #[tokio::test]
+    async fn notices_wait_for_the_handshake_then_flush_in_order() {
+        let mut harness = harness();
+        let _initialize = next(&mut harness).await;
+
+        // Both arrive before the server has answered: the editor does not wait on us.
+        harness
+            .notices
+            .send(Notice::DidOpen {
+                uri: "file:///work/a.rs".into(),
+                language_id: "rust".into(),
+                version: 1,
+                text: "fn a() {}".into(),
+            })
+            .expect("session alive");
+        harness
+            .notices
+            .send(Notice::DidChange {
+                uri: "file:///work/a.rs".into(),
+                version: 2,
+                text: "fn ab() {}".into(),
+            })
+            .expect("session alive");
+
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+
+        let Message::Notification { method, .. } = next(&mut harness).await else {
+            panic!("initialized is a notification");
+        };
+        assert_eq!(method, "initialized", "nothing may precede the initialized notification");
+
+        let Message::Notification { method, params } = next(&mut harness).await else {
+            panic!("didOpen is a notification");
+        };
+        assert_eq!(method, "textDocument/didOpen");
+        assert_eq!(params["textDocument"]["version"], 1);
+
+        let Message::Notification { method, params } = next(&mut harness).await else {
+            panic!("didChange is a notification");
+        };
+        assert_eq!(method, "textDocument/didChange");
+        assert_eq!(params["textDocument"]["version"], 2, "queued notices keep their order");
+    }
+
+    #[tokio::test]
+    async fn a_notice_after_the_handshake_goes_straight_out() {
+        let mut harness = harness();
+        let _initialize = next(&mut harness).await;
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+        let _initialized = next(&mut harness).await;
+
+        harness
+            .notices
+            .send(Notice::DidSave { uri: "file:///work/a.rs".into() })
+            .expect("session alive");
+
+        let Message::Notification { method, .. } = next(&mut harness).await else {
+            panic!("didSave is a notification");
+        };
+        assert_eq!(method, "textDocument/didSave");
+    }
+
+    #[tokio::test]
+    async fn published_diagnostics_reach_the_main_loop() {
+        let mut harness = harness();
+        let _initialize = next(&mut harness).await;
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+        let _initialized = next(&mut harness).await;
+
+        harness
+            .to_session
+            .send(Message::notification(
+                "textDocument/publishDiagnostics",
+                json!({
+                    "uri": "file:///work/a.rs",
+                    "diagnostics": [{
+                        "range": { "start": { "line": 0, "character": 3 },
+                                   "end": { "line": 0, "character": 4 } },
+                        "severity": 1,
+                        "message": "cannot find value `a`",
+                    }],
+                }),
+            ))
+            .expect("session alive");
+
+        // Nothing comes back over the wire, so poll the collector instead.
+        let published = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(event) = harness.events.events.lock().expect("not poisoned").pop() {
+                    return event;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a DiagnosticsPublished event within 5s");
+
+        let payload = published
+            .payload
+            .downcast_ref::<PublishedDiagnostics>()
+            .expect("the payload is PublishedDiagnostics");
+        assert_eq!(payload.server, "fake");
+        assert_eq!(payload.path, PathBuf::from("/work/a.rs"));
+        assert_eq!(payload.diagnostics.len(), 1);
+        assert_eq!(payload.diagnostics[0].message, "cannot find value `a`");
+    }
+
+    #[tokio::test]
+    async fn a_server_request_is_refused_rather_than_left_hanging() {
+        let mut harness = harness();
+        let _initialize = next(&mut harness).await;
+
+        harness
+            .to_session
+            .send(Message::request(99, "window/showMessageRequest", json!({})))
+            .expect("session alive");
+
+        let Message::Response { id, result } = next(&mut harness).await else {
+            panic!("a request gets a response");
+        };
+        assert_eq!(id, RequestId::Number(99));
+        assert_eq!(result.expect_err("unhandled methods are refused").code, -32601);
+    }
+
+    #[tokio::test]
+    async fn a_failed_initialize_ends_the_session() {
+        let mut harness = harness();
+        let _initialize = next(&mut harness).await;
+
+        harness
+            .to_session
+            .send(Message::err(
+                RequestId::Number(INITIALIZE_ID),
+                crate::jsonrpc::ResponseError {
+                    code: -32603,
+                    message: "no workspace".into(),
+                    data: None,
+                },
+            ))
+            .expect("session alive");
+
+        assert!(
+            harness.from_session.recv().await.is_none(),
+            "the session drops its sender rather than sending initialized"
+        );
     }
 
     #[tokio::test]
     async fn a_missing_binary_reports_rather_than_panicking() {
         let mut servers = Servers::default();
-        let config =
-            ServerConfig { command: "keydo-no-such-language-server".into(), args: Vec::new() };
-        let result = servers.ensure_started("missing", &config, Path::new("."));
+        let config = ServerConfig {
+            command: "keydo-no-such-language-server".into(),
+            args: Vec::new(),
+            roots: Vec::new(),
+        };
+        let result = servers.ensure_started("missing", &config, Path::new("."), dispatch());
         assert!(matches!(result, Err(StartError::Spawn { .. })));
         assert!(servers.is_empty(), "a server that failed to spawn is not recorded as running");
     }
@@ -232,12 +577,31 @@ mod tests {
     async fn a_second_buffer_reuses_the_running_server() {
         // `cat` never answers initialize, which is fine: this is about the start bookkeeping.
         let mut servers = Servers::default();
-        let config = ServerConfig { command: "cat".into(), args: Vec::new() };
+        let config = ServerConfig { command: "cat".into(), args: Vec::new(), roots: Vec::new() };
         let root = Path::new(".");
 
-        assert!(servers.ensure_started("cat", &config, root).expect("first start"));
-        assert!(!servers.ensure_started("cat", &config, root).expect("second start"));
+        assert!(servers.ensure_started("cat", &config, root, dispatch()).expect("first start"));
+        assert!(!servers.ensure_started("cat", &config, root, dispatch()).expect("second start"));
         assert_eq!(servers.len(), 1);
         assert!(servers.is_running("cat", root));
+    }
+
+    #[test]
+    fn did_change_carries_the_whole_document_as_one_rangeless_edit() {
+        let notice = Notice::DidChange {
+            uri: "file:///a.rs".into(),
+            version: 7,
+            text: "fn main() {}".into(),
+        };
+        let Message::Notification { method, params } = notice.into_message() else {
+            panic!("didChange is a notification");
+        };
+        assert_eq!(method, "textDocument/didChange");
+        assert_eq!(params["textDocument"]["version"], 7);
+        assert_eq!(params["contentChanges"][0]["text"], "fn main() {}");
+        assert!(
+            params["contentChanges"][0].get("range").is_none(),
+            "no range means whole-document replacement"
+        );
     }
 }

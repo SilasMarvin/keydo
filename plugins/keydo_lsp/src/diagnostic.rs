@@ -1,0 +1,212 @@
+//! Diagnostics: the wire shapes, the mark namespace they live in, and the event that carries
+//! them from a server task to the main loop.
+
+use std::path::PathBuf;
+
+use keydo_core::event::KeydoEvent;
+use keydo_core::mark::MarkNamespace;
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::position::Range;
+
+/// LSP `DiagnosticSeverity`. Ordered by how loudly it should be shown, so `min` picks the
+/// severity a line is reported at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(try_from = "u8")]
+pub enum Severity {
+    Error,
+    Warning,
+    Information,
+    Hint,
+}
+
+impl Severity {
+    /// The theme key for this severity's inline style.
+    pub fn theme_key(self) -> &'static str {
+        match self {
+            Self::Error => "diagnostic.error",
+            Self::Warning => "diagnostic.warning",
+            Self::Information => "diagnostic.info",
+            Self::Hint => "diagnostic.hint",
+        }
+    }
+}
+
+impl TryFrom<u8> for Severity {
+    type Error = String;
+
+    fn try_from(value: u8) -> Result<Self, String> {
+        match value {
+            1 => Ok(Self::Error),
+            2 => Ok(Self::Warning),
+            3 => Ok(Self::Information),
+            4 => Ok(Self::Hint),
+            other => Err(format!("{other} is not a diagnostic severity")),
+        }
+    }
+}
+
+/// One diagnostic as it arrives, positions still in LSP coordinates.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireDiagnostic {
+    pub range: Range,
+    /// Absent means "the client decides"; the spec's own fallback is an error.
+    #[serde(default)]
+    pub severity: Option<Severity>,
+    pub message: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    /// A number for rustc lints, a string for clippy's. Rendered, never matched on.
+    #[serde(default)]
+    pub code: Option<Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishDiagnosticsParams {
+    pub uri: String,
+    pub diagnostics: Vec<WireDiagnostic>,
+}
+
+/// A diagnostic anchored in the buffer: the [`Mark`] carries the range, this carries the rest.
+///
+/// [`Mark`]: keydo_core::mark::Mark
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub severity: Severity,
+    pub message: String,
+    /// The server that reported it, so one server's republish leaves another's alone.
+    pub server: String,
+    /// `source` and `code` joined for display, e.g. `rustc(E0308)`.
+    pub origin: Option<String>,
+}
+
+impl Diagnostic {
+    pub fn from_wire(wire: WireDiagnostic, server: &str) -> Self {
+        let code = wire.code.as_ref().map(|code| match code {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        });
+        let origin = match (wire.source, code) {
+            (Some(source), Some(code)) => Some(format!("{source}({code})")),
+            (Some(source), None) => Some(source),
+            (None, Some(code)) => Some(code),
+            (None, None) => None,
+        };
+        Self {
+            severity: wire.severity.unwrap_or(Severity::Error),
+            message: wire.message,
+            server: server.to_string(),
+            origin,
+        }
+    }
+
+    /// One line: what to show when there is room for a single row.
+    pub fn label(&self) -> String {
+        let message = self.message.lines().next().unwrap_or_default();
+        match &self.origin {
+            Some(origin) => format!("{message} [{origin}]"),
+            None => message.to_string(),
+        }
+    }
+}
+
+/// Diagnostics live in marks so they keep pointing at the right text between publishes.
+pub struct Diagnostics;
+
+impl MarkNamespace for Diagnostics {
+    const NAME: &'static str = "lsp.diagnostics";
+    type Payload = Diagnostic;
+    // The defaults suit a diagnostic: typing at either edge does not widen it, and text
+    // typed inside it stays covered.
+}
+
+/// Diagnostics from one server for one file, dispatched from the server's task.
+pub struct DiagnosticsPublished;
+
+pub struct PublishedDiagnostics {
+    pub server: String,
+    pub path: PathBuf,
+    pub diagnostics: Vec<WireDiagnostic>,
+}
+
+impl KeydoEvent for DiagnosticsPublished {
+    type Payload = PublishedDiagnostics;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wire(json: serde_json::Value) -> WireDiagnostic {
+        serde_json::from_value(json).expect("a diagnostic")
+    }
+
+    #[test]
+    fn severity_maps_from_its_wire_number() {
+        let diagnostic = wire(serde_json::json!({
+            "range": { "start": { "line": 0, "character": 0 },
+                       "end": { "line": 0, "character": 1 } },
+            "severity": 2,
+            "message": "unused",
+        }));
+        assert_eq!(diagnostic.severity, Some(Severity::Warning));
+    }
+
+    #[test]
+    fn a_missing_severity_is_treated_as_an_error() {
+        let diagnostic = wire(serde_json::json!({
+            "range": { "start": { "line": 0, "character": 0 },
+                       "end": { "line": 0, "character": 1 } },
+            "message": "boom",
+        }));
+        assert_eq!(Diagnostic::from_wire(diagnostic, "rust-analyzer").severity, Severity::Error);
+    }
+
+    #[test]
+    fn source_and_code_join_into_one_origin() {
+        let diagnostic = wire(serde_json::json!({
+            "range": { "start": { "line": 0, "character": 0 },
+                       "end": { "line": 0, "character": 1 } },
+            "message": "mismatched types",
+            "source": "rustc",
+            "code": "E0308",
+        }));
+        let diagnostic = Diagnostic::from_wire(diagnostic, "rust-analyzer");
+        assert_eq!(diagnostic.origin.as_deref(), Some("rustc(E0308)"));
+        assert_eq!(diagnostic.label(), "mismatched types [rustc(E0308)]");
+    }
+
+    #[test]
+    fn a_numeric_code_renders_too() {
+        let diagnostic = wire(serde_json::json!({
+            "range": { "start": { "line": 0, "character": 0 },
+                       "end": { "line": 0, "character": 1 } },
+            "message": "unused",
+            "code": 42,
+        }));
+        assert_eq!(Diagnostic::from_wire(diagnostic, "x").origin.as_deref(), Some("42"));
+    }
+
+    #[test]
+    fn a_multi_line_message_labels_with_its_first_line() {
+        let diagnostic = wire(serde_json::json!({
+            "range": { "start": { "line": 0, "character": 0 },
+                       "end": { "line": 0, "character": 1 } },
+            "message": "expected `i32`\n   found `&str`",
+        }));
+        assert_eq!(Diagnostic::from_wire(diagnostic, "x").label(), "expected `i32`");
+    }
+
+    #[test]
+    fn unpublishing_a_file_parses_as_an_empty_list() {
+        let params: PublishDiagnosticsParams = serde_json::from_value(serde_json::json!({
+            "uri": "file:///tmp/a.rs",
+            "diagnostics": [],
+        }))
+        .expect("params");
+        assert!(params.diagnostics.is_empty());
+    }
+}
