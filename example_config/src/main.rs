@@ -139,6 +139,7 @@ fn build_editor() -> Result<Keydo, Error> {
     let layer = builder.keymaps_mut().push_layer(LayerId::new("user.keymap"), 100);
 
     // Splash
+    layer.bind::<EditorNormal>().action::<keydo_lsp::goto::GotoDefinition>().keys("g d");
     layer.bind::<Splash>().action::<keydo_file_search::OpenFileSearch>().keys("f");
     layer.bind::<Splash>().action::<keydo_live_grep::OpenLiveGrep>().keys("/");
     layer.bind::<Splash>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");

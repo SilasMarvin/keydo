@@ -5,9 +5,11 @@
 //! resolved against the rope once, when it arrives, and the marktree carries it from there
 //! until the server publishes again.
 
+mod capabilities;
 mod config;
 mod decoration;
 mod diagnostic;
+pub mod goto;
 mod jsonrpc;
 mod loading;
 mod position;
@@ -32,13 +34,24 @@ use keydo_core::buffer::events::OpenedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::context::ExecutionContext;
 use keydo_core::context::KeydoContext;
+use keydo_core::notification::Notification;
+use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
+use keydo_core::plugin::deps::anyhow;
+use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
+use keydo_core_actions::FilePosition;
+use keydo_core_actions::OpenFile;
+use keydo_core_actions::OpenFileArgs;
 use keydo_stdx::range::Range;
 
+use crate::capabilities::Capabilities;
+use crate::capabilities::Feature;
+use crate::capabilities::LearnedCapabilities;
+use crate::capabilities::ServerCapabilities;
 use crate::config::Config;
 use crate::decoration::DiagnosticDecorationProvider;
 use crate::diagnostic::Diagnostic;
@@ -46,6 +59,8 @@ use crate::diagnostic::Diagnostics;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::PublishedDiagnostics;
 use crate::diagnostic::WireDiagnostic;
+use crate::goto::DefinitionResolved;
+use crate::goto::ResolvedDefinition;
 use crate::loading::LoadingTick;
 use crate::loading::LoadingWidget;
 use crate::server::Notice;
@@ -64,7 +79,7 @@ struct Tracked {
 
 /// One server this buffer was opened against. The root is kept because it is half the key a
 /// notice is addressed by, and it is derived from the file rather than the editor's own root.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct Attached {
     name: String,
     root: PathBuf,
@@ -79,6 +94,12 @@ pub struct LspPlugin {
     /// publishes once per change, not once per reader, so a buffer that opens a file the
     /// server has already diagnosed would otherwise sit undecorated until the next edit.
     published: HashMap<PathBuf, HashMap<String, Vec<WireDiagnostic>>>,
+    /// The goto request in flight for each server, so a second one supersedes rather than
+    /// races the first. Two answers to the same question is two jumps.
+    in_flight_definition: HashMap<Attached, i64>,
+    /// What each running server said it can do, so a feature it never offered is reported as
+    /// that rather than sent and failed.
+    capabilities: HashMap<Attached, Capabilities>,
     /// Whether the loading panels' animation is already running. One ticker drives every
     /// window's panel, so this is what keeps there being exactly one.
     ticking: Arc<AtomicBool>,
@@ -199,6 +220,14 @@ impl LspPlugin {
                 &attached.root,
                 Notice::DidClose { uri: closed.uri.clone() },
             );
+            // A language server with nothing open is a long-running process holding a whole
+            // project's analysis for nobody. Starting one again is slow, but paying that when
+            // a file is reopened beats paying for it the whole time it is not.
+            if !self.tracked.values().any(|tracked| tracked.servers.contains(attached)) {
+                tracing::info!(server = %attached.name, "last document closed; winding down");
+                self.servers.shutdown(&attached.name, &attached.root);
+                self.capabilities.remove(attached);
+            }
         }
         Ok(())
     }
@@ -285,6 +314,136 @@ impl LspPlugin {
         Ok(())
     }
 
+    fn on_server_capabilities(
+        &mut self,
+        learned: &LearnedCapabilities,
+        _ctx: &mut dyn KeydoContext,
+    ) -> PluginResult {
+        let attached = Attached { name: learned.server.clone(), root: learned.root.clone() };
+        self.capabilities.insert(attached, learned.capabilities.clone());
+        Ok(())
+    }
+
+    /// Asks every attached server that offers it where the symbol under the cursor is defined.
+    ///
+    /// The window is captured here, while we are in it, and travels with the request: the
+    /// answer arrives on the server's task, which has no window of its own to jump in.
+    pub fn goto_definition(
+        &mut self,
+        _payload: &(),
+        ctx: &mut dyn ExecutionContext,
+    ) -> keydo_core::action::PluginActionResult {
+        let window_id = ctx.window_dispatch().window_id();
+        let Some(buffer_id) = ctx.window().active_buffer_id() else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+        let Some(cursor) = self.cursor_position(buffer_id, ctx) else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+        let Some(tracked) = self.tracked.get(&buffer_id) else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+
+        let uri = tracked.uri.clone();
+        let servers: Vec<Attached> = tracked.servers.clone();
+        let dispatch = ctx.dispatch().clone();
+        let mut asked = false;
+        for attached in servers {
+            if !self.offers(&attached, Feature::Definition) {
+                continue;
+            }
+            if let Some(previous) = self.in_flight_definition.remove(&attached) {
+                self.servers.cancel(&attached.name, &attached.root, previous);
+            }
+            let dispatch = dispatch.clone();
+            let params = serde_json::json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": cursor.line, "character": cursor.character },
+            });
+            let id = self.servers.request(
+                &attached.name,
+                &attached.root,
+                "textDocument/definition",
+                params,
+                Box::new(move |answer| match answer {
+                    Ok(result) => {
+                        if let Some(target) = goto::first_target(&result) {
+                            dispatch.dispatch_event::<DefinitionResolved>(ResolvedDefinition {
+                                window_id,
+                                target,
+                            });
+                        } else {
+                            dispatch.dispatch_event::<UserNotification>(Notification::info(
+                                "No definition found",
+                            ));
+                        }
+                    }
+                    Err(err) => {
+                        dispatch.dispatch_event::<UserNotification>(Notification::error(
+                            err.to_string(),
+                        ));
+                    }
+                }),
+            );
+            if let Some(id) = id {
+                self.in_flight_definition.insert(attached, id);
+            }
+            asked = true;
+        }
+        if !asked {
+            return Err(anyhow::anyhow!(
+                "No language server here offers {}",
+                Feature::Definition.label()
+            ));
+        }
+        Ok(keydo_core::action::PluginActionOutcome::Done)
+    }
+
+    /// Opens what a server pointed at, in the window that asked.
+    ///
+    /// The window is named rather than assumed, and a window that has closed simply does not
+    /// get the jump — there is nowhere to put it.
+    fn on_definition_resolved(
+        &mut self,
+        resolved: &ResolvedDefinition,
+        ctx: &mut dyn KeydoContext,
+    ) -> PluginResult {
+        self.in_flight_definition.clear();
+        let request =
+            keydo_core::action::ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
+                path: resolved.target.path.clone(),
+                position: Some(FilePosition {
+                    line: resolved.target.line,
+                    column: Some(resolved.target.column),
+                }),
+            })?;
+        if let Some(invocation) = request.resolve(ctx.action_registry())? {
+            ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
+        }
+        Ok(())
+    }
+
+    /// Whether `attached` said it does `feature`. A server still starting has said nothing
+    /// yet, which is not the same as saying no — but it cannot answer either.
+    fn offers(&self, attached: &Attached, feature: Feature) -> bool {
+        self.capabilities.get(attached).is_some_and(|caps| feature.offered_by(caps))
+    }
+
+    /// Where the cursor is in `buffer_id`, in the coordinates a server speaks.
+    fn cursor_position(
+        &self,
+        buffer_id: BufferId,
+        ctx: &mut dyn ExecutionContext,
+    ) -> Option<position::Position> {
+        let buffer_arc = ctx.buffers().get(buffer_id)?;
+        let window = ctx.window();
+        let editor = window.main_ref::<Editor>()?;
+        let selection = editor.document.selection().clone();
+        let buffer = buffer_arc.read();
+        let text = buffer.rope.slice(..);
+        Some(position::char_to_position(text, selection.primary().cursor(text)))
+    }
+
     /// Starts the loading animation when a server changes state, if it is not already running.
     fn on_status_changed(&mut self, _payload: &(), ctx: &mut dyn KeydoContext) -> PluginResult {
         loading::start_ticking(ctx.dispatch(), &self.ticking);
@@ -357,12 +516,15 @@ impl Plugin for LspPlugin {
         self.config = Config::load()?;
         registrar.on_window::<WindowOpened>().call(Self::on_window_opened);
         registrar.on::<ServerStatusChanged>().call(Self::on_status_changed);
+        registrar.on::<ServerCapabilities>().call(Self::on_server_capabilities);
+        registrar.on::<DefinitionResolved>().call(Self::on_definition_resolved);
         registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
         registrar.on::<ClosedBuffer>().call(Self::on_buffer_closed);
         registrar.on::<EditedBuffer>().call(Self::on_buffer_edited);
         registrar.on::<SavedBuffer>().call(Self::on_buffer_saved);
         registrar.on::<DiagnosticsPublished>().call(Self::on_diagnostics_published);
         registrar.register_decoration(DiagnosticDecorationProvider);
+
         Ok(())
     }
 }

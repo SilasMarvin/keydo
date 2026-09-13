@@ -21,6 +21,9 @@ use snafu::Snafu;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
+use crate::capabilities::Capabilities;
+use crate::capabilities::LearnedCapabilities;
+use crate::capabilities::ServerCapabilities;
 use crate::config::ServerConfig;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::PublishDiagnosticsParams;
@@ -120,6 +123,8 @@ pub type OnAnswer = Box<dyn FnOnce(Answer) + Send>;
 /// Something to send a server.
 pub enum Outbound {
     Notice(Notice),
+    /// Ask the server to wind down. It answers, and then gets `exit`.
+    Shutdown,
     /// A request the server must answer. The id is allocated before sending so the caller can
     /// cancel it, and the reply runs when the answer arrives — or when the session ends
     /// without one, so nothing waits on a connection that has gone.
@@ -191,6 +196,8 @@ impl Servers {
             handshaken: false,
             queued: Vec::new(),
             pending: HashMap::new(),
+            capabilities: Capabilities::default(),
+            shutting_down: false,
             reports_status: false,
             documents: HashMap::new(),
         };
@@ -234,8 +241,20 @@ impl Servers {
         reply: OnAnswer,
     ) -> Option<i64> {
         // Starts past `INITIALIZE_ID`, which each session allocates for itself.
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + INITIALIZE_ID + 1;
+        // Past the ids each session reserves for the handshake and the wind-down.
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + SHUTDOWN_ID + 1;
         self.send(name, root, Outbound::Request { id, method, params, reply }).then_some(id)
+    }
+
+    /// Asks a server to wind down, and forgets it. One that does not answer is killed when its
+    /// process handle drops, which is what happened to every server before.
+    pub fn shutdown(&mut self, name: &str, root: &Path) {
+        let key = ServerKey { root: root.to_path_buf(), name: name.to_string() };
+        if let Some(sender) = self.running.remove(&key)
+            && sender.send(Outbound::Shutdown).is_err()
+        {
+            tracing::debug!(server = name, "already gone at shutdown");
+        }
     }
 
     /// Tells a server to stop working on a request whose answer is no longer wanted.
@@ -292,6 +311,12 @@ struct Session {
     /// Requests sent and not yet answered, by id. Every one of these is called exactly once:
     /// with the server's answer, or with a failure when the session ends.
     pending: HashMap<i64, (&'static str, OnAnswer)>,
+    /// What the server said it can do. Read from the handshake and checked before asking for
+    /// anything, so a feature a server never offered fails as "not offered" rather than as a
+    /// protocol error the user sees as the feature being broken.
+    capabilities: Capabilities,
+    /// A `shutdown` has gone out, so the answer to it means "now send `exit`".
+    shutting_down: bool,
     /// This server sends `experimental/serverStatus`, so it — rather than the end of a
     /// progress stream — says when loading is over. Servers without the extension fall back
     /// to the last progress stream ending.
@@ -310,6 +335,7 @@ struct OpenDocument {
 }
 
 const INITIALIZE_ID: i64 = 1;
+const SHUTDOWN_ID: i64 = 2;
 
 /// Which side of the session had something for us.
 enum Event {
@@ -376,6 +402,14 @@ impl Session {
             Outbound::Request { id, method, params, reply } => {
                 self.pending.insert(id, (method, reply));
                 Message::request(id, method, params)
+            }
+            Outbound::Shutdown => {
+                // The protocol asks for `shutdown`, an answer, then `exit`. Sending `exit`
+                // straight away is what `kill_on_drop` already does; this gives a server with
+                // caches to flush the chance the protocol promises it.
+                self.shutting_down = true;
+                self.pending.insert(SHUTDOWN_ID, ("shutdown", Box::new(|_| {})));
+                Message::request(SHUTDOWN_ID, "shutdown", Value::Null)
             }
             Outbound::Cancel { id } => {
                 // Nothing is expecting this answer any more, so stop matching it — the server
@@ -463,7 +497,13 @@ impl Session {
         match message {
             Message::Response { id, result } if id == RequestId::Number(INITIALIZE_ID) => {
                 match result {
-                    Ok(_) => {
+                    Ok(result) => {
+                        self.capabilities = Capabilities::from_initialize(&result);
+                        self.dispatch.dispatch_event::<ServerCapabilities>(LearnedCapabilities {
+                            server: self.name.clone(),
+                            root: self.root.clone(),
+                            capabilities: self.capabilities.clone(),
+                        });
                         tracing::info!(
                             server = %self.name,
                             root = %self.root.display(),
@@ -519,6 +559,11 @@ impl Session {
             }
             Message::Notification { method, .. } => {
                 tracing::trace!(server = %self.name, "notification: {method}");
+            }
+            Message::Response { id: RequestId::Number(SHUTDOWN_ID), .. } if self.shutting_down => {
+                let _ = self.outgoing.send(Message::notification("exit", Value::Null));
+                self.pending.remove(&SHUTDOWN_ID);
+                return std::ops::ControlFlow::Break(());
             }
             Message::Response { id: RequestId::Number(id), result } => {
                 if self.pending.contains_key(&id) {
@@ -766,6 +811,8 @@ mod tests {
                 handshaken: false,
                 queued: Vec::new(),
                 pending: HashMap::new(),
+                capabilities: Capabilities::default(),
+                shutting_down: false,
                 reports_status: false,
                 documents: HashMap::new(),
             }
@@ -1086,6 +1133,62 @@ mod tests {
         })
         .await
         .expect("the reply never ran")
+    }
+
+    #[tokio::test]
+    async fn the_handshake_records_what_the_server_can_do() {
+        let mut harness = harness_named("caps-test", "/caps");
+        let _initialize = next(&mut harness).await;
+        harness
+            .to_session
+            .send(Message::Response {
+                id: RequestId::Number(INITIALIZE_ID),
+                result: Ok(json!({
+                    "capabilities": { "hoverProvider": true, "definitionProvider": false }
+                })),
+            })
+            .expect("session alive");
+        let _initialized = next(&mut harness).await;
+
+        let learned = harness
+            .events
+            .events
+            .lock()
+            .expect("not poisoned")
+            .iter()
+            .find_map(|event| {
+                event
+                    .payload
+                    .downcast_ref::<LearnedCapabilities>()
+                    .map(|learned| (learned.server.clone(), learned.capabilities.clone()))
+            })
+            .expect("capabilities reached the editor");
+        assert_eq!(learned.0, "caps-test");
+        assert!(learned.1.hover);
+        assert!(!learned.1.definition);
+    }
+
+    /// The protocol asks for `shutdown`, its answer, then `exit`. Killing the process is what
+    /// happens if a server declines to play along, not the first move.
+    #[tokio::test]
+    async fn winding_down_asks_before_it_exits() {
+        let mut harness = handshaken("shutdown-test", "/shutdown").await;
+
+        harness.outbound.send(Outbound::Shutdown).expect("session alive");
+
+        let Message::Request { id, method, .. } = next(&mut harness).await else {
+            panic!("expected a request");
+        };
+        assert_eq!(method, "shutdown");
+        harness
+            .to_session
+            .send(Message::Response { id, result: Ok(Value::Null) })
+            .expect("session alive");
+
+        let Message::Notification { method, .. } = next(&mut harness).await else {
+            panic!("expected a notification");
+        };
+        assert_eq!(method, "exit");
     }
 
     #[tokio::test]

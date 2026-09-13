@@ -34,6 +34,19 @@ pub fn position_to_char(text: RopeSlice, pos: Position) -> Option<usize> {
     Some(text.utf16_cu_to_char(text.char_to_utf16_cu(line_start) + column))
 }
 
+/// Where `char_idx` is, in the coordinates a server speaks.
+///
+/// The inverse of [`position_to_char`], and the direction every request goes: a cursor is a
+/// char offset here and a UTF-16 column on the wire. An offset past the end of the text names
+/// the very end rather than failing — a cursor cannot be anywhere else.
+pub fn char_to_position(text: RopeSlice, char_idx: usize) -> Position {
+    let char_idx = char_idx.min(text.len_chars());
+    let line = text.char_to_line(char_idx);
+    let line_start = text.line_to_char(line);
+    let character = text.char_to_utf16_cu(char_idx) - text.char_to_utf16_cu(line_start);
+    Position { line, character }
+}
+
 /// The char range of `range`, clamped to keep `start <= end`. `None` when either endpoint
 /// names a line the document does not have.
 pub fn range_to_chars(text: RopeSlice, range: Range) -> Option<std::ops::Range<usize>> {
@@ -98,5 +111,45 @@ mod tests {
         let range = Range { start: pos(0, 4), end: pos(0, 1) };
         let chars = range_to_chars(rope.slice(..), range).expect("both lines exist");
         assert!(chars.start <= chars.end);
+    }
+
+    /// Every request carries a cursor, so this direction is on the hot path for every feature.
+    #[test]
+    fn a_char_offset_becomes_the_position_it_came_from() {
+        let rope = Rope::from_str("fn main() {\n    let x = 1;\n}\n");
+        let text = rope.slice(..);
+
+        for offset in 0..text.len_chars() {
+            let position = char_to_position(text, offset);
+            assert_eq!(
+                position_to_char(text, position),
+                Some(offset),
+                "offset {offset} did not survive the round trip"
+            );
+        }
+    }
+
+    #[test]
+    fn a_column_past_an_emoji_is_counted_in_utf16_units() {
+        let rope = Rope::from_str("let s = \"🦀\";\n");
+        let text = rope.slice(..);
+        // The crab is one char here and two UTF-16 code units on the wire.
+        let after_crab = 10;
+
+        let position = char_to_position(text, after_crab);
+
+        assert_eq!(position.line, 0);
+        assert_eq!(position.character, 11, "nine ASCII chars, then two units for the crab");
+        assert_eq!(position_to_char(text, position), Some(after_crab));
+    }
+
+    #[test]
+    fn an_offset_past_the_end_names_the_end() {
+        let rope = Rope::from_str("ab\n");
+        let text = rope.slice(..);
+
+        let position = char_to_position(text, 999);
+
+        assert_eq!(position_to_char(text, position), Some(text.len_chars()));
     }
 }

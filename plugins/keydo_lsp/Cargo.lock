@@ -1151,6 +1151,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "keydo_core_actions"
+version = "0.0.1"
+dependencies = [
+ "clap",
+ "keydo_core",
+ "serde",
+ "url",
+]
+
+[[package]]
 name = "keydo_loader"
 version = "0.0.1"
 dependencies = [
@@ -1171,6 +1181,7 @@ name = "keydo_lsp"
 version = "0.0.1"
 dependencies = [
  "keydo_core",
+ "keydo_core_actions",
  "keydo_loader",
  "keydo_stdx",
  "ropey",
