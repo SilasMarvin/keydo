@@ -40,6 +40,7 @@ use crate::diagnostic::Diagnostic;
 use crate::diagnostic::Diagnostics;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::PublishedDiagnostics;
+use crate::diagnostic::WireDiagnostic;
 use crate::server::Notice;
 use crate::server::Servers;
 use crate::status::Counts;
@@ -66,6 +67,10 @@ pub struct LspPlugin {
     config: Config,
     servers: Servers,
     tracked: HashMap<BufferId, Tracked>,
+    /// The last thing each server said about a file, by path then server name. A server
+    /// publishes once per change, not once per reader, so a buffer that opens a file the
+    /// server has already diagnosed would otherwise sit undecorated until the next edit.
+    published: HashMap<PathBuf, HashMap<String, Vec<WireDiagnostic>>>,
 }
 
 impl LspPlugin {
@@ -79,6 +84,7 @@ impl LspPlugin {
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
         courier().refresh(ctx.dispatch());
+        self.forget_closed_buffers(ctx);
         let Some(buffer_arc) = ctx.buffers().get(*buffer_id) else {
             return Ok(());
         };
@@ -116,7 +122,7 @@ impl LspPlugin {
         // Reopening a file — a new split, or a window replacing a closed one — fires this
         // again for a document the server already holds. Telling it twice is an error on its
         // side, and the buffer's marks survived anyway, so only the tracking is refreshed.
-        let already_open = self.buffer_for_path(&path).is_some();
+        let already_open = !self.buffers_for_path(&path).is_empty();
 
         let editor_root = ctx.workspace().active_root().clone();
         let uri = uri::from_path(&path);
@@ -151,8 +157,24 @@ impl LspPlugin {
             return Ok(());
         }
 
+        // A file the servers already diagnosed — the picker previewed it, or this is a second
+        // view of something already open — gets what they last said right now. Nothing else
+        // would prompt a publish: the servers hold this document already and see no change.
+        for (server, diagnostics) in self.published.get(&path).into_iter().flatten() {
+            apply_diagnostics(&mut buffer_arc.write(), server, diagnostics);
+        }
+
         self.tracked.insert(*buffer_id, Tracked { uri, path, servers: started });
         Ok(())
+    }
+
+    /// Drops tracking for buffers the editor no longer holds. There is no close event to hang
+    /// this on, so it runs when a buffer opens: the map is only read by path, and a dead entry
+    /// would keep answering for a file whose diagnostics belong to whatever is open now.
+    fn forget_closed_buffers(&mut self, ctx: &mut dyn ExecutionContext) {
+        let buffers = ctx.buffers();
+        self.tracked.retain(|buffer_id, _| buffers.contains(*buffer_id));
+        self.published.retain(|path, _| self.tracked.values().any(|tracked| tracked.path == *path));
     }
 
     fn on_buffer_edited(
@@ -198,16 +220,17 @@ impl LspPlugin {
         Ok(())
     }
 
-    /// Replace this server's diagnostics for the named file. Positions resolve against the
-    /// rope as it is *now*: the buffer may have moved on since the server diagnosed it, and
-    /// marks take it from there.
+    /// Replace this server's diagnostics for the named file, in every buffer holding it.
+    /// Positions resolve against each rope as it is *now*: a buffer may have moved on since
+    /// the server diagnosed it, and marks take it from there.
     fn on_diagnostics_published(
         &mut self,
         published: &PublishedDiagnostics,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
         courier().refresh(ctx.dispatch());
-        let Some(buffer_id) = self.buffer_for_path(&published.path) else {
+        let buffer_ids = self.buffers_for_path(&published.path);
+        if buffer_ids.is_empty() {
             // Diagnostics for a file no buffer holds — a dependency, or a closed tab.
             tracing::debug!(
                 server = %published.server,
@@ -215,44 +238,68 @@ impl LspPlugin {
                 published.path.display()
             );
             return Ok(());
-        };
-        let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
-            return Ok(());
-        };
-
-        let mut buffer = buffer_arc.write();
-        let rope = buffer.rope.clone();
-        let text = rope.slice(..);
-
-        let mut resolved = Vec::with_capacity(published.diagnostics.len());
-        for wire in &published.diagnostics {
-            // A range naming a line the buffer no longer has is stale past saving; the next
-            // publish (the server has our newer version already) will replace it.
-            let Some(chars) = position::range_to_chars(text, wire.range) else {
-                continue;
-            };
-            resolved.push((
-                Range { start: chars.start, end: chars.end },
-                Diagnostic::from_wire(wire.clone(), &published.server),
-            ));
         }
 
-        tracing::debug!(
-            server = %published.server,
-            "{} of {} diagnostics resolved into marks",
-            resolved.len(),
-            published.diagnostics.len()
-        );
+        // Kept so a buffer opened on this file later starts out decorated. Held only for paths
+        // something is tracking, which is what `forget_closed_buffers` bounds.
+        self.published
+            .entry(published.path.clone())
+            .or_default()
+            .insert(published.server.clone(), published.diagnostics.clone());
 
-        let tree = buffer.marks.get_mut::<Diagnostics>();
-        tree.retain(|_, diagnostic| diagnostic.server != published.server);
-        tree.extend(resolved);
+        for buffer_id in buffer_ids {
+            let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
+                continue;
+            };
+            let resolved = apply_diagnostics(
+                &mut buffer_arc.write(),
+                &published.server,
+                &published.diagnostics,
+            );
+            tracing::debug!(
+                server = %published.server,
+                "{} of {} diagnostics resolved into marks",
+                resolved,
+                published.diagnostics.len()
+            );
+        }
         Ok(())
     }
 
-    fn buffer_for_path(&self, path: &Path) -> Option<BufferId> {
-        self.tracked.iter().find(|(_, tracked)| tracked.path == path).map(|(id, _)| *id)
+    /// Every buffer holding this file. The same file can be open more than once — a split, or
+    /// a picker preview left behind — and a diagnostic belongs in all of them.
+    fn buffers_for_path(&self, path: &Path) -> Vec<BufferId> {
+        self.tracked.iter().filter(|(_, tracked)| tracked.path == path).map(|(id, _)| *id).collect()
     }
+}
+
+/// Resolves `diagnostics` against the buffer's current text and replaces `server`'s marks with
+/// them, leaving other servers' marks alone. Returns how many resolved: a range naming a line
+/// the buffer no longer has is stale past saving, and is dropped rather than clamped.
+fn apply_diagnostics(
+    buffer: &mut keydo_core::buffer::core::Buffer,
+    server: &str,
+    diagnostics: &[WireDiagnostic],
+) -> usize {
+    let rope = buffer.rope.clone();
+    let text = rope.slice(..);
+
+    let mut resolved = Vec::with_capacity(diagnostics.len());
+    for wire in diagnostics {
+        let Some(chars) = position::range_to_chars(text, wire.range) else {
+            continue;
+        };
+        resolved.push((
+            Range { start: chars.start, end: chars.end },
+            Diagnostic::from_wire(wire.clone(), server),
+        ));
+    }
+
+    let count = resolved.len();
+    let tree = buffer.marks.get_mut::<Diagnostics>();
+    tree.retain(|_, diagnostic| diagnostic.server != server);
+    tree.extend(resolved);
+    count
 }
 
 /// Language-server state for a statusline segment, or `None` when no server is running. Reads
@@ -277,5 +324,73 @@ impl Plugin for LspPlugin {
         registrar.on::<DiagnosticsPublished>().call(Self::on_diagnostics_published);
         registrar.register_decoration(DiagnosticDecorationProvider);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use keydo_core::buffer::core::Buffer;
+    use ropey::Rope;
+
+    use super::*;
+    use crate::diagnostic::Severity;
+    use crate::position::Position;
+
+    fn buffer(text: &str) -> Buffer {
+        Buffer::builder().from_rope("test", Rope::from_str(text)).build().expect("buffer")
+    }
+
+    fn wire(line: usize, message: &str) -> WireDiagnostic {
+        WireDiagnostic {
+            range: crate::position::Range {
+                start: Position { line, character: 0 },
+                end: Position { line, character: 3 },
+            },
+            severity: Some(Severity::Error),
+            message: message.to_string(),
+            source: None,
+            code: None,
+        }
+    }
+
+    fn messages(buffer: &mut Buffer) -> Vec<String> {
+        let tree = buffer.marks.get_mut::<Diagnostics>();
+        let ids: Vec<_> = tree.iter().map(|mark| mark.id).collect();
+        ids.into_iter()
+            .filter_map(|id| tree.payload(id).map(|diagnostic| diagnostic.message.clone()))
+            .collect()
+    }
+
+    /// The reopen case: a buffer that opens a file the server already diagnosed is handed the
+    /// stored publish, because nothing on the wire will prompt another one.
+    #[test]
+    fn a_stored_publish_decorates_a_buffer_that_opens_later() {
+        let mut buffer = buffer("one\ntwo\n");
+        let stored = vec![wire(0, "first"), wire(1, "second")];
+
+        assert_eq!(apply_diagnostics(&mut buffer, "rust-analyzer", &stored), 2);
+        assert_eq!(messages(&mut buffer), ["first", "second"]);
+    }
+
+    #[test]
+    fn a_publish_replaces_only_its_own_servers_marks() {
+        let mut buffer = buffer("one\ntwo\n");
+        apply_diagnostics(&mut buffer, "rust-analyzer", &[wire(0, "rust")]);
+        apply_diagnostics(&mut buffer, "typos", &[wire(1, "typo")]);
+
+        apply_diagnostics(&mut buffer, "rust-analyzer", &[wire(0, "rust again")]);
+
+        let mut found = messages(&mut buffer);
+        found.sort();
+        assert_eq!(found, ["rust again", "typo"]);
+    }
+
+    /// A publish naming a line the buffer no longer has is stale past saving. Dropping it is
+    /// what keeps a diagnostic from landing on unrelated text.
+    #[test]
+    fn a_range_past_the_end_of_the_buffer_is_dropped() {
+        let mut buffer = buffer("one\n");
+        assert_eq!(apply_diagnostics(&mut buffer, "rust-analyzer", &[wire(9, "gone")]), 0);
+        assert!(messages(&mut buffer).is_empty());
     }
 }
