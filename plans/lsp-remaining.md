@@ -68,6 +68,12 @@ to want typed config out of `languages.toml` is the reason to build it.
 - **One formatter per buffer.** If two attached servers both offer formatting, the first is
   used rather than both — but which is "first" is the order they appear in `languages.toml`,
   which is not a deliberate preference.
+- **One file open in two windows is two buffers here and one document to the server.**
+  Each `kdc` client opens its own buffer for a path, but a server has exactly one document per
+  URI. Only the first buffer sends `didOpen`, so the server holds whichever buffer edited last,
+  and the other window shows diagnostics computed against text it does not have. Editing in
+  both windows makes their versions interleave. Verified, not theoretical. The fix is not in
+  this plugin: two views of one file should share a buffer, which is a core question.
 - **A server that fails to start is retried on the next buffer open**, with no backoff and no
   memory of having failed.
 

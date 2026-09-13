@@ -733,6 +733,7 @@ impl LspPlugin {
                     dispatch.dispatch_event::<DiagnosticsReported>(ReportedDiagnostics {
                         server,
                         path,
+                        buffer_id,
                         report,
                     });
                 }),
@@ -761,16 +762,22 @@ impl LspPlugin {
             // "Unchanged": what is on screen is still right.
             return Ok(());
         };
-        self.on_diagnostics_published(
-            &PublishedDiagnostics {
-                server: reported.server.clone(),
-                path: reported.path.clone(),
-                diagnostics: diagnostics.clone(),
-                // A pulled report answers a question asked about the buffer as it is now.
-                version: None,
-            },
-            ctx,
-        )
+        self.published
+            .entry(reported.path.clone())
+            .or_default()
+            .insert(reported.server.clone(), diagnostics.clone());
+        let Some(buffer_arc) = ctx.buffers().get(reported.buffer_id) else {
+            return Ok(());
+        };
+        let resolved =
+            apply_diagnostics(&mut buffer_arc.write(), &reported.server, diagnostics);
+        tracing::debug!(
+            server = %reported.server,
+            "{} of {} diagnostics resolved into marks",
+            resolved,
+            diagnostics.len()
+        );
+        Ok(())
     }
 
     /// Re-asks a server that said its answers may have gone stale.

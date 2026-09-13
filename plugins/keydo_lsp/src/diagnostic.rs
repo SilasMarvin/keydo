@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use keydo_core::buffer::BufferId;
 use keydo_core::event::KeydoEvent;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::mark::MarkOptions;
@@ -261,6 +262,10 @@ impl KeydoEvent for DiagnosticsReported {
 pub struct ReportedDiagnostics {
     pub server: String,
     pub path: PathBuf,
+    /// The buffer this was asked about. A pull is a question about one buffer's text, so the
+    /// answer belongs to that buffer and not to every buffer that happens to share its path —
+    /// two views of one file do not have to hold the same text.
+    pub buffer_id: BufferId,
     pub report: Report,
 }
 
