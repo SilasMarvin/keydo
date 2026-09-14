@@ -1,53 +1,71 @@
 # Keydo -- Your Highly Configurable Modern Text Editor
 
-Keydo is a barebones, fully customizable text editor. Almost everything in Keydo is a plugin. It has ZERO built-in keybindings.
-
-A few highlights:
-- You pick your keybindings (helix, vim, build your own, etc.)
-- Almost every feature is a plugin (git, live grep, jumplists, etc.)
-- Plugins are compiled in! No runtime loading errors for plugins
+Keydo is a modal terminal editor you build yourself. Your editor is a small Rust program: you choose the plugins, the movement style, and every keybinding, and the compiler checks all of it. Your editor runs as a server designed to live inside tmux or zellij, so any pane or tool can open files in it and drive it.
 
 ## Quickstart
 
-Keydo is a Rust library and your editor is a compiled binary built on the Keydo library.
-
 There are two pieces to Keydo:
-1. the `kdc` cli tool that manages your Keydo install (pre-compiled and downloadable)
-2. Your text editor (a Rust binary compiled on your machine)
+1. `kdc`, the command-line tool that builds, installs, and opens your editor
+2. Your editor, a Rust program built on the Keydo library and compiled on your machine
 
-To get started install `kdc`:
+To get started, install `kdc`:
 
 ```bash
 cargo install --locked kdc
 ```
 
-`kdc` handles:
-1. compiling and installing your text editor
-2. launching your text editor
-
-Then initialize a new editor:
+Then create your editor:
 ```bash
 kdc --setup
 ```
 
-This will create a new Rust binary. **This is your text editor**.
+This creates a new Rust project. **This is your editor**.
 
-Install it:
+Its `src/main.rs` is your config: it picks a movement system, adds plugins, and binds keys. A small config looks like this:
+
+```rust
+#[tokio::main]
+async fn main() -> Result<(), Error> {
+    let config = GlobalConfig {
+        editor_movement: Arc::new(HelixMovementFactory),
+        editor: EditorConfig::default(),
+        leader: KeySequence::char(' '),
+        multiplexer: detect_multiplexer()?, // see docs/guides/multiplexers.md
+        theme: ThemeConfig::default(),
+    };
+
+    let mut builder = Keydo::builder(config, LoggingConfig::from_env());
+    builder.add_plugin(CoreActionsPlugin::new())?;
+    builder.add_plugin(HelixMovementPlugin)?;
+    builder.add_plugin(FileSearchPlugin::new())?;
+    builder.add_plugin(LiveGrepPlugin::new())?;
+
+    let layer = builder.keymaps_mut().push_layer(LayerId::new("user.keymap"), 100);
+    layer.bind::<EditorNormal>().action::<OpenFileSearch>().keys("Leader f");
+    layer.bind::<EditorNormal>().action::<OpenLiveGrep>().keys("Leader /");
+
+    builder.build()?.run().await
+}
+```
+
+See [`example_config/src/main.rs`](example_config/src/main.rs) for a complete config with imports.
+
+Install your editor:
 
 ```bash
 kdc --install .
 ```
 
-This will compile and install your text editor as `keydo_user_instance` in `CARGO_BIN_DIR/`.
+This compiles your editor and installs it as `keydo_user_instance` in `CARGO_BIN_DIR/`.
 
 Make sure it is in your path [DO THEY NEED TO??? Maybe we should put it somewhere we know is in the correct path so we don't have to worry about this]
 
-And then launch it:
+Then open it:
 ```bash
 kdc
 ```
 
-Under the hood, kdc locates your installed text editor and launches it.
+`kdc` opens your editor in the current pane.
 
 You can open a specific file with:
 
@@ -58,97 +76,63 @@ kdc Cargo.toml
 ## Features
 
 Keydo has a number of uniqueish features:
-1. It's a library -- you build your own editor
-2. It has a client + server architecture and is designed to be used in a multiplexer
-3. It has no default movement system; you pick one (helix, vim, etc.)
+1. You build your editor on the Keydo library
+2. Your editor runs as a server and is designed to be used in a multiplexer
+3. Keydo ships with no default keybindings; you pick a movement plugin (helix, vim, etc.)
 
 ### Keydo the Library
 
+Your editor is an ordinary Rust binary built on the Keydo library. Plugins are crates in your `Cargo.toml`, compiled into your editor, so there is no plugin runtime and nothing to fail at load time. The compiler also checks your bindings: binding an action to a mode where it can't run is a compile error. Writing your own plugin means implementing the `Plugin` trait.
+
 ### Client + Server (integrating with multiplexers)
 
-Keydo is designed to be used inside of a terminal multiplexer such as [tmux](https://github.com/tmux/tmux) or [zellij](https://github.com/zellij-org/zellij).
+Keydo is designed to be used inside a terminal multiplexer such as [tmux](https://github.com/tmux/tmux) or [zellij](https://github.com/zellij-org/zellij).
 
-The text editor you see is a client connecting to a server running in a different process. This has a number of advantages:
-1. You can have many clients in different tmux or zellij windows all connected to the same process
-2. The windows can all share the same LSP and other expensive processes the server runs
-3. You can issue commands to the server from any process
+Your editor runs as a server in its own process, one per workspace. Each `kdc` you open in a pane is a client connected to it. This has a number of advantages:
+1. You can have many clients in different tmux or zellij panes all connected to the same server
+2. Those clients share the LSP and other expensive processes the server runs
+3. Any process can send commands to the server
 
-A practical look: Keydo + Yazi
+For example, [Yazi as a file picker](docs/guides/yazi.md) uses one binding in your config and two in Yazi to open files from Yazi where you launched it or in a new pane.
 
-Integrating Keydo with Yazi is beautifully simple. First, create a keybinding in Keydo that opens Yazi in a floating window:
+Your editor relies on your multiplexer to create panes. Plugins that open a picker, such as a file search plugin, open it as a new `kdc` client in a floating pane, connected to the same server and to the window that opened it. See [Configuring your multiplexer](docs/guides/multiplexers.md) to set up zellij or tmux.
+
+### Modes and Keybindings
+
+Keydo ships with no default keybindings. Every binding comes from a plugin or from your config, including basic cursor movement. The movement plugin you pick decides how your editor behaves, and you can rebind any of it.
+
+Keydo is modal, but modes aren't limited to normal, insert, and visual. Your movement plugin decides the modes for editing text, and any plugin can add modes of its own.
+
+Keybindings apply to the mode you're in, so the same key can do different things in different places. For example, with the splash screen and file search plugins installed:
 
 ```rust
-  // Pressing e in the Splash screen will launch Yazi in a new floating pane
-  layer
-    .bind::<Splash>()
-    .func(|ctx| {
-       let mut command = Command::new("yazi");
-         command.env("KEYDO_YAZI_CONTEXT", "picker");
-         command.run_in_pane(ctx, LaunchMode::Float)?;
-         Ok(())
-       })
-       .keys("e");
+let layer = builder.keymaps_mut().push_layer(LayerId::new("user.keymap"), 100);
+
+// On the splash screen, f opens file search
+layer.bind::<Splash>().action::<OpenFileSearch>().keys("f");
+
+// While editing text, f belongs to the movement plugin, so file search goes on Leader f
+layer.bind::<EditorNormal>().action::<OpenFileSearch>().keys("Leader f");
 ```
 
-This will launch Yazi in a floating window and set the following env variables:
-1. `KEYDO_YAZI_CONTEXT` -- a marker env variable to know we launched it from Keydo
-2. `KEYDO_SERVER_ID` -- the unique id of the Keydo server Yazi was launched from
-3. `KEYDO_WINDOW_ID` -- the client window Yazi was launched from
-
-Now in our Yazi config add:
-```toml
-# ~/.config/yazi/keymap.toml
-
-# Keydo "open in new pane" (Ctrl+v)
-[[mgr.prepend_keymap]]
-on   = "<C-v>"
-run  = [
-  # Only quit Yazi when it's the Keydo picker.
-  '''shell --orphan -- bash -lc '
-if [ "$KEYDO_YAZI_CONTEXT" = "picker" ]; then
-  ya emit quit
-  zellij run -- kdc --server "$KEYDO_SERVER_ID" %h
-else
-  ya emit open
-fi
-' '''
-]
-desc = "Keydo picker: open in new pane + exit; otherwise default open"
-
-# Keydo "open in current pane"
-[[mgr.prepend_keymap]]
-on  = "<Enter>"
-run = [
-  '''shell --orphan -- bash -lc '
-if [ "$KEYDO_YAZI_CONTEXT" = "picker" ]; then
-  kdc --action "keydo_core_actions.open_file %h" \
-    --server "$KEYDO_SERVER_ID" \
-    --window "$KEYDO_WINDOW_ID"
-  ya emit quit
-else
-  ya emit open
-fi
-' '''
-]
-desc = "Keydo picker: open in Keydo + exit; otherwise default Enter"
-```
-
-It's a bit dense, but surprisingly simple. If `KEYDO_YAZI_CONTEXT` is set...
-
-### Picking Your Own Movement
+Key sequences are written as strings like `"Ctrl+q"` or `"Leader g m s"`, where `Leader` is the key set by `leader` in `GlobalConfig`.
 
 ## Owning Your Editor
 
 Editors are the primary tool of a Software Engineer. We use them to view code, review documents, write plans, etc.
 
-A few tips for making Keydo your own:
+A few tips for owning your editor:
 1. Do NOT copy someone else's config verbatim
 2. Add bindings in small groups and only if you will use them today
-3. If something is annoying, change it! You don't need to know Rust; agents are phenomenal at working with Keydo
+3. If something is annoying, change it! You don't need to know Rust; agents are phenomenal at editing your config
 
 ## Thanks to Predecessors
 
 This project would not be possible without those who came before. Special thanks to:
-1. [Helix](https://github.com/helix-editor/helix) -- I have used a ton of their core code and many of their libraries, such as [nucleo](https://github.com/helix-editor/nucleo)
+1. [Helix](https://github.com/helix-editor/helix) -- parts of Keydo are adapted from Helix, and Keydo's pickers are built on their [nucleo](https://github.com/helix-editor/nucleo) library
 2. [Kakoune](https://github.com/mawww/kakoune) -- the original inspiration for my client + server system
 3. [Neovim](https://github.com/neovim/neovim) -- the editor I've used most of my life
+
+## License
+
+Keydo is licensed under the [Mozilla Public License 2.0](LICENSE).
