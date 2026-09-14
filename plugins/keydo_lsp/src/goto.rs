@@ -54,12 +54,12 @@ struct LocationLink {
     target_selection_range: crate::position::Range,
 }
 
-/// The first place a `textDocument/definition` answer points at.
+/// Every place an answer points at, in the order the server gave them.
 ///
 /// The result is `Location | Location[] | LocationLink[] | null`, and an empty array means the
-/// server looked and found nothing. Taking the first of several is what an editor without a
-/// picker can do with them; when there is a picker to show, this is where it would go.
-pub fn first_target(result: &Value) -> Option<Target> {
+/// server looked and found nothing. `textDocument/references` answers in the same shape, which
+/// is why this is not specific to definitions.
+pub fn all_targets(result: &Value) -> Vec<Target> {
     let single = |location: Location| {
         Some(Target {
             path: uri::to_path(&location.uri)?,
@@ -68,18 +68,32 @@ pub fn first_target(result: &Value) -> Option<Target> {
         })
     };
     if let Ok(location) = serde_json::from_value::<Location>(result.clone()) {
-        return single(location);
+        return single(location).into_iter().collect();
     }
     if let Ok(locations) = serde_json::from_value::<Vec<Location>>(result.clone()) {
-        return locations.into_iter().next().and_then(single);
+        return locations.into_iter().filter_map(single).collect();
     }
-    let links = serde_json::from_value::<Vec<LocationLink>>(result.clone()).ok()?;
-    let link = links.into_iter().next()?;
-    Some(Target {
-        path: uri::to_path(&link.target_uri)?,
-        line: link.target_selection_range.start.line + 1,
-        column: column_of(link.target_selection_range.start),
-    })
+    let Ok(links) = serde_json::from_value::<Vec<LocationLink>>(result.clone()) else {
+        return Vec::new();
+    };
+    links
+        .into_iter()
+        .filter_map(|link| {
+            Some(Target {
+                path: uri::to_path(&link.target_uri)?,
+                line: link.target_selection_range.start.line + 1,
+                column: column_of(link.target_selection_range.start),
+            })
+        })
+        .collect()
+}
+
+/// The first place a `textDocument/definition` answer points at.
+///
+/// Taking the first of several is what an editor without a picker can do with them. Goto keeps
+/// doing it until it is taught to offer the list the way find references does.
+pub fn first_target(result: &Value) -> Option<Target> {
+    all_targets(result).into_iter().next()
 }
 
 /// A column for the open-file action, which is 1-based and counts characters.
@@ -114,6 +128,61 @@ mod tests {
 
         assert_eq!(target.path, PathBuf::from("/w/a.rs"));
         assert_eq!((target.line, target.column), (42, 9), "the wire is 0-based, the action is 1");
+    }
+
+    /// A trait method or a macro has more than one definition, and references has many by
+    /// nature. Keeping them all is what lets a picker offer them.
+    #[test]
+    fn every_location_is_kept_in_the_order_the_server_gave_them() {
+        let many = json!([
+            location("file:///w/a.rs", 0, 0),
+            location("file:///w/b.rs", 7, 4),
+            location("file:///w/c.rs", 2, 1),
+        ]);
+
+        let targets = all_targets(&many);
+
+        assert_eq!(
+            targets.iter().map(|target| (target.line, target.column)).collect::<Vec<_>>(),
+            [(1, 1), (8, 5), (3, 2)]
+        );
+    }
+
+    /// One unreadable entry does not cost the rest: a list of places to jump to is still
+    /// useful when one of them was a URI we cannot open.
+    #[test]
+    fn an_unusable_location_is_dropped_rather_than_losing_the_others() {
+        let mixed = json!([
+            location("file:///w/a.rs", 0, 0),
+            location("untitled:scratch", 1, 0),
+            location("file:///w/c.rs", 2, 0),
+        ]);
+
+        let targets = all_targets(&mixed);
+
+        assert_eq!(targets.len(), 2, "the two real files survived");
+    }
+
+    #[test]
+    fn every_location_link_is_kept_too() {
+        let links = json!([
+            {
+                "targetUri": "file:///w/a.rs",
+                "targetSelectionRange": {
+                    "start": { "line": 3, "character": 2 },
+                    "end": { "line": 3, "character": 6 },
+                },
+            },
+            {
+                "targetUri": "file:///w/b.rs",
+                "targetSelectionRange": {
+                    "start": { "line": 9, "character": 0 },
+                    "end": { "line": 9, "character": 4 },
+                },
+            },
+        ]);
+
+        assert_eq!(all_targets(&links).len(), 2);
     }
 
     #[test]
