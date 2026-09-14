@@ -5,6 +5,7 @@
 //! resolved against the rope once, when it arrives, and the marktree carries it from there
 //! until the server publishes again.
 
+mod apply;
 mod capabilities;
 mod config;
 mod decoration;
@@ -17,6 +18,7 @@ mod jsonrpc;
 mod loading;
 mod position;
 mod progress;
+pub mod rename;
 mod server;
 mod status;
 mod transport;
@@ -87,6 +89,9 @@ use crate::hover::ShowHover;
 use crate::hover::ShowHoverArgs;
 use crate::hover::panel::HoverPanel;
 use crate::loading::LoadingWidget;
+use crate::rename::RenameRequest;
+use crate::rename::RenameRequested;
+use crate::rename::RenameResolved;
 use crate::server::Notice;
 use crate::server::RequestFailed;
 use crate::server::Servers;
@@ -135,6 +140,9 @@ pub struct LspPlugin {
     /// What each running server said it can do, so a feature it never offered is reported as
     /// that rather than sent and failed.
     capabilities: HashMap<Attached, Capabilities>,
+    /// Every open window, so a workspace edit can be offered to all of them: a plugin handler
+    /// has no window of its own, and the buffer for a renamed file may be in any of them.
+    windows: HashSet<WindowId>,
     /// Whether the loading panels' animation is already running. One ticker drives every
     /// window's panel, so this is what keeps there being exactly one.
     ticking: Arc<AtomicBool>,
@@ -730,6 +738,152 @@ impl LspPlugin {
     }
 
     /// Where the cursor is in `buffer_id`, in the coordinates a server speaks.
+    /// Opens the rename prompt over the symbol under the cursor.
+    ///
+    /// Nothing is sent yet: there is no question until a name is typed. The prompt starts
+    /// holding the name the symbol has now, read from the buffer rather than asked of the
+    /// server, so it appears in the same frame as the keypress.
+    pub fn rename(
+        &mut self,
+        _payload: &(),
+        ctx: &mut dyn ExecutionContext,
+    ) -> keydo_core::action::PluginActionResult {
+        let Some(buffer_id) = ctx.window().active_buffer_id() else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+        let Some(cursor) = self.cursor_position(buffer_id, ctx) else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+        let Some(tracked) = self.tracked.get(&buffer_id) else {
+            return Err(anyhow::anyhow!(
+                "No language server here offers {}",
+                Feature::Rename.label()
+            ));
+        };
+        let uri = tracked.uri.clone();
+        let servers: Vec<Attached> = tracked.servers.clone();
+        if !servers.iter().any(|attached| self.offers(attached, Feature::Rename)) {
+            return Err(anyhow::anyhow!(
+                "No language server here offers {}",
+                Feature::Rename.label()
+            ));
+        }
+
+        let current = match ctx.buffers().get(buffer_id) {
+            Some(buffer_arc) => {
+                let buffer = buffer_arc.read();
+                let text = buffer.rope.slice(..);
+                match position::position_to_char(text, cursor) {
+                    Some(at) => rename::word_at(text, at),
+                    None => String::new(),
+                }
+            }
+            None => String::new(),
+        };
+
+        rename::open(ctx, buffer_id, uri, cursor, current)?;
+        Ok(keydo_core::action::PluginActionOutcome::Done)
+    }
+
+    /// Asks the server to work out the rename. One server: two of them renaming the same
+    /// symbol would produce two overlapping sets of edits over the same files.
+    fn on_rename_requested(
+        &mut self,
+        request: &RenameRequest,
+        ctx: &mut dyn KeydoContext,
+    ) -> PluginResult {
+        let Some(tracked) = self.tracked.get(&request.buffer_id) else {
+            return Ok(());
+        };
+        let servers: Vec<Attached> = tracked.servers.clone();
+        let Some(attached) =
+            servers.into_iter().find(|attached| self.offers(attached, Feature::Rename))
+        else {
+            return Ok(());
+        };
+        let dispatch = ctx.dispatch().clone();
+        let params = serde_json::json!({
+            "textDocument": { "uri": request.uri },
+            "position": { "line": request.position.line, "character": request.position.character },
+            "newName": request.new_name,
+        });
+        self.servers.request(
+            &attached.name,
+            &attached.root,
+            "textDocument/rename",
+            params,
+            Box::new(move |answer| match answer {
+                Ok(result) => match workspace::WorkspaceEdit::from_wire(&result) {
+                    Ok(edit) if edit.files.is_empty() => {
+                        dispatch.dispatch_event::<UserNotification>(Notification::error(
+                            "Nothing to rename here",
+                        ));
+                    }
+                    Ok(edit) => dispatch.dispatch_event::<RenameResolved>(edit),
+                    Err(refused) => {
+                        dispatch.dispatch_event::<UserNotification>(Notification::error(
+                            refused.to_string(),
+                        ));
+                    }
+                },
+                Err(RequestFailed::Cancelled) => {}
+                Err(failure) => {
+                    dispatch.dispatch_event::<UserNotification>(Notification::error(
+                        failure.to_string(),
+                    ));
+                }
+            }),
+        );
+        Ok(())
+    }
+
+    /// Puts a rename's edits into every file it names.
+    ///
+    /// A file some buffer holds is edited through the editor showing it, so the change is
+    /// undoable and the cursor moves with the text. A file nothing holds is rewritten on disk:
+    /// there is no buffer list in keydo, so a modified buffer the user never opened would be a
+    /// change they cannot see, review or save.
+    fn on_rename_resolved(
+        &mut self,
+        edit: &workspace::WorkspaceEdit,
+        ctx: &mut dyn KeydoContext,
+    ) -> PluginResult {
+        let dispatch = ctx.dispatch().clone();
+        let mut on_disk = 0;
+        let mut failed = Vec::new();
+        for (path, edits) in &edit.files {
+            if self.buffers_for_path(path).is_empty() {
+                if let Err(err) = apply::apply_to_file(path, edits) {
+                    tracing::error!("workspace edit failed: {err:#}");
+                    failed.push(err.to_string());
+                } else {
+                    on_disk += 1;
+                }
+                continue;
+            }
+            let request = keydo_core::action::ActionRequest::typed_widget::<apply::ApplyEdits, _>(
+                apply::ApplyEditsArgs {
+                    path: path.display().to_string(),
+                    edits: serde_json::to_string(edits)?,
+                },
+            )?;
+            // Offered to every window; the editors showing anything else ignore it.
+            if let Some(invocation) = request.resolve(ctx.action_registry())? {
+                for window_id in &self.windows {
+                    dispatch.dispatch_action_to(*window_id, invocation.clone());
+                }
+            }
+        }
+        if let Some(first) = failed.first() {
+            dispatch.dispatch_event::<UserNotification>(Notification::error(first.clone()));
+        } else if on_disk > 0 {
+            dispatch.dispatch_event::<UserNotification>(Notification::info(format!(
+                "Renamed in {on_disk} file(s) that were not open"
+            )));
+        }
+        Ok(())
+    }
+
     fn cursor_position(
         &self,
         buffer_id: BufferId,
@@ -892,6 +1046,7 @@ impl LspPlugin {
         _ctx: &mut dyn KeydoContext,
     ) -> PluginResult {
         self.hover_panels.remove(window_id);
+        self.windows.remove(window_id);
         Ok(())
     }
 
@@ -914,6 +1069,7 @@ impl LspPlugin {
 
         let hover = ctx.window().add_floating_render_only(HoverPanel::new(), 245);
         self.hover_panels.insert(*window_id, hover);
+        self.windows.insert(*window_id);
         Ok(())
     }
 
@@ -992,6 +1148,8 @@ impl Plugin for LspPlugin {
         registrar.on::<DiagnosticsReported>().call(Self::on_diagnostics_reported);
         registrar.on::<DiagnosticsStale>().call(Self::on_diagnostics_stale);
         registrar.on::<EditorIdle>().call(Self::on_idle);
+        registrar.on::<RenameRequested>().call(Self::on_rename_requested);
+        registrar.on::<RenameResolved>().call(Self::on_rename_resolved);
         registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
         registrar.on::<ClosedBuffer>().call(Self::on_buffer_closed);
         registrar.on::<EditedBuffer>().call(Self::on_buffer_edited);
@@ -1000,6 +1158,15 @@ impl Plugin for LspPlugin {
         registrar.on::<DiagnosticsPublished>().call(Self::on_diagnostics_published);
         registrar.register_decoration(DiagnosticDecorationProvider);
         registrar.register_gutter(DiagnosticGutter::new());
+
+        // The rename prompt's own keys. They belong here rather than in a keymap that binds
+        // this plugin's actions, because the mode they are scoped to is this plugin's: nothing
+        // else can be in it, and nothing else should have to know it exists.
+        let layer = registrar
+            .keymaps_mut()
+            .push_layer(keydo_core::keymap::LayerId::new("keydo_lsp.defaults"), 0);
+        layer.bind::<rename::RenameMode>().action::<rename::CommitRename>().keys("Enter");
+        layer.bind::<rename::RenameMode>().action::<rename::CancelRename>().keys("Esc");
 
         Ok(())
     }

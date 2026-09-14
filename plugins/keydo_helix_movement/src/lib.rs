@@ -171,6 +171,7 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     use keydo_lsp::format::Format;
     use keydo_lsp::goto::GotoDefinition;
     use keydo_lsp::hover::Hover;
+    use keydo_lsp::rename::Rename;
 
     let layer =
         keymaps.push_layer(LayerId::new("keydo_helix_movement.defaults"), DEFAULT_LAYER_PRIORITY);
@@ -321,6 +322,7 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<GotoDefinition>().keys("g d");
     layer.bind::<EditorNormal>().action::<Hover>().keys("Leader k");
     layer.bind::<EditorNormal>().action::<Format>().keys("Leader c f");
+    layer.bind::<EditorNormal>().action::<Rename>().keys("Leader r");
 
     // Mode changes.
     layer.bind::<EditorNormal>().action::<InsertBefore>().keys("i");
