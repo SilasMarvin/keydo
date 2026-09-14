@@ -829,6 +829,12 @@ impl Session {
                         // Lets a server say "ask me again" rather than pushing on a schedule
                         // it has to guess at.
                         "diagnostics": { "refreshSupport": true },
+                        // Edits spanning several files, which is what a rename answers with.
+                        // `resourceOperations` is deliberately absent rather than empty: it
+                        // is how the client says it cannot create, rename or delete files, so
+                        // a server sends the text edits alone instead of a plan we would have
+                        // to refuse whole.
+                        "workspaceEdit": { "documentChanges": true },
                     },
                     // Without this rust-analyzer stays silent through the minute it spends
                     // fetching metadata and indexing, and the editor looks broken.
@@ -841,6 +847,14 @@ impl Session {
                         "hover": { "contentFormat": ["plaintext"] },
                         // Asking for diagnostics rather than waiting to be told.
                         "diagnostic": { "dynamicRegistration": false },
+                        // Servers check what the client claims before answering, and refuse
+                        // outright rather than trying: rust-analyzer replies "Client does not
+                        // support rename capability" to a rename it was never told we could
+                        // take. `prepareSupport` is false because the name under the cursor
+                        // is read from the buffer rather than asked for.
+                        "rename": { "dynamicRegistration": false, "prepareSupport": false },
+                        "definition": { "dynamicRegistration": false },
+                        "formatting": { "dynamicRegistration": false },
                     },
                     // rust-analyzer's own signal for "done loading, ask me anything".
                     // Nothing in the standard protocol distinguishes a server that has
@@ -984,6 +998,34 @@ mod tests {
         assert_eq!(method, "initialize");
         assert_eq!(id, RequestId::Number(INITIALIZE_ID));
         assert_eq!(params["rootUri"], "file:///work");
+    }
+
+    /// A server checks what the client claims before answering and refuses what was never
+    /// claimed, so every feature the plugin implements has to be declared here. Missing one
+    /// fails at the moment the user presses the key, with an error about the client rather
+    /// than about their code.
+    #[tokio::test]
+    async fn every_feature_the_plugin_implements_is_declared_to_the_server() {
+        let mut harness = harness();
+        let Message::Request { params, .. } = next(&mut harness).await else {
+            panic!("initialize is a request");
+        };
+
+        let text_document = &params["capabilities"]["textDocument"];
+        for feature in ["rename", "definition", "formatting", "hover", "diagnostic"] {
+            assert!(
+                text_document[feature].is_object(),
+                "{feature} is implemented but not declared: {text_document}"
+            );
+        }
+        assert_eq!(
+            params["capabilities"]["workspace"]["workspaceEdit"]["documentChanges"], true,
+            "a rename answers with an edit across files"
+        );
+        assert!(
+            params["capabilities"]["workspace"]["workspaceEdit"]["resourceOperations"].is_null(),
+            "claiming no resource operations is how a server is told to send text edits alone"
+        );
     }
 
     #[tokio::test]
