@@ -232,6 +232,7 @@ impl Servers {
             capabilities: Capabilities::default(),
             shutting_down: false,
             reports_status: false,
+            quiescent: false,
             documents: HashMap::new(),
         };
         status()
@@ -367,6 +368,10 @@ struct Session {
     /// progress stream — says when loading is over. Servers without the extension fall back
     /// to the last progress stream ending.
     reports_status: bool,
+    /// The server has said every queued task is done. Only servers that send
+    /// `experimental/serverStatus` ever set this, and it is what tells a progress stream that
+    /// ends afterwards — a check, a reload — apart from the ones that run while loading.
+    quiescent: bool,
     /// What each open document currently holds, as last sent. Kept so the documents can be
     /// announced again once the server is finally able to analyse them.
     documents: HashMap<String, OpenDocument>,
@@ -720,8 +725,7 @@ impl Session {
         StatusKey { name: self.name.clone(), root: self.root.clone() }
     }
 
-    /// Fold one progress report into the server's state. A stream that ends puts the server
-    /// back to ready, which is the only "done indexing" signal the protocol gives.
+    /// Fold one progress report into the server's state.
     fn progress(&self, params: Value) {
         let params: ProgressParams = match serde_json::from_value(params) {
             Ok(params) => params,
@@ -746,10 +750,18 @@ impl Session {
                     _ => return,
                 }
             }
-            // One stream ending is only the end of loading for a server that has no better
-            // way to say so. rust-analyzer runs several, and finishing the first would
-            // otherwise read as ready a minute early.
-            WorkDone::End { .. } if self.reports_status => State::Loading { activity: None },
+            // A stream ending is the end of loading only for a server with no better way to
+            // say so. rust-analyzer runs several while it starts, and finishing the first
+            // would read as ready a minute early — so it is left loading until its own
+            // quiescence signal arrives.
+            //
+            // Once that has arrived, the opposite holds: a stream now is a check or a reload
+            // running on an already-ready server, and nothing further is coming to rescue it,
+            // because quiescence did not change. Parking it in `Loading` there is what leaves
+            // the panel up for good after a save.
+            WorkDone::End { .. } if self.reports_status && !self.quiescent => {
+                State::Loading { activity: None }
+            }
             WorkDone::End { .. } => State::Ready,
         };
         // rust-analyzer reports once per proc-macro it loads, most of which land on the same
@@ -775,6 +787,7 @@ impl Session {
             }
         };
         self.reports_status = true;
+        self.quiescent = status_report.quiescent;
 
         let state = match (status_report.health.as_str(), status_report.quiescent) {
             ("error", _) => State::Failed(
@@ -920,6 +933,7 @@ mod tests {
                 capabilities: Capabilities::default(),
                 shutting_down: false,
                 reports_status: false,
+                quiescent: false,
                 documents: HashMap::new(),
             }
             .run(),
@@ -1208,6 +1222,58 @@ mod tests {
         assert_eq!(params["textDocument"]["text"], "fn a() {");
 
         assert_eq!(await_state(&harness.key, |state| *state == State::Ready).await, State::Ready);
+    }
+
+    /// Saving makes rust-analyzer run a check, which is a whole `$/progress` stream of its
+    /// own. The stream ending is not the server becoming un-ready — it was already ready, and
+    /// it says so with `serverStatus`, not with progress. Treating the end of every stream as
+    /// "still loading" leaves the panel up with nothing left to finish it, because no further
+    /// `serverStatus` is coming: quiescence never changed.
+    #[tokio::test]
+    async fn a_check_after_a_save_does_not_leave_a_ready_server_loading() {
+        let mut harness = harness_named("save-test", "/save");
+        let _initialize = next(&mut harness).await;
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+        let _initialized = next(&mut harness).await;
+
+        harness
+            .to_session
+            .send(Message::notification(
+                "experimental/serverStatus",
+                json!({ "health": "ok", "quiescent": true }),
+            ))
+            .expect("session alive");
+        await_state(&harness.key, |state| *state == State::Ready).await;
+
+        // The save, and the check it sets off.
+        harness
+            .to_session
+            .send(Message::notification(
+                "$/progress",
+                json!({
+                    "token": "rustAnalyzer/Flycheck",
+                    "value": { "kind": "begin", "title": "cargo check" },
+                }),
+            ))
+            .expect("session alive");
+        await_state(&harness.key, |state| state.is_loading()).await;
+
+        harness
+            .to_session
+            .send(Message::notification(
+                "$/progress",
+                json!({
+                    "token": "rustAnalyzer/Flycheck",
+                    "value": { "kind": "end" },
+                }),
+            ))
+            .expect("session alive");
+
+        assert_eq!(
+            await_state(&harness.key, |state| *state == State::Ready).await,
+            State::Ready,
+            "the check finished, so the server is as ready as it was before it started"
+        );
     }
 
     /// Sends a request through the harness and hands back where its answer will land.
