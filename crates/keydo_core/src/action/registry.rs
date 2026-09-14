@@ -633,10 +633,14 @@ mod tests {
     }
 
     struct PluginA;
-    impl Plugin for PluginA {}
+    impl Plugin for PluginA {
+        type Requires = crate::requires![];
+    }
 
     struct PluginB;
-    impl Plugin for PluginB {}
+    impl Plugin for PluginB {
+        type Requires = crate::requires![];
+    }
 
     struct PluginAAction;
     impl KeydoAction for PluginAAction {

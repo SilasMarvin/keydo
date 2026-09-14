@@ -1,5 +1,6 @@
 use std::any::TypeId;
 use std::collections::HashSet;
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 use keydo_core::action::ActionRegistryBuilder;
@@ -11,6 +12,9 @@ use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginRegistry;
 use keydo_core::plugin::PluginWrapper;
 use keydo_core::plugin::RunnablePlugin;
+use keydo_core::plugin::requires::And;
+use keydo_core::plugin::requires::Nothing;
+use keydo_core::plugin::requires::Satisfied;
 use keydo_core::tui::widget::document::decoration::GlobalDecorationRegistry;
 use keydo_core::tui::widget::document::gutter::GlobalGutterRegistry;
 use snafu::ResultExt;
@@ -24,9 +28,11 @@ use crate::PluginSetupSnafu;
 ///
 /// - Each plugin type may be added at most once; a second [`add_plugin`](Self::add_plugin) with the
 ///   same `P` returns [`Error::DuplicatePluginType`].
+/// - Every plugin's [`Plugin::Requires`] must also have been added, or [`build`](Self::build) does
+///   not compile. See [`keydo_core::plugin::requires`].
 /// - Every registered `ActionKind::Plugin` action must have its owner plugin loaded by the time
 ///   [`build`](Self::build) runs; otherwise [`Error::MissingPluginForAction`] lists every offender.
-pub struct KeydoBuilder {
+pub struct KeydoBuilder<L = Nothing> {
     plugins: Vec<Box<dyn RunnablePlugin>>,
     /// `TypeId`s we've already accepted via [`add_plugin`](Self::add_plugin).
     /// Backs the `DuplicatePluginType` invariant in O(1) per check.
@@ -38,9 +44,11 @@ pub struct KeydoBuilder {
     splash_factory: Option<crate::SplashFactory>,
     gutters: Arc<GlobalGutterRegistry>,
     decorations: Arc<GlobalDecorationRegistry>,
+    /// The plugins added so far.
+    loaded: PhantomData<L>,
 }
 
-impl KeydoBuilder {
+impl KeydoBuilder<Nothing> {
     pub fn new(config: GlobalConfig, logging: crate::LoggingConfig) -> Self {
         let logging = logging.install();
         let mut keymaps = KeymapRegistry::new();
@@ -55,16 +63,22 @@ impl KeydoBuilder {
             splash_factory: None,
             gutters: Arc::new(GlobalGutterRegistry::new()),
             decorations: Arc::new(GlobalDecorationRegistry::new()),
+            loaded: PhantomData,
         }
     }
+}
 
+impl<L> KeydoBuilder<L> {
     /// # Errors
     ///
     /// - [`Error::ActionRegistry`] if the action search index fails to build.
     /// - [`Error::MissingPluginForAction`] if any registered plugin action has no loaded owner.
     /// - [`Error::KeymapValidation`] if a binding names an action that was never registered, which
     ///   is what a keymap referring to a plugin the config did not load looks like.
-    pub fn build(self) -> Result<Keydo, Error> {
+    pub fn build<I>(self) -> Result<Keydo, Error>
+    where
+        L: Satisfied<L, I>,
+    {
         let actions = self.actions.finish()?;
 
         // Here rather than at startup. A binding naming an action nothing registered is a
@@ -96,9 +110,14 @@ impl KeydoBuilder {
         &mut self.keymaps
     }
 
+    /// Adds a plugin, and says so in the returned builder's type.
+    ///
     /// Each plugin type may be added at most once; a second call with the same `P` returns
     /// [`Error::DuplicatePluginType`].
-    pub fn add_plugin<P: Plugin>(&mut self, mut plugin: P) -> Result<&mut Self, Error> {
+    pub fn add_plugin<P: Plugin>(
+        mut self,
+        mut plugin: P,
+    ) -> Result<KeydoBuilder<And<P, L>>, Error> {
         let type_id = TypeId::of::<P>();
         if !self.seen_plugin_types.insert(type_id) {
             return Err(Error::DuplicatePluginType { type_id, location: snafu::location!() });
@@ -142,10 +161,23 @@ impl KeydoBuilder {
 
         // 4. Store the type-erased wrapper.
         self.plugins.push(Box::new(wrapper));
-        Ok(self)
+
+        // Everything moves across unchanged; only the type says something new.
+        Ok(KeydoBuilder {
+            plugins: self.plugins,
+            seen_plugin_types: self.seen_plugin_types,
+            config: self.config,
+            actions: self.actions,
+            keymaps: self.keymaps,
+            logging: self.logging,
+            splash_factory: self.splash_factory,
+            gutters: self.gutters,
+            decorations: self.decorations,
+            loaded: PhantomData,
+        })
     }
 
-    pub fn set_splash_factory<F>(&mut self, factory: F) -> &mut Self
+    pub fn set_splash_factory<F>(mut self, factory: F) -> Self
     where
         F: Fn() -> keydo_core::tui::widget::FocusEntry + Send + Sync + 'static,
     {
@@ -175,11 +207,15 @@ mod tests {
 
     struct NoopPlugin;
 
-    impl Plugin for NoopPlugin {}
+    impl Plugin for NoopPlugin {
+        type Requires = keydo_core::requires![];
+    }
 
     struct GhostPlugin;
 
-    impl Plugin for GhostPlugin {}
+    impl Plugin for GhostPlugin {
+        type Requires = keydo_core::requires![];
+    }
 
     struct GhostAction;
 
@@ -209,25 +245,20 @@ mod tests {
 
     #[test]
     fn add_plugin_rejects_duplicate_plugin_type() {
-        let mut builder = Keydo::builder(test_config(), LoggingConfig::from_env());
-        builder.add_plugin(NoopPlugin).expect("first add_plugin succeeds");
+        let builder = Keydo::builder(test_config(), LoggingConfig::from_env());
+        let builder = builder.add_plugin(NoopPlugin).expect("first add_plugin succeeds");
 
         let Err(Error::DuplicatePluginType { type_id, .. }) = builder.add_plugin(NoopPlugin) else {
             panic!("expected Error::DuplicatePluginType for a second add_plugin of the same type");
         };
-        let _ = type_id;
 
-        assert_eq!(
-            builder.plugins.len(),
-            1,
-            "first plugin should remain after a rejected duplicate",
-        );
+        assert_eq!(type_id, TypeId::of::<NoopPlugin>());
     }
 
     #[test]
     fn build_rejects_plugin_action_with_missing_owner() {
-        let mut builder = Keydo::builder(test_config(), LoggingConfig::from_env());
-        builder.add_plugin(NoopPlugin).expect("noop plugin registers");
+        let builder = Keydo::builder(test_config(), LoggingConfig::from_env());
+        let mut builder = builder.add_plugin(NoopPlugin).expect("noop plugin registers");
 
         builder
             .actions_mut()

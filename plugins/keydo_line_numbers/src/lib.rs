@@ -39,6 +39,8 @@ impl LineNumberPlugin {
 }
 
 impl Plugin for LineNumberPlugin {
+    type Requires = keydo_core::requires![];
+
     fn setup(
         &mut self,
         registrar: &mut PluginRegistrar<'_, Self>,

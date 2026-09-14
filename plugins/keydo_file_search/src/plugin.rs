@@ -98,6 +98,8 @@ impl FileSearchPlugin {
 }
 
 impl Plugin for FileSearchPlugin {
+    type Requires = keydo_core::requires![];
+
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
         let layer =
             registrar.keymaps_mut().push_layer(LayerId::new("keydo_file_search.defaults"), 10);

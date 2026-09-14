@@ -1,6 +1,7 @@
 mod dispatcher;
 mod handler;
 mod registrar;
+pub mod requires;
 mod wrapper;
 
 pub use dispatcher::MissingPluginOwner;
@@ -122,6 +123,10 @@ pub enum PluginDispatchError {
 
 /// The core trait that all Plugins must implement.
 pub trait Plugin: Sized + Send + Sync + 'static {
+    /// The plugins this one cannot work without — written with
+    /// [`requires!`](crate::requires), as `requires![]` or `requires![Other]`.
+    type Requires;
+
     /// Called when the plugin is being initialized.
     /// Use the registrar to subscribe to events, etc...
     fn setup(&mut self, _registrar: &mut registrar::PluginRegistrar<'_, Self>) -> PluginResult {

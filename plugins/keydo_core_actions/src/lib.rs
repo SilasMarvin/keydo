@@ -35,6 +35,8 @@ impl CoreActionsPlugin {
 }
 
 impl Plugin for CoreActionsPlugin {
+    type Requires = keydo_core::requires![];
+
     fn setup(&mut self, _registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
         Ok(())
     }

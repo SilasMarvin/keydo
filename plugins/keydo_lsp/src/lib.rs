@@ -977,6 +977,8 @@ pub fn diagnostic_counts(ctx: &keydo_core::tui::widget::ViewContext<'_>) -> Coun
 }
 
 impl Plugin for LspPlugin {
+    type Requires = keydo_core::requires![];
+
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
         self.config = Config::load()?;
         registrar.on_window::<WindowOpened>().call(Self::on_window_opened);

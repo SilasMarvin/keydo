@@ -313,7 +313,9 @@ mod tests {
     use crate::plugin::PluginRegistrar;
 
     struct CountingPlugin;
-    impl Plugin for CountingPlugin {}
+    impl Plugin for CountingPlugin {
+        type Requires = crate::requires![];
+    }
 
     struct CountingAction;
     impl KeydoAction for CountingAction {

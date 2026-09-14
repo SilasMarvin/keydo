@@ -315,6 +315,8 @@ pub(crate) fn recompute_all_blame(ctx: &mut dyn ExecutionContext) {
 }
 
 impl Plugin for GitPlugin {
+    type Requires = keydo_core::requires![];
+
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
         registrar.on::<FocusedBuffer>().call(Self::refresh);
         registrar.on::<SavedBuffer>().call(Self::refresh);
