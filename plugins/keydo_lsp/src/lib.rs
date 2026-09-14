@@ -21,6 +21,7 @@ mod server;
 mod status;
 mod transport;
 mod uri;
+mod workspace;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
