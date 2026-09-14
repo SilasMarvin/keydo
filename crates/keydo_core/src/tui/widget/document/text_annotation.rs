@@ -6,6 +6,8 @@ use std::ops::Range;
 use std::ops::{self};
 use std::ptr::NonNull;
 
+use ratatui::style::Style;
+
 use crate::Tendril;
 use crate::position::Position;
 use crate::syntax::Highlight;
@@ -298,7 +300,7 @@ impl<T: ?Sized> Drop for RawBox<T> {
 /// Also commonly called virtual text.
 #[derive(Default)]
 pub struct TextAnnotations<'a> {
-    inline_annotations: Vec<Layer<'a, InlineAnnotation, Option<Highlight>>>,
+    inline_annotations: Vec<Layer<'a, InlineAnnotation, Style>>,
     overlays: Vec<Layer<'a, Overlay, Option<Highlight>>>,
     line_annotations: Vec<(Cell<usize>, RawBox<dyn LineAnnotation + 'a>)>,
 }
@@ -351,10 +353,10 @@ impl<'a> TextAnnotations<'a> {
     pub fn add_inline_annotations(
         &mut self,
         layer: &'a [InlineAnnotation],
-        highlight: Option<Highlight>,
+        style: Style,
     ) -> &mut Self {
         if !layer.is_empty() {
-            self.inline_annotations.push((layer, highlight).into());
+            self.inline_annotations.push((layer, style).into());
         }
         self
     }
@@ -388,7 +390,7 @@ impl<'a> TextAnnotations<'a> {
     pub(crate) fn next_inline_annotation_at(
         &self,
         char_idx: usize,
-    ) -> Option<(&InlineAnnotation, Option<Highlight>)> {
+    ) -> Option<(&InlineAnnotation, Style)> {
         self.inline_annotations.iter().find_map(|layer| {
             let annotation = layer.consume(char_idx, |annot| annot.char_idx)?;
             Some((annotation, layer.metadata))

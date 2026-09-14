@@ -13,7 +13,7 @@ use ropey::RopeSlice;
 use serde_json::Value;
 use serde_json::json;
 
-use crate::position;
+use crate::wire::position;
 
 /// The changes `changeset` made, as `TextDocumentContentChangeEvent`s.
 ///

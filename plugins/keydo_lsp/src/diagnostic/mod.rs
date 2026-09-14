@@ -574,7 +574,8 @@ impl LspPlugin {
             .filter(|(_, tracked)| tracked.servers.contains(attached))
             .map(|(buffer_id, _)| *buffer_id)
             .collect();
-        self.diagnostics.extend_due(due);
+        self.diagnostics.extend_due(due.iter().copied());
+        self.stale_hints.extend(due);
         self.settling.arm(ctx.dispatch());
     }
 }

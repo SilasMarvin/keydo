@@ -219,11 +219,15 @@ impl Document {
         let rope = &buffer_guard.rope;
         let doc = rope.slice(..);
 
-        let text_fmt = TextFormat::for_buffer(&buffer_guard, &config.editor, area.width, None);
+        let text_fmt =
+            TextFormat::for_buffer(&buffer_guard, &config.editor, area.width, Style::default());
         let view_pos = self.state.view_position;
         let lowered = self.frame_decorations(render_ctx, &buffer_guard, area.height);
         let mut annotations = TextAnnotations::default();
         annotations.add_line_annotation(lowered.reservation());
+        for (style, layer) in lowered.inline_layers() {
+            annotations.add_inline_annotations(layer, style);
+        }
         let cursor = self.cursor_char(doc);
 
         let mut visual_pos = visual_offset_from_anchor(
@@ -287,10 +291,18 @@ impl Document {
         let gutter_width =
             if area.width > 0 { gutter_frame.total_width().min(area.width) } else { 0 };
         let (_gutter_area, text_area) = split_gutter_area(area, gutter_width);
-        let text_fmt = TextFormat::for_buffer(&buffer_guard, &config.editor, text_area.width, None);
+        let text_fmt = TextFormat::for_buffer(
+            &buffer_guard,
+            &config.editor,
+            text_area.width,
+            Style::default(),
+        );
         let lowered = self.frame_decorations(render_ctx, &buffer_guard, text_area.height);
         let mut annotations = TextAnnotations::default();
         annotations.add_line_annotation(lowered.reservation());
+        for (style, layer) in lowered.inline_layers() {
+            annotations.add_inline_annotations(layer, style);
+        }
 
         self.state.last_area = Some(text_area);
         self.state.tab_size = config.editor.indent_width.max(1);
@@ -518,13 +530,11 @@ impl Document {
                 syntax_highlighter.advance();
             }
 
-            let grapheme_style = if let GraphemeSource::VirtualText { highlight } = grapheme.source
-            {
-                let mut style = text_renderer.text_style;
-                if let Some(highlight) = highlight {
-                    style = style.patch(theme.highlight(highlight));
+            let grapheme_style = if let GraphemeSource::VirtualText { style } = grapheme.source {
+                GraphemeStyle {
+                    syntax_style: text_renderer.text_style.patch(style),
+                    overlay_style: Style::default(),
                 }
-                GraphemeStyle { syntax_style: style, overlay_style: Style::default() }
             } else {
                 let selection = selection_style_cursor.style_for(grapheme.char_idx, doc);
                 let selection_overlay = match selection {

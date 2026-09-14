@@ -48,6 +48,7 @@ pub struct Capabilities {
     /// Fills in the edit for one chosen action.
     pub code_action_resolve: bool,
     pub signature_help: bool,
+    pub inlay_hint: bool,
     /// The characters that mean "a call is starting here", as the server names them.
     /// rust-analyzer's are `(`, `,` and `<`.
     pub signature_triggers: Vec<String>,
@@ -72,6 +73,7 @@ impl Default for Capabilities {
             code_action: false,
             code_action_resolve: false,
             signature_help: false,
+            inlay_hint: false,
             signature_triggers: Vec::new(),
             document_symbol: false,
             workspace_symbol: false,
@@ -117,6 +119,7 @@ impl Capabilities {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             signature_help: offered(capabilities, "signatureHelpProvider"),
+            inlay_hint: offered(capabilities, "inlayHintProvider"),
             signature_triggers: strings(capabilities, "signatureHelpProvider", "triggerCharacters"),
             document_symbol: offered(capabilities, "documentSymbolProvider"),
             workspace_symbol: offered(capabilities, "workspaceSymbolProvider"),
@@ -142,6 +145,7 @@ pub enum Feature {
     DocumentSymbol,
     WorkspaceSymbol,
     SignatureHelp,
+    InlayHint,
 }
 
 impl Feature {
@@ -156,6 +160,7 @@ impl Feature {
             Self::DocumentSymbol => capabilities.document_symbol,
             Self::WorkspaceSymbol => capabilities.workspace_symbol,
             Self::SignatureHelp => capabilities.signature_help,
+            Self::InlayHint => capabilities.inlay_hint,
         }
     }
 
@@ -170,6 +175,7 @@ impl Feature {
             Self::DocumentSymbol => "document symbols",
             Self::WorkspaceSymbol => "workspace symbols",
             Self::SignatureHelp => "signature help",
+            Self::InlayHint => "inlay hints",
         }
     }
 }
@@ -229,6 +235,10 @@ pub fn client(root: &std::path::Path, initialization_options: Option<Value>) -> 
                         "activeParameterSupport": true,
                     },
                 },
+                // Types and parameter names the file does not say. `resolveProvider` is not
+                // asked for: a hint is a few characters, and a round trip per hint to learn
+                // what it says would cost more than saying it.
+                "inlayHint": { "dynamicRegistration": false },
                 "definition": { "dynamicRegistration": false },
                 "references": { "dynamicRegistration": false },
                 "formatting": { "dynamicRegistration": false },

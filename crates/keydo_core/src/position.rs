@@ -449,6 +449,7 @@ pub fn char_idx_at_visual_block_offset(
 
 #[cfg(test)]
 mod test {
+    use ratatui::style::Style;
     use ropey::Rope;
 
     use super::*;
@@ -752,7 +753,7 @@ mod test {
                 1,
                 0,
                 &text_fmt,
-                TextAnnotations::default().add_inline_annotations(&annotations, None)
+                TextAnnotations::default().add_inline_annotations(&annotations, Style::default())
             ),
             (2, 1)
         );

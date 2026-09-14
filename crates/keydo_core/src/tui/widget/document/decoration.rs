@@ -34,6 +34,7 @@ use crate::syntax::Language;
 use crate::syntax::Syntax;
 use crate::theme::Theme;
 use crate::tui::widget::document::LinePos;
+use crate::tui::widget::document::text_annotation::InlineAnnotation;
 use crate::tui::widget::document::text_annotation::LineAnnotation;
 use crate::tui::widget::document::text_renderer::TextRenderer;
 
@@ -101,12 +102,26 @@ pub struct VirtualLines {
     pub priority: i32,
 }
 
+/// Text drawn *inside* a line, pushing the real text along to make room.
+///
+/// Unlike a highlight this changes where the document's own characters sit, which is why it
+/// goes through the formatter rather than the renderer: soft wrap, the cursor and every
+/// coordinate downstream have to agree about the width it takes.
+pub struct InlineText {
+    /// The char offset it is drawn before.
+    pub char_idx: usize,
+    pub text: String,
+    pub style: Style,
+    pub priority: i32,
+}
+
 /// Declarative, owned items emitted by a provider. One Vec per kind; the host lowers.
 #[derive(Default)]
 pub struct DecorationSink {
     pub line_highlights: Vec<LineHighlight>,
     pub range_highlights: Vec<RangeHighlight>,
     pub virtual_lines: Vec<VirtualLines>,
+    pub inline_texts: Vec<InlineText>,
 }
 
 impl DecorationSink {
@@ -118,6 +133,12 @@ impl DecorationSink {
     /// An inline style patched onto the text's own; a fg here erases syntax highlighting.
     pub fn range_highlight(&mut self, range: Range<usize>, style: Style, priority: i32) {
         self.range_highlights.push(RangeHighlight { range, style, priority });
+    }
+
+    /// Text drawn before `char_idx`, moving the document's own text out of the way — an inlay
+    /// hint, or anything else that belongs in the line without being in the file.
+    pub fn inline_text(&mut self, char_idx: usize, text: String, style: Style, priority: i32) {
+        self.inline_texts.push(InlineText { char_idx, text, style, priority });
     }
 
     /// Virtual lines drawn after `anchor_doc_line` (e.g. deleted text at a diff deletion).
@@ -188,6 +209,10 @@ pub struct LoweredDecorations {
     line_bg: HashMap<usize, Style>,
     /// Disjoint char ranges, sorted by start, each with its covering styles merged low→high.
     ranges: Vec<(Range<usize>, Style)>,
+    /// Inline virtual text, one layer per colour because that is the granularity the
+    /// formatter styles it at. Each layer is sorted by char offset, which is what
+    /// [`TextAnnotations`](super::text_annotation::TextAnnotations) requires of it.
+    inline: Vec<(Style, Vec<InlineAnnotation>)>,
 }
 
 impl LoweredDecorations {
@@ -208,6 +233,7 @@ impl LoweredDecorations {
             }
             stacked.entry(vls.anchor_doc_line).or_default().push((vls.priority, vls.lines));
         }
+        let inline = Self::lower_inline(sink.inline_texts);
         let mut virt: Vec<VirtBlock> = stacked
             .into_iter()
             .map(|(anchor, mut blocks)| {
@@ -234,7 +260,7 @@ impl LoweredDecorations {
                 .or_insert(h.style);
         }
 
-        Self { virt, line_bg, ranges: flatten_ranges(sink.range_highlights) }
+        Self { virt, line_bg, ranges: flatten_ranges(sink.range_highlights), inline }
     }
 
     /// The priority-merged background style for `doc_line`, if any provider highlighted it.
@@ -245,6 +271,32 @@ impl LoweredDecorations {
     /// Walks this frame's inline range styles in render order.
     pub fn range_styles(&self) -> RangeStyleCursor<'_> {
         RangeStyleCursor { segments: &self.ranges, idx: 0 }
+    }
+
+    /// Groups inline text by colour, because the formatter styles a whole layer at once.
+    ///
+    /// Several hints fit at one offset, unlike a virtual line. Within a colour they are drawn
+    /// highest priority first; across colours the formatter takes the layers in the order they
+    /// were created, so priority orders a layer rather than the offset.
+    fn lower_inline(mut texts: Vec<InlineText>) -> Vec<(Style, Vec<InlineAnnotation>)> {
+        texts.sort_by(|a, b| a.char_idx.cmp(&b.char_idx).then(b.priority.cmp(&a.priority)));
+        // One layer per distinct style: the annotations in a layer share it, and the formatter
+        // hands it back with the grapheme.
+        let mut layers: Vec<(Style, Vec<InlineAnnotation>)> = Vec::new();
+        for text in texts {
+            let annotation = InlineAnnotation::new(text.char_idx, text.text);
+            match layers.iter_mut().find(|(style, _)| *style == text.style) {
+                Some((_, layer)) => layer.push(annotation),
+                None => layers.push((text.style, vec![annotation])),
+            }
+        }
+        // Sorting the whole set first means each layer is already in order.
+        layers
+    }
+
+    /// This frame's inline text, one layer per colour, for the formatter to make room for.
+    pub fn inline_layers(&self) -> impl Iterator<Item = (Style, &[InlineAnnotation])> {
+        self.inline.iter().map(|(style, layer)| (*style, layer.as_slice()))
     }
 
     /// A [`LineAnnotation`] reserving the rows this frame's virtual lines need, borrowing
@@ -410,8 +462,70 @@ mod tests {
                 })
                 .collect();
             virt.sort_unstable_by_key(|block| block.anchor_doc_line);
-            Self { virt, line_bg: HashMap::new(), ranges: Vec::new() }
+            Self { virt, line_bg: HashMap::new(), ranges: Vec::new(), inline: Vec::new() }
         }
+    }
+
+    /// Inline text is what an inlay hint is made of: the document's own characters move over
+    /// to make room, which is the difference between this and a highlight.
+    #[test]
+    fn inline_text_is_lowered_into_an_annotation_layer() {
+        let mut sink = DecorationSink::default();
+        sink.inline_text(4, ": i32".into(), Style::default().fg(Color::Rgb(9, 9, 9)), 0);
+
+        let layers = LoweredDecorations::lower_inline(sink.inline_texts);
+
+        assert_eq!(layers.len(), 1, "one colour, one layer");
+        assert_eq!(layers[0].1.len(), 1);
+        assert_eq!(layers[0].1[0].char_idx, 4);
+        assert_eq!(&*layers[0].1[0].text, ": i32");
+        assert_eq!(layers[0].0.fg, Some(Color::Rgb(9, 9, 9)));
+    }
+
+    /// The formatter styles a whole layer at once, so two colours are two layers.
+    #[test]
+    fn two_colours_become_two_layers() {
+        let mut sink = DecorationSink::default();
+        sink.inline_text(1, "a".into(), Style::default().fg(Color::Rgb(1, 1, 1)), 0);
+        sink.inline_text(2, "b".into(), Style::default().fg(Color::Rgb(2, 2, 2)), 0);
+        sink.inline_text(3, "c".into(), Style::default().fg(Color::Rgb(1, 1, 1)), 0);
+
+        let layers = LoweredDecorations::lower_inline(sink.inline_texts);
+
+        assert_eq!(layers.len(), 2);
+        assert_eq!(layers[0].1.len(), 2, "both of the first colour, in one layer");
+    }
+
+    /// `TextAnnotations` requires each layer sorted by offset, and a provider emitting in any
+    /// order is a provider, not a bug.
+    #[test]
+    fn a_layer_comes_out_in_document_order() {
+        let mut sink = DecorationSink::default();
+        let colour = Style::default().fg(Color::Rgb(1, 1, 1));
+        for char_idx in [9, 2, 5] {
+            sink.inline_text(char_idx, "x".into(), colour, 0);
+        }
+
+        let layers = LoweredDecorations::lower_inline(sink.inline_texts);
+
+        let offsets: Vec<usize> = layers[0].1.iter().map(|a| a.char_idx).collect();
+        assert_eq!(offsets, [2, 5, 9]);
+    }
+
+    /// Named colours, backgrounds and modifiers all survive: the layer carries a whole
+    /// `Style`, which is what `ui.virtual` in three of the four shipped themes needs.
+    #[test]
+    fn a_named_colour_and_its_modifiers_reach_the_layer() {
+        let styled = Style::default().fg(Color::Gray).add_modifier(Modifier::ITALIC);
+        let mut sink = DecorationSink::default();
+        sink.inline_text(0, "x".into(), styled, 0);
+        sink.inline_text(1, "y".into(), Style::default(), 0);
+
+        let layers = LoweredDecorations::lower_inline(sink.inline_texts);
+
+        assert_eq!(layers.len(), 2, "two styles are two layers");
+        assert_eq!(layers[0].0, styled);
+        assert_eq!(layers[1].0, Style::default());
     }
 
     fn text_format(soft_wrap: bool) -> TextFormat {
@@ -421,7 +535,7 @@ mod tests {
             max_wrap: 3,
             max_indent_retain: 4,
             wrap_indicator: ".".into(),
-            wrap_indicator_highlight: None,
+            wrap_indicator_style: Style::default(),
             viewport_width: 17,
             soft_wrap_at_text_width: false,
         }

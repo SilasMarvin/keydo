@@ -701,6 +701,7 @@ mod tests {
             "codeAction",
             "documentSymbol",
             "signatureHelp",
+            "inlayHint",
         ] {
             assert!(
                 text_document[feature].is_object(),

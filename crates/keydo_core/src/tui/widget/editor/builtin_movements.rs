@@ -8,6 +8,7 @@
 //! [`crate::movement`], plus `align_*`/`scroll_*` for operations that move
 //! the viewport instead of the cursor.
 
+use ratatui::style::Style;
 use ropey::RopeSlice;
 use smallvec::SmallVec;
 
@@ -73,7 +74,7 @@ impl Editor {
         let Some(area) = self.document.state.last_area else { return };
         let buffer_guard = self.document.buffer.read();
         let slice = buffer_guard.rope.slice(..);
-        let text_fmt = TextFormat::for_buffer(&buffer_guard, config, area.width, None);
+        let text_fmt = TextFormat::for_buffer(&buffer_guard, config, area.width, Style::default());
         let mut annotations = TextAnnotations::default();
         let selection = self.document.selection().clone().transform(|range| {
             motion(slice, range, dir, count as usize, behaviour, &text_fmt, &mut annotations)
@@ -283,7 +284,7 @@ impl Editor {
 
         let buffer_guard = self.document.buffer.read();
         let slice = buffer_guard.rope.slice(..);
-        let text_fmt = TextFormat::for_buffer(&buffer_guard, config, area.width, None);
+        let text_fmt = TextFormat::for_buffer(&buffer_guard, config, area.width, Style::default());
         let annotations = TextAnnotations::default();
 
         // Like helix, Center and Bottom align against the last viewport row
@@ -332,7 +333,7 @@ impl Editor {
     pub fn align_view_middle(&mut self, config: &EditorConfig) {
         let Some(area) = self.document.state.last_area else { return };
         let buffer_guard = self.document.buffer.read();
-        let text_fmt = TextFormat::for_buffer(&buffer_guard, config, area.width, None);
+        let text_fmt = TextFormat::for_buffer(&buffer_guard, config, area.width, Style::default());
         if text_fmt.soft_wrap {
             return;
         }
@@ -369,7 +370,7 @@ impl Editor {
 
         let buffer_guard = self.document.buffer.read();
         let slice = buffer_guard.rope.slice(..);
-        let text_fmt = TextFormat::for_buffer(&buffer_guard, config, area.width, None);
+        let text_fmt = TextFormat::for_buffer(&buffer_guard, config, area.width, Style::default());
         let annotations = TextAnnotations::default();
         let view_pos = self.document.state.view_position;
 

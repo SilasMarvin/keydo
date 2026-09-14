@@ -532,6 +532,7 @@ impl LspPlugin {
                 );
             }
             self.diagnostics.due(buffer_id);
+            self.stale_hints.insert(buffer_id);
         }
         self.settling.arm(dispatch);
     }
