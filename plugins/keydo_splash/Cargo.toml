@@ -2,6 +2,7 @@
 name = "keydo_splash"
 edition = "2024"
 version = "0.0.1"
+license = "MPL-2.0"
 
 [dependencies]
 keydo_core = { path = "../../crates/keydo_core" }

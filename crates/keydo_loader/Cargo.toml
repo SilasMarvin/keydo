@@ -2,6 +2,7 @@
 name = "keydo_loader"
 edition.workspace = true
 version.workspace = true
+license.workspace = true
 
 [dependencies]
 keydo_stdx = { path = "../keydo_stdx" }

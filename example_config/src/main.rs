@@ -19,6 +19,7 @@ use keydo_core::keymap::LayerId;
 use keydo_core::mode::Mode;
 use keydo_core::multiplexer::CommandTemplate;
 use keydo_core::multiplexer::MultiplexerConfig;
+use keydo_core::multiplexer::MultiplexerResult;
 use keydo_core::plugin::deps::anyhow::Context;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Line;
@@ -57,27 +58,13 @@ async fn main() -> Result<(), Error> {
 
 fn build_editor() -> Result<Keydo, Error> {
     //////////////////////////////////////////////////////////
-    // Multiplexer Configuration
-    //////////////////////////////////////////////////////////
-    const ZELLIJ_FLOAT_ARGS: &[&str] = &[
-        "run", "-f", "-c", "--width", "90%", "--height", "90%", "--x", "5%", "--y", "5%", "--name",
-        "keydo", "--", "bash", "-c", "{script}",
-    ];
-    const ZELLIJ_NEW_WINDOW_ARGS: &[&str] =
-        &["run", "-c", "--name", "keydo", "--", "bash", "-c", "{script}"];
-    let zellij_multiplexer = MultiplexerConfig::new(
-        CommandTemplate { program: "zellij", args: ZELLIJ_FLOAT_ARGS },
-        CommandTemplate { program: "zellij", args: ZELLIJ_NEW_WINDOW_ARGS },
-    )?;
-
-    //////////////////////////////////////////////////////////
     // Global Config
     //////////////////////////////////////////////////////////
     let config = GlobalConfig {
         editor_movement: Arc::new(HelixMovementFactory),
         editor: EditorConfig::default(),
         leader: KeySequence::char(' '),
-        multiplexer: zellij_multiplexer,
+        multiplexer: detect_multiplexer()?,
         theme: ThemeConfig::default(),
     };
 
@@ -240,6 +227,43 @@ fn build_editor() -> Result<Keydo, Error> {
     // override.
 
     builder.build()
+}
+
+//////////////////////////////////////////////////////////
+// Multiplexer detection
+//////////////////////////////////////////////////////////
+
+const ZELLIJ_FLOAT: CommandTemplate = CommandTemplate {
+    program: "zellij",
+    args: &[
+        "run", "-f", "-c", "--width", "90%", "--height", "90%", "--x", "5%", "--y", "5%", "--name",
+        "keydo", "--", "bash", "-c", "{script}",
+    ],
+};
+const ZELLIJ_NEW_PANE: CommandTemplate = CommandTemplate {
+    program: "zellij",
+    args: &["run", "-c", "--name", "keydo", "--", "bash", "-c", "{script}"],
+};
+const TMUX_FLOAT: CommandTemplate = CommandTemplate {
+    program: "tmux",
+    args: &["display-popup", "-E", "-w", "90%", "-h", "90%", "bash -c {script_sh}"],
+};
+const TMUX_NEW_PANE: CommandTemplate =
+    CommandTemplate { program: "tmux", args: &["split-window", "bash -c {script_sh}"] };
+
+/// Picks pane templates for the multiplexer the server was started in.
+///
+/// This runs once at server startup, so every client of this server uses the multiplexer of the
+/// `kdc` that started it. Nested multiplexers and no multiplexer both fall back to zellij; outside
+/// a multiplexer, launching panes fails.
+fn detect_multiplexer() -> MultiplexerResult<MultiplexerConfig> {
+    let in_zellij = std::env::var_os("ZELLIJ").is_some();
+    let in_tmux = std::env::var_os("TMUX").is_some();
+    if in_tmux && !in_zellij {
+        MultiplexerConfig::new(TMUX_FLOAT, TMUX_NEW_PANE)
+    } else {
+        MultiplexerConfig::new(ZELLIJ_FLOAT, ZELLIJ_NEW_PANE)
+    }
 }
 
 //////////////////////////////////////////////////////////

@@ -2,6 +2,7 @@
 name = "keydo_stdx"
 edition.workspace = true
 version.workspace = true
+license.workspace = true
 
 [dependencies]
 snafu.workspace = true

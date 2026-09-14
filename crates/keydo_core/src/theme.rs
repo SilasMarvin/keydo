@@ -22,18 +22,18 @@ use tracing::warn;
 use crate::config::GlobalConfig;
 use crate::syntax::Highlight;
 
-pub static DEFAULT_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
-    let bytes = include_bytes!("../../../runtime/themes/default.toml");
-    toml::from_str(str::from_utf8(bytes).unwrap()).expect("Failed to parse base default theme")
-});
-
 pub static BASE16_DEFAULT_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
     let bytes = include_bytes!("../../../runtime/themes/base16.toml");
     toml::from_str(str::from_utf8(bytes).unwrap()).expect("Failed to parse base 16 default theme")
 });
 
-pub static DEFAULT_THEME: LazyLock<Theme> =
-    LazyLock::new(|| Theme { name: "default".into(), ..Theme::from(DEFAULT_THEME_DATA.clone()) });
+/// The theme a fresh config uses. Embedded so it loads before runtime assets are installed.
+pub const NOCTIS_BORDO: &str = "noctis_bordo";
+
+pub static NOCTIS_BORDO_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
+    let bytes = include_bytes!("../../../runtime/themes/noctis_bordo.toml");
+    toml::from_str(str::from_utf8(bytes).unwrap()).expect("Failed to parse noctis_bordo theme")
+});
 
 pub static BASE16_DEFAULT_THEME: LazyLock<Theme> = LazyLock::new(|| Theme {
     name: "base16_default".into(),
@@ -98,9 +98,6 @@ impl Loader {
 
     /// Loads a theme searching directories in priority order, returning any warnings
     pub fn load_with_warnings(&self, name: &str) -> ThemeResult<(Theme, Vec<String>)> {
-        if name == "default" {
-            return Ok((self.default(), Vec::new()));
-        }
         if name == "base16" {
             return Ok((self.base16_default(), Vec::new()));
         }
@@ -122,9 +119,14 @@ impl Loader {
     /// However, it is not recommended that users do this as it will make tracing
     /// errors more difficult.
     fn load_theme(&self, name: &str, visited_paths: &mut HashSet<PathBuf>) -> ThemeResult<Value> {
-        let path = self.path(name, visited_paths)?;
-
-        let theme_toml = self.load_toml(path)?;
+        // A theme file on disk overrides the embedded copy of the shipped default.
+        let theme_toml = match self.path(name, visited_paths) {
+            Ok(path) => self.load_toml(path)?,
+            Err(ThemeError::ThemeNotFound { .. }) if name == NOCTIS_BORDO => {
+                NOCTIS_BORDO_THEME_DATA.clone()
+            }
+            Err(err) => return Err(err),
+        };
 
         let inherits = theme_toml.get("inherits");
 
@@ -136,7 +138,6 @@ impl Loader {
 
             let parent_theme_toml = match parent_theme_name {
                 // load default themes's toml from const.
-                "default" => DEFAULT_THEME_DATA.clone(),
                 "base16_default" => BASE16_DEFAULT_THEME_DATA.clone(),
                 _ => self.load_theme(parent_theme_name, visited_paths)?,
             };
@@ -227,15 +228,6 @@ impl Loader {
                     ThemeError::ThemeNotFound { name: name.to_string() }
                 }
             })
-    }
-
-    pub fn default_theme(&self, true_color: bool) -> Theme {
-        if true_color { self.default() } else { self.base16_default() }
-    }
-
-    /// Returns the default theme
-    pub fn default(&self) -> Theme {
-        DEFAULT_THEME.clone()
     }
 
     /// Returns the alternative 16-color default theme
@@ -729,5 +721,23 @@ mod tests {
     fn out_of_bounds() {
         let highlight = Highlight::new(Theme::rgb_highlight(0, 0, 0).get() - 1);
         Theme::default().highlight(highlight);
+    }
+
+    #[test]
+    fn noctis_bordo_loads_without_theme_dirs() {
+        let (theme, warnings) = Loader::new(&[]).load_with_warnings(NOCTIS_BORDO).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(theme.name(), NOCTIS_BORDO);
+        assert_eq!(theme.get("ui.text").fg, Some(Color::Rgb(0xcb, 0xbe, 0xc2)));
+    }
+
+    #[test]
+    fn shipped_noctis_themes_parse_cleanly() {
+        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../runtime/themes"));
+        let loader = Loader::new(&[dir]);
+        for name in [NOCTIS_BORDO, "noctis_lux"] {
+            let (_, warnings) = loader.load_with_warnings(name).unwrap();
+            assert!(warnings.is_empty(), "{name}: {warnings:?}");
+        }
     }
 }

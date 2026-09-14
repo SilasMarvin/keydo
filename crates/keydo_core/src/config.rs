@@ -104,6 +104,6 @@ impl ThemeConfig {
 
 impl Default for ThemeConfig {
     fn default() -> Self {
-        Self { name: "default".to_string() }
+        Self { name: crate::theme::NOCTIS_BORDO.to_string() }
     }
 }

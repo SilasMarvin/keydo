@@ -2,6 +2,7 @@
 name = "keydo_server_common"
 edition.workspace = true
 version.workspace = true
+license.workspace = true
 
 [dependencies]
 keydo_core = { path = "../keydo_core" }

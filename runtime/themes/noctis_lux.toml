@@ -1,0 +1,136 @@
+# Noctis Lux, ported from https://github.com/liviuschera/noctis
+# Author: Liviu Schera
+# License: MIT (see licenses/noctis.license)
+#
+# Syntax colors follow the upstream `lux` palette in src/colors.mjs and the scope groups in
+# src/syntax.mjs. Translucent VS Code colors are pre-blended over the editor background.
+
+"ui.background" = { fg = "fg", bg = "bg" }
+"ui.text" = "fg"
+"ui.text.focus" = { fg = "fg-bright", modifiers = ["bold"] }
+"ui.text.muted" = "comment"
+"ui.text.success" = "string"
+"ui.text.error" = "error"
+
+"ui.linenr" = "linenr"
+"ui.linenr.selected" = "linenr-active"
+
+"ui.selection" = { bg = "selection" }
+"ui.selection.primary" = { bg = "selection-primary" }
+"ui.cursor.secondary" = { fg = "bg", bg = "linenr-active" }
+"ui.cursorline.primary" = { bg = "bg-line" }
+
+"ui.virtual.whitespace" = "whitespace"
+"ui.virtual.indent-guide" = "indent-guide"
+
+"ui.splash.header" = { fg = "keyword", modifiers = ["bold"] }
+"ui.splash.positive" = { fg = "string", modifiers = ["bold"] }
+
+"ui.statusline" = { fg = "statusline-fg", bg = "bg-dark" }
+"ui.statusline.mode" = { fg = "bg", bg = "keyword", modifiers = ["bold"] }
+"ui.statusline.mode.insert" = { fg = "bg", bg = "string", modifiers = ["bold"] }
+"ui.statusline.mode.select" = { fg = "bg", bg = "misc", modifiers = ["bold"] }
+
+"ui.notification" = { fg = "fg-bright", modifiers = ["bold"] }
+"ui.notification.text" = "fg-bright"
+"ui.notification.info" = { fg = "info", modifiers = ["bold"] }
+"ui.notification.warning" = { fg = "warning", modifiers = ["bold"] }
+"ui.notification.error" = { fg = "error", modifiers = ["bold"] }
+
+"error" = "error"
+"warning" = "warning"
+"info" = "info"
+"hint" = "hint"
+"diagnostic.error" = { underline = "error", modifiers = ["underlined"] }
+"diagnostic.warning" = { underline = "warning", modifiers = ["underlined"] }
+"diagnostic.info" = { underline = "info", modifiers = ["underlined"] }
+"diagnostic.hint" = { underline = "hint", modifiers = ["underlined"] }
+
+# Git: the gutter signs read fg, line highlights read bg.
+"diff.plus" = { fg = "git-add", bg = "diff-add-bg" }
+"diff.delta" = { fg = "git-change", bg = "diff-change-bg" }
+"diff.minus" = { fg = "git-delete", bg = "diff-delete-bg" }
+
+"attribute" = "annotation"
+"comment" = { fg = "comment", modifiers = ["italic"] }
+"constant" = "constant"
+"constant.builtin" = "number"
+"constant.character" = "string"
+"constant.character.escape" = "fg"
+"constant.numeric" = "number"
+"number" = "number"
+"constructor" = "support"
+"function" = "function"
+"function.builtin" = "support"
+"keyword" = { fg = "keyword", modifiers = ["bold"] }
+"keyword.storage.modifier" = { fg = "keyword", modifiers = ["italic"] }
+"label" = { fg = "tag", modifiers = ["italic"] }
+"module" = "variable"
+"namespace" = "variable"
+"operator" = { fg = "keyword", modifiers = ["bold"] }
+"property" = "function"
+"punctuation" = "fg"
+"special" = "misc"
+"string" = "string"
+"string.escape" = "fg"
+"string.regexp" = "string-interpolated"
+"tag" = "tag"
+"type" = "support"
+"type.builtin" = "annotation"
+"type.parameter" = "annotation"
+"variable" = "variable"
+"variable.builtin" = { fg = "tag", modifiers = ["italic"] }
+
+"markup.heading" = { fg = "support", modifiers = ["bold"] }
+"markup.heading.marker" = "comment"
+"markup.bold" = { modifiers = ["bold"] }
+"markup.italic" = { modifiers = ["italic"] }
+"markup.strikethrough" = { modifiers = ["crossed_out"] }
+"markup.quote" = { fg = "constant", modifiers = ["italic"] }
+"markup.list" = "fg"
+"markup.list.checked" = { fg = "string", modifiers = ["bold"] }
+"markup.list.unchecked" = { fg = "constant", modifiers = ["bold"] }
+"markup.raw" = "string-interpolated"
+"markup.link.text" = "function"
+"markup.link.label" = "misc"
+"markup.link.url" = { fg = "function", modifiers = ["underlined"] }
+
+[palette]
+bg = "#fef8ec"
+bg-dark = "#f0e9d6"
+bg-line = "#daeeee"
+fg = "#005661"
+fg-bright = "#004d57"
+
+comment = "#8ca6a6"
+keyword = "#ff5792"
+variable = "#fa8900"
+annotation = "#b3694d"
+constant = "#a88c00"
+tag = "#e64100"
+string = "#00b368"
+string-interpolated = "#009456"
+number = "#5842ff"
+function = "#0095a8"
+support = "#00bdd6"
+misc = "#0094f0"
+
+linenr = "#a0abac"
+linenr-active = "#0099ad"
+statusline-fg = "#0099ad"
+selection = "#d8eeec"
+selection-primary = "#b1dad8"
+whitespace = "#ded3cf"
+indent-guide = "#e1d7d2"
+
+error = "#ff4000"
+warning = "#e69533"
+info = "#0099ad"
+hint = "#58cc6d"
+
+git-add = "#009456"
+git-change = "#e9a149"
+git-delete = "#ff4000"
+diff-add-bg = "#d8eed8"
+diff-change-bg = "#fbebd4"
+diff-delete-bg = "#fedcc9"
