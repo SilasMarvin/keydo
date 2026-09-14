@@ -16,8 +16,15 @@ they can do and not asked for what they never offered, are asked for diagnostics
 waiting to be pushed when they serve them, and are wound down with `shutdown`/`exit` when their
 last document closes.
 
-Core gained: `ClosedBuffer`, an idle signal, inline range highlights in `DecorationSink`, and
-a dispatch that does not address a window for events that are not about one.
+Rename works across the workspace: a centred floating prompt takes the new name, and the
+`WorkspaceEdit` that comes back is applied in order — through the editor showing a file when
+one has it open, so the change is undoable, and on disk when nothing does. Renaming a module
+renames its file, and a buffer whose file moved is pointed at the new path.
+
+Core gained: `ClosedBuffer`, an idle signal, inline range highlights in `DecorationSink`, a
+dispatch that does not address a window for events that are not about one, a repaint that is
+not an event, a keymap checked when the editor is assembled rather than when it starts, and
+plugins that say what they cannot work without.
 
 ## Not built
 
@@ -26,14 +33,14 @@ a dispatch that does not address a window for events that are not about one.
 | Feature | Also needs |
 |---|---|
 | find references | a picker to show more than one result |
-| rename | workspace edits, including files that are not open |
-| code actions | workspace edits, a picker |
+| code actions | a picker; the workspace edits they produce are done |
 | completion | a popup, filtering, and requests on every keystroke rather than on idle |
 | inlay hints | inline virtual *text* with reflow (below) |
 | signature help | a popup |
 
-Rename and code actions share the missing piece: applying a `WorkspaceEdit` across files, some
-of which are not open. Formatting already does the single-file half of it.
+Three of these want the same thing first: somewhere to show a list of places in the code and
+jump to the chosen one. Find references needs it, code actions need it, and goto already needs
+it for the definitions it currently throws away.
 
 ### Inline virtual text with reflow
 
@@ -76,12 +83,18 @@ to want typed config out of `languages.toml` is the reason to build it.
   this plugin: two views of one file should share a buffer, which is a core question.
 - **A server that fails to start is retried on the next buffer open**, with no backoff and no
   memory of having failed.
+- **Goto, hover and formatting do not retry a server that says "not now".** The diagnostics
+  pull re-asks on `ContentModified` and `ServerCancelled`; these three report the refusal as an
+  error instead, which reads as the feature being broken while the server is merely busy.
+- **A rename does not check that the buffers it edits have not moved on.** Formatting refuses
+  edits whose base epoch is stale; rename only refuses edits that no longer fit. The window is
+  small — an answer arrives in milliseconds — but it is not nothing.
 
 ## Sequence
 
-1. Workspace edits, then rename on top of them. The most-missed feature, and it unlocks code
-   actions.
-2. A results picker, then find references.
+1. A results picker, then find references. It is the next thing because three features are
+   waiting on it and one already-shipped one is worse without it.
+2. Code actions, which are a picker away now that workspace edits are done.
 3. Incremental sync, honouring `Capabilities::sync`.
 4. Completion — the largest piece by a distance, and the one most worth getting right rather
    than getting soon.
