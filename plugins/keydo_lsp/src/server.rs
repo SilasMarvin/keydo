@@ -859,10 +859,16 @@ impl Session {
                     // Without `codeActionLiteralSupport` a server may only answer with
                     // `Command`s, which need `workspace/executeCommand` to run. Saying we
                     // read the literal form is what gets actions that carry their own edits.
-                    // `resolveSupport` is deliberately absent: it is how a client asks for
-                    // actions without edits, to be filled in on demand, and this one would
-                    // rather the server compute them up front than manage a second round trip
-                    // for an answer the user is already looking at.
+                    // `resolveSupport` asks for the list without its edits, each filled in
+                    // when one is chosen. A list is many actions and a choice is one, so the
+                    // alternative is asking the server to build every edit to throw all but
+                    // one away. `dataSupport` is what makes it work: the server's `data` is
+                    // how it recognises the action being asked about, and it is handed back
+                    // untouched.
+                    //
+                    // `disabledSupport` is deliberately absent. It says the client can show
+                    // an action it cannot take along with the reason; this one drops those, so
+                    // saying nothing is what stops the server sending them at all.
                     "codeAction": {
                         "dynamicRegistration": false,
                         "codeActionLiteralSupport": {
@@ -879,6 +885,8 @@ impl Session {
                                 ],
                             },
                         },
+                        "dataSupport": true,
+                        "resolveSupport": { "properties": ["edit"] },
                     },
                     "definition": { "dynamicRegistration": false },
                     "references": { "dynamicRegistration": false },

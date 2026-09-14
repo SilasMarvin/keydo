@@ -114,6 +114,13 @@ struct Tracked {
     servers: Vec<Attached>,
 }
 
+/// A code action answer waiting for someone to choose from it.
+struct ParkedActions {
+    /// The server that offered these: the one that offered is the one that can resolve.
+    attached: Attached,
+    offered: Vec<code_action::Offered>,
+}
+
 /// One server this buffer was opened against. The root is kept because it is half the key a
 /// notice is addressed by, and it is derived from the file rather than the editor's own root.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -157,9 +164,9 @@ pub struct LspPlugin {
     /// answer would be a pane with nothing in it.
     references: HashMap<u64, Vec<goto::Target>>,
     /// The same, for code actions — but held past the picker opening rather than claimed by
-    /// it. A row names the edit it would make instead of carrying it, so the edits have to
-    /// still be here when one is chosen.
-    code_actions: HashMap<u64, Vec<code_action::Offered>>,
+    /// it. A row names the action it would take instead of carrying it, so the offers have to
+    /// still be here when one is chosen, along with the server that can fill in its edit.
+    code_actions: HashMap<u64, ParkedActions>,
     next_batch: u64,
     /// Each window's hover panel, so an answer can be put in the one that asked.
     hover_panels: HashMap<WindowId, RenderHandle<HoverPanel>>,
@@ -915,38 +922,40 @@ impl LspPlugin {
                 self.servers.cancel(&attached.name, &attached.root, previous);
             }
             let dispatch = dispatch.clone();
+            let server = attached.name.clone();
+            let root = attached.root.clone();
             let params = serde_json::json!({
                 "textDocument": { "uri": uri },
                 "range": range,
                 "context": { "diagnostics": context },
             });
-            let id = self.servers.request(
-                &attached.name,
-                &attached.root,
-                "textDocument/codeAction",
-                params,
-                Box::new(move |answer| match answer {
-                    Ok(result) => {
-                        let offered = code_action::offered_from(&result);
-                        if offered.is_empty() {
-                            dispatch.dispatch_event::<UserNotification>(Notification::error(
-                                "No code actions here",
-                            ));
-                        } else {
-                            dispatch.dispatch_event::<CodeActionsResolved>(ResolvedCodeActions {
-                                window_id,
-                                offered,
-                            });
+            let id =
+                self.servers.request(
+                    &attached.name,
+                    &attached.root,
+                    "textDocument/codeAction",
+                    params,
+                    Box::new(move |answer| match answer {
+                        Ok(result) => {
+                            let offered = code_action::offered_from(&result);
+                            if offered.is_empty() {
+                                dispatch.dispatch_event::<UserNotification>(Notification::error(
+                                    "No code actions here",
+                                ));
+                            } else {
+                                dispatch.dispatch_event::<CodeActionsResolved>(
+                                    ResolvedCodeActions { window_id, server, root, offered },
+                                );
+                            }
                         }
-                    }
-                    Err(RequestFailed::Cancelled) => {}
-                    Err(err) => {
-                        dispatch.dispatch_event::<UserNotification>(Notification::error(
-                            err.to_string(),
-                        ));
-                    }
-                }),
-            );
+                        Err(RequestFailed::Cancelled) => {}
+                        Err(err) => {
+                            dispatch.dispatch_event::<UserNotification>(Notification::error(
+                                err.to_string(),
+                            ));
+                        }
+                    }),
+                );
             let Some(id) = id else { continue };
             self.in_flight_code_actions.insert(attached, id);
             asked = true;
@@ -969,7 +978,13 @@ impl LspPlugin {
         self.in_flight_code_actions.clear();
         self.next_batch += 1;
         let batch = self.next_batch;
-        self.code_actions.insert(batch, resolved.offered.clone());
+        self.code_actions.insert(
+            batch,
+            ParkedActions {
+                attached: Attached { name: resolved.server.clone(), root: resolved.root.clone() },
+                offered: resolved.offered.clone(),
+            },
+        );
         while self.code_actions.len() > references::UNCLAIMED_LIMIT {
             let Some(oldest) = self.code_actions.keys().min().copied() else { break };
             self.code_actions.remove(&oldest);
@@ -1002,10 +1017,10 @@ impl LspPlugin {
         payload: &keydo_core::action::ParsedActionParams<code_action::BatchArgs>,
         ctx: &mut dyn ExecutionContext,
     ) -> keydo_core::action::PluginActionResult {
-        let Some(offered) = self.code_actions.get(&payload.params.batch) else {
+        let Some(parked) = self.code_actions.get(&payload.params.batch) else {
             return Ok(keydo_core::action::PluginActionOutcome::Done);
         };
-        let titles = offered.iter().map(|offered| offered.title.clone()).collect();
+        let titles = parked.offered.iter().map(|offered| offered.title.clone()).collect();
         code_action::mount(ctx, payload.params.batch, titles);
         Ok(keydo_core::action::PluginActionOutcome::Done)
     }
@@ -1018,15 +1033,59 @@ impl LspPlugin {
     ) -> keydo_core::action::PluginActionResult {
         // Taken, not read: the question has been answered, and the other offers were answers
         // to the same one.
-        let Some(mut offered) = self.code_actions.remove(&payload.params.batch) else {
+        let Some(mut parked) = self.code_actions.remove(&payload.params.batch) else {
             return Ok(keydo_core::action::PluginActionOutcome::Done);
         };
-        if payload.params.index >= offered.len() {
+        if payload.params.index >= parked.offered.len() {
             return Ok(keydo_core::action::PluginActionOutcome::Done);
         }
-        let chosen = offered.swap_remove(payload.params.index);
+        let chosen = parked.offered.swap_remove(payload.params.index);
         tracing::info!("applying code action: {}", chosen.title);
-        self.apply_workspace_edit(&chosen.edit, ctx)?;
+        // The list was asked for without its edits, so most arrive here with nothing to apply
+        // and the server is asked for this one — and only this one.
+        let Some(edit) = chosen.edit else {
+            return self.resolve_code_action(&parked.attached, chosen, ctx);
+        };
+        self.apply_workspace_edit(&edit, ctx)?;
+        Ok(keydo_core::action::PluginActionOutcome::Done)
+    }
+
+    /// Asks the server to fill in the edit for the action that was chosen, and applies it when
+    /// it comes back.
+    fn resolve_code_action(
+        &mut self,
+        attached: &Attached,
+        chosen: code_action::Offered,
+        ctx: &mut dyn ExecutionContext,
+    ) -> keydo_core::action::PluginActionResult {
+        let dispatch = ctx.dispatch().clone();
+        let title = chosen.title.clone();
+        self.servers.request(
+            &attached.name,
+            &attached.root,
+            "codeAction/resolve",
+            chosen.resolve_request(),
+            Box::new(move |answer| match answer {
+                Ok(result) => match code_action::resolved_edit(&result) {
+                    Some(edit) => {
+                        dispatch.dispatch_event::<code_action::CodeActionResolved>(edit);
+                    }
+                    // Resolved to nothing this client can do — an action whose work is a
+                    // command to run. Said out loud rather than silently doing nothing, since
+                    // the user pressed a key and is waiting for something to happen.
+                    None => {
+                        dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
+                            "{title} cannot be applied here"
+                        )));
+                    }
+                },
+                Err(RequestFailed::Cancelled) => {}
+                Err(err) => {
+                    dispatch
+                        .dispatch_event::<UserNotification>(Notification::error(err.to_string()));
+                }
+            }),
+        );
         Ok(keydo_core::action::PluginActionOutcome::Done)
     }
 
@@ -1547,6 +1606,8 @@ impl Plugin for LspPlugin {
         registrar.on::<DefinitionResolved>().call(Self::on_definition_resolved);
         registrar.on::<ReferencesResolved>().call(Self::on_references_resolved);
         registrar.on::<CodeActionsResolved>().call(Self::on_code_actions_resolved);
+        // The edit that comes back from resolving is applied the same way a rename's is.
+        registrar.on::<code_action::CodeActionResolved>().call(Self::apply_workspace_edit);
         registrar.on::<HoverResolved>().call(Self::on_hover_resolved);
         registrar.on::<FormattingResolved>().call(Self::on_formatting_resolved);
         registrar.on::<DiagnosticsReported>().call(Self::on_diagnostics_reported);

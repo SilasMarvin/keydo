@@ -6,14 +6,18 @@
 //! carries only the titles and the edits stay parked on the plugin. What crosses to the
 //! floating window is a batch number and an index, and what comes back is the same pair.
 //!
-//! Actions arrive with their edits already computed. A server may instead send an action with
-//! no `edit` and expect `codeAction/resolve`, or send a `Command` to run through
-//! `workspace/executeCommand`; both are how a server avoids computing edits nobody asked for,
-//! and both are things a client opts into. This one does not, so servers compute eagerly and
-//! there is nothing to resolve. Anything that arrives without an edit is dropped rather than
-//! offered as a row that would do nothing.
+//! The list arrives without its edits. A list is many actions and a choice is one, so a server
+//! is asked to build only the edit that was picked — `codeAction/resolve`, sent when the chosen
+//! row turns out to have no edit of its own, with the action handed back exactly as it came so
+//! the server can recognise it. Measured on one line of arithmetic, rust-analyzer offers nine
+//! actions; eight of those edits are work nobody was going to use.
+//!
+//! A `Command` is the other way a server defers, and it needs `workspace/executeCommand` to
+//! run. That is not built, so a `Command` is dropped rather than offered as a row that would
+//! do nothing.
 
 use std::any::Any;
+use std::path::PathBuf;
 
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
@@ -59,14 +63,45 @@ impl KeydoEvent for CodeActionsResolved {
 
 pub struct ResolvedCodeActions {
     pub window_id: WindowId,
+    /// Which server offered these, because the one that offered is the one that can resolve.
+    pub server: String,
+    pub root: PathBuf,
     pub offered: Vec<Offered>,
 }
 
-/// One thing a server offered to do, with the edit it would make.
+/// A server filled in the edit for the action that was chosen.
+pub struct CodeActionResolved;
+
+impl KeydoEvent for CodeActionResolved {
+    type Scope = keydo_core::event::Global;
+    type Payload = WorkspaceEdit;
+}
+
+/// One thing a server offered to do.
 #[derive(Debug, Clone)]
 pub struct Offered {
     pub title: String,
-    pub edit: WorkspaceEdit,
+    /// Absent when the server is waiting to be asked. Most are.
+    pub edit: Option<WorkspaceEdit>,
+    /// The action exactly as the server sent it, which is what `codeAction/resolve` takes.
+    /// The server's `data` is how it recognises which action is being asked about, so this is
+    /// handed back untouched rather than rebuilt from the parts we read.
+    raw: Value,
+}
+
+impl Offered {
+    /// The request that fills in a missing edit.
+    pub fn resolve_request(&self) -> Value {
+        self.raw.clone()
+    }
+}
+
+/// The edit in a resolved action, if it came back with one.
+///
+/// A server may answer with the action still carrying only a `command`, which is it saying the
+/// work happens through `workspace/executeCommand` — not something this client can run.
+pub fn resolved_edit(result: &Value) -> Option<WorkspaceEdit> {
+    WorkspaceEdit::from_wire(result.get("edit")?).ok().filter(|edit| !edit.is_empty())
 }
 
 /// A row in the picker: what it says, and where the edit for it is parked.
@@ -91,11 +126,15 @@ impl PickerItem for Choice {
     }
 }
 
-/// Every action the server offered that it also said how to perform.
+/// Every action the server offered that this client could take.
 ///
-/// The result is `(Command | CodeAction)[] | null`. A `Command` has no `edit` and would need
-/// `workspace/executeCommand` to run, so it reads the same as an unresolved action here: an
-/// offer this client cannot take, and a row that would do nothing is worse than no row.
+/// The result is `(Command | CodeAction)[] | null`. The two are told apart by `command`: on a
+/// `Command` it is the command's name, a string; on a `CodeAction` it is an object, and
+/// usually absent. A `Command` is dropped — running one needs `workspace/executeCommand`,
+/// which is not built, and a row that refuses when pressed is worse than no row.
+///
+/// An action with no `edit` is kept: that is the ordinary case now that the server is asked
+/// for the list without them.
 pub fn offered_from(result: &Value) -> Vec<Offered> {
     let Some(items) = result.as_array() else {
         return Vec::new();
@@ -104,16 +143,22 @@ pub fn offered_from(result: &Value) -> Vec<Offered> {
         .iter()
         .filter_map(|item| {
             let wire: WireAction = serde_json::from_value(item.clone()).ok()?;
+            if wire.command.is_some_and(|command| command.is_string()) {
+                return None;
+            }
             // A server says an action is disabled to explain *why* it cannot be taken here.
-            // Offering it anyway would be offering a row that refuses.
+            // The handshake asks it not to send these at all; one that arrives anyway is
+            // still the server saying no.
             if wire.disabled.is_some() {
                 return None;
             }
-            let edit = WorkspaceEdit::from_wire(&wire.edit?).ok()?;
-            if edit.is_empty() {
-                return None;
-            }
-            Some(Offered { title: wire.title, edit })
+            // An edit that came with the list is read now, and one that names something we
+            // cannot open takes the action with it — the same as a rename that names one.
+            let edit = match wire.edit {
+                Some(edit) => Some(WorkspaceEdit::from_wire(&edit).ok().filter(|e| !e.is_empty())?),
+                None => None,
+            };
+            Some(Offered { title: wire.title, edit, raw: item.clone() })
         })
         .collect()
 }
@@ -121,9 +166,12 @@ pub fn offered_from(result: &Value) -> Vec<Offered> {
 #[derive(Deserialize)]
 struct WireAction {
     title: String,
-    /// Absent on a `Command`, and on an action the server wants resolved first.
+    /// Absent until resolved, on every server that defers.
     #[serde(default)]
     edit: Option<Value>,
+    /// A string on a `Command`, an object on a `CodeAction` that also runs one.
+    #[serde(default)]
+    command: Option<Value>,
     /// Present when the server is saying this one cannot be applied here.
     #[serde(default)]
     disabled: Option<Value>,
@@ -350,7 +398,7 @@ mod tests {
 
     use super::*;
 
-    fn edit(uri: &str) -> Value {
+    fn wire_edit(uri: &str) -> Value {
         json!({
             "changes": {
                 uri: [{
@@ -363,25 +411,73 @@ mod tests {
     }
 
     #[test]
-    fn an_action_is_read_with_the_edit_it_would_make() {
+    fn an_action_that_came_with_its_edit_keeps_it() {
         let result = json!([
-            { "title": "Import `HashMap`", "kind": "quickfix", "edit": edit("file:///w/a.rs") },
+            { "title": "Import `HashMap`", "kind": "quickfix", "edit": wire_edit("file:///w/a.rs") },
         ]);
 
         let offered = offered_from(&result);
 
         assert_eq!(offered.len(), 1);
         assert_eq!(offered[0].title, "Import `HashMap`");
-        assert_eq!(offered[0].edit.changes.len(), 1);
+        assert_eq!(offered[0].edit.as_ref().expect("an edit").changes.len(), 1);
+    }
+
+    /// The ordinary case: the server was asked for the list without the edits, so the row is
+    /// an offer and the edit comes when it is taken.
+    #[test]
+    fn an_action_waiting_to_be_resolved_is_offered_anyway() {
+        let result = json!([{
+            "title": "Import `HashMap`",
+            "kind": "quickfix",
+            "data": { "id": "auto_import:QuickFix:0", "version": 3 },
+        }]);
+
+        let offered = offered_from(&result);
+
+        assert_eq!(offered.len(), 1);
+        assert!(offered[0].edit.is_none(), "nothing to apply yet");
+    }
+
+    /// The server recognises the action by what it sent, so what goes back is what came —
+    /// `data` included, unread.
+    #[test]
+    fn resolving_hands_the_action_back_exactly_as_it_arrived() {
+        let action = json!({
+            "title": "Import `HashMap`",
+            "kind": "quickfix",
+            "data": { "id": "auto_import:QuickFix:0", "codeActionParams": { "nested": true } },
+        });
+
+        let offered = offered_from(&json!([action.clone()]));
+
+        assert_eq!(offered[0].resolve_request(), action);
+    }
+
+    #[test]
+    fn a_resolved_action_gives_up_its_edit() {
+        let resolved = json!({ "title": "Import `HashMap`", "edit": wire_edit("file:///w/a.rs") });
+
+        assert_eq!(resolved_edit(&resolved).expect("an edit").changes.len(), 1);
+    }
+
+    /// Resolved to a command rather than an edit: the server saying the work happens through
+    /// `workspace/executeCommand`, which this client does not run.
+    #[test]
+    fn a_resolved_action_with_no_edit_is_nothing_we_can_apply() {
+        let resolved =
+            json!({ "title": "Run test", "command": { "command": "rust-analyzer.run" } });
+
+        assert!(resolved_edit(&resolved).is_none());
     }
 
     /// The server's order is its ranking of what is wanted here, and it is not re-sorted.
     #[test]
     fn the_order_the_server_offered_them_in_is_kept() {
         let result = json!([
-            { "title": "first", "edit": edit("file:///w/a.rs") },
-            { "title": "second", "edit": edit("file:///w/b.rs") },
-            { "title": "third", "edit": edit("file:///w/c.rs") },
+            { "title": "first", "edit": wire_edit("file:///w/a.rs") },
+            { "title": "second", "edit": wire_edit("file:///w/b.rs") },
+            { "title": "third", "edit": wire_edit("file:///w/c.rs") },
         ]);
 
         let titles: Vec<String> =
@@ -390,20 +486,24 @@ mod tests {
         assert_eq!(titles, ["first", "second", "third"]);
     }
 
-    /// A `Command` carries no edit and would need `workspace/executeCommand`, which this
-    /// client does not offer. A row that refuses when pressed is worse than no row.
+    /// A `Command` would need `workspace/executeCommand`, which this client does not run. It
+    /// is told apart from a `CodeAction` by `command` being the name of one rather than an
+    /// object — an action that merely *also* runs a command is still an action.
     #[test]
-    fn an_action_this_client_cannot_perform_is_not_offered() {
+    fn a_command_is_not_offered_but_an_action_carrying_one_is() {
         let result = json!([
             { "title": "Run test", "command": "rust-analyzer.runSingle" },
-            { "title": "Needs resolving", "kind": "refactor", "data": { "id": 7 } },
-            { "title": "Import `HashMap`", "edit": edit("file:///w/a.rs") },
+            {
+                "title": "Import `HashMap`",
+                "edit": wire_edit("file:///w/a.rs"),
+                "command": { "title": "hints", "command": "rust-analyzer.triggerParameterHints" },
+            },
         ]);
 
         let titles: Vec<String> =
             offered_from(&result).into_iter().map(|offered| offered.title).collect();
 
-        assert_eq!(titles, ["Import `HashMap`"], "only the one that says how");
+        assert_eq!(titles, ["Import `HashMap`"]);
     }
 
     /// The server explaining why an action cannot be taken here is the server saying no.
@@ -411,7 +511,7 @@ mod tests {
     fn a_disabled_action_is_not_offered() {
         let result = json!([{
             "title": "Extract into function",
-            "edit": edit("file:///w/a.rs"),
+            "edit": wire_edit("file:///w/a.rs"),
             "disabled": { "reason": "Selection is not a valid expression" },
         }]);
 
@@ -423,8 +523,8 @@ mod tests {
     #[test]
     fn an_action_naming_something_that_is_not_a_file_is_dropped() {
         let result = json!([
-            { "title": "Somewhere else", "edit": edit("untitled:scratch") },
-            { "title": "Import `HashMap`", "edit": edit("file:///w/a.rs") },
+            { "title": "Somewhere else", "edit": wire_edit("untitled:scratch") },
+            { "title": "Import `HashMap`", "edit": wire_edit("file:///w/a.rs") },
         ]);
 
         let titles: Vec<String> =
