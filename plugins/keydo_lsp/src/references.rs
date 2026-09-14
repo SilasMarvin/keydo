@@ -1,10 +1,14 @@
-//! Find references: every place a symbol is used, offered as a list.
+//! A list of places a symbol is, offered as a picker.
 //!
-//! A list is the whole point — unlike a definition there is no first answer worth jumping to
-//! blind — so the results open a picker rather than moving the cursor. The picker runs in its
-//! own floating window, which is a different window from the one that asked: the results are
-//! parked on the plugin between the two, and the window that asked rides along so the jump
-//! lands back where it started.
+//! Find references is why this exists and goto definition shares it: a trait method or a macro
+//! has more than one definition, and `Location[]` is the same answer either way. What differs
+//! is when a list is worth showing. References always is — there is no first answer worth
+//! jumping to blind — while a definition usually has exactly one, and a picker for one row is
+//! a key press asking for another.
+//!
+//! The picker runs in its own floating window, which is a different window from the one that
+//! asked: the results are parked on the plugin between the two, and the window that asked
+//! rides along so the jump lands back where it started.
 //!
 //! A server answers with positions and nothing else — a `Location` is a URI and a range — so
 //! what is at each of them is the picker's file preview, which reads the selected file and
@@ -63,6 +67,8 @@ impl KeydoEvent for ReferencesResolved {
 
 pub struct ResolvedReferences {
     pub window_id: WindowId,
+    /// What the picker is a list of, which is not always references.
+    pub title: String,
     pub targets: Vec<Target>,
 }
 
@@ -120,7 +126,7 @@ register_mode! {
 }
 
 /// Builds the picker and mounts it as this window's main focus.
-pub(crate) fn mount(ctx: &mut dyn ExecutionContext, targets: Vec<Target>) {
+pub(crate) fn mount(ctx: &mut dyn ExecutionContext, title: &str, targets: Vec<Target>) {
     let root = ctx.workspace().active_root().clone();
     let references: Vec<Reference> = ordered(targets)
         .into_iter()
@@ -140,8 +146,8 @@ pub(crate) fn mount(ctx: &mut dyn ExecutionContext, targets: Vec<Target>) {
         &*ctx,
     );
     let config = PickerConfig {
-        title: format!("References ({})", references.len()),
-        placeholder: "Filter references…".into(),
+        title: format!("{title} ({})", references.len()),
+        placeholder: "Filter…".into(),
         // Truncated from the start, so a path too long to fit loses its root rather than the
         // file and line that say which reference this is.
         columns: vec![ColumnSpec::new("Location", Constraint::Percentage(100)).truncate_start()],

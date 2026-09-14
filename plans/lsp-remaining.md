@@ -11,7 +11,8 @@ UTF-16↔char. Diagnostics land as marks and survive edits, render as inline ran
 with the message on a virtual line, and show as signs in the margin and counts in the
 statusline. A floating panel says what a server is doing until it can answer.
 
-Beyond diagnostics: goto definition, hover, and document formatting. Servers are asked what
+Beyond diagnostics: goto definition — jumping when there is one answer and offering the list
+when a trait method or a macro has several — hover, and document formatting. Servers are asked what
 they can do and not asked for what they never offered, are asked for diagnostics rather than
 waiting to be pushed when they serve them, and are wound down with `shutdown`/`exit` when their
 last document closes.
@@ -52,9 +53,6 @@ plugins that say what they cannot work without.
 | inlay hints | inline virtual *text* with reflow (below) |
 | signature help | a popup |
 
-Goto still wants the list find references and code actions have, for the definitions it throws
-away.
-
 ### Running a server's commands
 
 `workspace/executeCommand` is unbuilt, so an action that is a `Command` rather than an edit is
@@ -86,9 +84,6 @@ to want typed config out of `languages.toml` is the reason to build it.
 
 ## Known rough edges
 
-- **Goto takes the first of several definitions.** Trait implementations and macro expansions
-  legitimately have more than one. `goto::all_targets` keeps them all and find references now
-  shows a list, so this is a wiring job rather than a missing piece.
 - **Goto's column is the server's UTF-16 column, used as a character column.** They agree for
   ASCII, which is where definitions overwhelmingly land; converting properly needs the target
   file's text, which is not open yet at that point.
@@ -103,11 +98,11 @@ to want typed config out of `languages.toml` is the reason to build it.
   this plugin: two views of one file should share a buffer, which is a core question.
 - **A server that fails to start is retried on the next buffer open**, with no backoff and no
   memory of having failed.
-- **Goto, hover and formatting do not retry a server that says "not now".** The diagnostics
-  pull re-asks on `ContentModified` and `ServerCancelled`; these three report the refusal as an
-  error instead, which reads as the feature being broken while the server is merely busy.
-- **A server that says "not now" to find references is reported as an error**, the same as
-  goto, hover and formatting above.
+- **Nothing but the diagnostics pull re-asks a server that says "not now".** A keypress now
+  reports the refusal as a warning naming the server rather than as an error, which is the
+  difference between "still busy" and "broken", but it does not ask again — there is nobody to
+  ask on behalf of once the key press is over, so the user presses again. Measured earlier:
+  every refusal seen in a session's logs fell inside the server's loading window.
 - **Every plugin with a floating picker writes its own launcher.** `spawn_float` here is the
   seventh copy of "build a `kdc --action` command, add the server and origin window, run it in
   a pane"; `mount` is the third copy of "make the widget, focus it, subscribe to
@@ -161,8 +156,8 @@ to want typed config out of `languages.toml` is the reason to build it.
 
 ## Sequence
 
-1. Goto onto the same picker, so several definitions are offered rather than the first taken.
-2. Incremental sync, honouring `Capabilities::sync`.
-3. Completion — the largest piece by a distance, and the one most worth getting right rather
+1. Incremental sync, honouring `Capabilities::sync`.
+2. Completion — the largest piece by a distance, and the one most worth getting right rather
    than getting soon.
-4. Inline virtual text, then inlay hints.
+3. Inline virtual text, then inlay hints.
+4. Signature help, which wants the same popup completion does.

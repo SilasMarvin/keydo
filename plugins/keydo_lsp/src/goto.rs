@@ -58,7 +58,8 @@ struct LocationLink {
 ///
 /// The result is `Location | Location[] | LocationLink[] | null`, and an empty array means the
 /// server looked and found nothing. `textDocument/references` answers in the same shape, which
-/// is why this is not specific to definitions.
+/// is why this is not specific to definitions — and why goto can offer the same list when a
+/// definition turns out to be several.
 pub fn all_targets(result: &Value) -> Vec<Target> {
     let single = |location: Location| {
         Some(Target {
@@ -86,14 +87,6 @@ pub fn all_targets(result: &Value) -> Vec<Target> {
             })
         })
         .collect()
-}
-
-/// The first place a `textDocument/definition` answer points at.
-///
-/// Taking the first of several is what an editor without a picker can do with them. Goto keeps
-/// doing it until it is taught to offer the list the way find references does.
-pub fn first_target(result: &Value) -> Option<Target> {
-    all_targets(result).into_iter().next()
 }
 
 /// A column for the open-file action, which is 1-based and counts characters.
@@ -124,7 +117,8 @@ mod tests {
 
     #[test]
     fn a_single_location_is_read() {
-        let target = first_target(&location("file:///w/a.rs", 41, 8)).expect("a target");
+        let targets = all_targets(&location("file:///w/a.rs", 41, 8));
+        let target = targets.first().expect("a target");
 
         assert_eq!(target.path, PathBuf::from("/w/a.rs"));
         assert_eq!((target.line, target.column), (42, 9), "the wire is 0-based, the action is 1");
@@ -185,15 +179,6 @@ mod tests {
         assert_eq!(all_targets(&links).len(), 2);
     }
 
-    #[test]
-    fn the_first_of_several_locations_is_taken() {
-        let result = json!([location("file:///w/a.rs", 1, 0), location("file:///w/b.rs", 2, 0)]);
-
-        let target = first_target(&result).expect("a target");
-
-        assert_eq!(target.path, PathBuf::from("/w/a.rs"));
-    }
-
     /// Servers may answer with links even when link support was not asked for.
     #[test]
     fn a_location_link_is_read_from_its_selection_range() {
@@ -209,7 +194,8 @@ mod tests {
             },
         }]);
 
-        let target = first_target(&result).expect("a target");
+        let targets = all_targets(&result);
+        let target = targets.first().expect("a target");
 
         assert_eq!(target.path, PathBuf::from("/w/c.rs"));
         assert_eq!((target.line, target.column), (4, 8), "the selection range, not the whole item");
@@ -217,16 +203,16 @@ mod tests {
 
     /// A server that looked and found nothing is not an error, and must not be read as one.
     #[test]
-    fn nothing_found_is_not_a_target() {
-        assert_eq!(first_target(&Value::Null), None);
-        assert_eq!(first_target(&json!([])), None);
+    fn nothing_found_is_no_targets() {
+        assert!(all_targets(&Value::Null).is_empty());
+        assert!(all_targets(&json!([])).is_empty());
     }
 
     #[test]
     fn a_definition_outside_the_filesystem_is_ignored() {
         let result = location("untitled:Untitled-1", 0, 0);
 
-        assert_eq!(first_target(&result), None);
+        assert!(all_targets(&result).is_empty());
     }
 }
 

@@ -46,6 +46,7 @@ use keydo_core::buffer::events::RefreshedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::context::ExecutionContext;
 use keydo_core::context::KeydoContext;
+use keydo_core::dispatch::DispatchBus;
 use keydo_core::idle::EditorIdle;
 use keydo_core::indent::IndentStyle;
 use keydo_core::notification::Notification;
@@ -117,6 +118,13 @@ struct Tracked {
     servers: Vec<Attached>,
 }
 
+/// A list of places waiting for someone to choose from it. Find references and goto both
+/// park one; the title is what tells the reader which.
+struct ParkedLocations {
+    title: String,
+    targets: Vec<goto::Target>,
+}
+
 /// A code action answer waiting for someone to choose from it.
 struct ParkedActions {
     /// The server that offered these: the one that offered is the one that can resolve.
@@ -170,7 +178,7 @@ pub struct LspPlugin {
     /// not the same window, and keyed rather than a single slot because two questions can be
     /// in the air at once — a double-tapped key is two — and a pane that found someone else's
     /// answer would be a pane with nothing in it.
-    references: HashMap<u64, Vec<goto::Target>>,
+    references: HashMap<u64, ParkedLocations>,
     /// The same, for code actions — but held past the picker opening rather than claimed by
     /// it. A row names the action it would take instead of carrying it, so the offers have to
     /// still be here when one is chosen, along with the server that can fill in its edit.
@@ -501,6 +509,7 @@ impl LspPlugin {
                 self.servers.cancel(&attached.name, &attached.root, previous);
             }
             let dispatch = dispatch.clone();
+            let server_name = attached.name.clone();
             let params = serde_json::json!({
                 "textDocument": { "uri": uri },
                 "position": { "line": cursor.line, "character": cursor.character },
@@ -512,27 +521,38 @@ impl LspPlugin {
                 params,
                 Box::new(move |answer| match answer {
                     Ok(result) => {
-                        if let Some(target) = goto::first_target(&result) {
-                            dispatch.dispatch_event::<DefinitionResolved>(ResolvedDefinition {
-                                window_id,
-                                target,
-                            });
-                        } else {
+                        let mut targets = goto::all_targets(&result);
+                        match targets.len() {
                             // The same shape of failure as a server that does not offer goto
                             // at all, which is already reported as an error.
-                            dispatch.dispatch_event::<UserNotification>(Notification::error(
+                            0 => dispatch.dispatch_event::<UserNotification>(Notification::error(
                                 "No definition found",
-                            ));
+                            )),
+                            // One answer is not a list. Opening a picker to press Enter on its
+                            // only row would be asking for a second key press to do what the
+                            // first one already said.
+                            1 => {
+                                dispatch.dispatch_event::<DefinitionResolved>(ResolvedDefinition {
+                                    window_id,
+                                    target: targets.remove(0),
+                                });
+                            }
+                            // A trait method, a macro, an item behind two cfgs: more than one
+                            // place is a real answer, and taking the first of them silently
+                            // picks for the user.
+                            _ => {
+                                dispatch.dispatch_event::<ReferencesResolved>(ResolvedReferences {
+                                    window_id,
+                                    title: "Definitions".into(),
+                                    targets,
+                                });
+                            }
                         }
                     }
                     // A superseded question is not a failure: the user asked again, which is
                     // the answer they wanted.
                     Err(RequestFailed::Cancelled) => {}
-                    Err(err) => {
-                        dispatch.dispatch_event::<UserNotification>(Notification::error(
-                            err.to_string(),
-                        ));
-                    }
+                    Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
                 }),
             );
             // `None` means the connection was gone, so nothing was asked and nothing will
@@ -587,6 +607,7 @@ impl LspPlugin {
             "textDocument": { "uri": uri },
             "options": { "tabSize": indent_width, "insertSpaces": insert_spaces },
         });
+        let server_name = attached.name.clone();
         self.servers.request(
             &attached.name,
             &attached.root,
@@ -604,10 +625,7 @@ impl LspPlugin {
                     }
                 }
                 Err(RequestFailed::Cancelled) => {}
-                Err(err) => {
-                    dispatch
-                        .dispatch_event::<UserNotification>(Notification::error(err.to_string()));
-                }
+                Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
             }),
         );
         Ok(keydo_core::action::PluginActionOutcome::Done)
@@ -812,6 +830,7 @@ impl LspPlugin {
                 // take you back to it is a worse list.
                 "context": { "includeDeclaration": true },
             });
+            let server_name = attached.name.clone();
             let id = self.servers.request(
                 &attached.name,
                 &attached.root,
@@ -827,16 +846,13 @@ impl LspPlugin {
                         } else {
                             dispatch.dispatch_event::<ReferencesResolved>(ResolvedReferences {
                                 window_id,
+                                title: "References".into(),
                                 targets,
                             });
                         }
                     }
                     Err(RequestFailed::Cancelled) => {}
-                    Err(err) => {
-                        dispatch.dispatch_event::<UserNotification>(Notification::error(
-                            err.to_string(),
-                        ));
-                    }
+                    Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
                 }),
             );
             let Some(id) = id else { continue };
@@ -864,7 +880,10 @@ impl LspPlugin {
         self.in_flight_references.clear();
         self.next_batch += 1;
         let batch = self.next_batch;
-        self.references.insert(batch, resolved.targets.clone());
+        self.references.insert(
+            batch,
+            ParkedLocations { title: resolved.title.clone(), targets: resolved.targets.clone() },
+        );
         while self.references.len() > references::UNCLAIMED_LIMIT {
             let Some(oldest) = self.references.keys().min().copied() else { break };
             self.references.remove(&oldest);
@@ -895,10 +914,10 @@ impl LspPlugin {
         ctx: &mut dyn ExecutionContext,
     ) -> keydo_core::action::PluginActionResult {
         // A pane shows the answer it was launched for, and claims it: nothing else will.
-        let Some(targets) = self.references.remove(&payload.params.batch) else {
+        let Some(parked) = self.references.remove(&payload.params.batch) else {
             return Ok(keydo_core::action::PluginActionOutcome::Done);
         };
-        references::mount(ctx, targets);
+        references::mount(ctx, &parked.title, parked.targets);
         Ok(keydo_core::action::PluginActionOutcome::Done)
     }
 
@@ -1074,6 +1093,7 @@ impl LspPlugin {
     ) -> keydo_core::action::PluginActionResult {
         let dispatch = ctx.dispatch().clone();
         let title = chosen.title.clone();
+        let server_name = attached.name.clone();
         self.servers.request(
             &attached.name,
             &attached.root,
@@ -1094,10 +1114,7 @@ impl LspPlugin {
                     }
                 },
                 Err(RequestFailed::Cancelled) => {}
-                Err(err) => {
-                    dispatch
-                        .dispatch_event::<UserNotification>(Notification::error(err.to_string()));
-                }
+                Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
             }),
         );
         Ok(keydo_core::action::PluginActionOutcome::Done)
@@ -1176,6 +1193,7 @@ impl LspPlugin {
             let dispatch = dispatch.clone();
             let path = path.clone();
             let params = serde_json::json!({ "textDocument": { "uri": uri } });
+            let server_name = attached.name.clone();
             let id = self.servers.request(
                 &attached.name,
                 &attached.root,
@@ -1196,11 +1214,7 @@ impl LspPlugin {
                         }
                     }
                     Err(RequestFailed::Cancelled) => {}
-                    Err(err) => {
-                        dispatch.dispatch_event::<UserNotification>(Notification::error(
-                            err.to_string(),
-                        ));
-                    }
+                    Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
                 }),
             );
             let Some(id) = id else { continue };
@@ -1340,6 +1354,23 @@ impl LspPlugin {
         Ok(())
     }
 
+    /// Tells the user a request failed, in the words the failure deserves.
+    ///
+    /// A server that answers "not now" — `ContentModified`, `ServerCancelled` — is not broken;
+    /// it is busy, which rust-analyzer is throughout the minute it spends indexing and which is
+    /// exactly when a key is most likely to be pressed. Reporting that as an error reads as the
+    /// feature being broken, so it is a warning that says what is actually happening. The
+    /// diagnostics pull re-asks on its own; a keypress has nobody to re-ask for, so the honest
+    /// thing is to say so and let the user press again.
+    fn report_failure(dispatch: &DispatchBus, server: &str, failure: &RequestFailed) {
+        let notification = if failure.worth_asking_again() {
+            Notification::warning(format!("{server} is still busy — try again in a moment"))
+        } else {
+            Notification::error(failure.to_string())
+        };
+        dispatch.dispatch_event::<UserNotification>(notification);
+    }
+
     /// Whether any running server offers `feature`, for the questions that are about the
     /// project rather than about a buffer.
     fn any_server_offers(&self, feature: Feature) -> bool {
@@ -1422,6 +1453,7 @@ impl LspPlugin {
             "position": { "line": request.position.line, "character": request.position.character },
             "newName": request.new_name,
         });
+        let server_name = attached.name.clone();
         self.servers.request(
             &attached.name,
             &attached.root,
@@ -1442,11 +1474,7 @@ impl LspPlugin {
                     }
                 },
                 Err(RequestFailed::Cancelled) => {}
-                Err(failure) => {
-                    dispatch.dispatch_event::<UserNotification>(Notification::error(
-                        failure.to_string(),
-                    ));
-                }
+                Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
             }),
         );
         Ok(())
