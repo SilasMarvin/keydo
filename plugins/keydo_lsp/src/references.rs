@@ -269,7 +269,7 @@ impl LspPlugin {
         else {
             return Ok(PluginActionOutcome::Done);
         };
-        let Some(at) = self.selected(buffer_id, ctx) else {
+        let Some(at) = self.selected(window_id, buffer_id, ctx) else {
             return Ok(PluginActionOutcome::Done);
         };
         let Some(tracked) = self.tracked.get(&buffer_id) else {

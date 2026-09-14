@@ -11,6 +11,7 @@ pub mod references;
 pub mod rename;
 mod servers;
 mod settle;
+pub mod signature;
 pub mod symbol;
 mod ui;
 mod wire;
@@ -51,6 +52,7 @@ use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
 use ropey::Rope;
 use serde_json::Value;
+use serde_json::json;
 
 use crate::code_action::CodeActionsResolved;
 use crate::code_action::ParkedActions;
@@ -78,6 +80,9 @@ use crate::servers::config::ServerConfig;
 use crate::servers::status;
 use crate::servers::status::ServerKey;
 use crate::servers::status::ServerStatusChanged;
+use crate::signature::ResolvedSignature;
+use crate::signature::SignatureResolved;
+use crate::signature::panel::SignaturePanel;
 use crate::symbol::DocumentSymbolsResolved;
 use crate::ui::loading;
 use crate::ui::loading::LoadingWidget;
@@ -139,6 +144,12 @@ pub struct LspPlugin {
     next_search: u64,
     /// One entry per open window.
     hover_panels: HashMap<WindowId, RenderHandle<HoverPanel>>,
+    /// The same, for the signature of the call being typed into.
+    signature_panels: HashMap<WindowId, RenderHandle<SignaturePanel>>,
+    /// Windows currently showing a signature. An open panel keeps asking as the arguments
+    /// are typed, which moves the highlight along and closes it at the end of a call.
+    showing_signature: HashSet<WindowId>,
+    /// An answer waiting for the window it belongs to to come and collect it.
     /// What each running server said it can do.
     capabilities: HashMap<ServerKey, Capabilities>,
     /// The servers that have reported themselves ready, so becoming ready is noticed once.
@@ -332,6 +343,7 @@ impl LspPlugin {
     ) -> PluginResult {
         self.describe_edit(edit, ctx.buffers())?;
         self.diagnostics_due(edit.buffer_id, ctx);
+        self.maybe_ask_for_signature(edit, ctx);
         Ok(())
     }
 
@@ -389,6 +401,40 @@ impl LspPlugin {
         // Only now: every conversion above reads the text as it was before this edit.
         self.sent.insert(path, now);
         Ok(())
+    }
+
+    /// Asks one window's servers what the call under its cursor takes.
+    pub(crate) fn ask_signature_help(
+        &mut self,
+        window_id: WindowId,
+        buffer_id: BufferId,
+        ctx: &mut dyn ExecutionContext,
+    ) {
+        let Some(at) = self.selected(window_id, buffer_id, ctx) else { return };
+        let Some(tracked) = self.tracked.get(&buffer_id) else { return };
+        let params = json!({
+            "textDocument": { "uri": tracked.uri },
+            "position": at.position,
+        });
+        let dispatch = ctx.dispatch().clone();
+        // Asked on every keystroke inside a call, so "nobody here offers that" and "the
+        // server has gone" are ordinary here rather than worth a toast on each `(`.
+        let _ = self.ask(
+            ctx,
+            buffer_id,
+            Feature::SignatureHelp,
+            "textDocument/signatureHelp",
+            params,
+            |_| {
+                let dispatch = dispatch.clone();
+                Box::new(move |result| {
+                    dispatch.dispatch_event::<SignatureResolved>(ResolvedSignature {
+                        window_id,
+                        signature: signature::from_wire(&result),
+                    });
+                })
+            },
+        );
     }
 
     /// How `attached` asked to be told about edits. A server that has not finished its
@@ -513,9 +559,14 @@ impl LspPlugin {
     }
 
     /// Where the primary selection is in `buffer_id`, in each shape a request wants it.
-    fn selected(&self, buffer_id: BufferId, ctx: &mut dyn ExecutionContext) -> Option<Selected> {
+    fn selected(
+        &self,
+        window_id: WindowId,
+        buffer_id: BufferId,
+        ctx: &mut dyn ExecutionContext,
+    ) -> Option<Selected> {
         let buffer_arc = ctx.buffers().get(buffer_id)?;
-        let window = ctx.current_window()?;
+        let window = ctx.window(window_id)?;
         let editor = window.main_ref::<Editor>()?;
         let selection = editor.document.selection().clone();
         let buffer = buffer_arc.read();
@@ -555,6 +606,8 @@ impl LspPlugin {
     /// Lets go of a closed window's panel.
     fn on_window_closed(&mut self, window_id: &WindowId) -> PluginResult {
         self.hover_panels.remove(window_id);
+        self.signature_panels.remove(window_id);
+        self.showing_signature.remove(window_id);
         Ok(())
     }
 
@@ -603,6 +656,10 @@ impl LspPlugin {
 
         let hover = window.add_floating_render_only(HoverPanel::new(), 245);
         self.hover_panels.insert(*window_id, hover);
+        // Under hover: if both somehow have something to say about one spot, the thing the
+        // user explicitly asked for is the one that should be readable.
+        let signature = window.add_floating_render_only(SignaturePanel::new(), 244);
+        self.signature_panels.insert(*window_id, signature);
         Ok(())
     }
 
@@ -639,6 +696,7 @@ impl Plugin for LspPlugin {
         registrar.on::<ServerCapabilities>().call(Self::on_server_capabilities);
 
         registrar.on::<HoverResolved>().call(Self::on_hover_resolved);
+        registrar.on::<SignatureResolved>().call(Self::on_signature_resolved);
         registrar.on::<DefinitionResolved>().call(Self::on_definition_resolved);
         registrar.on::<ReferencesResolved>().call(Self::on_references_resolved);
         registrar.on::<FormattingResolved>().call(Self::on_formatting_resolved);
