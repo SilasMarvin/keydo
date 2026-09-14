@@ -8,14 +8,15 @@ use keydo_core::event::KeydoEvent;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::mark::MarkOptions;
 use serde::Deserialize;
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::position::Range;
 
 /// LSP `DiagnosticSeverity`. Ordered by how loudly it should be shown, so `min` picks the
 /// severity a line is reported at.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
-#[serde(try_from = "u8")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(try_from = "u8", into = "u8")]
 pub enum Severity {
     Error,
     Warning,
@@ -35,6 +36,20 @@ impl Severity {
     }
 }
 
+/// Back to the wire, so a diagnostic can be handed to a server as the context for a code
+/// action: the protocol asks for the diagnostics the client already has, in the shape it sent
+/// them.
+impl From<Severity> for u8 {
+    fn from(severity: Severity) -> Self {
+        match severity {
+            Severity::Error => 1,
+            Severity::Warning => 2,
+            Severity::Information => 3,
+            Severity::Hint => 4,
+        }
+    }
+}
+
 impl TryFrom<u8> for Severity {
     type Error = String;
 
@@ -50,18 +65,23 @@ impl TryFrom<u8> for Severity {
 }
 
 /// One diagnostic as it arrives, positions still in LSP coordinates.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+///
+/// Serializable as well as deserializable because a code action request carries the
+/// diagnostics the client already holds, and the server expects them back as it sent them.
+/// The absent fields are left out rather than sent as null: they are optional on the wire,
+/// and a null is a different thing from a key that is not there.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WireDiagnostic {
     pub range: Range,
     /// Absent means "the client decides"; the spec's own fallback is an error.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub severity: Option<Severity>,
     pub message: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     /// A number for rustc lints, a string for clippy's. Rendered, never matched on.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<Value>,
 }
 

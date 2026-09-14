@@ -20,6 +20,11 @@ Find references lists every use of a symbol in a floating picker — `path:line:
 the picker's own file preview showing what is at the selected one — and Enter jumps the window
 that asked.
 
+Code actions offer what a server can do where the selection is — quickfixes for the
+diagnostics under it, and the refactors that apply there — in the same floating picker, and the
+chosen one's `WorkspaceEdit` goes through the same path a rename's does. The titles cross to
+the picker and the edits stay parked, so a row names its edit rather than carrying it.
+
 Rename works across the workspace: a centred floating prompt takes the new name, and the
 `WorkspaceEdit` that comes back is applied in order — through the editor showing a file when
 one has it open, so the change is undoable, and on disk when nothing does. Renaming a module
@@ -36,13 +41,22 @@ plugins that say what they cannot work without.
 
 | Feature | Also needs |
 |---|---|
-| code actions | the workspace edits they produce are done; the picker now exists |
 | completion | a popup, filtering, and requests on every keystroke rather than on idle |
 | inlay hints | inline virtual *text* with reflow (below) |
 | signature help | a popup |
 
-Code actions want the list find references now has. Goto wants it too, for the definitions it
-still throws away.
+Goto still wants the list find references and code actions have, for the definitions it throws
+away.
+
+### Code actions a server will not hand over up front
+
+`codeAction/resolve` and `workspace/executeCommand` are both unbuilt, and both are how a server
+avoids computing an edit nobody asked for: an action with no `edit` to be filled in on demand,
+and an action that is a command to run rather than an edit to apply. Neither is declared, so
+servers compute eagerly instead — measured, rust-analyzer returns every action with its edit
+already in it and declares no `executeCommandProvider` at all. A server that insists is what
+would make this worth building; anything arriving without an edit is dropped rather than
+offered as a row that does nothing.
 
 ### Inline virtual text with reflow
 
@@ -110,6 +124,15 @@ to want typed config out of `languages.toml` is the reason to build it.
   which is worth having. helix shows both too and has no dedupe anywhere in its tree, which is
   why this ships as it is. If it grates, dropping a pushed diagnostic whose start and code a
   pulled one already covers goes in behind the same key with no rework.
+- **A pushed diagnostic outlives the mistake it describes.** `cargo check` runs on save, so a
+  fix applied to an open buffer leaves its pushed error on screen until the next one. Measured:
+  taking the "Import `HashMap`" action inserts the `use` and the `cannot find type` error stays
+  until saving. Keeping the two channels apart is what makes this visible — a pull used to wipe
+  the stale push along with everything else — and it is what every client that reads both does.
+- **A code action's context diagnostics come from the last publish, not the buffer.** They are
+  the server's own wire diagnostics, which is what the protocol asks for, but their ranges are
+  from before any edit since. rust-analyzer computes assists from the position and does not
+  read them; a server that does would offer the wrong quickfix on an edited buffer.
 - **Server settings only travel in `initializationOptions`.** Nothing answers
   `workspace/configuration`, and the capability is not declared, so a server that reads its
   settings by asking rather than by being told at startup gets nothing. rust-analyzer is told,
@@ -120,9 +143,8 @@ to want typed config out of `languages.toml` is the reason to build it.
 
 ## Sequence
 
-1. Code actions, which are a picker away now that workspace edits are done.
-2. Goto onto the same picker, so several definitions are offered rather than the first taken.
-3. Incremental sync, honouring `Capabilities::sync`.
-4. Completion — the largest piece by a distance, and the one most worth getting right rather
+1. Goto onto the same picker, so several definitions are offered rather than the first taken.
+2. Incremental sync, honouring `Capabilities::sync`.
+3. Completion — the largest piece by a distance, and the one most worth getting right rather
    than getting soon.
-5. Inline virtual text, then inlay hints.
+4. Inline virtual text, then inlay hints.

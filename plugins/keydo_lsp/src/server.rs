@@ -856,6 +856,30 @@ impl Session {
                     // take. `prepareSupport` is false because the name under the cursor
                     // is read from the buffer rather than asked for.
                     "rename": { "dynamicRegistration": false, "prepareSupport": false },
+                    // Without `codeActionLiteralSupport` a server may only answer with
+                    // `Command`s, which need `workspace/executeCommand` to run. Saying we
+                    // read the literal form is what gets actions that carry their own edits.
+                    // `resolveSupport` is deliberately absent: it is how a client asks for
+                    // actions without edits, to be filled in on demand, and this one would
+                    // rather the server compute them up front than manage a second round trip
+                    // for an answer the user is already looking at.
+                    "codeAction": {
+                        "dynamicRegistration": false,
+                        "codeActionLiteralSupport": {
+                            "codeActionKind": {
+                                "valueSet": [
+                                    "",
+                                    "quickfix",
+                                    "refactor",
+                                    "refactor.extract",
+                                    "refactor.inline",
+                                    "refactor.rewrite",
+                                    "source",
+                                    "source.organizeImports",
+                                ],
+                            },
+                        },
+                    },
                     "definition": { "dynamicRegistration": false },
                     "references": { "dynamicRegistration": false },
                     "formatting": { "dynamicRegistration": false },
@@ -1028,7 +1052,15 @@ mod tests {
         };
 
         let text_document = &params["capabilities"]["textDocument"];
-        for feature in ["rename", "definition", "references", "formatting", "hover", "diagnostic"] {
+        for feature in [
+            "rename",
+            "definition",
+            "references",
+            "formatting",
+            "hover",
+            "diagnostic",
+            "codeAction",
+        ] {
             assert!(
                 text_document[feature].is_object(),
                 "{feature} is implemented but not declared: {text_document}"

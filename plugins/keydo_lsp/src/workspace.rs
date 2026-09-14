@@ -18,7 +18,7 @@ use crate::format::TextEdit;
 use crate::uri;
 
 /// One thing to do, in the order the server asked for it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
     Edits { path: PathBuf, edits: Vec<TextEdit> },
     Create { path: PathBuf, overwrite: bool, ignore_if_exists: bool },
@@ -27,7 +27,7 @@ pub enum Change {
 }
 
 /// Everything a server wants done, in order.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct WorkspaceEdit {
     pub changes: Vec<Change>,
 }

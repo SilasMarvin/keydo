@@ -168,6 +168,7 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     use keydo_clipboard::ReplaceWithYanked;
     use keydo_clipboard::Yank;
     use keydo_clipboard::YankToSystemClipboard;
+    use keydo_lsp::code_action::CodeActions;
     use keydo_lsp::format::Format;
     use keydo_lsp::goto::GotoDefinition;
     use keydo_lsp::hover::Hover;
@@ -318,13 +319,14 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<PasteSystemClipboardBefore>().keys("Leader P");
     layer.bind::<EditorNormal>().action::<ReplaceWithSystemClipboard>().keys("Leader R");
 
-    // Language server. `g d`, `g r` and `Leader k` are helix's own; formatting has no helix
-    // default, so it sits under the leader with the rest of the code actions.
+    // Language server. `g d`, `g r`, `Leader a` and `Leader k` are helix's own; formatting has
+    // no helix default, so it sits under the leader with the rest.
     layer.bind::<EditorNormal>().action::<GotoDefinition>().keys("g d");
     layer.bind::<EditorNormal>().action::<FindReferences>().keys("g r");
     layer.bind::<EditorNormal>().action::<Hover>().keys("Leader k");
     layer.bind::<EditorNormal>().action::<Format>().keys("Leader c f");
     layer.bind::<EditorNormal>().action::<Rename>().keys("Leader r");
+    layer.bind::<EditorNormal>().action::<CodeActions>().keys("Leader a");
 
     // Mode changes.
     layer.bind::<EditorNormal>().action::<InsertBefore>().keys("i");
@@ -461,6 +463,9 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorSelect>().action::<PasteSystemClipboardAfter>().keys("Leader p");
     layer.bind::<EditorSelect>().action::<PasteSystemClipboardBefore>().keys("Leader P");
     layer.bind::<EditorSelect>().action::<ReplaceWithSystemClipboard>().keys("Leader R");
+    // The one language server key that means something different with a selection: what the
+    // server is asked about is the selection, so this is where "extract into function" lives.
+    layer.bind::<EditorSelect>().action::<CodeActions>().keys("Leader a");
     layer.bind::<EditorSelect>().action::<InsertBefore>().keys("i");
     layer.bind::<EditorSelect>().action::<AppendAfter>().keys("a");
     layer.bind::<EditorSelect>().action::<InsertAtLineStart>().keys("I");

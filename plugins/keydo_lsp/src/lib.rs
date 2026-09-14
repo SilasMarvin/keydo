@@ -7,6 +7,7 @@
 
 mod apply;
 mod capabilities;
+pub mod code_action;
 mod config;
 mod decoration;
 mod diagnostic;
@@ -66,6 +67,8 @@ use crate::capabilities::Capabilities;
 use crate::capabilities::Feature;
 use crate::capabilities::LearnedCapabilities;
 use crate::capabilities::ServerCapabilities;
+use crate::code_action::CodeActionsResolved;
+use crate::code_action::ResolvedCodeActions;
 use crate::config::Config;
 use crate::decoration::DiagnosticDecorationProvider;
 use crate::diagnostic::Diagnostic;
@@ -145,12 +148,18 @@ pub struct LspPlugin {
     /// The same, for find references. A second question supersedes the first rather than
     /// opening two pickers over each other.
     in_flight_references: HashMap<Attached, i64>,
+    /// The same, for code actions.
+    in_flight_code_actions: HashMap<Attached, i64>,
     /// Answers waiting for their pickers, by the number the pane showing one was launched
     /// with. Parked here because the window that asked and the window that shows the list are
     /// not the same window, and keyed rather than a single slot because two questions can be
     /// in the air at once — a double-tapped key is two — and a pane that found someone else's
     /// answer would be a pane with nothing in it.
     references: HashMap<u64, Vec<goto::Target>>,
+    /// The same, for code actions — but held past the picker opening rather than claimed by
+    /// it. A row names the edit it would make instead of carrying it, so the edits have to
+    /// still be here when one is chosen.
+    code_actions: HashMap<u64, Vec<code_action::Offered>>,
     next_batch: u64,
     /// Each window's hover panel, so an answer can be put in the one that asked.
     hover_panels: HashMap<WindowId, RenderHandle<HoverPanel>>,
@@ -872,6 +881,199 @@ impl LspPlugin {
         Ok(keydo_core::action::PluginActionOutcome::Done)
     }
 
+    /// Asks every attached server what it can do to the code the selection covers.
+    pub fn code_actions(
+        &mut self,
+        _payload: &(),
+        ctx: &mut dyn ExecutionContext,
+    ) -> keydo_core::action::PluginActionResult {
+        let window_id = ctx.window_dispatch().window_id();
+        let Some(buffer_id) = ctx.window().active_buffer_id() else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+        let Some(range) = self.selection_range(buffer_id, ctx) else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+        let Some(tracked) = self.tracked.get(&buffer_id) else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+
+        let uri = tracked.uri.clone();
+        let path = tracked.path.clone();
+        let servers: Vec<Attached> = tracked.servers.clone();
+        // The diagnostics the client already holds over that range. A quickfix is a fix *for*
+        // one, and the protocol has no other way for the server to know which it should be
+        // fixing — so a request sent without them gets the refactors and none of the fixes.
+        let context = self.diagnostics_over(&path, range);
+        let dispatch = ctx.dispatch().clone();
+        let mut asked = false;
+        for attached in servers {
+            if !self.offers(&attached, Feature::CodeAction) {
+                continue;
+            }
+            if let Some(previous) = self.in_flight_code_actions.remove(&attached) {
+                self.servers.cancel(&attached.name, &attached.root, previous);
+            }
+            let dispatch = dispatch.clone();
+            let params = serde_json::json!({
+                "textDocument": { "uri": uri },
+                "range": range,
+                "context": { "diagnostics": context },
+            });
+            let id = self.servers.request(
+                &attached.name,
+                &attached.root,
+                "textDocument/codeAction",
+                params,
+                Box::new(move |answer| match answer {
+                    Ok(result) => {
+                        let offered = code_action::offered_from(&result);
+                        if offered.is_empty() {
+                            dispatch.dispatch_event::<UserNotification>(Notification::error(
+                                "No code actions here",
+                            ));
+                        } else {
+                            dispatch.dispatch_event::<CodeActionsResolved>(ResolvedCodeActions {
+                                window_id,
+                                offered,
+                            });
+                        }
+                    }
+                    Err(RequestFailed::Cancelled) => {}
+                    Err(err) => {
+                        dispatch.dispatch_event::<UserNotification>(Notification::error(
+                            err.to_string(),
+                        ));
+                    }
+                }),
+            );
+            let Some(id) = id else { continue };
+            self.in_flight_code_actions.insert(attached, id);
+            asked = true;
+        }
+        if !asked {
+            return Err(anyhow::anyhow!(
+                "No language server here offers {}",
+                Feature::CodeAction.label()
+            ));
+        }
+        Ok(keydo_core::action::PluginActionOutcome::Done)
+    }
+
+    /// Parks the offers and asks the window that wanted them to open the picker.
+    fn on_code_actions_resolved(
+        &mut self,
+        resolved: &ResolvedCodeActions,
+        ctx: &mut dyn KeydoContext,
+    ) -> PluginResult {
+        self.in_flight_code_actions.clear();
+        self.next_batch += 1;
+        let batch = self.next_batch;
+        self.code_actions.insert(batch, resolved.offered.clone());
+        while self.code_actions.len() > references::UNCLAIMED_LIMIT {
+            let Some(oldest) = self.code_actions.keys().min().copied() else { break };
+            self.code_actions.remove(&oldest);
+        }
+        let request = keydo_core::action::ActionRequest::typed_plugin::<
+            code_action::OpenCodeActions,
+            _,
+        >(code_action::BatchArgs { batch })?;
+        if let Some(invocation) = request.resolve(ctx.action_registry())? {
+            ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
+        }
+        Ok(())
+    }
+
+    /// Launches the floating client that will hold the picker.
+    pub fn open_code_actions(
+        &mut self,
+        payload: &keydo_core::action::ParsedActionParams<code_action::BatchArgs>,
+        ctx: &mut dyn ExecutionContext,
+    ) -> keydo_core::action::PluginActionResult {
+        code_action::spawn_float(ctx, payload.params.batch)
+    }
+
+    /// Mounts the picker, in the floating client.
+    ///
+    /// The titles cross and the edits stay: a row names what it would do, and the doing
+    /// happens back here where the answer already is.
+    pub fn show_code_actions(
+        &mut self,
+        payload: &keydo_core::action::ParsedActionParams<code_action::BatchArgs>,
+        ctx: &mut dyn ExecutionContext,
+    ) -> keydo_core::action::PluginActionResult {
+        let Some(offered) = self.code_actions.get(&payload.params.batch) else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+        let titles = offered.iter().map(|offered| offered.title.clone()).collect();
+        code_action::mount(ctx, payload.params.batch, titles);
+        Ok(keydo_core::action::PluginActionOutcome::Done)
+    }
+
+    /// Performs the action the picker settled on.
+    pub fn apply_code_action(
+        &mut self,
+        payload: &keydo_core::action::ParsedActionParams<code_action::ChoiceArgs>,
+        ctx: &mut dyn ExecutionContext,
+    ) -> keydo_core::action::PluginActionResult {
+        // Taken, not read: the question has been answered, and the other offers were answers
+        // to the same one.
+        let Some(mut offered) = self.code_actions.remove(&payload.params.batch) else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+        if payload.params.index >= offered.len() {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        }
+        let chosen = offered.swap_remove(payload.params.index);
+        tracing::info!("applying code action: {}", chosen.title);
+        self.apply_workspace_edit(&chosen.edit, ctx)?;
+        Ok(keydo_core::action::PluginActionOutcome::Done)
+    }
+
+    /// The diagnostics this client holds for `path` that touch `range`.
+    ///
+    /// Read from the last publish rather than from the buffer's marks: what the server wants
+    /// back is what it sent, and the marks have been through `Diagnostic::from_wire`. A buffer
+    /// edited since then has moved the text under these ranges, which is the same staleness
+    /// every client has here.
+    fn diagnostics_over(&self, path: &Path, range: position::Range) -> Vec<WireDiagnostic> {
+        let Some(streams) = self.published.get(path) else {
+            return Vec::new();
+        };
+        let at = |position: position::Position| (position.line, position.character);
+        streams
+            .values()
+            .flatten()
+            .filter(|diagnostic| {
+                at(diagnostic.range.start) <= at(range.end)
+                    && at(range.start) <= at(diagnostic.range.end)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// What the selection covers in `buffer_id`, in the coordinates a server speaks.
+    ///
+    /// The whole selection rather than the cursor, because that is the difference between
+    /// being offered "extract into function" and not.
+    fn selection_range(
+        &self,
+        buffer_id: BufferId,
+        ctx: &mut dyn ExecutionContext,
+    ) -> Option<position::Range> {
+        let buffer_arc = ctx.buffers().get(buffer_id)?;
+        let window = ctx.window();
+        let editor = window.main_ref::<Editor>()?;
+        let selection = editor.document.selection().clone();
+        let buffer = buffer_arc.read();
+        let text = buffer.rope.slice(..);
+        let primary = selection.primary();
+        Some(position::Range {
+            start: position::char_to_position(text, primary.from()),
+            end: position::char_to_position(text, primary.to()),
+        })
+    }
+
     /// Whether `attached` said it does `feature`. A server still starting has said nothing
     /// yet, which is not the same as saying no — but it cannot answer either.
     fn offers(&self, attached: &Attached, feature: Feature) -> bool {
@@ -985,6 +1187,16 @@ impl LspPlugin {
     /// there is no buffer list in keydo, so a modified buffer the user never opened would be a
     /// change they cannot see, review or save.
     fn on_rename_resolved(
+        &mut self,
+        edit: &workspace::WorkspaceEdit,
+        ctx: &mut dyn KeydoContext,
+    ) -> PluginResult {
+        self.apply_workspace_edit(edit, ctx)
+    }
+
+    /// Puts a `WorkspaceEdit` into every file it names. Shared by rename and code actions,
+    /// which differ only in how the edit was arrived at.
+    fn apply_workspace_edit(
         &mut self,
         edit: &workspace::WorkspaceEdit,
         ctx: &mut dyn KeydoContext,
@@ -1334,6 +1546,7 @@ impl Plugin for LspPlugin {
         registrar.on::<ServerCapabilities>().call(Self::on_server_capabilities);
         registrar.on::<DefinitionResolved>().call(Self::on_definition_resolved);
         registrar.on::<ReferencesResolved>().call(Self::on_references_resolved);
+        registrar.on::<CodeActionsResolved>().call(Self::on_code_actions_resolved);
         registrar.on::<HoverResolved>().call(Self::on_hover_resolved);
         registrar.on::<FormattingResolved>().call(Self::on_formatting_resolved);
         registrar.on::<DiagnosticsReported>().call(Self::on_diagnostics_reported);
@@ -1372,6 +1585,24 @@ impl Plugin for LspPlugin {
         layer
             .bind::<references::ReferencesMode>()
             .action::<references::CancelReferences>()
+            .keys("Esc");
+
+        // The code actions picker's, likewise.
+        layer
+            .bind::<code_action::CodeActionsMode>()
+            .action::<code_action::ApplyCodeActionSelection>()
+            .keys("Enter");
+        layer
+            .bind::<code_action::CodeActionsMode>()
+            .action::<code_action::NextCodeAction>()
+            .keys("Down");
+        layer
+            .bind::<code_action::CodeActionsMode>()
+            .action::<code_action::PrevCodeAction>()
+            .keys("Up");
+        layer
+            .bind::<code_action::CodeActionsMode>()
+            .action::<code_action::CancelCodeActions>()
             .keys("Esc");
 
         Ok(())
