@@ -337,17 +337,18 @@ impl ServerRunner {
             let mut render_windows = HashSet::new();
             // An idle arriving is not work, and must not arm another: re-arming on every
             // batch would have each timer superseded by the arrival of the one before it, so
-            // the generation would run ahead of the timers and none would ever match.
+            // the generation would run ahead of the timers and none would ever match. Nor is
+            // a repaint: an animation asking for frames faster than the idle delay would
+            // otherwise keep the editor from ever being quiet, and starve everything waiting
+            // on quiet for exactly as long as it is on screen.
             let mut did_work = false;
 
             while let Some(msg) = batch.pop_front() {
-                did_work |= match &msg {
-                    ServerMsg::Idle { .. } => false,
-                    ServerMsg::Dispatch { message: DispatchMessage::Event(event), .. } => {
-                        event.busy
-                    }
-                    _ => true,
-                };
+                did_work |= !matches!(
+                    &msg,
+                    ServerMsg::Idle { .. }
+                        | ServerMsg::Dispatch { message: DispatchMessage::Redraw, .. }
+                );
                 match msg {
                     ServerMsg::Init { request, reply } => {
                         let span = tracing::info_span!(
@@ -437,6 +438,16 @@ impl ServerRunner {
                             // other; without these the news of it waits for the next keypress.
                             self.flush_buffer_edits_globally();
                             self.flush_closed_buffers_globally();
+                        }
+                    }
+                    ServerMsg::Dispatch { audience, message: DispatchMessage::Redraw } => {
+                        match audience {
+                            Audience::Window(window_id) => {
+                                if self.windows.contains_key(&window_id) {
+                                    render_windows.insert(window_id);
+                                }
+                            }
+                            Audience::Global => render_windows.extend(self.windows.keys().copied()),
                         }
                     }
                     ServerMsg::Dispatch { audience, message } => match audience {
@@ -631,6 +642,9 @@ impl ServerRunner {
                 );
                 self.handle_server_action(window_id, server_action).await?;
             }
+            // Answered by the run loop, which is the only thing that can paint. Nothing to
+            // dispatch: a repaint runs no handler.
+            DispatchMessage::Redraw => {}
         }
 
         Ok(())

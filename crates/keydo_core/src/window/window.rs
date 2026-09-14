@@ -174,7 +174,7 @@ impl KeydoEvent for WindowOpened {
     type Payload = WindowId;
 }
 
-/// A window is gone, after the fact. Not a [`WindowEvent`](crate::event::WindowEvent): there
+/// A window is gone, after the fact. Not a [`PerWindow`](crate::event::PerWindow) event: there
 /// is no longer a window to deliver it to, and the point of it is to let whatever kept
 /// per-window state let go of this one's.
 pub struct WindowClosed;

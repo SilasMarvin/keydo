@@ -1,19 +1,22 @@
 //! A small floating panel that says a language server is still getting ready.
 //!
 //! It reads the same server states the statusline does, and shows only the servers that are
-//! not ready yet — so it is empty, and therefore invisible, the moment they all are. The
-//! spinner animates on a tick the widget schedules for itself and stops scheduling once
-//! nothing is loading.
+//! not ready yet — so it is empty, and therefore invisible, the moment they all are. Each one
+//! gets its own bordered block, titled with the server's name and holding what that server is
+//! doing right now.
+//!
+//! The animation is driven by a plain repaint on a timer, not by an event: nothing happens
+//! when a frame advances, and the frame number is read off the clock rather than counted, so
+//! every window's panel animates in step however their renders interleave.
 
 use std::sync::Arc;
+use std::sync::LazyLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use std::time::Instant;
 
-use keydo_core::context::ExecutionContext;
 use keydo_core::dispatch::DispatchBus;
-use keydo_core::event::KeydoEvent;
-use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::text::Line;
@@ -39,57 +42,50 @@ const FILLED: char = '█';
 const TRACK: char = '░';
 /// How much of an indeterminate bar the moving block covers, as a fraction of its width.
 const SWEEP_DIVISOR: usize = 5;
-/// Every row is a label and a bar under it.
-const ROW_HEIGHT: u16 = 2;
+/// Two borders around a phase line and a bar.
+const BLOCK_HEIGHT: u16 = 4;
 
-/// Advances the spinner. Carries nothing: what is drawn comes from the shared server states.
-pub struct LoadingTick;
+/// When the editor started, so a frame number can be read off the clock.
+static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
 
-impl KeydoEvent for LoadingTick {
-    type Scope = keydo_core::event::Global;
-    type Payload = ();
-
-    /// The spinner is the editor talking to itself. Counting a frame as activity would keep
-    /// the editor from ever being quiet, and everything waiting on quiet — asking a server for
-    /// diagnostics, most of all — would starve for exactly as long as the spinner is up.
-    const BUSY: bool = false;
+/// Which animation frame it is right now.
+///
+/// Time, not a counter: a counter has to be advanced by something, and the only thing that
+/// would advance it is an event, which is what this whole path exists to avoid being.
+fn frame() -> usize {
+    (EPOCH.elapsed().as_millis() / TICK.as_millis()) as usize
 }
 
 /// One server's entry in the panel.
 struct Row {
+    /// The server's name, which titles its block.
     name: String,
-    /// What the server says it is doing, when it says.
-    title: Option<String>,
+    /// What it is doing — whatever it reports, or how far it has got if it reports nothing.
+    phase: String,
     /// How far along, when the server reports it. `$/progress` makes this optional and plenty
     /// of servers never send it, so the bar has to mean something either way.
     percentage: Option<u32>,
 }
 
-pub struct LoadingWidget {
-    frame: usize,
-}
+#[derive(Default)]
+pub struct LoadingWidget;
 
 impl LoadingWidget {
     pub fn new() -> Self {
-        Self { frame: 0 }
+        Self
     }
 
     /// The servers still getting ready, in the order the statusline lists them.
     fn rows() -> Vec<Row> {
         rows_from(status().worst_by_name())
     }
-
-    pub fn on_tick(&mut self, _payload: &(), _ctx: &mut dyn ExecutionContext) -> PluginResult {
-        self.frame = self.frame.wrapping_add(1);
-        Ok(())
-    }
 }
 
 /// Runs the spinner while something is loading, and not a frame longer.
 ///
-/// One ticker for the editor rather than one per window: a tick reaches every window's panel,
-/// so a second ticker would animate them all at twice the rate. `ticking` is what makes that
-/// "one" true, and the plugin owns it.
+/// One ticker for the editor rather than one per window: a repaint reaches every window, so a
+/// second ticker would animate them all at twice the rate. `ticking` is what makes that "one"
+/// true, and the plugin owns it.
 pub fn start_ticking(dispatch: &DispatchBus, ticking: &Arc<AtomicBool>) {
     if LoadingWidget::rows().is_empty() {
         return;
@@ -108,6 +104,9 @@ pub fn start_ticking(dispatch: &DispatchBus, ticking: &Arc<AtomicBool>) {
                 // one below. Clearing it afterwards could lose both.
                 ticking.store(false, Ordering::Release);
                 if LoadingWidget::rows().is_empty() {
+                    // One last paint, or the panel stays on screen until something else
+                    // happens to cause one.
+                    dispatch.redraw();
                     return;
                 }
                 if ticking
@@ -117,15 +116,9 @@ pub fn start_ticking(dispatch: &DispatchBus, ticking: &Arc<AtomicBool>) {
                     return;
                 }
             }
-            dispatch.dispatch_event::<LoadingTick>(());
+            dispatch.redraw();
         }
     });
-}
-
-impl Default for LoadingWidget {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 /// Keeps the servers that are still getting ready. Everything the panel shows is derived
@@ -141,9 +134,12 @@ fn rows_from(servers: Vec<(String, State)>) -> Vec<Row> {
 fn row(name: String, state: &State) -> Row {
     match state {
         State::Loading { activity: Some(activity) } => {
-            Row { name, title: Some(activity.title.clone()), percentage: activity.percentage }
+            Row { name, phase: activity.title.clone(), percentage: activity.percentage }
         }
-        _ => Row { name, title: None, percentage: None },
+        // Up, but with nothing to say yet. The distinction is worth keeping: "starting" is
+        // waiting on a handshake, "loading" is a server that answered and is now working.
+        State::Starting => Row { name, phase: "Starting".to_string(), percentage: None },
+        _ => Row { name, phase: "Loading".to_string(), percentage: None },
     }
 }
 
@@ -205,20 +201,28 @@ fn fill(width: usize, percentage: Option<u32>, frame: usize) -> Fill {
     Fill::split(0..(end - width), start..width)
 }
 
-/// `name    stage   52%`, with the stage trimmed to whatever is left between the two.
+/// `Indexing                52%`, with the phase trimmed to whatever is left before the number.
 fn label(row: &Row, width: usize) -> Line<'static> {
     let percentage = row.percentage.map(|p| format!("{}%", p.min(100))).unwrap_or_default();
-    let mut left = row.name.clone();
-    if let Some(title) = &row.title {
-        left.push_str("  ");
-        left.push_str(title);
-    }
+    let mut phase = row.phase.clone();
     let room = width.saturating_sub(percentage.chars().count() + 1);
-    if left.chars().count() > room {
-        left = left.chars().take(room.saturating_sub(1)).chain(['…']).collect();
+    if phase.chars().count() > room {
+        phase = phase.chars().take(room.saturating_sub(1)).chain(['…']).collect();
     }
-    let gap = width.saturating_sub(left.chars().count() + percentage.chars().count());
-    Line::from(vec![Span::raw(left), Span::raw(" ".repeat(gap)), Span::raw(percentage)])
+    let gap = width.saturating_sub(phase.chars().count() + percentage.chars().count());
+    Line::from(vec![Span::raw(phase), Span::raw(" ".repeat(gap)), Span::raw(percentage)])
+}
+
+/// Where each server's block goes: stacked from the top of `area`, one [`BLOCK_HEIGHT`] each.
+///
+/// A panel too short for all of them shows as many as fit whole rather than clipping the last.
+fn block_areas(area: Rect, rows: usize) -> Vec<Rect> {
+    (0..rows)
+        .map(|index| index as u16 * BLOCK_HEIGHT)
+        .take_while(|offset| offset + BLOCK_HEIGHT <= area.height)
+        .map(|offset| Rect { x: area.x, y: area.y + offset, width: area.width, ..area })
+        .map(|rect| Rect { height: BLOCK_HEIGHT, ..rect })
+        .collect()
 }
 
 impl Renderable for LoadingWidget {
@@ -230,38 +234,38 @@ impl Renderable for LoadingWidget {
         _current_widget_context: CurrentWidgetContext,
     ) {
         let rows = Self::rows();
-        if rows.is_empty() || area.height == 0 {
-            return;
-        }
-
         let theme = ctx.runtime().theme();
         let accent = theme.get("ui.notification.info");
         let text_style = theme.get("ui.notification.text");
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(accent);
-        let inner = block.inner(area);
-        block.render(area, buf);
-        let width = inner.width as usize;
-        if width == 0 {
-            return;
-        }
+        let frame = frame();
 
-        let mut lines: Vec<Line> = Vec::with_capacity(rows.len() * ROW_HEIGHT as usize);
-        for row in rows {
-            lines.push(label(&row, width));
+        for (row, slot) in rows.iter().zip(block_areas(area, rows.len())) {
+            let block = Block::default()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(accent)
+                // Padded, so the name is not welded to the corner of the box.
+                .title(Span::styled(format!(" {} ", row.name), accent));
+            let inner = block.inner(slot);
+            block.render(slot, buf);
+            let width = inner.width as usize;
+            if width == 0 {
+                continue;
+            }
+
             let mut spans = Vec::new();
             let mut at = 0;
-            for filled in fill(width, row.percentage, self.frame).spans() {
+            for filled in fill(width, row.percentage, frame).spans() {
                 spans.push(Span::styled(TRACK.to_string().repeat(filled.start - at), text_style));
                 spans.push(Span::styled(FILLED.to_string().repeat(filled.len()), accent));
                 at = filled.end;
             }
             spans.push(Span::styled(TRACK.to_string().repeat(width - at), text_style));
-            lines.push(Line::from(spans));
+
+            Paragraph::new(vec![label(row, width), Line::from(spans)])
+                .style(text_style)
+                .render(inner, buf);
         }
-        Paragraph::new(lines).style(text_style).render(inner, buf);
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -280,7 +284,7 @@ fn area_for(rows: usize, full: Rect) -> Rect {
         return Rect { x: full.x, y: full.y, width: 0, height: 0 };
     }
     let width = full.width.min(WIDTH);
-    let wanted = (rows as u16).saturating_mul(ROW_HEIGHT).saturating_add(2);
+    let wanted = (rows as u16).saturating_mul(BLOCK_HEIGHT);
     let height = wanted.min(full.height.saturating_sub(BOTTOM_MARGIN));
     let x = full.x + full.width.saturating_sub(width);
     let y = full.y + full.height.saturating_sub(height + BOTTOM_MARGIN);
@@ -316,7 +320,7 @@ mod tests {
     fn the_panel_sits_above_the_status_line_on_the_right() {
         let area = area_for(1, full());
 
-        assert_eq!(area.height, ROW_HEIGHT + 2, "a label and a bar, plus the border");
+        assert_eq!(area.height, BLOCK_HEIGHT, "one bordered block");
         assert_eq!(area.y + area.height, full().height - BOTTOM_MARGIN, "clear of the status line");
         assert_eq!(area.x + area.width, full().width, "flush right");
     }
@@ -326,7 +330,7 @@ mod tests {
         let one = area_for(1, full());
         let two = area_for(2, full());
 
-        assert_eq!(two.height, one.height + ROW_HEIGHT);
+        assert_eq!(two.height, one.height + BLOCK_HEIGHT);
         assert_eq!(two.width, one.width);
         assert_eq!(two.y + two.height, one.y + one.height, "both still clear the status line");
     }
@@ -339,6 +343,34 @@ mod tests {
         let area = area_for(8, cramped);
 
         assert!(area.y + area.height <= cramped.height - BOTTOM_MARGIN);
+    }
+
+    /// Each server gets its own block, stacked downwards and the full width of the panel.
+    #[test]
+    fn every_server_gets_its_own_block() {
+        let areas = block_areas(area_for(3, full()), 3);
+
+        assert_eq!(areas.len(), 3);
+        for pair in areas.windows(2) {
+            assert_eq!(pair[1].y, pair[0].y + BLOCK_HEIGHT, "stacked, not overlapping");
+            assert_eq!(pair[1].width, pair[0].width);
+        }
+        assert!(areas.iter().all(|rect| rect.height == BLOCK_HEIGHT));
+    }
+
+    /// A panel clamped by a short window must not draw a block with its bottom border cut off:
+    /// a half-drawn box reads as a rendering fault rather than as a small panel.
+    #[test]
+    fn a_block_that_does_not_fit_whole_is_left_out() {
+        let cramped = Rect { x: 0, y: 0, width: 40, height: 8 };
+
+        let panel = area_for(4, cramped);
+        let areas = block_areas(panel, 4);
+
+        assert!(areas.len() < 4, "not all four fit in {} rows", panel.height);
+        for rect in &areas {
+            assert!(rect.y + rect.height <= panel.y + panel.height);
+        }
     }
 
     #[test]
@@ -360,8 +392,9 @@ mod tests {
         let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
         assert_eq!(names, ["waking", "working"], "ready and failed are not loading");
         assert_eq!(rows[0].percentage, None, "nothing reported yet");
+        assert_eq!(rows[0].phase, "Starting");
         assert_eq!(rows[1].percentage, Some(42));
-        assert_eq!(rows[1].title.as_deref(), Some("Indexing"));
+        assert_eq!(rows[1].phase, "Indexing");
     }
 
     /// Renders a bar the way the widget does, so a test reads what the user sees.
@@ -438,19 +471,29 @@ mod tests {
         assert_eq!(fill(0, None, 3), Fill::empty());
     }
 
+    /// The animation runs off the clock, so two panels rendered a moment apart are on the
+    /// same frame and a panel that is not re-rendered does not fall behind.
+    #[test]
+    fn the_frame_comes_from_elapsed_time() {
+        let first = frame();
+        std::thread::sleep(TICK * 2);
+
+        let later = frame();
+
+        assert!(later > first, "{first} then {later} after two ticks");
+    }
+
     fn rendered(line: &Line<'_>) -> String {
         line.spans.iter().map(|span| span.content.as_ref()).collect()
     }
 
+    /// The name is the block's title, so the line inside is the phase and the number.
     #[test]
     fn the_label_puts_the_percentage_on_the_right() {
-        let row = Row {
-            name: "rust-analyzer".into(),
-            title: Some("Indexing".into()),
-            percentage: Some(52),
-        };
+        let row =
+            Row { name: "rust-analyzer".into(), phase: "Indexing".into(), percentage: Some(52) };
         let line = rendered(&label(&row, 30));
-        assert_eq!(line, "rust-analyzer  Indexing    52%");
+        assert_eq!(line, "Indexing                   52%");
         assert_eq!(line.chars().count(), 30);
     }
 
@@ -458,7 +501,7 @@ mod tests {
     fn a_label_too_long_for_the_panel_is_trimmed_not_wrapped() {
         let row = Row {
             name: "rust-analyzer".into(),
-            title: Some("Building compile-time-deps".into()),
+            phase: "Building compile-time-deps for the workspace".into(),
             percentage: Some(7),
         };
         let line = rendered(&label(&row, 24));
@@ -469,7 +512,7 @@ mod tests {
 
     #[test]
     fn a_stage_with_no_percentage_leaves_the_right_empty() {
-        let row = Row { name: "gopls".into(), title: None, percentage: None };
-        assert_eq!(rendered(&label(&row, 12)), "gopls       ");
+        let row = Row { name: "gopls".into(), phase: "Loading".into(), percentage: None };
+        assert_eq!(rendered(&label(&row, 12)), "Loading     ");
     }
 }

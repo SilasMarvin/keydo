@@ -85,7 +85,6 @@ use crate::hover::ResolvedHover;
 use crate::hover::ShowHover;
 use crate::hover::ShowHoverArgs;
 use crate::hover::panel::HoverPanel;
-use crate::loading::LoadingTick;
 use crate::loading::LoadingWidget;
 use crate::server::Notice;
 use crate::server::RequestFailed;
@@ -465,7 +464,9 @@ impl LspPlugin {
                                 target,
                             });
                         } else {
-                            dispatch.dispatch_event::<UserNotification>(Notification::info(
+                            // The same shape of failure as a server that does not offer goto
+                            // at all, which is already reported as an error.
+                            dispatch.dispatch_event::<UserNotification>(Notification::error(
                                 "No definition found",
                             ));
                         }
@@ -774,6 +775,7 @@ impl LspPlugin {
             }
             let dispatch = dispatch.clone();
             let server = attached.name.clone();
+            let root = attached.root.clone();
             let path = path.clone();
             self.servers.request(
                 &attached.name,
@@ -781,7 +783,26 @@ impl LspPlugin {
                 "textDocument/diagnostic",
                 params,
                 Box::new(move |answer| {
-                    let Ok(result) = answer else { return };
+                    let result = match answer {
+                        Ok(result) => result,
+                        // Asked again at the next quiet moment. A server busy indexing
+                        // refuses like this for as long as it is busy, and the buffer was
+                        // taken off the due list to ask — so dropping it here is how an edit
+                        // made during a load ends up with no diagnostics at all.
+                        Err(failure) if failure.worth_asking_again() => {
+                            tracing::debug!(%server, "diagnostics refused for now: {failure}");
+                            dispatch.dispatch_event::<DiagnosticsStale>(StaleDiagnostics {
+                                server,
+                                root,
+                            });
+                            return;
+                        }
+                        Err(RequestFailed::Cancelled) => return,
+                        Err(failure) => {
+                            tracing::warn!(%server, "diagnostics failed: {failure}");
+                            return;
+                        }
+                    };
                     let Some(report) = diagnostic::Report::from_wire(&result) else { return };
                     dispatch.dispatch_event::<DiagnosticsReported>(ReportedDiagnostics {
                         server,
@@ -886,8 +907,9 @@ impl LspPlugin {
         window_id: &WindowId,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
-        let handle = ctx.window().add_floating_render_only(LoadingWidget::new(), 240);
-        ctx.window().on::<LoadingTick>().target_render(handle).call(LoadingWidget::on_tick);
+        // Nothing is registered against it: it draws from the shared server states, and the
+        // frames come from a repaint on a timer rather than from an event it handles.
+        ctx.window().add_floating_render_only(LoadingWidget::new(), 240);
 
         let hover = ctx.window().add_floating_render_only(HoverPanel::new(), 245);
         self.hover_panels.insert(*window_id, hover);

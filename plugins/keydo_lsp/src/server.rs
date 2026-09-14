@@ -114,12 +114,35 @@ pub type Answer = Result<Value, RequestFailed>;
 #[derive(Debug, Snafu)]
 pub enum RequestFailed {
     #[snafu(display("{method} failed: {message}"))]
-    Server { method: &'static str, message: String },
+    Server {
+        method: &'static str,
+        /// The JSON-RPC error code. Kept because two of them mean "ask me again" rather than
+        /// "that did not work" — see [`RequestFailed::worth_asking_again`].
+        code: i64,
+        message: String,
+    },
     #[snafu(display("{method} was dropped: the server connection ended"))]
     Disconnected { method: &'static str },
     /// Superseded by a newer question. Nothing is wrong, and nobody needs telling.
     #[snafu(display("superseded"))]
     Cancelled,
+}
+
+/// `ContentModified`: the document changed under the request, so the answer would have been
+/// about text that no longer exists.
+const CONTENT_MODIFIED: i64 = -32801;
+/// `ServerCancelled`: the server gave up on this one, and says so expecting to be asked again.
+const SERVER_CANCELLED: i64 = -32802;
+
+impl RequestFailed {
+    /// Whether the protocol says to re-send this request rather than treat it as an answer.
+    ///
+    /// Both codes are a server saying "not now", and a client that takes them for "no" loses
+    /// the answer for good. rust-analyzer returns them throughout the minute it spends
+    /// indexing, which is exactly when a question is most likely to be asked.
+    pub fn worth_asking_again(&self) -> bool {
+        matches!(self, Self::Server { code: CONTENT_MODIFIED | SERVER_CANCELLED, .. })
+    }
 }
 
 /// Runs when a request is answered, on whichever task owns the connection. Its job is to get
@@ -213,8 +236,7 @@ impl Servers {
         };
         status()
             .set(StatusKey { name: name.to_string(), root: root.to_path_buf() }, State::Starting);
-        dispatch
-            .dispatch_event::<UserNotification>(Notification::info(format!("{name}: starting")));
+        dispatch.dispatch_event::<ServerStatusChanged>(());
         let name_for_log = name.to_string();
         handle.spawn(async move {
             let key = session.status_key();
@@ -231,6 +253,9 @@ impl Servers {
                 )));
             }
             status().remove(&key);
+            // Same reason as `set_state`: the statusline and the panel read that map, and
+            // only a message reaching the main loop redraws them.
+            dispatch.dispatch_event::<ServerStatusChanged>(());
             // The server closed its output: it exited, or crashed. `child` is held across
             // the session so `kill_on_drop` cannot fire while the connection is live.
             match child.try_wait() {
@@ -630,6 +655,7 @@ impl Session {
                 if self.pending.contains_key(&id) {
                     let answer = result.map_err(|error| RequestFailed::Server {
                         method: self.pending.get(&id).map(|(method, _)| *method).unwrap_or("?"),
+                        code: error.code,
                         message: error.message,
                     });
                     self.answer(id, answer);
@@ -666,8 +692,14 @@ impl Session {
         });
     }
 
-    /// Record a lifecycle change in the shared map the statusline reads, and tell the user
-    /// about the ones worth interrupting them for.
+    /// Record a lifecycle change in the shared map the statusline reads, tell the main loop so
+    /// it redraws, and tell the user about the ones worth interrupting them for.
+    ///
+    /// The redraw is not optional. The statusline and the loading panel both read this map,
+    /// and neither is re-rendered by anything but a message reaching the main loop — so a
+    /// state change that does not dispatch is a change the user does not see until they
+    /// happen to press a key. Becoming ready is exactly that case: the panel would sit there
+    /// finished until the next keystroke swept it away.
     fn set_state(&self, state: State) {
         let announce = match &state {
             State::Failed(reason) => {
@@ -678,6 +710,7 @@ impl Session {
             State::Ready | State::Starting | State::Loading { .. } => None,
         };
         status().set(self.status_key(), state);
+        self.dispatch.dispatch_event::<ServerStatusChanged>(());
         if let Some(notification) = announce {
             self.dispatch.dispatch_event::<UserNotification>(notification);
         }
@@ -725,9 +758,7 @@ impl Session {
         if status().state_of(&key).as_ref() == Some(&state) {
             return;
         }
-        status().set(key, state);
-        // The statusline only redraws when something reaches the main loop.
-        self.dispatch.dispatch_event::<ServerStatusChanged>(());
+        self.set_state(state);
     }
 
     /// Fold rust-analyzer's own readiness signal into the server's state.
@@ -1392,11 +1423,41 @@ mod tests {
             })
             .expect("session alive");
 
-        let Err(RequestFailed::Server { method, message }) = settled(&landed).await else {
+        let Err(failure) = settled(&landed).await else {
             panic!("expected the server's error");
         };
-        assert_eq!(method, "textDocument/hover");
+        let RequestFailed::Server { method, code, message } = &failure else {
+            panic!("expected a server error, got {failure:?}");
+        };
+        assert_eq!(*method, "textDocument/hover");
+        assert_eq!(*code, -32601);
         assert_eq!(message, "no hover here");
+        assert!(!failure.worth_asking_again(), "a method the server lacks will not appear later");
+    }
+
+    /// The two codes that mean "not now" have to be told apart from the ones that mean "no":
+    /// a client that reads them as a refusal drops the answer for good.
+    #[tokio::test]
+    async fn a_server_that_says_not_now_is_worth_asking_again() {
+        let mut harness = handshaken("not-now-test", "/not-now").await;
+
+        let landed = ask(&harness, 11, "textDocument/diagnostic");
+        let _ = next(&mut harness).await;
+        harness
+            .to_session
+            .send(Message::Response {
+                id: RequestId::Number(11),
+                result: Err(crate::jsonrpc::ResponseError {
+                    code: -32801,
+                    message: "content modified".into(),
+                    data: None,
+                }),
+            })
+            .expect("session alive");
+
+        let failure = settled(&landed).await.expect_err("the server refused for now");
+
+        assert!(failure.worth_asking_again(), "content modified means ask again: {failure:?}");
     }
 
     /// A reply that never runs is a caller that waits forever, so the connection ending has to

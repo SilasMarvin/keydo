@@ -28,7 +28,7 @@ pub trait RunnablePlugin: Send + Sync + 'static {
         ctx: &mut dyn KeydoContext,
     ) -> Result<(), PluginDispatchError>;
 
-    /// The same, for a [`WindowEvent`](crate::event::WindowEvent).
+    /// The same, for an event scoped to one window.
     fn handle_window_event(
         &mut self,
         event_type: TypeId,

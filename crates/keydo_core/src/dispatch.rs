@@ -13,6 +13,13 @@ pub enum DispatchMessage {
     Event(Event),
     Action(ActionInvocation),
     ServerAction(ServerAction),
+    /// Paint again. Nothing happened; something on screen just draws differently now.
+    ///
+    /// This is how an animation gets its frames without pretending to be an event. It runs no
+    /// handler and changes no state, so it is also the one thing that does not count as the
+    /// editor being busy — a spinner asking for frames must not keep the editor from ever
+    /// going quiet.
+    Redraw,
 }
 
 /// Who a message is for.
@@ -67,6 +74,15 @@ impl DispatchBus {
 
     pub fn dispatch_server_action_to(&self, window_id: WindowId, action: ServerAction) {
         self.sink.dispatch(Audience::Window(window_id), DispatchMessage::ServerAction(action));
+    }
+
+    /// Asks for every window to be painted again.
+    ///
+    /// For something that draws from state the main loop cannot see changing — an animation
+    /// off a timer, most of all. It is not an event: no handler runs, and the editor does not
+    /// count as busy for it.
+    pub fn redraw(&self) {
+        self.sink.dispatch(Audience::Global, DispatchMessage::Redraw);
     }
 }
 

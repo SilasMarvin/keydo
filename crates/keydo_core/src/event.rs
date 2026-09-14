@@ -7,7 +7,7 @@ use std::any::TypeId;
 /// repository state: a window is a view onto those, not the owner of them, and an event about
 /// them keeps meaning the same thing when every window showing it has closed.
 ///
-/// The ones that genuinely are about a window say so with [`WindowEvent`].
+/// The ones that genuinely are about a window say so with [`Scope`] = [`PerWindow`].
 pub trait KeydoEvent: Send + Sync + 'static {
     type Payload: Send + Sync + 'static;
 
@@ -16,14 +16,6 @@ pub trait KeydoEvent: Send + Sync + 'static {
     /// [`PerWindow`] event sent on a window-independent bus, or listened for with `on`
     /// rather than `on_window`, does not compile.
     type Scope: Scope;
-
-    /// Whether this counts as the editor being busy.
-    ///
-    /// Almost everything does. A self-scheduled tick — an animation frame, a poll — does not:
-    /// it is the editor talking to itself, and counting it as activity means the editor is
-    /// never quiet, so nothing waiting on a quiet moment ever runs. A spinner at 110ms against
-    /// a 250ms idle is enough to starve it forever.
-    const BUSY: bool = true;
 }
 
 mod sealed {
@@ -75,8 +67,6 @@ pub struct Event {
     pub event_type: TypeId,
     pub event_name: &'static str,
     pub payload: Box<dyn Any + Send + Sync>,
-    /// [`KeydoEvent::BUSY`], carried here because the runner only sees a type-erased event.
-    pub busy: bool,
 }
 
 impl Event {
@@ -88,7 +78,6 @@ impl Event {
             event_type: TypeId::of::<E>(),
             event_name: std::any::type_name::<E>(),
             payload: Box::new(payload),
-            busy: E::BUSY,
         }
     }
 }
