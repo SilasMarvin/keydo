@@ -18,13 +18,13 @@ use serde_json::Value;
 const MAX_DOC_LINES: usize = 3;
 
 /// A server answered a signature help request.
-pub struct SignatureResolved;
+pub(crate) struct SignatureResolved;
 
 impl KeydoEvent for SignatureResolved {
     type Payload = ResolvedSignature;
 }
 
-pub struct ResolvedSignature {
+pub(crate) struct ResolvedSignature {
     pub window_id: WindowId,
     /// `None` when the cursor is not in a call any more, which is how the panel closes.
     pub signature: Option<Signature>,
@@ -32,7 +32,7 @@ pub struct ResolvedSignature {
 
 /// One signature, and where in it the argument being typed sits.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Signature {
+pub(crate) struct Signature {
     pub label: String,
     /// Byte indices into `label`, so the three pieces can be sliced straight out of it.
     /// Absent when the server did not say which parameter is active, or named one that is not
@@ -47,7 +47,7 @@ pub struct Signature {
 /// `activeParameter` on the signature or on the answer as a whole; the signature's own is the
 /// more specific and wins, which is what the spec says and what rust-analyzer relies on when
 /// two overloads number their parameters differently.
-pub fn from_wire(result: &Value) -> Option<Signature> {
+pub(crate) fn from_wire(result: &Value) -> Option<Signature> {
     let signatures = result.get("signatures")?.as_array()?;
     let chosen = result.get("activeSignature").and_then(Value::as_u64).unwrap_or(0) as usize;
     // A server naming a signature it did not send is a server we cannot follow; the first one
@@ -113,7 +113,7 @@ fn documentation_of(signature: &Value) -> Option<String> {
 ///
 /// A trigger character is a character that was just typed, so a transaction that inserted in
 /// several places at once — a multi-cursor edit — is not one of those and says nothing here.
-fn typed(changes: &ChangeSet) -> Option<&str> {
+pub(crate) fn typed(changes: &ChangeSet) -> Option<&str> {
     let mut inserts = changes.changes().iter().filter_map(|operation| match operation {
         Operation::Insert(text) => Some(&**text),
         _ => None,
@@ -325,7 +325,7 @@ mod tests {
 }
 
 /// The floating panel a signature is shown in.
-pub mod panel {
+pub(crate) mod panel {
     use keydo_core::plugin::deps::ratatui::buffer::Buffer;
     use keydo_core::plugin::deps::ratatui::layout::Rect;
     use keydo_core::plugin::deps::ratatui::text::Line;
@@ -347,18 +347,18 @@ pub mod panel {
     const WIDTH: u16 = 72;
 
     #[derive(Default)]
-    pub struct SignaturePanel {
+    pub(crate) struct SignaturePanel {
         signature: Option<Signature>,
     }
 
     impl SignaturePanel {
-        pub fn new() -> Self {
+        pub(crate) fn new() -> Self {
             Self::default()
         }
 
         /// Shows `signature`, or closes if there is none — which is how the server saying
         /// "not in a call any more" reaches the screen.
-        pub fn show(&mut self, signature: Option<Signature>) {
+        pub(crate) fn show(&mut self, signature: Option<Signature>) {
             self.signature = signature;
         }
 

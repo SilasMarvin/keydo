@@ -50,3 +50,31 @@
 18. Whether an event reaches one window or every window is invisible in the typing -- `on::<E>()` reads the same for both and the handler signature is identical. Only `KeydoEvent::addressed_to` decides, and 31 of the 32 events in the tree take the `None` default. A plugin handler can tell at runtime, since an unaddressed event runs it once with no window; a widget cannot, because an unaddressed event is dispatched once per window and `ctx.window_id()` is its own window either way. `PickerRefresh` carries an empty payload, so every picker widget in every window wakes on any picker's refresh with nothing to filter on
 
 19. The signature panel only closes when a server answers "not in a call", and it is only asked while the buffer is being edited. Stop typing, leave insert mode and move the cursor elsewhere and the panel stays up showing the call you left. Hover closes because `HoverPanel` holds the offset it was asked at and checks it as it renders, which is the wrong rule here -- the cursor moves constantly while arguments are typed. Closing on leaving the call needs the call's span, which `textDocument/signatureHelp` does not send, or a cursor-moved event, which the editor does not have: every event in `keydo_core` is about a buffer or a window
+
+20. Rough edges in `keydo_lsp`, each verified rather than suspected:
+    - Goto's column is the server's UTF-16 column used as a character column. They agree for ASCII, which is where definitions overwhelmingly land; converting properly needs the target file's text, which is not open at that point
+    - If two attached servers both offer formatting the first is used, and "first" is the order they appear in `languages.toml` rather than a preference anyone expressed
+    - A server that fails to start is retried on the next buffer open, with no backoff and no memory of having failed
+    - One diagnostic found on both channels is shown twice. rust-analyzer answers a pull with its own analysis and pushes what `cargo check` found, and a type error is found by both front ends: two marks on one span, and a count of 2 for one mistake. helix shows both and has no dedupe anywhere in its tree, which is why this ships as it is
+    - A pushed diagnostic outlives the mistake it describes, because `cargo check` only runs on save. Taking the "Import `HashMap`" action inserts the `use` and the `cannot find type` error stays until the file is saved
+    - A workspace symbol that will not say where it is is dropped. The newer `WorkspaceSymbol` may name only a file and wait for `workspaceSymbol/resolve`; nothing resolves those, and a row that cannot be jumped to is worse than no row
+    - A document symbol's nesting is not shown. The tree is flattened into file order, and indentation -- the obvious answer -- is wrong the moment the list is filtered
+    - A snippet goes in with its defaults and no way to move between them. `snippetSupport` is deliberately not claimed, so servers send templates they would otherwise have simplified
+    - Hover, signature help and the completion list are all drawn bottom-left rather than at the cursor: `Floatable::floating_area` is handed a `Rect` and nothing else. Giving a floating widget the context the rest of the render path has would move all three
+    - A code action's `context.diagnostics` are the ranges the server last published, not the
+      marks on screen. The marks move with every edit; the published ranges only change when
+      that stream speaks again, which for the `cargo check` channel is on save. Edit above a
+      diagnostic and ask for actions on it and the server is handed an empty context, so it
+      offers no quickfix for the error under the cursor. Fixing it means serializing the marks
+      back to wire ranges, which is a design question rather than a one-liner
+    - A server that never sends `$/progress` and never sends rust-analyzer's
+      `experimental/serverStatus` stays `Loading` forever, so its panel never goes away. Ready is
+      only reachable from those two, and `initialize` does not say which a server will use —
+      measured: rust-analyzer does not echo `serverStatusNotification` in its result. Nothing
+      functional hangs on it, since a server is asked for what it owes the moment its
+      capabilities are known rather than when it reports itself ready
+    - `Servers::request` says `false` when the session has ended, and five callers drop it, so
+      the key does nothing with nothing said. `ask` is the one that turns it into a message
+    - Formatting measured against a version the buffer has passed is dropped with only a debug
+      line, where the same condition in `apply_workspace_edit` is reported to the user
+    - Two servers on one buffer both answer a question, so two pickers open or two jumps happen. The in-flight slot is per (server, feature) and supersedes only that server's own previous question

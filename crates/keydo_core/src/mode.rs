@@ -70,6 +70,13 @@ pub trait Mode: Send + Sync + 'static {
     /// matched and replayed like any other key. Must stay off for modes
     /// where digits are text input.
     const COUNTS: bool = false;
+    /// Whether a keystroke that is not a command is text in this mode.
+    ///
+    /// Insert is the obvious one. A mode layered over insert — a completion list open above
+    /// it, taking the few keys it needs and letting the rest through — is another, and it is
+    /// the mode's own business to say so rather than the movement engine's to know the list
+    /// exists.
+    const TYPES_TEXT: bool = false;
     type Widget: Focusable;
 }
 
@@ -79,6 +86,7 @@ pub struct ModeMetadata {
     pub title: &'static str,
     pub description: &'static str,
     pub counts: bool,
+    pub types_text: bool,
     pub widget_type: TypeId,
 }
 
@@ -95,6 +103,7 @@ impl ModeRegistration {
                 title: M::TITLE,
                 description: M::DESCRIPTION,
                 counts: M::COUNTS,
+                types_text: M::TYPES_TEXT,
                 widget_type: TypeId::of::<M::Widget>(),
             },
         }
@@ -129,6 +138,14 @@ impl ModeRegistry {
     }
 }
 
+/// Whether a keystroke that is not a command is text in `mode`.
+///
+/// A mode nothing registered is not a typing mode: an unknown mode swallowing every key as
+/// text is worse than one that answers none.
+pub fn types_text(mode: ModeId) -> bool {
+    mode_registry().get(mode).is_some_and(|metadata| metadata.types_text)
+}
+
 static MODE_REGISTRY: OnceLock<ModeRegistry> = OnceLock::new();
 
 pub fn mode_registry() -> &'static ModeRegistry {
@@ -150,6 +167,7 @@ macro_rules! register_mode {
             const TITLE: $title_ty:ty = $title:expr;
             const DESCRIPTION: $desc_ty:ty = $desc:expr;
             $(const COUNTS: $counts_ty:ty = $counts:expr;)?
+            $(const TYPES_TEXT: $types_text_ty:ty = $types_text:expr;)?
             type Widget = $widget:ty;
         }
     ) => {
@@ -158,6 +176,7 @@ macro_rules! register_mode {
             const TITLE: $title_ty = $title;
             const DESCRIPTION: $desc_ty = $desc;
             $(const COUNTS: $counts_ty = $counts;)?
+            $(const TYPES_TEXT: $types_text_ty = $types_text;)?
             type Widget = $widget;
         }
 

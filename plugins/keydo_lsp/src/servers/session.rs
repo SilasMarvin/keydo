@@ -731,6 +731,7 @@ mod tests {
             "documentSymbol",
             "signatureHelp",
             "inlayHint",
+            "completion",
         ] {
             assert!(
                 text_document[feature].is_object(),

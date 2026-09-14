@@ -47,6 +47,10 @@ pub struct Capabilities {
     pub code_action: bool,
     /// Fills in the edit for one chosen action.
     pub code_action_resolve: bool,
+    pub completion: bool,
+    /// The characters that mean "offer something here" — rust-analyzer's are `:`, `.`, `'`
+    /// and `(`. Typing a letter offers things too; these are the ones that do it on their own.
+    pub completion_triggers: Vec<String>,
     pub signature_help: bool,
     pub inlay_hint: bool,
     /// The characters that mean "a call is starting here", as the server names them.
@@ -77,6 +81,8 @@ impl Default for Capabilities {
             rename: false,
             code_action: false,
             code_action_resolve: false,
+            completion: false,
+            completion_triggers: Vec::new(),
             signature_help: false,
             inlay_hint: false,
             signature_triggers: Vec::new(),
@@ -125,6 +131,8 @@ impl Capabilities {
                 .and_then(|provider| provider.get("resolveProvider"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            completion: offered(capabilities, "completionProvider"),
+            completion_triggers: strings(capabilities, "completionProvider", "triggerCharacters"),
             signature_help: offered(capabilities, "signatureHelpProvider"),
             inlay_hint: offered(capabilities, "inlayHintProvider"),
             signature_triggers: strings(capabilities, "signatureHelpProvider", "triggerCharacters"),
@@ -156,6 +164,7 @@ pub enum Feature {
     SignatureHelp,
     InlayHint,
     ExecuteCommand,
+    Completion,
 }
 
 impl Feature {
@@ -172,6 +181,7 @@ impl Feature {
             Self::SignatureHelp => capabilities.signature_help,
             Self::InlayHint => capabilities.inlay_hint,
             Self::ExecuteCommand => capabilities.execute_command,
+            Self::Completion => capabilities.completion,
         }
     }
 
@@ -187,6 +197,7 @@ impl Feature {
             Self::WorkspaceSymbol => "workspace symbols",
             Self::SignatureHelp => "signature help",
             Self::InlayHint => "inlay hints",
+            Self::Completion => "completion",
             Self::ExecuteCommand => "running its own commands",
         }
     }
@@ -255,6 +266,14 @@ pub fn client(root: &std::path::Path, initialization_options: Option<Value>) -> 
                 // asked for: a hint is a few characters, and a round trip per hint to learn
                 // what it says would cost more than saying it.
                 "inlayHint": { "dynamicRegistration": false },
+                // What could go where the cursor is. `snippetSupport` is not claimed: nothing
+                // here jumps between a snippet's holes, and a server told otherwise sends
+                // templates it would have simplified.
+                "completion": {
+                    "dynamicRegistration": false,
+                    "completionItem": { "snippetSupport": false },
+                    "contextSupport": false,
+                },
                 "definition": { "dynamicRegistration": false },
                 "references": { "dynamicRegistration": false },
                 "formatting": { "dynamicRegistration": false },

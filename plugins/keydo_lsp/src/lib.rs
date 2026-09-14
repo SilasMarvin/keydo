@@ -3,6 +3,7 @@
 
 mod apply;
 pub mod code_action;
+mod completion;
 mod diagnostic;
 pub mod format;
 pub mod goto;
@@ -12,7 +13,7 @@ pub mod references;
 pub mod rename;
 mod servers;
 mod settle;
-pub mod signature;
+mod signature;
 pub mod symbol;
 mod ui;
 mod wire;
@@ -57,6 +58,8 @@ use serde_json::json;
 
 use crate::code_action::CodeActionsResolved;
 use crate::code_action::ParkedActions;
+use crate::completion::CompletionResolved;
+use crate::completion::panel::CompletionPanel;
 use crate::diagnostic::Counts;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::DiagnosticsReported;
@@ -157,6 +160,11 @@ pub struct LspPlugin {
     /// Windows currently showing a signature. An open panel keeps asking as the arguments
     /// are typed, which moves the highlight along and closes it at the end of a call.
     showing_signature: HashSet<WindowId>,
+    /// The same, for completion.
+    completion_panels: HashMap<WindowId, RenderHandle<CompletionPanel>>,
+    /// The open list and which row is chosen. Held here rather than in the widget: accepting
+    /// one has to read it, and a reach into a widget cannot hand anything back.
+    open_completion: HashMap<WindowId, completion::OpenList>,
     /// An answer waiting for the window it belongs to to come and collect it.
     /// What each running server said it can do.
     capabilities: HashMap<ServerKey, Capabilities>,
@@ -299,6 +307,7 @@ impl LspPlugin {
         }
 
         self.diagnostics.forget_file(&closed.path);
+        self.sent.remove(&closed.path);
         for attached in &closed.servers {
             self.servers.notify(attached, Notice::DidClose { uri: closed.uri.clone() });
             if !self.tracked.values().any(|tracked| tracked.servers.contains(attached)) {
@@ -355,6 +364,7 @@ impl LspPlugin {
         self.describe_edit(edit, ctx.buffers())?;
         self.ask_when_settled(edit.buffer_id, ctx);
         self.maybe_ask_for_signature(edit, ctx);
+        self.maybe_ask_for_completion(edit, ctx);
         Ok(())
     }
 
@@ -619,6 +629,8 @@ impl LspPlugin {
         self.hover_panels.remove(window_id);
         self.signature_panels.remove(window_id);
         self.showing_signature.remove(window_id);
+        self.completion_panels.remove(window_id);
+        self.open_completion.remove(window_id);
         Ok(())
     }
 
@@ -671,6 +683,10 @@ impl LspPlugin {
         // user explicitly asked for is the one that should be readable.
         let signature = window.add_floating_render_only(SignaturePanel::new(), 244);
         self.signature_panels.insert(*window_id, signature);
+        // Above both: a list being chosen from is the one thing on screen being interacted
+        // with, and it should not be drawn under a note about the cursor.
+        let completion = window.add_floating_render_only(CompletionPanel::new(), 246);
+        self.completion_panels.insert(*window_id, completion);
         Ok(())
     }
 
@@ -726,6 +742,7 @@ impl Plugin for LspPlugin {
         registrar.on::<DiagnosticsStale>().call(Self::on_diagnostics_stale);
         registrar.on::<settle::Settled>().call(Self::on_settled);
         registrar.on::<HintsResolved>().call(Self::on_hints_resolved);
+        registrar.on::<CompletionResolved>().call(Self::on_completion_resolved);
 
         registrar.register_decoration(DiagnosticDecorationProvider);
         registrar.register_decoration(inlay::InlayDecorationProvider);
@@ -750,7 +767,32 @@ impl Plugin for LspPlugin {
             .action::<references::CancelReferences>()
             .keys("Esc");
 
-        // One mode serves both symbol searches.
+        // The completion list's keys, scoped to the mode the editor is in while one is open.
+        // Everything not named here falls through to the movement engine, which is what keeps
+        // typing working with the list up.
+        layer
+            .bind::<completion::EditorCompleting>()
+            .action::<completion::AcceptCompletion>()
+            .keys("Enter");
+        layer
+            .bind::<completion::EditorCompleting>()
+            .action::<completion::AcceptCompletion>()
+            .keys("Tab");
+        layer
+            .bind::<completion::EditorCompleting>()
+            .action::<completion::NextCompletion>()
+            .keys("Down");
+        layer
+            .bind::<completion::EditorCompleting>()
+            .action::<completion::PrevCompletion>()
+            .keys("Up");
+        layer
+            .bind::<completion::EditorCompleting>()
+            .action::<completion::CancelCompletion>()
+            .keys("Esc");
+
+        // The symbols picker's, likewise. One mode serves both searches: the rows are the
+        // same thing, found two ways.
         layer.bind::<symbol::SymbolsMode>().action::<symbol::OpenSymbolSelection>().keys("Enter");
         layer.bind::<symbol::SymbolsMode>().action::<symbol::NextSymbol>().keys("Down");
         layer.bind::<symbol::SymbolsMode>().action::<symbol::PrevSymbol>().keys("Up");
