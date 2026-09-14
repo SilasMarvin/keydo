@@ -866,29 +866,8 @@ impl LspPlugin {
         let Some(targets) = self.references.remove(&payload.params.batch) else {
             return Ok(keydo_core::action::PluginActionOutcome::Done);
         };
-        let mut found = Vec::with_capacity(targets.len());
-        for target in targets {
-            let text = self.open_line(&target, ctx);
-            found.push((target, text));
-        }
-        references::mount(ctx, found);
+        references::mount(ctx, targets);
         Ok(keydo_core::action::PluginActionOutcome::Done)
-    }
-
-    /// The line a reference sits on, when that file is open here.
-    ///
-    /// What is on disk is not necessarily what the server is talking about: it is told about
-    /// every edit, so its line numbers are the buffer's. Reading the line from the buffer
-    /// keeps the text shown and the place jumped to describing the same file.
-    fn open_line(&self, target: &goto::Target, ctx: &mut dyn ExecutionContext) -> Option<String> {
-        let buffer_id = self.buffers_for_path(&target.path).into_iter().next()?;
-        let buffer = ctx.buffers().get(buffer_id)?;
-        let guard = buffer.read();
-        let index = target.line.checked_sub(1)?;
-        if index >= guard.rope.len_lines() {
-            return None;
-        }
-        Some(references::shown(&guard.rope.line(index).to_string()))
     }
 
     /// Whether `attached` said it does `feature`. A server still starting has said nothing
@@ -1323,13 +1302,6 @@ fn apply_diagnostics(
     tree.retain(|_, diagnostic| diagnostic.server != server);
     tree.extend(resolved);
     count
-}
-
-/// Language-server state for a statusline segment, or `None` when no server is running. Reads
-/// as just the server's name once it is ready, and says what it is doing until then:
-/// `rust-analyzer: indexing 42%`.
-pub fn server_status_text(_ctx: &keydo_core::tui::widget::ViewContext<'_>) -> Option<String> {
-    status::status_text()
 }
 
 /// How many diagnostics of each severity the focused buffer holds. Zeroed rather than `None`

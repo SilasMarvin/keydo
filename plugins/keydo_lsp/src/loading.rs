@@ -76,7 +76,7 @@ impl LoadingWidget {
         Self
     }
 
-    /// The servers still getting ready, in the order the statusline lists them.
+    /// The servers still getting ready, by name.
     fn rows() -> Vec<Row> {
         rows_from(status().worst_by_name())
     }

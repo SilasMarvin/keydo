@@ -5,6 +5,10 @@
 //! own floating window, which is a different window from the one that asked: the results are
 //! parked on the plugin between the two, and the window that asked rides along so the jump
 //! lands back where it started.
+//!
+//! A server answers with positions and nothing else — a `Location` is a URI and a range — so
+//! what is at each of them is the picker's file preview, which reads the selected file and
+//! only that one.
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -37,11 +41,12 @@ use keydo_core_actions::OpenFileArgs;
 use keydo_picker::ColumnSpec;
 use keydo_picker::NucleoMatcher;
 use keydo_picker::PickerConfig;
-use keydo_picker::PickerInjector;
 use keydo_picker::PickerItem;
 use keydo_picker::PickerRefresh;
 use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
+use keydo_picker::preview::file::FilePreviewWidget;
+use keydo_picker::preview::file::FileTarget;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -67,10 +72,6 @@ pub struct ResolvedReferences {
 /// a multiplexer that refused to open one — would otherwise hold its answer forever.
 pub(crate) const UNCLAIMED_LIMIT: usize = 4;
 
-/// A place a symbol is used, and the line it sits on once that is known. The text comes from
-/// an open buffer where there is one and from disk otherwise, so it is filled in two stages.
-pub(crate) type Found = Vec<(Target, Option<String>)>;
-
 /// One place a symbol is used.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reference {
@@ -82,8 +83,6 @@ pub struct Reference {
     /// 1-based, as the open-file action counts.
     line: usize,
     column: usize,
-    /// The line itself, without its indentation. Empty when the file could not be read.
-    text: String,
 }
 
 impl Reference {
@@ -94,14 +93,12 @@ impl Reference {
 }
 
 impl PickerItem for Reference {
-    /// Both the location and the line, so typing a file name narrows to a file and typing
-    /// code narrows to a use.
     fn filter_text(&self) -> String {
-        format!("{} {}", self.location(), self.text)
+        self.location()
     }
 
     fn render_row(&self) -> PickerRow {
-        PickerRow::new().cell(self.location()).cell(&self.text)
+        PickerRow::new().cell(self.location())
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -123,27 +120,42 @@ register_mode! {
 }
 
 /// Builds the picker and mounts it as this window's main focus.
-pub(crate) fn mount(ctx: &mut dyn ExecutionContext, found: Found) {
+pub(crate) fn mount(ctx: &mut dyn ExecutionContext, targets: Vec<Target>) {
     let root = ctx.workspace().active_root().clone();
-    let dispatch = ctx.dispatch().clone();
+    let references: Vec<Reference> = ordered(targets)
+        .into_iter()
+        .map(|target| Reference {
+            rel: relative(&root, &target.path),
+            path: target.path,
+            line: target.line,
+            column: target.column,
+        })
+        .collect();
+
+    let preview = FilePreviewWidget::new(
+        // The preview counts lines from zero and a reference counts from one.
+        Box::new(|reference: &Reference| {
+            FileTarget::new(reference.path.clone(), Some(reference.line.saturating_sub(1)))
+        }),
+        &*ctx,
+    );
     let config = PickerConfig {
-        title: format!("References ({})", found.len()),
+        title: format!("References ({})", references.len()),
         placeholder: "Filter references…".into(),
-        // Truncated from the start, so a path too long to fit loses its root rather than
-        // the file and line that say which reference this is.
-        columns: vec![
-            ColumnSpec::new("Location", Constraint::Percentage(30)).truncate_start(),
-            ColumnSpec::new("Text", Constraint::Fill(1)),
-        ],
-        // A list, not a viewer: every row already carries the line it points at, and a
-        // reference is read in place rather than previewed.
-        preview: None,
+        // Truncated from the start, so a path too long to fit loses its root rather than the
+        // file and line that say which reference this is.
+        columns: vec![ColumnSpec::new("Location", Constraint::Percentage(100)).truncate_start()],
+        preview: Some(Box::new(preview)),
         debounce_ms: 0,
         recreate_injector_on_query_change: false,
     };
 
+    let dispatch = ctx.dispatch().clone();
     let (widget, injector): (ReferencesWidget, _) = PickerWidget::new(config, None, None, dispatch);
-    spawn_reader(root, found, injector);
+    // Straight in: the whole answer is already in hand, and nothing here reads a file.
+    for reference in references {
+        injector.push(reference);
+    }
 
     let handle = ctx.window().set_main_focus::<ReferencesMode>(widget);
     if let Err(err) = ctx.window().set_focus(handle) {
@@ -153,76 +165,29 @@ pub(crate) fn mount(ctx: &mut dyn ExecutionContext, found: Found) {
     ctx.window().on::<PickerRefresh>().target_focus(handle).call(ReferencesWidget::on_refresh);
 }
 
-/// Reads the line each reference sits on and streams the rows in.
-///
-/// Off the main loop because it is file I/O: a symbol used in fifty files is fifty reads, and
-/// the picker is built to fill as they land rather than wait for all of them.
-fn spawn_reader(root: PathBuf, found: Found, injector: PickerInjector<Reference>) {
-    let spawned =
-        std::thread::Builder::new().name("keydo.lsp-references".into()).spawn(move || {
-            for (path, mut group) in grouped(found) {
-                // One read per file, and none at all for a file whose lines all came from a
-                // buffer that is already open.
-                if group.iter().any(|(_, text)| text.is_none()) {
-                    let lines = std::fs::read_to_string(&path).ok();
-                    for (target, text) in &mut group {
-                        if text.is_none() {
-                            *text = lines.as_deref().map(|file| line_of(file, target.line));
-                        }
-                    }
-                }
-                let rel = relative(&root, &path);
-                for (target, text) in group {
-                    injector.push(Reference {
-                        path: path.clone(),
-                        rel: rel.clone(),
-                        line: target.line,
-                        column: target.column,
-                        text: text.unwrap_or_default(),
-                    });
-                }
-            }
-        });
-    if let Err(err) = spawned {
-        tracing::error!("failed to spawn the references reader: {err}");
-    }
-}
-
 /// Gathers references by file, keeping files in the order the server first mentioned them and
 /// ordering within a file by position.
 ///
-/// Grouping is what makes one read per file possible, and reading a symbol's uses file by file
-/// is how anyone reads them anyway.
-fn grouped(found: Found) -> Vec<(PathBuf, Found)> {
+/// A symbol's uses are read file by file, so a list that jumps between files and back is
+/// harder to walk than the same list grouped — whatever order the server happened to answer in.
+fn ordered(targets: Vec<Target>) -> Vec<Target> {
     let mut order: Vec<PathBuf> = Vec::new();
-    let mut groups: HashMap<PathBuf, Found> = HashMap::new();
-    for (target, text) in found {
+    let mut groups: HashMap<PathBuf, Vec<Target>> = HashMap::new();
+    for target in targets {
         let entry = groups.entry(target.path.clone());
         if matches!(entry, std::collections::hash_map::Entry::Vacant(_)) {
             order.push(target.path.clone());
         }
-        entry.or_default().push((target, text));
+        entry.or_default().push(target);
     }
     order
         .into_iter()
-        .map(|path| {
+        .flat_map(|path| {
             let mut group = groups.remove(&path).unwrap_or_default();
-            group.sort_by_key(|(target, _)| (target.line, target.column));
-            (path, group)
+            group.sort_by_key(|target| (target.line, target.column));
+            group
         })
         .collect()
-}
-
-/// A line as a reference shows it: no indentation, no terminator. The indentation is the one
-/// part of a line that says nothing about the reference on it.
-pub(crate) fn shown(line: &str) -> String {
-    line.trim_end_matches(['\n', '\r']).trim_start().to_string()
-}
-
-/// The 1-based `line` of `text`, or empty if the file is shorter than the server said — which
-/// is what a file edited on disk since looks like.
-fn line_of(text: &str, line: usize) -> String {
-    shown(text.lines().nth(line.saturating_sub(1)).unwrap_or_default())
 }
 
 /// `path` as the user would name it: relative to the workspace when it is inside it, whole
@@ -381,56 +346,34 @@ mod tests {
     }
 
     #[test]
-    fn a_row_shows_where_the_reference_is_and_what_is_there() {
+    fn a_row_says_where_the_reference_is() {
         let reference = Reference {
             path: PathBuf::from("/w/src/a.rs"),
             rel: "src/a.rs".into(),
             line: 12,
             column: 5,
-            text: "let x = compute();".into(),
         };
 
         assert_eq!(reference.location(), "src/a.rs:12:5");
-        assert_eq!(
-            reference.filter_text(),
-            "src/a.rs:12:5 let x = compute();",
-            "filtering reaches both the file and the line"
-        );
+        assert_eq!(reference.filter_text(), "src/a.rs:12:5", "filtering reaches the file and line");
     }
 
-    /// Grouping is what makes it one read per file rather than one per reference.
+    /// A symbol's uses are read file by file, whatever order the server answered in.
     #[test]
     fn references_in_the_same_file_are_gathered_together() {
-        let found = vec![
-            (target("/w/a.rs", 9, 1), None),
-            (target("/w/b.rs", 2, 1), None),
-            (target("/w/a.rs", 3, 1), None),
-        ];
+        let targets =
+            vec![target("/w/a.rs", 9, 1), target("/w/b.rs", 2, 1), target("/w/a.rs", 3, 1)];
 
-        let groups = grouped(found);
+        let ordered = ordered(targets);
 
-        assert_eq!(groups.len(), 2, "two files, three references");
-        assert_eq!(groups[0].0, PathBuf::from("/w/a.rs"), "files keep the order they came in");
         assert_eq!(
-            groups[0].1.iter().map(|(target, _)| target.line).collect::<Vec<_>>(),
-            [3, 9],
-            "and within a file, the order they are read in"
+            ordered
+                .iter()
+                .map(|target| (target.path.to_str().expect("utf-8"), target.line))
+                .collect::<Vec<_>>(),
+            [("/w/a.rs", 3), ("/w/a.rs", 9), ("/w/b.rs", 2)],
+            "files keep the order they came in, and within a file the order they are read in"
         );
-    }
-
-    #[test]
-    fn a_line_is_shown_without_its_indentation() {
-        let file = "fn main() {\n        let x = compute();\n}\n";
-
-        assert_eq!(line_of(file, 2), "let x = compute();");
-    }
-
-    /// A file shorter than the server thinks is one edited outside the editor. The reference
-    /// is still worth listing — the jump lands on a real file — so it shows without text
-    /// rather than being dropped.
-    #[test]
-    fn a_line_past_the_end_of_the_file_is_shown_empty() {
-        assert_eq!(line_of("one\ntwo\n", 9), "");
     }
 
     #[test]

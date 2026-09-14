@@ -16,9 +16,9 @@ they can do and not asked for what they never offered, are asked for diagnostics
 waiting to be pushed when they serve them, and are wound down with `shutdown`/`exit` when their
 last document closes.
 
-Find references lists every use of a symbol in a floating picker, with the line each one sits
-on read from the buffer where the file is open and from disk where it is not, and Enter jumps
-the window that asked. The picker is `keydo_picker` with no preview.
+Find references lists every use of a symbol in a floating picker — `path:line:column` per row,
+the picker's own file preview showing what is at the selected one — and Enter jumps the window
+that asked.
 
 Rename works across the workspace: a centred floating prompt takes the new name, and the
 `WorkspaceEdit` that comes back is applied in order — through the editor showing a file when
@@ -97,6 +97,12 @@ to want typed config out of `languages.toml` is the reason to build it.
   why it is its own change and not this one.
 - **`ColumnSpec::header` is never rendered.** Every picker passes column headers and no picker
   shows them.
+- **The file preview reads disk, so a modified open file previews stale.** The line numbers a
+  server gives are the buffer's — it is told about every edit — so the preview centres on the
+  right number in the wrong text until the file is saved. The jump itself is unaffected. The
+  fix belongs in `keydo_picker`, where file search and the git pickers have it too.
+- **The references picker filters on `path:line:column` only.** Filtering on the code itself
+  would mean reading every file up front, which is what the preview exists to avoid.
 - **A rename does not check that the buffers it edits have not moved on.** Formatting refuses
   edits whose base epoch is stale; rename only refuses edits that no longer fit. The window is
   small — an answer arrives in milliseconds — but it is not nothing.

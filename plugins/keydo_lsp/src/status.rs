@@ -1,9 +1,9 @@
 //! What each language server is doing, and what the focused buffer's diagnostics add up to.
 //!
-//! Statusline segments are plain functions over a [`ViewContext`] — they get no handle on the
-//! plugin — so server state lives in a process-global behind a lock, the same shape the git
-//! plugin uses for its toggles. Diagnostics need no such thing: they are already marks on the
-//! buffer, which the context can reach.
+//! The loading panel is a widget and the diagnostic counts are a statusline segment; neither
+//! gets a handle on the plugin, so server state lives in a process-global behind a lock, the
+//! same shape the git plugin uses for its toggles. Diagnostics need no such thing: they are
+//! already marks on the buffer, which the context can reach.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -63,36 +63,6 @@ impl State {
     }
 }
 
-/// A title is server-controlled text on a shared status bar; cap it so one server cannot
-/// push everything else off the line.
-const MAX_TITLE: usize = 32;
-
-fn truncate(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        return text.to_string();
-    }
-    text.chars().take(limit.saturating_sub(1)).chain(['…']).collect()
-}
-
-impl State {
-    /// One line for the statusline: the state, plus the detail that makes it worth showing.
-    pub fn label(&self, server: &str) -> String {
-        match self {
-            Self::Failed(_) => format!("{server}: failed"),
-            Self::Starting => format!("{server}: starting"),
-            Self::Loading { activity: None } => format!("{server}: loading"),
-            Self::Loading { activity: Some(activity) } => {
-                let title = truncate(&activity.title.to_lowercase(), MAX_TITLE);
-                match activity.percentage {
-                    Some(percentage) => format!("{server}: {title} {percentage}%"),
-                    None => format!("{server}: {title}"),
-                }
-            }
-            Self::Ready => server.to_string(),
-        }
-    }
-}
-
 /// Identifies a running server the way [`Servers`](crate::server::Servers) does: a name is not
 /// unique when two projects are open at once.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -141,20 +111,11 @@ impl Shared {
     }
 }
 
-/// The process-global server states. The plugin is a singleton, and statusline segments have
-/// no other way to reach it.
+/// The process-global server states. The plugin is a singleton, and the loading panel has no
+/// other way to reach it.
 pub fn shared() -> &'static Arc<Shared> {
     static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
     SHARED.get_or_init(|| Arc::new(Shared::default()))
-}
-
-/// One line describing every running server, or `None` when none is running.
-pub fn status_text() -> Option<String> {
-    let servers = shared().worst_by_name();
-    if servers.is_empty() {
-        return None;
-    }
-    Some(servers.iter().map(|(name, state)| state.label(name)).collect::<Vec<_>>().join(", "))
 }
 
 /// How many diagnostics of each severity the focused buffer holds.
@@ -214,21 +175,6 @@ mod tests {
 
     fn busy(title: &str, percentage: Option<u32>) -> State {
         State::Loading { activity: Some(Activity { title: title.into(), percentage }) }
-    }
-
-    #[test]
-    fn a_ready_server_reads_as_just_its_name() {
-        assert_eq!(State::Ready.label("rust-analyzer"), "rust-analyzer");
-    }
-
-    #[test]
-    fn a_busy_server_shows_what_it_is_doing() {
-        assert_eq!(
-            busy("Indexing", Some(42)).label("rust-analyzer"),
-            "rust-analyzer: indexing 42%"
-        );
-        assert_eq!(busy("Loading", None).label("gopls"), "gopls: loading");
-        assert_eq!(State::Loading { activity: None }.label("gopls"), "gopls: loading");
     }
 
     /// The handshake coming back is not readiness, and the indicator keys off this.

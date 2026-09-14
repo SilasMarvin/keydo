@@ -378,14 +378,6 @@ fn fancy_status_line() -> StatusLinePlugin {
         Some(Line::from(spans))
     });
 
-    // Language servers: their name once ready, what they are doing before that. Muted, so a
-    // ready server reads as background information rather than competing with the branch.
-    let lsp_block = Segment::new(|ctx| {
-        let status = keydo_lsp::server_status_text(ctx)?;
-        let style = ctx.runtime().theme().get("ui.text.muted");
-        Some(Line::from(Span::styled(format!(" {status} "), style)))
-    });
-
     let keys = Segment::new(|ctx| {
         let keys = pending_keys_text(ctx);
         (!keys.is_empty())
@@ -420,7 +412,6 @@ fn fancy_status_line() -> StatusLinePlugin {
         .left(mode_block)
         .left(file_block)
         .center(keys)
-        .right(lsp_block)
         .right(diagnostics_block)
         .right(git_block)
         .right(position_block)
