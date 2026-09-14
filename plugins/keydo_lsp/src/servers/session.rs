@@ -7,6 +7,7 @@ use std::time::Duration;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
+use ropey::Rope;
 use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
@@ -31,6 +32,7 @@ use crate::servers::status::State;
 use crate::servers::status::server_states;
 use crate::wire::capabilities;
 use crate::wire::capabilities::Capabilities;
+use crate::wire::capabilities::Sync;
 use crate::wire::jsonrpc::Message;
 use crate::wire::jsonrpc::RequestId;
 use crate::wire::jsonrpc::ResponseError;
@@ -90,7 +92,9 @@ pub(crate) struct Session {
 struct OpenDocument {
     language_id: String,
     version: i64,
-    text: String,
+    /// What the server was last told this holds, kept so it can be told again. A rope, so an
+    /// incremental change updates it without building a string per keystroke.
+    text: Rope,
 }
 
 const INITIALIZE_ID: i64 = 1;
@@ -290,7 +294,7 @@ impl Session {
     /// still refuse every change; it is told what it opened and nothing more.
     fn wants(&self, notice: &Notice) -> bool {
         match notice {
-            Notice::DidChange { .. } => self.capabilities.wants_changes,
+            Notice::DidChange { .. } => self.capabilities.sync != Sync::None,
             Notice::DidOpen { .. } | Notice::DidClose { .. } | Notice::DidSave { .. } => true,
         }
     }
@@ -308,7 +312,7 @@ impl Session {
                     },
                 );
             }
-            Notice::DidChange { uri, version, text } => {
+            Notice::DidChange { uri, version, text, .. } => {
                 if let Some(document) = self.documents.get_mut(uri) {
                     document.version = *version;
                     document.text = text.clone();
@@ -789,6 +793,7 @@ mod tests {
             uri: "file:///early/a.rs".into(),
             version: 2,
             text: "fn ab() {}".into(),
+            changes: None,
         }));
         assert!(harness.from_session.try_recv().is_err(), "nothing precedes the handshake");
 
@@ -1529,6 +1534,7 @@ mod tests {
                 uri: "file:///openclose/a.rs".into(),
                 version: 2,
                 text: "fn ab() {}".into(),
+                changes: None,
             }))
             .expect("session alive");
         harness

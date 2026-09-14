@@ -11,6 +11,7 @@ use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
+use ropey::Rope;
 use serde_json::Value;
 use serde_json::json;
 use snafu::Snafu;
@@ -43,17 +44,34 @@ pub enum StartError {
     MissingPipes { command: String },
 }
 
-/// What the editor tells a server about a document; changes carry the full text.
+/// What the editor tells a server about a document; a change carries the text, and the
+/// edits too for a server that asked for them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(
     clippy::enum_variant_names,
     reason = "the shared prefix is the protocol's: these are `textDocument/did*` notifications"
 )]
 pub enum Notice {
-    DidOpen { uri: String, language_id: String, version: i64, text: String },
-    DidChange { uri: String, version: i64, text: String },
-    DidSave { uri: String },
-    DidClose { uri: String },
+    DidOpen {
+        uri: String,
+        language_id: String,
+        version: i64,
+        text: Rope,
+    },
+    /// What a document now holds, and — when the server asked to be told in edits rather than
+    /// in full — the edits that got it there.
+    DidChange {
+        uri: String,
+        version: i64,
+        text: Rope,
+        changes: Option<Vec<Value>>,
+    },
+    DidSave {
+        uri: String,
+    },
+    DidClose {
+        uri: String,
+    },
 }
 
 impl Notice {
@@ -66,15 +84,18 @@ impl Notice {
                         "uri": uri,
                         "languageId": language_id,
                         "version": version,
-                        "text": text,
+                        "text": text.to_string(),
                     }
                 }),
             ),
-            Self::DidChange { uri, version, text } => Message::notification(
+            // The whole document only when there are no edits to send in its place, which is
+            // the one place the text becomes a string at all.
+            Self::DidChange { uri, version, text, changes } => Message::notification(
                 "textDocument/didChange",
                 json!({
                     "textDocument": { "uri": uri, "version": version },
-                    "contentChanges": [{ "text": text }],
+                    "contentChanges": changes
+                        .unwrap_or_else(|| vec![json!({ "text": text.to_string() })]),
                 }),
             ),
             Self::DidSave { uri } => Message::notification(
@@ -414,6 +435,40 @@ mod tests {
         assert!(servers.is_running(&key));
     }
 
+    /// The point of the whole exercise: when there are edits to send, the document does not go
+    /// on the wire. It still rides along inside the notice so the session can hand it back
+    /// later, which is why this is worth asserting rather than assuming.
+    #[test]
+    fn did_change_sends_the_edits_and_not_the_document() {
+        let whole = "fn main() {}\n".repeat(500);
+        let notice = Notice::DidChange {
+            uri: "file:///a.rs".into(),
+            version: 7,
+            text: whole.as_str().into(),
+            changes: Some(vec![json!({
+                "range": {
+                    "start": { "line": 0, "character": 3 },
+                    "end": { "line": 0, "character": 3 },
+                },
+                "text": "x",
+            })]),
+        };
+
+        let Message::Notification { method, params } = notice.into_message() else {
+            panic!("didChange is a notification");
+        };
+
+        assert_eq!(method, "textDocument/didChange");
+        assert_eq!(params["contentChanges"].as_array().expect("changes").len(), 1);
+        assert_eq!(params["contentChanges"][0]["text"], "x");
+        assert!(
+            !params.to_string().contains("fn main"),
+            "the document itself never reached the wire"
+        );
+    }
+
+    /// A server that never said it takes edits is told the whole document, which the protocol
+    /// spells as one change with no range.
     #[test]
     fn a_request_id_never_collides_with_the_ones_a_session_reserves() {
         let mut servers = Servers::default();
@@ -432,6 +487,7 @@ mod tests {
             uri: "file:///a.rs".into(),
             version: 7,
             text: "fn main() {}".into(),
+            changes: None,
         };
         let Message::Notification { method, params } = notice.into_message() else {
             panic!("didChange is a notification");

@@ -5,14 +5,33 @@ use serde_json::json;
 
 use crate::wire::uri;
 
-/// Whether the server wants to be told about document changes.
-fn wants_changes(value: Option<&Value>) -> bool {
-    let kind = match value {
-        Some(Value::Number(kind)) => kind.as_i64(),
-        Some(Value::Object(options)) => options.get("change").and_then(Value::as_i64),
-        _ => None,
-    };
-    kind != Some(0)
+/// How the server wants document changes sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Sync {
+    /// The server does not want to be told about changes at all.
+    None,
+    /// Whole document on every change.
+    #[default]
+    Full,
+    /// Only what changed, described against the document as the server currently holds it.
+    Incremental,
+}
+
+impl Sync {
+    fn from_wire(value: Option<&Value>) -> Self {
+        // `textDocumentSync` is either the kind directly or an object with a `change` field.
+        let kind = match value {
+            Some(Value::Number(kind)) => kind.as_i64(),
+            Some(Value::Object(options)) => options.get("change").and_then(Value::as_i64),
+            _ => None,
+        };
+        match kind {
+            Some(0) => Self::None,
+            Some(2) => Self::Incremental,
+            // Unrecognised is treated as full.
+            _ => Self::Full,
+        }
+    }
 }
 
 /// Whether the server wants to be told a document was opened or closed.
@@ -35,8 +54,8 @@ fn wants_open_close(value: Option<&Value>) -> bool {
 /// The subset of `ServerCapabilities` this client acts on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capabilities {
-    /// The server takes `textDocument/didChange`.
-    pub wants_changes: bool,
+    /// How the server wants document changes sent.
+    pub sync: Sync,
     /// The server takes `textDocument/didOpen` and `didClose`.
     pub wants_open_close: bool,
     pub hover: bool,
@@ -59,7 +78,7 @@ impl Default for Capabilities {
     /// A server that said nothing accepts documents and offers no features.
     fn default() -> Self {
         Self {
-            wants_changes: true,
+            sync: Sync::Full,
             wants_open_close: true,
             hover: false,
             definition: false,
@@ -88,7 +107,7 @@ impl Capabilities {
             return Self::default();
         };
         Self {
-            wants_changes: wants_changes(capabilities.get("textDocumentSync")),
+            sync: Sync::from_wire(capabilities.get("textDocumentSync")),
             wants_open_close: wants_open_close(capabilities.get("textDocumentSync")),
             hover: offered(capabilities, "hoverProvider"),
             definition: offered(capabilities, "definitionProvider"),
@@ -267,7 +286,7 @@ mod tests {
         let capabilities = Capabilities::from_initialize(&json!({}));
 
         assert_eq!(capabilities, Capabilities::default());
-        assert!(capabilities.wants_changes, "a silent server is still told about changes");
+        assert_eq!(capabilities.sync, Sync::Full, "a silent server is still sent its documents");
         assert!(!capabilities.hover);
     }
 
@@ -336,33 +355,45 @@ mod tests {
         assert!(!capabilities.definition);
     }
 
+    /// Kind `2` is the whole point of asking: a server that wants edits and is read as
+    /// wanting the whole document silently loses incremental sync with every test still green.
     #[test]
-    fn every_sync_kind_but_a_refusal_means_the_server_is_told_about_changes() {
-        for capabilities in [json!(1), json!(2), json!(99), json!({ "change": 1, "save": true })] {
-            let read = Capabilities::from_initialize(&json!({
+    fn each_sync_kind_is_read_as_the_kind_it_is() {
+        let read = |capabilities| {
+            Capabilities::from_initialize(&json!({
                 "capabilities": { "textDocumentSync": capabilities }
-            }));
-            assert!(read.wants_changes, "{capabilities} is not a refusal");
-        }
+            }))
+            .sync
+        };
+
+        assert_eq!(read(json!(0)), Sync::None);
+        assert_eq!(read(json!(1)), Sync::Full);
+        assert_eq!(read(json!(2)), Sync::Incremental);
+        assert_eq!(read(json!({ "change": 2, "save": true })), Sync::Incremental);
+        assert_eq!(read(json!({ "change": 0 })), Sync::None);
+        // Anything unrecognised is the whole document: wasteful, where never telling the
+        // server at all would be wrong.
+        assert_eq!(read(json!(99)), Sync::Full);
+        assert_eq!(read(json!({ "save": true })), Sync::Full, "no `change` key at all");
     }
 
     #[test]
     fn a_server_can_refuse_document_sync_outright() {
         let refused = sync(json!(0));
 
-        assert!(!refused.wants_changes);
+        assert_eq!(refused.sync, Sync::None);
         assert!(!refused.wants_open_close, "a bare 0 refuses the open and close too");
     }
 
     #[test]
     fn each_half_of_document_sync_can_be_refused_without_the_other() {
         let no_changes = sync(json!({ "change": 0 }));
-        assert!(!no_changes.wants_changes);
+        assert_eq!(no_changes.sync, Sync::None);
         assert!(no_changes.wants_open_close, "refusing changes still leaves it wanting didOpen");
 
         let no_open_close = sync(json!({ "openClose": false, "change": 2 }));
         assert!(!no_open_close.wants_open_close);
-        assert!(no_open_close.wants_changes, "refusing didOpen still leaves it wanting didChange");
+        assert_eq!(no_open_close.sync, Sync::Incremental, "refusing didOpen still leaves changes");
 
         assert!(!sync(json!({ "openClose": false })).wants_open_close, "with no change kind too");
     }
