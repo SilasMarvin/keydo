@@ -66,6 +66,10 @@ pub struct Capabilities {
     pub code_action: bool,
     /// Fills in the edit for one chosen action.
     pub code_action_resolve: bool,
+    pub signature_help: bool,
+    /// The characters that mean "a call is starting here", as the server names them.
+    /// rust-analyzer's are `(`, `,` and `<`.
+    pub signature_triggers: Vec<String>,
     pub document_symbol: bool,
     pub workspace_symbol: bool,
     /// Serves `textDocument/diagnostic`.
@@ -87,12 +91,24 @@ impl Default for Capabilities {
             rename: false,
             code_action: false,
             code_action_resolve: false,
+            signature_help: false,
+            signature_triggers: Vec::new(),
             document_symbol: false,
             workspace_symbol: false,
             pull_diagnostics: false,
             diagnostic_identifier: None,
         }
     }
+}
+
+/// A list of strings out of a provider's options, empty when it named none.
+fn strings(capabilities: &Value, provider: &str, key: &str) -> Vec<String> {
+    capabilities
+        .get(provider)
+        .and_then(|options| options.get(key))
+        .and_then(Value::as_array)
+        .map(|values| values.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default()
 }
 
 /// True when a capability is present and not literally `false`.
@@ -121,6 +137,8 @@ impl Capabilities {
                 .and_then(|provider| provider.get("resolveProvider"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            signature_help: offered(capabilities, "signatureHelpProvider"),
+            signature_triggers: strings(capabilities, "signatureHelpProvider", "triggerCharacters"),
             document_symbol: offered(capabilities, "documentSymbolProvider"),
             workspace_symbol: offered(capabilities, "workspaceSymbolProvider"),
             pull_diagnostics: offered(capabilities, "diagnosticProvider"),
@@ -159,6 +177,7 @@ features![
     CodeAction,
     DocumentSymbol,
     WorkspaceSymbol,
+    SignatureHelp,
 ];
 
 impl Feature {
@@ -172,6 +191,7 @@ impl Feature {
             Self::CodeAction => capabilities.code_action,
             Self::DocumentSymbol => capabilities.document_symbol,
             Self::WorkspaceSymbol => capabilities.workspace_symbol,
+            Self::SignatureHelp => capabilities.signature_help,
         }
     }
 
@@ -199,6 +219,7 @@ impl Feature {
             Self::CodeAction => "code actions",
             Self::DocumentSymbol => "document symbols",
             Self::WorkspaceSymbol => "workspace symbols",
+            Self::SignatureHelp => "signature help",
         }
     }
 }
@@ -246,6 +267,17 @@ pub fn client(root: &std::path::Path, initialization_options: Option<Value>) -> 
                 "documentSymbol": {
                     "dynamicRegistration": false,
                     "hierarchicalDocumentSymbolSupport": true,
+                },
+                // `labelOffsetSupport` gets the active parameter as a span rather than as text
+                // to find in the signature; `activeParameterSupport` lets a signature name its
+                // own active parameter, so two overloads need not agree on the numbering.
+                "signatureHelp": {
+                    "dynamicRegistration": false,
+                    "signatureInformation": {
+                        "documentationFormat": ["plaintext"],
+                        "parameterInformation": { "labelOffsetSupport": true },
+                        "activeParameterSupport": true,
+                    },
                 },
                 "definition": { "dynamicRegistration": false },
                 "references": { "dynamicRegistration": false },

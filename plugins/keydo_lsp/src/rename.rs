@@ -261,11 +261,12 @@ impl LspPlugin {
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
     ) -> PluginActionResult {
-        let Some(buffer_id) = ctx.current_window().and_then(|window| window.active_buffer_id())
+        let Some(window_id) = ctx.window_id() else { return Ok(PluginActionOutcome::Done) };
+        let Some(buffer_id) = ctx.window(window_id).and_then(|window| window.active_buffer_id())
         else {
             return Ok(PluginActionOutcome::Done);
         };
-        let Some(at) = self.selected(buffer_id, ctx) else {
+        let Some(at) = self.selected(window_id, buffer_id, ctx) else {
             return Ok(PluginActionOutcome::Done);
         };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
