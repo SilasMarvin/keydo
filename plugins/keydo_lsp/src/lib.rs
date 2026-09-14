@@ -814,7 +814,7 @@ impl LspPlugin {
             params,
             Box::new(move |answer| match answer {
                 Ok(result) => match workspace::WorkspaceEdit::from_wire(&result) {
-                    Ok(edit) if edit.files.is_empty() => {
+                    Ok(edit) if edit.is_empty() => {
                         dispatch.dispatch_event::<UserNotification>(Notification::error(
                             "Nothing to rename here",
                         ));
@@ -849,39 +849,84 @@ impl LspPlugin {
         ctx: &mut dyn KeydoContext,
     ) -> PluginResult {
         let dispatch = ctx.dispatch().clone();
-        let mut on_disk = 0;
         let mut failed = Vec::new();
-        for (path, edits) in &edit.files {
-            if self.buffers_for_path(path).is_empty() {
-                if let Err(err) = apply::apply_to_file(path, edits) {
-                    tracing::error!("workspace edit failed: {err:#}");
-                    failed.push(err.to_string());
-                } else {
-                    on_disk += 1;
+        // In the order the server asked for: a file rename followed by edits means those
+        // edits belong to the file under its new name.
+        for change in &edit.changes {
+            match change {
+                workspace::Change::Edits { path, edits } => {
+                    if self.buffers_for_path(path).is_empty() {
+                        if let Err(err) = apply::apply_to_file(path, edits) {
+                            failed.push(err.to_string());
+                        }
+                        continue;
+                    }
+                    let request = keydo_core::action::ActionRequest::typed_widget::<
+                        apply::ApplyEdits,
+                        _,
+                    >(apply::ApplyEditsArgs {
+                        path: path.display().to_string(),
+                        edits: serde_json::to_string(edits)?,
+                    })?;
+                    // Offered to every window; editors showing anything else ignore it.
+                    if let Some(invocation) = request.resolve(ctx.action_registry())? {
+                        for window_id in &self.windows {
+                            dispatch.dispatch_action_to(*window_id, invocation.clone());
+                        }
+                    }
                 }
-                continue;
-            }
-            let request = keydo_core::action::ActionRequest::typed_widget::<apply::ApplyEdits, _>(
-                apply::ApplyEditsArgs {
-                    path: path.display().to_string(),
-                    edits: serde_json::to_string(edits)?,
-                },
-            )?;
-            // Offered to every window; the editors showing anything else ignore it.
-            if let Some(invocation) = request.resolve(ctx.action_registry())? {
-                for window_id in &self.windows {
-                    dispatch.dispatch_action_to(*window_id, invocation.clone());
+                workspace::Change::Create { path, overwrite, ignore_if_exists } => {
+                    if let Err(err) = apply::create(path, *overwrite, *ignore_if_exists) {
+                        failed.push(err.to_string());
+                    }
+                }
+                workspace::Change::Rename { from, to, overwrite, ignore_if_exists } => {
+                    match apply::rename(from, to, *overwrite, *ignore_if_exists) {
+                        Ok(()) => self.retarget_buffers(from, to, ctx),
+                        Err(err) => failed.push(err.to_string()),
+                    }
+                }
+                workspace::Change::Delete { path, recursive, ignore_if_not_exists } => {
+                    if let Err(err) = apply::delete(path, *recursive, *ignore_if_not_exists) {
+                        failed.push(err.to_string());
+                    }
                 }
             }
+        }
+        for failure in &failed {
+            tracing::error!("workspace edit: {failure}");
         }
         if let Some(first) = failed.first() {
             dispatch.dispatch_event::<UserNotification>(Notification::error(first.clone()));
-        } else if on_disk > 0 {
-            dispatch.dispatch_event::<UserNotification>(Notification::info(format!(
-                "Renamed in {on_disk} file(s) that were not open"
-            )));
         }
         Ok(())
+    }
+
+    /// Points any buffer holding `from` at `to`, and tells the servers.
+    ///
+    /// A buffer whose file moved out from under it still writes to the old path on the next
+    /// save, which would put the file back and leave two copies. The servers are told the old
+    /// document closed and the new one opened, because to them a document is its URI.
+    fn retarget_buffers(&mut self, from: &Path, to: &Path, ctx: &mut dyn KeydoContext) {
+        for buffer_id in self.buffers_for_path(from) {
+            let Some(buffer) = ctx.buffers().get(buffer_id) else { continue };
+            {
+                let mut guard = buffer.write();
+                let BufferSource::File { load, .. } = &guard.source else { continue };
+                guard.source = BufferSource::File { path: to.to_path_buf(), load: load.clone() };
+            }
+            let Some(tracked) = self.tracked.get_mut(&buffer_id) else { continue };
+            let old_uri = std::mem::replace(&mut tracked.uri, uri::from_path(to));
+            tracked.path = to.to_path_buf();
+            for attached in tracked.servers.clone() {
+                self.servers.notify(
+                    &attached.name,
+                    &attached.root,
+                    Notice::DidClose { uri: old_uri.clone() },
+                );
+            }
+            self.pulls_due.insert(buffer_id);
+        }
     }
 
     fn cursor_position(

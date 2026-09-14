@@ -116,6 +116,64 @@ fn apply_edits(
     Ok(WidgetActionOutcome::Done)
 }
 
+/// Creates a file the server asked for.
+///
+/// An existing file is left alone unless the server explicitly said to overwrite it. The
+/// specification leaves the neither-flag case open, and of the two readings, not destroying
+/// something the user has is the one that cannot lose work.
+pub fn create(path: &Path, overwrite: bool, ignore_if_exists: bool) -> anyhow::Result<()> {
+    if path.exists() && !overwrite {
+        if !ignore_if_exists {
+            tracing::debug!(path = %path.display(), "not overwriting a file that is already there");
+        }
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| anyhow::anyhow!("could not make {}: {err}", parent.display()))?;
+    }
+    std::fs::write(path, "")
+        .map_err(|err| anyhow::anyhow!("could not create {}: {err}", path.display()))
+}
+
+/// Moves a file. This is what renaming a Rust module actually is.
+pub fn rename(
+    from: &Path,
+    to: &Path,
+    overwrite: bool,
+    ignore_if_exists: bool,
+) -> anyhow::Result<()> {
+    if to.exists() && !overwrite {
+        if ignore_if_exists {
+            return Ok(());
+        }
+        anyhow::bail!("{} is already there", to.display());
+    }
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| anyhow::anyhow!("could not make {}: {err}", parent.display()))?;
+    }
+    std::fs::rename(from, to).map_err(|err| {
+        anyhow::anyhow!("could not move {} to {}: {err}", from.display(), to.display())
+    })
+}
+
+/// Deletes a file or, when the server says so, a directory.
+pub fn delete(path: &Path, recursive: bool, ignore_if_not_exists: bool) -> anyhow::Result<()> {
+    if !path.exists() {
+        if ignore_if_not_exists {
+            return Ok(());
+        }
+        anyhow::bail!("{} is not there", path.display());
+    }
+    let result = if path.is_dir() && recursive {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+    result.map_err(|err| anyhow::anyhow!("could not delete {}: {err}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,6 +243,101 @@ mod tests {
         apply_to_file(&path, &[edit(0, 4, 9, "total")]).expect("applied");
 
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "let total = 1;\n");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "keydo-ops-{}-{name}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    /// Renaming a Rust module is a move of its file. This is the operation that made the
+    /// difference between rename working and the server refusing it outright.
+    #[test]
+    fn a_rename_moves_the_file() {
+        let dir = scratch("rename");
+        let from = dir.join("idle.rs");
+        let to = dir.join("clock.rs");
+        std::fs::write(&from, "pub struct Idle;\n").expect("write");
+
+        rename(&from, &to, false, false).expect("moved");
+
+        assert!(!from.exists(), "the old name is gone");
+        assert_eq!(std::fs::read_to_string(&to).expect("read"), "pub struct Idle;\n");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Moving onto a file that is already there would destroy it, and the server has to say
+    /// so explicitly before that happens.
+    #[test]
+    fn a_rename_refuses_to_clobber_unless_told_to() {
+        let dir = scratch("clobber");
+        let from = dir.join("a.rs");
+        let to = dir.join("b.rs");
+        std::fs::write(&from, "from\n").expect("write");
+        std::fs::write(&to, "keep me\n").expect("write");
+
+        let refused = rename(&from, &to, false, false);
+
+        assert!(refused.is_err(), "the target is already there");
+        assert_eq!(std::fs::read_to_string(&to).expect("read"), "keep me\n");
+
+        rename(&from, &to, true, false).expect("overwrite was asked for");
+        assert_eq!(std::fs::read_to_string(&to).expect("read"), "from\n");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_rename_into_a_directory_that_does_not_exist_makes_it() {
+        let dir = scratch("nested");
+        let from = dir.join("a.rs");
+        let to = dir.join("deep/inside/b.rs");
+        std::fs::write(&from, "x\n").expect("write");
+
+        rename(&from, &to, false, false).expect("moved");
+
+        assert!(to.exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The specification leaves the neither-flag case open. Of the two readings, the one that
+    /// cannot lose the user's work is the one to take.
+    #[test]
+    fn a_create_leaves_an_existing_file_alone() {
+        let dir = scratch("create");
+        let path = dir.join("there.rs");
+        std::fs::write(&path, "mine\n").expect("write");
+
+        create(&path, false, false).expect("no-op");
+
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "mine\n");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_create_makes_an_empty_file_when_there_is_none() {
+        let dir = scratch("create-new");
+        let path = dir.join("new.rs");
+
+        create(&path, false, false).expect("created");
+
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_delete_of_something_absent_is_an_error_unless_forgiven() {
+        let dir = scratch("delete");
+        let path = dir.join("gone.rs");
+
+        assert!(delete(&path, false, false).is_err(), "nothing to delete");
+        delete(&path, false, true).expect("forgiven");
         std::fs::remove_dir_all(&dir).ok();
     }
 

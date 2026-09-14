@@ -830,11 +830,13 @@ impl Session {
                         // it has to guess at.
                         "diagnostics": { "refreshSupport": true },
                         // Edits spanning several files, which is what a rename answers with.
-                        // `resourceOperations` is deliberately absent rather than empty: it
-                        // is how the client says it cannot create, rename or delete files, so
-                        // a server sends the text edits alone instead of a plan we would have
-                        // to refuse whole.
-                        "workspaceEdit": { "documentChanges": true },
+                        // The resource operations are not an optional extra: renaming a Rust
+                        // module renames its file, and a server told the client cannot do
+                        // that refuses the whole rename rather than doing the text half.
+                        "workspaceEdit": {
+                            "documentChanges": true,
+                            "resourceOperations": ["create", "rename", "delete"],
+                        },
                     },
                     // Without this rust-analyzer stays silent through the minute it spends
                     // fetching metadata and indexing, and the editor looks broken.
@@ -1022,10 +1024,16 @@ mod tests {
             params["capabilities"]["workspace"]["workspaceEdit"]["documentChanges"], true,
             "a rename answers with an edit across files"
         );
-        assert!(
-            params["capabilities"]["workspace"]["workspaceEdit"]["resourceOperations"].is_null(),
-            "claiming no resource operations is how a server is told to send text edits alone"
-        );
+        let operations =
+            &params["capabilities"]["workspace"]["workspaceEdit"]["resourceOperations"];
+        for operation in ["create", "rename", "delete"] {
+            assert!(
+                operations
+                    .as_array()
+                    .is_some_and(|claimed| claimed.iter().any(|value| value == operation)),
+                "{operation} is implemented but not declared: {operations}"
+            );
+        }
     }
 
     #[tokio::test]

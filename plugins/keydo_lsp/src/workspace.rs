@@ -1,11 +1,14 @@
 //! A `WorkspaceEdit`: changes to several files at once, some of which are not open.
 //!
 //! Rename is the reason this exists, and code actions will be the second. The protocol gives
-//! two spellings — a flat `changes` map, and `documentChanges`, which can also create, rename
-//! and delete files. Only text edits are understood here: a server that wants to move files
-//! around is refused whole rather than half-applied.
+//! two spellings — a flat `changes` map of text edits, and `documentChanges`, which can also
+//! create, rename and delete files. Renaming a Rust module is a rename of its file, so the
+//! file operations are not an optional extra: declining them makes the server refuse the whole
+//! rename, and the error it gives blames the client.
+//!
+//! Order is part of the meaning. A rename followed by edits means the edits belong to the file
+//! under its new name, so the changes are kept as a list rather than a map.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde::Deserialize;
@@ -14,19 +17,25 @@ use serde_json::Value;
 use crate::format::TextEdit;
 use crate::uri;
 
-/// Text edits to apply, grouped by the file they belong to.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct WorkspaceEdit {
-    pub files: HashMap<PathBuf, Vec<TextEdit>>,
+/// One thing to do, in the order the server asked for it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Change {
+    Edits { path: PathBuf, edits: Vec<TextEdit> },
+    Create { path: PathBuf, overwrite: bool, ignore_if_exists: bool },
+    Rename { from: PathBuf, to: PathBuf, overwrite: bool, ignore_if_exists: bool },
+    Delete { path: PathBuf, recursive: bool, ignore_if_not_exists: bool },
 }
 
-/// Why a `WorkspaceEdit` could not be used. All of these refuse the whole edit: a rename that
-/// lands in four files out of five is worse than one that does not happen.
+/// Everything a server wants done, in order.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct WorkspaceEdit {
+    pub changes: Vec<Change>,
+}
+
+/// Why a `WorkspaceEdit` could not be used. Refuses the whole edit: a rename that lands in four
+/// files out of five is worse than one that does not happen.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unusable {
-    /// `create`, `rename` or `delete` — real operations we do not perform yet, and silently
-    /// skipping them would leave the code referring to files that were never moved.
-    FileOperation(String),
     /// A `file://` URI that is not a path we can open, or some other scheme entirely.
     NotAFile(String),
 }
@@ -34,9 +43,6 @@ pub enum Unusable {
 impl std::fmt::Display for Unusable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::FileOperation(kind) => {
-                write!(f, "the server wants to {kind} a file, which keydo cannot do yet")
-            }
             Self::NotAFile(uri) => {
                 write!(f, "the server named something that is not a file: {uri}")
             }
@@ -47,18 +53,40 @@ impl std::fmt::Display for Unusable {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DocumentChange {
-    /// Present on a `TextDocumentEdit`; absent on the file operations, which carry `kind`.
+    /// Present on the file operations; absent on a `TextDocumentEdit`.
     #[serde(default)]
     kind: Option<String>,
     #[serde(default)]
     text_document: Option<VersionedDocument>,
     #[serde(default)]
     edits: Vec<Value>,
+    #[serde(default)]
+    uri: Option<String>,
+    #[serde(default)]
+    old_uri: Option<String>,
+    #[serde(default)]
+    new_uri: Option<String>,
+    #[serde(default)]
+    options: Option<FileOptions>,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct VersionedDocument {
     uri: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileOptions {
+    #[serde(default)]
+    overwrite: bool,
+    #[serde(default)]
+    ignore_if_exists: bool,
+    #[serde(default)]
+    recursive: bool,
+    #[serde(default)]
+    ignore_if_not_exists: bool,
 }
 
 impl WorkspaceEdit {
@@ -71,33 +99,62 @@ impl WorkspaceEdit {
         let Some(changes) = result.get("changes").and_then(Value::as_object) else {
             return Ok(Self::default());
         };
-        let mut files = HashMap::new();
+        // A map has no order of its own; by path, so the same answer applies the same way
+        // twice rather than however the hashing came out.
+        let mut paths: Vec<(PathBuf, Vec<TextEdit>)> = Vec::with_capacity(changes.len());
         for (raw_uri, edits) in changes {
             let path = uri::to_path(raw_uri).ok_or_else(|| Unusable::NotAFile(raw_uri.clone()))?;
-            files.insert(path, text_edits(edits));
+            paths.push((path, text_edits(edits)));
         }
-        Ok(Self { files })
+        paths.sort_by(|left, right| left.0.cmp(&right.0));
+        Ok(Self {
+            changes: paths.into_iter().map(|(path, edits)| Change::Edits { path, edits }).collect(),
+        })
     }
 
     fn from_document_changes(changes: &[Value]) -> Result<Self, Unusable> {
-        let mut files: HashMap<PathBuf, Vec<TextEdit>> = HashMap::new();
+        let mut out = Vec::with_capacity(changes.len());
         for change in changes {
             let change: DocumentChange = serde_json::from_value(change.clone())
                 .map_err(|_| Unusable::NotAFile("a malformed document change".to_string()))?;
-            // A `TextDocumentEdit` has no `kind`; `create`, `rename` and `delete` do.
-            if let Some(kind) = change.kind {
-                return Err(Unusable::FileOperation(kind));
-            }
-            let Some(document) = change.text_document else {
-                return Err(Unusable::NotAFile("a change naming no document".to_string()));
+            let options = change.options.unwrap_or_default();
+            let path = |raw: Option<String>| {
+                let raw = raw.ok_or_else(|| Unusable::NotAFile("a change with no uri".into()))?;
+                uri::to_path(&raw).ok_or(Unusable::NotAFile(raw))
             };
-            let path = uri::to_path(&document.uri)
-                .ok_or_else(|| Unusable::NotAFile(document.uri.clone()))?;
-            // A server may name the same file twice; the edits accumulate in arrival order,
-            // and the caller sorts them together.
-            files.entry(path).or_default().extend(text_edits(&Value::Array(change.edits)));
+            out.push(match change.kind.as_deref() {
+                Some("create") => Change::Create {
+                    path: path(change.uri)?,
+                    overwrite: options.overwrite,
+                    ignore_if_exists: options.ignore_if_exists,
+                },
+                Some("rename") => Change::Rename {
+                    from: path(change.old_uri)?,
+                    to: path(change.new_uri)?,
+                    overwrite: options.overwrite,
+                    ignore_if_exists: options.ignore_if_exists,
+                },
+                Some("delete") => Change::Delete {
+                    path: path(change.uri)?,
+                    recursive: options.recursive,
+                    ignore_if_not_exists: options.ignore_if_not_exists,
+                },
+                // A `TextDocumentEdit` names no kind.
+                _ => {
+                    let document = change.text_document.ok_or_else(|| {
+                        Unusable::NotAFile("a change naming no document".to_string())
+                    })?;
+                    let path = uri::to_path(&document.uri)
+                        .ok_or_else(|| Unusable::NotAFile(document.uri.clone()))?;
+                    Change::Edits { path, edits: text_edits(&Value::Array(change.edits)) }
+                }
+            });
         }
-        Ok(Self { files })
+        Ok(Self { changes: out })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty()
     }
 }
 
@@ -127,15 +184,49 @@ mod tests {
         })
     }
 
+    fn edits_for<'a>(parsed: &'a WorkspaceEdit, want: &str) -> &'a [TextEdit] {
+        parsed
+            .changes
+            .iter()
+            .find_map(|change| match change {
+                Change::Edits { path, edits } if path == &PathBuf::from(want) => Some(&edits[..]),
+                _ => None,
+            })
+            .expect("edits for that file")
+    }
+
     #[test]
     fn the_flat_changes_map_is_read() {
         let wire = json!({ "changes": { "file:///w/a.rs": [edit(0, 3, 6, "renamed")] } });
 
         let parsed = WorkspaceEdit::from_wire(&wire).expect("usable");
 
-        assert_eq!(parsed.files.len(), 1);
-        assert_eq!(parsed.files[&PathBuf::from("/w/a.rs")].len(), 1);
-        assert_eq!(parsed.files[&PathBuf::from("/w/a.rs")][0].new_text, "renamed");
+        assert_eq!(edits_for(&parsed, "/w/a.rs")[0].new_text, "renamed");
+    }
+
+    /// A map has no order of its own, so the same answer has to apply the same way twice
+    /// rather than however the hashing came out.
+    #[test]
+    fn the_flat_map_is_ordered_by_path() {
+        let wire = json!({
+            "changes": {
+                "file:///w/c.rs": [edit(0, 0, 1, "c")],
+                "file:///w/a.rs": [edit(0, 0, 1, "a")],
+                "file:///w/b.rs": [edit(0, 0, 1, "b")],
+            }
+        });
+
+        let parsed = WorkspaceEdit::from_wire(&wire).expect("usable");
+
+        let paths: Vec<_> = parsed
+            .changes
+            .iter()
+            .map(|change| match change {
+                Change::Edits { path, .. } => path.clone(),
+                other => panic!("expected edits, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(paths, ["/w/a.rs", "/w/b.rs", "/w/c.rs"].map(PathBuf::from));
     }
 
     #[test]
@@ -155,8 +246,7 @@ mod tests {
 
         let parsed = WorkspaceEdit::from_wire(&wire).expect("usable");
 
-        assert_eq!(parsed.files.len(), 2, "both files");
-        assert!(parsed.files.contains_key(&PathBuf::from("/w/b.rs")));
+        assert_eq!(parsed.changes.len(), 2, "both files");
     }
 
     /// Both spellings can be present. The specification says the richer one wins, and taking
@@ -173,31 +263,80 @@ mod tests {
 
         let parsed = WorkspaceEdit::from_wire(&wire).expect("usable");
 
-        assert_eq!(parsed.files.keys().collect::<Vec<_>>(), [&PathBuf::from("/w/new.rs")]);
+        assert_eq!(parsed.changes.len(), 1);
+        assert!(!edits_for(&parsed, "/w/new.rs").is_empty());
     }
 
-    /// A rename that moves a file and rewrites its callers is one edit. Doing the rewrites and
-    /// not the move leaves the code naming a file that was never created.
+    /// Renaming a Rust module renames its file and rewrites the `mod` line that names it.
+    /// This is the shape rust-analyzer sends, and refusing it is what made rename look broken.
     #[test]
-    fn a_file_operation_refuses_the_whole_edit() {
+    fn a_module_rename_carries_a_file_rename_and_its_edits() {
         let wire = json!({
             "documentChanges": [
                 {
-                    "textDocument": { "uri": "file:///w/a.rs", "version": 1 },
-                    "edits": [edit(0, 0, 1, "x")],
+                    "textDocument": { "uri": "file:///w/lib.rs", "version": 1 },
+                    "edits": [edit(0, 8, 12, "clock")],
                 },
-                { "kind": "rename", "oldUri": "file:///w/a.rs", "newUri": "file:///w/b.rs" },
+                { "kind": "rename", "oldUri": "file:///w/idle.rs", "newUri": "file:///w/clock.rs" },
             ]
         });
 
-        let refused = WorkspaceEdit::from_wire(&wire).expect_err("cannot be applied");
+        let parsed = WorkspaceEdit::from_wire(&wire).expect("usable");
 
-        assert_eq!(refused, Unusable::FileOperation("rename".to_string()));
-        assert!(refused.to_string().contains("rename"), "and says so: {refused}");
+        assert_eq!(
+            parsed.changes,
+            vec![
+                Change::Edits {
+                    path: PathBuf::from("/w/lib.rs"),
+                    edits: vec![TextEdit {
+                        range: crate::position::Range {
+                            start: crate::position::Position { line: 0, character: 8 },
+                            end: crate::position::Position { line: 0, character: 12 },
+                        },
+                        new_text: "clock".to_string(),
+                    }],
+                },
+                Change::Rename {
+                    from: PathBuf::from("/w/idle.rs"),
+                    to: PathBuf::from("/w/clock.rs"),
+                    overwrite: false,
+                    ignore_if_exists: false,
+                },
+            ]
+        );
+    }
+
+    /// A rename before edits means those edits belong to the file under its new name, so the
+    /// list has to stay in the order it arrived.
+    #[test]
+    fn the_order_the_server_asked_for_is_kept() {
+        let wire = json!({
+            "documentChanges": [
+                { "kind": "create", "uri": "file:///w/new.rs" },
+                {
+                    "textDocument": { "uri": "file:///w/new.rs", "version": null },
+                    "edits": [edit(0, 0, 0, "fn a() {}")],
+                },
+                { "kind": "delete", "uri": "file:///w/old.rs", "options": { "recursive": true } },
+            ]
+        });
+
+        let parsed = WorkspaceEdit::from_wire(&wire).expect("usable");
+
+        assert!(matches!(parsed.changes[0], Change::Create { .. }), "{:?}", parsed.changes[0]);
+        assert!(matches!(parsed.changes[1], Change::Edits { .. }), "{:?}", parsed.changes[1]);
+        assert_eq!(
+            parsed.changes[2],
+            Change::Delete {
+                path: PathBuf::from("/w/old.rs"),
+                recursive: true,
+                ignore_if_not_exists: false,
+            }
+        );
     }
 
     #[test]
-    fn a_server_naming_the_same_file_twice_has_both_sets_kept() {
+    fn a_server_naming_the_same_file_twice_keeps_both_sets() {
         let wire = json!({
             "documentChanges": [
                 {
@@ -213,7 +352,7 @@ mod tests {
 
         let parsed = WorkspaceEdit::from_wire(&wire).expect("usable");
 
-        assert_eq!(parsed.files[&PathBuf::from("/w/a.rs")].len(), 2);
+        assert_eq!(parsed.changes.len(), 2, "kept apart, and applied in order");
     }
 
     /// A snippet edit carries `$0` placeholders that only make sense to an editor that
@@ -227,17 +366,14 @@ mod tests {
 
         let parsed = WorkspaceEdit::from_wire(&wire).expect("usable");
 
-        let edits = &parsed.files[&PathBuf::from("/w/a.rs")];
+        let edits = edits_for(&parsed, "/w/a.rs");
         assert_eq!(edits.len(), 1, "only the plain edit survived");
         assert_eq!(edits[0].new_text, "fine");
     }
 
     #[test]
-    fn an_empty_answer_is_no_edits_rather_than_an_error() {
-        assert_eq!(
-            WorkspaceEdit::from_wire(&Value::Null).expect("usable"),
-            WorkspaceEdit::default()
-        );
+    fn an_empty_answer_is_no_changes_rather_than_an_error() {
+        assert!(WorkspaceEdit::from_wire(&Value::Null).expect("usable").is_empty());
     }
 
     #[test]
