@@ -23,6 +23,7 @@ pub mod references;
 pub mod rename;
 mod server;
 mod status;
+pub mod symbol;
 mod transport;
 mod uri;
 mod workspace;
@@ -104,6 +105,8 @@ use crate::server::RequestFailed;
 use crate::server::Servers;
 use crate::status::Counts;
 use crate::status::ServerStatusChanged;
+use crate::symbol::DocumentSymbolsResolved;
+use crate::symbol::ResolvedSymbols;
 
 /// A buffer the servers have been told about, so an edit can be forwarded without going back
 /// to the config or re-deriving the language.
@@ -157,6 +160,11 @@ pub struct LspPlugin {
     in_flight_references: HashMap<Attached, i64>,
     /// The same, for code actions.
     in_flight_code_actions: HashMap<Attached, i64>,
+    /// The same, for this file's symbols.
+    in_flight_document_symbols: HashMap<Attached, i64>,
+    /// The same, for a project search — where superseding matters most, because a question
+    /// goes out every time the query changes.
+    in_flight_workspace_symbols: HashMap<Attached, i64>,
     /// Answers waiting for their pickers, by the number the pane showing one was launched
     /// with. Parked here because the window that asked and the window that shows the list are
     /// not the same window, and keyed rather than a single slot because two questions can be
@@ -167,6 +175,12 @@ pub struct LspPlugin {
     /// it. A row names the action it would take instead of carrying it, so the offers have to
     /// still be here when one is chosen, along with the server that can fill in its edit.
     code_actions: HashMap<u64, ParkedActions>,
+    /// The same, for this file's symbols.
+    document_symbols: HashMap<u64, Vec<symbol::Symbol>>,
+    /// Where an open project search is putting its results. Set by the picker each time the
+    /// query changes and read by whatever answers, which is how an answer reaches a window
+    /// that was not there when the question was framed.
+    workspace_symbol_results: symbol::Results,
     next_batch: u64,
     /// Each window's hover panel, so an answer can be put in the one that asked.
     hover_panels: HashMap<WindowId, RenderHandle<HoverPanel>>,
@@ -1133,6 +1147,205 @@ impl LspPlugin {
         })
     }
 
+    /// Asks the server what is in this file.
+    pub fn document_symbols(
+        &mut self,
+        _payload: &(),
+        ctx: &mut dyn ExecutionContext,
+    ) -> keydo_core::action::PluginActionResult {
+        let window_id = ctx.window_dispatch().window_id();
+        let Some(buffer_id) = ctx.window().active_buffer_id() else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+        let Some(tracked) = self.tracked.get(&buffer_id) else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+
+        let uri = tracked.uri.clone();
+        let path = tracked.path.clone();
+        let servers: Vec<Attached> = tracked.servers.clone();
+        let dispatch = ctx.dispatch().clone();
+        let mut asked = false;
+        for attached in servers {
+            if !self.offers(&attached, Feature::DocumentSymbol) {
+                continue;
+            }
+            if let Some(previous) = self.in_flight_document_symbols.remove(&attached) {
+                self.servers.cancel(&attached.name, &attached.root, previous);
+            }
+            let dispatch = dispatch.clone();
+            let path = path.clone();
+            let params = serde_json::json!({ "textDocument": { "uri": uri } });
+            let id = self.servers.request(
+                &attached.name,
+                &attached.root,
+                "textDocument/documentSymbol",
+                params,
+                Box::new(move |answer| match answer {
+                    Ok(result) => {
+                        let symbols = symbol::in_document(&result, &path);
+                        if symbols.is_empty() {
+                            dispatch.dispatch_event::<UserNotification>(Notification::error(
+                                "Nothing in this file the server can name",
+                            ));
+                        } else {
+                            dispatch.dispatch_event::<DocumentSymbolsResolved>(ResolvedSymbols {
+                                window_id,
+                                symbols,
+                            });
+                        }
+                    }
+                    Err(RequestFailed::Cancelled) => {}
+                    Err(err) => {
+                        dispatch.dispatch_event::<UserNotification>(Notification::error(
+                            err.to_string(),
+                        ));
+                    }
+                }),
+            );
+            let Some(id) = id else { continue };
+            self.in_flight_document_symbols.insert(attached, id);
+            asked = true;
+        }
+        if !asked {
+            return Err(anyhow::anyhow!(
+                "No language server here offers {}",
+                Feature::DocumentSymbol.label()
+            ));
+        }
+        Ok(keydo_core::action::PluginActionOutcome::Done)
+    }
+
+    /// Parks an answer and asks the window that wanted it to open the picker.
+    fn on_document_symbols_resolved(
+        &mut self,
+        resolved: &ResolvedSymbols,
+        ctx: &mut dyn KeydoContext,
+    ) -> PluginResult {
+        self.in_flight_document_symbols.clear();
+        self.next_batch += 1;
+        let batch = self.next_batch;
+        self.document_symbols.insert(batch, resolved.symbols.clone());
+        while self.document_symbols.len() > references::UNCLAIMED_LIMIT {
+            let Some(oldest) = self.document_symbols.keys().min().copied() else { break };
+            self.document_symbols.remove(&oldest);
+        }
+        let request = keydo_core::action::ActionRequest::typed_plugin::<
+            symbol::OpenDocumentSymbols,
+            _,
+        >(symbol::BatchArgs { batch })?;
+        if let Some(invocation) = request.resolve(ctx.action_registry())? {
+            ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
+        }
+        Ok(())
+    }
+
+    /// Launches the floating client that will hold the picker.
+    pub fn open_document_symbols(
+        &mut self,
+        payload: &keydo_core::action::ParsedActionParams<symbol::BatchArgs>,
+        ctx: &mut dyn ExecutionContext,
+    ) -> keydo_core::action::PluginActionResult {
+        symbol::spawn_document_float(ctx, payload.params.batch)
+    }
+
+    /// Mounts the picker, in the floating client.
+    pub fn show_document_symbols(
+        &mut self,
+        payload: &keydo_core::action::ParsedActionParams<symbol::BatchArgs>,
+        ctx: &mut dyn ExecutionContext,
+    ) -> keydo_core::action::PluginActionResult {
+        // A pane shows the answer it was launched for, and claims it: nothing else will.
+        let Some(symbols) = self.document_symbols.remove(&payload.params.batch) else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+        symbol::mount_document(ctx, symbols);
+        Ok(keydo_core::action::PluginActionOutcome::Done)
+    }
+
+    /// Opens the project search.
+    ///
+    /// Nothing is asked here and there is no batch to park: a project search has no answer
+    /// until there is a query, and the query is typed into a window that does not exist yet.
+    pub fn workspace_symbols(
+        &mut self,
+        _payload: &(),
+        ctx: &mut dyn ExecutionContext,
+    ) -> keydo_core::action::PluginActionResult {
+        if !self.any_server_offers(Feature::WorkspaceSymbol) {
+            return Err(anyhow::anyhow!(
+                "No language server here offers {}",
+                Feature::WorkspaceSymbol.label()
+            ));
+        }
+        symbol::spawn_workspace_float(ctx)
+    }
+
+    /// Mounts the empty project search, in the floating client.
+    pub fn show_workspace_symbols(
+        &mut self,
+        _payload: &(),
+        ctx: &mut dyn ExecutionContext,
+    ) -> keydo_core::action::PluginActionResult {
+        symbol::mount_workspace(ctx, Arc::clone(&self.workspace_symbol_results));
+        Ok(keydo_core::action::PluginActionOutcome::Done)
+    }
+
+    /// One project search, sent as the query changes.
+    ///
+    /// Asked of every running server rather than of a buffer's, because the question is about
+    /// the project and the window it was asked from is holding a picker, not a file.
+    fn search_workspace_symbols(
+        &mut self,
+        query: &String,
+        ctx: &mut dyn KeydoContext,
+    ) -> PluginResult {
+        let root = ctx.workspace().active_root().clone();
+        let servers: Vec<Attached> = self
+            .capabilities
+            .iter()
+            .filter(|(_, caps)| Feature::WorkspaceSymbol.offered_by(caps))
+            .map(|(attached, _)| attached.clone())
+            .collect();
+        for attached in servers {
+            // The query moved on, so the answer to the last one is an answer to a question
+            // nobody is asking any more.
+            if let Some(previous) = self.in_flight_workspace_symbols.remove(&attached) {
+                self.servers.cancel(&attached.name, &attached.root, previous);
+            }
+            let results = Arc::clone(&self.workspace_symbol_results);
+            let root = root.clone();
+            let params = serde_json::json!({ "query": query });
+            let id = self.servers.request(
+                &attached.name,
+                &attached.root,
+                "workspace/symbol",
+                params,
+                Box::new(move |answer| {
+                    let Ok(result) = answer else { return };
+                    // Straight into whichever injector the picker is holding open. An answer
+                    // arriving after the query moved on lands in the new one, which is the
+                    // same thing every server's own late answer does.
+                    let Some(injector) = results.lock().expect("not poisoned").clone() else {
+                        return;
+                    };
+                    for found in symbol::relative_to(&root, symbol::in_workspace(&result)) {
+                        injector.push(found);
+                    }
+                }),
+            );
+            let Some(id) = id else { continue };
+            self.in_flight_workspace_symbols.insert(attached, id);
+        }
+        Ok(())
+    }
+
+    /// Whether any running server offers `feature`, for the questions that are about the
+    /// project rather than about a buffer.
+    fn any_server_offers(&self, feature: Feature) -> bool {
+        self.capabilities.values().any(|caps| feature.offered_by(caps))
+    }
+
     /// Whether `attached` said it does `feature`. A server still starting has said nothing
     /// yet, which is not the same as saying no — but it cannot answer either.
     fn offers(&self, attached: &Attached, feature: Feature) -> bool {
@@ -1606,6 +1819,8 @@ impl Plugin for LspPlugin {
         registrar.on::<DefinitionResolved>().call(Self::on_definition_resolved);
         registrar.on::<ReferencesResolved>().call(Self::on_references_resolved);
         registrar.on::<CodeActionsResolved>().call(Self::on_code_actions_resolved);
+        registrar.on::<DocumentSymbolsResolved>().call(Self::on_document_symbols_resolved);
+        registrar.on::<symbol::WorkspaceSymbolQuery>().call(Self::search_workspace_symbols);
         // The edit that comes back from resolving is applied the same way a rename's is.
         registrar.on::<code_action::CodeActionResolved>().call(Self::apply_workspace_edit);
         registrar.on::<HoverResolved>().call(Self::on_hover_resolved);
@@ -1647,6 +1862,13 @@ impl Plugin for LspPlugin {
             .bind::<references::ReferencesMode>()
             .action::<references::CancelReferences>()
             .keys("Esc");
+
+        // The symbols picker's, likewise. One mode serves both searches: the rows are the
+        // same thing, found two ways.
+        layer.bind::<symbol::SymbolsMode>().action::<symbol::OpenSymbolSelection>().keys("Enter");
+        layer.bind::<symbol::SymbolsMode>().action::<symbol::NextSymbol>().keys("Down");
+        layer.bind::<symbol::SymbolsMode>().action::<symbol::PrevSymbol>().keys("Up");
+        layer.bind::<symbol::SymbolsMode>().action::<symbol::CancelSymbols>().keys("Esc");
 
         // The code actions picker's, likewise.
         layer

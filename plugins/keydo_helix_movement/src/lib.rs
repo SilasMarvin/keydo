@@ -174,6 +174,8 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     use keydo_lsp::hover::Hover;
     use keydo_lsp::references::FindReferences;
     use keydo_lsp::rename::Rename;
+    use keydo_lsp::symbol::DocumentSymbols;
+    use keydo_lsp::symbol::WorkspaceSymbols;
 
     let layer =
         keymaps.push_layer(LayerId::new("keydo_helix_movement.defaults"), DEFAULT_LAYER_PRIORITY);
@@ -319,14 +321,16 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<PasteSystemClipboardBefore>().keys("Leader P");
     layer.bind::<EditorNormal>().action::<ReplaceWithSystemClipboard>().keys("Leader R");
 
-    // Language server. `g d`, `g r`, `Leader a` and `Leader k` are helix's own; formatting has
-    // no helix default, so it sits under the leader with the rest.
+    // Language server. `g d`, `g r`, `Leader a`, `Leader s`, `Leader S` and `Leader k` are
+    // helix's own; formatting has no helix default, so it sits under the leader with the rest.
     layer.bind::<EditorNormal>().action::<GotoDefinition>().keys("g d");
     layer.bind::<EditorNormal>().action::<FindReferences>().keys("g r");
     layer.bind::<EditorNormal>().action::<Hover>().keys("Leader k");
     layer.bind::<EditorNormal>().action::<Format>().keys("Leader c f");
     layer.bind::<EditorNormal>().action::<Rename>().keys("Leader r");
     layer.bind::<EditorNormal>().action::<CodeActions>().keys("Leader a");
+    layer.bind::<EditorNormal>().action::<DocumentSymbols>().keys("Leader s");
+    layer.bind::<EditorNormal>().action::<WorkspaceSymbols>().keys("Leader S");
 
     // Mode changes.
     layer.bind::<EditorNormal>().action::<InsertBefore>().keys("i");

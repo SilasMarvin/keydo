@@ -830,6 +830,9 @@ impl Session {
                     // Lets a server say "ask me again" rather than pushing on a schedule
                     // it has to guess at.
                     "diagnostics": { "refreshSupport": true },
+                    // Searching the whole project for a symbol is about the workspace rather
+                    // than about any one document, and is declared as such.
+                    "symbol": { "dynamicRegistration": false },
                     // Edits spanning several files, which is what a rename answers with.
                     // The resource operations are not an optional extra: renaming a Rust
                     // module renames its file, and a server told the client cannot do
@@ -887,6 +890,13 @@ impl Session {
                         },
                         "dataSupport": true,
                         "resolveSupport": { "properties": ["edit"] },
+                    },
+                    // The tree rather than the flat list. A server may only have the flat one,
+                    // which is why both shapes are read, but the tree is what says which item
+                    // is inside which and it costs nothing to ask for.
+                    "documentSymbol": {
+                        "dynamicRegistration": false,
+                        "hierarchicalDocumentSymbolSupport": true,
                     },
                     "definition": { "dynamicRegistration": false },
                     "references": { "dynamicRegistration": false },
@@ -1068,12 +1078,17 @@ mod tests {
             "hover",
             "diagnostic",
             "codeAction",
+            "documentSymbol",
         ] {
             assert!(
                 text_document[feature].is_object(),
                 "{feature} is implemented but not declared: {text_document}"
             );
         }
+        assert!(
+            params["capabilities"]["workspace"]["symbol"].is_object(),
+            "searching the project for a symbol is a workspace capability, not a document one"
+        );
         assert_eq!(
             params["capabilities"]["workspace"]["workspaceEdit"]["documentChanges"], true,
             "a rename answers with an edit across files"

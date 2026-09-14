@@ -27,6 +27,11 @@ without its edits and the chosen one is filled in by `codeAction/resolve`, so a 
 one edit rather than all of them. The titles cross to the picker and the offers stay parked, so
 a row names its action rather than carrying it.
 
+Symbol search, both ways, through one picker. `Leader s` lists what is in this file — the
+server's tree flattened depth first, so the list reads in the order the file does — and
+`Leader S` searches the project, where every keystroke is a new question for the server and the
+picker starts empty. Both preview the file around the symbol and jump the window that asked.
+
 Rename works across the workspace: a centred floating prompt takes the new name, and the
 `WorkspaceEdit` that comes back is applied in order — through the editor showing a file when
 one has it open, so the change is undoable, and on disk when nothing does. Renaming a module
@@ -128,6 +133,14 @@ to want typed config out of `languages.toml` is the reason to build it.
   taking the "Import `HashMap`" action inserts the `use` and the `cannot find type` error stays
   until saving. Keeping the two channels apart is what makes this visible — a pull used to wipe
   the stale push along with everything else — and it is what every client that reads both does.
+- **A workspace symbol that will not say where it is is dropped.** The newer `WorkspaceSymbol`
+  may name only a file and wait for `workspaceSymbol/resolve` before giving a range. Nothing
+  resolves those, and a row that cannot be jumped to is worse than no row. rust-analyzer always
+  sends the range, so nothing is lost with it.
+- **A document symbol's nesting is not shown.** The tree is asked for and flattened, so a
+  struct's fields follow it in file order, but nothing says which is inside which. Indentation
+  was the obvious answer and it is wrong the moment the list is filtered, when what is left
+  carries indentation relative to parents that are no longer on screen.
 - **Code actions are listed in the order the server gave them.** helix re-sorts into VS Code's
   ranking — quickfix first, then refactor.extract and the rest by kind, then whether the action
   fixes a diagnostic, then `isPreferred`. Not copied, on measurement: rust-analyzer already

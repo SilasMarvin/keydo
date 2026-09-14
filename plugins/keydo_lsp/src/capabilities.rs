@@ -55,6 +55,10 @@ pub struct Capabilities {
     pub completion: bool,
     pub inlay_hint: bool,
     pub signature_help: bool,
+    /// Lists what is in one file.
+    pub document_symbol: bool,
+    /// Searches the whole project for a symbol by name.
+    pub workspace_symbol: bool,
     /// Serves `textDocument/diagnostic`, so diagnostics can be asked for rather than waited on.
     pub pull_diagnostics: bool,
     /// The namespace a server files its pulled diagnostics under, if it named one.
@@ -80,6 +84,8 @@ impl Default for Capabilities {
             completion: false,
             inlay_hint: false,
             signature_help: false,
+            document_symbol: false,
+            workspace_symbol: false,
             pull_diagnostics: false,
             diagnostic_identifier: None,
         }
@@ -108,6 +114,8 @@ impl Capabilities {
             completion: offered(capabilities, "completionProvider"),
             inlay_hint: offered(capabilities, "inlayHintProvider"),
             signature_help: offered(capabilities, "signatureHelpProvider"),
+            document_symbol: offered(capabilities, "documentSymbolProvider"),
+            workspace_symbol: offered(capabilities, "workspaceSymbolProvider"),
             pull_diagnostics: offered(capabilities, "diagnosticProvider"),
             // The same key whether the server answered with options or with registration
             // options: the latter is the former plus a document selector.
@@ -132,6 +140,8 @@ pub enum Feature {
     Completion,
     InlayHint,
     SignatureHelp,
+    DocumentSymbol,
+    WorkspaceSymbol,
 }
 
 impl Feature {
@@ -146,6 +156,8 @@ impl Feature {
             Self::Completion => capabilities.completion,
             Self::InlayHint => capabilities.inlay_hint,
             Self::SignatureHelp => capabilities.signature_help,
+            Self::DocumentSymbol => capabilities.document_symbol,
+            Self::WorkspaceSymbol => capabilities.workspace_symbol,
         }
     }
 
@@ -160,6 +172,8 @@ impl Feature {
             Self::Completion => "completion",
             Self::InlayHint => "inlay hints",
             Self::SignatureHelp => "signature help",
+            Self::DocumentSymbol => "document symbols",
+            Self::WorkspaceSymbol => "workspace symbols",
         }
     }
 }
