@@ -59,6 +59,37 @@ pub fn char_to_position(text: RopeSlice, char_idx: usize) -> Position {
     Position { line, character }
 }
 
+/// Where you end up after reading `text` starting from `pos`.
+///
+/// Used to find the far end of a range whose near end is already known, which is how an
+/// incremental change describes what it replaced: the start is a position in the document as
+/// it stands, and the end is that start plus however far the removed text reaches.
+///
+/// LSP counts a line ending as `\n`, `\r\n` or a bare `\r`, which is not what ropey counts —
+/// it also breaks on `\u{b}`, `\u{c}`, `\u{85}` and the Unicode line and paragraph
+/// separators. A server told a line number ropey agrees with but LSP does not is a server
+/// editing the wrong line, so the walk is done here rather than by asking the rope.
+///
+/// A `\r` at the very end of `text` is left as a bare line break, which is what it is on its
+/// own. An edit that splits a `\r\n` is the one case that cannot be said in LSP's
+/// coordinates at all; [`sync`](crate::wire::sync) widens such a change rather than sending one.
+pub fn traverse(pos: Position, text: RopeSlice) -> Position {
+    let Position { mut line, mut character } = pos;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\n' || ch == '\r' {
+            if ch == '\r' && chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            line += 1;
+            character = 0;
+        } else {
+            character += ch.len_utf16();
+        }
+    }
+    Position { line, character }
+}
+
 /// A line's length in UTF-16 code units, not counting the break that ends it.
 fn line_len_utf16(text: RopeSlice, line: usize) -> usize {
     let slice = text.line(line);

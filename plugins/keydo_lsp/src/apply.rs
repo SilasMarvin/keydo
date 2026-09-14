@@ -500,7 +500,7 @@ impl LspPlugin {
         for (buffer_id, buffer) in buffers.retarget(&holding, &to) {
             let (version, text) = {
                 let buffer = buffer.read();
-                (buffer.history.mutation_epoch() as i64, buffer.rope.to_string())
+                (buffer.history.mutation_epoch() as i64, buffer.rope.clone())
             };
             let Some(tracked) = self.tracked.get_mut(&buffer_id) else { continue };
             let was = std::mem::replace(&mut tracked.path, to.clone());

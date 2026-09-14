@@ -49,6 +49,7 @@ use keydo_core::window::RenderHandle;
 use keydo_core::window::WindowClosed;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
+use ropey::Rope;
 use serde_json::Value;
 
 use crate::code_action::CodeActionsResolved;
@@ -83,7 +84,9 @@ use crate::ui::loading::LoadingWidget;
 use crate::ui::picker::Parked;
 use crate::wire::capabilities::Capabilities;
 use crate::wire::capabilities::Feature;
+use crate::wire::capabilities::Sync;
 use crate::wire::position;
+use crate::wire::sync;
 use crate::wire::uri;
 
 /// A buffer the servers have been told about.
@@ -116,6 +119,12 @@ pub struct LspPlugin {
     diagnostics: diagnostic::Tracker,
     /// Times the moment the editing stops.
     settling: settle::Settling,
+    /// The text the servers were last told each file holds, which is what an edit is described
+    /// against: by the time the event arrives the buffer already holds the edit.
+    ///
+    /// By file rather than by buffer: a server has one document per URI however many buffers
+    /// show it.
+    sent: HashMap<PathBuf, Rope>,
     /// The request id each server is still working on, per feature; a second supersedes it.
     in_flight: HashMap<(ServerKey, Feature), i64>,
     /// The same for project searches, keyed by the search too: two can be open at once.
@@ -170,7 +179,7 @@ impl LspPlugin {
         let Some(buffer_arc) = ctx.buffers().get(*buffer_id) else {
             return Ok(());
         };
-        let (path, language_id, version, text) = {
+        let (path, language_id, version, rope) = {
             let buffer = buffer_arc.read();
             let BufferSource::File { path, load } = &buffer.source else {
                 // A scratch buffer has no URI to name.
@@ -188,7 +197,7 @@ impl LspPlugin {
                 path.clone(),
                 language.config.name.clone(),
                 buffer.history.mutation_epoch() as i64,
-                buffer.rope.to_string(),
+                buffer.rope.clone(),
             )
         };
 
@@ -234,7 +243,7 @@ impl LspPlugin {
                         uri: uri.clone(),
                         language_id: language_id.clone(),
                         version,
-                        text: text.clone(),
+                        text: rope.clone(),
                     },
                 );
             }
@@ -249,7 +258,11 @@ impl LspPlugin {
             diagnostic::apply(&mut buffer_arc.write(), provider, diagnostics);
         }
 
-        self.tracked.insert(*buffer_id, TrackedBuffer { uri, path, language_id, servers: started });
+        self.tracked.insert(
+            *buffer_id,
+            TrackedBuffer { uri, path: path.clone(), language_id, servers: started },
+        );
+        self.sent.insert(path, rope);
         // A pull-model server says nothing until asked.
         self.diagnostics_due(*buffer_id, ctx);
         Ok(())
@@ -305,7 +318,7 @@ impl LspPlugin {
                     uri,
                     language_id,
                     version: buffer.history.mutation_epoch() as i64,
-                    text: buffer.rope.to_string(),
+                    text: buffer.rope.clone(),
                 }
             };
             self.servers.notify(attached, notice);
@@ -317,20 +330,71 @@ impl LspPlugin {
         edit: &BufferEdit,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
+        self.describe_edit(edit, ctx.buffers())?;
+        self.diagnostics_due(edit.buffer_id, ctx);
+        Ok(())
+    }
+
+    /// Tells every server what this edit did, in whichever shape each asked for.
+    fn describe_edit(&mut self, edit: &BufferEdit, buffers: &BufferStore) -> PluginResult {
         let Some(tracked) = self.tracked.get(&edit.buffer_id) else {
             return Ok(());
         };
-        let Some(buffer_arc) = ctx.buffers().get(edit.buffer_id) else {
+        let Some(buffer_arc) = buffers.get(edit.buffer_id) else {
             return Ok(());
         };
-        let text = buffer_arc.read().rope.to_string();
-        let notice =
-            Notice::DidChange { uri: tracked.uri.clone(), version: edit.version as i64, text };
-        for attached in tracked.servers.clone() {
-            self.servers.notify(&attached, notice.clone());
+        let uri = tracked.uri.clone();
+        let path = tracked.path.clone();
+        let version = edit.version as i64;
+        let servers = tracked.servers.clone();
+
+        // Built from what the servers were last told, not read off the buffer: edits are
+        // handed over one at a time after the batch that made them has already landed, so the
+        // buffer may hold a later edit whose own event has not arrived yet. It is false when
+        // the changeset and that text are not the same document — which is also what a second
+        // buffer on this file looks like, since the servers hold one document for both.
+        let held = self.sent.get(&path).cloned().unwrap_or_default();
+        let mut now = held.clone();
+        let described = edit.changes.apply(&mut now);
+        if !described {
+            tracing::debug!(
+                path = %path.display(),
+                "edit does not describe the text the servers hold; resending the document"
+            );
+            now = buffer_arc.read().rope.clone();
         }
-        self.diagnostics_due(edit.buffer_id, ctx);
+
+        // Built once and only if somebody wants it: two servers on one buffer that both take
+        // edits should not convert the same changeset twice, and one that takes the whole
+        // document should not pay for a conversion nobody sends.
+        let mut edits: Option<Option<Vec<Value>>> = None;
+        for attached in servers {
+            let changes = match self.sync_kind(&attached) {
+                // Told nothing, because it asked for nothing.
+                Sync::None => continue,
+                // `None` back from the conversion is an edit LSP cannot name — cutting a
+                // `\r\n` in half — and the whole document is the only honest answer to it.
+                Sync::Incremental if described => edits
+                    .get_or_insert_with(|| sync::incremental(&held, &now, &edit.changes))
+                    .clone(),
+                // Whole document, which is always a legal `contentChanges` entry.
+                Sync::Full | Sync::Incremental => None,
+            };
+            self.servers.notify(
+                &attached,
+                Notice::DidChange { uri: uri.clone(), version, text: now.clone(), changes },
+            );
+        }
+
+        // Only now: every conversion above reads the text as it was before this edit.
+        self.sent.insert(path, now);
         Ok(())
+    }
+
+    /// How `attached` asked to be told about edits. A server that has not finished its
+    /// handshake has not said, and the protocol's own default is the whole document.
+    fn sync_kind(&self, attached: &ServerKey) -> Sync {
+        self.capabilities.get(attached).map_or(Sync::Full, |caps| caps.sync)
     }
 
     /// Tells the servers what a buffer now holds after it was reloaded from disk.
@@ -348,12 +412,20 @@ impl LspPlugin {
         let path = tracked.path.clone();
         let (version, text) = {
             let buffer = buffer_arc.read();
-            (buffer.history.mutation_epoch() as i64, buffer.rope.to_string())
+            (buffer.history.mutation_epoch() as i64, buffer.rope.clone())
         };
-        let notice = Notice::DidChange { uri: tracked.uri.clone(), version, text };
+        // Whole document, whatever the server asked for: a reload is not an edit and there is
+        // no changeset describing it. What was on screen came from somewhere else entirely.
+        let notice = Notice::DidChange {
+            uri: tracked.uri.clone(),
+            version,
+            text: text.clone(),
+            changes: None,
+        };
         for attached in tracked.servers.clone() {
             self.servers.notify(&attached, notice.clone());
         }
+        self.sent.insert(path.clone(), text);
         // The refresh cleared every mark, and a server seeing the same text republishes nothing.
         for (provider, diagnostics) in self.diagnostics.stored(&path) {
             diagnostic::apply(&mut buffer_arc.write(), provider, diagnostics);
@@ -637,6 +709,7 @@ mod tests {
     use keydo_core::buffer::core::FileLoad;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
+    use keydo_core::transaction::Transaction;
     use ropey::Rope;
     use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -730,6 +803,70 @@ mod tests {
         assert!(plugin.capabilities.is_empty(), "a server that is gone offers nothing");
         assert!(plugin.in_flight.is_empty(), "nothing is waiting on a connection that has gone");
         assert!(matches!(sent(&mut received).last(), Some(Outbound::Shutdown)));
+    }
+
+    #[test]
+    fn a_queued_edit_is_described_against_the_text_the_server_holds() {
+        // The buffer already holds both edits before either is handed over.
+        let start = Rope::from_str("abc\ndef\n");
+        let first = Transaction::change(&start, [(5, 6, None)].into_iter());
+        let mut after_first = start.clone();
+        assert!(first.apply(&mut after_first), "the first edit applies");
+        let second = Transaction::change(&after_first, [(0, 0, Some("XX".into()))].into_iter());
+        let mut after_both = after_first.clone();
+        assert!(second.apply(&mut after_both), "the second applies to what the first left");
+
+        let buffers = Arc::new(BufferStore::new());
+        let buffer = Buffer::from_rope_with_source(
+            BufferSource::File { path: PathBuf::from("/work/a.rs"), load: FileLoad::Complete },
+            after_both.clone(),
+            None,
+        );
+        let buffer_id = buffer.id;
+        let _handle = buffers.insert(buffer);
+
+        let mut plugin = LspPlugin::default();
+        let mut received = plugin.servers.connect(key("rust-analyzer"));
+        plugin.capabilities.insert(
+            key("rust-analyzer"),
+            Capabilities { sync: Sync::Incremental, ..Capabilities::default() },
+        );
+        track(&mut plugin, buffer_id, "/work/a.rs", vec![key("rust-analyzer")]);
+        plugin.sent.insert(PathBuf::from("/work/a.rs"), start.clone());
+
+        for (version, changes) in [(1, first.changes()), (2, second.changes())] {
+            let edit = BufferEdit { buffer_id, changes: changes.clone(), version };
+            plugin.describe_edit(&edit, &buffers).expect("describes");
+        }
+
+        let mut server = start.clone();
+        for notice in notices(&mut received) {
+            let Notice::DidChange { changes: Some(changes), .. } = notice else {
+                panic!("a server taking edits is sent edits, not the document");
+            };
+            for change in changes {
+                let at = |field: &str| {
+                    let position = &change["range"][field];
+                    position::position_to_char(
+                        server.slice(..),
+                        position::Position {
+                            line: position["line"].as_u64().expect("a line") as usize,
+                            character: position["character"].as_u64().expect("a column") as usize,
+                        },
+                    )
+                    .expect("a position the server can find")
+                };
+                let (from, to) = (at("start"), at("end"));
+                server.remove(from..to);
+                server.insert(from, change["text"].as_str().expect("text"));
+            }
+        }
+
+        assert_eq!(
+            server.to_string(),
+            after_both.to_string(),
+            "the server ends up where the buffer is"
+        );
     }
 
     #[test]

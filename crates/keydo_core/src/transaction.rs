@@ -93,7 +93,10 @@ impl ChangeSet {
         Self { changes: Vec::new(), len, len_after: len }
     }
 
-    #[doc(hidden)] // used by lsp to convert to LSP changes
+    /// The operations this changeset is made of, in order over the pre-edit document.
+    ///
+    /// For describing an edit to something that speaks its own edit format rather than
+    /// applying the changeset directly.
     pub fn changes(&self) -> &[Operation] {
         &self.changes
     }
