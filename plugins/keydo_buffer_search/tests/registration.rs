@@ -17,6 +17,7 @@ use keydo_core::multiplexer::CommandTemplate;
 use keydo_core::multiplexer::MultiplexerConfig;
 use keydo_helix_movement::HelixMovementFactory;
 use keydo_helix_movement::HelixMovementPlugin;
+use keydo_lsp::LspPlugin;
 
 #[test]
 fn plugin_registers_and_builds() {
@@ -38,6 +39,8 @@ fn plugin_registers_and_builds() {
     // HelixMovementPlugin defines EditorNormal/EditorSelect, which the search
     // keymap binds into, so it must be registered first.
     builder.add_plugin(HelixMovementPlugin).expect("movement plugin registers");
+    // And the helix keymap binds language-server actions, which need their owner loaded.
+    builder.add_plugin(LspPlugin::new()).expect("language server plugin registers");
     builder.add_plugin(BufferSearchPlugin).expect("buffer search plugin registers");
 
     let _ = builder.build().expect("builder finalizes successfully");

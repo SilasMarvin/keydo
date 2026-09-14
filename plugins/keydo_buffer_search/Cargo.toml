@@ -14,3 +14,5 @@ regex = "1.12.2"
 
 [dev-dependencies]
 keydo = { path = "../../crates/keydo" }
+# The helix keymap binds language-server actions, so a build that takes one takes both.
+keydo_lsp = { path = "../keydo_lsp" }

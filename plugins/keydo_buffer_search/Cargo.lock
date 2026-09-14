@@ -1469,6 +1469,7 @@ dependencies = [
  "keydo",
  "keydo_core",
  "keydo_helix_movement",
+ "keydo_lsp",
  "keydo_stdx",
  "regex",
  "ropey",

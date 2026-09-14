@@ -214,8 +214,6 @@ impl Keydo {
     pub async fn run(self) -> Result<(), Error> {
         let args = Args::parse();
 
-        self.actions.validate_keymaps(&self.keymaps)?;
-
         let (runner_tx, runner_rx) = tokio::sync::mpsc::unbounded_channel();
         let dispatch_sink = std::sync::Arc::new(RunnerDispatchSink::new(runner_tx.clone()));
         let runtime = Arc::new(

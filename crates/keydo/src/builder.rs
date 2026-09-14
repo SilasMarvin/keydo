@@ -62,8 +62,15 @@ impl KeydoBuilder {
     ///
     /// - [`Error::ActionRegistry`] if the action search index fails to build.
     /// - [`Error::MissingPluginForAction`] if any registered plugin action has no loaded owner.
+    /// - [`Error::KeymapValidation`] if a binding names an action that was never registered, which
+    ///   is what a keymap referring to a plugin the config did not load looks like.
     pub fn build(self) -> Result<Keydo, Error> {
         let actions = self.actions.finish()?;
+
+        // Here rather than at startup. A binding naming an action nothing registered is a
+        // mistake in how the editor was assembled, and the assembly is right here — deferring
+        // it to `run` means a config can be built in a test, pass, and still refuse to start.
+        actions.validate_keymaps(&self.keymaps)?;
 
         let plugins = PluginRegistry::new(self.plugins, &actions).map_err(
             |missing: Vec<MissingPluginOwner>| MissingPluginForActionSnafu { missing }.build(),
