@@ -30,11 +30,18 @@ pub enum ConfigError {
     Load { source: keydo_loader::config::ConfigError },
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct ServerConfig {
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
+    /// Settings for the server itself, handed over at startup as `initializationOptions`.
+    ///
+    /// `args` is the command line; this is what the server is told once it is running. Every
+    /// server spells its own settings its own way and the protocol carries them as one opaque
+    /// blob, so whatever TOML the user wrote is converted to JSON and passed through unread.
+    #[serde(default)]
+    pub config: Option<toml::Value>,
     /// Files that mark a project root, searched upward from the file being opened, **in the
     /// order given**: every ancestor is tried against the first marker before the second is
     /// considered at all.
@@ -49,6 +56,11 @@ pub struct ServerConfig {
 }
 
 impl ServerConfig {
+    /// This server's `initializationOptions`: its `config` table as JSON.
+    pub fn initialization_options(&self) -> Option<serde_json::Value> {
+        self.config.as_ref().map(to_json)
+    }
+
     /// The root to start this server in for `file`: the nearest ancestor holding the
     /// earliest-listed marker that matches anywhere, or `fallback` when none does.
     pub fn root_for(&self, file: &Path, fallback: &Path) -> PathBuf {
@@ -62,6 +74,27 @@ impl ServerConfig {
             }
         }
         fallback.to_path_buf()
+    }
+}
+
+/// TOML as JSON. Server settings are written in the config file and carried on the wire, and
+/// every TOML type but one has an exact JSON counterpart.
+fn to_json(value: &toml::Value) -> serde_json::Value {
+    match value {
+        toml::Value::String(text) => serde_json::Value::String(text.clone()),
+        toml::Value::Integer(number) => serde_json::Value::from(*number),
+        // JSON has no non-finite numbers, and TOML's `nan` and `inf` are what would arrive
+        // here. No server setting is either, so null — "nothing" — is the honest reading.
+        toml::Value::Float(number) => serde_json::Number::from_f64(*number)
+            .map_or(serde_json::Value::Null, serde_json::Value::Number),
+        toml::Value::Boolean(flag) => serde_json::Value::Bool(*flag),
+        // The one with no counterpart. Written out the way TOML spells it, which is RFC 3339
+        // — the same thing a server reading a date out of JSON expects.
+        toml::Value::Datetime(when) => serde_json::Value::String(when.to_string()),
+        toml::Value::Array(items) => items.iter().map(to_json).collect(),
+        toml::Value::Table(table) => serde_json::Value::Object(
+            table.iter().map(|(key, value)| (key.clone(), to_json(value))).collect(),
+        ),
     }
 }
 
@@ -170,6 +203,106 @@ mod tests {
     }
 
     #[test]
+    fn a_servers_settings_are_read_and_handed_over_as_json() {
+        let config = parse(
+            r#"
+            [[language]]
+            name = "rust"
+            language-servers = ["rust-analyzer"]
+
+            [language-server.rust-analyzer]
+            command = "rust-analyzer"
+
+            [language-server.rust-analyzer.config]
+            diagnostics.experimental.enable = true
+            check.command = "clippy"
+            "#,
+        );
+
+        let options = config.servers_for("rust")[0].1.initialization_options().expect("settings");
+
+        assert_eq!(options["diagnostics"]["experimental"]["enable"], serde_json::json!(true));
+        assert_eq!(options["check"]["command"], serde_json::json!("clippy"));
+    }
+
+    /// A server told nothing is told nothing, rather than told an empty object: some read the
+    /// key only when it is there.
+    /// The default the editor ships turned on. rust-analyzer reports nothing but syntax errors
+    /// without it, so this is the difference between a mistyped import showing up as it is
+    /// typed and not showing up until `cargo check` runs on the next save.
+    #[test]
+    fn rust_analyzer_ships_with_name_resolution_turned_on() {
+        let config = Config::from_toml(&keydo_loader::config::default_lang_config());
+
+        let options = config.servers_for("rust")[0].1.initialization_options().expect("settings");
+
+        assert_eq!(options["diagnostics"]["experimental"]["enable"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn a_server_with_no_settings_has_no_options() {
+        let config = parse(
+            r#"
+            [[language]]
+            name = "rust"
+            language-servers = ["rust-analyzer"]
+
+            [language-server.rust-analyzer]
+            command = "rust-analyzer"
+            "#,
+        );
+
+        assert!(config.servers_for("rust")[0].1.initialization_options().is_none());
+    }
+
+    #[test]
+    fn every_toml_type_crosses_to_the_json_that_means_the_same() {
+        let value: toml::Value = toml::from_str(
+            r#"
+            text = "a"
+            number = 3
+            fraction = 1.5
+            flag = false
+            list = [1, "two"]
+            nested = { deep = true }
+            when = 1979-05-27T07:32:00Z
+            "#,
+        )
+        .expect("valid toml");
+
+        let json = to_json(&value);
+
+        assert_eq!(json["text"], serde_json::json!("a"));
+        assert_eq!(json["number"], serde_json::json!(3));
+        assert_eq!(json["fraction"], serde_json::json!(1.5));
+        assert_eq!(json["flag"], serde_json::json!(false));
+        assert_eq!(json["list"], serde_json::json!([1, "two"]));
+        assert_eq!(json["nested"]["deep"], serde_json::json!(true));
+        assert_eq!(json["when"], serde_json::json!("1979-05-27T07:32:00Z"));
+    }
+
+    /// A definition the plugin cannot read is skipped, and settings it cannot read must not
+    /// take the definition down with them: they are opaque, so there is nothing to reject.
+    #[test]
+    fn settings_of_any_shape_are_accepted() {
+        let config = parse(
+            r#"
+            [[language]]
+            name = "rust"
+            language-servers = ["rust-analyzer"]
+
+            [language-server.rust-analyzer]
+            command = "rust-analyzer"
+
+            [language-server.rust-analyzer.config]
+            somethingWeHaveNeverHeardOf = [{ a = 1 }]
+            "#,
+        );
+
+        assert_eq!(config.servers_for("rust").len(), 1);
+    }
+
+    #[test]
     fn the_root_is_the_nearest_ancestor_holding_a_marker() {
         let dir = tempfile::tempdir().expect("temp dir");
         let project = dir.path().join("project");
@@ -180,6 +313,7 @@ mod tests {
         let config = ServerConfig {
             command: "rust-analyzer".into(),
             args: Vec::new(),
+            config: None,
             roots: vec!["Cargo.toml".into()],
         };
         let root = config.root_for(&deep.join("a.rs"), dir.path());
@@ -201,6 +335,7 @@ mod tests {
         let config = ServerConfig {
             command: "rust-analyzer".into(),
             args: Vec::new(),
+            config: None,
             roots: vec!["Cargo.lock".into(), "Cargo.toml".into()],
         };
         assert_eq!(
@@ -225,6 +360,7 @@ mod tests {
         let config = ServerConfig {
             command: "rust-analyzer".into(),
             args: Vec::new(),
+            config: None,
             roots: vec!["Cargo.lock".into(), "Cargo.toml".into()],
         };
         assert_eq!(config.root_for(&excluded.join("src").join("lib.rs"), dir.path()), excluded);
@@ -236,6 +372,7 @@ mod tests {
         let config = ServerConfig {
             command: "rust-analyzer".into(),
             args: Vec::new(),
+            config: None,
             roots: vec!["Cargo.toml".into()],
         };
         assert_eq!(config.root_for(&dir.path().join("loose.rs"), dir.path()), dir.path());
@@ -243,7 +380,8 @@ mod tests {
 
     #[test]
     fn a_server_with_no_markers_takes_the_editor_root_as_is() {
-        let config = ServerConfig { command: "x".into(), args: Vec::new(), roots: Vec::new() };
+        let config =
+            ServerConfig { command: "x".into(), args: Vec::new(), config: None, roots: Vec::new() };
         let fallback = Path::new("/work");
         assert_eq!(config.root_for(Path::new("/work/deep/a.rs"), fallback), fallback);
     }

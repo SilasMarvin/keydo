@@ -103,6 +103,19 @@ to want typed config out of `languages.toml` is the reason to build it.
   fix belongs in `keydo_picker`, where file search and the git pickers have it too.
 - **The references picker filters on `path:line:column` only.** Filtering on the code itself
   would mean reading every file up front, which is what the preview exists to avoid.
+- **Pushed and pulled diagnostics overwrite each other.** rust-analyzer uses both channels for
+  the same file under the same name: `textDocument/diagnostic` answers with its own analysis
+  (`source: "rust-analyzer"`) and `publishDiagnostics` carries `cargo check` (`source:
+  "rustc"`). Measured on one type error: the push is two diagnostics with the secondary
+  "expected due to this", the pull is one, worded differently. `apply_diagnostics` clears every
+  mark for a server before extending, so whichever lands last erases the other — a save
+  squiggles the cargo errors and the next idle pull wipes them. Clippy lints only ever arrive
+  by push, so they are wiped every time. The marks need to be keyed by channel as well as
+  server, so a pull replaces only what was pulled.
+- **Server settings only travel in `initializationOptions`.** Nothing answers
+  `workspace/configuration`, and the capability is not declared, so a server that reads its
+  settings by asking rather than by being told at startup gets nothing. rust-analyzer is told,
+  which is why this is not blocking anything yet.
 - **A rename does not check that the buffers it edits have not moved on.** Formatting refuses
   edits whose base epoch is stale; rename only refuses edits that no longer fit. The window is
   small — an answer arrives in milliseconds — but it is not nothing.

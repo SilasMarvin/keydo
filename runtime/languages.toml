@@ -44,3 +44,15 @@ source = { git = "https://github.com/tree-sitter-grammars/tree-sitter-markdown",
 [language-server.rust-analyzer]
 command = "rust-analyzer"
 roots = ["Cargo.lock", "Cargo.toml"]
+
+# Settings for the server itself, sent with the handshake. `args` above is the command line;
+# this is what the server is told once it is running, and every server spells its own settings
+# its own way.
+#
+# rust-analyzer keeps name resolution behind an experimental flag: an unresolved import, an
+# unresolved macro, a name that is not in scope. Without it the only thing reported before a
+# save is a syntax error, and a mistyped import looks like a clean file until `cargo check`
+# runs. Setting one of these keys in your own languages.toml adds to these rather than
+# replacing them.
+[language-server.rust-analyzer.config]
+diagnostics.experimental.enable = true

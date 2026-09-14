@@ -234,6 +234,7 @@ impl Servers {
             reports_status: false,
             quiescent: false,
             documents: HashMap::new(),
+            initialization_options: config.initialization_options(),
         };
         status()
             .set(StatusKey { name: name.to_string(), root: root.to_path_buf() }, State::Starting);
@@ -375,6 +376,9 @@ struct Session {
     /// What each open document currently holds, as last sent. Kept so the documents can be
     /// announced again once the server is finally able to analyse them.
     documents: HashMap<String, OpenDocument>,
+    /// The server's own settings, sent once with the handshake. Held rather than read because
+    /// `initialize` is sent from [`run`](Session::run), after the session has been built.
+    initialization_options: Option<Value>,
 }
 
 /// One document the server has been told about.
@@ -818,55 +822,57 @@ impl Session {
     }
 
     fn initialize_request(&self) -> Message {
-        Message::request(
-            INITIALIZE_ID,
-            "initialize",
-            json!({
-                "processId": std::process::id(),
-                "rootUri": uri::from_path(&self.root),
-                "capabilities": {
-                    "workspace": {
-                        // Lets a server say "ask me again" rather than pushing on a schedule
-                        // it has to guess at.
-                        "diagnostics": { "refreshSupport": true },
-                        // Edits spanning several files, which is what a rename answers with.
-                        // The resource operations are not an optional extra: renaming a Rust
-                        // module renames its file, and a server told the client cannot do
-                        // that refuses the whole rename rather than doing the text half.
-                        "workspaceEdit": {
-                            "documentChanges": true,
-                            "resourceOperations": ["create", "rename", "delete"],
-                        },
+        let mut params = json!({
+            "processId": std::process::id(),
+            "rootUri": uri::from_path(&self.root),
+            "capabilities": {
+                "workspace": {
+                    // Lets a server say "ask me again" rather than pushing on a schedule
+                    // it has to guess at.
+                    "diagnostics": { "refreshSupport": true },
+                    // Edits spanning several files, which is what a rename answers with.
+                    // The resource operations are not an optional extra: renaming a Rust
+                    // module renames its file, and a server told the client cannot do
+                    // that refuses the whole rename rather than doing the text half.
+                    "workspaceEdit": {
+                        "documentChanges": true,
+                        "resourceOperations": ["create", "rename", "delete"],
                     },
-                    // Without this rust-analyzer stays silent through the minute it spends
-                    // fetching metadata and indexing, and the editor looks broken.
-                    "window": { "workDoneProgress": true },
-                    "textDocument": {
-                        "synchronization": { "didSave": true },
-                        // Plain text, because the panel shows the answer as it arrives rather
-                        // than rendering markdown. Saying so gets prose meant for a plain
-                        // reader instead of fences and link syntax to strip.
-                        "hover": { "contentFormat": ["plaintext"] },
-                        // Asking for diagnostics rather than waiting to be told.
-                        "diagnostic": { "dynamicRegistration": false },
-                        // Servers check what the client claims before answering, and refuse
-                        // outright rather than trying: rust-analyzer replies "Client does not
-                        // support rename capability" to a rename it was never told we could
-                        // take. `prepareSupport` is false because the name under the cursor
-                        // is read from the buffer rather than asked for.
-                        "rename": { "dynamicRegistration": false, "prepareSupport": false },
-                        "definition": { "dynamicRegistration": false },
-                        "references": { "dynamicRegistration": false },
-                        "formatting": { "dynamicRegistration": false },
-                    },
-                    // rust-analyzer's own signal for "done loading, ask me anything".
-                    // Nothing in the standard protocol distinguishes a server that has
-                    // answered `initialize` from one that can actually analyse.
-                    "experimental": { "serverStatusNotification": true },
                 },
-                "clientInfo": { "name": "keydo" },
-            }),
-        )
+                // Without this rust-analyzer stays silent through the minute it spends
+                // fetching metadata and indexing, and the editor looks broken.
+                "window": { "workDoneProgress": true },
+                "textDocument": {
+                    "synchronization": { "didSave": true },
+                    // Plain text, because the panel shows the answer as it arrives rather
+                    // than rendering markdown. Saying so gets prose meant for a plain
+                    // reader instead of fences and link syntax to strip.
+                    "hover": { "contentFormat": ["plaintext"] },
+                    // Asking for diagnostics rather than waiting to be told.
+                    "diagnostic": { "dynamicRegistration": false },
+                    // Servers check what the client claims before answering, and refuse
+                    // outright rather than trying: rust-analyzer replies "Client does not
+                    // support rename capability" to a rename it was never told we could
+                    // take. `prepareSupport` is false because the name under the cursor
+                    // is read from the buffer rather than asked for.
+                    "rename": { "dynamicRegistration": false, "prepareSupport": false },
+                    "definition": { "dynamicRegistration": false },
+                    "references": { "dynamicRegistration": false },
+                    "formatting": { "dynamicRegistration": false },
+                },
+                // rust-analyzer's own signal for "done loading, ask me anything".
+                // Nothing in the standard protocol distinguishes a server that has
+                // answered `initialize` from one that can actually analyse.
+                "experimental": { "serverStatusNotification": true },
+            },
+            "clientInfo": { "name": "keydo" },
+        });
+        // Absent rather than null when the user configured nothing: a server that reads the
+        // key at all should find nothing there, not an empty answer to a question.
+        if let Some(options) = &self.initialization_options {
+            params["initializationOptions"] = options.clone();
+        }
+        Message::request(INITIALIZE_ID, "initialize", params)
     }
 }
 
@@ -927,6 +933,12 @@ mod tests {
 
     /// Tests share the process-global status map, so each one takes its own (name, root).
     fn harness_named(name: &str, root: &str) -> Harness {
+        harness_configured(name, root, None)
+    }
+
+    /// A session started with server settings, the way a `[language-server.x.config]` table
+    /// reaches one.
+    fn harness_configured(name: &str, root: &str, options: Option<Value>) -> Harness {
         let (outgoing, from_session) = mpsc::unbounded_channel();
         let (to_session, incoming) = mpsc::unbounded_channel();
         let (notices_tx, notices) = mpsc::unbounded_channel();
@@ -952,6 +964,7 @@ mod tests {
                 reports_status: false,
                 quiescent: false,
                 documents: HashMap::new(),
+                initialization_options: options,
             }
             .run(),
         );
@@ -1035,6 +1048,35 @@ mod tests {
                 "{operation} is implemented but not declared: {operations}"
             );
         }
+    }
+
+    /// The settings a user wrote reach the server, and reach it in the handshake: several of
+    /// them decide what the server does while it loads, which is over before anything else
+    /// could carry them.
+    #[tokio::test]
+    async fn a_servers_settings_ride_along_with_the_handshake() {
+        let options = json!({ "diagnostics": { "experimental": { "enable": true } } });
+        let mut harness = harness_configured("rust-analyzer", "/w", Some(options.clone()));
+
+        let Message::Request { params, .. } = next(&mut harness).await else {
+            panic!("initialize is a request");
+        };
+
+        assert_eq!(params["initializationOptions"], options);
+    }
+
+    #[tokio::test]
+    async fn a_server_with_no_settings_is_sent_no_options_at_all() {
+        let mut harness = harness();
+
+        let Message::Request { params, .. } = next(&mut harness).await else {
+            panic!("initialize is a request");
+        };
+
+        assert!(
+            params.get("initializationOptions").is_none(),
+            "an absent key, not a null: {params}"
+        );
     }
 
     #[tokio::test]
@@ -1195,6 +1237,7 @@ mod tests {
         let config = ServerConfig {
             command: "keydo-no-such-language-server".into(),
             args: Vec::new(),
+            config: None,
             roots: Vec::new(),
         };
         let result = servers.ensure_started("missing", &config, Path::new("."), &bus());
@@ -1206,7 +1249,12 @@ mod tests {
     async fn a_second_buffer_reuses_the_running_server() {
         // `cat` never answers initialize, which is fine: this is about the start bookkeeping.
         let mut servers = Servers::default();
-        let config = ServerConfig { command: "cat".into(), args: Vec::new(), roots: Vec::new() };
+        let config = ServerConfig {
+            command: "cat".into(),
+            args: Vec::new(),
+            config: None,
+            roots: Vec::new(),
+        };
         let root = Path::new(".");
 
         assert!(servers.ensure_started("cat", &config, root, &bus()).expect("first start"));
