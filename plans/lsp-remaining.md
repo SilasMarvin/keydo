@@ -16,6 +16,10 @@ they can do and not asked for what they never offered, are asked for diagnostics
 waiting to be pushed when they serve them, and are wound down with `shutdown`/`exit` when their
 last document closes.
 
+Find references lists every use of a symbol in a floating picker, with the line each one sits
+on read from the buffer where the file is open and from disk where it is not, and Enter jumps
+the window that asked. The picker is `keydo_picker` with no preview.
+
 Rename works across the workspace: a centred floating prompt takes the new name, and the
 `WorkspaceEdit` that comes back is applied in order — through the editor showing a file when
 one has it open, so the change is undoable, and on disk when nothing does. Renaming a module
@@ -32,15 +36,13 @@ plugins that say what they cannot work without.
 
 | Feature | Also needs |
 |---|---|
-| find references | a picker to show more than one result |
-| code actions | a picker; the workspace edits they produce are done |
+| code actions | the workspace edits they produce are done; the picker now exists |
 | completion | a popup, filtering, and requests on every keystroke rather than on idle |
 | inlay hints | inline virtual *text* with reflow (below) |
 | signature help | a popup |
 
-Three of these want the same thing first: somewhere to show a list of places in the code and
-jump to the chosen one. Find references needs it, code actions need it, and goto already needs
-it for the definitions it currently throws away.
+Code actions want the list find references now has. Goto wants it too, for the definitions it
+still throws away.
 
 ### Inline virtual text with reflow
 
@@ -67,8 +69,8 @@ to want typed config out of `languages.toml` is the reason to build it.
 ## Known rough edges
 
 - **Goto takes the first of several definitions.** Trait implementations and macro expansions
-  legitimately have more than one. The picker that would show them is the same one find
-  references needs.
+  legitimately have more than one. `goto::all_targets` keeps them all and find references now
+  shows a list, so this is a wiring job rather than a missing piece.
 - **Goto's column is the server's UTF-16 column, used as a character column.** They agree for
   ASCII, which is where definitions overwhelmingly land; converting properly needs the target
   file's text, which is not open yet at that point.
@@ -86,15 +88,23 @@ to want typed config out of `languages.toml` is the reason to build it.
 - **Goto, hover and formatting do not retry a server that says "not now".** The diagnostics
   pull re-asks on `ContentModified` and `ServerCancelled`; these three report the refusal as an
   error instead, which reads as the feature being broken while the server is merely busy.
+- **A server that says "not now" to find references is reported as an error**, the same as
+  goto, hover and formatting above.
+- **Every plugin with a floating picker writes its own launcher.** `spawn_float` here is the
+  seventh copy of "build a `kdc --action` command, add the server and origin window, run it in
+  a pane"; `mount` is the third copy of "make the widget, focus it, subscribe to
+  `PickerRefresh`". Both belong in `keydo_picker`. Moving them touches five plugins, which is
+  why it is its own change and not this one.
+- **`ColumnSpec::header` is never rendered.** Every picker passes column headers and no picker
+  shows them.
 - **A rename does not check that the buffers it edits have not moved on.** Formatting refuses
   edits whose base epoch is stale; rename only refuses edits that no longer fit. The window is
   small — an answer arrives in milliseconds — but it is not nothing.
 
 ## Sequence
 
-1. A results picker, then find references. It is the next thing because three features are
-   waiting on it and one already-shipped one is worse without it.
-2. Code actions, which are a picker away now that workspace edits are done.
+1. Code actions, which are a picker away now that workspace edits are done.
+2. Goto onto the same picker, so several definitions are offered rather than the first taken.
 3. Incremental sync, honouring `Capabilities::sync`.
 4. Completion — the largest piece by a distance, and the one most worth getting right rather
    than getting soon.

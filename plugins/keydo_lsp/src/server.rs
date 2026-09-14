@@ -856,6 +856,7 @@ impl Session {
                         // is read from the buffer rather than asked for.
                         "rename": { "dynamicRegistration": false, "prepareSupport": false },
                         "definition": { "dynamicRegistration": false },
+                        "references": { "dynamicRegistration": false },
                         "formatting": { "dynamicRegistration": false },
                     },
                     // rust-analyzer's own signal for "done loading, ask me anything".
@@ -1014,7 +1015,7 @@ mod tests {
         };
 
         let text_document = &params["capabilities"]["textDocument"];
-        for feature in ["rename", "definition", "formatting", "hover", "diagnostic"] {
+        for feature in ["rename", "definition", "references", "formatting", "hover", "diagnostic"] {
             assert!(
                 text_document[feature].is_object(),
                 "{feature} is implemented but not declared: {text_document}"

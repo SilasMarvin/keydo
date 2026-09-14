@@ -18,6 +18,7 @@ mod jsonrpc;
 mod loading;
 mod position;
 mod progress;
+pub mod references;
 pub mod rename;
 mod server;
 mod status;
@@ -89,6 +90,8 @@ use crate::hover::ShowHover;
 use crate::hover::ShowHoverArgs;
 use crate::hover::panel::HoverPanel;
 use crate::loading::LoadingWidget;
+use crate::references::ReferencesResolved;
+use crate::references::ResolvedReferences;
 use crate::rename::RenameRequest;
 use crate::rename::RenameRequested;
 use crate::rename::RenameResolved;
@@ -135,6 +138,16 @@ pub struct LspPlugin {
     in_flight_definition: HashMap<Attached, i64>,
     /// The same, for hover.
     in_flight_hover: HashMap<Attached, i64>,
+    /// The same, for find references. A second question supersedes the first rather than
+    /// opening two pickers over each other.
+    in_flight_references: HashMap<Attached, i64>,
+    /// Answers waiting for their pickers, by the number the pane showing one was launched
+    /// with. Parked here because the window that asked and the window that shows the list are
+    /// not the same window, and keyed rather than a single slot because two questions can be
+    /// in the air at once — a double-tapped key is two — and a pane that found someone else's
+    /// answer would be a pane with nothing in it.
+    references: HashMap<u64, Vec<goto::Target>>,
+    next_batch: u64,
     /// Each window's hover panel, so an answer can be put in the one that asked.
     hover_panels: HashMap<WindowId, RenderHandle<HoverPanel>>,
     /// What each running server said it can do, so a feature it never offered is reported as
@@ -731,6 +744,153 @@ impl LspPlugin {
         Ok(())
     }
 
+    /// Asks every server that offers it where the symbol under the cursor is used.
+    pub fn find_references(
+        &mut self,
+        _payload: &(),
+        ctx: &mut dyn ExecutionContext,
+    ) -> keydo_core::action::PluginActionResult {
+        let window_id = ctx.window_dispatch().window_id();
+        let Some(buffer_id) = ctx.window().active_buffer_id() else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+        let Some(cursor) = self.cursor_position(buffer_id, ctx) else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+        let Some(tracked) = self.tracked.get(&buffer_id) else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+
+        let uri = tracked.uri.clone();
+        let servers: Vec<Attached> = tracked.servers.clone();
+        let dispatch = ctx.dispatch().clone();
+        let mut asked = false;
+        for attached in servers {
+            if !self.offers(&attached, Feature::References) {
+                continue;
+            }
+            if let Some(previous) = self.in_flight_references.remove(&attached) {
+                self.servers.cancel(&attached.name, &attached.root, previous);
+            }
+            let dispatch = dispatch.clone();
+            let params = serde_json::json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": cursor.line, "character": cursor.character },
+                // The declaration is one of the places the symbol is, and a list that cannot
+                // take you back to it is a worse list.
+                "context": { "includeDeclaration": true },
+            });
+            let id = self.servers.request(
+                &attached.name,
+                &attached.root,
+                "textDocument/references",
+                params,
+                Box::new(move |answer| match answer {
+                    Ok(result) => {
+                        let targets = goto::all_targets(&result);
+                        if targets.is_empty() {
+                            dispatch.dispatch_event::<UserNotification>(Notification::error(
+                                "No references found",
+                            ));
+                        } else {
+                            dispatch.dispatch_event::<ReferencesResolved>(ResolvedReferences {
+                                window_id,
+                                targets,
+                            });
+                        }
+                    }
+                    Err(RequestFailed::Cancelled) => {}
+                    Err(err) => {
+                        dispatch.dispatch_event::<UserNotification>(Notification::error(
+                            err.to_string(),
+                        ));
+                    }
+                }),
+            );
+            let Some(id) = id else { continue };
+            self.in_flight_references.insert(attached, id);
+            asked = true;
+        }
+        if !asked {
+            return Err(anyhow::anyhow!(
+                "No language server here offers {}",
+                Feature::References.label()
+            ));
+        }
+        Ok(keydo_core::action::PluginActionOutcome::Done)
+    }
+
+    /// Parks an answer and asks the window that wanted it to open the picker.
+    ///
+    /// Two hops, because neither end can do the other's half: this handler has no window to
+    /// launch a pane from, and the pane that shows the list is a window that never asked.
+    fn on_references_resolved(
+        &mut self,
+        resolved: &ResolvedReferences,
+        ctx: &mut dyn KeydoContext,
+    ) -> PluginResult {
+        self.in_flight_references.clear();
+        self.next_batch += 1;
+        let batch = self.next_batch;
+        self.references.insert(batch, resolved.targets.clone());
+        while self.references.len() > references::UNCLAIMED_LIMIT {
+            let Some(oldest) = self.references.keys().min().copied() else { break };
+            self.references.remove(&oldest);
+        }
+        let request = keydo_core::action::ActionRequest::typed_plugin::<
+            references::OpenReferences,
+            _,
+        >(references::BatchArgs { batch })?;
+        if let Some(invocation) = request.resolve(ctx.action_registry())? {
+            ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
+        }
+        Ok(())
+    }
+
+    /// Launches the floating client that will hold the picker.
+    pub fn open_references(
+        &mut self,
+        payload: &keydo_core::action::ParsedActionParams<references::BatchArgs>,
+        ctx: &mut dyn ExecutionContext,
+    ) -> keydo_core::action::PluginActionResult {
+        references::spawn_float(ctx, payload.params.batch)
+    }
+
+    /// Mounts the picker, in the floating client.
+    pub fn show_references(
+        &mut self,
+        payload: &keydo_core::action::ParsedActionParams<references::BatchArgs>,
+        ctx: &mut dyn ExecutionContext,
+    ) -> keydo_core::action::PluginActionResult {
+        // A pane shows the answer it was launched for, and claims it: nothing else will.
+        let Some(targets) = self.references.remove(&payload.params.batch) else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+        let mut found = Vec::with_capacity(targets.len());
+        for target in targets {
+            let text = self.open_line(&target, ctx);
+            found.push((target, text));
+        }
+        references::mount(ctx, found);
+        Ok(keydo_core::action::PluginActionOutcome::Done)
+    }
+
+    /// The line a reference sits on, when that file is open here.
+    ///
+    /// What is on disk is not necessarily what the server is talking about: it is told about
+    /// every edit, so its line numbers are the buffer's. Reading the line from the buffer
+    /// keeps the text shown and the place jumped to describing the same file.
+    fn open_line(&self, target: &goto::Target, ctx: &mut dyn ExecutionContext) -> Option<String> {
+        let buffer_id = self.buffers_for_path(&target.path).into_iter().next()?;
+        let buffer = ctx.buffers().get(buffer_id)?;
+        let guard = buffer.read();
+        let index = target.line.checked_sub(1)?;
+        if index >= guard.rope.len_lines() {
+            return None;
+        }
+        Some(references::shown(&guard.rope.line(index).to_string()))
+    }
+
     /// Whether `attached` said it does `feature`. A server still starting has said nothing
     /// yet, which is not the same as saying no — but it cannot answer either.
     fn offers(&self, attached: &Attached, feature: Feature) -> bool {
@@ -1188,6 +1348,7 @@ impl Plugin for LspPlugin {
         registrar.on::<ServerStatusChanged>().call(Self::on_status_changed);
         registrar.on::<ServerCapabilities>().call(Self::on_server_capabilities);
         registrar.on::<DefinitionResolved>().call(Self::on_definition_resolved);
+        registrar.on::<ReferencesResolved>().call(Self::on_references_resolved);
         registrar.on::<HoverResolved>().call(Self::on_hover_resolved);
         registrar.on::<FormattingResolved>().call(Self::on_formatting_resolved);
         registrar.on::<DiagnosticsReported>().call(Self::on_diagnostics_reported);
@@ -1212,6 +1373,21 @@ impl Plugin for LspPlugin {
             .push_layer(keydo_core::keymap::LayerId::new("keydo_lsp.defaults"), 0);
         layer.bind::<rename::RenameMode>().action::<rename::CommitRename>().keys("Enter");
         layer.bind::<rename::RenameMode>().action::<rename::CancelRename>().keys("Esc");
+
+        // The references picker's own keys, scoped to its mode for the same reason.
+        layer
+            .bind::<references::ReferencesMode>()
+            .action::<references::OpenReferenceSelection>()
+            .keys("Enter");
+        layer
+            .bind::<references::ReferencesMode>()
+            .action::<references::NextReference>()
+            .keys("Down");
+        layer.bind::<references::ReferencesMode>().action::<references::PrevReference>().keys("Up");
+        layer
+            .bind::<references::ReferencesMode>()
+            .action::<references::CancelReferences>()
+            .keys("Esc");
 
         Ok(())
     }

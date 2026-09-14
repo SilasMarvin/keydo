@@ -171,6 +171,7 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     use keydo_lsp::format::Format;
     use keydo_lsp::goto::GotoDefinition;
     use keydo_lsp::hover::Hover;
+    use keydo_lsp::references::FindReferences;
     use keydo_lsp::rename::Rename;
 
     let layer =
@@ -317,9 +318,10 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<PasteSystemClipboardBefore>().keys("Leader P");
     layer.bind::<EditorNormal>().action::<ReplaceWithSystemClipboard>().keys("Leader R");
 
-    // Language server. `g d` and `Leader k` are helix's own; formatting has no helix default,
-    // so it sits under the leader with the rest of the code actions.
+    // Language server. `g d`, `g r` and `Leader k` are helix's own; formatting has no helix
+    // default, so it sits under the leader with the rest of the code actions.
     layer.bind::<EditorNormal>().action::<GotoDefinition>().keys("g d");
+    layer.bind::<EditorNormal>().action::<FindReferences>().keys("g r");
     layer.bind::<EditorNormal>().action::<Hover>().keys("Leader k");
     layer.bind::<EditorNormal>().action::<Format>().keys("Leader c f");
     layer.bind::<EditorNormal>().action::<Rename>().keys("Leader r");
