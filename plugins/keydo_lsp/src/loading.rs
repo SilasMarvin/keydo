@@ -30,6 +30,7 @@ use keydo_core::tui::widget::CurrentWidgetContext;
 use keydo_core::tui::widget::Floatable;
 use keydo_core::tui::widget::Renderable;
 use keydo_core::tui::widget::ViewContext;
+use keydo_core::tui::widget::editor::Editor;
 
 use crate::status::State;
 use crate::status::shared as status;
@@ -225,6 +226,17 @@ fn block_areas(area: Rect, rows: usize) -> Vec<Rect> {
         .collect()
 }
 
+/// Whether there is anything to draw.
+///
+/// Every window gets a panel, because a window is where one has to live, and at the moment a
+/// window opens there is no telling what it will end up showing. But a window showing a picker
+/// or a splash screen is not showing code being analysed, and telling its user about an
+/// analyzer they did not invoke is noise — the file picker opening its own pane and reporting
+/// rust-analyzer's progress is the case that made this obvious.
+fn shows(main_is_an_editor: bool, loading: usize) -> bool {
+    main_is_an_editor && loading > 0
+}
+
 impl Renderable for LoadingWidget {
     fn render(
         &mut self,
@@ -234,6 +246,12 @@ impl Renderable for LoadingWidget {
         _current_widget_context: CurrentWidgetContext,
     ) {
         let rows = Self::rows();
+        // Decided here rather than in `floating_area`, which is handed a rectangle and
+        // nothing else. A floating widget that paints nothing is invisible, so claiming an
+        // area and declining to use it costs only the claim.
+        if !shows(ctx.window().main_ref::<Editor>().is_some(), rows.len()) {
+            return;
+        }
         let theme = ctx.runtime().theme();
         let accent = theme.get("ui.notification.info");
         let text_style = theme.get("ui.notification.text");
@@ -304,6 +322,16 @@ mod tests {
 
     fn full() -> Rect {
         Rect { x: 0, y: 0, width: 120, height: 40 }
+    }
+
+    /// A picker or a splash screen is not showing code, and an analyzer its user never
+    /// invoked is not their business. The file picker opens a pane of its own, which is how
+    /// this turned up.
+    #[test]
+    fn only_a_window_showing_code_reports_an_analyzer() {
+        assert!(shows(true, 1), "an editor with a server loading");
+        assert!(!shows(false, 1), "a picker, with the same server loading");
+        assert!(!shows(true, 0), "an editor with nothing loading");
     }
 
     /// The panel is only there while something is loading; a ready server leaves nothing to
