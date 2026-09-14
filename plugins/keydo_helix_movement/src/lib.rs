@@ -165,6 +165,9 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     use keydo_clipboard::ReplaceWithYanked;
     use keydo_clipboard::Yank;
     use keydo_clipboard::YankToSystemClipboard;
+    use keydo_lsp::format::Format;
+    use keydo_lsp::goto::GotoDefinition;
+    use keydo_lsp::hover::Hover;
 
     let layer =
         keymaps.push_layer(LayerId::new("keydo_helix_movement.defaults"), DEFAULT_LAYER_PRIORITY);
@@ -309,6 +312,12 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<PasteSystemClipboardAfter>().keys("Leader p");
     layer.bind::<EditorNormal>().action::<PasteSystemClipboardBefore>().keys("Leader P");
     layer.bind::<EditorNormal>().action::<ReplaceWithSystemClipboard>().keys("Leader R");
+
+    // Language server. `g d` and `Leader k` are helix's own; formatting has no helix default,
+    // so it sits under the leader with the rest of the code actions.
+    layer.bind::<EditorNormal>().action::<GotoDefinition>().keys("g d");
+    layer.bind::<EditorNormal>().action::<Hover>().keys("Leader k");
+    layer.bind::<EditorNormal>().action::<Format>().keys("Leader c f");
 
     // Mode changes.
     layer.bind::<EditorNormal>().action::<InsertBefore>().keys("i");

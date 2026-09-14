@@ -2199,6 +2199,7 @@ dependencies = [
  "keydo_clipboard",
  "keydo_core",
  "keydo_core_actions",
+ "keydo_lsp",
  "ropey",
  "serde",
 ]
@@ -2217,6 +2218,23 @@ dependencies = [
  "toml",
  "tracing",
  "tree-house",
+]
+
+[[package]]
+name = "keydo_lsp"
+version = "0.0.1"
+dependencies = [
+ "keydo_core",
+ "keydo_core_actions",
+ "keydo_loader",
+ "keydo_stdx",
+ "ropey",
+ "serde",
+ "serde_json",
+ "snafu",
+ "tokio",
+ "toml",
+ "tracing",
 ]
 
 [[package]]
@@ -3504,6 +3522,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "syn"
+version = "3.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12df2e0110f65b775f769bb17ef989067a1d931b2eb822bd4346631eeada89f9"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "unicode-ident",
+]
+
+[[package]]
 name = "synstructure"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3867,7 +3896,19 @@ dependencies = [
  "mio",
  "pin-project-lite",
  "signal-hook-registry",
+ "tokio-macros",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tokio-macros"
+version = "2.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78773a2a397f451582ce068015985c33193cf6dea8b74d2a639fe457b2f07b0e"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.5",
 ]
 
 [[package]]
