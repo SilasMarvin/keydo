@@ -57,6 +57,12 @@ pub struct Capabilities {
     pub signature_help: bool,
     /// Serves `textDocument/diagnostic`, so diagnostics can be asked for rather than waited on.
     pub pull_diagnostics: bool,
+    /// The namespace a server files its pulled diagnostics under, if it named one.
+    ///
+    /// A server may answer on both channels at once with different things: rust-analyzer
+    /// pushes what `cargo check` found and serves its own analysis on request. This is what
+    /// keeps the two apart, so neither set clears the other.
+    pub diagnostic_identifier: Option<String>,
 }
 
 impl Default for Capabilities {
@@ -75,6 +81,7 @@ impl Default for Capabilities {
             inlay_hint: false,
             signature_help: false,
             pull_diagnostics: false,
+            diagnostic_identifier: None,
         }
     }
 }
@@ -102,6 +109,13 @@ impl Capabilities {
             inlay_hint: offered(capabilities, "inlayHintProvider"),
             signature_help: offered(capabilities, "signatureHelpProvider"),
             pull_diagnostics: offered(capabilities, "diagnosticProvider"),
+            // The same key whether the server answered with options or with registration
+            // options: the latter is the former plus a document selector.
+            diagnostic_identifier: capabilities
+                .get("diagnosticProvider")
+                .and_then(|provider| provider.get("identifier"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
         }
     }
 }
@@ -177,6 +191,38 @@ mod tests {
         assert_eq!(capabilities, Capabilities::default());
         assert_eq!(capabilities.sync, Sync::Full, "a silent server is still told about changes");
         assert!(!capabilities.hover);
+    }
+
+    /// The namespace that keeps a server's two channels apart. rust-analyzer answers with
+    /// exactly this, and without reading it its pulled analysis and its pushed `cargo check`
+    /// output would keep clearing each other.
+    #[test]
+    fn the_namespace_a_server_files_pulled_diagnostics_under_is_read() {
+        let capabilities = Capabilities::from_initialize(&json!({
+            "capabilities": {
+                "diagnosticProvider": {
+                    "identifier": "rust-analyzer",
+                    "interFileDependencies": true,
+                    "workspaceDiagnostics": false,
+                },
+            }
+        }));
+
+        assert!(capabilities.pull_diagnostics);
+        assert_eq!(capabilities.diagnostic_identifier.as_deref(), Some("rust-analyzer"));
+    }
+
+    /// The identifier is optional, and a server serving diagnostics without one still serves
+    /// them. Its pulled set is then the same namespace as its pushed set, which is what the
+    /// protocol says an absent identifier means.
+    #[test]
+    fn a_server_that_names_no_namespace_still_serves_diagnostics() {
+        let capabilities = Capabilities::from_initialize(&json!({
+            "capabilities": { "diagnosticProvider": { "workspaceDiagnostics": false } }
+        }));
+
+        assert!(capabilities.pull_diagnostics);
+        assert_eq!(capabilities.diagnostic_identifier, None);
     }
 
     /// Most capabilities are `true` or an options object, and both mean yes.

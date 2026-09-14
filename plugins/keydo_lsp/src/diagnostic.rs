@@ -81,6 +81,28 @@ pub struct PublishDiagnosticsParams {
     pub version: Option<i64>,
 }
 
+/// Which stream a set of diagnostics arrived on: a server, and the namespace it filed them
+/// under.
+///
+/// A server can answer on both channels at once, with different things. rust-analyzer pushes
+/// what `cargo check` found — rustc's own wording, borrows, clippy — and serves its own
+/// analysis of the unsaved buffer when asked. Each set is complete for its channel and says
+/// nothing about the other, so replacing one must not touch the other. The protocol's own way
+/// of saying so is the `identifier` a server declares for `textDocument/diagnostic`; anything
+/// pushed has none.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Provider {
+    pub server: String,
+    pub identifier: Option<String>,
+}
+
+impl Provider {
+    /// The channel a server pushes on, which the protocol leaves unnamed.
+    pub fn pushed_by(server: &str) -> Self {
+        Self { server: server.to_string(), identifier: None }
+    }
+}
+
 /// A diagnostic anchored in the buffer: the [`Mark`] carries the range, this carries the rest.
 ///
 /// [`Mark`]: keydo_core::mark::Mark
@@ -88,14 +110,14 @@ pub struct PublishDiagnosticsParams {
 pub struct Diagnostic {
     pub severity: Severity,
     pub message: String,
-    /// The server that reported it, so one server's republish leaves another's alone.
-    pub server: String,
+    /// Where it came from, so a republish replaces that stream and leaves every other alone.
+    pub provider: Provider,
     /// `source` and `code` joined for display, e.g. `rustc(E0308)`.
     pub origin: Option<String>,
 }
 
 impl Diagnostic {
-    pub fn from_wire(wire: WireDiagnostic, server: &str) -> Self {
+    pub fn from_wire(wire: WireDiagnostic, provider: &Provider) -> Self {
         let code = wire.code.as_ref().map(|code| match code {
             Value::String(text) => text.clone(),
             other => other.to_string(),
@@ -109,7 +131,7 @@ impl Diagnostic {
         Self {
             severity: wire.severity.unwrap_or(Severity::Error),
             message: wire.message,
-            server: server.to_string(),
+            provider: provider.clone(),
             origin,
         }
     }
@@ -149,6 +171,7 @@ pub struct DiagnosticsPublished;
 
 pub struct PublishedDiagnostics {
     pub server: String,
+    // A push carries no namespace; [`Provider::pushed_by`] is how it becomes one.
     pub path: PathBuf,
     pub diagnostics: Vec<WireDiagnostic>,
     /// What the server had when it computed these, if it said.
@@ -186,7 +209,10 @@ mod tests {
                        "end": { "line": 0, "character": 1 } },
             "message": "boom",
         }));
-        assert_eq!(Diagnostic::from_wire(diagnostic, "rust-analyzer").severity, Severity::Error);
+        assert_eq!(
+            Diagnostic::from_wire(diagnostic, &Provider::pushed_by("rust-analyzer")).severity,
+            Severity::Error
+        );
     }
 
     #[test]
@@ -198,7 +224,7 @@ mod tests {
             "source": "rustc",
             "code": "E0308",
         }));
-        let diagnostic = Diagnostic::from_wire(diagnostic, "rust-analyzer");
+        let diagnostic = Diagnostic::from_wire(diagnostic, &Provider::pushed_by("rust-analyzer"));
         assert_eq!(diagnostic.origin.as_deref(), Some("rustc(E0308)"));
         assert_eq!(diagnostic.label(), "mismatched types [rustc(E0308)]");
     }
@@ -211,7 +237,10 @@ mod tests {
             "message": "unused",
             "code": 42,
         }));
-        assert_eq!(Diagnostic::from_wire(diagnostic, "x").origin.as_deref(), Some("42"));
+        assert_eq!(
+            Diagnostic::from_wire(diagnostic, &Provider::pushed_by("x")).origin.as_deref(),
+            Some("42")
+        );
     }
 
     #[test]
@@ -221,7 +250,10 @@ mod tests {
                        "end": { "line": 0, "character": 1 } },
             "message": "expected `i32`\n   found `&str`",
         }));
-        assert_eq!(Diagnostic::from_wire(diagnostic, "x").label(), "expected `i32`");
+        assert_eq!(
+            Diagnostic::from_wire(diagnostic, &Provider::pushed_by("x")).label(),
+            "expected `i32`"
+        );
     }
 
     #[test]
@@ -290,7 +322,9 @@ impl KeydoEvent for DiagnosticsReported {
 }
 
 pub struct ReportedDiagnostics {
-    pub server: String,
+    /// The server and the namespace it named, which is the pull channel rather than the push
+    /// one even when both belong to the same server.
+    pub provider: Provider,
     pub path: PathBuf,
     /// The buffer this was asked about. A pull is a question about one buffer's text, so the
     /// answer belongs to that buffer and not to every buffer that happens to share its path —

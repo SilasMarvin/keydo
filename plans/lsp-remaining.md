@@ -103,15 +103,13 @@ to want typed config out of `languages.toml` is the reason to build it.
   fix belongs in `keydo_picker`, where file search and the git pickers have it too.
 - **The references picker filters on `path:line:column` only.** Filtering on the code itself
   would mean reading every file up front, which is what the preview exists to avoid.
-- **Pushed and pulled diagnostics overwrite each other.** rust-analyzer uses both channels for
-  the same file under the same name: `textDocument/diagnostic` answers with its own analysis
-  (`source: "rust-analyzer"`) and `publishDiagnostics` carries `cargo check` (`source:
-  "rustc"`). Measured on one type error: the push is two diagnostics with the secondary
-  "expected due to this", the pull is one, worded differently. `apply_diagnostics` clears every
-  mark for a server before extending, so whichever lands last erases the other — a save
-  squiggles the cargo errors and the next idle pull wipes them. Clippy lints only ever arrive
-  by push, so they are wiped every time. The marks need to be keyed by channel as well as
-  server, so a pull replaces only what was pulled.
+- **One diagnostic found on both channels is shown twice.** rust-analyzer answers a pull with
+  its own analysis and pushes what `cargo check` found, and a type error is found by both front
+  ends: two marks on one span, and a count of 2 for one mistake. Measured — a single `let x:
+  i32 = "s"` reads as two errors and a hint, the hint being rustc's "expected due to this",
+  which is worth having. helix shows both too and has no dedupe anywhere in its tree, which is
+  why this ships as it is. If it grates, dropping a pushed diagnostic whose start and code a
+  pulled one already covers goes in behind the same key with no rework.
 - **Server settings only travel in `initializationOptions`.** Nothing answers
   `workspace/configuration`, and the capability is not declared, so a server that reads its
   settings by asking rather than by being told at startup gets nothing. rust-analyzer is told,

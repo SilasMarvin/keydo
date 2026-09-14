@@ -73,6 +73,7 @@ use crate::diagnostic::Diagnostics;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::DiagnosticsReported;
 use crate::diagnostic::DiagnosticsStale;
+use crate::diagnostic::Provider;
 use crate::diagnostic::PublishedDiagnostics;
 use crate::diagnostic::ReportedDiagnostics;
 use crate::diagnostic::StaleDiagnostics;
@@ -123,10 +124,13 @@ pub struct LspPlugin {
     config: Config,
     servers: Servers,
     tracked: HashMap<BufferId, Tracked>,
-    /// The last thing each server said about a file, by path then server name. A server
+    /// The last thing each stream said about a file, by path then provider. A server
     /// publishes once per change, not once per reader, so a buffer that opens a file the
     /// server has already diagnosed would otherwise sit undecorated until the next edit.
-    published: HashMap<PathBuf, HashMap<String, Vec<WireDiagnostic>>>,
+    ///
+    /// Keyed by provider rather than by server name because one server answers on two
+    /// channels with different things, and each channel's set is complete only for itself.
+    published: HashMap<PathBuf, HashMap<Provider, Vec<WireDiagnostic>>>,
     /// Buffers edited since the last quiet moment, waiting to be asked about. Only servers
     /// that serve `textDocument/diagnostic` use this; the rest push without being asked.
     pulls_due: HashSet<BufferId>,
@@ -254,8 +258,8 @@ impl LspPlugin {
         // A file the servers already diagnosed — the picker previewed it, or this is a second
         // view of something already open — gets what they last said right now. Nothing else
         // would prompt a publish: the servers hold this document already and see no change.
-        for (server, diagnostics) in self.published.get(&path).into_iter().flatten() {
-            apply_diagnostics(&mut buffer_arc.write(), server, diagnostics);
+        for (provider, diagnostics) in self.published.get(&path).into_iter().flatten() {
+            apply_diagnostics(&mut buffer_arc.write(), provider, diagnostics);
         }
 
         self.tracked.insert(*buffer_id, Tracked { uri, path, servers: started });
@@ -392,10 +396,11 @@ impl LspPlugin {
 
         // Kept so a buffer opened on this file later starts out decorated. Held only for paths
         // something is tracking, which is what `forget_closed_buffers` bounds.
+        let provider = Provider::pushed_by(&published.server);
         self.published
             .entry(published.path.clone())
             .or_default()
-            .insert(published.server.clone(), published.diagnostics.clone());
+            .insert(provider.clone(), published.diagnostics.clone());
 
         for buffer_id in buffer_ids {
             let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
@@ -412,11 +417,8 @@ impl LspPlugin {
                 );
                 continue;
             }
-            let resolved = apply_diagnostics(
-                &mut buffer_arc.write(),
-                &published.server,
-                &published.diagnostics,
-            );
+            let resolved =
+                apply_diagnostics(&mut buffer_arc.write(), &provider, &published.diagnostics);
             tracing::debug!(
                 server = %published.server,
                 "{} of {} diagnostics resolved into marks",
@@ -1107,6 +1109,16 @@ impl LspPlugin {
             if !self.capabilities.get(&attached).is_some_and(|caps| caps.pull_diagnostics) {
                 continue;
             }
+            // The namespace this server files pulled diagnostics under, so its own analysis
+            // and the `cargo check` output it pushes stay two sets rather than one that keeps
+            // overwriting itself.
+            let provider = Provider {
+                server: attached.name.clone(),
+                identifier: self
+                    .capabilities
+                    .get(&attached)
+                    .and_then(|caps| caps.diagnostic_identifier.clone()),
+            };
             let previous = self.result_ids.get(&(attached.clone(), path.clone())).cloned();
             let mut params = serde_json::json!({ "textDocument": { "uri": uri } });
             if let Some(previous) = previous {
@@ -1144,7 +1156,7 @@ impl LspPlugin {
                     };
                     let Some(report) = diagnostic::Report::from_wire(&result) else { return };
                     dispatch.dispatch_event::<DiagnosticsReported>(ReportedDiagnostics {
-                        server,
+                        provider,
                         path,
                         buffer_id,
                         report,
@@ -1165,7 +1177,7 @@ impl LspPlugin {
             .values()
             .filter(|tracked| tracked.path == reported.path)
             .flat_map(|tracked| tracked.servers.iter())
-            .find(|attached| attached.name == reported.server)
+            .find(|attached| attached.name == reported.provider.server)
             .cloned();
         if let Some(attached) = attached {
             let key = (attached, reported.path.clone());
@@ -1188,13 +1200,13 @@ impl LspPlugin {
         self.published
             .entry(reported.path.clone())
             .or_default()
-            .insert(reported.server.clone(), diagnostics.clone());
+            .insert(reported.provider.clone(), diagnostics.clone());
         let Some(buffer_arc) = ctx.buffers().get(reported.buffer_id) else {
             return Ok(());
         };
-        let resolved = apply_diagnostics(&mut buffer_arc.write(), &reported.server, diagnostics);
+        let resolved = apply_diagnostics(&mut buffer_arc.write(), &reported.provider, diagnostics);
         tracing::debug!(
-            server = %reported.server,
+            server = %reported.provider.server,
             "{} of {} diagnostics resolved into marks",
             resolved,
             diagnostics.len()
@@ -1275,12 +1287,13 @@ fn is_stale(buffer: &keydo_core::buffer::core::Buffer, published: Option<i64>) -
     published < buffer.history.mutation_epoch() as i64
 }
 
-/// Resolves `diagnostics` against the buffer's current text and replaces `server`'s marks with
-/// them, leaving other servers' marks alone. Returns how many resolved: a range naming a line
-/// the buffer no longer has is stale past saving, and is dropped rather than clamped.
+/// Resolves `diagnostics` against the buffer's current text and replaces `provider`'s marks
+/// with them, leaving every other stream's marks alone. Returns how many resolved: a range
+/// naming a line the buffer no longer has is stale past saving, and is dropped rather than
+/// clamped.
 fn apply_diagnostics(
     buffer: &mut keydo_core::buffer::core::Buffer,
-    server: &str,
+    provider: &Provider,
     diagnostics: &[WireDiagnostic],
 ) -> usize {
     let rope = buffer.rope.clone();
@@ -1293,13 +1306,13 @@ fn apply_diagnostics(
         };
         resolved.push((
             Range { start: chars.start, end: chars.end },
-            Diagnostic::from_wire(wire.clone(), server),
+            Diagnostic::from_wire(wire.clone(), provider),
         ));
     }
 
     let count = resolved.len();
     let tree = buffer.marks.get_mut::<Diagnostics>();
-    tree.retain(|_, diagnostic| diagnostic.server != server);
+    tree.retain(|_, diagnostic| &diagnostic.provider != provider);
     tree.extend(resolved);
     count
 }
@@ -1427,21 +1440,52 @@ mod tests {
         let mut buffer = buffer("one\ntwo\n");
         let stored = vec![wire(0, "first"), wire(1, "second")];
 
-        assert_eq!(apply_diagnostics(&mut buffer, "rust-analyzer", &stored), 2);
+        assert_eq!(
+            apply_diagnostics(&mut buffer, &Provider::pushed_by("rust-analyzer"), &stored),
+            2
+        );
         assert_eq!(messages(&mut buffer), ["first", "second"]);
     }
 
     #[test]
     fn a_publish_replaces_only_its_own_servers_marks() {
         let mut buffer = buffer("one\ntwo\n");
-        apply_diagnostics(&mut buffer, "rust-analyzer", &[wire(0, "rust")]);
-        apply_diagnostics(&mut buffer, "typos", &[wire(1, "typo")]);
+        apply_diagnostics(&mut buffer, &Provider::pushed_by("rust-analyzer"), &[wire(0, "rust")]);
+        apply_diagnostics(&mut buffer, &Provider::pushed_by("typos"), &[wire(1, "typo")]);
 
-        apply_diagnostics(&mut buffer, "rust-analyzer", &[wire(0, "rust again")]);
+        apply_diagnostics(
+            &mut buffer,
+            &Provider::pushed_by("rust-analyzer"),
+            &[wire(0, "rust again")],
+        );
 
         let mut found = messages(&mut buffer);
         found.sort();
         assert_eq!(found, ["rust again", "typo"]);
+    }
+
+    /// The bug this key exists for. rust-analyzer answers a pull with its own analysis and
+    /// pushes what `cargo check` found, both under its own name; keyed by name alone, each
+    /// arrival wiped the other and a saved file's errors lasted until the next idle pull.
+    #[test]
+    fn a_pull_and_a_push_from_one_server_do_not_erase_each_other() {
+        let mut buffer = buffer("one\ntwo\n");
+        let pushed = Provider::pushed_by("rust-analyzer");
+        let pulled =
+            Provider { server: "rust-analyzer".into(), identifier: Some("rust-analyzer".into()) };
+
+        apply_diagnostics(&mut buffer, &pushed, &[wire(0, "mismatched types")]);
+        apply_diagnostics(&mut buffer, &pulled, &[wire(1, "expected i32")]);
+
+        let mut found = messages(&mut buffer);
+        found.sort();
+        assert_eq!(found, ["expected i32", "mismatched types"]);
+
+        // And each still replaces its own.
+        apply_diagnostics(&mut buffer, &pulled, &[wire(1, "expected u32")]);
+        let mut found = messages(&mut buffer);
+        found.sort();
+        assert_eq!(found, ["expected u32", "mismatched types"]);
     }
 
     /// A publish naming a line the buffer no longer has is stale past saving. Dropping it is
@@ -1449,7 +1493,14 @@ mod tests {
     #[test]
     fn a_range_past_the_end_of_the_buffer_is_dropped() {
         let mut buffer = buffer("one\n");
-        assert_eq!(apply_diagnostics(&mut buffer, "rust-analyzer", &[wire(9, "gone")]), 0);
+        assert_eq!(
+            apply_diagnostics(
+                &mut buffer,
+                &Provider::pushed_by("rust-analyzer"),
+                &[wire(9, "gone")]
+            ),
+            0
+        );
         assert!(messages(&mut buffer).is_empty());
     }
 }
