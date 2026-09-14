@@ -365,6 +365,33 @@ impl Session {
                     root: self.key.root.clone(),
                 });
             }
+            Message::Request { id, method, params } if method == "workspace/applyEdit" => {
+                // What a command does, arriving as a request rather than as an answer. The
+                // reply says only whether the edit could be read; whether every file it names
+                // took it is reported to the user, since applying happens on the main loop and
+                // the server is waiting here.
+                match params.get("edit").map(crate::wire::workspace::WorkspaceEdit::from_wire) {
+                    Some(Ok(edit)) => {
+                        let _ = self.outgoing.send(Message::ok(id, json!({ "applied": true })));
+                        // No origin: nobody asked for this, so there is no cursor it belongs to
+                        // and no epoch it was measured against but the buffer's own.
+                        self.dispatch.dispatch_event::<crate::apply::EditRequested>(
+                            crate::apply::ResolvedEdit { edit, origin: None },
+                        );
+                    }
+                    other => {
+                        let reason = match other {
+                            Some(Err(unusable)) => unusable.to_string(),
+                            _ => "the request carried no edit".to_string(),
+                        };
+                        tracing::warn!(server = %self.key.name, "refusing an applyEdit: {reason}");
+                        let _ = self.outgoing.send(Message::ok(
+                            id,
+                            json!({ "applied": false, "failureReason": reason }),
+                        ));
+                    }
+                }
+            }
             Message::Request { id, method, .. } if method == "window/workDoneProgress/create" => {
                 // Consent to the server opening a progress stream.
                 let _ = self.outgoing.send(Message::ok(id, Value::Null));

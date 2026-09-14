@@ -166,10 +166,21 @@ pub(crate) struct Origin {
     pub(crate) epoch: u64,
 }
 
-/// A server's answer, together with the buffer the question was asked from.
+/// An edit to make, with the buffer the question was asked from when there was a question.
+///
+/// `None` for an edit nobody asked for: a server running one of its own commands sends one
+/// unprompted, and there is no cursor it belongs to.
 pub(crate) struct ResolvedEdit {
     pub(crate) edit: WorkspaceEdit,
-    pub(crate) origin: Origin,
+    pub(crate) origin: Option<Origin>,
+}
+
+/// A server asked the client to make an edit, which is what running one of its commands comes
+/// to. Handled exactly as an answer is; only where it came from differs.
+pub(crate) struct EditRequested;
+
+impl keydo_core::event::KeydoEvent for EditRequested {
+    type Payload = ResolvedEdit;
 }
 
 /// Applies one file's edits to the editor showing it.
@@ -401,8 +412,13 @@ impl LspPlugin {
                         // A named version wins.
                         let base_epoch = match version.and_then(|v| u64::try_from(v).ok()) {
                             Some(version) => version,
-                            None if buffer.id == resolved.origin.buffer_id => resolved.origin.epoch,
-                            None => buffer.epoch,
+                            // No version given: the epoch the question was asked at, if this
+                            // is the buffer it was asked from. An edit nobody asked for has
+                            // no such epoch, and the buffer as it stands is the best there is.
+                            None => resolved
+                                .origin
+                                .filter(|origin| origin.buffer_id == buffer.id)
+                                .map_or(buffer.epoch, |origin| origin.epoch),
                         };
                         if buffer.epoch != base_epoch {
                             failed.push(format!(

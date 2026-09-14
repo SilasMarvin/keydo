@@ -62,11 +62,20 @@ pub(crate) struct ResolvedCodeActions {
     pub offered: Vec<Offered>,
 }
 
-/// A server filled in the edit for the action that was chosen.
+/// A server filled in the action that was chosen.
 pub(crate) struct CodeActionResolved;
 
 impl KeydoEvent for CodeActionResolved {
-    type Payload = ResolvedEdit;
+    type Payload = Resolution;
+}
+
+/// What a resolved action turned out to be, with who to ask to run the command half and the
+/// buffer it was asked about.
+pub(crate) struct Resolution {
+    pub attached: ServerKey,
+    pub origin: Origin,
+    pub edit: Option<WorkspaceEdit>,
+    pub command: Option<Value>,
 }
 
 /// One thing a server offered to do.
@@ -75,12 +84,20 @@ pub(crate) struct Offered {
     pub title: String,
     /// Absent when the server is waiting to be asked.
     pub edit: Option<WorkspaceEdit>,
+    /// A command to run afterwards, or instead.
+    pub command: Option<Value>,
     /// The action exactly as the server sent it.
     pub raw: Value,
 }
 
-pub(crate) fn resolved_edit(result: &Value) -> Option<WorkspaceEdit> {
-    WorkspaceEdit::from_wire(result.get("edit")?).ok().filter(|edit| !edit.is_empty())
+/// What a resolved action turned out to be: an edit, a command, or both.
+pub(crate) fn resolved(result: &Value) -> (Option<WorkspaceEdit>, Option<Value>) {
+    let edit = result
+        .get("edit")
+        .and_then(|edit| WorkspaceEdit::from_wire(edit).ok())
+        .filter(|edit| !edit.is_empty());
+    let command = result.get("command").filter(|command| command.is_object()).cloned();
+    (edit, command)
 }
 
 /// A row in the picker.
@@ -105,7 +122,7 @@ impl PickerItem for Choice {
     }
 }
 
-/// Every action the server offered that this client could take.
+/// Every action the server offered.
 pub(crate) fn offered_from(result: &Value) -> Vec<Offered> {
     let Some(items) = result.as_array() else {
         return Vec::new();
@@ -114,8 +131,14 @@ pub(crate) fn offered_from(result: &Value) -> Vec<Offered> {
         .iter()
         .filter_map(|item| {
             let wire = WireAction::deserialize(item).ok()?;
+            // A bare `Command`: the item is the thing to run, and there is nothing else to it.
             if wire.command.as_ref().is_some_and(Value::is_string) {
-                return None;
+                return Some(Offered {
+                    title: wire.title,
+                    edit: None,
+                    command: Some(item.clone()),
+                    raw: item.clone(),
+                });
             }
             if wire.command.is_some() && wire.edit.is_none() && wire.data.is_none() {
                 return None;
@@ -128,9 +151,16 @@ pub(crate) fn offered_from(result: &Value) -> Vec<Offered> {
                 Some(edit) => Some(WorkspaceEdit::from_wire(&edit).ok().filter(|e| !e.is_empty())?),
                 None => None,
             };
-            Some(Offered { title: wire.title, edit, raw: item.clone() })
+            Some(Offered { title: wire.title, edit, command: wire.command, raw: item.clone() })
         })
         .collect()
+}
+
+/// The name and arguments to send, out of a `Command`.
+pub(crate) fn command_of(command: &Value) -> Option<(String, Vec<Value>)> {
+    let name = command.get("command")?.as_str()?.to_string();
+    let arguments = command.get("arguments").and_then(Value::as_array).cloned().unwrap_or_default();
+    Some((name, arguments))
 }
 
 #[derive(Deserialize)]
@@ -463,8 +493,9 @@ impl LspPlugin {
         }
         let chosen = parked.offered.swap_remove(payload.params.index);
         tracing::info!("applying code action: {}", chosen.title);
-        // The list was asked for without its edits, so this one is resolved on demand.
-        let Some(edit) = chosen.edit else {
+        // The list was asked for without its edits, so this one is resolved on demand. A bare
+        // command has nothing to resolve: it already says everything it is.
+        if chosen.edit.is_none() && chosen.command.is_none() {
             let resolves = self
                 .capabilities
                 .get(&parked.attached)
@@ -473,9 +504,66 @@ impl LspPlugin {
                 return Err(anyhow::anyhow!("{} cannot be applied here", chosen.title));
             }
             return self.resolve_code_action(&parked.attached, parked.origin, chosen, ctx);
-        };
-        self.apply_workspace_edit(&ResolvedEdit { edit, origin: parked.origin }, ctx)?;
+        }
+        self.perform(&parked.attached, parked.origin, chosen.edit, chosen.command, ctx)?;
         Ok(PluginActionOutcome::Done)
+    }
+
+    /// Does what a resolved action turned out to be.
+    pub(crate) fn on_code_action_resolved(
+        &mut self,
+        resolution: &Resolution,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginResult {
+        self.perform(
+            &resolution.attached,
+            resolution.origin,
+            resolution.edit.clone(),
+            resolution.command.clone(),
+            ctx,
+        )
+    }
+
+    /// Does what an action turned out to be: the edit, then the command.
+    fn perform(
+        &mut self,
+        attached: &ServerKey,
+        origin: Origin,
+        edit: Option<WorkspaceEdit>,
+        command: Option<Value>,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginResult {
+        let edited = edit.is_some();
+        if let Some(edit) = edit {
+            self.apply_workspace_edit(&ResolvedEdit { edit, origin: Some(origin) }, ctx)?;
+        }
+        let Some(command) = command else { return Ok(()) };
+        let Some((name, arguments)) = command_of(&command) else { return Ok(()) };
+        let known =
+            self.capabilities.get(attached).is_some_and(|caps| caps.commands.contains(&name));
+        if !self.offers(attached, Feature::ExecuteCommand) || !known {
+            // The edit was the action; the command was a flourish on top of it.
+            if edited {
+                tracing::debug!(server = %attached.name, "skipping the command {name}");
+                return Ok(());
+            }
+            return Err(anyhow::anyhow!("{} does not offer the command {name}", attached.name));
+        }
+        tracing::info!(server = %attached.name, "running command {name}");
+        let dispatch = ctx.dispatch().clone();
+        let server_name = attached.name.clone();
+        let id = self.servers.next_request_id();
+        self.servers.request(
+            attached,
+            id,
+            "workspace/executeCommand",
+            json!({ "command": name, "arguments": arguments }),
+            Box::new(move |answer| match answer {
+                Ok(_) | Err(RequestFailed::Cancelled) => {}
+                Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
+            }),
+        );
+        Ok(())
     }
 
     /// Asks the server to fill in the edit for the chosen action, and applies it.
@@ -490,22 +578,27 @@ impl LspPlugin {
         let title = chosen.title.clone();
         let server_name = attached.name.clone();
         let id = self.servers.next_request_id();
+        let asked = attached.clone();
         self.servers.request(
             attached,
             id,
             "codeAction/resolve",
             chosen.raw,
             Box::new(move |answer| match answer {
-                Ok(result) => match resolved_edit(&result) {
-                    Some(edit) => {
-                        dispatch
-                            .dispatch_event::<CodeActionResolved>(ResolvedEdit { edit, origin });
-                    }
-                    // An action whose work is a command to run, not an edit.
-                    None => {
+                Ok(result) => match resolved(&result) {
+                    // Resolved to nothing at all. Said out loud: a key was pressed.
+                    (None, None) => {
                         dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
                             "{title} cannot be applied here"
                         )));
+                    }
+                    (edit, command) => {
+                        dispatch.dispatch_event::<CodeActionResolved>(Resolution {
+                            attached: asked.clone(),
+                            origin,
+                            edit,
+                            command,
+                        });
                     }
                 },
                 Err(RequestFailed::Cancelled) => {}
@@ -581,17 +674,52 @@ mod tests {
 
     #[test]
     fn a_resolved_action_gives_up_its_edit() {
-        let resolved = json!({ "title": "Import `HashMap`", "edit": wire_edit("file:///w/a.rs") });
+        let answer = json!({ "title": "Import `HashMap`", "edit": wire_edit("file:///w/a.rs") });
 
-        assert_eq!(resolved_edit(&resolved).expect("an edit").changes.len(), 1);
+        let (edit, command) = resolved(&answer);
+
+        assert_eq!(edit.expect("an edit").changes.len(), 1);
+        assert!(command.is_none());
+    }
+
+    /// Resolved to a command rather than an edit; its effect comes back as a request.
+    #[test]
+    fn a_resolved_action_can_be_a_command_instead() {
+        let answer = json!({
+            "title": "Run test",
+            "command": { "title": "Run", "command": "stub.run", "arguments": [1, "two"] },
+        });
+
+        let (edit, command) = resolved(&answer);
+
+        assert!(edit.is_none());
+        let (name, arguments) = command_of(&command.expect("a command")).expect("readable");
+        assert_eq!(name, "stub.run");
+        assert_eq!(arguments, vec![json!(1), json!("two")]);
+    }
+
+    /// Both halves: the edit is applied and then the command runs, which is the spec's order
+    /// and the one that works when the command acts on what the edit wrote.
+    #[test]
+    fn a_resolved_action_can_be_an_edit_and_a_command() {
+        let answer = json!({
+            "title": "Both",
+            "edit": wire_edit("file:///w/a.rs"),
+            "command": { "command": "stub.after" },
+        });
+
+        let (edit, command) = resolved(&answer);
+
+        assert!(edit.is_some());
+        assert!(command.is_some());
     }
 
     #[test]
-    fn a_resolved_action_with_no_edit_is_nothing_we_can_apply() {
-        let resolved =
-            json!({ "title": "Run test", "command": { "command": "rust-analyzer.run" } });
+    fn a_command_without_arguments_still_runs() {
+        let (name, arguments) = command_of(&json!({ "command": "stub.go" })).expect("readable");
 
-        assert!(resolved_edit(&resolved).is_none());
+        assert_eq!(name, "stub.go");
+        assert!(arguments.is_empty());
     }
 
     #[test]
@@ -609,21 +737,25 @@ mod tests {
     }
 
     #[test]
-    fn neither_spelling_of_a_command_is_offered_but_an_action_carrying_one_is() {
+    fn a_bare_command_and_an_action_carrying_one_are_both_offered() {
         let result = json!([
-            { "title": "Run test", "command": "rust-analyzer.runSingle" },
-            { "title": "Run test", "command": { "command": "rust-analyzer.run" } },
+            { "title": "Run test", "command": "stub.runSingle", "arguments": [7] },
             {
                 "title": "Import `HashMap`",
                 "edit": wire_edit("file:///w/a.rs"),
-                "command": { "title": "hints", "command": "rust-analyzer.triggerParameterHints" },
+                "command": { "title": "hints", "command": "stub.triggerParameterHints" },
             },
         ]);
 
-        let titles: Vec<String> =
-            offered_from(&result).into_iter().map(|offered| offered.title).collect();
+        let offered = offered_from(&result);
 
-        assert_eq!(titles, ["Import `HashMap`"]);
+        assert_eq!(offered.len(), 2);
+        assert!(offered[0].edit.is_none(), "a bare command has no edit of its own");
+        let (name, arguments) =
+            command_of(offered[0].command.as_ref().expect("a command")).expect("readable");
+        assert_eq!((name.as_str(), arguments.len()), ("stub.runSingle", 1));
+        assert!(offered[1].edit.is_some(), "and the action keeps its edit");
+        assert!(offered[1].command.is_some(), "and the command it also runs");
     }
 
     #[test]

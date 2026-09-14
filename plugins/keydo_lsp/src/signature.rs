@@ -515,17 +515,7 @@ pub mod panel {
 use keydo_core::buffer::events::BufferEdit;
 use keydo_core::context::ExecutionContext;
 use keydo_core::plugin::PluginResult;
-// The derive expands to `clap::` paths, so the crate has to be nameable here.
-use keydo_core::plugin::deps::clap;
 use keydo_core::transaction::ChangeSet;
 use keydo_core::transaction::Operation;
-use serde::Deserialize;
-use serde::Serialize;
 
 use crate::LspPlugin;
-
-#[derive(Debug, Clone, clap::Parser, Serialize, Deserialize)]
-pub struct BufferArgs {
-    /// Which buffer was typed into. A window showing something else declines.
-    pub buffer: u64,
-}

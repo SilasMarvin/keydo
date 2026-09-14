@@ -712,7 +712,10 @@ impl Plugin for LspPlugin {
         registrar.on::<ReferencesResolved>().call(Self::on_references_resolved);
         registrar.on::<FormattingResolved>().call(Self::on_formatting_resolved);
         registrar.on::<CodeActionsResolved>().call(Self::on_code_actions_resolved);
-        registrar.on::<code_action::CodeActionResolved>().call(Self::apply_workspace_edit);
+        registrar.on::<code_action::CodeActionResolved>().call(Self::on_code_action_resolved);
+        // A server asking for an edit — which is what running one of its commands comes to —
+        // is taken the same way a rename's is.
+        registrar.on::<apply::EditRequested>().call(Self::apply_workspace_edit);
         registrar.on::<RenameRequested>().call(Self::on_rename_requested);
         registrar.on::<RenameResolved>().call(Self::apply_workspace_edit);
         registrar.on::<DocumentSymbolsResolved>().call(Self::on_document_symbols_resolved);

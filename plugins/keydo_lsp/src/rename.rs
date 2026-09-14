@@ -332,7 +332,10 @@ impl LspPlugin {
                         ));
                     }
                     Ok(edit) => {
-                        dispatch.dispatch_event::<RenameResolved>(ResolvedEdit { edit, origin });
+                        dispatch.dispatch_event::<RenameResolved>(ResolvedEdit {
+                            edit,
+                            origin: Some(origin),
+                        });
                     }
                     Err(refused) => {
                         dispatch.dispatch_event::<UserNotification>(Notification::error(

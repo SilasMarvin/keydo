@@ -52,6 +52,11 @@ pub struct Capabilities {
     /// The characters that mean "a call is starting here", as the server names them.
     /// rust-analyzer's are `(`, `,` and `<`.
     pub signature_triggers: Vec<String>,
+    /// Runs commands on request. The names it will answer to are its own; asking for one it
+    /// never listed is how a client gets an error back for something it made up.
+    pub execute_command: bool,
+    pub commands: Vec<String>,
+    /// Lists what is in one file.
     pub document_symbol: bool,
     pub workspace_symbol: bool,
     /// Serves `textDocument/diagnostic`.
@@ -75,6 +80,8 @@ impl Default for Capabilities {
             signature_help: false,
             inlay_hint: false,
             signature_triggers: Vec::new(),
+            execute_command: false,
+            commands: Vec::new(),
             document_symbol: false,
             workspace_symbol: false,
             pull_diagnostics: false,
@@ -121,6 +128,8 @@ impl Capabilities {
             signature_help: offered(capabilities, "signatureHelpProvider"),
             inlay_hint: offered(capabilities, "inlayHintProvider"),
             signature_triggers: strings(capabilities, "signatureHelpProvider", "triggerCharacters"),
+            execute_command: offered(capabilities, "executeCommandProvider"),
+            commands: strings(capabilities, "executeCommandProvider", "commands"),
             document_symbol: offered(capabilities, "documentSymbolProvider"),
             workspace_symbol: offered(capabilities, "workspaceSymbolProvider"),
             pull_diagnostics: offered(capabilities, "diagnosticProvider"),
@@ -146,6 +155,7 @@ pub enum Feature {
     WorkspaceSymbol,
     SignatureHelp,
     InlayHint,
+    ExecuteCommand,
 }
 
 impl Feature {
@@ -161,6 +171,7 @@ impl Feature {
             Self::WorkspaceSymbol => capabilities.workspace_symbol,
             Self::SignatureHelp => capabilities.signature_help,
             Self::InlayHint => capabilities.inlay_hint,
+            Self::ExecuteCommand => capabilities.execute_command,
         }
     }
 
@@ -176,6 +187,7 @@ impl Feature {
             Self::WorkspaceSymbol => "workspace symbols",
             Self::SignatureHelp => "signature help",
             Self::InlayHint => "inlay hints",
+            Self::ExecuteCommand => "running its own commands",
         }
     }
 }
@@ -189,6 +201,10 @@ pub fn client(root: &std::path::Path, initialization_options: Option<Value>) -> 
             "workspace": {
                 "diagnostics": { "refreshSupport": true },
                 "symbol": { "dynamicRegistration": false },
+                "applyEdit": true,
+                "executeCommand": { "dynamicRegistration": false },
+                // A server refuses the whole rename if the client cannot do file
+                // operations.
                 "workspaceEdit": {
                     "documentChanges": true,
                     "resourceOperations": ["create", "rename", "delete"],
