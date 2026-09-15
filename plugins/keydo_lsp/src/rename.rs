@@ -13,6 +13,7 @@ use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::BufferId;
+use keydo_core::chars::char_is_word;
 use keydo_core::context::ExecutionContext;
 use keydo_core::event::KeydoEvent;
 use keydo_core::input::TextInputConfig;
@@ -39,8 +40,8 @@ use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::input_line::InputLine;
 use ropey::RopeSlice;
 
+use crate::apply::ResolvedEdit;
 use crate::position::Position;
-use crate::workspace::WorkspaceEdit;
 
 /// How wide the prompt is, and how far in from the edges it will let itself be squeezed.
 const WIDTH: u16 = 48;
@@ -192,7 +193,7 @@ pub struct RenameResolved;
 
 impl KeydoEvent for RenameResolved {
     type Scope = keydo_core::event::Global;
-    type Payload = WorkspaceEdit;
+    type Payload = ResolvedEdit;
 }
 
 /// Opens the prompt. The request is not sent yet — there is nothing to send until a name is
@@ -217,22 +218,22 @@ keydo_core::register_action!(Rename, crate::LspPlugin::rename);
 /// buffer already knows, and a prompt that appears a beat after the key was pressed feels
 /// broken even when it is correct.
 pub fn word_at(text: RopeSlice, char_idx: usize) -> String {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
     let len = text.len_chars();
     if len == 0 {
         return String::new();
     }
-    // A cursor sitting just past the end of a word still belongs to it.
+    // A cursor at the very end of a buffer sits past its last character, so look at that
+    // character instead of at nothing.
     let at = char_idx.min(len.saturating_sub(1));
-    if !is_word(text.char(at)) {
+    if !char_is_word(text.char(at)) {
         return String::new();
     }
     let mut start = at;
-    while start > 0 && is_word(text.char(start - 1)) {
+    while start > 0 && char_is_word(text.char(start - 1)) {
         start -= 1;
     }
     let mut end = at + 1;
-    while end < len && is_word(text.char(end)) {
+    while end < len && char_is_word(text.char(end)) {
         end += 1;
     }
     text.slice(start..end).to_string()

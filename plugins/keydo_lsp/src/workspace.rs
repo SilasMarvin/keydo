@@ -1,6 +1,6 @@
 //! A `WorkspaceEdit`: changes to several files at once, some of which are not open.
 //!
-//! Rename is the reason this exists, and code actions will be the second. The protocol gives
+//! Renames and code actions both answer with one. The protocol gives
 //! two spellings — a flat `changes` map of text edits, and `documentChanges`, which can also
 //! create, rename and delete files. Renaming a Rust module is a rename of its file, so the
 //! file operations are not an optional extra: declining them makes the server refuse the whole
@@ -14,13 +14,13 @@ use std::path::PathBuf;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::format::TextEdit;
+use crate::apply::TextEdit;
 use crate::uri;
 
 /// One thing to do, in the order the server asked for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
-    Edits { path: PathBuf, edits: Vec<TextEdit> },
+    Edits { path: PathBuf, version: Option<i64>, edits: Vec<TextEdit> },
     Create { path: PathBuf, overwrite: bool, ignore_if_exists: bool },
     Rename { from: PathBuf, to: PathBuf, overwrite: bool, ignore_if_exists: bool },
     Delete { path: PathBuf, recursive: bool, ignore_if_not_exists: bool },
@@ -38,6 +38,8 @@ pub struct WorkspaceEdit {
 pub enum Unusable {
     /// A `file://` URI that is not a path we can open, or some other scheme entirely.
     NotAFile(String),
+    /// A change this client could not read, or one that named nothing to change.
+    Unreadable(&'static str),
 }
 
 impl std::fmt::Display for Unusable {
@@ -46,6 +48,7 @@ impl std::fmt::Display for Unusable {
             Self::NotAFile(uri) => {
                 write!(f, "the server named something that is not a file: {uri}")
             }
+            Self::Unreadable(what) => write!(f, "the server sent {what}"),
         }
     }
 }
@@ -74,6 +77,10 @@ struct DocumentChange {
 #[serde(rename_all = "camelCase")]
 struct VersionedDocument {
     uri: String,
+    /// `null` when the server means the file on disk rather than a document it holds, which is
+    /// its way of saying it has no version to give.
+    #[serde(default)]
+    version: Option<i64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -108,7 +115,10 @@ impl WorkspaceEdit {
         }
         paths.sort_by(|left, right| left.0.cmp(&right.0));
         Ok(Self {
-            changes: paths.into_iter().map(|(path, edits)| Change::Edits { path, edits }).collect(),
+            changes: paths
+                .into_iter()
+                .map(|(path, edits)| Change::Edits { path, version: None, edits })
+                .collect(),
         })
     }
 
@@ -116,10 +126,10 @@ impl WorkspaceEdit {
         let mut out = Vec::with_capacity(changes.len());
         for change in changes {
             let change: DocumentChange = serde_json::from_value(change.clone())
-                .map_err(|_| Unusable::NotAFile("a malformed document change".to_string()))?;
+                .map_err(|_| Unusable::Unreadable("a malformed document change"))?;
             let options = change.options.unwrap_or_default();
             let path = |raw: Option<String>| {
-                let raw = raw.ok_or_else(|| Unusable::NotAFile("a change with no uri".into()))?;
+                let raw = raw.ok_or(Unusable::Unreadable("a change with no uri"))?;
                 uri::to_path(&raw).ok_or(Unusable::NotAFile(raw))
             };
             out.push(match change.kind.as_deref() {
@@ -141,12 +151,16 @@ impl WorkspaceEdit {
                 },
                 // A `TextDocumentEdit` names no kind.
                 _ => {
-                    let document = change.text_document.ok_or_else(|| {
-                        Unusable::NotAFile("a change naming no document".to_string())
-                    })?;
+                    let document = change
+                        .text_document
+                        .ok_or(Unusable::Unreadable("a change naming no document"))?;
                     let path = uri::to_path(&document.uri)
                         .ok_or_else(|| Unusable::NotAFile(document.uri.clone()))?;
-                    Change::Edits { path, edits: text_edits(&Value::Array(change.edits)) }
+                    Change::Edits {
+                        path,
+                        version: document.version,
+                        edits: text_edits(&Value::Array(change.edits)),
+                    }
                 }
             });
         }
@@ -189,7 +203,9 @@ mod tests {
             .changes
             .iter()
             .find_map(|change| match change {
-                Change::Edits { path, edits } if path == &PathBuf::from(want) => Some(&edits[..]),
+                Change::Edits { path, edits, .. } if path == &PathBuf::from(want) => {
+                    Some(&edits[..])
+                }
                 _ => None,
             })
             .expect("edits for that file")
@@ -288,6 +304,7 @@ mod tests {
             vec![
                 Change::Edits {
                     path: PathBuf::from("/w/lib.rs"),
+                    version: Some(1),
                     edits: vec![TextEdit {
                         range: crate::position::Range {
                             start: crate::position::Position { line: 0, character: 8 },
@@ -352,7 +369,7 @@ mod tests {
 
         let parsed = WorkspaceEdit::from_wire(&wire).expect("usable");
 
-        assert_eq!(parsed.changes.len(), 2, "kept apart, and applied in order");
+        assert_eq!(parsed.changes.len(), 2, "kept apart here, and gathered when they are applied");
     }
 
     /// A snippet edit carries `$0` placeholders that only make sense to an editor that
@@ -382,6 +399,21 @@ mod tests {
 
         let refused = WorkspaceEdit::from_wire(&wire).expect_err("not a file");
 
-        assert!(matches!(refused, Unusable::NotAFile(_)), "{refused:?}");
+        assert_eq!(refused, Unusable::NotAFile("untitled:Untitled-1".into()));
+        assert_eq!(
+            refused.to_string(),
+            "the server named something that is not a file: untitled:Untitled-1"
+        );
+    }
+
+    /// The refusal is shown to the user as it reads, so a change the client could not make
+    /// sense of has to say that rather than borrow the wording for a bad URI.
+    #[test]
+    fn a_change_that_cannot_be_read_says_so_in_its_own_words() {
+        let wire = json!({ "documentChanges": [{ "kind": "rename", "oldUri": 7 }] });
+
+        let refused = WorkspaceEdit::from_wire(&wire).expect_err("unreadable");
+
+        assert_eq!(refused.to_string(), "the server sent a malformed document change");
     }
 }

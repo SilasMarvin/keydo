@@ -65,6 +65,10 @@ use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
 use keydo_stdx::range::Range;
 
+use crate::apply::ApplyEdits;
+use crate::apply::ApplyEditsArgs;
+use crate::apply::Origin;
+use crate::apply::ResolvedEdit;
 use crate::capabilities::Capabilities;
 use crate::capabilities::Feature;
 use crate::capabilities::LearnedCapabilities;
@@ -83,8 +87,6 @@ use crate::diagnostic::PublishedDiagnostics;
 use crate::diagnostic::ReportedDiagnostics;
 use crate::diagnostic::StaleDiagnostics;
 use crate::diagnostic::WireDiagnostic;
-use crate::format::ApplyFormatting;
-use crate::format::ApplyFormattingArgs;
 use crate::format::FormattingResolved;
 use crate::format::ResolvedFormatting;
 use crate::goto::DefinitionResolved;
@@ -129,13 +131,15 @@ struct ParkedLocations {
 struct ParkedActions {
     /// The server that offered these: the one that offered is the one that can resolve.
     attached: Attached,
+    /// The buffer they were offered for, and the version it was at when they were asked for.
+    origin: Origin,
     offered: Vec<code_action::Offered>,
 }
 
 /// One server this buffer was opened against. The root is kept because it is half the key a
 /// notice is addressed by, and it is derived from the file rather than the editor's own root.
 #[derive(Clone, PartialEq, Eq, Hash)]
-struct Attached {
+pub struct Attached {
     name: String,
     root: PathBuf,
 }
@@ -586,7 +590,7 @@ impl LspPlugin {
         let editor_config = &ctx.config().editor;
         let indent_width = editor_config.indent_width as u64;
         let insert_spaces = !matches!(editor_config.indent_style, IndentStyle::Tabs);
-        let base_epoch = buffer_arc.read().history.mutation_epoch();
+        let origin = Origin { buffer_id, epoch: buffer_arc.read().history.mutation_epoch() };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return Ok(keydo_core::action::PluginActionOutcome::Done);
         };
@@ -619,7 +623,7 @@ impl LspPlugin {
                     if !edits.is_empty() {
                         dispatch.dispatch_event::<FormattingResolved>(ResolvedFormatting {
                             window_id,
-                            base_epoch,
+                            origin,
                             edits,
                         });
                     }
@@ -637,12 +641,12 @@ impl LspPlugin {
         resolved: &ResolvedFormatting,
         ctx: &mut dyn KeydoContext,
     ) -> PluginResult {
-        let request = keydo_core::action::ActionRequest::typed_widget::<ApplyFormatting, _>(
-            ApplyFormattingArgs {
-                base_epoch: resolved.base_epoch,
+        let request =
+            keydo_core::action::ActionRequest::typed_widget::<ApplyEdits, _>(ApplyEditsArgs {
+                buffer_id: resolved.origin.buffer_id,
+                base_epoch: resolved.origin.epoch,
                 edits: serde_json::to_string(&resolved.edits)?,
-            },
-        )?;
+            })?;
         if let Some(invocation) = request.resolve(ctx.action_registry())? {
             ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
         }
@@ -934,6 +938,10 @@ impl LspPlugin {
         let Some(range) = self.selection_range(buffer_id, ctx) else {
             return Ok(keydo_core::action::PluginActionOutcome::Done);
         };
+        let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
+            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        };
+        let origin = Origin { buffer_id, epoch: buffer_arc.read().history.mutation_epoch() };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return Ok(keydo_core::action::PluginActionOutcome::Done);
         };
@@ -955,40 +963,41 @@ impl LspPlugin {
                 self.servers.cancel(&attached.name, &attached.root, previous);
             }
             let dispatch = dispatch.clone();
-            let server = attached.name.clone();
-            let root = attached.root.clone();
+            let offered_by = attached.clone();
             let params = serde_json::json!({
                 "textDocument": { "uri": uri },
                 "range": range,
                 "context": { "diagnostics": context },
             });
-            let id =
-                self.servers.request(
-                    &attached.name,
-                    &attached.root,
-                    "textDocument/codeAction",
-                    params,
-                    Box::new(move |answer| match answer {
-                        Ok(result) => {
-                            let offered = code_action::offered_from(&result);
-                            if offered.is_empty() {
-                                dispatch.dispatch_event::<UserNotification>(Notification::error(
-                                    "No code actions here",
-                                ));
-                            } else {
-                                dispatch.dispatch_event::<CodeActionsResolved>(
-                                    ResolvedCodeActions { window_id, server, root, offered },
-                                );
-                            }
-                        }
-                        Err(RequestFailed::Cancelled) => {}
-                        Err(err) => {
+            let id = self.servers.request(
+                &attached.name,
+                &attached.root,
+                "textDocument/codeAction",
+                params,
+                Box::new(move |answer| match answer {
+                    Ok(result) => {
+                        let offered = code_action::offered_from(&result);
+                        if offered.is_empty() {
                             dispatch.dispatch_event::<UserNotification>(Notification::error(
-                                err.to_string(),
+                                "No code actions here",
                             ));
+                        } else {
+                            dispatch.dispatch_event::<CodeActionsResolved>(ResolvedCodeActions {
+                                window_id,
+                                attached: offered_by,
+                                origin,
+                                offered,
+                            });
                         }
-                    }),
-                );
+                    }
+                    Err(RequestFailed::Cancelled) => {}
+                    Err(err) => {
+                        dispatch.dispatch_event::<UserNotification>(Notification::error(
+                            err.to_string(),
+                        ));
+                    }
+                }),
+            );
             let Some(id) = id else { continue };
             self.in_flight_code_actions.insert(attached, id);
             asked = true;
@@ -1014,7 +1023,8 @@ impl LspPlugin {
         self.code_actions.insert(
             batch,
             ParkedActions {
-                attached: Attached { name: resolved.server.clone(), root: resolved.root.clone() },
+                attached: resolved.attached.clone(),
+                origin: resolved.origin,
                 offered: resolved.offered.clone(),
             },
         );
@@ -1077,9 +1087,9 @@ impl LspPlugin {
         // The list was asked for without its edits, so most arrive here with nothing to apply
         // and the server is asked for this one — and only this one.
         let Some(edit) = chosen.edit else {
-            return self.resolve_code_action(&parked.attached, chosen, ctx);
+            return self.resolve_code_action(&parked.attached, parked.origin, chosen, ctx);
         };
-        self.apply_workspace_edit(&edit, ctx)?;
+        self.apply_workspace_edit(&ResolvedEdit { edit, origin: parked.origin }, ctx)?;
         Ok(keydo_core::action::PluginActionOutcome::Done)
     }
 
@@ -1088,6 +1098,7 @@ impl LspPlugin {
     fn resolve_code_action(
         &mut self,
         attached: &Attached,
+        origin: Origin,
         chosen: code_action::Offered,
         ctx: &mut dyn ExecutionContext,
     ) -> keydo_core::action::PluginActionResult {
@@ -1098,11 +1109,14 @@ impl LspPlugin {
             &attached.name,
             &attached.root,
             "codeAction/resolve",
-            chosen.resolve_request(),
+            chosen.raw,
             Box::new(move |answer| match answer {
                 Ok(result) => match code_action::resolved_edit(&result) {
                     Some(edit) => {
-                        dispatch.dispatch_event::<code_action::CodeActionResolved>(edit);
+                        dispatch.dispatch_event::<code_action::CodeActionResolved>(ResolvedEdit {
+                            edit,
+                            origin,
+                        });
                     }
                     // Resolved to nothing this client can do — an action whose work is a
                     // command to run. Said out loud rather than silently doing nothing, since
@@ -1114,6 +1128,14 @@ impl LspPlugin {
                     }
                 },
                 Err(RequestFailed::Cancelled) => {}
+                // A server that offers code actions without resolving them answers this, which
+                // is it saying the action had no edit to fill in. The same answer as above,
+                // rather than a protocol error the user can do nothing with.
+                Err(RequestFailed::Server { code: code_action::METHOD_NOT_FOUND, .. }) => {
+                    dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
+                        "{title} cannot be applied here"
+                    )));
+                }
                 Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
             }),
         );
@@ -1438,6 +1460,13 @@ impl LspPlugin {
         request: &RenameRequest,
         ctx: &mut dyn KeydoContext,
     ) -> PluginResult {
+        let Some(buffer_arc) = ctx.buffers().get(request.buffer_id) else {
+            return Ok(());
+        };
+        let origin = Origin {
+            buffer_id: request.buffer_id,
+            epoch: buffer_arc.read().history.mutation_epoch(),
+        };
         let Some(tracked) = self.tracked.get(&request.buffer_id) else {
             return Ok(());
         };
@@ -1466,7 +1495,9 @@ impl LspPlugin {
                             "Nothing to rename here",
                         ));
                     }
-                    Ok(edit) => dispatch.dispatch_event::<RenameResolved>(edit),
+                    Ok(edit) => {
+                        dispatch.dispatch_event::<RenameResolved>(ResolvedEdit { edit, origin });
+                    }
                     Err(refused) => {
                         dispatch.dispatch_event::<UserNotification>(Notification::error(
                             refused.to_string(),
@@ -1480,51 +1511,67 @@ impl LspPlugin {
         Ok(())
     }
 
-    /// Puts a rename's edits into every file it names.
+    /// Puts a `WorkspaceEdit` into every file it names. Shared by rename and code actions,
+    /// which differ only in how the edit was arrived at.
     ///
     /// A file some buffer holds is edited through the editor showing it, so the change is
     /// undoable and the cursor moves with the text. A file nothing holds is rewritten on disk:
     /// there is no buffer list in keydo, so a modified buffer the user never opened would be a
     /// change they cannot see, review or save.
-    fn on_rename_resolved(
-        &mut self,
-        edit: &workspace::WorkspaceEdit,
-        ctx: &mut dyn KeydoContext,
-    ) -> PluginResult {
-        self.apply_workspace_edit(edit, ctx)
-    }
-
-    /// Puts a `WorkspaceEdit` into every file it names. Shared by rename and code actions,
-    /// which differ only in how the edit was arrived at.
     fn apply_workspace_edit(
         &mut self,
-        edit: &workspace::WorkspaceEdit,
+        resolved: &ResolvedEdit,
         ctx: &mut dyn KeydoContext,
     ) -> PluginResult {
         let dispatch = ctx.dispatch().clone();
         let mut failed = Vec::new();
         // In the order the server asked for: a file rename followed by edits means those
         // edits belong to the file under its new name.
-        for change in &edit.changes {
+        let changes = apply::merged(&resolved.edit.changes);
+        for change in &changes {
             match change {
-                workspace::Change::Edits { path, edits } => {
-                    if self.buffers_for_path(path).is_empty() {
+                workspace::Change::Edits { path, version, edits } => {
+                    let open = apply::open_buffers(ctx.buffers(), path);
+                    if open.is_empty() {
                         if let Err(err) = apply::apply_to_file(path, edits) {
                             failed.push(err.to_string());
                         }
                         continue;
                     }
-                    let request = keydo_core::action::ActionRequest::typed_widget::<
-                        apply::ApplyEdits,
-                        _,
-                    >(apply::ApplyEditsArgs {
-                        path: path.display().to_string(),
-                        edits: serde_json::to_string(edits)?,
-                    })?;
-                    // Offered to every window; editors showing anything else ignore it.
-                    if let Some(invocation) = request.resolve(ctx.action_registry())? {
-                        for window_id in &self.windows {
-                            dispatch.dispatch_action_to(*window_id, invocation.clone());
+                    let edits = serde_json::to_string(edits)?;
+                    for buffer in open {
+                        // A server that named a version was answering about that document, so
+                        // that is what its edits are measured against. Without one, the buffer
+                        // the question was asked from is measured as it was when we asked, and
+                        // every other as it stands.
+                        let base_epoch = match version.and_then(|v| u64::try_from(v).ok()) {
+                            Some(version) => version,
+                            None if buffer.id == resolved.origin.buffer_id => resolved.origin.epoch,
+                            None => buffer.epoch,
+                        };
+                        // Said here rather than where the edits are dropped: the action goes
+                        // to every window, and a buffer open in two of them would say it
+                        // twice.
+                        if buffer.epoch != base_epoch {
+                            failed.push(format!(
+                                "{} changed while the server worked, so its edits were dropped",
+                                path.display()
+                            ));
+                            continue;
+                        }
+                        let request = keydo_core::action::ActionRequest::typed_widget::<
+                            ApplyEdits,
+                            _,
+                        >(ApplyEditsArgs {
+                            buffer_id: buffer.id,
+                            base_epoch,
+                            edits: edits.clone(),
+                        })?;
+                        // Offered to every window; editors showing anything else ignore it.
+                        if let Some(invocation) = request.resolve(ctx.action_registry())? {
+                            for window_id in &self.windows {
+                                dispatch.dispatch_action_to(*window_id, invocation.clone());
+                            }
                         }
                     }
                 }
@@ -1624,13 +1671,12 @@ impl LspPlugin {
             // The namespace this server files pulled diagnostics under, so its own analysis
             // and the `cargo check` output it pushes stay two sets rather than one that keeps
             // overwriting itself.
-            let provider = Provider {
-                server: attached.name.clone(),
-                identifier: self
-                    .capabilities
+            let provider = Provider::pulled_from(
+                &attached.name,
+                self.capabilities
                     .get(&attached)
                     .and_then(|caps| caps.diagnostic_identifier.clone()),
-            };
+            );
             let previous = self.result_ids.get(&(attached.clone(), path.clone())).cloned();
             let mut params = serde_json::json!({ "textDocument": { "uri": uri } });
             if let Some(previous) = previous {
@@ -1857,7 +1903,7 @@ impl Plugin for LspPlugin {
         registrar.on::<DiagnosticsStale>().call(Self::on_diagnostics_stale);
         registrar.on::<EditorIdle>().call(Self::on_idle);
         registrar.on::<RenameRequested>().call(Self::on_rename_requested);
-        registrar.on::<RenameResolved>().call(Self::on_rename_resolved);
+        registrar.on::<RenameResolved>().call(Self::apply_workspace_edit);
         registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
         registrar.on::<ClosedBuffer>().call(Self::on_buffer_closed);
         registrar.on::<EditedBuffer>().call(Self::on_buffer_edited);
@@ -1865,7 +1911,7 @@ impl Plugin for LspPlugin {
         registrar.on::<RefreshedBuffer>().call(Self::on_buffer_refreshed);
         registrar.on::<DiagnosticsPublished>().call(Self::on_diagnostics_published);
         registrar.register_decoration(DiagnosticDecorationProvider);
-        registrar.register_gutter(DiagnosticGutter::new());
+        registrar.register_gutter(DiagnosticGutter);
 
         // The rename prompt's own keys. They belong here rather than in a keymap that binds
         // this plugin's actions, because the mode they are scoped to is this plugin's: nothing
@@ -2011,23 +2057,26 @@ mod tests {
     /// arrival wiped the other and a saved file's errors lasted until the next idle pull.
     #[test]
     fn a_pull_and_a_push_from_one_server_do_not_erase_each_other() {
-        let mut buffer = buffer("one\ntwo\n");
-        let pushed = Provider::pushed_by("rust-analyzer");
-        let pulled =
-            Provider { server: "rust-analyzer".into(), identifier: Some("rust-analyzer".into()) };
+        // The identifier is optional, and a server that declares none is the case a key made
+        // out of the server's name alone cannot tell apart from its own pushes.
+        for identifier in [Some("rust-analyzer".to_string()), None] {
+            let mut buffer = buffer("one\ntwo\n");
+            let pushed = Provider::pushed_by("rust-analyzer");
+            let pulled = Provider::pulled_from("rust-analyzer", identifier.clone());
 
-        apply_diagnostics(&mut buffer, &pushed, &[wire(0, "mismatched types")]);
-        apply_diagnostics(&mut buffer, &pulled, &[wire(1, "expected i32")]);
+            apply_diagnostics(&mut buffer, &pushed, &[wire(0, "mismatched types")]);
+            apply_diagnostics(&mut buffer, &pulled, &[wire(1, "expected i32")]);
 
-        let mut found = messages(&mut buffer);
-        found.sort();
-        assert_eq!(found, ["expected i32", "mismatched types"]);
+            let mut found = messages(&mut buffer);
+            found.sort();
+            assert_eq!(found, ["expected i32", "mismatched types"], "{identifier:?}");
 
-        // And each still replaces its own.
-        apply_diagnostics(&mut buffer, &pulled, &[wire(1, "expected u32")]);
-        let mut found = messages(&mut buffer);
-        found.sort();
-        assert_eq!(found, ["expected u32", "mismatched types"]);
+            // And each still replaces its own.
+            apply_diagnostics(&mut buffer, &pulled, &[wire(1, "expected u32")]);
+            let mut found = messages(&mut buffer);
+            found.sort();
+            assert_eq!(found, ["expected u32", "mismatched types"], "{identifier:?}");
+        }
     }
 
     /// A publish naming a line the buffer no longer has is stale past saving. Dropping it is

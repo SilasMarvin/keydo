@@ -7,6 +7,8 @@ use keydo_core::buffer::BufferId;
 use keydo_core::event::KeydoEvent;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::mark::MarkOptions;
+use keydo_core::plugin::deps::ratatui::style::Color;
+use keydo_core::theme::Theme;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
@@ -33,6 +35,25 @@ impl Severity {
             Self::Information => "diagnostic.info",
             Self::Hint => "diagnostic.hint",
         }
+    }
+
+    /// The colour to draw this severity in where a foreground is what is wanted — a gutter
+    /// sign, a message line.
+    ///
+    /// Themes style `diagnostic.*` for inline use, which means a curl under the text and no
+    /// foreground at all, so the underline's colour stands in when that is all one said. A
+    /// theme that defines the key at all falls back to the severity's own colour, without
+    /// which an error and a hint draw identically.
+    pub fn color(self, theme: &Theme) -> Color {
+        theme
+            .try_get(self.theme_key())
+            .and_then(|style| style.fg.or(style.underline_color))
+            .unwrap_or(match self {
+                Self::Error => Color::Red,
+                Self::Warning => Color::Yellow,
+                Self::Information => Color::Blue,
+                Self::Hint => Color::Cyan,
+            })
     }
 }
 
@@ -101,25 +122,39 @@ pub struct PublishDiagnosticsParams {
     pub version: Option<i64>,
 }
 
-/// Which stream a set of diagnostics arrived on: a server, and the namespace it filed them
-/// under.
+/// Which stream a set of diagnostics arrived on: a server, and the channel it used.
 ///
 /// A server can answer on both channels at once, with different things. rust-analyzer pushes
 /// what `cargo check` found — rustc's own wording, borrows, clippy — and serves its own
 /// analysis of the unsaved buffer when asked. Each set is complete for its channel and says
-/// nothing about the other, so replacing one must not touch the other. The protocol's own way
-/// of saying so is the `identifier` a server declares for `textDocument/diagnostic`; anything
-/// pushed has none.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// nothing about the other, so replacing one must not touch the other.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Provider {
     pub server: String,
-    pub identifier: Option<String>,
+    pub channel: Channel,
+}
+
+/// The two ways diagnostics arrive from one server.
+///
+/// The channel is what keeps them apart, rather than the `identifier` a server declares for
+/// `textDocument/diagnostic`: that is optional, and a server serving diagnostics without one
+/// would otherwise be indistinguishable from itself pushing.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Channel {
+    Pushed,
+    Pulled(Option<String>),
 }
 
 impl Provider {
     /// The channel a server pushes on, which the protocol leaves unnamed.
     pub fn pushed_by(server: &str) -> Self {
-        Self { server: server.to_string(), identifier: None }
+        Self { server: server.to_string(), channel: Channel::Pushed }
+    }
+
+    /// The channel a server answers `textDocument/diagnostic` on, under whatever namespace it
+    /// declared for it.
+    pub fn pulled_from(server: &str, identifier: Option<String>) -> Self {
+        Self { server: server.to_string(), channel: Channel::Pulled(identifier) }
     }
 }
 
@@ -190,8 +225,8 @@ impl MarkNamespace for Diagnostics {
 pub struct DiagnosticsPublished;
 
 pub struct PublishedDiagnostics {
+    /// A push names no channel of its own; [`Provider::pushed_by`] is what makes it one.
     pub server: String,
-    // A push carries no namespace; [`Provider::pushed_by`] is how it becomes one.
     pub path: PathBuf,
     pub diagnostics: Vec<WireDiagnostic>,
     /// What the server had when it computed these, if it said.
@@ -286,6 +321,20 @@ mod tests {
         assert!(options.undo_restore);
     }
 
+    /// The two channels have to stay two sets even for a server that serves diagnostics and
+    /// declares no namespace for them — the case a name-derived key cannot tell apart, where
+    /// each arrival wiped the other.
+    #[test]
+    fn a_push_and_a_nameless_pull_from_one_server_are_different_channels() {
+        let server = "gopls";
+
+        assert_ne!(Provider::pushed_by(server), Provider::pulled_from(server, None));
+        assert_ne!(
+            Provider::pulled_from(server, None),
+            Provider::pulled_from(server, Some("gopls".into()))
+        );
+    }
+
     #[test]
     fn unpublishing_a_file_parses_as_an_empty_list() {
         let params: PublishDiagnosticsParams = serde_json::from_value(serde_json::json!({
@@ -342,8 +391,7 @@ impl KeydoEvent for DiagnosticsReported {
 }
 
 pub struct ReportedDiagnostics {
-    /// The server and the namespace it named, which is the pull channel rather than the push
-    /// one even when both belong to the same server.
+    /// The pull channel, which is a different set from what the same server pushes.
     pub provider: Provider,
     pub path: PathBuf,
     /// The buffer this was asked about. A pull is a question about one buffer's text, so the

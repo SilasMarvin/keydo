@@ -14,10 +14,10 @@
 //!
 //! A `Command` is the other way a server defers, and it needs `workspace/executeCommand` to
 //! run. That is not built, so a `Command` is dropped rather than offered as a row that would
-//! do nothing.
+//! do nothing — in both its spellings, the bare one and the `CodeAction` whose only work is
+//! the command it carries.
 
 use std::any::Any;
-use std::path::PathBuf;
 
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
@@ -50,7 +50,15 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::Attached;
+use crate::apply::Origin;
+use crate::apply::ResolvedEdit;
 use crate::workspace::WorkspaceEdit;
+
+/// `MethodNotFound`. A server that declares `codeActionProvider` without saying whether it
+/// resolves answers `codeAction/resolve` with this, which is it saying the action has no edit
+/// to fill in rather than anything having gone wrong.
+pub const METHOD_NOT_FOUND: i64 = -32601;
 
 /// A server answered a code action request. Carries the window that asked, because the answer
 /// arrives on the server's task, which has no window of its own.
@@ -64,8 +72,9 @@ impl KeydoEvent for CodeActionsResolved {
 pub struct ResolvedCodeActions {
     pub window_id: WindowId,
     /// Which server offered these, because the one that offered is the one that can resolve.
-    pub server: String,
-    pub root: PathBuf,
+    pub attached: Attached,
+    /// The buffer the question was asked about, and the version it was at.
+    pub origin: Origin,
     pub offered: Vec<Offered>,
 }
 
@@ -74,7 +83,7 @@ pub struct CodeActionResolved;
 
 impl KeydoEvent for CodeActionResolved {
     type Scope = keydo_core::event::Global;
-    type Payload = WorkspaceEdit;
+    type Payload = ResolvedEdit;
 }
 
 /// One thing a server offered to do.
@@ -86,14 +95,7 @@ pub struct Offered {
     /// The action exactly as the server sent it, which is what `codeAction/resolve` takes.
     /// The server's `data` is how it recognises which action is being asked about, so this is
     /// handed back untouched rather than rebuilt from the parts we read.
-    raw: Value,
-}
-
-impl Offered {
-    /// The request that fills in a missing edit.
-    pub fn resolve_request(&self) -> Value {
-        self.raw.clone()
-    }
+    pub raw: Value,
 }
 
 /// The edit in a resolved action, if it came back with one.
@@ -134,7 +136,8 @@ impl PickerItem for Choice {
 /// which is not built, and a row that refuses when pressed is worse than no row.
 ///
 /// An action with no `edit` is kept: that is the ordinary case now that the server is asked
-/// for the list without them.
+/// for the list without them. One with no `edit` and nothing to resolve from is not — its work
+/// is the command it carries, which is a `Command` in a longer spelling.
 pub fn offered_from(result: &Value) -> Vec<Offered> {
     let Some(items) = result.as_array() else {
         return Vec::new();
@@ -142,8 +145,11 @@ pub fn offered_from(result: &Value) -> Vec<Offered> {
     items
         .iter()
         .filter_map(|item| {
-            let wire: WireAction = serde_json::from_value(item.clone()).ok()?;
-            if wire.command.is_some_and(|command| command.is_string()) {
+            let wire = WireAction::deserialize(item).ok()?;
+            if wire.command.as_ref().is_some_and(Value::is_string) {
+                return None;
+            }
+            if wire.command.is_some() && wire.edit.is_none() && wire.data.is_none() {
                 return None;
             }
             // A server says an action is disabled to explain *why* it cannot be taken here.
@@ -172,6 +178,10 @@ struct WireAction {
     /// A string on a `Command`, an object on a `CodeAction` that also runs one.
     #[serde(default)]
     command: Option<Value>,
+    /// What the server wants handed back to recognise this action. Its presence is the server
+    /// saying there is something to resolve.
+    #[serde(default)]
+    data: Option<Value>,
     /// Present when the server is saying this one cannot be applied here.
     #[serde(default)]
     disabled: Option<Value>,
@@ -451,7 +461,7 @@ mod tests {
 
         let offered = offered_from(&json!([action.clone()]));
 
-        assert_eq!(offered[0].resolve_request(), action);
+        assert_eq!(offered[0].raw, action);
     }
 
     #[test]
@@ -486,13 +496,15 @@ mod tests {
         assert_eq!(titles, ["first", "second", "third"]);
     }
 
-    /// A `Command` would need `workspace/executeCommand`, which this client does not run. It
-    /// is told apart from a `CodeAction` by `command` being the name of one rather than an
-    /// object — an action that merely *also* runs a command is still an action.
+    /// A `Command` would need `workspace/executeCommand`, which this client does not run, so
+    /// neither spelling of one is offered: the bare `Command`, and the `CodeAction` with no
+    /// edit and nothing to resolve from whose only work is the command it carries. An action
+    /// that merely *also* runs a command is still an action.
     #[test]
-    fn a_command_is_not_offered_but_an_action_carrying_one_is() {
+    fn neither_spelling_of_a_command_is_offered_but_an_action_carrying_one_is() {
         let result = json!([
             { "title": "Run test", "command": "rust-analyzer.runSingle" },
+            { "title": "Run test", "command": { "command": "rust-analyzer.run" } },
             {
                 "title": "Import `HashMap`",
                 "edit": wire_edit("file:///w/a.rs"),
@@ -504,6 +516,19 @@ mod tests {
             offered_from(&result).into_iter().map(|offered| offered.title).collect();
 
         assert_eq!(titles, ["Import `HashMap`"]);
+    }
+
+    /// A command to run once resolved is still a command, but the server saying there is
+    /// something to resolve is worth taking it at its word for.
+    #[test]
+    fn an_action_with_a_command_and_something_to_resolve_is_still_offered() {
+        let result = json!([{
+            "title": "Extract into function",
+            "command": { "command": "rust-analyzer.rename" },
+            "data": { "id": "extract_function:0" },
+        }]);
+
+        assert_eq!(offered_from(&result).len(), 1);
     }
 
     /// The server explaining why an action cannot be taken here is the server saying no.

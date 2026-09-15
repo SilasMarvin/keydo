@@ -11,7 +11,6 @@ use tokio::io::AsyncWrite;
 use tokio::io::AsyncWriteExt;
 use tokio::io::BufReader;
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
 
 use crate::jsonrpc::Message;
 
@@ -28,9 +27,6 @@ pub enum TransportError {
 
     #[snafu(display("Header line is not valid UTF-8: {source}"))]
     HeaderEncoding { source: std::string::FromUtf8Error },
-
-    #[snafu(display("Message header had no Content-Length"))]
-    MissingContentLength,
 
     #[snafu(display("Content-Length {value:?} is not a length"))]
     MalformedContentLength { value: String },
@@ -101,8 +97,7 @@ where
     R: AsyncRead + Unpin,
 {
     let mut content_length = None;
-    let mut saw_header = false;
-    loop {
+    let length = loop {
         // Headers are ASCII and `\r\n` terminated, but a server that dies mid-header would
         // hand us a partial line, so read bytes and validate rather than assuming UTF-8.
         let mut line = Vec::new();
@@ -117,16 +112,15 @@ where
             String::from_utf8(line).map_err(|source| TransportError::HeaderEncoding { source })?;
         let line = line.trim_end_matches(['\r', '\n']);
         if line.is_empty() {
-            // A blank line ends the headers — unless none have been seen, in which case it is
-            // stray output before the message (a wrapper script echoing a newline) and the
-            // headers have not started. A header block that omits `Content-Length` still has
-            // to be an error rather than a wait for one that never comes.
-            if !saw_header {
-                continue;
+            match content_length {
+                Some(length) => break length,
+                // A blank line with no length before it ends a header block that was never a
+                // message: a wrapper script echoing a newline, or one printing a line of its
+                // own first. Nothing of a real message has been consumed, so the headers
+                // start again on the next line rather than the session ending here.
+                None => continue,
             }
-            break;
         }
-        saw_header = true;
         let Some((name, value)) = line.split_once(':') else {
             // The spec defines only Content-Length and Content-Type; anything unrecognised
             // is ignored rather than fatal.
@@ -142,9 +136,8 @@ where
             }
             content_length = Some(length);
         }
-    }
+    };
 
-    let length = content_length.ok_or(TransportError::MissingContentLength)?;
     let mut body = vec![0; length];
     reader.read_exact(&mut body).await.map_err(|source| TransportError::Read { source })?;
     // The framing already said where this message ends, so one the client cannot make sense of
@@ -170,7 +163,7 @@ where
 
 /// Drains a server's stderr into the log. Servers use it for their own diagnostics, and a
 /// full pipe would block them.
-pub fn drain_stderr<R>(name: String, stderr: R) -> JoinHandle<()>
+pub fn drain_stderr<R>(name: String, stderr: R)
 where
     R: AsyncRead + Unpin + Send + 'static,
 {
@@ -179,7 +172,7 @@ where
         while let Ok(Some(line)) = lines.next_line().await {
             tracing::debug!(server = %name, "{line}");
         }
-    })
+    });
 }
 
 #[cfg(test)]
@@ -261,10 +254,34 @@ mod tests {
         assert_eq!(method, "late");
     }
 
+    /// A wrapper that prints a line of its own — a debugger port, a version banner — ends a
+    /// header block that never named a length. The message after it is still a message, and
+    /// nothing of it has been consumed, so the session carries on.
     #[tokio::test]
-    async fn a_header_without_content_length_is_rejected() {
-        let bytes = b"Content-Type: application/json\r\n\r\n{}".to_vec();
-        assert!(matches!(decode(&bytes).await, Err(TransportError::MissingContentLength)));
+    async fn a_stray_non_blank_line_before_the_headers_does_not_end_the_session() {
+        let mut bytes = b"Debugger listening on ws://127.0.0.1:9229/abc\r\n\r\n".to_vec();
+        bytes.extend(framed(r#"{"jsonrpc":"2.0","method":"late","params":{}}"#));
+
+        let Ok(Some(Message::Notification { method, .. })) = decode(&bytes).await else {
+            panic!("expected the message after the noise");
+        };
+        assert_eq!(method, "late");
+    }
+
+    /// A server that dies mid-header leaves a line with no terminator behind it. That is the
+    /// end of the stream, not a message and not an error.
+    #[tokio::test]
+    async fn a_header_line_unterminated_at_eof_ends_the_stream() {
+        assert!(decode(b"Content-Length: 12").await.expect("read").is_none());
+    }
+
+    /// The limit is a ceiling on what is accepted, not the first size refused.
+    #[tokio::test]
+    async fn a_content_length_at_the_limit_is_accepted() {
+        let bytes = format!("Content-Length: {MAX_CONTENT_LENGTH}\r\n\r\n").into_bytes();
+
+        // The body never arrives, so this fails on reading it rather than on its header.
+        assert!(matches!(decode(&bytes).await, Err(TransportError::Read { .. })));
     }
 
     #[tokio::test]

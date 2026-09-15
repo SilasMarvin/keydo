@@ -15,12 +15,13 @@ pub fn from_path(path: &std::path::Path) -> String {
     if !text.starts_with('/') {
         uri.push('/');
     }
-    for byte in text.as_bytes() {
+    for (index, byte) in text.as_bytes().iter().enumerate() {
         match byte {
-            // A drive letter's colon is left alone: servers echo `file:///C:/...` back, and a
-            // percent-encoded one would not match what they send.
             b'/' | b'-' | b'.' | b'_' | b'~' => uri.push(*byte as char),
-            b':' if is_drive_colon(&text, byte) => uri.push(':'),
+            // A drive letter's colon is left alone: servers echo `file:///C:/...` back, and a
+            // percent-encoded one would not match what they send. Only the second byte of the
+            // whole path can be one.
+            b':' if index == 1 && starts_with_drive(&text) => uri.push(':'),
             b'\\' => uri.push('/'),
             b if b.is_ascii_alphanumeric() => uri.push(*b as char),
             other => uri.push_str(&format!("%{other:02X}")),
@@ -35,15 +36,6 @@ fn starts_with_drive(text: &str) -> bool {
     chars.next().is_some_and(|c| c.is_ascii_alphabetic())
         && chars.next() == Some(':')
         && matches!(chars.next(), Some('/') | Some('\\') | None)
-}
-
-/// Whether this is the colon of a leading `C:` drive letter rather than one in a file name.
-fn is_drive_colon(text: &str, byte: &u8) -> bool {
-    let mut chars = text.chars();
-    let Some(first) = chars.next() else { return false };
-    let Some(second) = chars.next() else { return false };
-    // Only the second byte of the whole path can be a drive colon.
-    std::ptr::eq(byte, &text.as_bytes()[1]) && first.is_ascii_alphabetic() && second == ':'
 }
 
 /// The path a `file://` URI names, or `None` for any other scheme — a server can report

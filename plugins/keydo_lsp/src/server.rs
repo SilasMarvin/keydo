@@ -8,8 +8,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::AtomicI64;
-use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::notification::Notification;
@@ -24,7 +23,6 @@ use tokio::sync::mpsc;
 use crate::capabilities::Capabilities;
 use crate::capabilities::LearnedCapabilities;
 use crate::capabilities::ServerCapabilities;
-use crate::capabilities::Sync;
 use crate::config::ServerConfig;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::DiagnosticsStale;
@@ -34,6 +32,7 @@ use crate::diagnostic::StaleDiagnostics;
 use crate::jsonrpc::Message;
 use crate::jsonrpc::RequestId;
 use crate::progress::ProgressParams;
+use crate::progress::ProgressToken;
 use crate::progress::WorkDone;
 use crate::status::Activity;
 use crate::status::ServerKey as StatusKey;
@@ -173,7 +172,7 @@ pub struct Servers {
     running: HashMap<ServerKey, mpsc::UnboundedSender<Outbound>>,
     /// Request ids, unique across every connection. They need only be unique per connection;
     /// one counter is simpler and makes an id unambiguous in a log.
-    next_id: AtomicI64,
+    next_id: i64,
 }
 
 impl Servers {
@@ -233,6 +232,7 @@ impl Servers {
             shutting_down: false,
             reports_status: false,
             quiescent: false,
+            progress: Vec::new(),
             documents: HashMap::new(),
             initialization_options: config.initialization_options(),
         };
@@ -258,11 +258,21 @@ impl Servers {
             // Same reason as `set_state`: the statusline and the panel read that map, and
             // only a message reaching the main loop redraws them.
             dispatch.dispatch_event::<ServerStatusChanged>(());
-            // The server closed its output: it exited, or crashed. `child` is held across
-            // the session so `kill_on_drop` cannot fire while the connection is live.
-            match child.try_wait() {
-                Ok(Some(status)) => tracing::warn!(server = %name_for_log, "exited: {status}"),
-                _ => tracing::warn!(server = %name_for_log, "connection closed"),
+            // `child` is held across the session so `kill_on_drop` cannot fire while the
+            // connection is live. One we asked to wind down has only had `exit` queued at this
+            // point: dropping the handle now would kill it before the writer task ever ran, so
+            // the wait is what lets the protocol's wind-down actually happen.
+            let exited = if ended == Ended::AsAsked {
+                tokio::time::timeout(WIND_DOWN, child.wait()).await.ok().and_then(Result::ok)
+            } else {
+                // The server closed its output: it exited, or crashed. Non-blocking, because
+                // nothing is on its way out and a crashed server may still have children
+                // holding the pipe.
+                child.try_wait().ok().flatten()
+            };
+            match exited {
+                Some(status) => tracing::warn!(server = %name_for_log, "exited: {status}"),
+                None => tracing::warn!(server = %name_for_log, "connection closed"),
             }
         });
 
@@ -288,9 +298,9 @@ impl Servers {
         params: Value,
         reply: OnAnswer,
     ) -> Option<i64> {
-        // Starts past `INITIALIZE_ID`, which each session allocates for itself.
         // Past the ids each session reserves for the handshake and the wind-down.
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + SHUTDOWN_ID + 1;
+        let id = self.next_id + SHUTDOWN_ID + 1;
+        self.next_id += 1;
         self.send(name, root, Outbound::Request { id, method, params, reply }).then_some(id)
     }
 
@@ -353,8 +363,11 @@ struct Session {
     dispatch: DispatchBus,
     /// The handshake is answered; notices can go out instead of waiting.
     handshaken: bool,
-    /// What arrived before the handshake. A server may reject anything sent before
-    /// `initialized`, and the editor opens the buffer that started it well before then.
+    /// Requests that arrived before the handshake. A server may reject anything sent before
+    /// `initialized`, and the editor asks its first question well before then. Notices are not
+    /// here: `documents` already holds what each one says, and the handshake announces from
+    /// that, so a server that never answers `initialize` cannot accumulate a copy of every
+    /// keystroke.
     queued: Vec<Outbound>,
     /// Requests sent and not yet answered, by id. Every one of these is called exactly once:
     /// with the server's answer, or with a failure when the session ends.
@@ -373,6 +386,11 @@ struct Session {
     /// `experimental/serverStatus` ever set this, and it is what tells a progress stream that
     /// ends afterwards — a check, a reload — apart from the ones that run while loading.
     quiescent: bool,
+    /// The `$/progress` streams in flight, oldest first. Keyed by the token the server gave
+    /// each one, because several run at once — gopls sets up the workspace while it loads
+    /// packages — and folding them into one state makes the first `end` look like the end of
+    /// all of them.
+    progress: Vec<(ProgressToken, Activity)>,
     /// What each open document currently holds, as last sent. Kept so the documents can be
     /// announced again once the server is finally able to analyse them.
     documents: HashMap<String, OpenDocument>,
@@ -391,6 +409,11 @@ struct OpenDocument {
 
 const INITIALIZE_ID: i64 = 1;
 const SHUTDOWN_ID: i64 = 2;
+
+/// How long a server that was asked to wind down gets to exit before its process handle drops
+/// and kills it. Enough for a server with caches to flush them, short enough that one which
+/// ignores `exit` does not sit around: nothing waits on this but the session's own task.
+const WIND_DOWN: Duration = Duration::from_secs(2);
 
 /// Which side of the session had something for us.
 enum Event {
@@ -453,17 +476,25 @@ impl Session {
 
     /// Sends something, or holds it until the handshake comes back.
     fn send(&mut self, outbound: Outbound) {
-        if let Outbound::Notice(notice) = &outbound {
-            if !self.wants(notice) {
-                return;
+        match outbound {
+            // Winding down is never held: a buffer closed in the second before `initialize`
+            // comes back still asked for a wind-down, and queuing it means the session instead
+            // ends as a surprise the user is shown an error about.
+            Outbound::Shutdown => self.write(Outbound::Shutdown),
+            Outbound::Notice(notice) => {
+                if !self.wants(&notice) {
+                    return;
+                }
+                self.remember(&notice);
+                // Before the handshake `remember` is the whole of it: the documents are
+                // announced from what it recorded, at whatever they hold by then.
+                if self.handshaken {
+                    self.write(Outbound::Notice(notice));
+                }
             }
-            self.remember(notice);
+            outbound if self.handshaken => self.write(outbound),
+            outbound => self.queued.push(outbound),
         }
-        if !self.handshaken {
-            self.queued.push(outbound);
-            return;
-        }
-        self.write(outbound);
     }
 
     /// Puts one thing on the wire, registering a request so its answer can be matched back.
@@ -485,18 +516,13 @@ impl Session {
             Outbound::Cancel { id } => {
                 // Nothing is expecting this answer any more, so stop matching it — the server
                 // may already have sent one, and may answer the cancellation with an error.
-                self.answer(id, Err(RequestFailed::Cancelled));
+                if let Some((_, reply)) = self.pending.remove(&id) {
+                    reply(Err(RequestFailed::Cancelled));
+                }
                 Message::notification("$/cancelRequest", json!({ "id": id }))
             }
         };
         let _ = self.outgoing.send(message);
-    }
-
-    /// Calls a pending request's reply, once.
-    fn answer(&mut self, id: i64, answer: Answer) {
-        if let Some((_, reply)) = self.pending.remove(&id) {
-            reply(answer);
-        }
     }
 
     /// Fails everything still waiting. The connection is gone, and a reply that never runs is
@@ -504,6 +530,17 @@ impl Session {
     fn abandon_pending(&mut self) {
         for (_, (method, reply)) in std::mem::take(&mut self.pending) {
             reply(Err(RequestFailed::Disconnected { method }));
+        }
+        // A request that never went out is owed the same answer: held back for a handshake
+        // that never came, or still on its way in when the server closed its output.
+        let mut unsent = std::mem::take(&mut self.queued);
+        while let Ok(outbound) = self.outgoing_queue.try_recv() {
+            unsent.push(outbound);
+        }
+        for outbound in unsent {
+            if let Outbound::Request { method, reply, .. } = outbound {
+                reply(Err(RequestFailed::Disconnected { method }));
+            }
         }
     }
 
@@ -517,7 +554,7 @@ impl Session {
     fn wants(&self, notice: &Notice) -> bool {
         match notice {
             Notice::DidSave { .. } => true,
-            _ => self.capabilities.sync != Sync::None,
+            _ => self.capabilities.wants_changes,
         }
     }
 
@@ -555,7 +592,7 @@ impl Session {
     /// prompts another one, so the error stays invisible until the next keystroke. Handing
     /// the documents back — closed, then opened at their current text — is the plain way to
     /// say "these are open, and this is what they say" to a server that can finally answer.
-    fn reannounce_documents(&mut self) {
+    fn reannounce_documents(&self) {
         if self.documents.is_empty() {
             return;
         }
@@ -564,17 +601,20 @@ impl Session {
             "re-announcing {} document(s) now the server is ready",
             self.documents.len()
         );
-        for (uri, document) in self.documents.clone() {
+        for (uri, document) in &self.documents {
             let _ = self.outgoing.send(Notice::DidClose { uri: uri.clone() }.into_message());
-            let _ = self.outgoing.send(
-                Notice::DidOpen {
-                    uri,
-                    language_id: document.language_id,
-                    version: document.version,
-                    text: document.text,
-                }
-                .into_message(),
-            );
+            let _ = self.outgoing.send(did_open(uri, document));
+        }
+    }
+
+    /// Tells the server about every document the editor opened before the handshake came back.
+    ///
+    /// Those notices were folded into `documents` rather than queued, so this is what puts them
+    /// on the wire: one `didOpen` each, at the text the document ended up holding, however many
+    /// keystrokes went into it while the server was starting.
+    fn announce_documents(&self) {
+        for (uri, document) in &self.documents {
+            let _ = self.outgoing.send(did_open(uri, document));
         }
     }
 
@@ -598,6 +638,7 @@ impl Session {
                         self.set_state(State::Loading { activity: None });
                         let _ = self.outgoing.send(Message::notification("initialized", json!({})));
                         self.handshaken = true;
+                        self.announce_documents();
                         for outbound in std::mem::take(&mut self.queued) {
                             self.write(outbound);
                         }
@@ -661,16 +702,15 @@ impl Session {
                 return std::ops::ControlFlow::Break(());
             }
             Message::Response { id: RequestId::Number(id), result } => {
-                if self.pending.contains_key(&id) {
-                    let answer = result.map_err(|error| RequestFailed::Server {
-                        method: self.pending.get(&id).map(|(method, _)| *method).unwrap_or("?"),
-                        code: error.code,
-                        message: error.message,
-                    });
-                    self.answer(id, answer);
-                } else {
+                let Some((method, reply)) = self.pending.remove(&id) else {
                     tracing::debug!(server = %self.name, "response to unknown request {id}");
-                }
+                    return std::ops::ControlFlow::Continue(());
+                };
+                reply(result.map_err(|error| RequestFailed::Server {
+                    method,
+                    code: error.code,
+                    message: error.message,
+                }));
             }
             Message::Response { id, .. } => {
                 tracing::debug!(server = %self.name, "response to unknown request {id}");
@@ -730,7 +770,11 @@ impl Session {
     }
 
     /// Fold one progress report into the server's state.
-    fn progress(&self, params: Value) {
+    ///
+    /// Each stream is tracked under its own token. Several run at once — gopls sets up the
+    /// workspace while it loads packages — and the one still running is what the panel shows,
+    /// so the first `end` does not read as the end of all of them.
+    fn progress(&mut self, params: Value) {
         let params: ProgressParams = match serde_json::from_value(params) {
             Ok(params) => params,
             Err(source) => {
@@ -741,37 +785,43 @@ impl Session {
         let Some(work) = params.work_done() else {
             return;
         };
-        let state = match work {
-            WorkDone::Begin { title, percentage, .. } => {
-                State::Loading { activity: Some(Activity { title, percentage }) }
-            }
-            WorkDone::Report { percentage, .. } => {
-                // A report names no title; keep the one `begin` set.
-                match status().state_of(&self.status_key()) {
-                    Some(State::Loading { activity: Some(activity) }) => State::Loading {
-                        activity: Some(Activity { title: activity.title, percentage }),
-                    },
-                    _ => return,
+        let live = self.progress.iter().position(|(token, _)| *token == params.token);
+        match work {
+            WorkDone::Begin { title, percentage } => {
+                let activity = Activity { title, percentage };
+                match live {
+                    Some(index) => self.progress[index].1 = activity,
+                    None => self.progress.push((params.token, activity)),
                 }
             }
-            // A stream ending is the end of loading only for a server with no better way to
-            // say so. rust-analyzer runs several while it starts, and finishing the first
-            // would read as ready a minute early — so it is left loading until its own
-            // quiescence signal arrives.
+            // A report names no title; keep the one its own `begin` set.
+            WorkDone::Report { percentage } => match live {
+                Some(index) => self.progress[index].1.percentage = percentage,
+                None => return,
+            },
+            WorkDone::End {} => match live {
+                Some(index) => {
+                    self.progress.remove(index);
+                }
+                None => return,
+            },
+        }
+        let state = match self.progress.last() {
+            Some((_, activity)) => State::Loading { activity: Some(activity.clone()) },
+            // Every stream has ended, which is the end of loading only for a server with no
+            // better way to say so. rust-analyzer runs several while it starts and more when
+            // it reloads, so it is left loading until its own quiescence signal arrives.
             //
-            // Once that has arrived, the opposite holds: a stream now is a check or a reload
+            // Once that has arrived the opposite holds: a stream now is a check or a reload
             // running on an already-ready server, and nothing further is coming to rescue it,
             // because quiescence did not change. Parking it in `Loading` there is what leaves
             // the panel up for good after a save.
-            WorkDone::End { .. } if self.reports_status && !self.quiescent => {
-                State::Loading { activity: None }
-            }
-            WorkDone::End { .. } => State::Ready,
+            None if self.reports_status && !self.quiescent => State::Loading { activity: None },
+            None => State::Ready,
         };
         // rust-analyzer reports once per proc-macro it loads, most of which land on the same
         // percentage. Each dispatch costs a full redraw, so only spend one on a real change.
-        let key = self.status_key();
-        if status().state_of(&key).as_ref() == Some(&state) {
+        if status().state_of(&self.status_key()).as_ref() == Some(&state) {
             return;
         }
         self.set_state(state);
@@ -813,12 +863,9 @@ impl Session {
         }
     }
 
-    /// The progress stream currently in flight, if the server is loading.
+    /// The progress stream started most recently and not yet ended.
     fn current_activity(&self) -> Option<Activity> {
-        match status().state_of(&self.status_key()) {
-            Some(State::Loading { activity }) => activity,
-            _ => None,
-        }
+        self.progress.last().map(|(_, activity)| activity.clone())
     }
 
     fn initialize_request(&self) -> Message {
@@ -918,6 +965,17 @@ impl Session {
     }
 }
 
+/// The `didOpen` telling a server what one document holds.
+fn did_open(uri: &str, document: &OpenDocument) -> Message {
+    Notice::DidOpen {
+        uri: uri.to_string(),
+        language_id: document.language_id.clone(),
+        version: document.version,
+        text: document.text.clone(),
+    }
+    .into_message()
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -981,6 +1039,15 @@ mod tests {
     /// A session started with server settings, the way a `[language-server.x.config]` table
     /// reaches one.
     fn harness_configured(name: &str, root: &str, options: Option<Value>) -> Harness {
+        let (session, harness) = session_for(name, root, options);
+        tokio::spawn(session.run());
+        harness
+    }
+
+    /// A session and the ends a fake server holds, with nothing driving it. A test that wants
+    /// to step through message by message keeps the session and calls into it directly,
+    /// instead of racing two channels a spawned `run` reads in whichever order they arrive.
+    fn session_for(name: &str, root: &str, options: Option<Value>) -> (Session, Harness) {
         let (outgoing, from_session) = mpsc::unbounded_channel();
         let (to_session, incoming) = mpsc::unbounded_channel();
         let (notices_tx, notices) = mpsc::unbounded_channel();
@@ -990,28 +1057,25 @@ mod tests {
         let dispatch = DispatchBus::new(events.clone());
 
         let key = StatusKey { name: name.to_string(), root: PathBuf::from(root) };
-        tokio::spawn(
-            Session {
-                name: name.to_string(),
-                root: PathBuf::from(root),
-                outgoing,
-                incoming,
-                outgoing_queue: notices,
-                dispatch,
-                handshaken: false,
-                queued: Vec::new(),
-                pending: HashMap::new(),
-                capabilities: Capabilities::default(),
-                shutting_down: false,
-                reports_status: false,
-                quiescent: false,
-                documents: HashMap::new(),
-                initialization_options: options,
-            }
-            .run(),
-        );
-
-        Harness { outbound: notices_tx, to_session, from_session, events, key }
+        let session = Session {
+            name: name.to_string(),
+            root: PathBuf::from(root),
+            outgoing,
+            incoming,
+            outgoing_queue: notices,
+            dispatch,
+            handshaken: false,
+            queued: Vec::new(),
+            pending: HashMap::new(),
+            capabilities: Capabilities::default(),
+            shutting_down: false,
+            reports_status: false,
+            quiescent: false,
+            progress: Vec::new(),
+            documents: HashMap::new(),
+            initialization_options: options,
+        };
+        (session, Harness { outbound: notices_tx, to_session, from_session, events, key })
     }
 
     /// Waits for the session to reach `predicate`, so a test never races the task.
@@ -1134,48 +1198,66 @@ mod tests {
         );
     }
 
+    /// The editor does not wait on a server, so a document can be opened and typed into
+    /// before one has finished starting. Replaying every notice would mean a copy of the
+    /// document per keystroke, held for a server that may never answer; what the server needs
+    /// is the document as it stands, once.
     #[tokio::test]
-    async fn notices_wait_for_the_handshake_then_flush_in_order() {
-        let mut harness = harness();
-        let _initialize = next(&mut harness).await;
+    async fn notices_before_the_handshake_arrive_once_at_their_latest_text() {
+        let (mut session, mut harness) = session_for("early-test", "/early", None);
 
-        // Both arrive before the server has answered: the editor does not wait on us.
-        harness
-            .outbound
-            .send(Outbound::Notice(Notice::DidOpen {
-                uri: "file:///work/a.rs".into(),
-                language_id: "rust".into(),
-                version: 1,
-                text: "fn a() {}".into(),
-            }))
-            .expect("session alive");
-        harness
-            .outbound
-            .send(Outbound::Notice(Notice::DidChange {
-                uri: "file:///work/a.rs".into(),
-                version: 2,
-                text: "fn ab() {}".into(),
-            }))
-            .expect("session alive");
+        session.send(Outbound::Notice(Notice::DidOpen {
+            uri: "file:///early/a.rs".into(),
+            language_id: "rust".into(),
+            version: 1,
+            text: "fn a() {}".into(),
+        }));
+        session.send(Outbound::Notice(Notice::DidChange {
+            uri: "file:///early/a.rs".into(),
+            version: 2,
+            text: "fn ab() {}".into(),
+        }));
+        assert!(harness.from_session.try_recv().is_err(), "nothing precedes the handshake");
 
-        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+        let _ = session.handle(ok_response(INITIALIZE_ID));
 
-        let Message::Notification { method, .. } = next(&mut harness).await else {
+        let Some(Message::Notification { method, .. }) = harness.from_session.recv().await else {
             panic!("initialized is a notification");
         };
         assert_eq!(method, "initialized", "nothing may precede the initialized notification");
 
-        let Message::Notification { method, params } = next(&mut harness).await else {
+        let Some(Message::Notification { method, params }) = harness.from_session.recv().await
+        else {
             panic!("didOpen is a notification");
         };
         assert_eq!(method, "textDocument/didOpen");
-        assert_eq!(params["textDocument"]["version"], 1);
+        assert_eq!(params["textDocument"]["version"], 2, "the text it ended up holding");
+        assert_eq!(params["textDocument"]["text"], "fn ab() {}");
+        assert!(harness.from_session.try_recv().is_err(), "announced once, and that is all");
+    }
 
-        let Message::Notification { method, params } = next(&mut harness).await else {
-            panic!("didChange is a notification");
+    /// A document closed before the handshake came back is not open, and announcing it would
+    /// leave the server holding a buffer the editor does not have.
+    #[tokio::test]
+    async fn a_document_closed_before_the_handshake_is_never_announced() {
+        let (mut session, mut harness) = session_for("closed-early-test", "/closed-early", None);
+
+        session.send(Outbound::Notice(Notice::DidOpen {
+            uri: "file:///closed-early/a.rs".into(),
+            language_id: "rust".into(),
+            version: 1,
+            text: "fn a() {}".into(),
+        }));
+        session
+            .send(Outbound::Notice(Notice::DidClose { uri: "file:///closed-early/a.rs".into() }));
+
+        let _ = session.handle(ok_response(INITIALIZE_ID));
+
+        let Some(Message::Notification { method, .. }) = harness.from_session.recv().await else {
+            panic!("initialized is a notification");
         };
-        assert_eq!(method, "textDocument/didChange");
-        assert_eq!(params["textDocument"]["version"], 2, "queued notices keep their order");
+        assert_eq!(method, "initialized");
+        assert!(harness.from_session.try_recv().is_err(), "nothing was announced");
     }
 
     #[tokio::test]
@@ -1598,6 +1680,82 @@ mod tests {
             panic!("expected a notification");
         };
         assert_eq!(method, "exit");
+    }
+
+    /// Closing the last buffer for a server in the second before it answers `initialize` is
+    /// still a wind-down the user asked for. Holding it until the handshake means the session
+    /// instead ends as a surprise, and they are shown an error about it.
+    #[tokio::test]
+    async fn a_shutdown_before_the_handshake_still_goes_out() {
+        let mut harness = harness_named("early-shutdown-test", "/early-shutdown");
+        let _initialize = next(&mut harness).await;
+
+        harness.outbound.send(Outbound::Shutdown).expect("session alive");
+
+        let Message::Request { id, method, .. } = next(&mut harness).await else {
+            panic!("shutdown is a request");
+        };
+        assert_eq!(method, "shutdown");
+        harness
+            .to_session
+            .send(Message::Response { id, result: Ok(Value::Null) })
+            .expect("session alive");
+
+        let Message::Notification { method, .. } = next(&mut harness).await else {
+            panic!("exit is a notification");
+        };
+        assert_eq!(method, "exit");
+    }
+
+    /// A request that never left because the handshake never came back is still a caller
+    /// waiting on an answer.
+    #[tokio::test]
+    async fn a_request_still_waiting_for_the_handshake_is_failed_when_the_session_ends() {
+        let mut harness = harness_named("unsent-test", "/unsent");
+        let _initialize = next(&mut harness).await;
+
+        let landed = ask(&harness, 21, "textDocument/hover");
+        drop(harness);
+
+        let Err(RequestFailed::Disconnected { method }) = settled(&landed).await else {
+            panic!("expected a disconnect");
+        };
+        assert_eq!(method, "textDocument/hover");
+    }
+
+    /// Servers run several progress streams at once — gopls sets up the workspace while it
+    /// loads packages. Folding them into one state makes the first `end` look like the end of
+    /// loading, and the panel vanishes with work still running.
+    #[tokio::test]
+    async fn one_of_two_progress_streams_ending_leaves_the_other_showing() {
+        let mut harness = harness_named("streams-test", "/streams");
+        let _initialize = next(&mut harness).await;
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+        let _initialized = next(&mut harness).await;
+
+        let progress = |token: &str, value: serde_json::Value| {
+            Message::notification("$/progress", json!({ "token": token, "value": value }))
+        };
+        for message in [
+            progress("a", json!({ "kind": "begin", "title": "Setting up workspace" })),
+            progress("b", json!({ "kind": "begin", "title": "Loading packages" })),
+            progress("a", json!({ "kind": "end" })),
+            // Answered in order on the same channel, so its response means every progress
+            // notification before it has been folded in — no polling, no race.
+            Message::request(31, "window/workDoneProgress/create", json!({})),
+        ] {
+            harness.to_session.send(message).expect("session alive");
+        }
+        let _granted = next(&mut harness).await;
+
+        assert_eq!(
+            status().state_of(&harness.key),
+            Some(loading("Loading packages", None)),
+            "the stream still running is what the panel shows"
+        );
+
+        harness.to_session.send(progress("b", json!({ "kind": "end" }))).expect("session alive");
+        assert_eq!(await_state(&harness.key, |state| *state == State::Ready).await, State::Ready);
     }
 
     #[tokio::test]

@@ -8,53 +8,35 @@
 use std::path::PathBuf;
 
 use keydo_core::event::KeydoEvent;
-use serde::Deserialize;
 use serde_json::Value;
 
-/// How the server wants document changes sent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Sync {
-    /// The server does not want to be told about changes at all.
-    None,
-    /// Whole document on every change.
-    #[default]
-    Full,
-    /// Only what changed. We do not send this yet; a server asking for it gets full text,
-    /// which is always a legal `contentChanges` entry.
-    Incremental,
-}
-
-impl Sync {
-    fn from_wire(value: Option<&Value>) -> Self {
-        // `textDocumentSync` is either the kind directly or an object with a `change` field.
-        let kind = match value {
-            Some(Value::Number(kind)) => kind.as_i64(),
-            Some(Value::Object(options)) => options.get("change").and_then(Value::as_i64),
-            _ => None,
-        };
-        match kind {
-            Some(0) => Self::None,
-            Some(2) => Self::Incremental,
-            // 1 is full, and anything unrecognised is treated as full: sending a document the
-            // server did not want is wasteful, but never telling it is a correctness bug.
-            _ => Self::Full,
-        }
-    }
+/// Whether the server wants to be told about document changes.
+///
+/// `textDocumentSync` is either the kind directly or an object with a `change` field, and kind
+/// `0` is the one refusal. Every other kind — including one this client does not recognise —
+/// reads as yes: sending a document the server did not want is wasteful, but never telling it
+/// is a correctness bug. A server asking for incremental changes gets full text, which is
+/// always a legal `contentChanges` entry.
+fn wants_changes(value: Option<&Value>) -> bool {
+    let kind = match value {
+        Some(Value::Number(kind)) => kind.as_i64(),
+        Some(Value::Object(options)) => options.get("change").and_then(Value::as_i64),
+        _ => None,
+    };
+    kind != Some(0)
 }
 
 /// The subset of `ServerCapabilities` this client acts on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capabilities {
-    pub sync: Sync,
+    /// The server takes `textDocument/did*` notifications.
+    pub wants_changes: bool,
     pub hover: bool,
     pub definition: bool,
     pub references: bool,
     pub document_formatting: bool,
     pub rename: bool,
     pub code_action: bool,
-    pub completion: bool,
-    pub inlay_hint: bool,
-    pub signature_help: bool,
     /// Lists what is in one file.
     pub document_symbol: bool,
     /// Searches the whole project for a symbol by name.
@@ -74,16 +56,13 @@ impl Default for Capabilities {
     /// accepts documents, and offers no features.
     fn default() -> Self {
         Self {
-            sync: Sync::Full,
+            wants_changes: true,
             hover: false,
             definition: false,
             references: false,
             document_formatting: false,
             rename: false,
             code_action: false,
-            completion: false,
-            inlay_hint: false,
-            signature_help: false,
             document_symbol: false,
             workspace_symbol: false,
             pull_diagnostics: false,
@@ -104,16 +83,13 @@ impl Capabilities {
             return Self::default();
         };
         Self {
-            sync: Sync::from_wire(capabilities.get("textDocumentSync")),
+            wants_changes: wants_changes(capabilities.get("textDocumentSync")),
             hover: offered(capabilities, "hoverProvider"),
             definition: offered(capabilities, "definitionProvider"),
             references: offered(capabilities, "referencesProvider"),
             document_formatting: offered(capabilities, "documentFormattingProvider"),
             rename: offered(capabilities, "renameProvider"),
             code_action: offered(capabilities, "codeActionProvider"),
-            completion: offered(capabilities, "completionProvider"),
-            inlay_hint: offered(capabilities, "inlayHintProvider"),
-            signature_help: offered(capabilities, "signatureHelpProvider"),
             document_symbol: offered(capabilities, "documentSymbolProvider"),
             workspace_symbol: offered(capabilities, "workspaceSymbolProvider"),
             pull_diagnostics: offered(capabilities, "diagnosticProvider"),
@@ -129,7 +105,7 @@ impl Capabilities {
 }
 
 /// Named so a failure reads as the feature that was refused rather than a bare `false`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Feature {
     Hover,
     Definition,
@@ -137,9 +113,6 @@ pub enum Feature {
     Formatting,
     Rename,
     CodeAction,
-    Completion,
-    InlayHint,
-    SignatureHelp,
     DocumentSymbol,
     WorkspaceSymbol,
 }
@@ -153,9 +126,6 @@ impl Feature {
             Self::Formatting => capabilities.document_formatting,
             Self::Rename => capabilities.rename,
             Self::CodeAction => capabilities.code_action,
-            Self::Completion => capabilities.completion,
-            Self::InlayHint => capabilities.inlay_hint,
-            Self::SignatureHelp => capabilities.signature_help,
             Self::DocumentSymbol => capabilities.document_symbol,
             Self::WorkspaceSymbol => capabilities.workspace_symbol,
         }
@@ -169,9 +139,6 @@ impl Feature {
             Self::Formatting => "formatting",
             Self::Rename => "rename",
             Self::CodeAction => "code actions",
-            Self::Completion => "completion",
-            Self::InlayHint => "inlay hints",
-            Self::SignatureHelp => "signature help",
             Self::DocumentSymbol => "document symbols",
             Self::WorkspaceSymbol => "workspace symbols",
         }
@@ -203,7 +170,7 @@ mod tests {
         let capabilities = Capabilities::from_initialize(&json!({}));
 
         assert_eq!(capabilities, Capabilities::default());
-        assert_eq!(capabilities.sync, Sync::Full, "a silent server is still told about changes");
+        assert!(capabilities.wants_changes, "a silent server is still told about changes");
         assert!(!capabilities.hover);
     }
 
@@ -263,37 +230,26 @@ mod tests {
         assert!(!capabilities.definition);
     }
 
+    /// The kind arrives either bare or inside an options object, and not telling a server
+    /// about a change is a correctness bug — so anything but an outright `0` reads as yes.
     #[test]
-    fn the_sync_kind_is_read_from_either_shape() {
-        let bare = Capabilities::from_initialize(&json!({
-            "capabilities": { "textDocumentSync": 2 }
-        }));
-        assert_eq!(bare.sync, Sync::Incremental);
-
-        let nested = Capabilities::from_initialize(&json!({
-            "capabilities": { "textDocumentSync": { "change": 1, "save": true } }
-        }));
-        assert_eq!(nested.sync, Sync::Full);
-    }
-
-    /// Not telling a server about a change is a correctness bug; telling one that did not ask
-    /// is only waste. An unrecognised kind therefore reads as full.
-    #[test]
-    fn an_unknown_sync_kind_is_treated_as_full() {
-        let capabilities = Capabilities::from_initialize(&json!({
-            "capabilities": { "textDocumentSync": 99 }
-        }));
-
-        assert_eq!(capabilities.sync, Sync::Full);
+    fn every_sync_kind_but_a_refusal_means_the_server_is_told_about_changes() {
+        for capabilities in [json!(1), json!(2), json!(99), json!({ "change": 1, "save": true })] {
+            let read = Capabilities::from_initialize(&json!({
+                "capabilities": { "textDocumentSync": capabilities }
+            }));
+            assert!(read.wants_changes, "{capabilities} is not a refusal");
+        }
     }
 
     #[test]
     fn a_server_can_refuse_document_sync_outright() {
-        let capabilities = Capabilities::from_initialize(&json!({
-            "capabilities": { "textDocumentSync": 0 }
-        }));
-
-        assert_eq!(capabilities.sync, Sync::None);
+        for capabilities in [json!(0), json!({ "change": 0 })] {
+            let read = Capabilities::from_initialize(&json!({
+                "capabilities": { "textDocumentSync": capabilities }
+            }));
+            assert!(!read.wants_changes, "{capabilities} is a refusal");
+        }
     }
 
     #[test]

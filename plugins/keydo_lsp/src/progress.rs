@@ -16,26 +16,22 @@ pub enum ProgressToken {
     String(String),
 }
 
+/// A stream's `message` is deliberately not read: rust-analyzer's is a full path to the
+/// proc-macro shared object it is loading, which is both unbounded and useless to a reader.
+/// The title says what is happening and the percentage says how far along.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum WorkDone {
     Begin {
         title: String,
         #[serde(default)]
-        message: Option<String>,
-        #[serde(default)]
         percentage: Option<u32>,
     },
     Report {
         #[serde(default)]
-        message: Option<String>,
-        #[serde(default)]
         percentage: Option<u32>,
     },
-    End {
-        #[serde(default)]
-        message: Option<String>,
-    },
+    End {},
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -69,33 +65,30 @@ mod tests {
         assert_eq!(progress.token, ProgressToken::String("rustAnalyzer/Indexing".into()));
         assert_eq!(
             progress.work_done(),
-            Some(WorkDone::Begin { title: "Indexing".into(), message: None, percentage: Some(0) })
+            Some(WorkDone::Begin { title: "Indexing".into(), percentage: Some(0) })
         );
     }
 
     #[test]
-    fn a_report_updates_message_and_percentage() {
+    fn a_report_updates_the_percentage() {
         let progress = params(serde_json::json!({
             "token": 1,
             "value": { "kind": "report", "message": "3/17 (keydo_core)", "percentage": 17 },
         }));
         assert_eq!(progress.token, ProgressToken::Number(1));
-        assert_eq!(
-            progress.work_done(),
-            Some(WorkDone::Report {
-                message: Some("3/17 (keydo_core)".into()),
-                percentage: Some(17)
-            })
-        );
+        assert_eq!(progress.work_done(), Some(WorkDone::Report { percentage: Some(17) }));
     }
 
+    /// Servers end a stream with and without a closing message, and both are the same end.
     #[test]
-    fn an_end_needs_no_message() {
-        let progress = params(serde_json::json!({
-            "token": "t",
-            "value": { "kind": "end" },
-        }));
-        assert_eq!(progress.work_done(), Some(WorkDone::End { message: None }));
+    fn an_end_reads_whether_or_not_it_carries_a_message() {
+        for value in [
+            serde_json::json!({ "kind": "end" }),
+            serde_json::json!({ "kind": "end", "message": "finished" }),
+        ] {
+            let progress = params(serde_json::json!({ "token": "t", "value": value }));
+            assert_eq!(progress.work_done(), Some(WorkDone::End {}));
+        }
     }
 
     #[test]

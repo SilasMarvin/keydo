@@ -4,7 +4,6 @@
 //! Both read the buffer's `lsp.diagnostics` marks, which is the whole point of storing them
 //! there — the ranges have already followed every edit since the server last published.
 
-use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::tui::widget::document::decoration::DecorationContext;
 use keydo_core::tui::widget::document::decoration::DecorationProvider;
@@ -17,26 +16,21 @@ use crate::diagnostic::Diagnostic;
 use crate::diagnostic::Diagnostics;
 use crate::diagnostic::Severity;
 
-/// Above syntax, below the git overlay's line backgrounds — a squiggle should survive a diff
-/// highlight, and it does, because range and line highlights compose rather than compete.
+/// Above syntax and above the git overlay's line backgrounds (100). Being above them costs
+/// the diff nothing: overlapping styles patch low to high rather than replace, and a squiggle
+/// sets only underline attributes, so the diff's background shows through it.
 const DIAGNOSTIC_PRIORITY: i32 = 200;
 
 pub struct DiagnosticDecorationProvider;
 
 impl DiagnosticDecorationProvider {
-    /// The theme's style for `severity`, or a curl-less fallback for themes without
-    /// `diagnostic.*` keys. A foreground would erase syntax highlighting, so the fallback
-    /// underlines instead of recoloring.
+    /// The theme's style for `severity`, or an underline in the severity's own colour for a
+    /// theme without `diagnostic.*` keys. A foreground would erase syntax highlighting, so the
+    /// fallback underlines instead of recolouring.
     fn style(cx: &DecorationContext, severity: Severity) -> Style {
-        cx.theme.try_get(severity.theme_key()).unwrap_or_else(|| {
-            let color = match severity {
-                Severity::Error => Color::Red,
-                Severity::Warning => Color::Yellow,
-                Severity::Information => Color::Blue,
-                Severity::Hint => Color::Cyan,
-            };
-            Style::new().underline_color(color).underlined()
-        })
+        cx.theme
+            .try_get(severity.theme_key())
+            .unwrap_or_else(|| Style::new().underline_color(severity.color(cx.theme)).underlined())
     }
 }
 
@@ -50,18 +44,21 @@ impl DecorationProvider for DiagnosticDecorationProvider {
             return;
         };
 
-        // The end runs to the end of the last visible line, not to its start. Clamping it to
-        // `line_to_char(last_line)` stops one line short, and since the query is half-open a
-        // diagnostic on the final line of a file with no trailing newline falls outside it —
+        // The end runs past the end of the last visible line, not to its start. Clamping it
+        // to `line_to_char(last_line)` stops one line short, and since the query is half-open
+        // a diagnostic on the final line of a file with no trailing newline falls outside it —
         // leaving a gutter sign with no squiggle and no message to explain it.
         let last_line = cx.text.len_lines().saturating_sub(1);
         let visible = Range {
             start: cx.text.line_to_char(cx.visible_doc_lines.start.min(last_line)),
-            end: line_end(cx.text, cx.visible_doc_lines.end.saturating_sub(1).min(last_line)),
+            end: visible_end(cx.text, cx.visible_doc_lines.end.saturating_sub(1).min(last_line)),
         };
 
         let cursor = cx.selection.primary().cursor(cx.text);
-        let mut at_cursor: Option<(Severity, &Diagnostic)> = None;
+        // Ranked rather than compared by severity alone: marks sharing a start come out of the
+        // tree in an unspecified order, so anything it leaves tied would flip between
+        // publishes. Worst severity, then the narrowest span, then the label.
+        let mut at_cursor: Option<((Severity, usize, String), &Diagnostic)> = None;
 
         for (mark, diagnostic) in tree.overlapping_with(visible) {
             if !mark.is_valid() {
@@ -76,16 +73,20 @@ impl DecorationProvider for DiagnosticDecorationProvider {
 
             // Count the closing edge: the cursor usually sits just past the token it is on.
             if cursor >= span.start && cursor <= span.end {
-                // Worst severity wins the one line there is room for.
-                if at_cursor.is_none_or(|(worst, _)| diagnostic.severity < worst) {
-                    at_cursor = Some((diagnostic.severity, diagnostic));
+                // One line is all there is room for, so the worst of them wins it.
+                let rank = (diagnostic.severity, span.end - span.start, diagnostic.label());
+                if at_cursor.as_ref().is_none_or(|(worst, _)| rank < *worst) {
+                    at_cursor = Some((rank, diagnostic));
                 }
             }
         }
 
-        if let Some((severity, diagnostic)) = at_cursor {
+        if let Some(((severity, ..), diagnostic)) = at_cursor {
             let anchor = cx.text.char_to_line(cursor.min(cx.text.len_chars()));
-            let style = Self::style(cx, severity).underline_color(Color::Reset);
+            // The message is text of its own rather than an annotation on the code, so it
+            // takes the severity as a foreground; the squiggle's underline belongs to the
+            // range it runs under, not here.
+            let style = Style::new().fg(severity.color(cx.theme));
             sink.virtual_lines(
                 anchor,
                 vec![VirtualLine { spans: vec![(diagnostic.label(), style)] }],
@@ -132,9 +133,13 @@ fn displayed_span(text: RopeSlice, range: Range) -> std::ops::Range<usize> {
     point..(point + 1).min(line_end).max(point)
 }
 
-/// The char just past the end of `line`, including its terminator.
-fn line_end(text: RopeSlice, line: usize) -> usize {
-    if line + 1 < text.len_lines() { text.line_to_char(line + 1) } else { text.len_chars() }
+/// Where a mark query covering up to `line` ends.
+///
+/// One past the line's terminator, and one past the end of the document on the last line: the
+/// query is half-open, so an end of exactly `len_chars` would drop a zero-width diagnostic
+/// sitting at the very end — which is where rust-analyzer reports an unclosed brace.
+fn visible_end(text: RopeSlice, line: usize) -> usize {
+    if line + 1 < text.len_lines() { text.line_to_char(line + 1) } else { text.len_chars() + 1 }
 }
 
 fn is_word(c: char) -> bool {
@@ -235,5 +240,18 @@ mod tests {
     #[test]
     fn a_range_past_the_end_is_clamped() {
         assert_eq!(span("abc", 1, 99), 1..3);
+    }
+
+    /// `fn main() {` with no closing brace: rust-analyzer reports the missing one as a point
+    /// at the very end of the document. The mark query is half-open, so a visible range that
+    /// stopped at `len_chars` left it out and the file's only error had no message.
+    #[test]
+    fn the_visible_range_reaches_past_a_point_at_the_end_of_the_document() {
+        let rope = Rope::from_str("fn main() {");
+        let text = rope.slice(..);
+
+        let end = visible_end(text, text.len_lines() - 1);
+
+        assert!(end > text.len_chars(), "a point at {} has to be inside", text.len_chars());
     }
 }

@@ -12,8 +12,10 @@ use std::sync::OnceLock;
 use std::sync::RwLock;
 
 use keydo_core::event::KeydoEvent;
+use keydo_core::mark::Mark;
 use keydo_core::tui::widget::ViewContext;
 
+use crate::diagnostic::Diagnostic;
 use crate::diagnostic::Diagnostics;
 use crate::diagnostic::Severity;
 
@@ -65,7 +67,7 @@ impl State {
 
 /// Identifies a running server the way [`Servers`](crate::server::Servers) does: a name is not
 /// unique when two projects are open at once.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ServerKey {
     pub name: String,
     pub root: PathBuf,
@@ -128,12 +130,8 @@ pub struct Counts {
 }
 
 impl Counts {
-    pub fn total(&self) -> usize {
-        self.errors + self.warnings + self.infos + self.hints
-    }
-
     pub fn is_empty(&self) -> bool {
-        self.total() == 0
+        self.errors + self.warnings + self.infos + self.hints == 0
     }
 }
 
@@ -150,11 +148,21 @@ pub fn counts_for(ctx: &ViewContext<'_>) -> Counts {
         return Counts::default();
     };
 
+    counts_of(tree.iter().filter_map(|mark| Some((mark, tree.payload(mark.id)?))))
+}
+
+/// Adds up the severities of the diagnostics the buffer is actually showing.
+///
+/// An invalid mark is one whose text has been deleted — `Diagnostics` hides those rather than
+/// letting them collapse onto whatever is now adjacent — and the tree still yields them. The
+/// squiggles and the gutter signs both skip them, so counting one here is a statusline
+/// reporting errors nothing on screen can show.
+fn counts_of<'a>(diagnostics: impl Iterator<Item = (Mark, &'a Diagnostic)>) -> Counts {
     let mut counts = Counts::default();
-    for mark in tree.iter() {
-        let Some(diagnostic) = tree.payload(mark.id) else {
+    for (mark, diagnostic) in diagnostics {
+        if !mark.is_valid() {
             continue;
-        };
+        }
         match diagnostic.severity {
             Severity::Error => counts.errors += 1,
             Severity::Warning => counts.warnings += 1,
@@ -167,7 +175,13 @@ pub fn counts_for(ctx: &ViewContext<'_>) -> Counts {
 
 #[cfg(test)]
 mod tests {
+    use keydo_core::buffer::core::Buffer;
+    use keydo_core::mark::MarkFlags;
+    use keydo_stdx::range::Range;
+    use ropey::Rope;
+
     use super::*;
+    use crate::diagnostic::Provider;
 
     fn key(name: &str, root: &str) -> ServerKey {
         ServerKey { name: name.into(), root: PathBuf::from(root) }
@@ -226,10 +240,33 @@ mod tests {
     }
 
     #[test]
-    fn counts_add_up_and_report_emptiness() {
-        let counts = Counts { errors: 2, warnings: 1, infos: 0, hints: 3 };
-        assert_eq!(counts.total(), 6);
-        assert!(!counts.is_empty());
+    fn counts_report_emptiness() {
+        assert!(!Counts { errors: 2, warnings: 1, infos: 0, hints: 3 }.is_empty());
         assert!(Counts::default().is_empty());
+    }
+
+    /// Deleting the text a diagnostic describes hides its squiggle and its gutter sign. A
+    /// count that still includes it leaves the statusline reporting an error the user has
+    /// already removed and cannot see anywhere.
+    #[test]
+    fn a_diagnostic_whose_text_was_deleted_is_not_counted() {
+        let mut buffer =
+            Buffer::builder().from_rope("test", Rope::from_str("one\n")).build().expect("buffer");
+        let tree = buffer.marks.get_mut::<Diagnostics>();
+        tree.insert(
+            Range { start: 0, end: 3 },
+            Diagnostic {
+                severity: Severity::Error,
+                message: "boom".into(),
+                provider: Provider::pushed_by("rust-analyzer"),
+                origin: None,
+            },
+        );
+        let live = tree.iter().next().expect("the mark that was just inserted");
+        let diagnostic = tree.payload(live.id).expect("its payload");
+        let deleted = Mark { flags: MarkFlags::INVALID, ..live };
+
+        assert_eq!(counts_of([(live, diagnostic)].into_iter()).errors, 1);
+        assert_eq!(counts_of([(deleted, diagnostic)].into_iter()).errors, 0);
     }
 }

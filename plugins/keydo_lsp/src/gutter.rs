@@ -5,6 +5,7 @@
 //! rather than by reading. Worst severity wins when a line has several — an error and a hint
 //! on one line is an error line.
 
+use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::gutter::GutterContext;
@@ -12,6 +13,7 @@ use keydo_core::tui::widget::document::gutter::GutterItem;
 use keydo_core::tui::widget::document::gutter::GutterLineContext;
 use keydo_core::tui::widget::document::gutter::GutterRenderer;
 use keydo_stdx::range::Range;
+use ropey::RopeSlice;
 
 use crate::diagnostic::Diagnostics;
 use crate::diagnostic::Severity;
@@ -29,14 +31,7 @@ fn sign(severity: Severity) -> &'static str {
     }
 }
 
-#[derive(Default)]
 pub struct DiagnosticGutter;
-
-impl DiagnosticGutter {
-    pub fn new() -> Self {
-        Self
-    }
-}
 
 impl GutterRenderer for DiagnosticGutter {
     fn width(&self, _ctx: &GutterContext<'_>) -> u16 {
@@ -57,9 +52,13 @@ impl GutterRenderer for DiagnosticGutter {
             .flatten();
 
         let span = match worst {
-            Some(severity) => {
-                Span::styled(sign(severity), render_ctx.runtime().theme().get(severity.theme_key()))
-            }
+            // The theme's `diagnostic.*` style is an underline meant to run beneath text, and
+            // a sign has nothing to run beneath: taken as-is it draws with no foreground at
+            // all, which makes an error and a hint the same shape in the same colour.
+            Some(severity) => Span::styled(
+                sign(severity),
+                Style::new().fg(severity.color(render_ctx.runtime().theme())),
+            ),
             None => Span::raw(" "),
         };
         items.push(GutterItem { order: SIGN_ORDER, span });
@@ -72,7 +71,7 @@ fn worst_on_line(
     gutter_ctx: &GutterContext<'_>,
     doc_line: usize,
 ) -> Option<Severity> {
-    let line_range = line_chars(gutter_ctx, doc_line)?;
+    let line_range = line_chars(gutter_ctx.rope, doc_line)?;
     let buffer = render_ctx.buffers().get(gutter_ctx.buffer_id)?;
     // A read lock: this runs inside the document's own render, which is already holding one.
     // Asking for a write here deadlocks the editor rather than failing.
@@ -86,21 +85,28 @@ fn worst_on_line(
 
 /// The char range a document line covers, including its newline so a diagnostic sitting at the
 /// very end of a line still counts as being on it.
-fn line_chars(ctx: &GutterContext<'_>, doc_line: usize) -> Option<std::ops::Range<usize>> {
-    if doc_line >= ctx.rope.len_lines() {
+///
+/// The last line runs one char past the end of the document. The mark query is half-open, so
+/// an end of exactly `len_chars` would drop a zero-width diagnostic sitting right at the end —
+/// which is where rust-analyzer reports an unclosed brace, and the line it is on is exactly
+/// the one the user needs a sign against.
+fn line_chars(rope: RopeSlice<'_>, doc_line: usize) -> Option<std::ops::Range<usize>> {
+    if doc_line >= rope.len_lines() {
         return None;
     }
-    let start = ctx.rope.line_to_char(doc_line);
-    let end = if doc_line + 1 < ctx.rope.len_lines() {
-        ctx.rope.line_to_char(doc_line + 1)
+    let start = rope.line_to_char(doc_line);
+    let end = if doc_line + 1 < rope.len_lines() {
+        rope.line_to_char(doc_line + 1)
     } else {
-        ctx.rope.len_chars()
+        rope.len_chars() + 1
     };
     Some(start..end.max(start))
 }
 
 #[cfg(test)]
 mod tests {
+    use ropey::Rope;
+
     use super::*;
 
     /// `Severity` is ordered worst-first so `min` is "the one that matters".
@@ -111,6 +117,18 @@ mod tests {
 
         assert_eq!(severities[0], Severity::Error);
         assert_eq!(severities.iter().copied().min(), Some(Severity::Error));
+    }
+
+    /// `fn main() {` with no closing brace: rust-analyzer reports the missing one as a point
+    /// at the very end. The mark query is half-open, so a last line stopping at `len_chars`
+    /// left that point out and the one line with a problem on it carried no sign.
+    #[test]
+    fn the_last_line_reaches_past_the_end_so_a_point_there_still_counts() {
+        let rope = Rope::from_str("fn main() {");
+
+        let line = line_chars(rope.slice(..), 0).expect("the only line");
+
+        assert!(line.end > rope.len_chars(), "a point at {} is on this line", rope.len_chars());
     }
 
     #[test]
