@@ -44,10 +44,7 @@ pub fn user_lang_config() -> Result<toml::Value, ConfigError> {
             .context(ReadConfigSnafu { path: user_config.clone() })?;
         let user: toml::Value =
             toml::from_str(&contents).context(ParseConfigSnafu { path: user_config.clone() })?;
-        let default = default_lang_config();
-        let mut merged = crate::merge_toml_values(default.clone(), user.clone(), 3);
-        deepen_server_settings(&default, &user, &mut merged);
-        merged
+        merge_lang_configs(default_lang_config(), user)
     } else {
         info!("Falling back to default language configuration");
         default_lang_config()
@@ -56,47 +53,47 @@ pub fn user_lang_config() -> Result<toml::Value, ConfigError> {
     Ok(config)
 }
 
-/// Re-merges each server's `config` table all the way down.
+const SERVERS_KEY: &str = "language-server";
+
+/// Merges a user's languages.toml over the built-in one.
 ///
 /// [`merge_toml_values`](crate::merge_toml_values) stops three levels in, which is what keeps a
 /// language's `file_types` a replacement rather than an append. A server's settings sit at
-/// exactly that floor, so without this a user who sets one of them replaces the whole table and
-/// silently switches off every setting the editor ships turned on.
-fn deepen_server_settings(default: &toml::Value, user: &toml::Value, merged: &mut toml::Value) {
-    let Some(servers) = merged.get_mut("language-server").and_then(toml::Value::as_table_mut)
-    else {
-        return;
+/// exactly that floor, so the `language-server` subtree is lifted out and merged all the way
+/// down instead; left to the shallow merge, a user who sets one server option would replace the
+/// whole table and silently switch off every option the editor ships turned on.
+fn merge_lang_configs(mut default: toml::Value, mut user: toml::Value) -> toml::Value {
+    let servers = match (take_servers(&mut default), take_servers(&mut user)) {
+        (Some(default), Some(user)) => Some(merge_tables(default, user)),
+        (default, user) => default.or(user),
     };
-    for (name, server) in servers.iter_mut() {
-        let settings = |source: &toml::Value| -> Option<toml::Value> {
-            source.get("language-server")?.get(name)?.get("config").cloned()
-        };
-        // Only both sides having settings is a case the shallow merge got wrong; one side or
-        // neither already came through whole.
-        let (Some(default), Some(user)) = (settings(default), settings(user)) else {
-            continue;
-        };
-        if let Some(table) = server.as_table_mut() {
-            table.insert("config".to_string(), merge_tables(&default, &user));
-        }
+    let mut merged = crate::merge_toml_values(default, user, 3);
+    if let (Some(servers), Some(table)) = (servers, merged.as_table_mut()) {
+        table.insert(SERVERS_KEY.to_string(), servers);
     }
+    merged
+}
+
+fn take_servers(config: &mut toml::Value) -> Option<toml::Value> {
+    config.as_table_mut()?.remove(SERVERS_KEY)
 }
 
 /// Merges `right` over `left`, recursing for as long as both sides are tables. Anything else —
 /// a scalar, an array, a type that changed — is `right` outright.
-fn merge_tables(left: &toml::Value, right: &toml::Value) -> toml::Value {
-    let (toml::Value::Table(left), toml::Value::Table(right)) = (left, right) else {
-        return right.clone();
-    };
-    let mut merged = left.clone();
-    for (key, value) in right {
-        let combined = match merged.get(key) {
-            Some(existing) => merge_tables(existing, value),
-            None => value.clone(),
-        };
-        merged.insert(key.clone(), combined);
+fn merge_tables(left: toml::Value, right: toml::Value) -> toml::Value {
+    match (left, right) {
+        (toml::Value::Table(mut left), toml::Value::Table(right)) => {
+            for (key, value) in right {
+                let combined = match left.remove(&key) {
+                    Some(existing) => merge_tables(existing, value),
+                    None => value,
+                };
+                left.insert(key, combined);
+            }
+            toml::Value::Table(left)
+        }
+        (_, right) => right,
     }
-    toml::Value::Table(merged)
 }
 
 const QUALIFIER: &str = "com";
@@ -186,8 +183,7 @@ mod tests {
             "#,
         );
 
-        let mut merged = crate::merge_toml_values(default.clone(), user.clone(), 3);
-        deepen_server_settings(&default, &user, &mut merged);
+        let merged = merge_lang_configs(default, user);
 
         let settings = &merged["language-server"]["rust-analyzer"]["config"];
         assert_eq!(settings["check"]["command"].as_str(), Some("clippy"), "the user's setting");
@@ -213,8 +209,7 @@ mod tests {
             "#,
         );
 
-        let mut merged = crate::merge_toml_values(default.clone(), user.clone(), 3);
-        deepen_server_settings(&default, &user, &mut merged);
+        let merged = merge_lang_configs(default, user);
 
         assert_eq!(
             merged["language-server"]["rust-analyzer"]["config"]["diagnostics"]["experimental"]
@@ -239,8 +234,7 @@ mod tests {
         "#,
         );
 
-        let mut merged = crate::merge_toml_values(default.clone(), user.clone(), 3);
-        deepen_server_settings(&default, &user, &mut merged);
+        let merged = merge_lang_configs(default, user);
 
         let features = merged["language-server"]["ra"]["config"]["cargo"]["features"]
             .as_array()
@@ -266,8 +260,7 @@ mod tests {
             "#,
         );
 
-        let mut merged = crate::merge_toml_values(default.clone(), user.clone(), 3);
-        deepen_server_settings(&default, &user, &mut merged);
+        let merged = merge_lang_configs(default, user);
 
         let types = merged["language"][0]["file_types"].as_array().expect("an array");
         assert_eq!(types.len(), 2, "replaced by the user's list, not appended to");

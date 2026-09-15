@@ -253,6 +253,18 @@ pub enum ServerMsg {
     },
 }
 
+/// Whether `msg` keeps the editor from counting as quiet.
+///
+/// An idle is not work and must not arm another, or the generation would run ahead of the timers
+/// and none would ever match. Nor is a repaint: an animation asking for frames faster than the
+/// idle delay would keep the editor from ever going quiet.
+fn is_work(msg: &ServerMsg) -> bool {
+    !matches!(
+        msg,
+        ServerMsg::Idle { .. } | ServerMsg::Dispatch { message: DispatchMessage::Redraw, .. }
+    )
+}
+
 pub struct WindowState {
     pub window: Window,
     pub pending_keys: PendingKeys,
@@ -335,20 +347,9 @@ impl ServerRunner {
             }
 
             let mut render_windows = HashSet::new();
-            // An idle arriving is not work, and must not arm another: re-arming on every
-            // batch would have each timer superseded by the arrival of the one before it, so
-            // the generation would run ahead of the timers and none would ever match. Nor is
-            // a repaint: an animation asking for frames faster than the idle delay would
-            // otherwise keep the editor from ever being quiet, and starve everything waiting
-            // on quiet for exactly as long as it is on screen.
-            let mut did_work = false;
+            let did_work = batch.iter().any(is_work);
 
             while let Some(msg) = batch.pop_front() {
-                did_work |= !matches!(
-                    &msg,
-                    ServerMsg::Idle { .. }
-                        | ServerMsg::Dispatch { message: DispatchMessage::Redraw, .. }
-                );
                 match msg {
                     ServerMsg::Init { request, reply } => {
                         let span = tracing::info_span!(
@@ -386,9 +387,7 @@ impl ServerRunner {
                         let _ = reply.send(response);
                     }
                     ServerMsg::CloseWindow { window_id } => {
-                        self.windows.remove(&window_id);
-                        self.global_bus().dispatch_event::<WindowClosed>(window_id);
-                        self.flush_closed_buffers_globally();
+                        self.close_window(window_id);
                     }
                     ServerMsg::ClientEvent { window_id, event } => {
                         let span =
@@ -419,8 +418,8 @@ impl ServerRunner {
                         }
                     }
                     ServerMsg::Idle { generation } => {
-                        // Superseded either by a newer timer, or by work drained into this
-                        // same batch — the generation is only bumped once the batch ends.
+                        // Superseded either by a newer timer, or by work anywhere in this same
+                        // batch — the generation is only bumped once the batch ends.
                         if generation == self.idle_generation && !did_work {
                             let span = tracing::info_span!("idle_dispatch");
                             let _guard = span.enter();
@@ -440,15 +439,8 @@ impl ServerRunner {
                             self.flush_closed_buffers_globally();
                         }
                     }
-                    ServerMsg::Dispatch { audience, message: DispatchMessage::Redraw } => {
-                        match audience {
-                            Audience::Window(window_id) => {
-                                if self.windows.contains_key(&window_id) {
-                                    render_windows.insert(window_id);
-                                }
-                            }
-                            Audience::Global => render_windows.extend(self.windows.keys().copied()),
-                        }
+                    ServerMsg::Dispatch { message: DispatchMessage::Redraw, .. } => {
+                        render_windows.extend(self.windows.keys().copied());
                     }
                     ServerMsg::Dispatch { audience, message } => match audience {
                         Audience::Window(window_id) => {
@@ -642,9 +634,11 @@ impl ServerRunner {
                 );
                 self.handle_server_action(window_id, server_action).await?;
             }
-            // Answered by the run loop, which is the only thing that can paint. Nothing to
-            // dispatch: a repaint runs no handler.
-            DispatchMessage::Redraw => {}
+            DispatchMessage::Redraw => {
+                tracing::warn!(
+                    "Repaint reached dispatch for window {window_id}; the run loop answers these"
+                );
+            }
         }
 
         Ok(())
@@ -1107,6 +1101,16 @@ impl ServerRunner {
         DispatchBus::new(self.dispatch_sink.clone())
     }
 
+    /// Drops a window and tells the rest of the editor it has gone, releasing whatever per-window
+    /// state listeners hold. A window already removed is not announced twice.
+    fn close_window(&mut self, window_id: WindowId) {
+        if self.windows.remove(&window_id).is_none() {
+            return;
+        }
+        self.global_bus().dispatch_event::<WindowClosed>(window_id);
+        self.flush_closed_buffers_globally();
+    }
+
     /// Dispatch one `ClosedBuffer` per buffer the store has dropped since the last drain.
     ///
     /// A buffer closes when its last handle drops, which is a `Drop` with no context in reach,
@@ -1211,8 +1215,8 @@ impl ServerRunner {
                     .context(UnknownWindowSnafu { window_id })?
                     .client
                     .clone();
+                self.close_window(window_id);
                 client.exit(context::current()).await.context(ExitRpcSnafu { window_id })?;
-                self.windows.remove(&window_id);
             }
             ServerAction::WriteTerminal(bytes) => {
                 self.write_terminal(origin_window_id, bytes).await;
@@ -1269,5 +1273,26 @@ impl DispatchSink for RunnerDispatchSink {
         if self.tx.send(ServerMsg::Dispatch { audience, message }).is_err() {
             tracing::error!("Failed to dispatch message for {audience:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn redraw() -> ServerMsg {
+        ServerMsg::Dispatch { audience: Audience::Global, message: DispatchMessage::Redraw }
+    }
+
+    #[test]
+    fn a_batch_counts_as_busy_even_when_the_idle_is_at_the_front_of_it() {
+        let batch = [ServerMsg::Idle { generation: 1 }, ServerMsg::CloseWindow { window_id: 7 }];
+        assert!(batch.iter().any(is_work), "work behind an idle still makes the batch busy");
+    }
+
+    #[test]
+    fn idles_and_repaints_alone_leave_the_editor_quiet() {
+        let batch = [ServerMsg::Idle { generation: 1 }, redraw()];
+        assert!(!batch.iter().any(is_work));
     }
 }

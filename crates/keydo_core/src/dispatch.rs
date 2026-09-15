@@ -13,23 +13,13 @@ pub enum DispatchMessage {
     Event(Event),
     Action(ActionInvocation),
     ServerAction(ServerAction),
-    /// Paint again. Nothing happened; something on screen just draws differently now.
-    ///
-    /// This is how an animation gets its frames without pretending to be an event. It runs no
-    /// handler and changes no state, so it is also the one thing that does not count as the
-    /// editor being busy — a spinner asking for frames must not keep the editor from ever
-    /// going quiet.
+    /// Paint again: no handler runs and no state changes, so the editor does not count as busy
+    /// for it.
     Redraw,
 }
 
-/// Who a message is for.
-///
-/// [`Audience::Window`] is a claim that the message is meaningless anywhere else — a keystroke,
-/// or a refresh for a widget that lives in that window. It is dropped if the window has gone,
-/// which is right: so has the thing it was for.
-///
-/// [`Audience::Global`] is everything else. A buffer's contents, a server's results, a repository's
-/// state: none of it belongs to a window, and none of it should stop arriving because one closed.
+/// Who a message is for. [`Audience::Window`] is dropped once that window has closed;
+/// [`Audience::Global`] belongs to no window and keeps arriving.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Audience {
     Window(WindowId),
@@ -40,11 +30,8 @@ pub trait DispatchSink: Send + Sync {
     fn dispatch(&self, audience: Audience, message: DispatchMessage);
 }
 
-/// Gets events onto the main loop from anywhere, including off it.
-///
-/// There is no window in here, so there is nothing to go stale: a background task can hold one
-/// for as long as it lives. That is the point of it — a window-bound handle stored in something
-/// that outlives windows is the mistake this type exists to make unwriteable.
+/// Gets messages onto the main loop from anywhere, including off it. It names no window, so a
+/// background task can hold one for as long as it lives.
 #[derive(Clone)]
 pub struct DispatchBus {
     sink: Arc<dyn DispatchSink>,
@@ -72,7 +59,7 @@ impl DispatchBus {
         self.sink.dispatch(Audience::Window(window_id), DispatchMessage::Action(invocation));
     }
 
-    pub fn dispatch_server_action_to(&self, window_id: WindowId, action: ServerAction) {
+    fn dispatch_server_action_to(&self, window_id: WindowId, action: ServerAction) {
         self.sink.dispatch(Audience::Window(window_id), DispatchMessage::ServerAction(action));
     }
 
@@ -124,10 +111,6 @@ impl WindowDispatch {
 
     pub fn dispatch_action(&self, invocation: ActionInvocation) {
         self.bus.dispatch_action_to(self.window_id, invocation);
-    }
-
-    pub fn dispatch_action_to(&self, window_id: WindowId, invocation: ActionInvocation) {
-        self.bus.dispatch_action_to(window_id, invocation);
     }
 
     pub fn dispatch_server_action(&self, action: ServerAction) {

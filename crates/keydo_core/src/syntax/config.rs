@@ -49,9 +49,8 @@ mod tests {
 
     #[test]
     fn the_built_in_languages_file_deserializes() {
-        // `GlobalRuntime::new` unwraps this conversion, so a languages.toml key that does not
-        // fit the schema is a startup panic rather than an error. Plugins add their own keys
-        // here (`language-servers`, `[language-server.*]`); serde must keep ignoring them.
+        // Plugins add their own keys here (`language-servers`, `[language-server.*]`); serde
+        // must keep ignoring them.
         let config: Configuration = keydo_loader::config::default_lang_config()
             .try_into()
             .expect("runtime/languages.toml matches Configuration");
@@ -59,5 +58,14 @@ mod tests {
             config.language.iter().any(|language| language.name == "rust"),
             "rust should be among the built-in languages"
         );
+    }
+
+    /// A user's languages.toml reaches this conversion, so it has to fail rather than panic.
+    #[test]
+    fn a_language_missing_a_required_key_is_an_error() {
+        let value: toml::Value =
+            toml::from_str("[[language]]\nname = \"zig\"\n").expect("valid toml");
+        let config: Result<Configuration, _> = value.try_into();
+        assert!(config.is_err(), "a language with no scope should not deserialize");
     }
 }

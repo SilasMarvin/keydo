@@ -39,8 +39,6 @@ use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
 use crate::tui::widget::document::gutter::GlobalGutterRegistry;
 use crate::tui::widget::document::gutter::GutterRenderer;
 
-/// Helper struct used to chain event registration via
-/// `registrar.on::<Event>().call(handler)`.
 /// Chains registration for a [`PerWindow`] event via `registrar.on_window::<E>().call(handler)`.
 pub struct WindowEventBinder<'r, 's, P, E> {
     pub registrar: &'r mut PluginRegistrar<'s, P>,
@@ -59,6 +57,7 @@ impl<'r, 's, P: Plugin, E: KeydoEvent<Scope = PerWindow>> WindowEventBinder<'r, 
     }
 }
 
+/// Chains registration for a [`Global`] event via `registrar.on::<E>().call(handler)`.
 pub struct EventBinder<'r, 's, P, E> {
     pub registrar: &'r mut PluginRegistrar<'s, P>,
     _marker: PhantomData<E>,

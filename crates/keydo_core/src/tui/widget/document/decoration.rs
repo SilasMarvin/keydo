@@ -323,6 +323,7 @@ pub fn draw_virtual_lines(renderer: &mut TextRenderer, lowered: &LoweredDecorati
 /// Flattens (possibly overlapping) range highlights into disjoint segments by sweeping the
 /// endpoints. Within a segment the covering styles *patch* low→high priority, so a low
 /// priority underline and a high priority bg both survive — the same rule line highlights use.
+/// Equal priorities are settled by the order they reached the sink, the later one on top.
 fn flatten_ranges(highlights: Vec<RangeHighlight>) -> Vec<(Range<usize>, Style)> {
     let highlights: Vec<RangeHighlight> =
         highlights.into_iter().filter(|h| h.range.start < h.range.end).collect();
@@ -346,7 +347,7 @@ fn flatten_ranges(highlights: Vec<RangeHighlight>) -> Vec<(Range<usize>, Style)>
     while i < events.len() {
         let pos = events[i].0;
         if pos > prev && !active.is_empty() {
-            active.sort_unstable_by_key(|&idx| highlights[idx].priority);
+            active.sort_by_key(|&idx| highlights[idx].priority);
             let style = active
                 .iter()
                 .fold(Style::default(), |merged, &idx| merged.patch(highlights[idx].style));
@@ -361,7 +362,7 @@ fn flatten_ranges(highlights: Vec<RangeHighlight>) -> Vec<(Range<usize>, Style)>
             if delta > 0 {
                 active.push(idx);
             } else if let Some(at) = active.iter().position(|&a| a == idx) {
-                active.swap_remove(at);
+                active.remove(at);
             }
             i += 1;
         }
@@ -543,6 +544,24 @@ mod tests {
         assert_eq!(inner.bg, Some(Color::Red), "higher priority bg applies");
         assert!(inner.add_modifier.contains(Modifier::UNDERLINED), "lower priority modifier kept");
         assert_eq!(styles[2].expect("past the error").bg, None, "bg ends with its range");
+    }
+
+    /// Equal priorities are a tie the sink breaks: the highlight emitted later patches over the
+    /// one emitted earlier, whatever has opened and closed around them in between.
+    #[test]
+    fn equal_priority_ranges_resolve_in_sink_order() {
+        let rope = Rope::from_str("abcdef");
+        let mut sink = DecorationSink::default();
+        // The first closes early, so retiring it must not reorder the two that outlive it.
+        sink.range_highlight(0..2, Style::new().bg(Color::Green), 0);
+        sink.range_highlight(0..6, Style::new().bg(Color::Red), 0);
+        sink.range_highlight(1..6, Style::new().bg(Color::Blue), 0);
+
+        let lowered = LoweredDecorations::lower(sink, rope.slice(..));
+        let styles = styles_at(&lowered, &[0, 1, 3]);
+        assert_eq!(styles[0].expect("covered").bg, Some(Color::Red), "under the first two");
+        assert_eq!(styles[1].expect("covered").bg, Some(Color::Blue), "under all three");
+        assert_eq!(styles[2].expect("covered").bg, Some(Color::Blue), "once the first has gone");
     }
 
     #[test]
