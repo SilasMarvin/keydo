@@ -18,23 +18,23 @@ use crate::apply::Origin;
 use crate::apply::TextEdit;
 
 /// A server answered a formatting request.
-pub struct FormattingResolved;
+pub(crate) struct FormattingResolved;
 
 impl KeydoEvent for FormattingResolved {
     type Scope = Global;
     type Payload = ResolvedFormatting;
 }
 
-pub struct ResolvedFormatting {
-    pub window_id: WindowId,
+pub(crate) struct ResolvedFormatting {
+    pub(crate) window_id: WindowId,
     /// The buffer that asked, and the version of it the edits describe. They are refused if it
     /// has moved on: these are coordinates into text that no longer exists.
-    pub origin: Origin,
-    pub edits: Vec<TextEdit>,
+    pub(crate) origin: Origin,
+    pub(crate) edits: Vec<TextEdit>,
 }
 
 /// The edits out of a `textDocument/formatting` answer. `null` means the server declined.
-pub fn edits_of(result: &Value) -> Vec<TextEdit> {
+pub(crate) fn edits_of(result: &Value) -> Vec<TextEdit> {
     Vec::deserialize(result).unwrap_or_default()
 }
 

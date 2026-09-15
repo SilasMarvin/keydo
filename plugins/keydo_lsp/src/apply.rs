@@ -15,6 +15,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use keydo_core::Tendril;
+use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
 use keydo_core::action::WidgetActionOutcome;
@@ -24,6 +25,7 @@ use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferSource;
 use keydo_core::buffer::store::BufferStore;
 use keydo_core::context::ExecutionContext;
+use keydo_core::context::KeydoContext;
 use keydo_core::line_ending::LineEnding;
 use keydo_core::line_ending::NATIVE_LINE_ENDING;
 use keydo_core::line_ending::auto_detect_line_ending;
@@ -31,6 +33,7 @@ use keydo_core::line_ending::normalize_line_endings;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 // The derive expands to `clap::` paths, so the crate has to be nameable here.
+use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::anyhow;
 use keydo_core::plugin::deps::clap;
 use keydo_core::selection::Selection;
@@ -42,16 +45,19 @@ use ropey::RopeSlice;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::LspPlugin;
 use crate::position;
+use crate::server::Notice;
+use crate::uri;
 use crate::workspace::Change;
 use crate::workspace::WorkspaceEdit;
 
 /// One replacement, in the server's coordinates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TextEdit {
-    pub range: position::Range,
+pub(crate) struct TextEdit {
+    pub(crate) range: position::Range,
     #[serde(rename = "newText")]
-    pub new_text: String,
+    pub(crate) new_text: String,
 }
 
 /// Turns server edits into char-range changes against `text`, in ascending order.
@@ -62,7 +68,7 @@ pub struct TextEdit {
 /// Replacement text is rewritten to `line_ending`. It comes from a server that has never been
 /// told what this document uses, so a quickfix inserting a line into a CRLF file would
 /// otherwise leave one LF line behind and turn the next save into a whole-file diff.
-pub fn changes(
+pub(crate) fn changes(
     text: RopeSlice,
     line_ending: LineEnding,
     edits: &[TextEdit],
@@ -104,7 +110,7 @@ fn edited_text(text: &str, edits: &[TextEdit]) -> Option<String> {
 }
 
 /// Rewrites a file nothing has open.
-pub fn apply_to_file(path: &Path, edits: &[TextEdit]) -> anyhow::Result<()> {
+pub(crate) fn apply_to_file(path: &Path, edits: &[TextEdit]) -> anyhow::Result<()> {
     let text = std::fs::read_to_string(path)
         .map_err(|err| anyhow::anyhow!("could not read {}: {err}", path.display()))?;
     let edited = edited_text(&text, edits)
@@ -126,7 +132,7 @@ pub fn apply_to_file(path: &Path, edits: &[TextEdit]) -> anyhow::Result<()> {
 ///
 /// Nothing is gathered across a create, rename or delete: that is where a path stops naming the
 /// same file.
-pub fn merged(changes: &[Change]) -> Vec<Change> {
+pub(crate) fn merged(changes: &[Change]) -> Vec<Change> {
     let flush = |gathered: &mut Vec<(PathBuf, Option<i64>, Vec<TextEdit>)>,
                  out: &mut Vec<Change>| {
         let gathered = std::mem::take(gathered);
@@ -164,11 +170,11 @@ pub fn merged(changes: &[Change]) -> Vec<Change> {
 }
 
 /// An open buffer holding a file a server wants changed.
-pub struct OpenBuffer {
-    pub id: BufferId,
+pub(crate) struct OpenBuffer {
+    pub(crate) id: BufferId,
     /// The version it is at now, which is what edits naming no version of their own are
     /// measured against.
-    pub epoch: u64,
+    pub(crate) epoch: u64,
 }
 
 /// Every open buffer holding `path`.
@@ -180,7 +186,7 @@ pub struct OpenBuffer {
 /// Paths are compared canonically. A path that reached a server has been through
 /// `canonicalize` and a buffer's has not, so where `/tmp` is a symlink for `/private/tmp` the
 /// two spellings of one file never match.
-pub fn open_buffers(buffers: &BufferStore, path: &Path) -> Vec<OpenBuffer> {
+pub(crate) fn open_buffers(buffers: &BufferStore, path: &Path) -> Vec<OpenBuffer> {
     let wanted = canonical(path);
     buffers
         .values()
@@ -197,24 +203,24 @@ pub fn open_buffers(buffers: &BufferStore, path: &Path) -> Vec<OpenBuffer> {
 }
 
 /// `path` with its symlinks resolved, or as it stands when it names nothing on disk.
-fn canonical(path: &Path) -> PathBuf {
+pub(crate) fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// The buffer a request was sent from, and the version it was at when it went out.
 #[derive(Debug, Clone, Copy)]
-pub struct Origin {
-    pub buffer_id: BufferId,
-    pub epoch: u64,
+pub(crate) struct Origin {
+    pub(crate) buffer_id: BufferId,
+    pub(crate) epoch: u64,
 }
 
 /// A server's answer, together with the buffer the question was asked from.
 ///
 /// The origin's version is what makes a stale answer recognisable: the user typing while the
 /// server worked leaves its edits describing text that is no longer there.
-pub struct ResolvedEdit {
-    pub edit: WorkspaceEdit,
-    pub origin: Origin,
+pub(crate) struct ResolvedEdit {
+    pub(crate) edit: WorkspaceEdit,
+    pub(crate) origin: Origin,
 }
 
 /// Applies one file's edits to the editor showing it.
@@ -222,18 +228,18 @@ pub struct ResolvedEdit {
 /// Sent to every window, because a plugin handler has no window of its own and the buffer for
 /// a file may be in any of them — or in several, in which case the first to apply moves the
 /// buffer on and the rest see edits that are no longer about the text in front of them.
-pub struct ApplyEdits;
+pub(crate) struct ApplyEdits;
 
 #[derive(Debug, Clone, clap::Parser, Serialize, Deserialize)]
-pub struct ApplyEditsArgs {
+pub(crate) struct ApplyEditsArgs {
     /// The buffer these edits belong to. An editor showing anything else ignores them.
-    pub buffer_id: BufferId,
+    pub(crate) buffer_id: BufferId,
     /// The version of that buffer the edits describe. Anything else and they are dropped:
     /// they are coordinates into text that no longer exists.
-    pub base_epoch: u64,
+    pub(crate) base_epoch: u64,
     /// JSON, because action params travel as a command line and a `TextEdit[]` has no sensible
     /// flag spelling.
-    pub edits: String,
+    pub(crate) edits: String,
 }
 
 impl KeydoAction for ApplyEdits {
@@ -379,7 +385,7 @@ fn apply_edits(
 /// An existing file is left alone unless the server explicitly said to overwrite it. The
 /// specification leaves the neither-flag case open, and of the two readings, not destroying
 /// something the user has is the one that cannot lose work.
-pub fn create(path: &Path, overwrite: bool, ignore_if_exists: bool) -> anyhow::Result<()> {
+pub(crate) fn create(path: &Path, overwrite: bool, ignore_if_exists: bool) -> anyhow::Result<()> {
     if path.exists() && !overwrite {
         if !ignore_if_exists {
             tracing::debug!(path = %path.display(), "not overwriting a file that is already there");
@@ -395,7 +401,7 @@ pub fn create(path: &Path, overwrite: bool, ignore_if_exists: bool) -> anyhow::R
 }
 
 /// Moves a file. This is what renaming a Rust module actually is.
-pub fn rename(
+pub(crate) fn rename(
     from: &Path,
     to: &Path,
     overwrite: bool,
@@ -417,7 +423,11 @@ pub fn rename(
 }
 
 /// Deletes a file or, when the server says so, a directory.
-pub fn delete(path: &Path, recursive: bool, ignore_if_not_exists: bool) -> anyhow::Result<()> {
+pub(crate) fn delete(
+    path: &Path,
+    recursive: bool,
+    ignore_if_not_exists: bool,
+) -> anyhow::Result<()> {
     if !path.exists() {
         if ignore_if_not_exists {
             return Ok(());
@@ -430,6 +440,145 @@ pub fn delete(path: &Path, recursive: bool, ignore_if_not_exists: bool) -> anyho
         std::fs::remove_file(path)
     };
     result.map_err(|err| anyhow::anyhow!("could not delete {}: {err}", path.display()))
+}
+
+impl LspPlugin {
+    /// Puts a `WorkspaceEdit` into every file it names. Shared by rename and code actions,
+    /// which differ only in how the edit was arrived at.
+    ///
+    /// A file some buffer holds is edited through the editor showing it, so the change is
+    /// undoable and the cursor moves with the text. A file nothing holds is rewritten on disk:
+    /// there is no buffer list in keydo, so a modified buffer the user never opened would be a
+    /// change they cannot see, review or save.
+    pub(crate) fn apply_workspace_edit(
+        &mut self,
+        resolved: &ResolvedEdit,
+        ctx: &mut dyn KeydoContext,
+    ) -> PluginResult {
+        let dispatch = ctx.dispatch().clone();
+        let mut failed = Vec::new();
+        // In the order the server asked for: a file rename followed by edits means those
+        // edits belong to the file under its new name.
+        let changes = merged(&resolved.edit.changes);
+        for change in &changes {
+            match change {
+                Change::Edits { path, version, edits } => {
+                    let open = open_buffers(ctx.buffers(), path);
+                    if open.is_empty() {
+                        if let Err(err) = apply_to_file(path, edits) {
+                            failed.push(err.to_string());
+                        }
+                        continue;
+                    }
+                    let edits = serde_json::to_string(edits)?;
+                    for buffer in open {
+                        // A server that named a version was answering about that document, so
+                        // that is what its edits are measured against. Without one, the buffer
+                        // the question was asked from is measured as it was when we asked, and
+                        // every other as it stands.
+                        let base_epoch = match version.and_then(|v| u64::try_from(v).ok()) {
+                            Some(version) => version,
+                            None if buffer.id == resolved.origin.buffer_id => resolved.origin.epoch,
+                            None => buffer.epoch,
+                        };
+                        // Said here rather than where the edits are dropped: the action goes
+                        // to every window, and a buffer open in two of them would say it
+                        // twice.
+                        if buffer.epoch != base_epoch {
+                            failed.push(format!(
+                                "{} changed while the server worked, so its edits were dropped",
+                                path.display()
+                            ));
+                            continue;
+                        }
+                        let request =
+                            ActionRequest::typed_widget::<ApplyEdits, _>(ApplyEditsArgs {
+                                buffer_id: buffer.id,
+                                base_epoch,
+                                edits: edits.clone(),
+                            })?;
+                        // Offered to every window; editors showing anything else ignore it.
+                        if let Some(invocation) = request.resolve(ctx.action_registry())? {
+                            for window_id in self.hover_panels.keys() {
+                                dispatch.dispatch_action_to(*window_id, invocation.clone());
+                            }
+                        }
+                    }
+                }
+                Change::Create { path, overwrite, ignore_if_exists } => {
+                    if let Err(err) = create(path, *overwrite, *ignore_if_exists) {
+                        failed.push(err.to_string());
+                    }
+                }
+                Change::Rename { from, to, overwrite, ignore_if_exists } => {
+                    // Resolved before the move, because afterwards there is nothing left at
+                    // `from` to resolve — and the buffers holding it are tracked canonically.
+                    let from = canonical(from);
+                    match rename(&from, to, *overwrite, *ignore_if_exists) {
+                        Ok(()) => self.retarget_buffers(&from, to, ctx.buffers()),
+                        Err(err) => failed.push(err.to_string()),
+                    }
+                }
+                Change::Delete { path, recursive, ignore_if_not_exists } => {
+                    if let Err(err) = delete(path, *recursive, *ignore_if_not_exists) {
+                        failed.push(err.to_string());
+                    }
+                }
+            }
+        }
+        for failure in &failed {
+            tracing::error!("workspace edit: {failure}");
+        }
+        if let Some(first) = failed.first() {
+            dispatch.dispatch_event::<UserNotification>(Notification::error(first.clone()));
+        }
+        Ok(())
+    }
+
+    /// Points any buffer holding `from` at `to`, and tells the servers.
+    ///
+    /// A buffer whose file moved out from under it still writes to the old path on the next
+    /// save, which would put the file back and leave two copies. The servers are told the old
+    /// document closed and the new one opened, because to them a document is its URI.
+    pub(crate) fn retarget_buffers(&mut self, from: &Path, to: &Path, buffers: &BufferStore) {
+        // A buffer is tracked under the path it was opened at, which was canonicalized then;
+        // `to` has just been created, so it can be resolved the same way now.
+        let to = canonical(to);
+        for buffer_id in self.buffers_for_path(from) {
+            let Some(buffer) = buffers.get(buffer_id) else { continue };
+            let (version, text) = {
+                let mut guard = buffer.write();
+                let BufferSource::File { load, .. } = &guard.source else { continue };
+                guard.source = BufferSource::File { path: to.clone(), load: load.clone() };
+                (guard.history.mutation_epoch() as i64, guard.rope.to_string())
+            };
+            let Some(tracked) = self.tracked.get_mut(&buffer_id) else { continue };
+            let old_uri = std::mem::replace(&mut tracked.uri, uri::from_path(&to));
+            let new_uri = tracked.uri.clone();
+            let language_id = tracked.language_id.clone();
+            tracked.path = to.clone();
+            for attached in tracked.servers.clone() {
+                self.servers.notify(
+                    &attached.name,
+                    &attached.root,
+                    Notice::DidClose { uri: old_uri.clone() },
+                );
+                // To a server a document is its URI, so the file under its new name is one it
+                // has never been told about — including by the diagnostics pull queued below.
+                self.servers.notify(
+                    &attached.name,
+                    &attached.root,
+                    Notice::DidOpen {
+                        uri: new_uri.clone(),
+                        language_id: language_id.clone(),
+                        version,
+                        text: text.clone(),
+                    },
+                );
+            }
+            self.diagnostics.due(buffer_id);
+        }
+    }
 }
 
 #[cfg(test)]

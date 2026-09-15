@@ -35,7 +35,7 @@ use crate::progress::ProgressParams;
 use crate::progress::ProgressToken;
 use crate::progress::WorkDone;
 use crate::status::Activity;
-use crate::status::ServerKey as StatusKey;
+use crate::status::ServerKey;
 use crate::status::ServerStatusChanged;
 use crate::status::State;
 use crate::status::shared as status;
@@ -54,19 +54,14 @@ pub enum StartError {
     MissingPipes { command: String },
 }
 
-/// Identifies a running server. Two workspaces open at once each get their own process.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct ServerKey {
-    root: PathBuf,
-    name: String,
-}
-
 /// What the editor tells a server about a document. Full text on every change: the servers
 /// we care about accept a rangeless change event as a whole-document replacement, and
 /// incremental sync would need the *pre-edit* rope to turn char offsets into positions.
 #[derive(Debug, Clone, PartialEq, Eq)]
-// The shared prefix is the protocol's: these are `textDocument/did*` notifications.
-#[allow(clippy::enum_variant_names)]
+#[allow(
+    clippy::enum_variant_names,
+    reason = "the shared prefix is the protocol's: these are `textDocument/did*` notifications"
+)]
 pub enum Notice {
     DidOpen { uri: String, language_id: String, version: i64, text: String },
     DidChange { uri: String, version: i64, text: String },
@@ -185,7 +180,7 @@ impl Servers {
         root: &Path,
         dispatch: &DispatchBus,
     ) -> Result<bool, StartError> {
-        let key = ServerKey { root: root.to_path_buf(), name: name.to_string() };
+        let key = ServerKey { name: name.to_string(), root: root.to_path_buf() };
         // A closed channel is a session that has ended — the process crashed, or was wound
         // down. Reading that as "already up" would hand every later notice to a connection
         // that is gone, and the buffer would never hear from a server again.
@@ -237,11 +232,11 @@ impl Servers {
             initialization_options: config.initialization_options(),
         };
         status()
-            .set(StatusKey { name: name.to_string(), root: root.to_path_buf() }, State::Starting);
+            .set(ServerKey { name: name.to_string(), root: root.to_path_buf() }, State::Starting);
         dispatch.dispatch_event::<ServerStatusChanged>(());
         let name_for_log = name.to_string();
         handle.spawn(async move {
-            let key = session.status_key();
+            let key = session.key();
             let dispatch = session.dispatch.clone();
             let ended = session.run().await;
             // A server that goes away without being asked leaves hover and goto quiet and the
@@ -307,7 +302,7 @@ impl Servers {
     /// Asks a server to wind down, and forgets it. One that does not answer is killed when its
     /// process handle drops, which is what happened to every server before.
     pub fn shutdown(&mut self, name: &str, root: &Path) {
-        let key = ServerKey { root: root.to_path_buf(), name: name.to_string() };
+        let key = ServerKey { name: name.to_string(), root: root.to_path_buf() };
         if let Some(sender) = self.running.remove(&key)
             && sender.send(Outbound::Shutdown).is_err()
         {
@@ -323,7 +318,7 @@ impl Servers {
     /// A closed channel means the session ended, so the entry is dropped and the next buffer
     /// that needs this server restarts it.
     fn send(&mut self, name: &str, root: &Path, outbound: Outbound) -> bool {
-        let key = ServerKey { root: root.to_path_buf(), name: name.to_string() };
+        let key = ServerKey { name: name.to_string(), root: root.to_path_buf() };
         let Some(sender) = self.running.get(&key) else {
             return false;
         };
@@ -335,9 +330,18 @@ impl Servers {
         true
     }
 
+    /// Stands a connection up with no process behind it, so a test can read what the editor
+    /// sends a server.
     #[cfg(test)]
-    fn is_running(&self, name: &str, root: &Path) -> bool {
-        self.running.contains_key(&ServerKey { root: root.to_path_buf(), name: name.to_string() })
+    pub(crate) fn connect(&mut self, name: &str, root: &Path) -> mpsc::UnboundedReceiver<Outbound> {
+        let (sender, received) = mpsc::unbounded_channel();
+        self.running.insert(ServerKey { name: name.to_string(), root: root.to_path_buf() }, sender);
+        received
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_running(&self, name: &str, root: &Path) -> bool {
+        self.running.contains_key(&ServerKey { name: name.to_string(), root: root.to_path_buf() })
     }
 
     #[cfg(test)]
@@ -758,15 +762,16 @@ impl Session {
             // Only a failure is worth a toast: nothing else on screen would report it.
             State::Ready | State::Starting | State::Loading { .. } => None,
         };
-        status().set(self.status_key(), state);
+        status().set(self.key(), state);
         self.dispatch.dispatch_event::<ServerStatusChanged>(());
         if let Some(notification) = announce {
             self.dispatch.dispatch_event::<UserNotification>(notification);
         }
     }
 
-    fn status_key(&self) -> StatusKey {
-        StatusKey { name: self.name.clone(), root: self.root.clone() }
+    /// How this session is named in the shared state the statusline reads.
+    fn key(&self) -> ServerKey {
+        ServerKey { name: self.name.clone(), root: self.root.clone() }
     }
 
     /// Fold one progress report into the server's state.
@@ -821,7 +826,7 @@ impl Session {
         };
         // rust-analyzer reports once per proc-macro it loads, most of which land on the same
         // percentage. Each dispatch costs a full redraw, so only spend one on a real change.
-        if status().state_of(&self.status_key()).as_ref() == Some(&state) {
+        if status().state_of(&self.key()).as_ref() == Some(&state) {
             return;
         }
         self.set_state(state);
@@ -850,7 +855,7 @@ impl Session {
             (_, true) => State::Ready,
             (_, false) => State::Loading { activity: self.current_activity() },
         };
-        let key = self.status_key();
+        let key = self.key();
         if status().state_of(&key).as_ref() == Some(&state) {
             return;
         }
@@ -1010,7 +1015,7 @@ mod tests {
         to_session: mpsc::UnboundedSender<Message>,
         from_session: mpsc::UnboundedReceiver<Message>,
         events: Arc<Collector>,
-        key: StatusKey,
+        key: ServerKey,
     }
 
     /// A bus a test can hand to a server without caring what reaches it.
@@ -1056,7 +1061,7 @@ mod tests {
         let events = Arc::new(Collector::default());
         let dispatch = DispatchBus::new(events.clone());
 
-        let key = StatusKey { name: name.to_string(), root: PathBuf::from(root) };
+        let key = ServerKey { name: name.to_string(), root: PathBuf::from(root) };
         let session = Session {
             name: name.to_string(),
             root: PathBuf::from(root),
@@ -1079,7 +1084,7 @@ mod tests {
     }
 
     /// Waits for the session to reach `predicate`, so a test never races the task.
-    async fn await_state(key: &StatusKey, predicate: impl Fn(&State) -> bool) -> State {
+    async fn await_state(key: &ServerKey, predicate: impl Fn(&State) -> bool) -> State {
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 if let Some(state) = status().state_of(key)

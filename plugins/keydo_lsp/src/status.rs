@@ -65,8 +65,9 @@ impl State {
     }
 }
 
-/// Identifies a running server the way [`Servers`](crate::server::Servers) does: a name is not
-/// unique when two projects are open at once.
+/// Identifies one language server: the process, the connection to it, and what it is doing are
+/// all named by this. The root is half of it because a name is not unique when two projects are
+/// open at once, and because it is derived from the file rather than the editor's own root.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ServerKey {
     pub name: String,
@@ -85,6 +86,12 @@ impl Shared {
 
     pub fn state_of(&self, key: &ServerKey) -> Option<State> {
         self.servers.read().expect("not poisoned").get(key).cloned()
+    }
+
+    /// Whether this server still has a session. It is dropped from the map when its own ends,
+    /// which is the only word the editor gets that a server has gone.
+    pub fn is_running(&self, key: &ServerKey) -> bool {
+        self.servers.read().expect("not poisoned").contains_key(key)
     }
 
     pub fn remove(&self, key: &ServerKey) {

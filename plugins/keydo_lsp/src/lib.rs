@@ -30,12 +30,15 @@ mod uri;
 mod workspace;
 
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use keydo_core::action::ActionRequest;
+use keydo_core::action::ParsedActionParams;
+use keydo_core::action::PluginActionOutcome;
+use keydo_core::action::PluginActionResult;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferSource;
 use keydo_core::buffer::core::FileLoad;
@@ -45,17 +48,22 @@ use keydo_core::buffer::events::EditedBuffer;
 use keydo_core::buffer::events::OpenedBuffer;
 use keydo_core::buffer::events::RefreshedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
+use keydo_core::buffer::store::BufferStore;
 use keydo_core::context::ExecutionContext;
 use keydo_core::context::KeydoContext;
 use keydo_core::dispatch::DispatchBus;
+use keydo_core::event::Global;
+use keydo_core::event::KeydoEvent;
 use keydo_core::idle::EditorIdle;
 use keydo_core::indent::IndentStyle;
+use keydo_core::keymap::LayerId;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::anyhow;
+use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::RenderHandle;
 use keydo_core::window::WindowClosed;
@@ -64,7 +72,7 @@ use keydo_core::window::WindowOpened;
 use keydo_core_actions::FilePosition;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
-use keydo_stdx::range::Range;
+use serde_json::Value;
 
 use crate::apply::ApplyEdits;
 use crate::apply::ApplyEditsArgs;
@@ -78,16 +86,9 @@ use crate::code_action::CodeActionsResolved;
 use crate::code_action::ResolvedCodeActions;
 use crate::config::Config;
 use crate::decoration::DiagnosticDecorationProvider;
-use crate::diagnostic::Diagnostic;
-use crate::diagnostic::Diagnostics;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::DiagnosticsReported;
 use crate::diagnostic::DiagnosticsStale;
-use crate::diagnostic::Provider;
-use crate::diagnostic::PublishedDiagnostics;
-use crate::diagnostic::ReportedDiagnostics;
-use crate::diagnostic::StaleDiagnostics;
-use crate::diagnostic::WireDiagnostic;
 use crate::format::FormattingResolved;
 use crate::format::ResolvedFormatting;
 use crate::goto::DefinitionResolved;
@@ -99,6 +100,7 @@ use crate::hover::ShowHover;
 use crate::hover::ShowHoverArgs;
 use crate::hover::panel::HoverPanel;
 use crate::loading::LoadingWidget;
+use crate::picker::Parked;
 use crate::references::ReferencesResolved;
 use crate::references::ResolvedReferences;
 use crate::rename::RenameRequest;
@@ -108,6 +110,7 @@ use crate::server::Notice;
 use crate::server::RequestFailed;
 use crate::server::Servers;
 use crate::status::Counts;
+use crate::status::ServerKey;
 use crate::status::ServerStatusChanged;
 use crate::symbol::DocumentSymbolsResolved;
 use crate::symbol::ResolvedSymbols;
@@ -118,7 +121,11 @@ struct Tracked {
     uri: String,
     /// The same file as `uri`, kept decoded because every publish arrives keyed by path.
     path: PathBuf,
-    servers: Vec<Attached>,
+    /// What the servers were told this document is, so it can be announced again under a new
+    /// name or to a new process without deriving the language a second time.
+    language_id: String,
+    /// The servers this buffer was opened against.
+    servers: Vec<ServerKey>,
 }
 
 /// A list of places waiting for someone to choose from it. Find references and goto both
@@ -131,18 +138,39 @@ struct ParkedLocations {
 /// A code action answer waiting for someone to choose from it.
 struct ParkedActions {
     /// The server that offered these: the one that offered is the one that can resolve.
-    attached: Attached,
+    attached: ServerKey,
     /// The buffer they were offered for, and the version it was at when they were asked for.
     origin: Origin,
     offered: Vec<code_action::Offered>,
 }
 
-/// One server this buffer was opened against. The root is kept because it is half the key a
-/// notice is addressed by, and it is derived from the file rather than the editor's own root.
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct Attached {
-    name: String,
-    root: PathBuf,
+/// Where the primary selection is, in the shapes the requests want.
+struct Selected {
+    /// The cursor as a char offset, which is what a hover answer is checked against.
+    offset: usize,
+    /// The cursor in the coordinates a server speaks.
+    position: position::Position,
+    /// The whole selection, which is the difference between being offered "extract into
+    /// function" and not.
+    range: position::Range,
+}
+
+/// What one feature does with one server's answer. Built per server, because an answer may need
+/// to name the server that gave it.
+type OnResult = Box<dyn FnOnce(Value) + Send>;
+
+/// A server finished with a question — answered it, or refused it. Dispatched from the server's
+/// task, because that is where a request ends.
+struct RequestSettled;
+
+impl KeydoEvent for RequestSettled {
+    type Scope = Global;
+    type Payload = SettledRequest;
+}
+
+struct SettledRequest {
+    attached: ServerKey,
+    feature: Feature,
 }
 
 #[derive(Default)]
@@ -150,60 +178,36 @@ pub struct LspPlugin {
     config: Config,
     servers: Servers,
     tracked: HashMap<BufferId, Tracked>,
-    /// The last thing each stream said about a file, by path then provider. A server
-    /// publishes once per change, not once per reader, so a buffer that opens a file the
-    /// server has already diagnosed would otherwise sit undecorated until the next edit.
-    ///
-    /// Keyed by provider rather than by server name because one server answers on two
-    /// channels with different things, and each channel's set is complete only for itself.
-    published: HashMap<PathBuf, HashMap<Provider, Vec<WireDiagnostic>>>,
-    /// Buffers edited since the last quiet moment, waiting to be asked about. Only servers
-    /// that serve `textDocument/diagnostic` use this; the rest push without being asked.
-    pulls_due: HashSet<BufferId>,
-    /// The last `resultId` each server gave for a file, handed back so it can answer
-    /// "unchanged" rather than resending a whole file's diagnostics.
-    result_ids: HashMap<(Attached, PathBuf), String>,
-    /// The goto request in flight for each server, so a second one supersedes rather than
-    /// races the first. Two answers to the same question is two jumps.
-    in_flight_definition: HashMap<Attached, i64>,
-    /// The same, for hover.
-    in_flight_hover: HashMap<Attached, i64>,
-    /// The same, for find references. A second question supersedes the first rather than
-    /// opening two pickers over each other.
-    in_flight_references: HashMap<Attached, i64>,
-    /// The same, for code actions.
-    in_flight_code_actions: HashMap<Attached, i64>,
-    /// The same, for this file's symbols.
-    in_flight_document_symbols: HashMap<Attached, i64>,
+    /// What every server has said is wrong with the files that are open, and which of them
+    /// are waiting to be asked again.
+    diagnostics: diagnostic::Tracker,
+    /// The question each server is still working on, per feature, so a second one supersedes
+    /// rather than races the first. Two answers to one question is two jumps, or two pickers.
+    in_flight: HashMap<(ServerKey, Feature), i64>,
     /// The same, for a project search — where superseding matters most, because a question
     /// goes out every time the query changes. Keyed by the search as well as the server: two
     /// searches can be open, and neither supersedes the other's questions.
-    in_flight_workspace_symbols: HashMap<(u64, Attached), i64>,
-    /// Answers waiting for their pickers, by the number the pane showing one was launched
-    /// with. Parked here because the window that asked and the window that shows the list are
-    /// not the same window, and keyed rather than a single slot because two questions can be
-    /// in the air at once — a double-tapped key is two — and a pane that found someone else's
-    /// answer would be a pane with nothing in it.
-    references: HashMap<u64, ParkedLocations>,
-    /// The same, for code actions — but held past the picker opening rather than claimed by
+    in_flight_workspace_symbols: HashMap<(u64, ServerKey), i64>,
+    /// Answers waiting for the pickers that will show them.
+    references: Parked<ParkedLocations>,
+    /// The same, for code actions — but read past the picker opening rather than claimed by
     /// it. A row names the action it would take instead of carrying it, so the offers have to
-    /// still be here when one is chosen, along with the server that can fill in its edit.
-    code_actions: HashMap<u64, ParkedActions>,
+    /// still be here when one is chosen.
+    code_actions: Parked<ParkedActions>,
     /// The same, for this file's symbols.
-    document_symbols: HashMap<u64, Vec<symbol::Symbol>>,
+    document_symbols: Parked<Vec<symbol::Symbol>>,
     /// Where the open project searches are putting their results. Set by a picker each time
     /// its query changes and read by whatever answers, which is how an answer reaches a window
     /// that was not there when the question was framed.
     workspace_symbol_results: symbol::Results,
-    next_batch: u64,
-    /// Each window's hover panel, so an answer can be put in the one that asked.
+    /// What to number the next project search. Nothing is parked for one — there is no answer
+    /// until there is a query — but two open searches still have to be told apart.
+    next_search: u64,
+    /// Each window's hover panel: one per window, so these are also every open window there is.
     hover_panels: HashMap<WindowId, RenderHandle<HoverPanel>>,
     /// What each running server said it can do, so a feature it never offered is reported as
     /// that rather than sent and failed.
-    capabilities: HashMap<Attached, Capabilities>,
-    /// Every open window, so a workspace edit can be offered to all of them: a plugin handler
-    /// has no window of its own, and the buffer for a renamed file may be in any of them.
-    windows: HashSet<WindowId>,
+    capabilities: HashMap<ServerKey, Capabilities>,
     /// Whether the loading panels' animation is already running. One ticker drives every
     /// window's panel, so this is what keeps there being exactly one.
     ticking: Arc<AtomicBool>,
@@ -274,6 +278,8 @@ impl LspPlugin {
             match self.servers.ensure_started(&name, &server, &root, ctx.dispatch()) {
                 Ok(true) => {
                     tracing::info!(server = %name, root = %root.display(), "starting language server");
+                    let attached = ServerKey { name: name.clone(), root: root.clone() };
+                    self.reannounce(&attached, ctx.buffers());
                 }
                 Ok(false) => {}
                 Err(err) => {
@@ -293,7 +299,7 @@ impl LspPlugin {
                     },
                 );
             }
-            started.push(Attached { name, root });
+            started.push(ServerKey { name, root });
         }
         if started.is_empty() {
             return Ok(());
@@ -302,25 +308,21 @@ impl LspPlugin {
         // A file the servers already diagnosed — the picker previewed it, or this is a second
         // view of something already open — gets what they last said right now. Nothing else
         // would prompt a publish: the servers hold this document already and see no change.
-        for (provider, diagnostics) in self.published.get(&path).into_iter().flatten() {
-            apply_diagnostics(&mut buffer_arc.write(), provider, diagnostics);
+        for (provider, diagnostics) in self.diagnostics.stored(&path) {
+            diagnostic::apply(&mut buffer_arc.write(), provider, diagnostics);
         }
 
-        self.tracked.insert(*buffer_id, Tracked { uri, path, servers: started });
+        self.tracked.insert(*buffer_id, Tracked { uri, path, language_id, servers: started });
         // A server that answers diagnostics on request says nothing until asked, so a file
         // just opened would sit undiagnosed until its first keystroke.
-        self.pulls_due.insert(*buffer_id);
+        self.diagnostics.due(*buffer_id);
         Ok(())
     }
 
     /// Tells the servers a file is gone once the last buffer holding it closes. A file open in
     /// two places is still open after one of them goes, so the notice waits for the last: a
     /// server that is told a document closed drops its diagnostics for it.
-    fn on_buffer_closed(
-        &mut self,
-        buffer_id: &BufferId,
-        _ctx: &mut dyn KeydoContext,
-    ) -> PluginResult {
+    fn on_buffer_closed(&mut self, buffer_id: &BufferId) -> PluginResult {
         let Some(closed) = self.tracked.remove(buffer_id) else {
             return Ok(());
         };
@@ -328,7 +330,7 @@ impl LspPlugin {
             return Ok(());
         }
 
-        self.published.remove(&closed.path);
+        self.diagnostics.forget_file(&closed.path);
         for attached in &closed.servers {
             self.servers.notify(
                 &attached.name,
@@ -338,19 +340,56 @@ impl LspPlugin {
             // A language server with nothing open is a long-running process holding a whole
             // project's analysis for nobody. Starting one again is slow, but paying that when
             // a file is reopened beats paying for it the whole time it is not.
-            // What a result id described belongs to the server that minted it; handing one to
-            // a process that has since restarted asks it to compare against nothing it has.
-            self.result_ids.remove(&(attached.clone(), closed.path.clone()));
             if !self.tracked.values().any(|tracked| tracked.servers.contains(attached)) {
                 tracing::info!(server = %attached.name, "last document closed; winding down");
                 self.servers.shutdown(&attached.name, &attached.root);
-                self.capabilities.remove(attached);
-                self.result_ids.retain(|(server, _), _| server != attached);
-                self.in_flight_definition.remove(attached);
-                self.in_flight_hover.remove(attached);
+                self.forget(attached);
             }
         }
         Ok(())
+    }
+
+    /// Drops everything held on behalf of a server that is no longer there.
+    ///
+    /// Its capabilities most of all: while they are still here `offers` keeps saying yes, so
+    /// every request is sent to a connection that is gone and comes back as "no language
+    /// server here offers that" — the one thing that is not wrong.
+    fn forget(&mut self, attached: &ServerKey) {
+        self.capabilities.remove(attached);
+        self.diagnostics.forget_comparisons(attached);
+        self.in_flight.retain(|(server, _), _| server != attached);
+        self.in_flight_workspace_symbols.retain(|(_, server), _| server != attached);
+    }
+
+    /// Tells a server that has just started about the documents that were already open.
+    ///
+    /// A server that crashed is dropped and started again by the next buffer that needs one,
+    /// with an empty document map. Every file open before the crash is then a URI the new
+    /// process has never heard of, and every later change, hover and goto names it.
+    fn reannounce(&mut self, attached: &ServerKey, buffers: &BufferStore) {
+        let open: Vec<(BufferId, String, String)> = self
+            .tracked
+            .iter()
+            .filter(|(_, tracked)| tracked.servers.contains(attached))
+            .map(|(buffer_id, tracked)| {
+                (*buffer_id, tracked.uri.clone(), tracked.language_id.clone())
+            })
+            .collect();
+        for (buffer_id, uri, language_id) in open {
+            let Some(buffer_arc) = buffers.get(buffer_id) else {
+                continue;
+            };
+            let notice = {
+                let buffer = buffer_arc.read();
+                Notice::DidOpen {
+                    uri,
+                    language_id,
+                    version: buffer.history.mutation_epoch() as i64,
+                    text: buffer.rope.to_string(),
+                }
+            };
+            self.servers.notify(&attached.name, &attached.root, notice);
+        }
     }
 
     fn on_buffer_edited(&mut self, edit: &BufferEdit, ctx: &mut dyn KeydoContext) -> PluginResult {
@@ -366,7 +405,7 @@ impl LspPlugin {
         for attached in tracked.servers.clone() {
             self.servers.notify(&attached.name, &attached.root, notice.clone());
         }
-        self.pulls_due.insert(edit.buffer_id);
+        self.diagnostics.due(edit.buffer_id);
         Ok(())
     }
 
@@ -386,6 +425,7 @@ impl LspPlugin {
         let Some(buffer_arc) = ctx.buffers().get(*buffer_id) else {
             return Ok(());
         };
+        let path = tracked.path.clone();
         let (version, text) = {
             let buffer = buffer_arc.read();
             (buffer.history.mutation_epoch() as i64, buffer.rope.to_string())
@@ -394,7 +434,12 @@ impl LspPlugin {
         for attached in tracked.servers.clone() {
             self.servers.notify(&attached.name, &attached.root, notice.clone());
         }
-        self.pulls_due.insert(*buffer_id);
+        // The refresh cleared every mark. A server that pushes and sees the same text back
+        // republishes nothing, so the file would read clean with its errors still in it.
+        for (provider, diagnostics) in self.diagnostics.stored(&path) {
+            diagnostic::apply(&mut buffer_arc.write(), provider, diagnostics);
+        }
+        self.diagnostics.due(*buffer_id);
         Ok(())
     }
 
@@ -419,67 +464,90 @@ impl LspPlugin {
         Ok(())
     }
 
-    /// Replace this server's diagnostics for the named file, in every buffer holding it.
-    /// Positions resolve against each rope as it is *now*: a buffer may have moved on since
-    /// the server diagnosed it, and marks take it from there.
-    fn on_diagnostics_published(
-        &mut self,
-        published: &PublishedDiagnostics,
-        ctx: &mut dyn KeydoContext,
-    ) -> PluginResult {
-        let buffer_ids = self.buffers_for_path(&published.path);
-        if buffer_ids.is_empty() {
-            // Diagnostics for a file no buffer holds — a dependency, or a closed tab.
-            tracing::debug!(
-                server = %published.server,
-                "diagnostics for an untracked file: {}",
-                published.path.display()
-            );
-            return Ok(());
-        }
-
-        // Kept so a buffer opened on this file later starts out decorated. Held only for paths
-        // something is tracking, which is what `forget_closed_buffers` bounds.
-        let provider = Provider::pushed_by(&published.server);
-        self.published
-            .entry(published.path.clone())
-            .or_default()
-            .insert(provider.clone(), published.diagnostics.clone());
-
-        for buffer_id in buffer_ids {
-            let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
-                continue;
-            };
-            if is_stale(&buffer_arc.read(), published.version) {
-                // Computed against text the buffer has moved on from. Resolving it now would
-                // put the squiggles at coordinates that mean something else; the server has
-                // our newer version already and will say so again.
-                tracing::debug!(
-                    server = %published.server,
-                    "dropping diagnostics for version {:?}; the buffer has moved on",
-                    published.version
-                );
-                continue;
-            }
-            let resolved =
-                apply_diagnostics(&mut buffer_arc.write(), &provider, &published.diagnostics);
-            tracing::debug!(
-                server = %published.server,
-                "{} of {} diagnostics resolved into marks",
-                resolved,
-                published.diagnostics.len()
-            );
-        }
+    fn on_server_capabilities(&mut self, learned: &LearnedCapabilities) -> PluginResult {
+        let attached = ServerKey { name: learned.server.clone(), root: learned.root.clone() };
+        self.capabilities.insert(attached, learned.capabilities.clone());
         Ok(())
     }
 
-    fn on_server_capabilities(
+    /// Asks every server attached to `buffer_id` that offers `feature` the same question.
+    ///
+    /// Each server is asked at most one question per feature at a time: a second supersedes the
+    /// first, because two answers to one question is two jumps or two pickers over each other.
+    /// `answer` says what this feature does with one server's reply and nothing else — who to
+    /// ask, what to supersede and what to say when a server refuses are the same for all of
+    /// them.
+    fn ask(
         &mut self,
-        learned: &LearnedCapabilities,
-        _ctx: &mut dyn KeydoContext,
-    ) -> PluginResult {
-        let attached = Attached { name: learned.server.clone(), root: learned.root.clone() };
-        self.capabilities.insert(attached, learned.capabilities.clone());
+        ctx: &mut dyn ExecutionContext,
+        buffer_id: BufferId,
+        feature: Feature,
+        method: &'static str,
+        params: Value,
+        mut answer: impl FnMut(&ServerKey) -> OnResult,
+    ) -> PluginActionResult {
+        let Some(tracked) = self.tracked.get(&buffer_id) else {
+            return Ok(PluginActionOutcome::Done);
+        };
+        let servers: Vec<ServerKey> = tracked.servers.clone();
+        let bus = ctx.dispatch().clone();
+        let mut asked = false;
+        // A server that offers the feature but has no connection left to carry the question.
+        // Named, because "nobody here does that" would be the one thing that is not wrong.
+        let mut unreachable = None;
+        for attached in servers {
+            if !self.offers(&attached, feature) {
+                continue;
+            }
+            let key = (attached.clone(), feature);
+            if let Some(previous) = self.in_flight.remove(&key) {
+                self.servers.cancel(&attached.name, &attached.root, previous);
+            }
+            let take = answer(&attached);
+            let dispatch = bus.clone();
+            let settled = attached.clone();
+            let server_name = attached.name.clone();
+            let id = self.servers.request(
+                &attached.name,
+                &attached.root,
+                method,
+                params.clone(),
+                Box::new(move |reply| {
+                    match reply {
+                        Ok(result) => take(result),
+                        // A superseded question is not a failure: the user asked again, which
+                        // is the answer they wanted, and whoever cancelled it took its id.
+                        Err(RequestFailed::Cancelled) => return,
+                        Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
+                    }
+                    dispatch.dispatch_event::<RequestSettled>(SettledRequest {
+                        attached: settled,
+                        feature,
+                    });
+                }),
+            );
+            // `None` means the connection was gone, so nothing was asked and nothing will
+            // answer. Counting it would leave the user with neither an answer nor an error.
+            let Some(id) = id else {
+                unreachable = Some(attached.name);
+                continue;
+            };
+            self.in_flight.insert(key, id);
+            asked = true;
+        }
+        if asked {
+            return Ok(PluginActionOutcome::Done);
+        }
+        match unreachable {
+            Some(server) => Err(anyhow::anyhow!("{server} is not running")),
+            None => Err(anyhow::anyhow!("No language server here offers {}", feature.label())),
+        }
+    }
+
+    /// Lets go of a question that has been answered, so the next one does not cancel an id the
+    /// server has already finished with.
+    fn on_request_settled(&mut self, settled: &SettledRequest) -> PluginResult {
+        self.in_flight.remove(&(settled.attached.clone(), settled.feature));
         Ok(())
     }
 
@@ -487,118 +555,78 @@ impl LspPlugin {
     ///
     /// The window is captured here, while we are in it, and travels with the request: the
     /// answer arrives on the server's task, which has no window of its own to jump in.
-    pub fn goto_definition(
+    pub(crate) fn goto_definition(
         &mut self,
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
-    ) -> keydo_core::action::PluginActionResult {
+    ) -> PluginActionResult {
         let window_id = ctx.window_dispatch().window_id();
         let Some(buffer_id) = ctx.window().active_buffer_id() else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+            return Ok(PluginActionOutcome::Done);
         };
-        let Some(cursor) = self.cursor_position(buffer_id, ctx) else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        let Some(at) = self.selected(buffer_id, ctx) else {
+            return Ok(PluginActionOutcome::Done);
         };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+            return Ok(PluginActionOutcome::Done);
         };
-
-        let uri = tracked.uri.clone();
-        let servers: Vec<Attached> = tracked.servers.clone();
+        let params = serde_json::json!({
+            "textDocument": { "uri": tracked.uri },
+            "position": at.position,
+        });
         let dispatch = ctx.dispatch().clone();
-        let mut asked = false;
-        for attached in servers {
-            if !self.offers(&attached, Feature::Definition) {
-                continue;
-            }
-            if let Some(previous) = self.in_flight_definition.remove(&attached) {
-                self.servers.cancel(&attached.name, &attached.root, previous);
-            }
+        self.ask(ctx, buffer_id, Feature::Definition, "textDocument/definition", params, |_| {
             let dispatch = dispatch.clone();
-            let server_name = attached.name.clone();
-            let params = serde_json::json!({
-                "textDocument": { "uri": uri },
-                "position": { "line": cursor.line, "character": cursor.character },
-            });
-            let id = self.servers.request(
-                &attached.name,
-                &attached.root,
-                "textDocument/definition",
-                params,
-                Box::new(move |answer| match answer {
-                    Ok(result) => {
-                        let mut targets = goto::all_targets(&result);
-                        match targets.len() {
-                            // The same shape of failure as a server that does not offer goto
-                            // at all, which is already reported as an error.
-                            0 => dispatch.dispatch_event::<UserNotification>(Notification::error(
-                                "No definition found",
-                            )),
-                            // One answer is not a list. Opening a picker to press Enter on its
-                            // only row would be asking for a second key press to do what the
-                            // first one already said.
-                            1 => {
-                                dispatch.dispatch_event::<DefinitionResolved>(ResolvedDefinition {
-                                    window_id,
-                                    target: targets.remove(0),
-                                });
-                            }
-                            // A trait method, a macro, an item behind two cfgs: more than one
-                            // place is a real answer, and taking the first of them silently
-                            // picks for the user.
-                            _ => {
-                                dispatch.dispatch_event::<ReferencesResolved>(ResolvedReferences {
-                                    window_id,
-                                    title: "Definitions".into(),
-                                    targets,
-                                });
-                            }
-                        }
-                    }
-                    // A superseded question is not a failure: the user asked again, which is
-                    // the answer they wanted.
-                    Err(RequestFailed::Cancelled) => {}
-                    Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
-                }),
-            );
-            // `None` means the connection was gone, so nothing was asked and nothing will
-            // answer. Counting it would leave the user with neither a jump nor an error.
-            let Some(id) = id else { continue };
-            self.in_flight_definition.insert(attached, id);
-            asked = true;
-        }
-        if !asked {
-            return Err(anyhow::anyhow!(
-                "No language server here offers {}",
-                Feature::Definition.label()
-            ));
-        }
-        Ok(keydo_core::action::PluginActionOutcome::Done)
+            Box::new(move |result| {
+                let mut targets = goto::all_targets(&result);
+                match targets.len() {
+                    // The same shape of failure as a server that does not offer goto at all,
+                    // which is already reported as an error.
+                    0 => dispatch.dispatch_event::<UserNotification>(Notification::error(
+                        "No definition found",
+                    )),
+                    // One answer is not a list. Opening a picker to press Enter on its only row
+                    // would be asking for a second key press to do what the first one already
+                    // said.
+                    1 => dispatch.dispatch_event::<DefinitionResolved>(ResolvedDefinition {
+                        window_id,
+                        target: targets.remove(0),
+                    }),
+                    // A trait method, a macro, an item behind two cfgs: more than one place is
+                    // a real answer, and taking the first of them silently picks for the user.
+                    _ => dispatch.dispatch_event::<ReferencesResolved>(ResolvedReferences {
+                        window_id,
+                        title: "Definitions".into(),
+                        targets,
+                    }),
+                }
+            })
+        })
     }
 
     /// Asks the server to reformat this document.
-    pub fn format(
+    pub(crate) fn format(
         &mut self,
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
-    ) -> keydo_core::action::PluginActionResult {
+    ) -> PluginActionResult {
         let window_id = ctx.window_dispatch().window_id();
         let Some(buffer_id) = ctx.window().active_buffer_id() else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+            return Ok(PluginActionOutcome::Done);
         };
         let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+            return Ok(PluginActionOutcome::Done);
         };
         let editor_config = &ctx.config().editor;
         let indent_width = editor_config.indent_width as u64;
         let insert_spaces = !matches!(editor_config.indent_style, IndentStyle::Tabs);
         let origin = Origin { buffer_id, epoch: buffer_arc.read().history.mutation_epoch() };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+            return Ok(PluginActionOutcome::Done);
         };
 
         let uri = tracked.uri.clone();
-        let servers: Vec<Attached> = tracked.servers.clone();
+        let servers: Vec<ServerKey> = tracked.servers.clone();
         let dispatch = ctx.dispatch().clone();
         // One formatter: two servers both reformatting the same file would fight.
         let Some(attached) =
@@ -634,7 +662,7 @@ impl LspPlugin {
                 Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
             }),
         );
-        Ok(keydo_core::action::PluginActionOutcome::Done)
+        Ok(PluginActionOutcome::Done)
     }
 
     /// Hands formatting edits to the window that asked for them.
@@ -643,12 +671,11 @@ impl LspPlugin {
         resolved: &ResolvedFormatting,
         ctx: &mut dyn KeydoContext,
     ) -> PluginResult {
-        let request =
-            keydo_core::action::ActionRequest::typed_widget::<ApplyEdits, _>(ApplyEditsArgs {
-                buffer_id: resolved.origin.buffer_id,
-                base_epoch: resolved.origin.epoch,
-                edits: serde_json::to_string(&resolved.edits)?,
-            })?;
+        let request = ActionRequest::typed_widget::<ApplyEdits, _>(ApplyEditsArgs {
+            buffer_id: resolved.origin.buffer_id,
+            base_epoch: resolved.origin.epoch,
+            edits: serde_json::to_string(&resolved.edits)?,
+        })?;
         if let Some(invocation) = request.resolve(ctx.action_registry())? {
             ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
         }
@@ -656,70 +683,38 @@ impl LspPlugin {
     }
 
     /// Asks what the symbol under the cursor is.
-    pub fn hover(
+    pub(crate) fn hover(
         &mut self,
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
-    ) -> keydo_core::action::PluginActionResult {
+    ) -> PluginActionResult {
         let window_id = ctx.window_dispatch().window_id();
         let Some(buffer_id) = ctx.window().active_buffer_id() else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+            return Ok(PluginActionOutcome::Done);
         };
-        let Some(cursor) = self.cursor_char(buffer_id, ctx) else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
-        };
-        let Some(position) = self.cursor_position(buffer_id, ctx) else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        let Some(at) = self.selected(buffer_id, ctx) else {
+            return Ok(PluginActionOutcome::Done);
         };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+            return Ok(PluginActionOutcome::Done);
         };
-
-        let uri = tracked.uri.clone();
-        let servers: Vec<Attached> = tracked.servers.clone();
+        let params = serde_json::json!({
+            "textDocument": { "uri": tracked.uri },
+            "position": at.position,
+        });
         let dispatch = ctx.dispatch().clone();
-        let mut asked = false;
-        for attached in servers {
-            if !self.offers(&attached, Feature::Hover) {
-                continue;
-            }
-            if let Some(previous) = self.in_flight_hover.remove(&attached) {
-                self.servers.cancel(&attached.name, &attached.root, previous);
-            }
+        self.ask(ctx, buffer_id, Feature::Hover, "textDocument/hover", params, |_| {
             let dispatch = dispatch.clone();
-            let params = serde_json::json!({
-                "textDocument": { "uri": uri },
-                "position": { "line": position.line, "character": position.character },
-            });
-            let id = self.servers.request(
-                &attached.name,
-                &attached.root,
-                "textDocument/hover",
-                params,
-                Box::new(move |answer| match answer {
-                    Ok(result) => {
-                        if let Some(contents) = hover::contents_of(&result) {
-                            dispatch.dispatch_event::<HoverResolved>(ResolvedHover {
-                                window_id,
-                                asked_at: cursor,
-                                contents,
-                            });
-                        }
-                    }
-                    Err(err) => tracing::debug!("hover failed: {err}"),
-                }),
-            );
-            let Some(id) = id else { continue };
-            self.in_flight_hover.insert(attached, id);
-            asked = true;
-        }
-        if !asked {
-            return Err(anyhow::anyhow!(
-                "No language server here offers {}",
-                Feature::Hover.label()
-            ));
-        }
-        Ok(keydo_core::action::PluginActionOutcome::Done)
+            Box::new(move |result| {
+                if let Some(contents) = hover::contents_of(&result) {
+                    dispatch.dispatch_event::<HoverResolved>(ResolvedHover {
+                        window_id,
+                        asked_at: at.offset,
+                        contents,
+                    });
+                }
+            })
+        })
     }
 
     /// Shows what a server said, unless the cursor has moved since it was asked.
@@ -732,12 +727,10 @@ impl LspPlugin {
         resolved: &ResolvedHover,
         ctx: &mut dyn KeydoContext,
     ) -> PluginResult {
-        self.in_flight_hover.clear();
-        let request =
-            keydo_core::action::ActionRequest::typed_plugin::<ShowHover, _>(ShowHoverArgs {
-                asked_at: resolved.asked_at,
-                contents: resolved.contents.clone(),
-            })?;
+        let request = ActionRequest::typed_plugin::<ShowHover, _>(ShowHoverArgs {
+            asked_at: resolved.asked_at,
+            contents: resolved.contents.clone(),
+        })?;
         if let Some(invocation) = request.resolve(ctx.action_registry())? {
             ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
         }
@@ -747,33 +740,46 @@ impl LspPlugin {
     /// Puts the answer in this window's panel, if the cursor is still where it was asked.
     pub(crate) fn show_hover(
         &mut self,
-        payload: &keydo_core::action::ParsedActionParams<ShowHoverArgs>,
+        payload: &ParsedActionParams<ShowHoverArgs>,
         ctx: &mut dyn ExecutionContext,
-    ) -> keydo_core::action::PluginActionResult {
+    ) -> PluginActionResult {
         let still_there = ctx
             .window()
             .active_buffer_id()
-            .and_then(|buffer_id| self.cursor_char(buffer_id, ctx))
-            .is_some_and(|cursor| cursor == payload.params.asked_at);
+            .and_then(|buffer_id| self.selected(buffer_id, ctx))
+            .is_some_and(|at| at.offset == payload.params.asked_at);
         if !still_there {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+            return Ok(PluginActionOutcome::Done);
         }
         let contents = payload.params.contents.clone();
         let asked_at = payload.params.asked_at;
         if let Some(handle) = self.hover_panels.get(&ctx.window_dispatch().window_id()).copied() {
             ctx.window().with_render(handle, move |panel| panel.show(contents, asked_at));
         }
-        Ok(keydo_core::action::PluginActionOutcome::Done)
+        Ok(PluginActionOutcome::Done)
     }
 
-    /// Where the cursor is, as a char offset.
-    fn cursor_char(&self, buffer_id: BufferId, ctx: &mut dyn ExecutionContext) -> Option<usize> {
+    /// Where the primary selection is in `buffer_id`, in each shape a request wants it.
+    ///
+    /// Read once and projected three ways rather than three times: they would otherwise be
+    /// three reads of one selection, which is three chances to disagree about where it is.
+    fn selected(&self, buffer_id: BufferId, ctx: &mut dyn ExecutionContext) -> Option<Selected> {
         let buffer_arc = ctx.buffers().get(buffer_id)?;
         let window = ctx.window();
         let editor = window.main_ref::<Editor>()?;
         let selection = editor.document.selection().clone();
         let buffer = buffer_arc.read();
-        Some(selection.primary().cursor(buffer.rope.slice(..)))
+        let text = buffer.rope.slice(..);
+        let primary = selection.primary();
+        let offset = primary.cursor(text);
+        Some(Selected {
+            offset,
+            position: position::char_to_position(text, offset),
+            range: position::Range {
+                start: position::char_to_position(text, primary.from()),
+                end: position::char_to_position(text, primary.to()),
+            },
+        })
     }
 
     /// Opens what a server pointed at, in the window that asked.
@@ -785,15 +791,13 @@ impl LspPlugin {
         resolved: &ResolvedDefinition,
         ctx: &mut dyn KeydoContext,
     ) -> PluginResult {
-        self.in_flight_definition.clear();
-        let request =
-            keydo_core::action::ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
-                path: resolved.target.path.clone(),
-                position: Some(FilePosition {
-                    line: resolved.target.line,
-                    column: Some(resolved.target.column),
-                }),
-            })?;
+        let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
+            path: resolved.target.path.clone(),
+            position: Some(FilePosition {
+                line: resolved.target.line,
+                column: Some(resolved.target.column),
+            }),
+        })?;
         if let Some(invocation) = request.resolve(ctx.action_registry())? {
             ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
         }
@@ -801,77 +805,46 @@ impl LspPlugin {
     }
 
     /// Asks every server that offers it where the symbol under the cursor is used.
-    pub fn find_references(
+    pub(crate) fn find_references(
         &mut self,
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
-    ) -> keydo_core::action::PluginActionResult {
+    ) -> PluginActionResult {
         let window_id = ctx.window_dispatch().window_id();
         let Some(buffer_id) = ctx.window().active_buffer_id() else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+            return Ok(PluginActionOutcome::Done);
         };
-        let Some(cursor) = self.cursor_position(buffer_id, ctx) else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        let Some(at) = self.selected(buffer_id, ctx) else {
+            return Ok(PluginActionOutcome::Done);
         };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+            return Ok(PluginActionOutcome::Done);
         };
-
-        let uri = tracked.uri.clone();
-        let servers: Vec<Attached> = tracked.servers.clone();
+        let params = serde_json::json!({
+            "textDocument": { "uri": tracked.uri },
+            "position": at.position,
+            // The declaration is one of the places the symbol is, and a list that cannot take
+            // you back to it is a worse list.
+            "context": { "includeDeclaration": true },
+        });
         let dispatch = ctx.dispatch().clone();
-        let mut asked = false;
-        for attached in servers {
-            if !self.offers(&attached, Feature::References) {
-                continue;
-            }
-            if let Some(previous) = self.in_flight_references.remove(&attached) {
-                self.servers.cancel(&attached.name, &attached.root, previous);
-            }
+        self.ask(ctx, buffer_id, Feature::References, "textDocument/references", params, |_| {
             let dispatch = dispatch.clone();
-            let params = serde_json::json!({
-                "textDocument": { "uri": uri },
-                "position": { "line": cursor.line, "character": cursor.character },
-                // The declaration is one of the places the symbol is, and a list that cannot
-                // take you back to it is a worse list.
-                "context": { "includeDeclaration": true },
-            });
-            let server_name = attached.name.clone();
-            let id = self.servers.request(
-                &attached.name,
-                &attached.root,
-                "textDocument/references",
-                params,
-                Box::new(move |answer| match answer {
-                    Ok(result) => {
-                        let targets = goto::all_targets(&result);
-                        if targets.is_empty() {
-                            dispatch.dispatch_event::<UserNotification>(Notification::error(
-                                "No references found",
-                            ));
-                        } else {
-                            dispatch.dispatch_event::<ReferencesResolved>(ResolvedReferences {
-                                window_id,
-                                title: "References".into(),
-                                targets,
-                            });
-                        }
-                    }
-                    Err(RequestFailed::Cancelled) => {}
-                    Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
-                }),
-            );
-            let Some(id) = id else { continue };
-            self.in_flight_references.insert(attached, id);
-            asked = true;
-        }
-        if !asked {
-            return Err(anyhow::anyhow!(
-                "No language server here offers {}",
-                Feature::References.label()
-            ));
-        }
-        Ok(keydo_core::action::PluginActionOutcome::Done)
+            Box::new(move |result| {
+                let targets = goto::all_targets(&result);
+                if targets.is_empty() {
+                    dispatch.dispatch_event::<UserNotification>(Notification::error(
+                        "No references found",
+                    ));
+                } else {
+                    dispatch.dispatch_event::<ReferencesResolved>(ResolvedReferences {
+                        window_id,
+                        title: "References".into(),
+                        targets,
+                    });
+                }
+            })
+        })
     }
 
     /// Parks an answer and asks the window that wanted it to open the picker.
@@ -883,21 +856,14 @@ impl LspPlugin {
         resolved: &ResolvedReferences,
         ctx: &mut dyn KeydoContext,
     ) -> PluginResult {
-        self.in_flight_references.clear();
-        self.next_batch += 1;
-        let batch = self.next_batch;
-        self.references.insert(
-            batch,
-            ParkedLocations { title: resolved.title.clone(), targets: resolved.targets.clone() },
-        );
-        while self.references.len() > picker::UNCLAIMED_LIMIT {
-            let Some(oldest) = self.references.keys().min().copied() else { break };
-            self.references.remove(&oldest);
-        }
-        let request = keydo_core::action::ActionRequest::typed_plugin::<
-            references::OpenReferences,
-            _,
-        >(picker::BatchArgs { batch })?;
+        let batch = self.references.park(ParkedLocations {
+            title: resolved.title.clone(),
+            targets: resolved.targets.clone(),
+        });
+        let request =
+            ActionRequest::typed_plugin::<references::OpenReferences, _>(picker::BatchArgs {
+                batch,
+            })?;
         if let Some(invocation) = request.resolve(ctx.action_registry())? {
             ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
         }
@@ -907,110 +873,82 @@ impl LspPlugin {
     /// Launches the floating client that will hold the picker.
     pub(crate) fn open_references(
         &mut self,
-        payload: &keydo_core::action::ParsedActionParams<picker::BatchArgs>,
+        payload: &ParsedActionParams<picker::BatchArgs>,
         ctx: &mut dyn ExecutionContext,
-    ) -> keydo_core::action::PluginActionResult {
+    ) -> PluginActionResult {
         references::spawn_float(ctx, payload.params.batch)
     }
 
     /// Mounts the picker, in the floating client.
     pub(crate) fn show_references(
         &mut self,
-        payload: &keydo_core::action::ParsedActionParams<picker::BatchArgs>,
+        payload: &ParsedActionParams<picker::BatchArgs>,
         ctx: &mut dyn ExecutionContext,
-    ) -> keydo_core::action::PluginActionResult {
-        // A pane shows the answer it was launched for, and claims it: nothing else will.
-        let Some(parked) = self.references.remove(&payload.params.batch) else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+    ) -> PluginActionResult {
+        let Some(parked) = self.references.claim(payload.params.batch) else {
+            return Ok(PluginActionOutcome::Done);
         };
         references::mount(ctx, &parked.title, parked.targets);
-        Ok(keydo_core::action::PluginActionOutcome::Done)
+        Ok(PluginActionOutcome::Done)
     }
 
     /// Asks every attached server what it can do to the code the selection covers.
-    pub fn code_actions(
+    pub(crate) fn code_actions(
         &mut self,
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
-    ) -> keydo_core::action::PluginActionResult {
+    ) -> PluginActionResult {
         let window_id = ctx.window_dispatch().window_id();
         let Some(buffer_id) = ctx.window().active_buffer_id() else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+            return Ok(PluginActionOutcome::Done);
         };
-        let Some(range) = self.selection_range(buffer_id, ctx) else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        let Some(at) = self.selected(buffer_id, ctx) else {
+            return Ok(PluginActionOutcome::Done);
         };
         let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+            return Ok(PluginActionOutcome::Done);
         };
         let origin = Origin { buffer_id, epoch: buffer_arc.read().history.mutation_epoch() };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+            return Ok(PluginActionOutcome::Done);
         };
-
         let uri = tracked.uri.clone();
         let path = tracked.path.clone();
-        let servers: Vec<Attached> = tracked.servers.clone();
         // The diagnostics the client already holds over that range. A quickfix is a fix *for*
         // one, and the protocol has no other way for the server to know which it should be
         // fixing — so a request sent without them gets the refactors and none of the fixes.
-        let context = self.diagnostics_over(&path, range);
+        let params = serde_json::json!({
+            "textDocument": { "uri": uri },
+            "range": at.range,
+            "context": { "diagnostics": self.diagnostics.over(&path, at.range) },
+        });
         let dispatch = ctx.dispatch().clone();
-        let mut asked = false;
-        for attached in servers {
-            if !self.offers(&attached, Feature::CodeAction) {
-                continue;
-            }
-            if let Some(previous) = self.in_flight_code_actions.remove(&attached) {
-                self.servers.cancel(&attached.name, &attached.root, previous);
-            }
-            let dispatch = dispatch.clone();
-            let offered_by = attached.clone();
-            let params = serde_json::json!({
-                "textDocument": { "uri": uri },
-                "range": range,
-                "context": { "diagnostics": context },
-            });
-            let id = self.servers.request(
-                &attached.name,
-                &attached.root,
-                "textDocument/codeAction",
-                params,
-                Box::new(move |answer| match answer {
-                    Ok(result) => {
-                        let offered = code_action::offered_from(&result);
-                        if offered.is_empty() {
-                            dispatch.dispatch_event::<UserNotification>(Notification::error(
-                                "No code actions here",
-                            ));
-                        } else {
-                            dispatch.dispatch_event::<CodeActionsResolved>(ResolvedCodeActions {
-                                window_id,
-                                attached: offered_by,
-                                origin,
-                                offered,
-                            });
-                        }
-                    }
-                    Err(RequestFailed::Cancelled) => {}
-                    Err(err) => {
+        self.ask(
+            ctx,
+            buffer_id,
+            Feature::CodeAction,
+            "textDocument/codeAction",
+            params,
+            |attached| {
+                let dispatch = dispatch.clone();
+                let offered_by = attached.clone();
+                Box::new(move |result| {
+                    let offered = code_action::offered_from(&result);
+                    if offered.is_empty() {
                         dispatch.dispatch_event::<UserNotification>(Notification::error(
-                            err.to_string(),
+                            "No code actions here",
                         ));
+                    } else {
+                        dispatch.dispatch_event::<CodeActionsResolved>(ResolvedCodeActions {
+                            window_id,
+                            attached: offered_by,
+                            origin,
+                            offered,
+                        });
                     }
-                }),
-            );
-            let Some(id) = id else { continue };
-            self.in_flight_code_actions.insert(attached, id);
-            asked = true;
-        }
-        if !asked {
-            return Err(anyhow::anyhow!(
-                "No language server here offers {}",
-                Feature::CodeAction.label()
-            ));
-        }
-        Ok(keydo_core::action::PluginActionOutcome::Done)
+                })
+            },
+        )
     }
 
     /// Parks the offers and asks the window that wanted them to open the picker.
@@ -1019,25 +957,15 @@ impl LspPlugin {
         resolved: &ResolvedCodeActions,
         ctx: &mut dyn KeydoContext,
     ) -> PluginResult {
-        self.in_flight_code_actions.clear();
-        self.next_batch += 1;
-        let batch = self.next_batch;
-        self.code_actions.insert(
-            batch,
-            ParkedActions {
-                attached: resolved.attached.clone(),
-                origin: resolved.origin,
-                offered: resolved.offered.clone(),
-            },
-        );
-        while self.code_actions.len() > picker::UNCLAIMED_LIMIT {
-            let Some(oldest) = self.code_actions.keys().min().copied() else { break };
-            self.code_actions.remove(&oldest);
-        }
-        let request = keydo_core::action::ActionRequest::typed_plugin::<
-            code_action::OpenCodeActions,
-            _,
-        >(code_action::BatchArgs { batch })?;
+        let batch = self.code_actions.park(ParkedActions {
+            attached: resolved.attached.clone(),
+            origin: resolved.origin,
+            offered: resolved.offered.clone(),
+        });
+        let request =
+            ActionRequest::typed_plugin::<code_action::OpenCodeActions, _>(picker::BatchArgs {
+                batch,
+            })?;
         if let Some(invocation) = request.resolve(ctx.action_registry())? {
             ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
         }
@@ -1045,11 +973,11 @@ impl LspPlugin {
     }
 
     /// Launches the floating client that will hold the picker.
-    pub fn open_code_actions(
+    pub(crate) fn open_code_actions(
         &mut self,
-        payload: &keydo_core::action::ParsedActionParams<code_action::BatchArgs>,
+        payload: &ParsedActionParams<picker::BatchArgs>,
         ctx: &mut dyn ExecutionContext,
-    ) -> keydo_core::action::PluginActionResult {
+    ) -> PluginActionResult {
         code_action::spawn_float(ctx, payload.params.batch)
     }
 
@@ -1057,53 +985,62 @@ impl LspPlugin {
     ///
     /// The titles cross and the edits stay: a row names what it would do, and the doing
     /// happens back here where the answer already is.
-    pub fn show_code_actions(
+    pub(crate) fn show_code_actions(
         &mut self,
-        payload: &keydo_core::action::ParsedActionParams<code_action::BatchArgs>,
+        payload: &ParsedActionParams<picker::BatchArgs>,
         ctx: &mut dyn ExecutionContext,
-    ) -> keydo_core::action::PluginActionResult {
-        let Some(parked) = self.code_actions.get(&payload.params.batch) else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+    ) -> PluginActionResult {
+        let Some(parked) = self.code_actions.peek(payload.params.batch) else {
+            return Ok(PluginActionOutcome::Done);
         };
         let titles = parked.offered.iter().map(|offered| offered.title.clone()).collect();
         code_action::mount(ctx, payload.params.batch, titles);
-        Ok(keydo_core::action::PluginActionOutcome::Done)
+        Ok(PluginActionOutcome::Done)
     }
 
     /// Performs the action the picker settled on.
-    pub fn apply_code_action(
+    pub(crate) fn apply_code_action(
         &mut self,
-        payload: &keydo_core::action::ParsedActionParams<code_action::ChoiceArgs>,
+        payload: &ParsedActionParams<code_action::ChoiceArgs>,
         ctx: &mut dyn ExecutionContext,
-    ) -> keydo_core::action::PluginActionResult {
+    ) -> PluginActionResult {
         // Taken, not read: the question has been answered, and the other offers were answers
         // to the same one.
-        let Some(mut parked) = self.code_actions.remove(&payload.params.batch) else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        let Some(mut parked) = self.code_actions.claim(payload.params.batch) else {
+            return Ok(PluginActionOutcome::Done);
         };
         if payload.params.index >= parked.offered.len() {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+            return Ok(PluginActionOutcome::Done);
         }
         let chosen = parked.offered.swap_remove(payload.params.index);
         tracing::info!("applying code action: {}", chosen.title);
         // The list was asked for without its edits, so most arrive here with nothing to apply
         // and the server is asked for this one — and only this one.
         let Some(edit) = chosen.edit else {
+            let resolves = self
+                .capabilities
+                .get(&parked.attached)
+                .is_some_and(|caps| caps.code_action_resolve);
+            if !resolves {
+                // Nothing to apply, and the server said it does not fill edits in. The same
+                // answer `codeAction/resolve` would give, without the round trip.
+                return Err(anyhow::anyhow!("{} cannot be applied here", chosen.title));
+            }
             return self.resolve_code_action(&parked.attached, parked.origin, chosen, ctx);
         };
         self.apply_workspace_edit(&ResolvedEdit { edit, origin: parked.origin }, ctx)?;
-        Ok(keydo_core::action::PluginActionOutcome::Done)
+        Ok(PluginActionOutcome::Done)
     }
 
     /// Asks the server to fill in the edit for the action that was chosen, and applies it when
     /// it comes back.
     fn resolve_code_action(
         &mut self,
-        attached: &Attached,
+        attached: &ServerKey,
         origin: Origin,
         chosen: code_action::Offered,
         ctx: &mut dyn ExecutionContext,
-    ) -> keydo_core::action::PluginActionResult {
+    ) -> PluginActionResult {
         let dispatch = ctx.dispatch().clone();
         let title = chosen.title.clone();
         let server_name = attached.name.clone();
@@ -1141,127 +1078,59 @@ impl LspPlugin {
                 Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
             }),
         );
-        Ok(keydo_core::action::PluginActionOutcome::Done)
-    }
-
-    /// The diagnostics this client holds for `path` that touch `range`.
-    ///
-    /// Read from the last publish rather than from the buffer's marks: what the server wants
-    /// back is what it sent, and the marks have been through `Diagnostic::from_wire`. A buffer
-    /// edited since then has moved the text under these ranges, which is the same staleness
-    /// every client has here.
-    fn diagnostics_over(&self, path: &Path, range: position::Range) -> Vec<WireDiagnostic> {
-        let Some(streams) = self.published.get(path) else {
-            return Vec::new();
-        };
-        let at = |position: position::Position| (position.line, position.character);
-        streams
-            .values()
-            .flatten()
-            .filter(|diagnostic| {
-                at(diagnostic.range.start) <= at(range.end)
-                    && at(range.start) <= at(diagnostic.range.end)
-            })
-            .cloned()
-            .collect()
-    }
-
-    /// What the selection covers in `buffer_id`, in the coordinates a server speaks.
-    ///
-    /// The whole selection rather than the cursor, because that is the difference between
-    /// being offered "extract into function" and not.
-    fn selection_range(
-        &self,
-        buffer_id: BufferId,
-        ctx: &mut dyn ExecutionContext,
-    ) -> Option<position::Range> {
-        let buffer_arc = ctx.buffers().get(buffer_id)?;
-        let window = ctx.window();
-        let editor = window.main_ref::<Editor>()?;
-        let selection = editor.document.selection().clone();
-        let buffer = buffer_arc.read();
-        let text = buffer.rope.slice(..);
-        let primary = selection.primary();
-        Some(position::Range {
-            start: position::char_to_position(text, primary.from()),
-            end: position::char_to_position(text, primary.to()),
-        })
+        Ok(PluginActionOutcome::Done)
     }
 
     /// Asks the server what is in this file.
-    pub fn document_symbols(
+    pub(crate) fn document_symbols(
         &mut self,
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
-    ) -> keydo_core::action::PluginActionResult {
+    ) -> PluginActionResult {
         let window_id = ctx.window_dispatch().window_id();
         let Some(buffer_id) = ctx.window().active_buffer_id() else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+            return Ok(PluginActionOutcome::Done);
         };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+            return Ok(PluginActionOutcome::Done);
         };
-
-        let uri = tracked.uri.clone();
         let path = tracked.path.clone();
-        let servers: Vec<Attached> = tracked.servers.clone();
+        let params = serde_json::json!({ "textDocument": { "uri": tracked.uri } });
         let dispatch = ctx.dispatch().clone();
-        // The file the answer will be about, so its columns can be converted out of the
-        // UTF-16 units a server counts in rather than guessed at.
+        // The file the answer will be about, so its columns can be converted out of the UTF-16
+        // units a server counts in rather than guessed at.
         let buffers = Arc::clone(ctx.buffers());
-        let mut asked = false;
-        for attached in servers {
-            if !self.offers(&attached, Feature::DocumentSymbol) {
-                continue;
-            }
-            if let Some(previous) = self.in_flight_document_symbols.remove(&attached) {
-                self.servers.cancel(&attached.name, &attached.root, previous);
-            }
-            let dispatch = dispatch.clone();
-            let path = path.clone();
-            let buffers = Arc::clone(&buffers);
-            let params = serde_json::json!({ "textDocument": { "uri": uri } });
-            let server_name = attached.name.clone();
-            let id = self.servers.request(
-                &attached.name,
-                &attached.root,
-                "textDocument/documentSymbol",
-                params,
-                Box::new(move |answer| match answer {
-                    Ok(result) => {
-                        let Some(buffer) = buffers.get(buffer_id) else {
-                            return;
-                        };
-                        let symbols = {
-                            let buffer = buffer.read();
-                            symbol::in_document(&result, &path, buffer.rope.slice(..))
-                        };
-                        if symbols.is_empty() {
-                            dispatch.dispatch_event::<UserNotification>(Notification::error(
-                                "Nothing in this file the server can name",
-                            ));
-                        } else {
-                            dispatch.dispatch_event::<DocumentSymbolsResolved>(ResolvedSymbols {
-                                window_id,
-                                symbols,
-                            });
-                        }
+        self.ask(
+            ctx,
+            buffer_id,
+            Feature::DocumentSymbol,
+            "textDocument/documentSymbol",
+            params,
+            |_| {
+                let dispatch = dispatch.clone();
+                let buffers = Arc::clone(&buffers);
+                let path = path.clone();
+                Box::new(move |result| {
+                    let Some(buffer) = buffers.get(buffer_id) else {
+                        return;
+                    };
+                    let symbols = {
+                        let buffer = buffer.read();
+                        symbol::in_document(&result, &path, buffer.rope.slice(..))
+                    };
+                    if symbols.is_empty() {
+                        dispatch.dispatch_event::<UserNotification>(Notification::error(
+                            "Nothing in this file the server can name",
+                        ));
+                    } else {
+                        dispatch.dispatch_event::<DocumentSymbolsResolved>(ResolvedSymbols {
+                            window_id,
+                            symbols,
+                        });
                     }
-                    Err(RequestFailed::Cancelled) => {}
-                    Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
-                }),
-            );
-            let Some(id) = id else { continue };
-            self.in_flight_document_symbols.insert(attached, id);
-            asked = true;
-        }
-        if !asked {
-            return Err(anyhow::anyhow!(
-                "No language server here offers {}",
-                Feature::DocumentSymbol.label()
-            ));
-        }
-        Ok(keydo_core::action::PluginActionOutcome::Done)
+                })
+            },
+        )
     }
 
     /// Parks an answer and asks the window that wanted it to open the picker.
@@ -1270,18 +1139,11 @@ impl LspPlugin {
         resolved: &ResolvedSymbols,
         ctx: &mut dyn KeydoContext,
     ) -> PluginResult {
-        self.in_flight_document_symbols.clear();
-        self.next_batch += 1;
-        let batch = self.next_batch;
-        self.document_symbols.insert(batch, resolved.symbols.clone());
-        while self.document_symbols.len() > picker::UNCLAIMED_LIMIT {
-            let Some(oldest) = self.document_symbols.keys().min().copied() else { break };
-            self.document_symbols.remove(&oldest);
-        }
-        let request = keydo_core::action::ActionRequest::typed_plugin::<
-            symbol::OpenDocumentSymbols,
-            _,
-        >(picker::BatchArgs { batch })?;
+        let batch = self.document_symbols.park(resolved.symbols.clone());
+        let request =
+            ActionRequest::typed_plugin::<symbol::OpenDocumentSymbols, _>(picker::BatchArgs {
+                batch,
+            })?;
         if let Some(invocation) = request.resolve(ctx.action_registry())? {
             ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
         }
@@ -1291,59 +1153,56 @@ impl LspPlugin {
     /// Launches the floating client that will hold the picker.
     pub(crate) fn open_document_symbols(
         &mut self,
-        payload: &keydo_core::action::ParsedActionParams<picker::BatchArgs>,
+        payload: &ParsedActionParams<picker::BatchArgs>,
         ctx: &mut dyn ExecutionContext,
-    ) -> keydo_core::action::PluginActionResult {
+    ) -> PluginActionResult {
         symbol::spawn_document_float(ctx, payload.params.batch)
     }
 
     /// Mounts the picker, in the floating client.
     pub(crate) fn show_document_symbols(
         &mut self,
-        payload: &keydo_core::action::ParsedActionParams<picker::BatchArgs>,
+        payload: &ParsedActionParams<picker::BatchArgs>,
         ctx: &mut dyn ExecutionContext,
-    ) -> keydo_core::action::PluginActionResult {
-        // A pane shows the answer it was launched for, and claims it: nothing else will.
-        let Some(symbols) = self.document_symbols.remove(&payload.params.batch) else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+    ) -> PluginActionResult {
+        let Some(symbols) = self.document_symbols.claim(payload.params.batch) else {
+            return Ok(PluginActionOutcome::Done);
         };
         symbol::mount_document(ctx, symbols);
-        Ok(keydo_core::action::PluginActionOutcome::Done)
+        Ok(PluginActionOutcome::Done)
     }
 
     /// Opens the project search.
     ///
     /// Nothing is asked here and there is no batch to park: a project search has no answer
     /// until there is a query, and the query is typed into a window that does not exist yet.
-    pub fn workspace_symbols(
+    pub(crate) fn workspace_symbols(
         &mut self,
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
-    ) -> keydo_core::action::PluginActionResult {
+    ) -> PluginActionResult {
         if !self.any_server_offers(Feature::WorkspaceSymbol) {
             return Err(anyhow::anyhow!(
                 "No language server here offers {}",
                 Feature::WorkspaceSymbol.label()
             ));
         }
-        // No answer to park, but still a number: it is what tells two open searches apart, so
-        // that one's answers are never pushed into the other's list.
-        self.next_batch += 1;
-        symbol::spawn_workspace_float(ctx, self.next_batch)
+        self.next_search += 1;
+        symbol::spawn_workspace_float(ctx, self.next_search)
     }
 
     /// Mounts the empty project search, in the floating client.
     pub(crate) fn show_workspace_symbols(
         &mut self,
-        payload: &keydo_core::action::ParsedActionParams<picker::BatchArgs>,
+        payload: &ParsedActionParams<picker::BatchArgs>,
         ctx: &mut dyn ExecutionContext,
-    ) -> keydo_core::action::PluginActionResult {
+    ) -> PluginActionResult {
         symbol::mount_workspace(
             ctx,
             payload.params.batch,
             Arc::clone(&self.workspace_symbol_results),
         );
-        Ok(keydo_core::action::PluginActionOutcome::Done)
+        Ok(PluginActionOutcome::Done)
     }
 
     /// One project search, sent as the query changes.
@@ -1356,7 +1215,7 @@ impl LspPlugin {
         ctx: &mut dyn KeydoContext,
     ) -> PluginResult {
         let root = ctx.workspace().active_root().clone();
-        let servers: Vec<Attached> = self
+        let servers: Vec<ServerKey> = self
             .capabilities
             .iter()
             .filter(|(_, caps)| Feature::WorkspaceSymbol.offered_by(caps))
@@ -1375,6 +1234,8 @@ impl LspPlugin {
                 self.servers.cancel(&attached.name, &attached.root, previous);
             }
             let results = Arc::clone(&self.workspace_symbol_results);
+            let dispatch = ctx.dispatch().clone();
+            let server_name = attached.name.clone();
             let root = root.clone();
             let (batch, generation) = (query.batch, query.generation);
             let params = serde_json::json!({ "query": query.text });
@@ -1384,7 +1245,13 @@ impl LspPlugin {
                 "workspace/symbol",
                 params,
                 Box::new(move |answer| {
-                    let Ok(result) = answer else { return };
+                    let result = match answer {
+                        Ok(result) => result,
+                        Err(RequestFailed::Cancelled) => return,
+                        Err(failure) => {
+                            return Self::report_failure(&dispatch, &server_name, &failure);
+                        }
+                    };
                     // Nothing if the picker has closed or has typed past this query: a
                     // cancel is best-effort, and an answer to a query the user deleted
                     // appearing under the one they are typing is worse than no answer.
@@ -1427,35 +1294,33 @@ impl LspPlugin {
 
     /// Whether `attached` said it does `feature`. A server still starting has said nothing
     /// yet, which is not the same as saying no — but it cannot answer either.
-    fn offers(&self, attached: &Attached, feature: Feature) -> bool {
+    fn offers(&self, attached: &ServerKey, feature: Feature) -> bool {
         self.capabilities.get(attached).is_some_and(|caps| feature.offered_by(caps))
     }
 
-    /// Where the cursor is in `buffer_id`, in the coordinates a server speaks.
     /// Opens the rename prompt over the symbol under the cursor.
     ///
     /// Nothing is sent yet: there is no question until a name is typed. The prompt starts
     /// holding the name the symbol has now, read from the buffer rather than asked of the
     /// server, so it appears in the same frame as the keypress.
-    pub fn rename(
+    pub(crate) fn rename(
         &mut self,
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
-    ) -> keydo_core::action::PluginActionResult {
+    ) -> PluginActionResult {
         let Some(buffer_id) = ctx.window().active_buffer_id() else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+            return Ok(PluginActionOutcome::Done);
         };
-        let Some(cursor) = self.cursor_position(buffer_id, ctx) else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+        let Some(at) = self.selected(buffer_id, ctx) else {
+            return Ok(PluginActionOutcome::Done);
         };
+        // No server holds this buffer, so there is nobody to refuse: the same silence every
+        // other feature answers with.
         let Some(tracked) = self.tracked.get(&buffer_id) else {
-            return Err(anyhow::anyhow!(
-                "No language server here offers {}",
-                Feature::Rename.label()
-            ));
+            return Ok(PluginActionOutcome::Done);
         };
         let uri = tracked.uri.clone();
-        let servers: Vec<Attached> = tracked.servers.clone();
+        let servers: Vec<ServerKey> = tracked.servers.clone();
         if !servers.iter().any(|attached| self.offers(attached, Feature::Rename)) {
             return Err(anyhow::anyhow!(
                 "No language server here offers {}",
@@ -1464,19 +1329,12 @@ impl LspPlugin {
         }
 
         let current = match ctx.buffers().get(buffer_id) {
-            Some(buffer_arc) => {
-                let buffer = buffer_arc.read();
-                let text = buffer.rope.slice(..);
-                match position::position_to_char(text, cursor) {
-                    Some(at) => rename::word_at(text, at),
-                    None => String::new(),
-                }
-            }
+            Some(buffer_arc) => rename::word_at(buffer_arc.read().rope.slice(..), at.offset),
             None => String::new(),
         };
 
-        rename::open(ctx, buffer_id, uri, cursor, current)?;
-        Ok(keydo_core::action::PluginActionOutcome::Done)
+        rename::open(ctx, buffer_id, uri, at.position, current)?;
+        Ok(PluginActionOutcome::Done)
     }
 
     /// Asks the server to work out the rename. One server: two of them renaming the same
@@ -1496,7 +1354,7 @@ impl LspPlugin {
         let Some(tracked) = self.tracked.get(&request.buffer_id) else {
             return Ok(());
         };
-        let servers: Vec<Attached> = tracked.servers.clone();
+        let servers: Vec<ServerKey> = tracked.servers.clone();
         let Some(attached) =
             servers.into_iter().find(|attached| self.offers(attached, Feature::Rename))
         else {
@@ -1537,301 +1395,28 @@ impl LspPlugin {
         Ok(())
     }
 
-    /// Puts a `WorkspaceEdit` into every file it names. Shared by rename and code actions,
-    /// which differ only in how the edit was arrived at.
-    ///
-    /// A file some buffer holds is edited through the editor showing it, so the change is
-    /// undoable and the cursor moves with the text. A file nothing holds is rewritten on disk:
-    /// there is no buffer list in keydo, so a modified buffer the user never opened would be a
-    /// change they cannot see, review or save.
-    fn apply_workspace_edit(
-        &mut self,
-        resolved: &ResolvedEdit,
-        ctx: &mut dyn KeydoContext,
-    ) -> PluginResult {
-        let dispatch = ctx.dispatch().clone();
-        let mut failed = Vec::new();
-        // In the order the server asked for: a file rename followed by edits means those
-        // edits belong to the file under its new name.
-        let changes = apply::merged(&resolved.edit.changes);
-        for change in &changes {
-            match change {
-                workspace::Change::Edits { path, version, edits } => {
-                    let open = apply::open_buffers(ctx.buffers(), path);
-                    if open.is_empty() {
-                        if let Err(err) = apply::apply_to_file(path, edits) {
-                            failed.push(err.to_string());
-                        }
-                        continue;
-                    }
-                    let edits = serde_json::to_string(edits)?;
-                    for buffer in open {
-                        // A server that named a version was answering about that document, so
-                        // that is what its edits are measured against. Without one, the buffer
-                        // the question was asked from is measured as it was when we asked, and
-                        // every other as it stands.
-                        let base_epoch = match version.and_then(|v| u64::try_from(v).ok()) {
-                            Some(version) => version,
-                            None if buffer.id == resolved.origin.buffer_id => resolved.origin.epoch,
-                            None => buffer.epoch,
-                        };
-                        // Said here rather than where the edits are dropped: the action goes
-                        // to every window, and a buffer open in two of them would say it
-                        // twice.
-                        if buffer.epoch != base_epoch {
-                            failed.push(format!(
-                                "{} changed while the server worked, so its edits were dropped",
-                                path.display()
-                            ));
-                            continue;
-                        }
-                        let request = keydo_core::action::ActionRequest::typed_widget::<
-                            ApplyEdits,
-                            _,
-                        >(ApplyEditsArgs {
-                            buffer_id: buffer.id,
-                            base_epoch,
-                            edits: edits.clone(),
-                        })?;
-                        // Offered to every window; editors showing anything else ignore it.
-                        if let Some(invocation) = request.resolve(ctx.action_registry())? {
-                            for window_id in &self.windows {
-                                dispatch.dispatch_action_to(*window_id, invocation.clone());
-                            }
-                        }
-                    }
-                }
-                workspace::Change::Create { path, overwrite, ignore_if_exists } => {
-                    if let Err(err) = apply::create(path, *overwrite, *ignore_if_exists) {
-                        failed.push(err.to_string());
-                    }
-                }
-                workspace::Change::Rename { from, to, overwrite, ignore_if_exists } => {
-                    match apply::rename(from, to, *overwrite, *ignore_if_exists) {
-                        Ok(()) => self.retarget_buffers(from, to, ctx),
-                        Err(err) => failed.push(err.to_string()),
-                    }
-                }
-                workspace::Change::Delete { path, recursive, ignore_if_not_exists } => {
-                    if let Err(err) = apply::delete(path, *recursive, *ignore_if_not_exists) {
-                        failed.push(err.to_string());
-                    }
-                }
-            }
-        }
-        for failure in &failed {
-            tracing::error!("workspace edit: {failure}");
-        }
-        if let Some(first) = failed.first() {
-            dispatch.dispatch_event::<UserNotification>(Notification::error(first.clone()));
-        }
-        Ok(())
-    }
-
-    /// Points any buffer holding `from` at `to`, and tells the servers.
-    ///
-    /// A buffer whose file moved out from under it still writes to the old path on the next
-    /// save, which would put the file back and leave two copies. The servers are told the old
-    /// document closed and the new one opened, because to them a document is its URI.
-    fn retarget_buffers(&mut self, from: &Path, to: &Path, ctx: &mut dyn KeydoContext) {
-        for buffer_id in self.buffers_for_path(from) {
-            let Some(buffer) = ctx.buffers().get(buffer_id) else { continue };
-            {
-                let mut guard = buffer.write();
-                let BufferSource::File { load, .. } = &guard.source else { continue };
-                guard.source = BufferSource::File { path: to.to_path_buf(), load: load.clone() };
-            }
-            let Some(tracked) = self.tracked.get_mut(&buffer_id) else { continue };
-            let old_uri = std::mem::replace(&mut tracked.uri, uri::from_path(to));
-            tracked.path = to.to_path_buf();
-            for attached in tracked.servers.clone() {
-                self.servers.notify(
-                    &attached.name,
-                    &attached.root,
-                    Notice::DidClose { uri: old_uri.clone() },
-                );
-            }
-            self.pulls_due.insert(buffer_id);
-        }
-    }
-
-    fn cursor_position(
-        &self,
-        buffer_id: BufferId,
-        ctx: &mut dyn ExecutionContext,
-    ) -> Option<position::Position> {
-        let buffer_arc = ctx.buffers().get(buffer_id)?;
-        let window = ctx.window();
-        let editor = window.main_ref::<Editor>()?;
-        let selection = editor.document.selection().clone();
-        let buffer = buffer_arc.read();
-        let text = buffer.rope.slice(..);
-        Some(position::char_to_position(text, selection.primary().cursor(text)))
-    }
-
-    /// Asks for diagnostics once the editing stops.
-    ///
-    /// A server that serves them on request is not told to work on every keystroke: it is
-    /// asked once the user pauses, which is the difference between a responsive editor and one
-    /// that recomputes a file's analysis per character.
-    fn on_idle(&mut self, _payload: &(), ctx: &mut dyn KeydoContext) -> PluginResult {
-        for buffer_id in std::mem::take(&mut self.pulls_due) {
-            self.pull_diagnostics(buffer_id, ctx);
-        }
-        Ok(())
-    }
-
-    /// Asks every attached server that serves diagnostics about one buffer.
-    fn pull_diagnostics(&mut self, buffer_id: BufferId, ctx: &mut dyn KeydoContext) {
-        let Some(tracked) = self.tracked.get(&buffer_id) else {
-            return;
-        };
-        let uri = tracked.uri.clone();
-        let path = tracked.path.clone();
-        let servers: Vec<Attached> = tracked.servers.clone();
-        let dispatch = ctx.dispatch().clone();
-        for attached in servers {
-            if !self.capabilities.get(&attached).is_some_and(|caps| caps.pull_diagnostics) {
-                continue;
-            }
-            // The namespace this server files pulled diagnostics under, so its own analysis
-            // and the `cargo check` output it pushes stay two sets rather than one that keeps
-            // overwriting itself.
-            let provider = Provider::pulled_from(
-                &attached.name,
-                self.capabilities
-                    .get(&attached)
-                    .and_then(|caps| caps.diagnostic_identifier.clone()),
-            );
-            let previous = self.result_ids.get(&(attached.clone(), path.clone())).cloned();
-            let mut params = serde_json::json!({ "textDocument": { "uri": uri } });
-            if let Some(previous) = previous {
-                params["previousResultId"] = serde_json::Value::String(previous);
-            }
-            let dispatch = dispatch.clone();
-            let server = attached.name.clone();
-            let root = attached.root.clone();
-            let path = path.clone();
-            self.servers.request(
-                &attached.name,
-                &attached.root,
-                "textDocument/diagnostic",
-                params,
-                Box::new(move |answer| {
-                    let result = match answer {
-                        Ok(result) => result,
-                        // Asked again at the next quiet moment. A server busy indexing
-                        // refuses like this for as long as it is busy, and the buffer was
-                        // taken off the due list to ask — so dropping it here is how an edit
-                        // made during a load ends up with no diagnostics at all.
-                        Err(failure) if failure.worth_asking_again() => {
-                            tracing::debug!(%server, "diagnostics refused for now: {failure}");
-                            dispatch.dispatch_event::<DiagnosticsStale>(StaleDiagnostics {
-                                server,
-                                root,
-                            });
-                            return;
-                        }
-                        Err(RequestFailed::Cancelled) => return,
-                        Err(failure) => {
-                            tracing::warn!(%server, "diagnostics failed: {failure}");
-                            return;
-                        }
-                    };
-                    let Some(report) = diagnostic::Report::from_wire(&result) else { return };
-                    dispatch.dispatch_event::<DiagnosticsReported>(ReportedDiagnostics {
-                        provider,
-                        path,
-                        buffer_id,
-                        report,
-                    });
-                }),
-            );
-        }
-    }
-
-    /// Folds a pulled report into the marks, the same as a pushed publish.
-    fn on_diagnostics_reported(
-        &mut self,
-        reported: &ReportedDiagnostics,
-        ctx: &mut dyn KeydoContext,
-    ) -> PluginResult {
-        let attached = self
-            .tracked
-            .values()
-            .filter(|tracked| tracked.path == reported.path)
-            .flat_map(|tracked| tracked.servers.iter())
-            .find(|attached| attached.name == reported.provider.server)
-            .cloned();
-        if let Some(attached) = attached {
-            let key = (attached, reported.path.clone());
-            match reported.report.result_id() {
-                Some(result_id) => {
-                    self.result_ids.insert(key, result_id.to_string());
-                }
-                // This report supersedes whatever the stored id described, and naming that id
-                // again would ask the server to compare against something it has replaced.
-                None => {
-                    self.result_ids.remove(&key);
-                }
-            }
-        }
-
-        let diagnostic::Report::Full { diagnostics, .. } = &reported.report else {
-            // "Unchanged": what is on screen is still right.
-            return Ok(());
-        };
-        self.published
-            .entry(reported.path.clone())
-            .or_default()
-            .insert(reported.provider.clone(), diagnostics.clone());
-        let Some(buffer_arc) = ctx.buffers().get(reported.buffer_id) else {
-            return Ok(());
-        };
-        let resolved = apply_diagnostics(&mut buffer_arc.write(), &reported.provider, diagnostics);
-        tracing::debug!(
-            server = %reported.provider.server,
-            "{} of {} diagnostics resolved into marks",
-            resolved,
-            diagnostics.len()
-        );
-        Ok(())
-    }
-
-    /// Re-asks a server that said its answers may have gone stale.
-    fn on_diagnostics_stale(
-        &mut self,
-        stale: &StaleDiagnostics,
-        _ctx: &mut dyn KeydoContext,
-    ) -> PluginResult {
-        let attached = Attached { name: stale.server.clone(), root: stale.root.clone() };
-        // Every buffer this server holds, at the next quiet moment rather than right now: a
-        // refresh often arrives in a burst as a build finishes.
-        let due: Vec<BufferId> = self
-            .tracked
-            .iter()
-            .filter(|(_, tracked)| tracked.servers.contains(&attached))
-            .map(|(buffer_id, _)| *buffer_id)
-            .collect();
-        // What the server compared against is gone, so ask for everything afresh.
-        self.result_ids.retain(|(server, _), _| *server != attached);
-        self.pulls_due.extend(due);
-        Ok(())
-    }
-
     /// Lets go of a closed window's panel.
-    fn on_window_closed(
-        &mut self,
-        window_id: &WindowId,
-        _ctx: &mut dyn KeydoContext,
-    ) -> PluginResult {
+    fn on_window_closed(&mut self, window_id: &WindowId) -> PluginResult {
         self.hover_panels.remove(window_id);
-        self.windows.remove(window_id);
         Ok(())
     }
 
-    /// Starts the loading animation when a server changes state, if it is not already running.
+    /// Lets go of a server that has gone, and starts the loading animation if a server that is
+    /// still here needs one.
+    ///
+    /// A session dropping out of the shared map is the only word the editor gets that a server
+    /// has stopped, and this is dispatched on exactly that transition.
     fn on_status_changed(&mut self, _payload: &(), ctx: &mut dyn KeydoContext) -> PluginResult {
+        let gone: Vec<ServerKey> = self
+            .capabilities
+            .keys()
+            .filter(|attached| !status::shared().is_running(attached))
+            .cloned()
+            .collect();
+        for attached in gone {
+            tracing::debug!(server = %attached.name, "no longer running; forgetting what it said");
+            self.forget(&attached);
+        }
         loading::start_ticking(ctx.dispatch(), &self.ticking);
         Ok(())
     }
@@ -1849,7 +1434,6 @@ impl LspPlugin {
 
         let hover = ctx.window().add_floating_render_only(HoverPanel::new(), 245);
         self.hover_panels.insert(*window_id, hover);
-        self.windows.insert(*window_id);
         Ok(())
     }
 
@@ -1860,50 +1444,9 @@ impl LspPlugin {
     }
 }
 
-/// Whether a publish describes text the buffer no longer has.
-///
-/// A server that does not echo the version leaves nothing to compare, and its answer is taken:
-/// refusing everything from such a server would mean showing nothing at all.
-fn is_stale(buffer: &keydo_core::buffer::core::Buffer, published: Option<i64>) -> bool {
-    let Some(published) = published else {
-        return false;
-    };
-    published < buffer.history.mutation_epoch() as i64
-}
-
-/// Resolves `diagnostics` against the buffer's current text and replaces `provider`'s marks
-/// with them, leaving every other stream's marks alone. Returns how many resolved: a range
-/// naming a line the buffer no longer has is stale past saving, and is dropped rather than
-/// clamped.
-fn apply_diagnostics(
-    buffer: &mut keydo_core::buffer::core::Buffer,
-    provider: &Provider,
-    diagnostics: &[WireDiagnostic],
-) -> usize {
-    let rope = buffer.rope.clone();
-    let text = rope.slice(..);
-
-    let mut resolved = Vec::with_capacity(diagnostics.len());
-    for wire in diagnostics {
-        let Some(chars) = position::range_to_chars(text, wire.range) else {
-            continue;
-        };
-        resolved.push((
-            Range { start: chars.start, end: chars.end },
-            Diagnostic::from_wire(wire.clone(), provider),
-        ));
-    }
-
-    let count = resolved.len();
-    let tree = buffer.marks.get_mut::<Diagnostics>();
-    tree.retain(|_, diagnostic| &diagnostic.provider != provider);
-    tree.extend(resolved);
-    count
-}
-
 /// How many diagnostics of each severity the focused buffer holds. Zeroed rather than `None`
 /// when a buffer has a server but nothing wrong with it — "no errors" is an answer.
-pub fn diagnostic_counts(ctx: &keydo_core::tui::widget::ViewContext<'_>) -> Counts {
+pub fn diagnostic_counts(ctx: &ViewContext<'_>) -> Counts {
     status::counts_for(ctx)
 }
 
@@ -1916,6 +1459,7 @@ impl Plugin for LspPlugin {
         registrar.on::<WindowClosed>().call(Self::on_window_closed);
         registrar.on::<ServerStatusChanged>().call(Self::on_status_changed);
         registrar.on::<ServerCapabilities>().call(Self::on_server_capabilities);
+        registrar.on::<RequestSettled>().call(Self::on_request_settled);
         registrar.on::<DefinitionResolved>().call(Self::on_definition_resolved);
         registrar.on::<ReferencesResolved>().call(Self::on_references_resolved);
         registrar.on::<CodeActionsResolved>().call(Self::on_code_actions_resolved);
@@ -1942,9 +1486,7 @@ impl Plugin for LspPlugin {
         // The rename prompt's own keys. They belong here rather than in a keymap that binds
         // this plugin's actions, because the mode they are scoped to is this plugin's: nothing
         // else can be in it, and nothing else should have to know it exists.
-        let layer = registrar
-            .keymaps_mut()
-            .push_layer(keydo_core::keymap::LayerId::new("keydo_lsp.defaults"), 0);
+        let layer = registrar.keymaps_mut().push_layer(LayerId::new("keydo_lsp.defaults"), 0);
         layer.bind::<rename::RenameMode>().action::<rename::CommitRename>().keys("Enter");
         layer.bind::<rename::RenameMode>().action::<rename::CancelRename>().keys("Esc");
 
@@ -1995,129 +1537,138 @@ impl Plugin for LspPlugin {
 #[cfg(test)]
 mod tests {
     use keydo_core::buffer::core::Buffer;
+    use keydo_core::buffer::core::FileLoad;
     use ropey::Rope;
+    use tokio::sync::mpsc::UnboundedReceiver;
 
     use super::*;
-    use crate::diagnostic::Severity;
-    use crate::position::Position;
+    use crate::server::Outbound;
 
-    fn buffer(text: &str) -> Buffer {
-        Buffer::builder().from_rope("test", Rope::from_str(text)).build().expect("buffer")
+    fn key(name: &str) -> ServerKey {
+        ServerKey { name: name.into(), root: PathBuf::from("/work") }
     }
 
-    fn wire(line: usize, message: &str) -> WireDiagnostic {
-        WireDiagnostic {
-            range: crate::position::Range {
-                start: Position { line, character: 0 },
-                end: Position { line, character: 3 },
-            },
-            severity: Some(Severity::Error),
-            message: message.to_string(),
-            source: None,
-            code: None,
+    /// Tracks `path` in `buffer_id` against `servers`, the way a `didOpen` would have.
+    fn track(plugin: &mut LspPlugin, buffer_id: BufferId, path: &str, servers: Vec<ServerKey>) {
+        let path = PathBuf::from(path);
+        plugin.tracked.insert(
+            buffer_id,
+            Tracked { uri: uri::from_path(&path), path, language_id: "rust".into(), servers },
+        );
+    }
+
+    /// Everything the editor has sent a server so far.
+    fn sent(received: &mut UnboundedReceiver<Outbound>) -> Vec<Outbound> {
+        let mut out = Vec::new();
+        while let Ok(outbound) = received.try_recv() {
+            out.push(outbound);
         }
+        out
     }
 
-    fn messages(buffer: &mut Buffer) -> Vec<String> {
-        let tree = buffer.marks.get_mut::<Diagnostics>();
-        let ids: Vec<_> = tree.iter().map(|mark| mark.id).collect();
-        ids.into_iter()
-            .filter_map(|id| tree.payload(id).map(|diagnostic| diagnostic.message.clone()))
+    fn notices(received: &mut UnboundedReceiver<Outbound>) -> Vec<Notice> {
+        sent(received)
+            .into_iter()
+            .filter_map(|outbound| match outbound {
+                Outbound::Notice(notice) => Some(notice),
+                _ => None,
+            })
             .collect()
     }
 
-    /// A publish computed against text the buffer has moved on from would land its squiggles
-    /// at coordinates that now mean something else.
+    /// A file can be open in two places — a split, or a picker preview left behind — and a
+    /// diagnostic belongs in all of them.
     #[test]
-    fn diagnostics_for_a_version_the_buffer_has_passed_are_dropped() {
-        let buffer = buffer("one\n");
-        let epoch = buffer.history.mutation_epoch() as i64;
+    fn every_buffer_holding_a_file_is_found() {
+        let mut plugin = LspPlugin::default();
+        track(&mut plugin, 1, "/work/a.rs", vec![key("rust-analyzer")]);
+        track(&mut plugin, 2, "/work/a.rs", vec![key("rust-analyzer")]);
+        track(&mut plugin, 3, "/work/b.rs", vec![key("rust-analyzer")]);
 
-        assert!(is_stale(&buffer, Some(epoch - 1)), "older than the buffer");
-        assert!(!is_stale(&buffer, Some(epoch)), "exactly what the buffer has");
-        assert!(!is_stale(&buffer, Some(epoch + 1)), "newer than we know about, so not stale");
+        let mut found = plugin.buffers_for_path(Path::new("/work/a.rs"));
+        found.sort_unstable();
+        assert_eq!(found, [1, 2]);
+        assert_eq!(plugin.buffers_for_path(Path::new("/work/c.rs")), Vec::<BufferId>::new());
     }
 
-    /// Plenty of servers never echo a version. Refusing everything from one would mean showing
-    /// nothing at all.
+    /// A file open in two places is still open after one of them goes, and a server told a
+    /// document closed drops its diagnostics for it.
     #[test]
-    fn a_server_that_names_no_version_is_believed() {
-        let buffer = buffer("one\n");
+    fn a_file_is_closed_once_the_last_buffer_holding_it_goes() {
+        let mut plugin = LspPlugin::default();
+        let mut received = plugin.servers.connect("rust-analyzer", Path::new("/work"));
+        track(&mut plugin, 1, "/work/a.rs", vec![key("rust-analyzer")]);
+        track(&mut plugin, 2, "/work/a.rs", vec![key("rust-analyzer")]);
 
-        assert!(!is_stale(&buffer, None));
-    }
+        plugin.on_buffer_closed(&1).expect("closes");
+        assert!(notices(&mut received).is_empty(), "the other buffer still holds the file");
 
-    /// The reopen case: a buffer that opens a file the server already diagnosed is handed the
-    /// stored publish, because nothing on the wire will prompt another one.
-    #[test]
-    fn a_stored_publish_decorates_a_buffer_that_opens_later() {
-        let mut buffer = buffer("one\ntwo\n");
-        let stored = vec![wire(0, "first"), wire(1, "second")];
-
+        plugin.on_buffer_closed(&2).expect("closes");
         assert_eq!(
-            apply_diagnostics(&mut buffer, &Provider::pushed_by("rust-analyzer"), &stored),
-            2
+            notices(&mut received),
+            [Notice::DidClose { uri: uri::from_path(Path::new("/work/a.rs")) }]
         );
-        assert_eq!(messages(&mut buffer), ["first", "second"]);
     }
 
+    /// A server with nothing open is a process holding a whole project's analysis for nobody.
     #[test]
-    fn a_publish_replaces_only_its_own_servers_marks() {
-        let mut buffer = buffer("one\ntwo\n");
-        apply_diagnostics(&mut buffer, &Provider::pushed_by("rust-analyzer"), &[wire(0, "rust")]);
-        apply_diagnostics(&mut buffer, &Provider::pushed_by("typos"), &[wire(1, "typo")]);
+    fn the_last_document_closing_winds_the_server_down() {
+        let mut plugin = LspPlugin::default();
+        let mut received = plugin.servers.connect("rust-analyzer", Path::new("/work"));
+        plugin.capabilities.insert(key("rust-analyzer"), Capabilities::default());
+        plugin.in_flight.insert((key("rust-analyzer"), Feature::Hover), 7);
+        track(&mut plugin, 1, "/work/a.rs", vec![key("rust-analyzer")]);
+        track(&mut plugin, 2, "/work/b.rs", vec![key("rust-analyzer")]);
 
-        apply_diagnostics(
-            &mut buffer,
-            &Provider::pushed_by("rust-analyzer"),
-            &[wire(0, "rust again")],
+        plugin.on_buffer_closed(&1).expect("closes");
+        assert!(plugin.servers.is_running("rust-analyzer", Path::new("/work")), "b.rs is open");
+        assert!(plugin.capabilities.contains_key(&key("rust-analyzer")));
+
+        plugin.on_buffer_closed(&2).expect("closes");
+        assert!(!plugin.servers.is_running("rust-analyzer", Path::new("/work")));
+        assert!(plugin.capabilities.is_empty(), "a server that is gone offers nothing");
+        assert!(plugin.in_flight.is_empty(), "nothing is waiting on a connection that has gone");
+        assert!(matches!(sent(&mut received).last(), Some(Outbound::Shutdown)));
+    }
+
+    /// A buffer whose file moved out from under it would write to the old path on the next
+    /// save, and to a server a document is its URI — so both ends have to be told.
+    #[test]
+    fn a_renamed_file_is_repointed_and_reopened() {
+        let buffers = Arc::new(BufferStore::new());
+        let buffer = Buffer::from_rope_with_source(
+            BufferSource::File { path: PathBuf::from("/work/foo.rs"), load: FileLoad::Complete },
+            Rope::from_str("fn main() {}\n"),
+            None,
         );
+        let buffer_id = buffer.id;
+        let handle = buffers.insert(buffer);
 
-        let mut found = messages(&mut buffer);
-        found.sort();
-        assert_eq!(found, ["rust again", "typo"]);
-    }
+        let mut plugin = LspPlugin::default();
+        let mut received = plugin.servers.connect("rust-analyzer", Path::new("/work"));
+        track(&mut plugin, buffer_id, "/work/foo.rs", vec![key("rust-analyzer")]);
 
-    /// The bug this key exists for. rust-analyzer answers a pull with its own analysis and
-    /// pushes what `cargo check` found, both under its own name; keyed by name alone, each
-    /// arrival wiped the other and a saved file's errors lasted until the next idle pull.
-    #[test]
-    fn a_pull_and_a_push_from_one_server_do_not_erase_each_other() {
-        // The identifier is optional, and a server that declares none is the case a key made
-        // out of the server's name alone cannot tell apart from its own pushes.
-        for identifier in [Some("rust-analyzer".to_string()), None] {
-            let mut buffer = buffer("one\ntwo\n");
-            let pushed = Provider::pushed_by("rust-analyzer");
-            let pulled = Provider::pulled_from("rust-analyzer", identifier.clone());
+        plugin.retarget_buffers(Path::new("/work/foo.rs"), Path::new("/work/bar.rs"), &buffers);
 
-            apply_diagnostics(&mut buffer, &pushed, &[wire(0, "mismatched types")]);
-            apply_diagnostics(&mut buffer, &pulled, &[wire(1, "expected i32")]);
-
-            let mut found = messages(&mut buffer);
-            found.sort();
-            assert_eq!(found, ["expected i32", "mismatched types"], "{identifier:?}");
-
-            // And each still replaces its own.
-            apply_diagnostics(&mut buffer, &pulled, &[wire(1, "expected u32")]);
-            let mut found = messages(&mut buffer);
-            found.sort();
-            assert_eq!(found, ["expected u32", "mismatched types"], "{identifier:?}");
-        }
-    }
-
-    /// A publish naming a line the buffer no longer has is stale past saving. Dropping it is
-    /// what keeps a diagnostic from landing on unrelated text.
-    #[test]
-    fn a_range_past_the_end_of_the_buffer_is_dropped() {
-        let mut buffer = buffer("one\n");
+        let tracked = plugin.tracked.get(&buffer_id).expect("still tracked");
+        assert_eq!(tracked.path, PathBuf::from("/work/bar.rs"));
+        assert_eq!(tracked.uri, uri::from_path(Path::new("/work/bar.rs")));
+        let buffer = buffers.get_from_handle(&handle);
+        assert!(matches!(
+            &buffer.read().source,
+            BufferSource::File { path, .. } if path == Path::new("/work/bar.rs")
+        ));
         assert_eq!(
-            apply_diagnostics(
-                &mut buffer,
-                &Provider::pushed_by("rust-analyzer"),
-                &[wire(9, "gone")]
-            ),
-            0
+            notices(&mut received),
+            [
+                Notice::DidClose { uri: uri::from_path(Path::new("/work/foo.rs")) },
+                Notice::DidOpen {
+                    uri: uri::from_path(Path::new("/work/bar.rs")),
+                    language_id: "rust".into(),
+                    version: 0,
+                    text: "fn main() {}\n".into(),
+                },
+            ]
         );
-        assert!(messages(&mut buffer).is_empty());
     }
 }

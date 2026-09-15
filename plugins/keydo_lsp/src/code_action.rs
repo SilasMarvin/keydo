@@ -22,14 +22,11 @@ use std::any::Any;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
-use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
-use keydo_core::command::CommandExt;
-use keydo_core::command::LaunchMode;
 use keydo_core::context::ExecutionContext;
 use keydo_core::event::KeydoEvent;
 use keydo_core::plugin::deps::clap;
@@ -43,43 +40,43 @@ use keydo_picker::ColumnSpec;
 use keydo_picker::NucleoMatcher;
 use keydo_picker::PickerConfig;
 use keydo_picker::PickerItem;
-use keydo_picker::PickerRefresh;
 use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::Attached;
 use crate::apply::Origin;
 use crate::apply::ResolvedEdit;
+use crate::picker;
+use crate::status::ServerKey;
 use crate::workspace::WorkspaceEdit;
 
 /// `MethodNotFound`. A server that declares `codeActionProvider` without saying whether it
 /// resolves answers `codeAction/resolve` with this, which is it saying the action has no edit
 /// to fill in rather than anything having gone wrong.
-pub const METHOD_NOT_FOUND: i64 = -32601;
+pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
 
 /// A server answered a code action request. Carries the window that asked, because the answer
 /// arrives on the server's task, which has no window of its own.
-pub struct CodeActionsResolved;
+pub(crate) struct CodeActionsResolved;
 
 impl KeydoEvent for CodeActionsResolved {
     type Scope = keydo_core::event::Global;
     type Payload = ResolvedCodeActions;
 }
 
-pub struct ResolvedCodeActions {
+pub(crate) struct ResolvedCodeActions {
     pub window_id: WindowId,
     /// Which server offered these, because the one that offered is the one that can resolve.
-    pub attached: Attached,
+    pub attached: ServerKey,
     /// The buffer the question was asked about, and the version it was at.
     pub origin: Origin,
     pub offered: Vec<Offered>,
 }
 
 /// A server filled in the edit for the action that was chosen.
-pub struct CodeActionResolved;
+pub(crate) struct CodeActionResolved;
 
 impl KeydoEvent for CodeActionResolved {
     type Scope = keydo_core::event::Global;
@@ -88,7 +85,7 @@ impl KeydoEvent for CodeActionResolved {
 
 /// One thing a server offered to do.
 #[derive(Debug, Clone)]
-pub struct Offered {
+pub(crate) struct Offered {
     pub title: String,
     /// Absent when the server is waiting to be asked. Most are.
     pub edit: Option<WorkspaceEdit>,
@@ -102,13 +99,13 @@ pub struct Offered {
 ///
 /// A server may answer with the action still carrying only a `command`, which is it saying the
 /// work happens through `workspace/executeCommand` — not something this client can run.
-pub fn resolved_edit(result: &Value) -> Option<WorkspaceEdit> {
+pub(crate) fn resolved_edit(result: &Value) -> Option<WorkspaceEdit> {
     WorkspaceEdit::from_wire(result.get("edit")?).ok().filter(|edit| !edit.is_empty())
 }
 
 /// A row in the picker: what it says, and where the edit for it is parked.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Choice {
+pub(crate) struct Choice {
     batch: u64,
     index: usize,
     title: String,
@@ -138,7 +135,7 @@ impl PickerItem for Choice {
 /// An action with no `edit` is kept: that is the ordinary case now that the server is asked
 /// for the list without them. One with no `edit` and nothing to resolve from is not — its work
 /// is the command it carries, which is a `Command` in a longer spelling.
-pub fn offered_from(result: &Value) -> Vec<Offered> {
+pub(crate) fn offered_from(result: &Value) -> Vec<Offered> {
     let Some(items) = result.as_array() else {
         return Vec::new();
     };
@@ -187,9 +184,9 @@ struct WireAction {
     disabled: Option<Value>,
 }
 
-pub type CodeActionsWidget = PickerWidget<NucleoMatcher<Choice>, Choice>;
+pub(crate) type CodeActionsWidget = PickerWidget<NucleoMatcher<Choice>, Choice>;
 
-pub struct CodeActionsMode;
+pub(crate) struct CodeActionsMode;
 
 register_mode! {
     CodeActionsMode {
@@ -230,12 +227,7 @@ pub(crate) fn mount(ctx: &mut dyn ExecutionContext, batch: u64, titles: Vec<Stri
         injector.push(choice);
     }
 
-    let handle = ctx.window().set_main_focus::<CodeActionsMode>(widget);
-    if let Err(err) = ctx.window().set_focus(handle) {
-        tracing::error!("failed to focus the code actions picker: {err}");
-        return;
-    }
-    ctx.window().on::<PickerRefresh>().target_focus(handle).call(CodeActionsWidget::on_refresh);
+    picker::focus::<CodeActionsMode, _, _>(ctx, widget, "code actions");
 }
 
 /// Asks the plugin to perform the selected action, naming it rather than carrying it: the edit
@@ -277,15 +269,9 @@ impl KeydoAction for CodeActions {
 
 register_action!(CodeActions, crate::LspPlugin::code_actions);
 
-#[derive(Debug, Clone, clap::Parser, Serialize, Deserialize)]
-pub struct BatchArgs {
-    /// Which answer to show. A pane launched for one question does not show another's.
-    pub batch: u64,
-}
-
 /// Internal: dispatched to the window that asked, once an answer is in hand. Opening the pane
 /// needs a window, and the handler that receives the answer has none.
-pub struct OpenCodeActions;
+pub(crate) struct OpenCodeActions;
 
 impl KeydoAction for OpenCodeActions {
     const ID: &'static str = "keydo_lsp.open_code_actions";
@@ -293,14 +279,14 @@ impl KeydoAction for OpenCodeActions {
     const DESCRIPTION: &'static str = "Open the code actions picker in a floating client.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<BatchArgs>;
+    type Params = ParsedActionParams<picker::BatchArgs>;
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
 register_action!(OpenCodeActions, crate::LspPlugin::open_code_actions);
 
 /// Internal: run by the floating client, in the window that will hold the picker.
-pub struct ShowCodeActions;
+pub(crate) struct ShowCodeActions;
 
 impl KeydoAction for ShowCodeActions {
     const ID: &'static str = "keydo_lsp.show_code_actions";
@@ -308,20 +294,20 @@ impl KeydoAction for ShowCodeActions {
     const DESCRIPTION: &'static str = "Mount the code actions picker in the current window.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<BatchArgs>;
+    type Params = ParsedActionParams<picker::BatchArgs>;
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
 register_action!(ShowCodeActions, crate::LspPlugin::show_code_actions);
 
 #[derive(Debug, Clone, clap::Parser, Serialize, Deserialize)]
-pub struct ChoiceArgs {
+pub(crate) struct ChoiceArgs {
     pub batch: u64,
     pub index: usize,
 }
 
 /// Internal: performs one parked action. Lives on the plugin because the edit does.
-pub struct ApplyCodeAction;
+pub(crate) struct ApplyCodeAction;
 
 impl KeydoAction for ApplyCodeAction {
     const ID: &'static str = "keydo_lsp.apply_code_action";
@@ -337,16 +323,10 @@ register_action!(ApplyCodeAction, crate::LspPlugin::apply_code_action);
 
 /// Launches the floating client that will run [`ShowCodeActions`].
 pub(crate) fn spawn_float(ctx: &mut dyn ExecutionContext, batch: u64) -> PluginActionResult {
-    let mut command = std::process::Command::new("kdc");
-    command.arg("--action");
-    command.arg(format!("{} {batch}", ShowCodeActions::ID));
-    command.add_server_arg(ctx);
-    command.add_origin_window_arg(ctx);
-    command.run_in_pane(ctx, LaunchMode::Float)?;
-    Ok(PluginActionOutcome::Done)
+    picker::spawn_float(ctx, format!("{} {batch}", ShowCodeActions::ID))
 }
 
-pub struct ApplyCodeActionSelection;
+pub(crate) struct ApplyCodeActionSelection;
 
 impl KeydoAction for ApplyCodeActionSelection {
     const ID: &'static str = "keydo_lsp.code_actions.apply";
@@ -360,7 +340,7 @@ impl KeydoAction for ApplyCodeActionSelection {
 
 register_widget_action_in!(ApplyCodeActionSelection, CodeActionsMode, apply_selected);
 
-pub struct NextCodeAction;
+pub(crate) struct NextCodeAction;
 
 impl KeydoAction for NextCodeAction {
     const ID: &'static str = "keydo_lsp.code_actions.next";
@@ -374,7 +354,7 @@ impl KeydoAction for NextCodeAction {
 
 register_widget_action_in!(NextCodeAction, CodeActionsMode, CodeActionsWidget::select_next);
 
-pub struct PrevCodeAction;
+pub(crate) struct PrevCodeAction;
 
 impl KeydoAction for PrevCodeAction {
     const ID: &'static str = "keydo_lsp.code_actions.prev";
@@ -388,7 +368,7 @@ impl KeydoAction for PrevCodeAction {
 
 register_widget_action_in!(PrevCodeAction, CodeActionsMode, CodeActionsWidget::select_prev);
 
-pub struct CancelCodeActions;
+pub(crate) struct CancelCodeActions;
 
 impl KeydoAction for CancelCodeActions {
     const ID: &'static str = "keydo_lsp.code_actions.cancel";

@@ -48,7 +48,7 @@ const WIDTH: u16 = 48;
 /// A border, the input, and the bottom border.
 const HEIGHT: u16 = 3;
 
-pub struct RenameMode;
+pub(crate) struct RenameMode;
 
 register_mode! {
     RenameMode {
@@ -60,7 +60,7 @@ register_mode! {
 }
 
 /// What the prompt needs to remember to ask the question once the name is typed.
-pub struct RenamePrompt {
+pub(crate) struct RenamePrompt {
     input: InputLine,
     buffer_id: BufferId,
     uri: String,
@@ -174,22 +174,22 @@ fn centered(full: Rect) -> Rect {
 }
 
 /// The user typed a new name and pressed enter.
-pub struct RenameRequested;
+pub(crate) struct RenameRequested;
 
 impl KeydoEvent for RenameRequested {
     type Scope = keydo_core::event::Global;
     type Payload = RenameRequest;
 }
 
-pub struct RenameRequest {
-    pub buffer_id: BufferId,
-    pub uri: String,
-    pub position: Position,
-    pub new_name: String,
+pub(crate) struct RenameRequest {
+    pub(crate) buffer_id: BufferId,
+    pub(crate) uri: String,
+    pub(crate) position: Position,
+    pub(crate) new_name: String,
 }
 
 /// A server answered a rename request.
-pub struct RenameResolved;
+pub(crate) struct RenameResolved;
 
 impl KeydoEvent for RenameResolved {
     type Scope = keydo_core::event::Global;
@@ -217,7 +217,7 @@ keydo_core::register_action!(Rename, crate::LspPlugin::rename);
 /// Deliberately not asked of the server: `prepareRename` is a round trip for something the
 /// buffer already knows, and a prompt that appears a beat after the key was pressed feels
 /// broken even when it is correct.
-pub fn word_at(text: RopeSlice, char_idx: usize) -> String {
+pub(crate) fn word_at(text: RopeSlice, char_idx: usize) -> String {
     let len = text.len_chars();
     if len == 0 {
         return String::new();
@@ -243,7 +243,7 @@ pub fn word_at(text: RopeSlice, char_idx: usize) -> String {
 ///
 /// Adding it is not enough: an unfocused prompt draws, takes no keys, and leaves the editor in
 /// normal mode underneath it, which looks like the editor has stopped responding.
-pub fn open(
+pub(crate) fn open(
     ctx: &mut dyn ExecutionContext,
     buffer_id: BufferId,
     uri: String,
@@ -256,7 +256,7 @@ pub fn open(
     Ok(())
 }
 
-pub struct CommitRename;
+pub(crate) struct CommitRename;
 
 impl KeydoAction for CommitRename {
     const ID: &'static str = "keydo_lsp.commit_rename";
@@ -270,7 +270,7 @@ impl KeydoAction for CommitRename {
 
 register_widget_action_in!(CommitRename, RenameMode, RenamePrompt::commit);
 
-pub struct CancelRename;
+pub(crate) struct CancelRename;
 
 impl KeydoAction for CancelRename {
     const ID: &'static str = "keydo_lsp.cancel_rename";

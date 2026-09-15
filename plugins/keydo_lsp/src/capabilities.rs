@@ -37,6 +37,8 @@ pub struct Capabilities {
     pub document_formatting: bool,
     pub rename: bool,
     pub code_action: bool,
+    /// Fills in the edit for one chosen action, so the list can be asked for without them.
+    pub code_action_resolve: bool,
     /// Lists what is in one file.
     pub document_symbol: bool,
     /// Searches the whole project for a symbol by name.
@@ -63,6 +65,7 @@ impl Default for Capabilities {
             document_formatting: false,
             rename: false,
             code_action: false,
+            code_action_resolve: false,
             document_symbol: false,
             workspace_symbol: false,
             pull_diagnostics: false,
@@ -90,6 +93,13 @@ impl Capabilities {
             document_formatting: offered(capabilities, "documentFormattingProvider"),
             rename: offered(capabilities, "renameProvider"),
             code_action: offered(capabilities, "codeActionProvider"),
+            // Only ever stated inside the options object; a bare `true` says nothing, which
+            // the protocol's own default reads as no.
+            code_action_resolve: capabilities
+                .get("codeActionProvider")
+                .and_then(|provider| provider.get("resolveProvider"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             document_symbol: offered(capabilities, "documentSymbolProvider"),
             workspace_symbol: offered(capabilities, "workspaceSymbolProvider"),
             pull_diagnostics: offered(capabilities, "diagnosticProvider"),
@@ -105,7 +115,7 @@ impl Capabilities {
 }
 
 /// Named so a failure reads as the feature that was refused rather than a bare `false`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Feature {
     Hover,
     Definition,
@@ -218,6 +228,24 @@ mod tests {
 
         assert!(capabilities.hover);
         assert!(capabilities.rename);
+    }
+
+    /// A server that offers code actions may or may not fill their edits in on request, and
+    /// sending `codeAction/resolve` to one that does not is a round trip to an error.
+    #[test]
+    fn whether_a_server_resolves_code_actions_is_read_from_the_options_object() {
+        let resolves = Capabilities::from_initialize(&json!({
+            "capabilities": { "codeActionProvider": { "resolveProvider": true } }
+        }));
+        assert!(resolves.code_action && resolves.code_action_resolve);
+
+        for bare in [json!(true), json!({ "codeActionKinds": ["quickfix"] })] {
+            let read = Capabilities::from_initialize(&json!({
+                "capabilities": { "codeActionProvider": bare }
+            }));
+            assert!(read.code_action, "{bare} still offers code actions");
+            assert!(!read.code_action_resolve, "{bare} says nothing about resolving");
+        }
     }
 
     #[test]

@@ -6,9 +6,14 @@
 //! shown late: it is about where the cursor was, and by the time it lands the cursor may have
 //! moved.
 
+use keydo_core::action::KeydoAction;
+use keydo_core::action::ParsedActionParams;
+use keydo_core::action::PluginTarget;
+use keydo_core::event::Global;
 use keydo_core::event::KeydoEvent;
 // The derive expands to `clap::` paths, so the crate has to be nameable here.
 use keydo_core::plugin::deps::clap;
+use keydo_core::register_action;
 use keydo_core::window::WindowId;
 use serde::Deserialize;
 use serde_json::Value;
@@ -23,7 +28,7 @@ const MAX_LINE: usize = 200;
 pub(crate) struct HoverResolved;
 
 impl KeydoEvent for HoverResolved {
-    type Scope = keydo_core::event::Global;
+    type Scope = Global;
     type Payload = ResolvedHover;
 }
 
@@ -209,17 +214,17 @@ mod tests {
 /// Actions: one to ask, one to show what came back in the window that asked.
 pub struct Hover;
 
-impl keydo_core::action::KeydoAction for Hover {
+impl KeydoAction for Hover {
     const ID: &'static str = "keydo_lsp.hover";
     const TITLE: &'static str = "Hover";
     const DESCRIPTION: &'static str =
         "Show what the server says about the symbol under the cursor.";
     const CATEGORY: &'static str = "LSP";
     type Params = ();
-    type Target = keydo_core::action::PluginTarget<crate::LspPlugin>;
+    type Target = PluginTarget<crate::LspPlugin>;
 }
 
-keydo_core::register_action!(Hover, crate::LspPlugin::hover);
+register_action!(Hover, crate::LspPlugin::hover);
 
 /// Internal: dispatched to the window that asked, once an answer is in hand.
 pub(crate) struct ShowHover;
@@ -232,17 +237,17 @@ pub(crate) struct ShowHoverArgs {
     pub contents: String,
 }
 
-impl keydo_core::action::KeydoAction for ShowHover {
+impl KeydoAction for ShowHover {
     const ID: &'static str = "keydo_lsp.show_hover";
     const TITLE: &'static str = "Show Hover";
     const DESCRIPTION: &'static str = "Show a hover answer in this window.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
-    type Params = keydo_core::action::ParsedActionParams<ShowHoverArgs>;
-    type Target = keydo_core::action::PluginTarget<crate::LspPlugin>;
+    type Params = ParsedActionParams<ShowHoverArgs>;
+    type Target = PluginTarget<crate::LspPlugin>;
 }
 
-keydo_core::register_action!(ShowHover, crate::LspPlugin::show_hover);
+register_action!(ShowHover, crate::LspPlugin::show_hover);
 
 /// The panel the answer is shown in.
 ///
@@ -262,6 +267,7 @@ pub(crate) mod panel {
     use keydo_core::tui::widget::Floatable;
     use keydo_core::tui::widget::Renderable;
     use keydo_core::tui::widget::ViewContext;
+    use keydo_core::tui::widget::editor::Editor;
 
     const WIDTH: u16 = 72;
     /// Clear of the status line.
@@ -294,7 +300,7 @@ pub(crate) mod panel {
         /// Where the cursor is now, if this window is showing a document.
         fn cursor(ctx: &ViewContext) -> Option<usize> {
             let window = ctx.window();
-            let editor = window.main_ref::<keydo_core::tui::widget::editor::Editor>()?;
+            let editor = window.main_ref::<Editor>()?;
             let buffer = ctx.buffers().get(window.active_buffer_id()?)?;
             let selection = editor.document.selection().clone();
             let guard = buffer.read();
