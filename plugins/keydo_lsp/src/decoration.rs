@@ -1,14 +1,19 @@
-//! Drawing diagnostics: a squiggle under every diagnosed range, and the message for the
-//! range the cursor is in.
-//!
-//! Both read the buffer's `lsp.diagnostics` marks, so the ranges have already followed every
-//! edit since the server last published.
+//! Drawing diagnostics: a squiggle under every diagnosed range, the message for the range the
+//! cursor is in, and a sign in the margin for each line that has one. All read the buffer's
+//! `lsp.diagnostics` marks.
 
+use keydo_core::chars::char_is_word;
 use keydo_core::plugin::deps::ratatui::style::Style;
+use keydo_core::plugin::deps::ratatui::text::Span;
+use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::decoration::DecorationContext;
 use keydo_core::tui::widget::document::decoration::DecorationProvider;
 use keydo_core::tui::widget::document::decoration::DecorationSink;
 use keydo_core::tui::widget::document::decoration::VirtualLine;
+use keydo_core::tui::widget::document::gutter::GutterContext;
+use keydo_core::tui::widget::document::gutter::GutterItem;
+use keydo_core::tui::widget::document::gutter::GutterLineContext;
+use keydo_core::tui::widget::document::gutter::GutterRenderer;
 use keydo_stdx::range::Range;
 use ropey::RopeSlice;
 
@@ -16,16 +21,13 @@ use crate::diagnostic::Diagnostic;
 use crate::diagnostic::Diagnostics;
 use crate::diagnostic::Severity;
 
-/// Above syntax and above the git overlay's line backgrounds. Overlapping styles patch low to
-/// high rather than replace, and a squiggle sets only underline attributes, so the diff's
-/// background still shows through it.
+/// Above syntax and above the git overlay's line backgrounds.
 const DIAGNOSTIC_PRIORITY: i32 = 200;
 
 pub struct DiagnosticDecorationProvider;
 
 impl DiagnosticDecorationProvider {
-    /// The theme's style for `severity`, or an underline in the severity's own colour for a
-    /// theme without `diagnostic.*` keys — a foreground would erase syntax highlighting.
+    /// The theme's style for `severity`, or an underline in its colour without `diagnostic.*`.
     fn style(cx: &DecorationContext, severity: Severity) -> Style {
         cx.theme
             .try_get(severity.theme_key())
@@ -43,18 +45,16 @@ impl DecorationProvider for DiagnosticDecorationProvider {
             return;
         };
 
-        // One past the last visible line, not its start: the mark query is half-open, so
-        // clamping to the line's own start drops a diagnostic on the final line of a file
-        // with no trailing newline.
+        // One past the last visible line, not its start: the mark query is half-open.
         let last_line = cx.text.len_lines().saturating_sub(1);
         let visible = Range {
             start: cx.text.line_to_char(cx.visible_doc_lines.start.min(last_line)),
-            end: visible_end(cx.text, cx.visible_doc_lines.end.saturating_sub(1).min(last_line)),
+            end: line_chars(cx.text, cx.visible_doc_lines.end.saturating_sub(1).min(last_line))
+                .map_or(cx.text.len_chars() + 1, |line| line.end),
         };
 
         let cursor = cx.selection.primary().cursor(cx.text);
-        // Marks sharing a start come out of the tree in an unspecified order, so rank rather
-        // than compare on severity alone: worst severity, then narrowest span, then label.
+        // Marks sharing a start come out in an unspecified order: rank by severity, span, label.
         let mut at_cursor: Option<((Severity, usize, String), &Diagnostic)> = None;
 
         for (mark, diagnostic) in tree.overlapping_with(visible) {
@@ -79,8 +79,6 @@ impl DecorationProvider for DiagnosticDecorationProvider {
 
         if let Some(((severity, ..), diagnostic)) = at_cursor {
             let anchor = cx.text.char_to_line(cursor.min(cx.text.len_chars()));
-            // A message line is text of its own, so it takes the severity as a foreground; the
-            // underline belongs to the range it runs under.
             let style = Style::new().fg(severity.color(cx.theme));
             sink.virtual_lines(
                 anchor,
@@ -93,18 +91,15 @@ impl DecorationProvider for DiagnosticDecorationProvider {
 
 /// The span to draw for a diagnostic.
 ///
-/// A range with width is drawn as given. rust-analyzer reports syntax errors as a zero-width
-/// point just past the token that broke parsing, which would draw nothing — and widening by one
-/// lands on the space after it — so a point covers the word it sits in or follows, and one
-/// character when there is no word to find.
+/// A range with width is drawn as given; a zero-width point covers the word it sits in or
+/// follows, or one character.
 fn displayed_span(text: RopeSlice, range: Range) -> std::ops::Range<usize> {
     let len = text.len_chars();
     if range.start < range.end {
         return range.start..range.end.min(len);
     }
 
-    // Stay on the point's own line: a syntax error at the start of a line would otherwise
-    // scan back onto the line above, where the user is not looking.
+    // Stay on the point's own line.
     let point = range.start.min(len);
     let line = text.char_to_line(point);
     let line_start = text.line_to_char(line);
@@ -126,30 +121,17 @@ fn displayed_span(text: RopeSlice, range: Range) -> std::ops::Range<usize> {
     if point < line_end {
         return point..point + 1;
     }
-    // Nothing ahead: the point is at the very end of the document, which is exactly where an
-    // unclosed brace is reported. Drawn forwards it would be a zero-width range and nothing
-    // would appear, so the character behind it carries the mark instead.
+    // Nothing ahead: at the very end of the document the character behind carries the mark.
     point.saturating_sub(1)..point
 }
 
-/// Where a mark query covering up to `line` ends: one past the line's terminator, and one past
-/// the end of the document on the last line. The query is half-open, and `len_chars` is exactly
-/// where rust-analyzer reports an unclosed brace.
-fn visible_end(text: RopeSlice, line: usize) -> usize {
-    if line + 1 < text.len_lines() { text.line_to_char(line + 1) } else { text.len_chars() + 1 }
-}
-
-fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
 fn word_start(text: RopeSlice, pos: usize, floor: usize) -> usize {
-    skip_back_while(text, pos, floor, is_word)
+    skip_back_while(text, pos, floor, char_is_word)
 }
 
 fn word_end(text: RopeSlice, pos: usize, ceiling: usize) -> usize {
     let mut end = pos;
-    while end < ceiling && is_word(text.char(end)) {
+    while end < ceiling && char_is_word(text.char(end)) {
         end += 1;
     }
     end
@@ -167,6 +149,80 @@ fn skip_back_while(
         start -= 1;
     }
     start
+}
+
+const SIGN_ORDER: i32 = -20;
+
+fn sign(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Error => "●",
+        Severity::Warning => "▲",
+        Severity::Information => "■",
+        Severity::Hint => "▪",
+    }
+}
+
+pub struct DiagnosticGutter;
+
+impl GutterRenderer for DiagnosticGutter {
+    fn width(&self, _ctx: &GutterContext<'_>) -> u16 {
+        1
+    }
+
+    fn on_line(
+        &mut self,
+        render_ctx: &ViewContext,
+        gutter_ctx: &GutterContext<'_>,
+        line_ctx: &GutterLineContext,
+        items: &mut Vec<GutterItem>,
+    ) {
+        let worst = (!line_ctx.is_virtual && !line_ctx.is_soft_wrapped)
+            .then(|| worst_on_line(render_ctx, gutter_ctx, line_ctx.doc_line))
+            .flatten();
+
+        // Always one cell, blank or not, so the columns to the right never shift.
+        let span = match worst {
+            // A `diagnostic.*` style often carries no foreground, so take the severity's own.
+            Some(severity) => Span::styled(
+                sign(severity),
+                Style::new().fg(severity.color(render_ctx.runtime().theme())),
+            ),
+            None => Span::raw(" "),
+        };
+        items.push(GutterItem { order: SIGN_ORDER, span });
+    }
+}
+
+fn worst_on_line(
+    render_ctx: &ViewContext,
+    gutter_ctx: &GutterContext<'_>,
+    doc_line: usize,
+) -> Option<Severity> {
+    let line_range = line_chars(gutter_ctx.rope, doc_line)?;
+    let buffer = render_ctx.buffers().get(gutter_ctx.buffer_id)?;
+    // Read, never write: the render already holds a read lock, so a write here deadlocks.
+    let guard = buffer.read();
+    let tree = guard.marks.get::<Diagnostics>()?;
+    tree.overlapping_with(line_range)
+        .filter(|(mark, _)| mark.is_valid())
+        .map(|(_, diagnostic)| diagnostic.severity)
+        .min()
+}
+
+/// The char range a document line covers, including its newline.
+///
+/// The last line runs one char past the end of the document: the mark query is half-open.
+fn line_chars(rope: RopeSlice<'_>, doc_line: usize) -> Option<Range> {
+    if doc_line >= rope.len_lines() {
+        return None;
+    }
+    let start = rope.line_to_char(doc_line);
+    let end = if doc_line + 1 < rope.len_lines() {
+        rope.line_to_char(doc_line + 1)
+    } else {
+        rope.len_chars() + 1
+    };
+    Some(Range { start, end: end.max(start) })
 }
 
 #[cfg(test)]
@@ -237,21 +293,7 @@ mod tests {
         assert_eq!(span("abc", 1, 99), 1..3);
     }
 
-    /// `fn main() {` with no closing brace: rust-analyzer reports the missing one as a point at
-    /// `len_chars`, and the half-open query has to reach past it.
-    #[test]
-    fn the_visible_range_reaches_past_a_point_at_the_end_of_the_document() {
-        let rope = Rope::from_str("fn main() {");
-        let text = rope.slice(..);
-
-        let end = visible_end(text, text.len_lines() - 1);
-
-        assert!(end > text.len_chars(), "a point at {} has to be inside", text.len_chars());
-    }
-
-    /// rust-analyzer reports an unclosed brace as a point at `len_chars`, past the last
-    /// character. Drawn forwards that is a zero-width range and nothing appears, leaving a
-    /// margin sign and a message with no squiggle under them.
+    /// Drawn forwards, a point at `len_chars` is zero-width and nothing appears.
     #[test]
     fn a_point_at_the_end_of_the_document_is_drawn_on_the_character_behind_it() {
         let text = Rope::from_str("fn main() {\n");
@@ -261,5 +303,15 @@ mod tests {
 
         assert!(!span.is_empty(), "a diagnostic the user can see");
         assert_eq!(span, (end - 1)..end);
+    }
+
+    /// rust-analyzer reports an unclosed brace as a point at `len_chars`, past the last char.
+    #[test]
+    fn the_last_line_reaches_past_the_end_so_a_point_there_still_counts() {
+        let rope = Rope::from_str("fn main() {");
+
+        let line = line_chars(rope.slice(..), 0).expect("the only line");
+
+        assert!(line.end > rope.len_chars(), "a point at {} is on this line", rope.len_chars());
     }
 }

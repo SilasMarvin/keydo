@@ -3,7 +3,6 @@ use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use ahash::AHashMap;
 use crossterm::event::Event as CrosstermEvent;
@@ -27,7 +26,6 @@ use keydo_core::dispatch::DispatchMessage;
 use keydo_core::dispatch::DispatchSink;
 use keydo_core::dispatch::WindowDispatch;
 use keydo_core::event::Event;
-use keydo_core::idle::EditorIdle;
 use keydo_core::keymap::BindingInvocation;
 use keydo_core::keymap::KeyChord;
 use keydo_core::keymap::PendingKeysSnapshot;
@@ -245,23 +243,6 @@ pub enum ServerMsg {
         audience: Audience,
         message: DispatchMessage,
     },
-    /// Nothing has arrived for [`ServerRunner::IDLE_AFTER`]. `generation` is the one this was
-    /// scheduled at, so a timer overtaken by newer work is discarded rather than fired.
-    Idle {
-        generation: u64,
-    },
-}
-
-/// Whether `msg` keeps the editor from counting as quiet.
-///
-/// An idle must not arm another, or the generation would outrun every timer and none would ever
-/// match. Nor may a repaint: an animation asking for frames faster than
-/// [`ServerRunner::IDLE_AFTER`] would keep the editor from ever going quiet.
-fn is_work(msg: &ServerMsg) -> bool {
-    !matches!(
-        msg,
-        ServerMsg::Idle { .. } | ServerMsg::Dispatch { message: DispatchMessage::Redraw, .. }
-    )
 }
 
 pub struct WindowState {
@@ -276,8 +257,6 @@ pub struct ServerRunner {
     env: RuntimeEnv,
     plugins: keydo_core::plugin::PluginRegistry,
     windows: AHashMap<WindowId, WindowState>,
-    /// Bumped every batch; an idle timer fires only if its generation is still current.
-    idle_generation: u64,
     dispatch_sink: Arc<dyn DispatchSink>,
     splash_factory: Option<crate::SplashFactory>,
     workspace_cache: WorkspaceCache,
@@ -285,9 +264,6 @@ pub struct ServerRunner {
 
 impl ServerRunner {
     const MAX_BATCH: usize = 256;
-    /// How long nothing has to happen before the editor counts as idle: longer than the gap
-    /// between keystrokes, short enough that work waiting on it feels immediate.
-    const IDLE_AFTER: Duration = Duration::from_millis(250);
 
     /// The standard path is [`crate::KeydoBuilder::build`], which validates
     /// that every plugin action has a loaded owner before constructing the
@@ -302,31 +278,13 @@ impl ServerRunner {
             env,
             plugins,
             windows: AHashMap::new(),
-            idle_generation: 0,
             dispatch_sink,
             splash_factory,
             workspace_cache: WorkspaceCache::new(),
         }
     }
 
-    /// Arranges for an [`EditorIdle`] once the editor has been quiet for [`Self::IDLE_AFTER`].
-    /// Every batch supersedes the last, so the event fires once things settle rather than once
-    /// per keystroke.
-    fn schedule_idle(&mut self, idle_tx: &mpsc::UnboundedSender<ServerMsg>) {
-        self.idle_generation = self.idle_generation.wrapping_add(1);
-        let generation = self.idle_generation;
-        let idle_tx = idle_tx.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Self::IDLE_AFTER).await;
-            let _ = idle_tx.send(ServerMsg::Idle { generation });
-        });
-    }
-
-    pub async fn run(
-        mut self,
-        mut rx: mpsc::UnboundedReceiver<ServerMsg>,
-        idle_tx: mpsc::UnboundedSender<ServerMsg>,
-    ) {
+    pub async fn run(mut self, mut rx: mpsc::UnboundedReceiver<ServerMsg>) {
         while let Some(first) = rx.recv().await {
             let mut batch = VecDeque::with_capacity(Self::MAX_BATCH);
             batch.push_back(first);
@@ -344,7 +302,6 @@ impl ServerRunner {
             }
 
             let mut render_windows = HashSet::new();
-            let did_work = batch.iter().any(is_work);
 
             while let Some(msg) = batch.pop_front() {
                 match msg {
@@ -414,23 +371,6 @@ impl ServerRunner {
                             render_windows.insert(window_id);
                         }
                     }
-                    ServerMsg::Idle { generation } => {
-                        // A newer timer supersedes this one, and so does work anywhere in this
-                        // same batch: the generation is only bumped once the batch ends.
-                        if generation == self.idle_generation && !did_work {
-                            let span = tracing::info_span!("idle_dispatch");
-                            let _guard = span.enter();
-                            let idle = DispatchMessage::Event(Event::new::<EditorIdle>(()));
-                            if let Err(err) = self.handle_global_dispatch(idle) {
-                                tracing::error!("Idle dispatch error: {err:#}");
-                            }
-                            render_windows.extend(self.windows.keys().copied());
-                            // An idle handler edits and closes buffers like any other; without
-                            // these the news of it waits for the next keypress.
-                            self.flush_buffer_edits_globally();
-                            self.flush_closed_buffers_globally();
-                        }
-                    }
                     ServerMsg::Dispatch { message: DispatchMessage::Redraw, .. } => {
                         render_windows.extend(self.windows.keys().copied());
                     }
@@ -453,7 +393,7 @@ impl ServerRunner {
                             if let Err(err) = self.handle_global_dispatch(message) {
                                 tracing::error!("Dispatch error: {err:#}");
                             }
-                            // Anything could be showing the buffer this was about.
+                            // Any window could be showing what this was about.
                             render_windows.extend(self.windows.keys().copied());
                             self.flush_buffer_edits_globally();
                             self.flush_closed_buffers_globally();
@@ -466,10 +406,6 @@ impl ServerRunner {
                 if let Err(err) = self.push_render(window_id).await {
                     tracing::error!("Render error for window {window_id}: {err}");
                 }
-            }
-
-            if did_work {
-                self.schedule_idle(&idle_tx);
             }
 
             if disconnected {
@@ -1026,13 +962,10 @@ impl ServerRunner {
         Ok(())
     }
 
-    /// Delivers a message that named no window.
-    ///
-    /// Plugin state is per editor, so plugin handlers run once against a window-less context;
-    /// widget state is per window, so widgets see it in every window.
+    /// Delivers a message that named no window: plugin handlers run once, every window's
+    /// widgets see it.
     fn handle_global_dispatch(&mut self, message: DispatchMessage) -> Result<(), RunnerError> {
         let DispatchMessage::Event(event) = message else {
-            // Actions and server actions run somewhere; there is no "somewhere" here.
             tracing::error!("only events can be dispatched without a window");
             return Ok(());
         };
@@ -1089,8 +1022,7 @@ impl ServerRunner {
         DispatchBus::new(self.dispatch_sink.clone())
     }
 
-    /// Drops a window and announces it, so listeners can release the state they keep for it. A
-    /// window already removed is not announced twice.
+    /// Drops a window and announces it once; a window already removed is not announced again.
     fn close_window(&mut self, window_id: WindowId) {
         if self.windows.remove(&window_id).is_none() {
             return;
@@ -1100,9 +1032,6 @@ impl ServerRunner {
     }
 
     /// Dispatch one `ClosedBuffer` per buffer the store has dropped since the last drain.
-    ///
-    /// A buffer closes in a `Drop` with no context in reach, so the store queues the ids and this
-    /// hands them on.
     fn flush_closed_buffers_globally(&self) {
         let bus = self.global_bus();
         for buffer_id in self.env.buffers.take_closed() {
@@ -1120,7 +1049,7 @@ impl ServerRunner {
         }
     }
 
-    /// Notifications are the editor's news, not a window's: every window shows them.
+    /// Every window shows notifications.
     fn notify(&self, notification: Notification) {
         self.global_bus().dispatch_event::<UserNotification>(notification);
     }
@@ -1260,26 +1189,5 @@ impl DispatchSink for RunnerDispatchSink {
         if self.tx.send(ServerMsg::Dispatch { audience, message }).is_err() {
             tracing::error!("Failed to dispatch message for {audience:?}");
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn redraw() -> ServerMsg {
-        ServerMsg::Dispatch { audience: Audience::Global, message: DispatchMessage::Redraw }
-    }
-
-    #[test]
-    fn a_batch_counts_as_busy_even_when_the_idle_is_at_the_front_of_it() {
-        let batch = [ServerMsg::Idle { generation: 1 }, ServerMsg::CloseWindow { window_id: 7 }];
-        assert!(batch.iter().any(is_work), "work behind an idle still makes the batch busy");
-    }
-
-    #[test]
-    fn idles_and_repaints_alone_leave_the_editor_quiet() {
-        let batch = [ServerMsg::Idle { generation: 1 }, redraw()];
-        assert!(!batch.iter().any(is_work));
     }
 }

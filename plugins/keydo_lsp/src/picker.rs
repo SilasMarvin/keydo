@@ -1,8 +1,5 @@
-//! What an LSP picker is made of.
-//!
-//! Every one of them is the same pane: the plugin parks an answer, launches a floating client
-//! for it, and that client mounts a list over it. Only the rows differ, so everything up to
-//! the rows lives here.
+//! What an LSP picker is made of: the plugin parks an answer, launches a floating client for
+//! it, and that client mounts a list over it. Only the rows differ.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -31,16 +28,12 @@ use keydo_picker::preview::file::FileTarget;
 use serde::Deserialize;
 use serde::Serialize;
 
-/// How many unclaimed answers to keep. A pane that never appears — a multiplexer that refused
-/// to open one — would otherwise hold its answer forever.
+/// How many unclaimed answers to keep.
 const UNCLAIMED_LIMIT: usize = 4;
 
 /// Answers waiting for the panes that will show them.
 ///
-/// The window that asked and the window that shows the list are not the same window, so an
-/// answer is parked here under a number and the pane is launched with it. Numbered rather than
-/// held in one slot because two questions can be in the air at once — a double-tapped key is
-/// two. Each store counts on its own; a number only travels inside one picker's actions.
+/// Each store numbers on its own; a number only travels inside one picker's actions.
 pub(crate) struct Parked<T> {
     waiting: BTreeMap<u64, T>,
     next: u64,
@@ -69,8 +62,7 @@ impl<T> Parked<T> {
         self.waiting.remove(&batch)
     }
 
-    /// Reads an answer without claiming it: a picker whose rows name what they would do rather
-    /// than carry it needs the answer still here when a row is chosen.
+    /// Reads an answer without claiming it.
     pub(crate) fn peek(&self, batch: u64) -> Option<&T> {
         self.waiting.get(&batch)
     }
@@ -96,7 +88,7 @@ pub(crate) fn spawn_float(ctx: &mut dyn ExecutionContext, action: String) -> Plu
 /// A row that stands for somewhere in a file to go.
 pub(crate) trait Located: PickerItem {
     fn path(&self) -> &Path;
-    /// 1-based, as the open-file action counts.
+    /// 1-based.
     fn line(&self) -> usize;
     fn column(&self) -> usize;
 }
@@ -114,7 +106,7 @@ pub(crate) fn file_preview<T: Located>(ctx: &dyn ExecutionContext) -> FilePrevie
 
 /// Mounts `widget` as this window's main focus and keeps it refreshing as rows arrive.
 ///
-/// `what` names the picker in the log line a failure leaves behind.
+/// `what` names the picker in the failure log line.
 pub(crate) fn focus<D, M, T>(ctx: &mut dyn ExecutionContext, widget: PickerWidget<M, T>, what: &str)
 where
     D: Mode<Widget = PickerWidget<M, T>>,
@@ -130,9 +122,6 @@ where
 }
 
 /// Opens the selected row in the window the picker was launched from, and closes the picker.
-///
-/// The jump goes to the origin window: the list is in a floating pane, and the file belongs
-/// back where the question was asked.
 pub(crate) fn open_selected<M, T>(
     picker: &mut PickerWidget<M, T>,
     widget_id: WidgetId,
@@ -156,6 +145,11 @@ where
     picker.close();
     ctx.window().remove_widget(widget_id);
     Ok(WidgetActionOutcome::Done)
+}
+
+/// A path as a picker row shows it: relative to the project root when it is inside one.
+pub(crate) fn under_root(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root).unwrap_or(path).display().to_string()
 }
 
 #[cfg(test)]

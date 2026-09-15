@@ -1,25 +1,25 @@
-//! A list of places a symbol is, offered as a picker.
-//!
-//! Goto definition shares this: a trait method or a macro has more than one definition, and
-//! `Location[]` is the same answer either way. What differs is when a list is worth showing —
-//! references always, a definition only once it turns out to be several.
-//!
-//! A `Location` is a URI and a range and nothing more, so what is at each of them comes from
-//! the picker's file preview, which reads the selected file and only that one.
+//! A list of places a symbol is, offered as a picker. Goto definition shares it when a
+//! definition turns out to be several.
 
 use std::any::Any;
 use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 
+use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
+use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::ExecutionContext;
+use keydo_core::context::KeydoContext;
 use keydo_core::event::Global;
 use keydo_core::event::KeydoEvent;
+use keydo_core::notification::Notification;
+use keydo_core::notification::UserNotification;
+use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::register_action;
 use keydo_core::register_mode;
@@ -31,13 +31,17 @@ use keydo_picker::PickerConfig;
 use keydo_picker::PickerItem;
 use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
+use serde_json::json;
 
+use crate::LspPlugin;
+use crate::capabilities::Feature;
+use crate::goto;
+use crate::goto::ParkedLocations;
 use crate::goto::Target;
 use crate::picker;
 use crate::picker::Located;
 
-/// A server answered a references request. Carries the window that asked, because the answer
-/// arrives on the server's task, which has no window of its own.
+/// A server answered a references request.
 pub(crate) struct ReferencesResolved;
 
 impl KeydoEvent for ReferencesResolved {
@@ -55,12 +59,11 @@ pub(crate) struct ResolvedReferences {
 /// One place a symbol is used.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Reference {
-    /// Absolute, because that is what opening it takes.
+    /// Absolute.
     path: PathBuf,
-    /// Relative to the workspace root when it is under it, because that is what is worth
-    /// reading. A reference into a dependency keeps its whole path.
+    /// Relative to the workspace root, or the whole path when it is outside.
     rel: String,
-    /// 1-based, as the open-file action counts.
+    /// 1-based.
     line: usize,
     column: usize,
 }
@@ -119,7 +122,7 @@ pub(crate) fn mount(ctx: &mut dyn ExecutionContext, title: &str, targets: Vec<Ta
     let references: Vec<Reference> = ordered(targets)
         .into_iter()
         .map(|target| Reference {
-            rel: relative(&root, &target.path),
+            rel: picker::under_root(&root, &target.path),
             path: target.path,
             line: target.line,
             column: target.column,
@@ -129,8 +132,7 @@ pub(crate) fn mount(ctx: &mut dyn ExecutionContext, title: &str, targets: Vec<Ta
     let config = PickerConfig {
         title: format!("{title} ({})", references.len()),
         placeholder: "Filter…".into(),
-        // Truncated from the start, so an over-long path loses its root rather than the file
-        // and line that say which reference this is.
+        // Truncated from the start, so a long path loses its root, not its file and line.
         columns: vec![ColumnSpec::new("Location", Constraint::Percentage(100)).truncate_start()],
         preview: Some(Box::new(picker::file_preview::<Reference>(&*ctx))),
         debounce_ms: 0,
@@ -139,7 +141,6 @@ pub(crate) fn mount(ctx: &mut dyn ExecutionContext, title: &str, targets: Vec<Ta
 
     let dispatch = ctx.dispatch().clone();
     let (widget, injector): (ReferencesWidget, _) = PickerWidget::new(config, None, None, dispatch);
-    // Straight in: the whole answer is already in hand, and nothing here reads a file.
     for reference in references {
         injector.push(reference);
     }
@@ -147,9 +148,7 @@ pub(crate) fn mount(ctx: &mut dyn ExecutionContext, title: &str, targets: Vec<Ta
     picker::focus::<ReferencesMode, _, _>(ctx, widget, "references");
 }
 
-/// Gathers references by file, keeping files in the order the server first mentioned them and
-/// ordering within a file by position: a symbol's uses are read file by file, whatever order
-/// the server answered in.
+/// Groups references by the order the server first mentioned each file, then by position.
 fn ordered(mut targets: Vec<Target>) -> Vec<Target> {
     let mut first_mention: HashMap<PathBuf, usize> = HashMap::new();
     for target in &targets {
@@ -158,12 +157,6 @@ fn ordered(mut targets: Vec<Target>) -> Vec<Target> {
     }
     targets.sort_by_key(|target| (first_mention[&target.path], target.line, target.column));
     targets
-}
-
-/// `path` as the user would name it: relative to the workspace when it is inside it, whole
-/// when it is not.
-fn relative(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root).unwrap_or(path).display().to_string()
 }
 
 // ── Actions ─────────────────────────────────────────────────────────────────
@@ -182,8 +175,7 @@ impl KeydoAction for FindReferences {
 
 register_action!(FindReferences, crate::LspPlugin::find_references);
 
-/// Internal: dispatched to the window that asked, once an answer is in hand. Opening the pane
-/// needs a window, and the handler that receives the answer has none.
+/// Internal: dispatched to the window that asked, once an answer is in hand.
 pub(crate) struct OpenReferences;
 
 impl KeydoAction for OpenReferences {
@@ -274,6 +266,90 @@ impl KeydoAction for CancelReferences {
 
 register_widget_action_in!(CancelReferences, ReferencesMode, ReferencesWidget::cancel);
 
+impl LspPlugin {
+    /// Asks every server that offers it where the symbol under the cursor is used.
+    pub(crate) fn find_references(
+        &mut self,
+        _payload: &(),
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginActionResult {
+        let window_id = ctx.window_dispatch().window_id();
+        let Some(buffer_id) = ctx.window().active_buffer_id() else {
+            return Ok(PluginActionOutcome::Done);
+        };
+        let Some(at) = self.selected(buffer_id, ctx) else {
+            return Ok(PluginActionOutcome::Done);
+        };
+        let Some(tracked) = self.tracked.get(&buffer_id) else {
+            return Ok(PluginActionOutcome::Done);
+        };
+        let params = json!({
+            "textDocument": { "uri": tracked.uri },
+            "position": at.position,
+            // The declaration is one of the places the symbol is.
+            "context": { "includeDeclaration": true },
+        });
+        let dispatch = ctx.dispatch().clone();
+        self.ask(ctx, buffer_id, Feature::References, "textDocument/references", params, |_| {
+            let dispatch = dispatch.clone();
+            Box::new(move |result| {
+                let targets = goto::all_targets(&result);
+                if targets.is_empty() {
+                    dispatch.dispatch_event::<UserNotification>(Notification::error(
+                        "No references found",
+                    ));
+                } else {
+                    dispatch.dispatch_event::<ReferencesResolved>(ResolvedReferences {
+                        window_id,
+                        title: "References".into(),
+                        targets,
+                    });
+                }
+            })
+        })
+    }
+
+    /// Parks an answer and asks the window that wanted it to open the picker.
+    pub(crate) fn on_references_resolved(
+        &mut self,
+        resolved: &ResolvedReferences,
+        ctx: &mut dyn KeydoContext,
+    ) -> PluginResult {
+        let batch = self.references.park(ParkedLocations {
+            title: resolved.title.clone(),
+            targets: resolved.targets.clone(),
+        });
+        let request =
+            ActionRequest::typed_plugin::<OpenReferences, _>(picker::BatchArgs { batch })?;
+        if let Some(invocation) = request.resolve(ctx.action_registry())? {
+            ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
+        }
+        Ok(())
+    }
+
+    /// Launches the floating client that will hold the picker.
+    pub(crate) fn open_references(
+        &mut self,
+        payload: &ParsedActionParams<picker::BatchArgs>,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginActionResult {
+        spawn_float(ctx, payload.params.batch)
+    }
+
+    /// Mounts the picker, in the floating client.
+    pub(crate) fn show_references(
+        &mut self,
+        payload: &ParsedActionParams<picker::BatchArgs>,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginActionResult {
+        let Some(parked) = self.references.claim(payload.params.batch) else {
+            return Ok(PluginActionOutcome::Done);
+        };
+        mount(ctx, &parked.title, parked.targets);
+        Ok(PluginActionOutcome::Done)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,7 +392,7 @@ mod tests {
     fn a_path_outside_the_workspace_keeps_its_whole_name() {
         let root = Path::new("/w");
 
-        assert_eq!(relative(root, Path::new("/w/src/a.rs")), "src/a.rs");
-        assert_eq!(relative(root, Path::new("/elsewhere/b.rs")), "/elsewhere/b.rs");
+        assert_eq!(picker::under_root(root, Path::new("/w/src/a.rs")), "src/a.rs");
+        assert_eq!(picker::under_root(root, Path::new("/elsewhere/b.rs")), "/elsewhere/b.rs");
     }
 }

@@ -1,14 +1,11 @@
-//! JSON-RPC 2.0 envelopes, in the subset the language server protocol uses.
-//!
-//! One flat shape covers all three message kinds, because that is how they arrive: which kind
-//! a payload is can only be told from which fields are present.
+//! JSON-RPC 2.0 envelopes, in the subset the language server protocol uses. The message kind
+//! is told by which fields are present.
 
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 
-/// Correlates a request with its response. Servers echo it back unchanged, so we accept the
-/// string form even though we only ever mint numbers.
+/// Correlates a request with its response. A server may echo it back as a string.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum RequestId {
@@ -17,8 +14,7 @@ pub enum RequestId {
 }
 
 impl RequestId {
-    /// The numeric form, which is the only one this client mints. A server may echo one back
-    /// as a string, which the protocol allows and this reads as the number it spells.
+    /// The numeric form; a string id is read as the number it spells.
     pub fn as_number(&self) -> Option<i64> {
         match self {
             Self::Number(id) => Some(*id),
@@ -106,8 +102,6 @@ struct Wire {
 const VERSION: &str = "2.0";
 
 impl Serialize for Message {
-    /// Writes the fields directly rather than filling in a struct, so an outgoing `didChange`
-    /// does not clone the whole document on its way to the wire.
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
 
@@ -145,8 +139,7 @@ impl<'de> Deserialize<'de> for Message {
             (Some(id), None) => {
                 let result = match wire.error {
                     Some(error) => Err(error),
-                    // A response body of `null` is a valid result, and serde folds it into
-                    // `None`; since the error case is already decided, restoring it is enough.
+                    // A `null` result is a valid result, and serde folds it into `None`.
                     None => Ok(wire.result.unwrap_or(Value::Null)),
                 };
                 Ok(Message::Response { id, result })
@@ -186,25 +179,17 @@ mod tests {
         }
     }
 
+    /// A response with nothing to say spells it either way, and neither is an error.
     #[test]
-    fn a_null_result_is_a_result_not_an_error() {
-        // `textDocument/hover` returns null when there is nothing to show; that must not read
-        // as a failed request.
-        let decoded: Message =
-            serde_json::from_str(r#"{"jsonrpc":"2.0","id":7,"result":null}"#).expect("decode");
-        assert_eq!(
-            decoded,
-            Message::Response { id: RequestId::Number(7), result: Ok(Value::Null) }
-        );
-    }
-
-    #[test]
-    fn an_absent_result_is_also_a_result() {
-        let decoded: Message = serde_json::from_str(r#"{"jsonrpc":"2.0","id":7}"#).expect("decode");
-        assert_eq!(
-            decoded,
-            Message::Response { id: RequestId::Number(7), result: Ok(Value::Null) }
-        );
+    fn a_null_or_absent_result_is_a_result_not_an_error() {
+        for raw in [r#"{"jsonrpc":"2.0","id":7,"result":null}"#, r#"{"jsonrpc":"2.0","id":7}"#] {
+            let decoded: Message = serde_json::from_str(raw).expect("decode");
+            assert_eq!(
+                decoded,
+                Message::Response { id: RequestId::Number(7), result: Ok(Value::Null) },
+                "{raw}"
+            );
+        }
     }
 
     #[test]

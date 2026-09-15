@@ -1,13 +1,8 @@
 //! Putting a [`WorkspaceEdit`](crate::workspace::WorkspaceEdit) into the files it names.
 //!
-//! A `TextEdit[]` is a set of replacements over the document *as the server last saw it*, every
-//! one stated in the original coordinates rather than applied in sequence. They are converted
-//! together against one rope, and refused outright if any does not fit or if the buffer has
-//! moved on since the request went out — half of an edit is worse than none of it.
-//!
-//! A file some buffer holds is edited through the editor showing it, so the change is undoable
-//! and the cursor moves with the text. A file nothing holds is rewritten on disk: keydo has no
-//! buffer list, so a modified buffer nobody opened is one the user cannot find, review or save.
+//! Every edit is stated against the document as the server last saw it, and the whole set is
+//! refused if any does not fit. A file some buffer holds is edited through the editor showing
+//! it; a file nothing holds is rewritten on disk.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -24,6 +19,7 @@ use keydo_core::buffer::core::BufferSource;
 use keydo_core::buffer::store::BufferStore;
 use keydo_core::context::ExecutionContext;
 use keydo_core::context::KeydoContext;
+use keydo_core::dispatch::DispatchBus;
 use keydo_core::line_ending::LineEnding;
 use keydo_core::line_ending::NATIVE_LINE_ENDING;
 use keydo_core::line_ending::auto_detect_line_ending;
@@ -60,11 +56,9 @@ pub(crate) struct TextEdit {
 
 /// Turns server edits into char-range changes against `text`, in ascending order.
 ///
-/// `None` if any edit names a position the text does not have: part of an edit leaves the file
-/// worse than it found it.
+/// `None` if any edit names a position the text does not have.
 ///
-/// Replacement text is rewritten to `line_ending`, which the server was never told about — a
-/// quickfix inserting a line into a CRLF file would otherwise leave one LF line behind.
+/// Replacement text is rewritten to `line_ending`, which the server was never told about.
 pub(crate) fn changes(
     text: RopeSlice,
     line_ending: LineEnding,
@@ -77,8 +71,7 @@ pub(crate) fn changes(
             .then(|| Tendril::from(normalize_line_endings(&edit.new_text, line_ending).as_ref()));
         changes.push((range.start, range.end, replacement));
     }
-    // The protocol forbids overlap but does not promise order, and a changeset is built in
-    // document order.
+    // The protocol forbids overlap but does not promise order.
     changes.sort_by_key(|(start, end, _)| (*start, *end));
     if changes.windows(2).any(|pair| pair[0].1 > pair[1].0) {
         tracing::warn!("refusing overlapping edits from the server");
@@ -119,10 +112,8 @@ pub(crate) fn apply_to_file(path: &Path, edits: &[TextEdit]) -> anyhow::Result<(
 
 /// One change list with each file's edits gathered into a single set.
 ///
-/// A server may name the same file twice, and both sets are stated against the document as it
-/// was — applying one after the other would measure the second against text the first has
-/// already moved. Nothing is gathered across a create, rename or delete: that is where a path
-/// stops naming the same file.
+/// Nothing is gathered across a create, rename or delete: that is where a path stops naming
+/// the same file.
 pub(crate) fn merged(changes: &[Change]) -> Vec<Change> {
     let flush = |gathered: &mut Vec<(PathBuf, Option<i64>, Vec<TextEdit>)>,
                  out: &mut Vec<Change>| {
@@ -140,8 +131,7 @@ pub(crate) fn merged(changes: &[Change]) -> Vec<Change> {
         match change {
             Change::Edits { path, version, edits } => {
                 match gathered.iter_mut().find(|(named, ..)| named == path) {
-                    // The first version named wins: a server that gave one and then left it out
-                    // is still talking about the document it opened with.
+                    // The first version named wins.
                     Some((_, held, all)) => {
                         *held = held.or(*version);
                         all.extend_from_slice(edits);
@@ -162,19 +152,14 @@ pub(crate) fn merged(changes: &[Change]) -> Vec<Change> {
 /// An open buffer holding a file a server wants changed.
 pub(crate) struct OpenBuffer {
     pub(crate) id: BufferId,
-    /// The buffer's mutation epoch now, which is what edits naming no version of their own
-    /// are measured against.
+    /// The buffer's mutation epoch now: what edits naming no version are measured against.
     pub(crate) epoch: u64,
 }
 
 /// Every open buffer holding `path`.
 ///
-/// Asked of the buffer store rather than the servers' own tracking: a buffer whose language
-/// server never started is still a buffer.
-///
-/// Paths are compared canonically. A path that reached a server has been through `canonicalize`
-/// and a buffer's has not, so where `/tmp` is a symlink for `/private/tmp` the two spellings of
-/// one file never match.
+/// Paths are compared canonically: a server's path has been through `canonicalize` and a
+/// buffer's has not.
 pub(crate) fn open_buffers(buffers: &BufferStore, path: &Path) -> Vec<OpenBuffer> {
     let wanted = canonical(path);
     buffers
@@ -203,8 +188,7 @@ pub(crate) struct Origin {
     pub(crate) epoch: u64,
 }
 
-/// A server's answer, together with the buffer the question was asked from. The origin's epoch
-/// is what makes a stale answer recognisable.
+/// A server's answer, together with the buffer the question was asked from.
 pub(crate) struct ResolvedEdit {
     pub(crate) edit: WorkspaceEdit,
     pub(crate) origin: Origin,
@@ -212,20 +196,16 @@ pub(crate) struct ResolvedEdit {
 
 /// Applies one file's edits to the editor showing it.
 ///
-/// Sent to every window: a plugin handler has no window of its own, and the buffer may be in
-/// any of them — or in several, where the first to apply moves the buffer on and the rest drop
-/// edits that no longer describe it.
+/// Sent to every window; the ones showing another buffer or another epoch ignore it.
 pub(crate) struct ApplyEdits;
 
 #[derive(Debug, Clone, clap::Parser, Serialize, Deserialize)]
 pub(crate) struct ApplyEditsArgs {
     /// The buffer these edits belong to. An editor showing anything else ignores them.
     pub(crate) buffer_id: BufferId,
-    /// The mutation epoch the edits describe. Anything else and they are dropped, never
-    /// remapped: they are coordinates into text that no longer exists.
+    /// The mutation epoch the edits describe. Edits at any other epoch are dropped.
     pub(crate) base_epoch: u64,
-    /// JSON, because action params travel as a command line and a `TextEdit[]` has no sensible
-    /// flag spelling.
+    /// The edits, as JSON: action params travel as a command line.
     pub(crate) edits: String,
 }
 
@@ -245,7 +225,7 @@ keydo_core::register_widget_action_in!(ApplyEdits, *, apply_edits);
 /// The buffer a set of edits is being offered to.
 struct Target<'a> {
     id: BufferId,
-    /// The file it holds, so a refusal can say which one it is about.
+    /// The file it holds, so a refusal can name it.
     path: Option<&'a Path>,
     epoch: u64,
     rope: &'a Rope,
@@ -264,11 +244,9 @@ impl Target<'_> {
 /// What a buffer should do with a set of edits.
 enum Planned {
     Apply(Transaction),
-    /// Another buffer's edits, or ones measured against text this buffer has already moved
-    /// past. Neither is a failure.
+    /// Another buffer's edits, or ones measured against text this buffer has moved past.
     Ignore,
-    /// This buffer's edits, and they cannot be used. The message is for the user: an edit
-    /// dropped in silence is how a rename lands in three files out of five.
+    /// This buffer's edits, and they cannot be used. The message is for the user.
     Refused(String),
 }
 
@@ -308,10 +286,6 @@ fn plan(target: Target<'_>, args: &ApplyEditsArgs) -> Planned {
 
 /// Where to put the cursor when one edit replaces the whole document, and `None` when the
 /// changeset can carry it.
-///
-/// A changeset maps a position inside a replaced span to the boundary of what replaced it, so a
-/// formatter answering with one edit covering the file — several do — would otherwise throw the
-/// cursor to the top or the bottom of it.
 fn whole_document_cursor(
     rope: &Rope,
     changes: &[(usize, usize, Option<Tendril>)],
@@ -365,8 +339,7 @@ fn apply_edits(
     Ok(WidgetActionOutcome::Done)
 }
 
-/// Creates a file the server asked for. The specification leaves the neither-flag case open, so
-/// an existing file is left alone unless `overwrite` says otherwise.
+/// Creates a file the server asked for. An existing file is left alone unless `overwrite`.
 pub(crate) fn create(path: &Path, overwrite: bool, ignore_if_exists: bool) -> anyhow::Result<()> {
     if path.exists() && !overwrite {
         if !ignore_if_exists {
@@ -382,7 +355,7 @@ pub(crate) fn create(path: &Path, overwrite: bool, ignore_if_exists: bool) -> an
         .map_err(|err| anyhow::anyhow!("could not create {}: {err}", path.display()))
 }
 
-/// Moves a file, which is what renaming a Rust module is.
+/// Moves a file.
 pub(crate) fn rename(
     from: &Path,
     to: &Path,
@@ -425,8 +398,7 @@ pub(crate) fn delete(
 }
 
 impl LspPlugin {
-    /// Puts a `WorkspaceEdit` into every file it names. Shared by rename and code actions,
-    /// which differ only in how the edit was arrived at.
+    /// Puts a `WorkspaceEdit` into every file it names.
     pub(crate) fn apply_workspace_edit(
         &mut self,
         resolved: &ResolvedEdit,
@@ -434,8 +406,6 @@ impl LspPlugin {
     ) -> PluginResult {
         let dispatch = ctx.dispatch().clone();
         let mut failed = Vec::new();
-        // In the order the server asked for: a rename followed by edits means those edits
-        // belong to the file under its new name.
         let changes = merged(&resolved.edit.changes);
         for change in &changes {
             match change {
@@ -449,17 +419,13 @@ impl LspPlugin {
                     }
                     let edits = serde_json::to_string(edits)?;
                     for buffer in open {
-                        // A server that named a version was answering about that document, so
-                        // that is what its edits are measured against. Without one, the buffer
-                        // that asked is measured as it was when we asked, and every other as it
-                        // stands.
+                        // A named version wins; without one, the epoch the asking buffer was
+                        // at, or each other buffer as it stands.
                         let base_epoch = match version.and_then(|v| u64::try_from(v).ok()) {
                             Some(version) => version,
                             None if buffer.id == resolved.origin.buffer_id => resolved.origin.epoch,
                             None => buffer.epoch,
                         };
-                        // Said here rather than where the edits are dropped: the action goes to
-                        // every window, and a buffer open in two of them would say it twice.
                         if buffer.epoch != base_epoch {
                             failed.push(format!(
                                 "{} changed while the server worked, so its edits were dropped",
@@ -486,11 +452,10 @@ impl LspPlugin {
                     }
                 }
                 Change::Rename { from, to, overwrite, ignore_if_exists } => {
-                    // Resolved before the move, because afterwards there is nothing left at
-                    // `from` to resolve — and the buffers holding it are tracked canonically.
+                    // Resolved before the move: afterwards there is nothing at `from` to find.
                     let from = canonical(from);
                     match rename(&from, to, *overwrite, *ignore_if_exists) {
-                        Ok(()) => self.retarget_buffers(&from, to, ctx.buffers()),
+                        Ok(()) => self.reopen_renamed(&from, to, ctx.buffers(), ctx.dispatch()),
                         Err(err) => failed.push(err.to_string()),
                     }
                 }
@@ -510,22 +475,24 @@ impl LspPlugin {
         Ok(())
     }
 
-    /// Points any buffer holding `from` at `to`, and tells the servers.
-    ///
-    /// A buffer whose file moved out from under it still writes to the old path on the next
-    /// save, which would put the file back and leave two copies. The servers are told the old
-    /// document closed and the new one opened, because to them a document is its URI.
-    pub(crate) fn retarget_buffers(&mut self, from: &Path, to: &Path, buffers: &BufferStore) {
-        // A buffer is tracked under the canonical path it was opened at, and `to` exists now,
-        // so it resolves the same way.
+    /// Tells the servers a renamed file closed under its old name and opened under its new one.
+    pub(crate) fn reopen_renamed(
+        &mut self,
+        from: &Path,
+        to: &Path,
+        buffers: &BufferStore,
+        dispatch: &DispatchBus,
+    ) {
+        // Which buffers hold the file is asked of this plugin's own tracking, not of the
+        // store: a buffer's path is whatever it was opened with, and the two spellings only
+        // compare equal through `canonicalize`, which needs a file that is still there.
         let to = canonical(to);
-        for buffer_id in self.buffers_for_path(from) {
+        let holding = self.buffers_for_path(from);
+        for buffer_id in buffers.retarget(&holding, &to) {
             let Some(buffer) = buffers.get(buffer_id) else { continue };
             let (version, text) = {
-                let mut guard = buffer.write();
-                let BufferSource::File { load, .. } = &guard.source else { continue };
-                guard.source = BufferSource::File { path: to.clone(), load: load.clone() };
-                (guard.history.mutation_epoch() as i64, guard.rope.to_string())
+                let buffer = buffer.read();
+                (buffer.history.mutation_epoch() as i64, buffer.rope.to_string())
             };
             let Some(tracked) = self.tracked.get_mut(&buffer_id) else { continue };
             let was = std::mem::replace(&mut tracked.path, to.clone());
@@ -533,16 +500,13 @@ impl LspPlugin {
             let new_uri = tracked.uri.clone();
             let language_id = tracked.language_id.clone();
             let servers = tracked.servers.clone();
-            // Under its old name this is a file no buffer holds any more. Left behind, its
-            // stored diagnostics outlive it and its result ids would be handed back to a
-            // server for a document it was told had closed.
+            // Nothing holds the old name any more, so its stored diagnostics would outlive it.
             if self.buffers_for_path(&was).is_empty() {
                 self.diagnostics.forget_file(&was);
             }
             for attached in servers {
                 self.servers.notify(&attached, Notice::DidClose { uri: old_uri.clone() });
-                // To a server a document is its URI, so under its new name this is one it has
-                // never been told about — including by the diagnostics pull queued below.
+                // To a server a document is its URI, so the new name is one it has not seen.
                 self.servers.notify(
                     &attached,
                     Notice::DidOpen {
@@ -555,6 +519,7 @@ impl LspPlugin {
             }
             self.diagnostics.due(buffer_id);
         }
+        self.settling.arm(dispatch);
     }
 }
 
@@ -632,8 +597,7 @@ mod tests {
         assert_eq!(edited, "let total = 1;\n");
     }
 
-    /// Every offset is against the original text, so an early edit must not shift the later
-    /// ones out from under themselves.
+    /// Every offset is against the original text.
     #[test]
     fn several_edits_all_land_where_they_were_measured() {
         let text = "a a a\n";
@@ -849,8 +813,6 @@ mod tests {
         assert!(matches!(planned, Planned::Ignore));
     }
 
-    /// The user typing while the server worked leaves coordinates into text that is gone — and
-    /// so does another window having applied these edits to this same buffer already.
     #[test]
     fn edits_measured_against_an_older_version_are_dropped() {
         let rope = Rope::from_str("xlet count = 1;\n");
@@ -905,8 +867,7 @@ mod tests {
         assert_eq!(applied(&rope, planned), "use std::collections::HashMap;\r\nfn a() {}\r\n");
     }
 
-    /// Several formatters answer with one edit covering the file. Mapping the cursor through
-    /// that changeset would land it on the boundary of the replacement.
+    /// Several formatters answer with one edit covering the whole file.
     #[test]
     fn a_whole_document_rewrite_keeps_the_cursor_where_it_was() {
         let rope = Rope::from_str("fn a() {\nlet x = 1;\n}\n");
@@ -972,8 +933,6 @@ mod tests {
         Change::Edits { path: PathBuf::from(path), version: None, edits }
     }
 
-    /// Both sets are stated against the document as it was, so applying one and then the other
-    /// would measure the second against text the first has already moved.
     #[test]
     fn a_file_named_twice_has_its_edits_gathered_into_one_set() {
         let changes = vec![

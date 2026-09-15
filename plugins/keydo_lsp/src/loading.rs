@@ -1,11 +1,6 @@
 //! A small floating panel that says a language server is still getting ready.
 //!
-//! It reads the same server states the statusline does and shows only the ones that are not
-//! ready yet, so it is empty — and therefore invisible — the moment they all are.
-//!
-//! The animation is a plain repaint on a timer rather than an event, and the frame number is
-//! read off the clock rather than counted, so every window's panel animates in step however
-//! their renders interleave.
+//! It shows only the servers that are not ready yet, so it is invisible once they all are.
 
 use std::any::Any;
 use std::ops::Range;
@@ -34,7 +29,7 @@ use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::editor::Editor;
 
 use crate::status::State;
-use crate::status::shared as status;
+use crate::status::server_states;
 
 const WIDTH: u16 = 38;
 /// The floating area is the whole window, statusline included, so leave the bottom row alone.
@@ -47,7 +42,7 @@ const SWEEP_DIVISOR: usize = 5;
 /// Two borders around a phase line and a bar.
 const BLOCK_HEIGHT: u16 = 4;
 
-/// When the editor started, so a frame number can be read off the clock.
+/// When the editor started, the origin for frame numbers.
 static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 /// Which animation frame it is right now.
@@ -59,10 +54,9 @@ fn frame() -> usize {
 struct Row {
     /// Titles the server's block.
     name: String,
-    /// What it is doing — whatever it reports, or how far it has got if it reports nothing.
+    /// What it is doing, as the server reports it.
     phase: String,
-    /// How far along, when the server reports it. `$/progress` makes this optional and plenty
-    /// of servers never send it, so the bar has to mean something either way.
+    /// How far along, when the server reports it. `$/progress` makes it optional.
     percentage: Option<u32>,
 }
 
@@ -76,15 +70,13 @@ impl LoadingWidget {
 
     /// The servers still getting ready, by name.
     fn rows() -> Vec<Row> {
-        rows_from(status().worst_by_name())
+        rows_from(server_states().worst_by_name())
     }
 }
 
 /// Runs the spinner while something is loading, and not a frame longer.
 ///
-/// One ticker for the editor rather than one per window: a repaint reaches every window, so a
-/// second ticker would animate them all at twice the rate. `ticking` is what makes that "one"
-/// true, and the plugin owns it.
+/// `ticking` must be one flag for the whole editor: a second ticker animates at twice the rate.
 pub fn start_ticking(dispatch: &DispatchBus, ticking: &Arc<AtomicBool>) {
     if LoadingWidget::rows().is_empty() {
         return;
@@ -98,13 +90,10 @@ pub fn start_ticking(dispatch: &DispatchBus, ticking: &Arc<AtomicBool>) {
         loop {
             thread::sleep(TICK);
             if LoadingWidget::rows().is_empty() {
-                // Given up before the last look, so a server that starts loading in the gap
-                // either finds the flag clear and starts its own ticker or is caught below.
-                // Clearing it afterwards could lose both.
+                // Cleared before the last look, so a server starting in the gap is not lost.
                 ticking.store(false, Ordering::Release);
                 if LoadingWidget::rows().is_empty() {
-                    // One last paint, or the panel stays on screen until something else
-                    // happens to cause one.
+                    // One last paint, or the panel stays on screen.
                     dispatch.redraw();
                     return;
                 }
@@ -134,17 +123,13 @@ fn row(name: String, state: &State) -> Row {
         State::Loading { activity: Some(activity) } => {
             Row { name, phase: activity.title.clone(), percentage: activity.percentage }
         }
-        // Up, but with nothing to say yet. The distinction is worth keeping: "starting" is
-        // waiting on a handshake, "loading" is a server that answered and is now working.
+        // "Starting" is waiting on the handshake; "loading" is a server already working.
         State::Starting => Row { name, phase: "Starting".to_string(), percentage: None },
         _ => Row { name, phase: "Loading".to_string(), percentage: None },
     }
 }
 
 /// The filled part of a bar, left to right.
-///
-/// One span covers every case but a travelling block straddling the ends of the track, which
-/// is two and never more — hence two fields rather than a list.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Fill {
     left: Option<Range<usize>>,
@@ -175,9 +160,7 @@ impl Fill {
 
 /// What of a bar `width` cells wide is filled on `frame`.
 ///
-/// A stage that reports a percentage fills from the left. One that does not gets a block
-/// travelling rightwards forever, wrapping around the ends rather than snapping back, so it
-/// keeps its size and its direction in every frame.
+/// A percentage fills from the left; without one, a block travels rightwards and wraps.
 fn fill(width: usize, percentage: Option<u32>, frame: usize) -> Fill {
     if width == 0 {
         return Fill::empty();
@@ -228,10 +211,6 @@ fn block_areas(area: Rect, rows: usize) -> Vec<Rect> {
 }
 
 /// Whether there is anything to draw.
-///
-/// Every window gets a panel, because a window is where one has to live and there is no
-/// telling what a new one will show. But a window showing a picker or a splash screen is not
-/// showing code being analysed, and an analyzer its user never invoked is noise.
 fn shows(main_is_an_editor: bool, loading: usize) -> bool {
     main_is_an_editor && loading > 0
 }
@@ -245,9 +224,6 @@ impl Renderable for LoadingWidget {
         _current_widget_context: CurrentWidgetContext,
     ) {
         let rows = Self::rows();
-        // Decided here rather than in `floating_area`, which is handed a rectangle and nothing
-        // else. A floating widget that paints nothing is invisible, so an unused claim costs
-        // only the claim.
         if !shows(ctx.window().main_ref::<Editor>().is_some(), rows.len()) {
             return;
         }
@@ -293,8 +269,7 @@ impl Renderable for LoadingWidget {
     }
 }
 
-/// Bottom right, sized to however many servers are loading. Zero when none is, which is how
-/// the panel goes away.
+/// Bottom right, sized to however many servers are loading. Zero when none is.
 fn area_for(rows: usize, full: Rect) -> Rect {
     if rows == 0 {
         return Rect { x: full.x, y: full.y, width: 0, height: 0 };
@@ -377,7 +352,6 @@ mod tests {
         assert!(areas.iter().all(|rect| rect.height == BLOCK_HEIGHT));
     }
 
-    /// A block with its bottom border cut off reads as a rendering fault, not a small panel.
     #[test]
     fn a_block_that_does_not_fit_whole_is_left_out() {
         let cramped = Rect { x: 0, y: 0, width: 40, height: 8 };
@@ -415,7 +389,7 @@ mod tests {
         assert_eq!(rows[1].phase, "Indexing");
     }
 
-    /// Renders a bar the way the widget does, so a test reads what the user sees.
+    /// Renders a bar the way the widget does.
     fn bar(width: usize, percentage: Option<u32>, frame: usize) -> String {
         let mut cells = vec![TRACK; width];
         for span in fill(width, percentage, frame).spans() {
@@ -433,7 +407,6 @@ mod tests {
         assert_eq!(bar(10, Some(100), 0), "██████████");
     }
 
-    /// Anything the server reports as started is worth a cell, so 1% never reads as nothing.
     #[test]
     fn a_barely_started_stage_still_shows() {
         assert_eq!(bar(10, Some(1), 0), "█░░░░░░░░░");
@@ -444,8 +417,6 @@ mod tests {
         assert_eq!(bar(10, Some(250), 0), "██████████");
     }
 
-    /// `$/progress` makes the percentage optional and plenty of servers never send one; that
-    /// stage still has to look like it is working.
     #[test]
     fn a_stage_with_no_percentage_moves_a_block_rightwards() {
         assert_eq!(bar(10, None, 0), "██░░░░░░░░");
@@ -453,8 +424,6 @@ mod tests {
         assert_eq!(bar(10, None, 2), "░░██░░░░░░");
     }
 
-    /// The block leaves at the right and arrives at the left in the same step, never doubling
-    /// back and never leaving a frame short.
     #[test]
     fn the_block_wraps_around_the_end_rather_than_reversing() {
         assert_eq!(bar(10, None, 8), "░░░░░░░░██");
@@ -503,7 +472,7 @@ mod tests {
         line.spans.iter().map(|span| span.content.as_ref()).collect()
     }
 
-    /// The name is the block's title, so the line inside is the phase and the number alone.
+    /// The name is the block's title, so the line inside is the phase and the number.
     #[test]
     fn the_label_puts_the_percentage_on_the_right() {
         let row =

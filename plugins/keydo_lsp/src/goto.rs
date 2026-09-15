@@ -1,36 +1,47 @@
 //! Jumping to where something is defined.
-//!
-//! The shape every request/response feature uses: the action runs in a window, and the answer
-//! arrives on the server's task, which has none. The window therefore travels in the payload,
-//! and the jump is dropped if it has closed by the time the answer lands.
 
 use std::path::PathBuf;
 
+use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
+use keydo_core::action::PluginActionOutcome;
+use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
+use keydo_core::context::ExecutionContext;
+use keydo_core::context::KeydoContext;
 use keydo_core::event::Global;
 use keydo_core::event::KeydoEvent;
+use keydo_core::notification::Notification;
+use keydo_core::notification::UserNotification;
+use keydo_core::plugin::PluginResult;
 use keydo_core::register_action;
 use keydo_core::window::WindowId;
+use keydo_core_actions::FilePosition;
+use keydo_core_actions::OpenFile;
+use keydo_core_actions::OpenFileArgs;
 use serde::Deserialize;
 use serde_json::Value;
+use serde_json::json;
 
+use crate::LspPlugin;
+use crate::capabilities::Feature;
 use crate::position::Location;
 use crate::position::Range;
 use crate::position::approximate_column;
+use crate::references::ReferencesResolved;
+use crate::references::ResolvedReferences;
 use crate::uri;
 
 /// Where a server says something is defined.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Target {
     pub path: PathBuf,
-    /// 1-based, because that is what the open-file action takes.
+    /// 1-based.
     pub line: usize,
     pub column: usize,
 }
 
-/// A server answered a goto request. Carries the window that asked, because the answer arrives
-/// somewhere that has no window of its own.
+/// A server answered a goto request.
 pub(crate) struct DefinitionResolved;
 
 impl KeydoEvent for DefinitionResolved {
@@ -43,8 +54,7 @@ pub(crate) struct ResolvedDefinition {
     pub target: Target,
 }
 
-/// `LocationLink`, sent instead when the client asks for link support. We do not, but a server
-/// may send it anyway, and the field that matters is in the same place.
+/// `LocationLink`: what a server may send instead of a `Location`, even unrequested.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LocationLink {
@@ -54,9 +64,7 @@ struct LocationLink {
 
 /// Every place an answer points at, in the order the server gave them.
 ///
-/// The result is `Location | Location[] | LocationLink[] | null`, and an empty array means the
-/// server looked and found nothing. `textDocument/references` answers in the same shape, which
-/// is why this is not specific to definitions.
+/// The result is `Location | Location[] | LocationLink[] | null`.
 pub(crate) fn all_targets(result: &Value) -> Vec<Target> {
     if let Ok(location) = Location::deserialize(result) {
         return target_of(&location).into_iter().collect();
@@ -68,9 +76,6 @@ pub(crate) fn all_targets(result: &Value) -> Vec<Target> {
 }
 
 /// One element of the array, read as either shape.
-///
-/// Per element rather than per array: the two shapes can be mixed in one answer, and an element
-/// in neither then costs only itself.
 fn one_of(item: &Value) -> Option<Target> {
     if let Ok(location) = Location::deserialize(item) {
         return target_of(&location);
@@ -92,8 +97,7 @@ fn target_of(location: &Location) -> Option<Target> {
     })
 }
 
-/// The action. Its handler is a method on the plugin, because it needs the running servers
-/// and what each of them said it can do.
+/// The action.
 pub struct GotoDefinition;
 
 impl KeydoAction for GotoDefinition {
@@ -106,6 +110,76 @@ impl KeydoAction for GotoDefinition {
 }
 
 register_action!(GotoDefinition, crate::LspPlugin::goto_definition);
+
+/// A list of places waiting to be chosen from; `title` is what tells them apart.
+pub(crate) struct ParkedLocations {
+    pub title: String,
+    pub targets: Vec<Target>,
+}
+
+impl LspPlugin {
+    /// Asks every attached server that offers it where the symbol under the cursor is defined.
+    pub(crate) fn goto_definition(
+        &mut self,
+        _payload: &(),
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginActionResult {
+        let window_id = ctx.window_dispatch().window_id();
+        let Some(buffer_id) = ctx.window().active_buffer_id() else {
+            return Ok(PluginActionOutcome::Done);
+        };
+        let Some(at) = self.selected(buffer_id, ctx) else {
+            return Ok(PluginActionOutcome::Done);
+        };
+        let Some(tracked) = self.tracked.get(&buffer_id) else {
+            return Ok(PluginActionOutcome::Done);
+        };
+        let params = json!({
+            "textDocument": { "uri": tracked.uri },
+            "position": at.position,
+        });
+        let dispatch = ctx.dispatch().clone();
+        self.ask(ctx, buffer_id, Feature::Definition, "textDocument/definition", params, |_| {
+            let dispatch = dispatch.clone();
+            Box::new(move |result| {
+                let mut targets = all_targets(&result);
+                match targets.len() {
+                    0 => dispatch.dispatch_event::<UserNotification>(Notification::error(
+                        "No definition found",
+                    )),
+                    1 => dispatch.dispatch_event::<DefinitionResolved>(ResolvedDefinition {
+                        window_id,
+                        target: targets.remove(0),
+                    }),
+                    _ => dispatch.dispatch_event::<ReferencesResolved>(ResolvedReferences {
+                        window_id,
+                        title: "Definitions".into(),
+                        targets,
+                    }),
+                }
+            })
+        })
+    }
+
+    /// Opens what a server pointed at, in the window that asked.
+    pub(crate) fn on_definition_resolved(
+        &mut self,
+        resolved: &ResolvedDefinition,
+        ctx: &mut dyn KeydoContext,
+    ) -> PluginResult {
+        let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
+            path: resolved.target.path.clone(),
+            position: Some(FilePosition {
+                line: resolved.target.line,
+                column: Some(resolved.target.column),
+            }),
+        })?;
+        if let Some(invocation) = request.resolve(ctx.action_registry())? {
+            ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
+        }
+        Ok(())
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -161,8 +235,6 @@ mod tests {
         assert_eq!(targets.len(), 2, "the two real files survived");
     }
 
-    /// Reading the array as a `Vec` would lose every other element and report "no definition
-    /// found".
     #[test]
     fn a_malformed_element_is_dropped_rather_than_losing_the_others() {
         let mixed = json!([

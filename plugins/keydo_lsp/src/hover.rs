@@ -1,14 +1,18 @@
 //! What a server says about the symbol under the cursor.
 //!
-//! The answer is markdown or plain text of unbounded length from a source that is not us, so
-//! it is trimmed to something a floating panel can hold before it goes anywhere near the
-//! screen. It describes where the cursor was, so it is dropped rather than shown late.
+//! The answer is unbounded markdown or text, trimmed to what a floating panel can hold.
 
+use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
+use keydo_core::action::PluginActionOutcome;
+use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
+use keydo_core::context::ExecutionContext;
+use keydo_core::context::KeydoContext;
 use keydo_core::event::Global;
 use keydo_core::event::KeydoEvent;
+use keydo_core::plugin::PluginResult;
 // The derive expands to `clap::` paths, so the crate has to be nameable here.
 use keydo_core::plugin::deps::clap;
 use keydo_core::register_action;
@@ -16,11 +20,14 @@ use keydo_core::window::WindowId;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
+use serde_json::json;
 
-/// How many lines of a server's prose to keep. Documentation for a well-commented function is
-/// pages long, and a panel that covers the code cannot be read against it.
+use crate::LspPlugin;
+use crate::capabilities::Feature;
+
+/// How many lines of a server's prose to keep.
 const MAX_LINES: usize = 12;
-/// Lines are wrapped by the panel; this only stops a single pathological one from being kept.
+/// Lines are wrapped by the panel; this only caps a single pathological one.
 const MAX_LINE: usize = 200;
 
 /// A server answered a hover request.
@@ -33,8 +40,7 @@ impl KeydoEvent for HoverResolved {
 
 pub(crate) struct ResolvedHover {
     pub window_id: WindowId,
-    /// Where the cursor was when this was asked. The answer describes that position, so it is
-    /// dropped if the cursor has since moved.
+    /// Where the cursor was when this was asked; the answer is dropped if it has moved.
     pub asked_at: usize,
     pub contents: String,
 }
@@ -47,9 +53,8 @@ struct Markup {
 
 /// The prose out of a `textDocument/hover` answer, or `None` when the server had nothing.
 ///
-/// The result is `{ contents, range? }` where `contents` is `MarkedString | MarkedString[] |
-/// MarkupContent`, and `MarkedString` is itself a string or `{ language, value }`. Every shape
-/// is still in the wild, so all of them are read.
+/// `contents` is `MarkedString | MarkedString[] | MarkupContent`, and `MarkedString` is itself
+/// a string or `{ language, value }`.
 pub(crate) fn contents_of(result: &Value) -> Option<String> {
     let contents = result.get("contents")?;
     let text = match contents {
@@ -74,20 +79,14 @@ pub(crate) fn contents_of(result: &Value) -> Option<String> {
 }
 
 /// Cuts server-controlled prose down to something a panel can show.
-///
-/// Read as a stream and stopped one line past the limit: the text is a server's and nothing
-/// bounds it, so a million blank lines must cost a million comparisons and thirteen
-/// allocations, not a million of each.
 fn trim(text: &str) -> String {
     let mut kept: Vec<String> = Vec::new();
     let mut blanks = 0;
     let mut cut_short = false;
-    // Servers commonly wrap the signature in a code fence; the fences are noise in a panel
-    // that is not rendering markdown.
+    // Servers wrap signatures in code fences; nothing here renders markdown.
     for line in text.lines().filter(|line| !line.trim_start().starts_with("```")) {
         if line.trim().is_empty() {
-            // Held back rather than kept: a blank run is padding before the first line or
-            // after the last, and a paragraph break only in between.
+            // A blank run is padding at either end, and a paragraph break only in between.
             blanks += usize::from(!kept.is_empty());
             continue;
         }
@@ -134,8 +133,7 @@ pub(crate) struct ShowHover;
 
 #[derive(Debug, Clone, clap::Parser, Serialize, Deserialize)]
 pub(crate) struct ShowHoverArgs {
-    /// The char offset the question was about. The panel only opens if the cursor is still
-    /// there.
+    /// The char offset the question was about; the panel opens only if the cursor is there.
     pub asked_at: usize,
     pub contents: String,
 }
@@ -177,8 +175,7 @@ pub(crate) mod panel {
     #[derive(Default)]
     pub(crate) struct HoverPanel {
         contents: Option<String>,
-        /// Where the cursor was when this answer was asked for. The panel describes that one
-        /// position, so it stops being true the moment the cursor leaves it.
+        /// Where the cursor was when this answer was asked for.
         asked_at: Option<usize>,
     }
 
@@ -192,8 +189,7 @@ pub(crate) mod panel {
             self.asked_at = Some(asked_at);
         }
 
-        /// Drops the answer for good, position and all: the buffer may change before the
-        /// cursor comes back, and the answer would then describe text that is not there.
+        /// Drops the answer for good, position and all.
         fn dismiss(&mut self) {
             self.contents = None;
             self.asked_at = None;
@@ -227,10 +223,6 @@ pub(crate) mod panel {
 
     impl Renderable for HoverPanel {
         /// Closes itself once the cursor has moved off what it describes.
-        ///
-        /// This rather than a keypress listener: a key that forms a keymap chord never becomes
-        /// a terminal event, so most movement would go unseen. Settle asks "am I still
-        /// well-formed", which is exactly the question.
         fn settle(&mut self, ctx: &ViewContext, _current: CurrentWidgetContext) {
             if self.contents.is_none() {
                 return;
@@ -272,8 +264,7 @@ pub(crate) mod panel {
         }
     }
 
-    /// Whether an answer asked about `asked_at` still describes where the cursor is. A window
-    /// showing no document has no cursor, which is not that position either.
+    /// Whether an answer asked about `asked_at` still describes where the cursor is.
     fn still_describes(asked_at: Option<usize>, cursor: Option<usize>) -> bool {
         asked_at.is_some() && asked_at == cursor
     }
@@ -352,6 +343,81 @@ pub(crate) mod panel {
     }
 }
 
+impl LspPlugin {
+    /// Asks what the symbol under the cursor is.
+    pub(crate) fn hover(
+        &mut self,
+        _payload: &(),
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginActionResult {
+        let window_id = ctx.window_dispatch().window_id();
+        let Some(buffer_id) = ctx.window().active_buffer_id() else {
+            return Ok(PluginActionOutcome::Done);
+        };
+        let Some(at) = self.selected(buffer_id, ctx) else {
+            return Ok(PluginActionOutcome::Done);
+        };
+        let Some(tracked) = self.tracked.get(&buffer_id) else {
+            return Ok(PluginActionOutcome::Done);
+        };
+        let params = json!({
+            "textDocument": { "uri": tracked.uri },
+            "position": at.position,
+        });
+        let dispatch = ctx.dispatch().clone();
+        self.ask(ctx, buffer_id, Feature::Hover, "textDocument/hover", params, |_| {
+            let dispatch = dispatch.clone();
+            Box::new(move |result| {
+                if let Some(contents) = contents_of(&result) {
+                    dispatch.dispatch_event::<HoverResolved>(ResolvedHover {
+                        window_id,
+                        asked_at: at.offset,
+                        contents,
+                    });
+                }
+            })
+        })
+    }
+
+    /// Hands a hover answer to the window that asked for it.
+    pub(crate) fn on_hover_resolved(
+        &mut self,
+        resolved: &ResolvedHover,
+        ctx: &mut dyn KeydoContext,
+    ) -> PluginResult {
+        let request = ActionRequest::typed_plugin::<ShowHover, _>(ShowHoverArgs {
+            asked_at: resolved.asked_at,
+            contents: resolved.contents.clone(),
+        })?;
+        if let Some(invocation) = request.resolve(ctx.action_registry())? {
+            ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
+        }
+        Ok(())
+    }
+
+    /// Puts the answer in this window's panel, if the cursor is still where it was asked.
+    pub(crate) fn show_hover(
+        &mut self,
+        payload: &ParsedActionParams<ShowHoverArgs>,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginActionResult {
+        let still_there = ctx
+            .window()
+            .active_buffer_id()
+            .and_then(|buffer_id| self.selected(buffer_id, ctx))
+            .is_some_and(|at| at.offset == payload.params.asked_at);
+        if !still_there {
+            return Ok(PluginActionOutcome::Done);
+        }
+        let contents = payload.params.contents.clone();
+        let asked_at = payload.params.asked_at;
+        if let Some(handle) = self.hover_panels.get(&ctx.window_dispatch().window_id()).copied() {
+            ctx.window().with_render(handle, move |panel| panel.show(contents, asked_at));
+        }
+        Ok(PluginActionOutcome::Done)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -419,8 +485,6 @@ mod tests {
         assert!(shown.ends_with('…'));
     }
 
-    /// Blank lines are the cheapest thing a server can send a lot of, and reading the whole of
-    /// one to keep twelve lines hangs the editor.
     #[test]
     fn a_pathological_run_of_blank_lines_costs_nothing() {
         let padded = format!("{}fn compute(n: i32)", "\n".repeat(100_000));

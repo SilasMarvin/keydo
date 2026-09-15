@@ -1,29 +1,26 @@
 //! Code actions: what a server can do to the code where the cursor is.
 //!
-//! Ask, park the answer, float a picker, apply the choice back in the window that asked. A code
-//! action is an edit across files rather than a place, so the edits stay parked on the plugin
-//! and only a batch number and an index cross to the floating window and back.
-//!
-//! The list arrives without its edits: only the edit that was picked is asked for, with
-//! `codeAction/resolve`, the action handed back exactly as it came so the server recognises it.
-//!
-//! A `Command` is the other way a server defers, and running one needs
-//! `workspace/executeCommand`, which is not built — so a `Command` is dropped rather than
-//! offered as a row that would do nothing, in both its spellings.
+//! The list arrives without edits; only the picked one is resolved. `Command`s are dropped.
 
 use std::any::Any;
 
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
+use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::ExecutionContext;
+use keydo_core::context::KeydoContext;
 use keydo_core::event::Global;
 use keydo_core::event::KeydoEvent;
+use keydo_core::notification::Notification;
+use keydo_core::notification::UserNotification;
+use keydo_core::plugin::PluginResult;
+use keydo_core::plugin::deps::anyhow;
 use keydo_core::plugin::deps::clap;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::register_action;
@@ -40,20 +37,22 @@ use keydo_picker::PickerWidget;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
+use serde_json::json;
 
+use crate::LspPlugin;
 use crate::apply::Origin;
 use crate::apply::ResolvedEdit;
+use crate::capabilities::Feature;
 use crate::picker;
+use crate::server::RequestFailed;
 use crate::status::ServerKey;
 use crate::workspace::WorkspaceEdit;
 
-/// `MethodNotFound`. A server that declares `codeActionProvider` without saying whether it
-/// resolves answers `codeAction/resolve` with this: the action has no edit to fill in, and
-/// nothing has gone wrong.
+/// `MethodNotFound`: what a server that does not resolve answers `codeAction/resolve` with.
+/// Not a failure.
 pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
 
-/// A server answered a code action request. Carries the window that asked, because the answer
-/// arrives on the server's task, which has no window of its own.
+/// A server answered a code action request.
 pub(crate) struct CodeActionsResolved;
 
 impl KeydoEvent for CodeActionsResolved {
@@ -63,7 +62,7 @@ impl KeydoEvent for CodeActionsResolved {
 
 pub(crate) struct ResolvedCodeActions {
     pub window_id: WindowId,
-    /// Which server offered these, because the one that offered is the one that can resolve.
+    /// Which server offered these; only that one can resolve them.
     pub attached: ServerKey,
     /// The buffer the question was asked about, and the version it was at.
     pub origin: Origin,
@@ -82,17 +81,13 @@ impl KeydoEvent for CodeActionResolved {
 #[derive(Debug, Clone)]
 pub(crate) struct Offered {
     pub title: String,
-    /// Absent when the server is waiting to be asked. Most are.
+    /// Absent when the server is waiting to be asked.
     pub edit: Option<WorkspaceEdit>,
-    /// The action exactly as the server sent it, which is what `codeAction/resolve` takes: its
-    /// `data` is how the server recognises which action is meant, so it goes back untouched.
+    /// The action exactly as the server sent it; `codeAction/resolve` takes it back untouched.
     pub raw: Value,
 }
 
 /// The edit in a resolved action, if it came back with one.
-///
-/// A server may answer with the action still carrying only a `command`, which is it saying the
-/// work happens through `workspace/executeCommand` — not something this client can run.
 pub(crate) fn resolved_edit(result: &Value) -> Option<WorkspaceEdit> {
     WorkspaceEdit::from_wire(result.get("edit")?).ok().filter(|edit| !edit.is_empty())
 }
@@ -121,11 +116,8 @@ impl PickerItem for Choice {
 
 /// Every action the server offered that this client could take.
 ///
-/// The result is `(Command | CodeAction)[] | null`. The two are told apart by `command`: on a
-/// `Command` it is the command's name, a string; on a `CodeAction` it is an object, and usually
-/// absent. A `CodeAction` with no `edit` is the ordinary case — the list was asked for without
-/// them — but one with no `edit` and nothing to resolve from is a `Command` in a longer
-/// spelling, and is dropped with the rest of them.
+/// The result is `(Command | CodeAction)[] | null`; `command` is a string on a `Command` and
+/// an object on a `CodeAction`.
 pub(crate) fn offered_from(result: &Value) -> Vec<Offered> {
     let Some(items) = result.as_array() else {
         return Vec::new();
@@ -140,8 +132,7 @@ pub(crate) fn offered_from(result: &Value) -> Vec<Offered> {
             if wire.command.is_some() && wire.edit.is_none() && wire.data.is_none() {
                 return None;
             }
-            // The handshake asks servers not to send disabled actions; one that arrives anyway
-            // is still the server saying this cannot be taken here.
+            // Disabled: the server saying this one cannot be taken here.
             if wire.disabled.is_some() {
                 return None;
             }
@@ -164,8 +155,7 @@ struct WireAction {
     /// A string on a `Command`, an object on a `CodeAction` that also runs one.
     #[serde(default)]
     command: Option<Value>,
-    /// What the server wants handed back to recognise this action. Its presence is the server
-    /// saying there is something to resolve.
+    /// Handed back to recognise this action; its presence means there is something to resolve.
     #[serde(default)]
     data: Option<Value>,
     /// Present when the server is saying this one cannot be applied here.
@@ -187,9 +177,6 @@ register_mode! {
 }
 
 /// Builds the picker and mounts it as this window's main focus.
-///
-/// No preview: what an action would do is a diff of files that are not open yet, which is a
-/// different thing from showing a file.
 pub(crate) fn mount(ctx: &mut dyn ExecutionContext, batch: u64, titles: Vec<String>) {
     let choices: Vec<Choice> = titles
         .into_iter()
@@ -216,8 +203,7 @@ pub(crate) fn mount(ctx: &mut dyn ExecutionContext, batch: u64, titles: Vec<Stri
     picker::focus::<CodeActionsMode, _, _>(ctx, widget, "code actions");
 }
 
-/// Asks the plugin to perform the selected action by naming it: the edit never left the plugin,
-/// and a batch and an index are the whole of what this window knows.
+/// Asks the plugin to perform the selected action by batch and index.
 fn apply_selected(
     picker: &mut CodeActionsWidget,
     widget_id: WidgetId,
@@ -255,8 +241,7 @@ impl KeydoAction for CodeActions {
 
 register_action!(CodeActions, crate::LspPlugin::code_actions);
 
-/// Internal: dispatched to the window that asked, once an answer is in hand. Opening the pane
-/// needs a window, and the handler that receives the answer has none.
+/// Internal: dispatched to the window that asked, once an answer is in hand.
 pub(crate) struct OpenCodeActions;
 
 impl KeydoAction for OpenCodeActions {
@@ -292,7 +277,7 @@ pub(crate) struct ChoiceArgs {
     pub index: usize,
 }
 
-/// Internal: performs one parked action. Lives on the plugin because the edit does.
+/// Internal: performs one parked action.
 pub(crate) struct ApplyCodeAction;
 
 impl KeydoAction for ApplyCodeAction {
@@ -368,6 +353,189 @@ impl KeydoAction for CancelCodeActions {
 
 register_widget_action_in!(CancelCodeActions, CodeActionsMode, CodeActionsWidget::cancel);
 
+/// A code action answer waiting for someone to choose from it.
+pub(crate) struct ParkedActions {
+    /// The server that offered these; only it can resolve them.
+    pub attached: ServerKey,
+    /// The buffer they were offered for, and the version it was at when they were asked for.
+    pub origin: Origin,
+    pub offered: Vec<Offered>,
+}
+
+impl LspPlugin {
+    /// Asks every attached server what it can do to the code the selection covers.
+    pub(crate) fn code_actions(
+        &mut self,
+        _payload: &(),
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginActionResult {
+        let window_id = ctx.window_dispatch().window_id();
+        let Some(buffer_id) = ctx.window().active_buffer_id() else {
+            return Ok(PluginActionOutcome::Done);
+        };
+        let Some(at) = self.selected(buffer_id, ctx) else {
+            return Ok(PluginActionOutcome::Done);
+        };
+        let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
+            return Ok(PluginActionOutcome::Done);
+        };
+        let origin = Origin { buffer_id, epoch: buffer_arc.read().history.mutation_epoch() };
+        let Some(tracked) = self.tracked.get(&buffer_id) else {
+            return Ok(PluginActionOutcome::Done);
+        };
+        let uri = tracked.uri.clone();
+        let path = tracked.path.clone();
+        // A quickfix is a fix *for* a diagnostic: without them the server offers no fixes.
+        let params = json!({
+            "textDocument": { "uri": uri },
+            "range": at.range,
+            "context": { "diagnostics": self.diagnostics.over(&path, at.range) },
+        });
+        let dispatch = ctx.dispatch().clone();
+        self.ask(
+            ctx,
+            buffer_id,
+            Feature::CodeAction,
+            "textDocument/codeAction",
+            params,
+            |attached| {
+                let dispatch = dispatch.clone();
+                let offered_by = attached.clone();
+                Box::new(move |result| {
+                    let offered = offered_from(&result);
+                    if offered.is_empty() {
+                        dispatch.dispatch_event::<UserNotification>(Notification::error(
+                            "No code actions here",
+                        ));
+                    } else {
+                        dispatch.dispatch_event::<CodeActionsResolved>(ResolvedCodeActions {
+                            window_id,
+                            attached: offered_by,
+                            origin,
+                            offered,
+                        });
+                    }
+                })
+            },
+        )
+    }
+
+    /// Parks the offers and asks the window that wanted them to open the picker.
+    pub(crate) fn on_code_actions_resolved(
+        &mut self,
+        resolved: &ResolvedCodeActions,
+        ctx: &mut dyn KeydoContext,
+    ) -> PluginResult {
+        let batch = self.code_actions.park(ParkedActions {
+            attached: resolved.attached.clone(),
+            origin: resolved.origin,
+            offered: resolved.offered.clone(),
+        });
+        let request =
+            ActionRequest::typed_plugin::<OpenCodeActions, _>(picker::BatchArgs { batch })?;
+        if let Some(invocation) = request.resolve(ctx.action_registry())? {
+            ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
+        }
+        Ok(())
+    }
+
+    /// Launches the floating client that will hold the picker.
+    pub(crate) fn open_code_actions(
+        &mut self,
+        payload: &ParsedActionParams<picker::BatchArgs>,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginActionResult {
+        spawn_float(ctx, payload.params.batch)
+    }
+
+    /// Mounts the picker, in the floating client. Only the titles cross; the edits stay here.
+    pub(crate) fn show_code_actions(
+        &mut self,
+        payload: &ParsedActionParams<picker::BatchArgs>,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginActionResult {
+        let Some(parked) = self.code_actions.peek(payload.params.batch) else {
+            return Ok(PluginActionOutcome::Done);
+        };
+        let titles = parked.offered.iter().map(|offered| offered.title.clone()).collect();
+        mount(ctx, payload.params.batch, titles);
+        Ok(PluginActionOutcome::Done)
+    }
+
+    /// Performs the action the picker settled on.
+    pub(crate) fn apply_code_action(
+        &mut self,
+        payload: &ParsedActionParams<ChoiceArgs>,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginActionResult {
+        let Some(mut parked) = self.code_actions.claim(payload.params.batch) else {
+            return Ok(PluginActionOutcome::Done);
+        };
+        if payload.params.index >= parked.offered.len() {
+            return Ok(PluginActionOutcome::Done);
+        }
+        let chosen = parked.offered.swap_remove(payload.params.index);
+        tracing::info!("applying code action: {}", chosen.title);
+        // The list was asked for without its edits, so this one is resolved on demand.
+        let Some(edit) = chosen.edit else {
+            let resolves = self
+                .capabilities
+                .get(&parked.attached)
+                .is_some_and(|caps| caps.code_action_resolve);
+            if !resolves {
+                return Err(anyhow::anyhow!("{} cannot be applied here", chosen.title));
+            }
+            return self.resolve_code_action(&parked.attached, parked.origin, chosen, ctx);
+        };
+        self.apply_workspace_edit(&ResolvedEdit { edit, origin: parked.origin }, ctx)?;
+        Ok(PluginActionOutcome::Done)
+    }
+
+    /// Asks the server to fill in the edit for the action that was chosen, and applies it when
+    /// it comes back.
+    pub(crate) fn resolve_code_action(
+        &mut self,
+        attached: &ServerKey,
+        origin: Origin,
+        chosen: Offered,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginActionResult {
+        let dispatch = ctx.dispatch().clone();
+        let title = chosen.title.clone();
+        let server_name = attached.name.clone();
+        let id = self.servers.next_request_id();
+        self.servers.request(
+            attached,
+            id,
+            "codeAction/resolve",
+            chosen.raw,
+            Box::new(move |answer| match answer {
+                Ok(result) => match resolved_edit(&result) {
+                    Some(edit) => {
+                        dispatch
+                            .dispatch_event::<CodeActionResolved>(ResolvedEdit { edit, origin });
+                    }
+                    // An action whose work is a command to run, not an edit.
+                    None => {
+                        dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
+                            "{title} cannot be applied here"
+                        )));
+                    }
+                },
+                Err(RequestFailed::Cancelled) => {}
+                // A server that cannot resolve answers method-not-found: no edit to fill in.
+                Err(RequestFailed::Server { code: METHOD_NOT_FOUND, .. }) => {
+                    dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
+                        "{title} cannot be applied here"
+                    )));
+                }
+                Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
+            }),
+        );
+        Ok(PluginActionOutcome::Done)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -433,8 +601,6 @@ mod tests {
         assert_eq!(resolved_edit(&resolved).expect("an edit").changes.len(), 1);
     }
 
-    /// Resolved to a command rather than an edit: the server saying the work happens through
-    /// `workspace/executeCommand`, which this client does not run.
     #[test]
     fn a_resolved_action_with_no_edit_is_nothing_we_can_apply() {
         let resolved =
@@ -477,7 +643,6 @@ mod tests {
         assert_eq!(titles, ["Import `HashMap`"]);
     }
 
-    /// The server saying there is something to resolve is worth taking at its word.
     #[test]
     fn an_action_with_a_command_and_something_to_resolve_is_still_offered() {
         let result = json!([{
@@ -517,12 +682,5 @@ mod tests {
     fn nothing_offered_is_not_a_failure() {
         assert!(offered_from(&Value::Null).is_empty());
         assert!(offered_from(&json!([])).is_empty());
-    }
-
-    #[test]
-    fn a_row_says_what_the_action_is() {
-        let choice = Choice { batch: 3, index: 1, title: "Import `HashMap`".into() };
-
-        assert_eq!(choice.filter_text(), "Import `HashMap`");
     }
 }

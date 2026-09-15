@@ -1,20 +1,24 @@
 //! Renaming a symbol everywhere it appears.
 //!
-//! The new name is typed into a small floating prompt, seeded with the name the symbol has
-//! now. The answer is a [`WorkspaceEdit`](crate::workspace::WorkspaceEdit), which is the part
-//! that reaches files nothing has open.
+//! The new name is typed into a floating prompt; the answer is a workspace edit.
 
 use keydo_core::action::KeydoAction;
+use keydo_core::action::PluginActionOutcome;
+use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::BufferId;
-use keydo_core::chars::char_is_word;
+use keydo_core::chars;
 use keydo_core::context::ExecutionContext;
+use keydo_core::context::KeydoContext;
 use keydo_core::event::KeydoEvent;
 use keydo_core::input::TextInputConfig;
 use keydo_core::input::TextInputMapper;
+use keydo_core::notification::Notification;
+use keydo_core::notification::UserNotification;
+use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::anyhow;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
@@ -35,10 +39,15 @@ use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::input_line::InputLine;
-use ropey::RopeSlice;
+use serde_json::json;
 
+use crate::LspPlugin;
+use crate::apply::Origin;
 use crate::apply::ResolvedEdit;
+use crate::capabilities::Feature;
 use crate::position::Position;
+use crate::server::RequestFailed;
+use crate::workspace;
 
 const WIDTH: u16 = 48;
 /// A border, the input line, and a border.
@@ -62,7 +71,7 @@ pub(crate) struct RenamePrompt {
     uri: String,
     /// Where the cursor was when the rename was asked for, in the server's coordinates.
     position: Position,
-    /// The name the symbol has now, so an unchanged answer can be dropped rather than sent.
+    /// The name the symbol has now.
     current: String,
 }
 
@@ -90,7 +99,6 @@ impl RenamePrompt {
     ) -> WidgetActionResult<Self> {
         let new_name = self.input.text();
         ctx.window().remove_widget(widget_id);
-        // An unchanged name would rewrite every reference with what is already there.
         if new_name.is_empty() || new_name == self.current {
             return Ok(WidgetActionOutcome::Done);
         }
@@ -191,9 +199,7 @@ impl KeydoEvent for RenameResolved {
     type Payload = ResolvedEdit;
 }
 
-/// Opens the prompt. Nothing is sent until a name is typed, and `prepareRename` is never
-/// asked for: a server refuses a rename it cannot make on its own, which is the same answer
-/// one round trip later.
+/// Opens the prompt. Nothing is sent until a name is typed.
 pub struct Rename;
 
 impl KeydoAction for Rename {
@@ -207,31 +213,7 @@ impl KeydoAction for Rename {
 
 keydo_core::register_action!(Rename, crate::LspPlugin::rename);
 
-/// The word the cursor is inside, which seeds the prompt.
-pub(crate) fn word_at(text: RopeSlice, char_idx: usize) -> String {
-    let len = text.len_chars();
-    if len == 0 {
-        return String::new();
-    }
-    // A cursor at the very end of a buffer sits past its last character, so look at that
-    // character instead of at nothing.
-    let at = char_idx.min(len.saturating_sub(1));
-    if !char_is_word(text.char(at)) {
-        return String::new();
-    }
-    let mut start = at;
-    while start > 0 && char_is_word(text.char(start - 1)) {
-        start -= 1;
-    }
-    let mut end = at + 1;
-    while end < len && char_is_word(text.char(end)) {
-        end += 1;
-    }
-    text.slice(start..end).to_string()
-}
-
-/// Puts the prompt in the window, centred, and gives it the focus. Adding it is not enough: an
-/// unfocused prompt draws but takes no keys, leaving the editor in normal mode underneath it.
+/// Puts the prompt in the window, centred, and gives it the focus.
 pub(crate) fn open(
     ctx: &mut dyn ExecutionContext,
     buffer_id: BufferId,
@@ -273,9 +255,103 @@ impl KeydoAction for CancelRename {
 
 register_widget_action_in!(CancelRename, RenameMode, RenamePrompt::cancel);
 
+impl LspPlugin {
+    /// Opens the rename prompt over the symbol under the cursor.
+    pub(crate) fn rename(
+        &mut self,
+        _payload: &(),
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginActionResult {
+        let Some(buffer_id) = ctx.window().active_buffer_id() else {
+            return Ok(PluginActionOutcome::Done);
+        };
+        let Some(at) = self.selected(buffer_id, ctx) else {
+            return Ok(PluginActionOutcome::Done);
+        };
+        let Some(tracked) = self.tracked.get(&buffer_id) else {
+            return Ok(PluginActionOutcome::Done);
+        };
+        let uri = tracked.uri.clone();
+        if !tracked.servers.iter().any(|attached| self.offers(attached, Feature::Rename)) {
+            return Err(anyhow::anyhow!(
+                "No language server here offers {}",
+                Feature::Rename.label()
+            ));
+        }
+
+        let current = match ctx.buffers().get(buffer_id) {
+            Some(buffer_arc) => {
+                let buffer = buffer_arc.read();
+                let text = buffer.rope.slice(..);
+                text.slice(chars::word_at(text, at.offset)).to_string()
+            }
+            None => String::new(),
+        };
+
+        open(ctx, buffer_id, uri, at.position, current)?;
+        Ok(PluginActionOutcome::Done)
+    }
+
+    /// Asks one server to work out the rename.
+    pub(crate) fn on_rename_requested(
+        &mut self,
+        request: &RenameRequest,
+        ctx: &mut dyn KeydoContext,
+    ) -> PluginResult {
+        let Some(buffer_arc) = ctx.buffers().get(request.buffer_id) else {
+            return Ok(());
+        };
+        let origin = Origin {
+            buffer_id: request.buffer_id,
+            epoch: buffer_arc.read().history.mutation_epoch(),
+        };
+        let Some(tracked) = self.tracked.get(&request.buffer_id) else {
+            return Ok(());
+        };
+        let Some(attached) =
+            tracked.servers.iter().find(|attached| self.offers(attached, Feature::Rename)).cloned()
+        else {
+            return Ok(());
+        };
+        let dispatch = ctx.dispatch().clone();
+        let params = json!({
+            "textDocument": { "uri": request.uri },
+            "position": { "line": request.position.line, "character": request.position.character },
+            "newName": request.new_name,
+        });
+        let server_name = attached.name.clone();
+        let id = self.servers.next_request_id();
+        self.servers.request(
+            &attached,
+            id,
+            "textDocument/rename",
+            params,
+            Box::new(move |answer| match answer {
+                Ok(result) => match workspace::WorkspaceEdit::from_wire(&result) {
+                    Ok(edit) if edit.is_empty() => {
+                        dispatch.dispatch_event::<UserNotification>(Notification::error(
+                            "Nothing to rename here",
+                        ));
+                    }
+                    Ok(edit) => {
+                        dispatch.dispatch_event::<RenameResolved>(ResolvedEdit { edit, origin });
+                    }
+                    Err(refused) => {
+                        dispatch.dispatch_event::<UserNotification>(Notification::error(
+                            refused.to_string(),
+                        ));
+                    }
+                },
+                Err(RequestFailed::Cancelled) => {}
+                Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
+            }),
+        );
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use ropey::Rope;
 
     use super::*;
 
@@ -305,33 +381,5 @@ mod tests {
 
         assert!(area.x + area.width <= cramped.width);
         assert!(area.y + area.height <= cramped.height);
-    }
-
-    #[test]
-    fn the_word_under_the_cursor_seeds_the_prompt() {
-        let rope = Rope::from_str("let total_count = 1;\n");
-        let text = rope.slice(..);
-
-        assert_eq!(word_at(text, 4), "total_count", "at its start");
-        assert_eq!(word_at(text, 9), "total_count", "in the middle");
-        assert_eq!(word_at(text, 14), "total_count", "on its last character");
-    }
-
-    #[test]
-    fn a_cursor_on_punctuation_seeds_nothing() {
-        let rope = Rope::from_str("a + b\n");
-        assert_eq!(word_at(rope.slice(..), 2), "");
-    }
-
-    #[test]
-    fn an_empty_buffer_seeds_nothing() {
-        let rope = Rope::from_str("");
-        assert_eq!(word_at(rope.slice(..), 0), "");
-    }
-
-    #[test]
-    fn a_cursor_past_the_end_still_finds_the_last_word() {
-        let rope = Rope::from_str("value");
-        assert_eq!(word_at(rope.slice(..), 99), "value");
     }
 }

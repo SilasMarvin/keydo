@@ -7,6 +7,7 @@ use parking_lot::RwLock;
 use super::Buffer;
 use super::BufferId;
 use super::BufferMap;
+use super::core::BufferSource;
 
 pub struct BufferStore {
     buffers: RwLock<BufferMap>,
@@ -50,6 +51,24 @@ impl BufferStore {
         self.buffers.read().values().cloned().collect()
     }
 
+    /// Points each of `ids` at `to`, for a file that moved on disk, and says which moved.
+    ///
+    /// Which buffers hold a file is the caller's question: a buffer's path is whatever it was
+    /// opened with, and two spellings of one file do not compare equal.
+    pub fn retarget(&self, ids: &[BufferId], to: &std::path::Path) -> Vec<BufferId> {
+        let buffers = self.buffers.read();
+        ids.iter()
+            .filter(|id| {
+                let Some(buffer) = buffers.get(id) else { return false };
+                let mut buffer = buffer.write();
+                let BufferSource::File { load, .. } = &buffer.source else { return false };
+                buffer.source = BufferSource::File { path: to.to_path_buf(), load: load.clone() };
+                true
+            })
+            .copied()
+            .collect()
+    }
+
     pub fn contains(&self, id: BufferId) -> bool {
         self.buffers.read().contains_key(&id)
     }
@@ -62,9 +81,7 @@ impl BufferStore {
         }
     }
 
-    /// Takes the buffers closed since the last call, so an event can be fired for each. They
-    /// queue here because the close happens in a `Drop`, with no context in reach to dispatch
-    /// from.
+    /// Takes the buffers closed since the last call.
     pub fn take_closed(&self) -> Vec<BufferId> {
         std::mem::take(&mut *self.closed.write())
     }
@@ -144,9 +161,13 @@ impl Drop for BufferHandle {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+    use std::path::PathBuf;
+
     use ropey::Rope;
 
     use super::*;
+    use crate::buffer::core::FileLoad;
 
     fn store() -> Arc<BufferStore> {
         Arc::new(BufferStore::new())
@@ -154,6 +175,48 @@ mod tests {
 
     fn buffer() -> Buffer {
         Buffer::builder().from_rope("test", Rope::new()).build().expect("buffer")
+    }
+
+    fn file(path: &str) -> Buffer {
+        Buffer::from_rope_with_source(
+            BufferSource::File { path: PathBuf::from(path), load: FileLoad::Complete },
+            Rope::new(),
+            None,
+        )
+    }
+
+    fn path_of(store: &BufferStore, id: BufferId) -> PathBuf {
+        let buffer = store.get(id).expect("still open");
+        let buffer = buffer.read();
+        match &buffer.source {
+            BufferSource::File { path, .. } => path.clone(),
+            BufferSource::Memory { .. } => panic!("a file buffer"),
+        }
+    }
+
+    #[test]
+    fn a_moved_file_takes_the_named_buffers_along_and_leaves_the_rest() {
+        let store = store();
+        let one = store.insert(file("/work/foo.rs"));
+        let two = store.insert(file("/work/foo.rs"));
+        let elsewhere = store.insert(file("/work/other.rs"));
+
+        let moved = store.retarget(&[one.id(), two.id()], Path::new("/work/bar.rs"));
+
+        assert_eq!(moved, [one.id(), two.id()]);
+        assert_eq!(path_of(&store, one.id()), Path::new("/work/bar.rs"));
+        assert_eq!(path_of(&store, two.id()), Path::new("/work/bar.rs"));
+        assert_eq!(path_of(&store, elsewhere.id()), Path::new("/work/other.rs"));
+    }
+
+    #[test]
+    fn a_scratch_buffer_and_a_closed_one_have_no_file_to_move() {
+        let store = store();
+        let scratch = store.insert(buffer());
+        let gone = store.insert(file("/work/foo.rs")).id();
+        store.remove(gone);
+
+        assert!(store.retarget(&[scratch.id(), gone], Path::new("/work/bar.rs")).is_empty());
     }
 
     #[test]

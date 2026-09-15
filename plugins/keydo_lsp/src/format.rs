@@ -1,20 +1,32 @@
 //! Formatting a document with a server's own formatter.
 //!
-//! The answer is a `TextEdit[]`, applied like any other server edit (see [`crate::apply`]).
-//! What is particular to formatting is that the whole document is the subject, so a server is
-//! free to answer with a single edit covering all of it.
+//! The answer is a `TextEdit[]`, applied like any other server edit.
 
+use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
+use keydo_core::action::PluginActionOutcome;
+use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
+use keydo_core::context::ExecutionContext;
+use keydo_core::context::KeydoContext;
 use keydo_core::event::Global;
 use keydo_core::event::KeydoEvent;
+use keydo_core::indent::IndentStyle;
+use keydo_core::plugin::PluginResult;
+use keydo_core::plugin::deps::anyhow;
 use keydo_core::register_action;
 use keydo_core::window::WindowId;
 use serde::Deserialize;
 use serde_json::Value;
+use serde_json::json;
 
+use crate::LspPlugin;
+use crate::apply::ApplyEdits;
+use crate::apply::ApplyEditsArgs;
 use crate::apply::Origin;
 use crate::apply::TextEdit;
+use crate::capabilities::Feature;
+use crate::server::RequestFailed;
 
 /// A server answered a formatting request.
 pub(crate) struct FormattingResolved;
@@ -26,8 +38,7 @@ impl KeydoEvent for FormattingResolved {
 
 pub(crate) struct ResolvedFormatting {
     pub(crate) window_id: WindowId,
-    /// The buffer that asked, and the epoch the edits describe. They are dropped if it has
-    /// moved on since: they are coordinates into text that no longer exists.
+    /// The buffer that asked, and the epoch the edits describe. Dropped if it has moved on.
     pub(crate) origin: Origin,
     pub(crate) edits: Vec<TextEdit>,
 }
@@ -50,6 +61,89 @@ impl KeydoAction for Format {
 }
 
 register_action!(Format, crate::LspPlugin::format);
+
+impl LspPlugin {
+    /// Asks the server to reformat this document.
+    pub(crate) fn format(
+        &mut self,
+        _payload: &(),
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginActionResult {
+        let window_id = ctx.window_dispatch().window_id();
+        let Some(buffer_id) = ctx.window().active_buffer_id() else {
+            return Ok(PluginActionOutcome::Done);
+        };
+        let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
+            return Ok(PluginActionOutcome::Done);
+        };
+        let editor_config = &ctx.config().editor;
+        let indent_width = editor_config.indent_width as u64;
+        let insert_spaces = !matches!(editor_config.indent_style, IndentStyle::Tabs);
+        let origin = Origin { buffer_id, epoch: buffer_arc.read().history.mutation_epoch() };
+        let Some(tracked) = self.tracked.get(&buffer_id) else {
+            return Ok(PluginActionOutcome::Done);
+        };
+
+        let uri = tracked.uri.clone();
+        let dispatch = ctx.dispatch().clone();
+        // One formatter only.
+        let Some(attached) = tracked
+            .servers
+            .iter()
+            .find(|attached| self.offers(attached, Feature::Formatting))
+            .cloned()
+        else {
+            return Err(anyhow::anyhow!(
+                "No language server here offers {}",
+                Feature::Formatting.label()
+            ));
+        };
+        let params = json!({
+            "textDocument": { "uri": uri },
+            "options": { "tabSize": indent_width, "insertSpaces": insert_spaces },
+        });
+        let server_name = attached.name.clone();
+        let id = self.servers.next_request_id();
+        self.servers.request(
+            &attached,
+            id,
+            "textDocument/formatting",
+            params,
+            Box::new(move |answer| match answer {
+                Ok(result) => {
+                    let edits = edits_of(&result);
+                    if !edits.is_empty() {
+                        dispatch.dispatch_event::<FormattingResolved>(ResolvedFormatting {
+                            window_id,
+                            origin,
+                            edits,
+                        });
+                    }
+                }
+                Err(RequestFailed::Cancelled) => {}
+                Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
+            }),
+        );
+        Ok(PluginActionOutcome::Done)
+    }
+
+    /// Hands formatting edits to the window that asked for them.
+    pub(crate) fn on_formatting_resolved(
+        &mut self,
+        resolved: &ResolvedFormatting,
+        ctx: &mut dyn KeydoContext,
+    ) -> PluginResult {
+        let request = ActionRequest::typed_widget::<ApplyEdits, _>(ApplyEditsArgs {
+            buffer_id: resolved.origin.buffer_id,
+            base_epoch: resolved.origin.epoch,
+            edits: serde_json::to_string(&resolved.edits)?,
+        })?;
+        if let Some(invocation) = request.resolve(ctx.action_registry())? {
+            ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
+        }
+        Ok(())
+    }
+}
 
 #[cfg(test)]
 mod tests {
