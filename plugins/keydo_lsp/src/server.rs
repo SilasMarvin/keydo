@@ -6,8 +6,6 @@
 
 use std::collections::HashMap;
 use std::ops::ControlFlow;
-use std::path::Path;
-use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -172,18 +170,16 @@ impl Servers {
     /// spawned, so callers can tell "already up" from "just started".
     pub fn ensure_started(
         &mut self,
-        name: &str,
+        key: &ServerKey,
         config: &ServerConfig,
-        root: &Path,
         dispatch: &DispatchBus,
     ) -> Result<bool, StartError> {
-        let key = ServerKey { name: name.to_string(), root: root.to_path_buf() };
         // A closed channel is a session that has ended. Reading that as "already up" would
         // hand every later notice to a connection that is gone.
-        if self.running.get(&key).is_some_and(|sender| !sender.is_closed()) {
+        if self.running.get(key).is_some_and(|sender| !sender.is_closed()) {
             return Ok(false);
         }
-        self.running.remove(&key);
+        self.running.remove(key);
 
         // Handlers run inside the daemon's runtime. If that ever stops being true, failing
         // here beats the panic `tokio::spawn` would raise.
@@ -191,7 +187,7 @@ impl Servers {
 
         let mut child = Command::new(&config.command)
             .args(&config.args)
-            .current_dir(root)
+            .current_dir(&key.root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -206,31 +202,20 @@ impl Servers {
         };
 
         let connection = transport::spawn(stdout, stdin);
-        transport::drain_stderr(name.to_string(), stderr);
+        transport::drain_stderr(key.name.clone(), stderr);
 
         let (outbound_tx, outbound_rx) = mpsc::unbounded_channel();
-        let session = Session {
-            name: name.to_string(),
-            root: root.to_path_buf(),
-            outgoing: connection.outgoing,
-            incoming: connection.incoming,
-            outgoing_queue: outbound_rx,
-            dispatch: dispatch.clone(),
-            handshaken: false,
-            queued: Vec::new(),
-            pending: HashMap::new(),
-            capabilities: Capabilities::default(),
-            shutting_down: false,
-            reports_status: false,
-            quiescent: false,
-            progress: Vec::new(),
-            documents: HashMap::new(),
-            initialization_options: config.initialization_options(),
-        };
+        let session = Session::new(
+            key.clone(),
+            connection,
+            outbound_rx,
+            dispatch.clone(),
+            config.initialization_options(),
+        );
         status().set(key.clone(), State::Starting);
         dispatch.dispatch_event::<ServerStatusChanged>(());
         handle.spawn(async move {
-            let key = session.key();
+            let key = session.key.clone();
             let dispatch = session.dispatch.clone();
             let ended = session.run().await;
             // A server that goes away unasked leaves hover and goto quiet and the statusline
@@ -264,12 +249,12 @@ impl Servers {
             }
         });
 
-        self.running.insert(key, outbound_tx);
+        self.running.insert(key.clone(), outbound_tx);
         Ok(true)
     }
 
-    pub fn notify(&mut self, name: &str, root: &Path, notice: Notice) {
-        self.send(name, root, Outbound::Notice(notice));
+    pub fn notify(&mut self, key: &ServerKey, notice: Notice) {
+        self.send(key, Outbound::Notice(notice));
     }
 
     /// Asks a running server something. `reply` runs when it answers, or with
@@ -279,8 +264,7 @@ impl Servers {
     /// `None` means no such server is running and `reply` was never registered.
     pub fn request(
         &mut self,
-        name: &str,
-        root: &Path,
+        key: &ServerKey,
         method: &'static str,
         params: Value,
         reply: OnAnswer,
@@ -288,34 +272,32 @@ impl Servers {
         // Past the ids each session reserves for the handshake and the wind-down.
         let id = self.next_id + SHUTDOWN_ID + 1;
         self.next_id += 1;
-        self.send(name, root, Outbound::Request { id, method, params, reply }).then_some(id)
+        self.send(key, Outbound::Request { id, method, params, reply }).then_some(id)
     }
 
     /// Asks a server to wind down, and forgets it. One that does not answer is killed when its
     /// process handle drops.
-    pub fn shutdown(&mut self, name: &str, root: &Path) {
-        let key = ServerKey { name: name.to_string(), root: root.to_path_buf() };
-        if let Some(sender) = self.running.remove(&key)
+    pub fn shutdown(&mut self, key: &ServerKey) {
+        if let Some(sender) = self.running.remove(key)
             && sender.send(Outbound::Shutdown).is_err()
         {
-            tracing::debug!(server = name, "already gone at shutdown");
+            tracing::debug!(server = key.name, "already gone at shutdown");
         }
     }
 
-    pub fn cancel(&mut self, name: &str, root: &Path, id: i64) {
-        self.send(name, root, Outbound::Cancel { id });
+    pub fn cancel(&mut self, key: &ServerKey, id: i64) {
+        self.send(key, Outbound::Cancel { id });
     }
 
     /// A closed channel means the session ended, so the entry is dropped and the next buffer
     /// that needs this server restarts it.
-    fn send(&mut self, name: &str, root: &Path, outbound: Outbound) -> bool {
-        let key = ServerKey { name: name.to_string(), root: root.to_path_buf() };
-        let Some(sender) = self.running.get(&key) else {
+    fn send(&mut self, key: &ServerKey, outbound: Outbound) -> bool {
+        let Some(sender) = self.running.get(key) else {
             return false;
         };
         if sender.send(outbound).is_err() {
-            tracing::warn!(server = name, "session ended; dropping the connection");
-            self.running.remove(&key);
+            tracing::warn!(server = key.name, "session ended; dropping the connection");
+            self.running.remove(key);
             return false;
         }
         true
@@ -324,15 +306,15 @@ impl Servers {
     /// Stands a connection up with no process behind it, so a test can read what the editor
     /// sends a server.
     #[cfg(test)]
-    pub(crate) fn connect(&mut self, name: &str, root: &Path) -> mpsc::UnboundedReceiver<Outbound> {
+    pub(crate) fn connect(&mut self, key: ServerKey) -> mpsc::UnboundedReceiver<Outbound> {
         let (sender, received) = mpsc::unbounded_channel();
-        self.running.insert(ServerKey { name: name.to_string(), root: root.to_path_buf() }, sender);
+        self.running.insert(key, sender);
         received
     }
 
     #[cfg(test)]
-    pub(crate) fn is_running(&self, name: &str, root: &Path) -> bool {
-        self.running.contains_key(&ServerKey { name: name.to_string(), root: root.to_path_buf() })
+    pub(crate) fn is_running(&self, key: &ServerKey) -> bool {
+        self.running.contains_key(key)
     }
 
     #[cfg(test)]
@@ -348,8 +330,7 @@ impl Servers {
 
 /// Owns one server connection for its lifetime.
 struct Session {
-    name: String,
-    root: PathBuf,
+    key: ServerKey,
     outgoing: mpsc::UnboundedSender<Message>,
     incoming: mpsc::UnboundedReceiver<Message>,
     outgoing_queue: mpsc::UnboundedReceiver<Outbound>,
@@ -430,9 +411,35 @@ enum Ended {
 }
 
 impl Session {
+    fn new(
+        key: ServerKey,
+        connection: transport::Transport,
+        outgoing_queue: mpsc::UnboundedReceiver<Outbound>,
+        dispatch: DispatchBus,
+        initialization_options: Option<Value>,
+    ) -> Self {
+        Self {
+            key,
+            outgoing: connection.outgoing,
+            incoming: connection.incoming,
+            outgoing_queue,
+            dispatch,
+            initialization_options,
+            handshaken: false,
+            queued: Vec::new(),
+            pending: HashMap::new(),
+            capabilities: Capabilities::default(),
+            shutting_down: false,
+            reports_status: false,
+            quiescent: false,
+            progress: Vec::new(),
+            documents: HashMap::new(),
+        }
+    }
+
     async fn run(mut self) -> Ended {
         if self.outgoing.send(self.initialize_request()).is_err() {
-            tracing::error!(server = %self.name, "connection closed before initialize was sent");
+            tracing::error!(server = %self.key.name, "connection closed before initialize was sent");
             return Ended::Unexpectedly;
         }
 
@@ -580,7 +587,7 @@ impl Session {
             return;
         }
         tracing::debug!(
-            server = %self.name,
+            server = %self.key.name,
             "re-announcing {} document(s) now the server is ready",
             self.documents.len()
         );
@@ -606,13 +613,13 @@ impl Session {
                     Ok(result) => {
                         self.capabilities = Capabilities::from_initialize(&result);
                         self.dispatch.dispatch_event::<ServerCapabilities>(LearnedCapabilities {
-                            server: self.name.clone(),
-                            root: self.root.clone(),
+                            server: self.key.name.clone(),
+                            root: self.key.root.clone(),
                             capabilities: self.capabilities.clone(),
                         });
                         tracing::info!(
-                            server = %self.name,
-                            root = %self.root.display(),
+                            server = %self.key.name,
+                            root = %self.key.root.display(),
                             "initialized"
                         );
                         // Answering `initialize` is not being ready; it is being reachable.
@@ -626,7 +633,7 @@ impl Session {
                     }
                     Err(error) => {
                         tracing::error!(
-                            server = %self.name,
+                            server = %self.key.name,
                             "initialize failed: {}",
                             error.message
                         );
@@ -641,8 +648,8 @@ impl Session {
                 // the asking happens on the editor's own schedule.
                 let _ = self.outgoing.send(Message::ok(id, Value::Null));
                 self.dispatch.dispatch_event::<DiagnosticsStale>(StaleDiagnostics {
-                    server: self.name.clone(),
-                    root: self.root.clone(),
+                    server: self.key.name.clone(),
+                    root: self.key.root.clone(),
                 });
             }
             Message::Request { id, method, .. } if method == "window/workDoneProgress/create" => {
@@ -653,7 +660,7 @@ impl Session {
             Message::Request { id, method, .. } => {
                 // A server request left unanswered blocks the server, so refuse rather than
                 // ignore.
-                tracing::debug!(server = %self.name, "unhandled server request: {method}");
+                tracing::debug!(server = %self.key.name, "unhandled server request: {method}");
                 let _ = self.outgoing.send(Message::err(
                     id,
                     ResponseError {
@@ -675,7 +682,7 @@ impl Session {
                 self.server_status(params);
             }
             Message::Notification { method, .. } => {
-                tracing::trace!(server = %self.name, "notification: {method}");
+                tracing::trace!(server = %self.key.name, "notification: {method}");
             }
             Message::Response { id: RequestId::Number(SHUTDOWN_ID), .. } if self.shutting_down => {
                 let _ = self.outgoing.send(Message::notification("exit", Value::Null));
@@ -684,7 +691,7 @@ impl Session {
             }
             Message::Response { id: RequestId::Number(id), result } => {
                 let Some((method, reply)) = self.pending.remove(&id) else {
-                    tracing::debug!(server = %self.name, "response to unknown request {id}");
+                    tracing::debug!(server = %self.key.name, "response to unknown request {id}");
                     return ControlFlow::Continue(());
                 };
                 reply(result.map_err(|error| RequestFailed::Server {
@@ -694,7 +701,7 @@ impl Session {
                 }));
             }
             Message::Response { id, .. } => {
-                tracing::debug!(server = %self.name, "response to unknown request {id}");
+                tracing::debug!(server = %self.key.name, "response to unknown request {id}");
             }
         }
         ControlFlow::Continue(())
@@ -706,16 +713,16 @@ impl Session {
         let params: PublishDiagnosticsParams = match serde_json::from_value(params) {
             Ok(params) => params,
             Err(source) => {
-                tracing::error!(server = %self.name, "malformed publishDiagnostics: {source}");
+                tracing::error!(server = %self.key.name, "malformed publishDiagnostics: {source}");
                 return;
             }
         };
         let Some(path) = uri::to_path(&params.uri) else {
-            tracing::debug!(server = %self.name, "diagnostics for a non-file uri: {}", params.uri);
+            tracing::debug!(server = %self.key.name, "diagnostics for a non-file uri: {}", params.uri);
             return;
         };
         self.dispatch.dispatch_event::<DiagnosticsPublished>(PublishedDiagnostics {
-            server: self.name.clone(),
+            server: self.key.name.clone(),
             path,
             diagnostics: params.diagnostics,
             version: params.version,
@@ -731,20 +738,16 @@ impl Session {
     fn set_state(&self, state: State) {
         let announce = match &state {
             State::Failed(reason) => {
-                Some(Notification::error(format!("{} failed: {reason}", self.name)))
+                Some(Notification::error(format!("{} failed: {reason}", self.key.name)))
             }
             // The loading panel reports these by disappearing; only a failure needs a toast.
             State::Ready | State::Starting | State::Loading { .. } => None,
         };
-        status().set(self.key(), state);
+        status().set(self.key.clone(), state);
         self.dispatch.dispatch_event::<ServerStatusChanged>(());
         if let Some(notification) = announce {
             self.dispatch.dispatch_event::<UserNotification>(notification);
         }
-    }
-
-    fn key(&self) -> ServerKey {
-        ServerKey { name: self.name.clone(), root: self.root.clone() }
     }
 
     /// Fold one progress report into the server's state. The stream still running is what the
@@ -753,7 +756,7 @@ impl Session {
         let params: ProgressParams = match serde_json::from_value(params) {
             Ok(params) => params,
             Err(source) => {
-                tracing::debug!(server = %self.name, "malformed $/progress: {source}");
+                tracing::debug!(server = %self.key.name, "malformed $/progress: {source}");
                 return;
             }
         };
@@ -791,7 +794,7 @@ impl Session {
         };
         // rust-analyzer reports once per proc-macro it loads, most landing on the same
         // percentage. Each dispatch costs a full redraw, so only spend one on a real change.
-        if status().state_of(&self.key()).as_ref() == Some(&state) {
+        if status().state_of(&self.key).as_ref() == Some(&state) {
             return;
         }
         self.set_state(state);
@@ -806,7 +809,7 @@ impl Session {
         let status_report: ServerStatus = match serde_json::from_value(params) {
             Ok(report) => report,
             Err(source) => {
-                tracing::debug!(server = %self.name, "malformed serverStatus: {source}");
+                tracing::debug!(server = %self.key.name, "malformed serverStatus: {source}");
                 return;
             }
         };
@@ -820,8 +823,7 @@ impl Session {
             (_, true) => State::Ready,
             (_, false) => State::Loading { activity: self.current_activity() },
         };
-        let key = self.key();
-        if status().state_of(&key).as_ref() == Some(&state) {
+        if status().state_of(&self.key).as_ref() == Some(&state) {
             return;
         }
         let became_ready = state == State::Ready;
@@ -840,7 +842,7 @@ impl Session {
     fn initialize_request(&self) -> Message {
         let mut params = json!({
             "processId": std::process::id(),
-            "rootUri": uri::from_path(&self.root),
+            "rootUri": uri::from_path(&self.key.root),
             "capabilities": {
                 "workspace": {
                     // Lets a server say "ask me again" rather than pushing on a schedule it
@@ -934,6 +936,7 @@ fn did_open(uri: &str, document: &OpenDocument) -> Message {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::Mutex;
 
@@ -1023,24 +1026,8 @@ mod tests {
         let dispatch = DispatchBus::new(events.clone());
 
         let key = ServerKey { name: name.to_string(), root: PathBuf::from(root) };
-        let session = Session {
-            name: name.to_string(),
-            root: PathBuf::from(root),
-            outgoing,
-            incoming,
-            outgoing_queue: notices,
-            dispatch,
-            handshaken: false,
-            queued: Vec::new(),
-            pending: HashMap::new(),
-            capabilities: Capabilities::default(),
-            shutting_down: false,
-            reports_status: false,
-            quiescent: false,
-            progress: Vec::new(),
-            documents: HashMap::new(),
-            initialization_options: options,
-        };
+        let connection = transport::Transport { outgoing, incoming };
+        let session = Session::new(key.clone(), connection, notices, dispatch, options);
         (session, Harness { outbound: notices_tx, to_session, from_session, events, key })
     }
 
@@ -1339,7 +1326,8 @@ mod tests {
             config: None,
             roots: Vec::new(),
         };
-        let result = servers.ensure_started("missing", &config, Path::new("."), &bus());
+        let key = ServerKey { name: "missing".into(), root: PathBuf::from(".") };
+        let result = servers.ensure_started(&key, &config, &bus());
         assert!(matches!(result, Err(StartError::Spawn { .. })));
         assert!(servers.is_empty(), "a server that failed to spawn is not recorded as running");
     }
@@ -1354,12 +1342,12 @@ mod tests {
             config: None,
             roots: Vec::new(),
         };
-        let root = Path::new(".");
+        let key = ServerKey { name: "cat".into(), root: PathBuf::from(".") };
 
-        assert!(servers.ensure_started("cat", &config, root, &bus()).expect("first start"));
-        assert!(!servers.ensure_started("cat", &config, root, &bus()).expect("second start"));
+        assert!(servers.ensure_started(&key, &config, &bus()).expect("first start"));
+        assert!(!servers.ensure_started(&key, &config, &bus()).expect("second start"));
         assert_eq!(servers.len(), 1);
-        assert!(servers.is_running("cat", root));
+        assert!(servers.is_running(&key));
     }
 
     /// Answering `initialize` means reachable, not ready: rust-analyzer answers it in a tenth

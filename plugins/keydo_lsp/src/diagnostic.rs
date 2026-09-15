@@ -349,7 +349,7 @@ pub struct Tracker {
     pulls_due: HashSet<BufferId>,
     /// The last `resultId` each server gave for a file, handed back so it can answer
     /// "unchanged" rather than resending a whole file's diagnostics.
-    result_ids: HashMap<(ServerKey, PathBuf), String>,
+    result_ids: HashMap<ServerKey, HashMap<PathBuf, String>>,
 }
 
 impl Tracker {
@@ -405,27 +405,37 @@ impl Tracker {
     }
 
     fn result_id(&self, server: &ServerKey, path: &Path) -> Option<&str> {
-        self.result_ids.get(&(server.clone(), path.to_path_buf())).map(String::as_str)
+        self.result_ids.get(server)?.get(path).map(String::as_str)
     }
 
     /// Records what a server's next answer about `path` will be compared against.
     fn compared_against(&mut self, server: &ServerKey, path: &Path, result_id: Option<&str>) {
-        let key = (server.clone(), path.to_path_buf());
         match result_id {
-            Some(result_id) => self.result_ids.insert(key, result_id.to_string()),
-            None => self.result_ids.remove(&key),
-        };
+            Some(result_id) => {
+                self.result_ids
+                    .entry(server.clone())
+                    .or_default()
+                    .insert(path.to_path_buf(), result_id.to_string());
+            }
+            None => {
+                if let Some(per_file) = self.result_ids.get_mut(server) {
+                    per_file.remove(path);
+                }
+            }
+        }
     }
 
     /// Lets go of a file no buffer holds any more, including what its servers compared against.
     pub fn forget_file(&mut self, path: &Path) {
         self.published.remove(path);
-        self.result_ids.retain(|(_, held), _| held != path);
+        for per_file in self.result_ids.values_mut() {
+            per_file.remove(path);
+        }
     }
 
     /// Lets go of what a server that has gone was comparing against.
     pub fn forget_comparisons(&mut self, server: &ServerKey) {
-        self.result_ids.retain(|(held, _), _| held != server);
+        self.result_ids.remove(server);
     }
 }
 
@@ -516,8 +526,7 @@ impl LspPlugin {
             let root = attached.root.clone();
             let path = path.clone();
             self.servers.request(
-                &attached.name,
-                &attached.root,
+                &attached,
                 "textDocument/diagnostic",
                 params,
                 Box::new(move |answer| {

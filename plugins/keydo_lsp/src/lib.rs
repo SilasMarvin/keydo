@@ -265,23 +265,25 @@ impl LspPlugin {
         let uri = uri::from_path(&path);
         let mut started = Vec::new();
         for (name, server) in configured {
-            let root = server.root_for(&path, &editor_root);
-            match self.servers.ensure_started(&name, &server, &root, ctx.dispatch()) {
+            let attached = ServerKey { name, root: server.root_for(&path, &editor_root) };
+            match self.servers.ensure_started(&attached, &server, ctx.dispatch()) {
                 Ok(true) => {
-                    tracing::info!(server = %name, root = %root.display(), "starting language server");
-                    let attached = ServerKey { name: name.clone(), root: root.clone() };
+                    tracing::info!(
+                        server = %attached.name,
+                        root = %attached.root.display(),
+                        "starting language server"
+                    );
                     self.reannounce(&attached, ctx.buffers());
                 }
                 Ok(false) => {}
                 Err(err) => {
-                    tracing::error!(server = %name, "could not start: {err}");
+                    tracing::error!(server = %attached.name, "could not start: {err}");
                     continue;
                 }
             }
             if !already_open {
                 self.servers.notify(
-                    &name,
-                    &root,
+                    &attached,
                     Notice::DidOpen {
                         uri: uri.clone(),
                         language_id: language_id.clone(),
@@ -290,7 +292,7 @@ impl LspPlugin {
                     },
                 );
             }
-            started.push(ServerKey { name, root });
+            started.push(attached);
         }
         if started.is_empty() {
             return Ok(());
@@ -321,15 +323,11 @@ impl LspPlugin {
 
         self.diagnostics.forget_file(&closed.path);
         for attached in &closed.servers {
-            self.servers.notify(
-                &attached.name,
-                &attached.root,
-                Notice::DidClose { uri: closed.uri.clone() },
-            );
+            self.servers.notify(attached, Notice::DidClose { uri: closed.uri.clone() });
             // A server with nothing open is holding a whole project's analysis for nobody.
             if !self.tracked.values().any(|tracked| tracked.servers.contains(attached)) {
                 tracing::info!(server = %attached.name, "last document closed; winding down");
-                self.servers.shutdown(&attached.name, &attached.root);
+                self.servers.shutdown(attached);
                 self.forget(attached);
             }
         }
@@ -373,7 +371,7 @@ impl LspPlugin {
                     text: buffer.rope.to_string(),
                 }
             };
-            self.servers.notify(&attached.name, &attached.root, notice);
+            self.servers.notify(attached, notice);
         }
     }
 
@@ -388,7 +386,7 @@ impl LspPlugin {
         let notice =
             Notice::DidChange { uri: tracked.uri.clone(), version: edit.version as i64, text };
         for attached in tracked.servers.clone() {
-            self.servers.notify(&attached.name, &attached.root, notice.clone());
+            self.servers.notify(&attached, notice.clone());
         }
         self.diagnostics.due(edit.buffer_id);
         Ok(())
@@ -416,7 +414,7 @@ impl LspPlugin {
         };
         let notice = Notice::DidChange { uri: tracked.uri.clone(), version, text };
         for attached in tracked.servers.clone() {
-            self.servers.notify(&attached.name, &attached.root, notice.clone());
+            self.servers.notify(&attached, notice.clone());
         }
         // The refresh cleared every mark. A server that pushes and sees the same text back
         // republishes nothing, so the file would read clean with its errors still in it.
@@ -439,11 +437,7 @@ impl LspPlugin {
         };
         let uri = tracked.uri.clone();
         for attached in tracked.servers.clone() {
-            self.servers.notify(
-                &attached.name,
-                &attached.root,
-                Notice::DidSave { uri: uri.clone() },
-            );
+            self.servers.notify(&attached, Notice::DidSave { uri: uri.clone() });
         }
         Ok(())
     }
@@ -483,15 +477,14 @@ impl LspPlugin {
             }
             let key = (attached.clone(), feature);
             if let Some(previous) = self.in_flight.remove(&key) {
-                self.servers.cancel(&attached.name, &attached.root, previous);
+                self.servers.cancel(&attached, previous);
             }
             let take = answer(&attached);
             let dispatch = bus.clone();
             let settled = attached.clone();
             let server_name = attached.name.clone();
             let id = self.servers.request(
-                &attached.name,
-                &attached.root,
+                &attached,
                 method,
                 params.clone(),
                 Box::new(move |reply| {
@@ -623,8 +616,7 @@ impl LspPlugin {
         });
         let server_name = attached.name.clone();
         self.servers.request(
-            &attached.name,
-            &attached.root,
+            &attached,
             "textDocument/formatting",
             params,
             Box::new(move |answer| match answer {
@@ -1010,8 +1002,7 @@ impl LspPlugin {
         let title = chosen.title.clone();
         let server_name = attached.name.clone();
         self.servers.request(
-            &attached.name,
-            &attached.root,
+            attached,
             "codeAction/resolve",
             chosen.raw,
             Box::new(move |answer| match answer {
@@ -1192,7 +1183,7 @@ impl LspPlugin {
             // waiting on the question it asked.
             let asking = (query.batch, attached.clone());
             if let Some(previous) = self.in_flight_workspace_symbols.remove(&asking) {
-                self.servers.cancel(&attached.name, &attached.root, previous);
+                self.servers.cancel(&attached, previous);
             }
             let results = Arc::clone(&self.workspace_symbol_results);
             let dispatch = ctx.dispatch().clone();
@@ -1201,8 +1192,7 @@ impl LspPlugin {
             let (batch, generation) = (query.batch, query.generation);
             let params = json!({ "query": query.text });
             let id = self.servers.request(
-                &attached.name,
-                &attached.root,
+                &attached,
                 "workspace/symbol",
                 params,
                 Box::new(move |answer| {
@@ -1322,8 +1312,7 @@ impl LspPlugin {
         });
         let server_name = attached.name.clone();
         self.servers.request(
-            &attached.name,
-            &attached.root,
+            &attached,
             "textDocument/rename",
             params,
             Box::new(move |answer| match answer {
@@ -1551,7 +1540,7 @@ mod tests {
     #[test]
     fn a_file_is_closed_once_the_last_buffer_holding_it_goes() {
         let mut plugin = LspPlugin::default();
-        let mut received = plugin.servers.connect("rust-analyzer", Path::new("/work"));
+        let mut received = plugin.servers.connect(key("rust-analyzer"));
         track(&mut plugin, 1, "/work/a.rs", vec![key("rust-analyzer")]);
         track(&mut plugin, 2, "/work/a.rs", vec![key("rust-analyzer")]);
 
@@ -1568,18 +1557,18 @@ mod tests {
     #[test]
     fn the_last_document_closing_winds_the_server_down() {
         let mut plugin = LspPlugin::default();
-        let mut received = plugin.servers.connect("rust-analyzer", Path::new("/work"));
+        let mut received = plugin.servers.connect(key("rust-analyzer"));
         plugin.capabilities.insert(key("rust-analyzer"), Capabilities::default());
         plugin.in_flight.insert((key("rust-analyzer"), Feature::Hover), 7);
         track(&mut plugin, 1, "/work/a.rs", vec![key("rust-analyzer")]);
         track(&mut plugin, 2, "/work/b.rs", vec![key("rust-analyzer")]);
 
         plugin.on_buffer_closed(&1).expect("closes");
-        assert!(plugin.servers.is_running("rust-analyzer", Path::new("/work")), "b.rs is open");
+        assert!(plugin.servers.is_running(&key("rust-analyzer")), "b.rs is open");
         assert!(plugin.capabilities.contains_key(&key("rust-analyzer")));
 
         plugin.on_buffer_closed(&2).expect("closes");
-        assert!(!plugin.servers.is_running("rust-analyzer", Path::new("/work")));
+        assert!(!plugin.servers.is_running(&key("rust-analyzer")));
         assert!(plugin.capabilities.is_empty(), "a server that is gone offers nothing");
         assert!(plugin.in_flight.is_empty(), "nothing is waiting on a connection that has gone");
         assert!(matches!(sent(&mut received).last(), Some(Outbound::Shutdown)));
@@ -1599,7 +1588,7 @@ mod tests {
         let handle = buffers.insert(buffer);
 
         let mut plugin = LspPlugin::default();
-        let mut received = plugin.servers.connect("rust-analyzer", Path::new("/work"));
+        let mut received = plugin.servers.connect(key("rust-analyzer"));
         track(&mut plugin, buffer_id, "/work/foo.rs", vec![key("rust-analyzer")]);
 
         plugin.retarget_buffers(Path::new("/work/foo.rs"), Path::new("/work/bar.rs"), &buffers);

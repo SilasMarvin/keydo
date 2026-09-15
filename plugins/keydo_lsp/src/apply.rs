@@ -533,16 +533,11 @@ impl LspPlugin {
             let language_id = tracked.language_id.clone();
             tracked.path = to.clone();
             for attached in tracked.servers.clone() {
-                self.servers.notify(
-                    &attached.name,
-                    &attached.root,
-                    Notice::DidClose { uri: old_uri.clone() },
-                );
+                self.servers.notify(&attached, Notice::DidClose { uri: old_uri.clone() });
                 // To a server a document is its URI, so under its new name this is one it has
                 // never been told about — including by the diagnostics pull queued below.
                 self.servers.notify(
-                    &attached.name,
-                    &attached.root,
+                    &attached,
                     Notice::DidOpen {
                         uri: new_uri.clone(),
                         language_id: language_id.clone(),
