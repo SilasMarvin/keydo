@@ -33,9 +33,6 @@ use crate::window::WindowView;
 use crate::workspace::WorkspaceSnapshot;
 
 /// The runtime surface that belongs to no window: buffers, config, the runtime, the workspace.
-///
-/// Handlers for [`Global`](crate::event::Global) events get this alone, so there is no window in
-/// reach for them to read the wrong one.
 pub trait KeydoContext {
     fn buffers(&self) -> &Arc<BufferStore>;
     fn config(&self) -> &Arc<GlobalConfig>;
@@ -54,8 +51,8 @@ pub trait KeydoContext {
 /// [`PerWindow`](crate::event::PerWindow) events get.
 pub trait ExecutionContext: KeydoContext {
     fn window(&mut self) -> WindowContext<'_>;
-    /// Speaks for this window. Anything sent through it is dropped once the window closes, so do
-    /// not store it past the handler — keep [`KeydoContext::dispatch`] instead.
+    /// Speaks for this window. Anything sent through it is dropped once the window closes; for
+    /// anything longer-lived use [`KeydoContext::dispatch`].
     fn window_dispatch(&self) -> &WindowDispatch;
 }
 
@@ -231,14 +228,14 @@ impl ExecutionContext for ExecutionContextInner<'_> {
 }
 
 /// The context for an event that is not about any window. Its workspace snapshot is rooted at
-/// the editor's working directory rather than at whatever buffer a window happens to be showing.
-pub struct GlobalContextInner<'a> {
+/// the editor's working directory.
+pub struct KeydoContextInner<'a> {
     env: &'a RuntimeEnv,
     dispatch: &'a DispatchBus,
     workspace_snapshot: &'a WorkspaceSnapshot<'a>,
 }
 
-impl<'a> GlobalContextInner<'a> {
+impl<'a> KeydoContextInner<'a> {
     pub fn new(
         env: &'a RuntimeEnv,
         dispatch: &'a DispatchBus,
@@ -248,7 +245,7 @@ impl<'a> GlobalContextInner<'a> {
     }
 }
 
-impl KeydoContext for GlobalContextInner<'_> {
+impl KeydoContext for KeydoContextInner<'_> {
     fn buffers(&self) -> &Arc<BufferStore> {
         &self.env.buffers
     }

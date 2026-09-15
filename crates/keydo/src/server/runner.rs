@@ -19,7 +19,7 @@ use keydo_core::buffer::events::EditedBuffer;
 use keydo_core::buffer::events::OpenedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::context::ExecutionContextFactory;
-use keydo_core::context::GlobalContextInner;
+use keydo_core::context::KeydoContextInner;
 use keydo_core::context::RuntimeEnv;
 use keydo_core::dispatch::Audience;
 use keydo_core::dispatch::DispatchBus;
@@ -1041,7 +1041,7 @@ impl ServerRunner {
 
         let bus = self.global_bus();
         let workspace = self.workspace_cache.snapshot_for_window(None, &self.env.buffers);
-        let mut ctx = GlobalContextInner::new(&self.env, &bus, &workspace);
+        let mut ctx = KeydoContextInner::new(&self.env, &bus, &workspace);
         let mut failure = None;
         for plugin in self.plugins.plugins_mut().iter_mut() {
             if let Err(err) = plugin.handle_event(event.event_type, &*event.payload, &mut ctx) {
