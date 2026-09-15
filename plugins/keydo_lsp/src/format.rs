@@ -1,9 +1,8 @@
 //! Formatting a document with a server's own formatter.
 //!
-//! What comes back is a `TextEdit[]` like any other, and it goes into the buffer the same way
-//! every server edit does — see [`crate::apply`]. What is particular to formatting is that the
-//! whole document is the subject, so a server is free to answer with one edit covering all of
-//! it, and that the request is worth sending only for the buffer the user is looking at.
+//! The answer is a `TextEdit[]`, applied like any other server edit (see [`crate::apply`]).
+//! What is particular to formatting is that the whole document is the subject, so a server is
+//! free to answer with a single edit covering all of it.
 
 use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginTarget;
@@ -27,8 +26,8 @@ impl KeydoEvent for FormattingResolved {
 
 pub(crate) struct ResolvedFormatting {
     pub(crate) window_id: WindowId,
-    /// The buffer that asked, and the version of it the edits describe. They are refused if it
-    /// has moved on: these are coordinates into text that no longer exists.
+    /// The buffer that asked, and the epoch the edits describe. They are dropped if it has
+    /// moved on since: they are coordinates into text that no longer exists.
     pub(crate) origin: Origin,
     pub(crate) edits: Vec<TextEdit>,
 }

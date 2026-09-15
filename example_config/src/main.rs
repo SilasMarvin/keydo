@@ -347,8 +347,8 @@ fn fancy_status_line() -> StatusLinePlugin {
         Some(Line::from(Span::styled(format!(" {GIT_ICON} {branch} "), style)))
     });
 
-    // Diagnostics: one count per severity, each in its own `diagnostic.*` color, hidden
-    // entirely when the buffer is clean so a healthy file costs no statusline width.
+    // One count per severity, each in its own `diagnostic.*` color. A clean buffer shows
+    // nothing at all, so it costs no statusline width.
     let diagnostics_block = Segment::new(|ctx| {
         let counts = keydo_lsp::diagnostic_counts(ctx);
         if counts.is_empty() {
@@ -356,24 +356,26 @@ fn fancy_status_line() -> StatusLinePlugin {
         }
         let theme = ctx.runtime().theme();
         let severity = |key: &str, fallback: Color| {
-            // Themes style `diagnostic.*` as an underline for inline use; the statusline
-            // needs a foreground, so take the underline color when that is all there is.
-            let style = theme.try_get(key);
-            let color =
-                style.and_then(|style| style.fg.or(style.underline_color)).unwrap_or(fallback);
-            Style { fg: Some(color), ..Style::default() }
+            // Themes style `diagnostic.*` as an underline for inline use; the statusline needs a
+            // foreground, so take the underline color when that is all there is.
+            let color = theme
+                .try_get(key)
+                .and_then(|style| style.fg.or(style.underline_color))
+                .unwrap_or(fallback);
+            Style::default().fg(color)
         };
-        let mut spans = Vec::new();
-        for (count, icon, key, fallback) in [
+        let mut spans: Vec<Span<'_>> = [
             (counts.errors, ERROR_ICON, "diagnostic.error", Color::Red),
             (counts.warnings, WARNING_ICON, "diagnostic.warning", Color::Yellow),
             (counts.infos, INFO_ICON, "diagnostic.info", Color::Blue),
             (counts.hints, HINT_ICON, "diagnostic.hint", Color::Cyan),
-        ] {
-            if count > 0 {
-                spans.push(Span::styled(format!(" {icon} {count}"), severity(key, fallback)));
-            }
-        }
+        ]
+        .into_iter()
+        .filter(|&(count, ..)| count > 0)
+        .map(|(count, icon, key, fallback)| {
+            Span::styled(format!(" {icon} {count}"), severity(key, fallback))
+        })
+        .collect();
         spans.push(Span::raw(" "));
         Some(Line::from(spans))
     });

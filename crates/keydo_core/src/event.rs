@@ -3,18 +3,12 @@ use std::any::TypeId;
 
 /// Something that happened, which plugins can listen for.
 ///
-/// An event is not about a window unless it says so. Buffer contents, language server results,
-/// repository state: a window is a view onto those, not the owner of them, and an event about
-/// them keeps meaning the same thing when every window showing it has closed.
-///
-/// The ones that genuinely are about a window say so with [`Scope`] = [`PerWindow`].
+/// Default to [`Global`]: buffer contents, language server results and repository state mean the
+/// same thing once every window showing them has closed. [`PerWindow`] is for the events that
+/// genuinely are about one window.
 pub trait KeydoEvent: Send + Sync + 'static {
     type Payload: Send + Sync + 'static;
 
-    /// Who this is for. The handle it can be sent through and the registration it can be
-    /// listened for with both follow from this, so the two cannot disagree: a
-    /// [`PerWindow`] event sent on a window-independent bus, or listened for with `on`
-    /// rather than `on_window`, does not compile.
     type Scope: Scope;
 }
 
@@ -24,10 +18,11 @@ mod sealed {
     impl Sealed for super::PerWindow {}
 }
 
-/// Who an event is for. One of [`Global`] or [`PerWindow`], and nothing else.
+/// Who an event is for: [`Global`] or [`PerWindow`], and nothing else.
 ///
-/// The scope decides both how an event is sent and how it is listened for, so the two cannot
-/// drift apart. Listening for a per-window event as though it were global does not compile:
+/// The scope decides both the handle an event can be sent through and the registration it can be
+/// listened for with, so the two cannot drift apart. Listening for a per-window event as though it
+/// were global does not compile:
 ///
 /// ```compile_fail
 /// use keydo_core::event::Global;
@@ -50,14 +45,13 @@ mod sealed {
 /// ```
 pub trait Scope: sealed::Sealed + Send + Sync + 'static {}
 
-/// Not about any one window. Delivered once to plugin handlers, against a context with no
-/// window in it, and to every window's widgets.
+/// Not about any one window. Delivered once to plugin handlers, against a context with no window
+/// in it, and to every window's widgets.
 pub struct Global;
 impl Scope for Global {}
 
-/// About the window it happened in, and meaningless anywhere else: input that window received,
-/// or a refresh for a widget it holds. Delivered to that window or not at all — if it has
-/// closed, so has the widget the event was for.
+/// About the window it happened in and meaningless anywhere else: input that window received, or
+/// a refresh for a widget it holds. Dropped if that window has closed.
 pub struct PerWindow;
 impl Scope for PerWindow {}
 

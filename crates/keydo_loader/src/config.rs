@@ -58,10 +58,10 @@ const SERVERS_KEY: &str = "language-server";
 /// Merges a user's languages.toml over the built-in one.
 ///
 /// [`merge_toml_values`](crate::merge_toml_values) stops three levels in, which is what keeps a
-/// language's `file_types` a replacement rather than an append. A server's settings sit at
-/// exactly that floor, so the `language-server` subtree is lifted out and merged all the way
-/// down instead; left to the shallow merge, a user who sets one server option would replace the
-/// whole table and silently switch off every option the editor ships turned on.
+/// language's `file_types` a replacement rather than an append. Server settings sit at exactly
+/// that floor, so the `language-server` subtree is lifted out and merged all the way down
+/// instead: under the shallow merge, setting one server option replaces the whole table and
+/// silently switches off every option shipped turned on.
 fn merge_lang_configs(mut default: toml::Value, mut user: toml::Value) -> toml::Value {
     let servers = match (take_servers(&mut default), take_servers(&mut user)) {
         (Some(default), Some(user)) => Some(merge_tables(default, user)),
@@ -163,8 +163,6 @@ mod tests {
         toml::from_str(text).expect("valid toml")
     }
 
-    /// The case the shallow merge gets wrong: a user setting one server option used to drop
-    /// every option shipped alongside it.
     #[test]
     fn a_users_server_setting_joins_the_shipped_ones_rather_than_replacing_them() {
         let default = toml(
@@ -219,8 +217,8 @@ mod tests {
         );
     }
 
-    /// A list is a whole answer, not a set of additions: a user naming the arguments to a
-    /// server means those, not those on the end of ours.
+    /// A list is a whole answer: a user naming a server's arguments means those, not those on
+    /// the end of ours.
     #[test]
     fn an_array_inside_a_setting_is_replaced_rather_than_appended() {
         let default = toml(

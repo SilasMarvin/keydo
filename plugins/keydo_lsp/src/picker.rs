@@ -1,11 +1,12 @@
-//! What the LSP pickers are all made of.
+//! What an LSP picker is made of.
 //!
-//! References, symbols and code actions are the same pane: the plugin parks an answer, launches
-//! a floating client for it, and that client mounts a list over it. Only the rows differ, so
-//! everything up to the rows lives here.
+//! Every one of them is the same pane: the plugin parks an answer, launches a floating client
+//! for it, and that client mounts a list over it. Only the rows differ, so everything up to
+//! the rows lives here.
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::process::Command;
 
 use keydo_core::action::ActionRequest;
 use keydo_core::action::PluginActionOutcome;
@@ -30,20 +31,16 @@ use keydo_picker::preview::file::FileTarget;
 use serde::Deserialize;
 use serde::Serialize;
 
-/// How many unclaimed answers to keep.
-///
-/// An answer is parked until its pane appears and claims it, and a pane that never appears —
-/// a multiplexer that refused to open one — would otherwise hold its answer forever.
+/// How many unclaimed answers to keep. A pane that never appears — a multiplexer that refused
+/// to open one — would otherwise hold its answer forever.
 const UNCLAIMED_LIMIT: usize = 4;
 
 /// Answers waiting for the panes that will show them.
 ///
 /// The window that asked and the window that shows the list are not the same window, so an
 /// answer is parked here under a number and the pane is launched with it. Numbered rather than
-/// held in a single slot because two questions can be in the air at once — a double-tapped key
-/// is two — and a pane that found someone else's answer would be a pane with nothing in it.
-///
-/// Each store counts on its own: a number only ever travels inside one picker's actions.
+/// held in one slot because two questions can be in the air at once — a double-tapped key is
+/// two. Each store counts on its own; a number only travels inside one picker's actions.
 pub(crate) struct Parked<T> {
     waiting: BTreeMap<u64, T>,
     next: u64,
@@ -62,20 +59,18 @@ impl<T> Parked<T> {
         self.next += 1;
         self.waiting.insert(self.next, answer);
         while self.waiting.len() > UNCLAIMED_LIMIT {
-            let Some((&oldest, _)) = self.waiting.first_key_value() else { break };
-            self.waiting.remove(&oldest);
+            self.waiting.pop_first();
         }
         self.next
     }
 
-    /// Takes the answer a pane was launched for. A pane shows the answer it was launched for
-    /// and claims it: nothing else will.
+    /// Takes the answer a pane was launched for; nothing else can.
     pub(crate) fn claim(&mut self, batch: u64) -> Option<T> {
         self.waiting.remove(&batch)
     }
 
-    /// Reads an answer without claiming it, for a picker whose rows name what they would do
-    /// rather than carry it — the answer has to still be here when a row is chosen.
+    /// Reads an answer without claiming it: a picker whose rows name what they would do rather
+    /// than carry it needs the answer still here when a row is chosen.
     pub(crate) fn peek(&self, batch: u64) -> Option<&T> {
         self.waiting.get(&batch)
     }
@@ -83,13 +78,13 @@ impl<T> Parked<T> {
 
 #[derive(Debug, Clone, clap::Parser, Serialize, Deserialize)]
 pub(crate) struct BatchArgs {
-    /// Which answer to show. A pane launched for one question does not show another's.
+    /// Which answer to show.
     pub batch: u64,
 }
 
 /// Launches a floating client that will run `action`.
 pub(crate) fn spawn_float(ctx: &mut dyn ExecutionContext, action: String) -> PluginActionResult {
-    let mut command = std::process::Command::new("kdc");
+    let mut command = Command::new("kdc");
     command.arg("--action");
     command.arg(action);
     command.add_server_arg(ctx);
@@ -119,7 +114,7 @@ pub(crate) fn file_preview<T: Located>(ctx: &dyn ExecutionContext) -> FilePrevie
 
 /// Mounts `widget` as this window's main focus and keeps it refreshing as rows arrive.
 ///
-/// `what` names the picker in the log line a failure leaves behind, and nowhere else.
+/// `what` names the picker in the log line a failure leaves behind.
 pub(crate) fn focus<D, M, T>(ctx: &mut dyn ExecutionContext, widget: PickerWidget<M, T>, what: &str)
 where
     D: Mode<Widget = PickerWidget<M, T>>,
@@ -136,8 +131,8 @@ where
 
 /// Opens the selected row in the window the picker was launched from, and closes the picker.
 ///
-/// The jump goes to the origin window rather than this one: a floating pane is where the list
-/// is, and the file belongs back where the question was asked.
+/// The jump goes to the origin window: the list is in a floating pane, and the file belongs
+/// back where the question was asked.
 pub(crate) fn open_selected<M, T>(
     picker: &mut PickerWidget<M, T>,
     widget_id: WidgetId,
@@ -179,8 +174,6 @@ mod tests {
         assert_eq!(parked.peek(first), Some(&"one"), "someone else's answer is untouched");
     }
 
-    /// A pane that never appears — a multiplexer that refused to open one — would otherwise
-    /// hold its answer forever.
     #[test]
     fn the_oldest_unclaimed_answers_are_dropped() {
         let mut parked = Parked::default();

@@ -1,11 +1,8 @@
 //! Renaming a symbol everywhere it appears.
 //!
-//! The new name is asked for in a small floating prompt rather than on the status line: a
-//! rename is a commitment across files, and it deserves to look like one. The prompt starts
-//! holding the current name, so the common case is a small edit rather than retyping.
-//!
-//! The answer is a [`WorkspaceEdit`](crate::workspace::WorkspaceEdit), which is the part that
-//! reaches files nothing has open.
+//! The new name is typed into a small floating prompt, seeded with the name the symbol has
+//! now. The answer is a [`WorkspaceEdit`](crate::workspace::WorkspaceEdit), which is the part
+//! that reaches files nothing has open.
 
 use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginTarget;
@@ -43,9 +40,8 @@ use ropey::RopeSlice;
 use crate::apply::ResolvedEdit;
 use crate::position::Position;
 
-/// How wide the prompt is, and how far in from the edges it will let itself be squeezed.
 const WIDTH: u16 = 48;
-/// A border, the input, and the bottom border.
+/// A border, the input line, and a border.
 const HEIGHT: u16 = 3;
 
 pub(crate) struct RenameMode;
@@ -59,7 +55,7 @@ register_mode! {
     }
 }
 
-/// What the prompt needs to remember to ask the question once the name is typed.
+/// The prompt, holding what asking the server will need once a name is typed.
 pub(crate) struct RenamePrompt {
     input: InputLine,
     buffer_id: BufferId,
@@ -94,8 +90,7 @@ impl RenamePrompt {
     ) -> WidgetActionResult<Self> {
         let new_name = self.input.text();
         ctx.window().remove_widget(widget_id);
-        // A name that did not change is a rename that would touch every reference to write
-        // back what is already there, which is a worse outcome than doing nothing.
+        // An unchanged name would rewrite every reference with what is already there.
         if new_name.is_empty() || new_name == self.current {
             return Ok(WidgetActionOutcome::Done);
         }
@@ -196,9 +191,9 @@ impl KeydoEvent for RenameResolved {
     type Payload = ResolvedEdit;
 }
 
-/// Opens the prompt. The request is not sent yet — there is nothing to send until a name is
-/// typed, and `prepareRename` is not asked for: the server will refuse the rename itself if
-/// the cursor is not on something renameable, and that refusal is the same answer.
+/// Opens the prompt. Nothing is sent until a name is typed, and `prepareRename` is never
+/// asked for: a server refuses a rename it cannot make on its own, which is the same answer
+/// one round trip later.
 pub struct Rename;
 
 impl KeydoAction for Rename {
@@ -213,10 +208,6 @@ impl KeydoAction for Rename {
 keydo_core::register_action!(Rename, crate::LspPlugin::rename);
 
 /// The word the cursor is inside, which seeds the prompt.
-///
-/// Deliberately not asked of the server: `prepareRename` is a round trip for something the
-/// buffer already knows, and a prompt that appears a beat after the key was pressed feels
-/// broken even when it is correct.
 pub(crate) fn word_at(text: RopeSlice, char_idx: usize) -> String {
     let len = text.len_chars();
     if len == 0 {
@@ -239,10 +230,8 @@ pub(crate) fn word_at(text: RopeSlice, char_idx: usize) -> String {
     text.slice(start..end).to_string()
 }
 
-/// Puts the prompt in the window, centred, and gives it the focus.
-///
-/// Adding it is not enough: an unfocused prompt draws, takes no keys, and leaves the editor in
-/// normal mode underneath it, which looks like the editor has stopped responding.
+/// Puts the prompt in the window, centred, and gives it the focus. Adding it is not enough: an
+/// unfocused prompt draws but takes no keys, leaving the editor in normal mode underneath it.
 pub(crate) fn open(
     ctx: &mut dyn ExecutionContext,
     buffer_id: BufferId,
@@ -308,7 +297,6 @@ mod tests {
         );
     }
 
-    /// A window narrower than the prompt still has to contain it.
     #[test]
     fn a_narrow_window_shrinks_the_prompt_rather_than_overflowing() {
         let cramped = Rect { x: 0, y: 0, width: 20, height: 2 };
@@ -341,7 +329,6 @@ mod tests {
         assert_eq!(word_at(rope.slice(..), 0), "");
     }
 
-    /// A cursor past the end of the text names the end, and the word there is the last one.
     #[test]
     fn a_cursor_past_the_end_still_finds_the_last_word() {
         let rope = Rope::from_str("value");

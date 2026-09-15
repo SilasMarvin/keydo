@@ -1,15 +1,12 @@
 //! Symbols: what is in this file, and what is in the project by that name.
 //!
 //! Two requests with one picker. `textDocument/documentSymbol` answers with everything in one
-//! file and is filtered here, because the whole answer is already in hand.
-//! `workspace/symbol` answers a *query*, so every keystroke is a new question for the server —
-//! nothing is in hand until one is asked, and the picker starts empty.
+//! file, so it is filtered here; `workspace/symbol` answers a *query*, so every keystroke is a
+//! new question for the server and the picker starts empty.
 //!
-//! A document answer is a tree: a module holds a struct which holds a field. It is flattened
-//! depth first, so a parent is followed by what is inside it and the list reads in the order
-//! the file does. The nesting is not shown — a filtered list would carry indentation that
-//! meant nothing — but it is what the request asks for, because a server sending the flat
-//! shape instead has already thrown the structure away and cannot be asked for it back.
+//! A document answer is a tree — a module holds a struct holds a field — flattened depth first
+//! so the list reads in the order the file does. The nesting is not shown, but it is what the
+//! request asks for: a server that only has the flat shape has already thrown it away.
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -18,6 +15,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::MutexGuard;
 use std::sync::PoisonError;
 
 use keydo_core::action::KeydoAction;
@@ -26,6 +24,7 @@ use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::ExecutionContext;
+use keydo_core::event::Global;
 use keydo_core::event::KeydoEvent;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::register_action;
@@ -56,7 +55,7 @@ use crate::uri;
 pub(crate) struct DocumentSymbolsResolved;
 
 impl KeydoEvent for DocumentSymbolsResolved {
-    type Scope = keydo_core::event::Global;
+    type Scope = Global;
     type Payload = ResolvedSymbols;
 }
 
@@ -65,8 +64,8 @@ pub(crate) struct ResolvedSymbols {
     pub symbols: Vec<Symbol>,
 }
 
-/// `SymbolKind`, as a number on the wire. Kept as the number so a kind this client has never
-/// heard of still renders as something rather than being dropped.
+/// `SymbolKind`, kept as the number on the wire so a kind this client has never heard of
+/// still renders as a row rather than being dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Kind(u8);
 
@@ -200,8 +199,8 @@ struct WireSymbolInformation {
 /// `location`, which only the flat one has — so an array that yields no tree nodes at all is
 /// the flat shape, and an array that yields some is the tree with the rest unreadable.
 ///
-/// `text` is the file the answer is about, which is open and tracked, so every column here is
-/// converted rather than approximated.
+/// `text` is the file the answer is about, so every column here is converted rather than
+/// approximated.
 pub(crate) fn in_document(result: &Value, path: &Path, text: RopeSlice) -> Vec<Symbol> {
     let Some(items) = result.as_array() else {
         return Vec::new();
@@ -219,11 +218,10 @@ pub(crate) fn in_document(result: &Value, path: &Path, text: RopeSlice) -> Vec<S
 
 /// Every element that reads as a tree node, dropping the ones that do not.
 ///
-/// Per element rather than per array: a server that sends one symbol without a
-/// `selectionRange`, or a kind too large for the byte it is read into, would otherwise cost
-/// the file's other five hundred and be reported as a file with nothing in it.
+/// Per element rather than per array: one symbol without a `selectionRange` would otherwise
+/// cost the file's other five hundred.
 fn nodes(items: &[Value]) -> Vec<WireDocumentSymbol> {
-    items.iter().filter_map(|item| serde_json::from_value(item.clone()).ok()).collect()
+    items.iter().filter_map(|item| WireDocumentSymbol::deserialize(item).ok()).collect()
 }
 
 fn flatten(node: &WireDocumentSymbol, path: &Path, text: RopeSlice, into: &mut Vec<Symbol>) {
@@ -250,11 +248,10 @@ pub(crate) fn in_workspace(result: &Value) -> Vec<Symbol> {
     items
         .iter()
         .filter_map(|item| {
-            let wire: WireSymbolInformation = serde_json::from_value(item.clone()).ok()?;
+            let wire = WireSymbolInformation::deserialize(item).ok()?;
             let path = uri::to_path(&wire.location.uri)?;
-            // A server that answered without a range wants to be asked again before it will
-            // say where this is. Nothing resolves symbols here, and a row that cannot be
-            // jumped to is worse than no row.
+            // A `WorkspaceSymbol` without a range wants resolving before it will say where it
+            // is. Nothing here resolves, and a row that cannot be jumped to is worse than none.
             let start = wire.location.range?.start;
             Some(Symbol {
                 name: wire.name,
@@ -295,16 +292,16 @@ register_mode! {
 /// Where the open project searches are putting their results, by the batch each one's pane was
 /// launched with.
 ///
-/// The query arrives in the picker and the answer arrives on a server's task, and neither can
-/// reach the other. A search leaves the injector it wants filled here, and keyed rather than in
-/// one slot because the action can be pressed again: a second search must not be handed the
-/// first one's answers, nor take the first one's picker away from it.
+/// The query arrives in the picker and the answer on a server's task, and neither can reach
+/// the other, so a search leaves the injector it wants filled here. Keyed rather than held in
+/// one slot because the action can be pressed again, and two searches must not cross.
 pub(crate) type Results = Arc<Mutex<HashMap<u64, Search>>>;
 
 /// One open project search.
 pub(crate) struct Search {
-    /// Which query the injector belongs to. Bumped for every query the picker asks, so an
-    /// answer to a query that has since been typed over can be told from a current one.
+    /// Which query the injector belongs to. Bumped for every query the picker asks: a stale
+    /// answer is dropped by generation because `$/cancelRequest` is advisory and a cancelled
+    /// request can still be answered.
     generation: u64,
     injector: PickerInjector<Symbol>,
 }
@@ -318,9 +315,8 @@ pub(crate) struct Query {
 
 /// Takes a closed search's slot away with it.
 ///
-/// Held by the query callback, which the picker owns: a picker that is cancelled, chosen from,
-/// or whose window goes away leaves no injector behind to be pushed into and no matched set
-/// still alive.
+/// Held by the query callback, which the picker owns, so a picker that is cancelled, chosen
+/// from, or whose window goes away leaves no injector behind to be pushed into.
 struct Registration {
     results: Results,
     batch: u64,
@@ -334,7 +330,7 @@ impl Drop for Registration {
 
 /// A picker that panicked mid-query must not take every later query with it: the worst a
 /// poisoned slot holds is one search's injector.
-fn lock(results: &Results) -> std::sync::MutexGuard<'_, HashMap<u64, Search>> {
+fn lock(results: &Results) -> MutexGuard<'_, HashMap<u64, Search>> {
     results.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -359,8 +355,8 @@ fn columns(name_width: u16) -> Vec<ColumnSpec> {
     vec![
         ColumnSpec::new("Kind", Constraint::Length(11)),
         ColumnSpec::new("Name", Constraint::Percentage(name_width)),
-        // Truncated from the start, so a path too long to fit loses its root rather than the
-        // file and line that say which symbol this is.
+        // Truncated from the start, so an over-long path loses its root rather than the file
+        // and line that say which symbol this is.
         ColumnSpec::new("Location", Constraint::Percentage(100 - name_width)).truncate_start(),
     ]
 }
@@ -397,15 +393,15 @@ pub(crate) fn mount_workspace(ctx: &mut dyn ExecutionContext, batch: u64, result
     };
 
     let dispatch = ctx.dispatch().clone();
-    // An event rather than an action, because a query is news and not an instruction to this
-    // window: what answers it is the plugin, which is nowhere near here.
+    // An event rather than an action: a query is news, not an instruction to this window, and
+    // what answers it is the plugin.
     let on_query_change: QueryChangeCallback<Symbol> = Arc::new({
         let dispatch = dispatch.clone();
         let registration = Registration { results, batch };
         move |query, injector| {
             // The picker has just built this injector and cleared the last query's rows off
-            // the screen. Recording it with a new generation is what stops the answer to that
-            // query, which may still be on its way, arriving under this one.
+            // the screen. A new generation is what keeps that query's answer, which may still
+            // be on its way, from arriving under this one.
             let generation = {
                 let mut open = lock(&registration.results);
                 let generation = open.get(&batch).map_or(1, |search| search.generation + 1);
@@ -511,7 +507,7 @@ register_action!(ShowWorkspaceSymbols, crate::LspPlugin::show_workspace_symbols)
 pub(crate) struct WorkspaceSymbolQuery;
 
 impl KeydoEvent for WorkspaceSymbolQuery {
-    type Scope = keydo_core::event::Global;
+    type Scope = Global;
     type Payload = Query;
 }
 
@@ -599,14 +595,11 @@ mod tests {
         })
     }
 
-    /// Twelve wide ASCII lines: enough for every position the tests name, and a column in it
-    /// is the column the server counted.
+    /// Twelve wide ASCII lines, so a column in it is the column the server counted.
     fn ascii() -> Rope {
         Rope::from_str(&format!("{}\n", "x".repeat(40)).repeat(12))
     }
 
-    /// A module holds a struct holds a field. The list reads the way the file does: a parent,
-    /// then what is inside it, then the next parent.
     #[test]
     fn a_tree_is_flattened_into_the_order_the_file_reads_in() {
         let result = json!([
@@ -636,9 +629,8 @@ mod tests {
         assert_eq!((symbols[1].line, symbols[1].column), (2, 16), "the name, not the whole item");
     }
 
-    /// A malformed node is one row of a file's worth. Reading the array as a `Vec` would lose
-    /// the other five hundred and report a file with nothing in it — and then read the answer
-    /// as the flat shape, where every row lacks a `location` and is dropped as well.
+    /// Reading the array as a `Vec` would lose the whole file, and then read the answer as the
+    /// flat shape, where every row lacks a `location` and is dropped as well.
     #[test]
     fn a_malformed_node_does_not_cost_the_rest_of_the_file() {
         let result = json!([
@@ -664,8 +656,7 @@ mod tests {
         );
     }
 
-    /// The file is open and tracked, so there is text to convert the server's UTF-16 column
-    /// against — and a name after an astral char is not where a raw column says it is.
+    /// The file is open, so there is text to convert the server's UTF-16 column against.
     #[test]
     fn a_document_column_is_converted_against_the_file() {
         let rope = Rope::from_str("let 🦀_count = 1;\n");
@@ -677,7 +668,6 @@ mod tests {
         assert_eq!(symbols[0].column, 6, "the column the editor counts, not the one on the wire");
     }
 
-    /// Every row is in the file that was asked about, so naming it on each one says nothing.
     #[test]
     fn a_document_row_is_located_by_line_alone() {
         let result = json!([
@@ -730,8 +720,7 @@ mod tests {
         );
     }
 
-    /// A `WorkspaceSymbol` may name only the file and wait to be asked where in it. Nothing
-    /// here asks, and a row that cannot be jumped to is worse than no row.
+    /// A `WorkspaceSymbol` may name only the file and wait to be asked where in it.
     #[test]
     fn a_symbol_that_will_not_say_where_it_is_is_dropped() {
         let result = json!([
@@ -757,7 +746,6 @@ mod tests {
         assert!(in_workspace(&result).is_empty());
     }
 
-    /// A path outside the workspace has no relative name worth showing.
     #[test]
     fn a_symbol_outside_the_workspace_keeps_its_whole_path() {
         let result = json!([{
@@ -771,7 +759,6 @@ mod tests {
         assert_eq!(symbols[0].location(), "/deps/tokio/lib.rs:5");
     }
 
-    /// A server that looked and found nothing is not an error.
     #[test]
     fn nothing_found_is_not_a_failure() {
         let rope = ascii();
@@ -780,8 +767,6 @@ mod tests {
         assert!(in_workspace(&json!([])).is_empty());
     }
 
-    /// A kind this client has never heard of still renders, as a row with a blank kind rather
-    /// than no row at all.
     #[test]
     fn an_unknown_kind_does_not_lose_the_symbol() {
         let result = json!([

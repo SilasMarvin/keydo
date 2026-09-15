@@ -1,21 +1,15 @@
 //! Code actions: what a server can do to the code where the cursor is.
 //!
-//! The shape find references established — ask, park the answer, float a picker, apply the
-//! choice back in the window that asked — with one difference. A reference is a place, so the
-//! picker carries the whole answer; a code action is an edit across files, so the picker
-//! carries only the titles and the edits stay parked on the plugin. What crosses to the
-//! floating window is a batch number and an index, and what comes back is the same pair.
+//! Ask, park the answer, float a picker, apply the choice back in the window that asked. A code
+//! action is an edit across files rather than a place, so the edits stay parked on the plugin
+//! and only a batch number and an index cross to the floating window and back.
 //!
-//! The list arrives without its edits. A list is many actions and a choice is one, so a server
-//! is asked to build only the edit that was picked — `codeAction/resolve`, sent when the chosen
-//! row turns out to have no edit of its own, with the action handed back exactly as it came so
-//! the server can recognise it. Measured on one line of arithmetic, rust-analyzer offers nine
-//! actions; eight of those edits are work nobody was going to use.
+//! The list arrives without its edits: only the edit that was picked is asked for, with
+//! `codeAction/resolve`, the action handed back exactly as it came so the server recognises it.
 //!
-//! A `Command` is the other way a server defers, and it needs `workspace/executeCommand` to
-//! run. That is not built, so a `Command` is dropped rather than offered as a row that would
-//! do nothing — in both its spellings, the bare one and the `CodeAction` whose only work is
-//! the command it carries.
+//! A `Command` is the other way a server defers, and running one needs
+//! `workspace/executeCommand`, which is not built — so a `Command` is dropped rather than
+//! offered as a row that would do nothing, in both its spellings.
 
 use std::any::Any;
 
@@ -28,6 +22,7 @@ use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::ExecutionContext;
+use keydo_core::event::Global;
 use keydo_core::event::KeydoEvent;
 use keydo_core::plugin::deps::clap;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
@@ -53,8 +48,8 @@ use crate::status::ServerKey;
 use crate::workspace::WorkspaceEdit;
 
 /// `MethodNotFound`. A server that declares `codeActionProvider` without saying whether it
-/// resolves answers `codeAction/resolve` with this, which is it saying the action has no edit
-/// to fill in rather than anything having gone wrong.
+/// resolves answers `codeAction/resolve` with this: the action has no edit to fill in, and
+/// nothing has gone wrong.
 pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
 
 /// A server answered a code action request. Carries the window that asked, because the answer
@@ -62,7 +57,7 @@ pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
 pub(crate) struct CodeActionsResolved;
 
 impl KeydoEvent for CodeActionsResolved {
-    type Scope = keydo_core::event::Global;
+    type Scope = Global;
     type Payload = ResolvedCodeActions;
 }
 
@@ -79,7 +74,7 @@ pub(crate) struct ResolvedCodeActions {
 pub(crate) struct CodeActionResolved;
 
 impl KeydoEvent for CodeActionResolved {
-    type Scope = keydo_core::event::Global;
+    type Scope = Global;
     type Payload = ResolvedEdit;
 }
 
@@ -89,9 +84,8 @@ pub(crate) struct Offered {
     pub title: String,
     /// Absent when the server is waiting to be asked. Most are.
     pub edit: Option<WorkspaceEdit>,
-    /// The action exactly as the server sent it, which is what `codeAction/resolve` takes.
-    /// The server's `data` is how it recognises which action is being asked about, so this is
-    /// handed back untouched rather than rebuilt from the parts we read.
+    /// The action exactly as the server sent it, which is what `codeAction/resolve` takes: its
+    /// `data` is how the server recognises which action is meant, so it goes back untouched.
     pub raw: Value,
 }
 
@@ -128,13 +122,10 @@ impl PickerItem for Choice {
 /// Every action the server offered that this client could take.
 ///
 /// The result is `(Command | CodeAction)[] | null`. The two are told apart by `command`: on a
-/// `Command` it is the command's name, a string; on a `CodeAction` it is an object, and
-/// usually absent. A `Command` is dropped — running one needs `workspace/executeCommand`,
-/// which is not built, and a row that refuses when pressed is worse than no row.
-///
-/// An action with no `edit` is kept: that is the ordinary case now that the server is asked
-/// for the list without them. One with no `edit` and nothing to resolve from is not — its work
-/// is the command it carries, which is a `Command` in a longer spelling.
+/// `Command` it is the command's name, a string; on a `CodeAction` it is an object, and usually
+/// absent. A `CodeAction` with no `edit` is the ordinary case — the list was asked for without
+/// them — but one with no `edit` and nothing to resolve from is a `Command` in a longer
+/// spelling, and is dropped with the rest of them.
 pub(crate) fn offered_from(result: &Value) -> Vec<Offered> {
     let Some(items) = result.as_array() else {
         return Vec::new();
@@ -149,14 +140,12 @@ pub(crate) fn offered_from(result: &Value) -> Vec<Offered> {
             if wire.command.is_some() && wire.edit.is_none() && wire.data.is_none() {
                 return None;
             }
-            // A server says an action is disabled to explain *why* it cannot be taken here.
-            // The handshake asks it not to send these at all; one that arrives anyway is
-            // still the server saying no.
+            // The handshake asks servers not to send disabled actions; one that arrives anyway
+            // is still the server saying this cannot be taken here.
             if wire.disabled.is_some() {
                 return None;
             }
-            // An edit that came with the list is read now, and one that names something we
-            // cannot open takes the action with it — the same as a rename that names one.
+            // An edit naming something we cannot open takes its action with it.
             let edit = match wire.edit {
                 Some(edit) => Some(WorkspaceEdit::from_wire(&edit).ok().filter(|e| !e.is_empty())?),
                 None => None,
@@ -200,13 +189,11 @@ register_mode! {
 /// Builds the picker and mounts it as this window's main focus.
 ///
 /// No preview: what an action would do is a diff of files that are not open yet, which is a
-/// different thing from showing a file, and the titles say what each one is.
+/// different thing from showing a file.
 pub(crate) fn mount(ctx: &mut dyn ExecutionContext, batch: u64, titles: Vec<String>) {
     let choices: Vec<Choice> = titles
         .into_iter()
         .enumerate()
-        // The server's order, which is its own ranking of what is most likely wanted here:
-        // rust-analyzer puts the quickfix for a diagnostic above the refactors.
         .map(|(index, title)| Choice { batch, index, title })
         .collect();
 
@@ -222,7 +209,6 @@ pub(crate) fn mount(ctx: &mut dyn ExecutionContext, batch: u64, titles: Vec<Stri
     let dispatch = ctx.dispatch().clone();
     let (widget, injector): (CodeActionsWidget, _) =
         PickerWidget::new(config, None, None, dispatch);
-    // Straight in: the whole answer is already in hand, and nothing here reads a file.
     for choice in choices {
         injector.push(choice);
     }
@@ -230,8 +216,8 @@ pub(crate) fn mount(ctx: &mut dyn ExecutionContext, batch: u64, titles: Vec<Stri
     picker::focus::<CodeActionsMode, _, _>(ctx, widget, "code actions");
 }
 
-/// Asks the plugin to perform the selected action, naming it rather than carrying it: the edit
-/// never left the plugin, and a batch and an index are the whole of what this window knows.
+/// Asks the plugin to perform the selected action by naming it: the edit never left the plugin,
+/// and a batch and an index are the whole of what this window knows.
 fn apply_selected(
     picker: &mut CodeActionsWidget,
     widget_id: WidgetId,
@@ -413,8 +399,6 @@ mod tests {
         assert_eq!(offered[0].edit.as_ref().expect("an edit").changes.len(), 1);
     }
 
-    /// The ordinary case: the server was asked for the list without the edits, so the row is
-    /// an offer and the edit comes when it is taken.
     #[test]
     fn an_action_waiting_to_be_resolved_is_offered_anyway() {
         let result = json!([{
@@ -429,8 +413,6 @@ mod tests {
         assert!(offered[0].edit.is_none(), "nothing to apply yet");
     }
 
-    /// The server recognises the action by what it sent, so what goes back is what came —
-    /// `data` included, unread.
     #[test]
     fn resolving_hands_the_action_back_exactly_as_it_arrived() {
         let action = json!({
@@ -476,10 +458,7 @@ mod tests {
         assert_eq!(titles, ["first", "second", "third"]);
     }
 
-    /// A `Command` would need `workspace/executeCommand`, which this client does not run, so
-    /// neither spelling of one is offered: the bare `Command`, and the `CodeAction` with no
-    /// edit and nothing to resolve from whose only work is the command it carries. An action
-    /// that merely *also* runs a command is still an action.
+    /// An action that merely *also* runs a command is still an action.
     #[test]
     fn neither_spelling_of_a_command_is_offered_but_an_action_carrying_one_is() {
         let result = json!([
@@ -498,8 +477,7 @@ mod tests {
         assert_eq!(titles, ["Import `HashMap`"]);
     }
 
-    /// A command to run once resolved is still a command, but the server saying there is
-    /// something to resolve is worth taking it at its word for.
+    /// The server saying there is something to resolve is worth taking at its word.
     #[test]
     fn an_action_with_a_command_and_something_to_resolve_is_still_offered() {
         let result = json!([{
@@ -511,7 +489,6 @@ mod tests {
         assert_eq!(offered_from(&result).len(), 1);
     }
 
-    /// The server explaining why an action cannot be taken here is the server saying no.
     #[test]
     fn a_disabled_action_is_not_offered() {
         let result = json!([{
@@ -523,8 +500,6 @@ mod tests {
         assert!(offered_from(&result).is_empty());
     }
 
-    /// An action whose edit names something we cannot open is dropped whole rather than
-    /// applied in part, the same as a rename that names one.
     #[test]
     fn an_action_naming_something_that_is_not_a_file_is_dropped() {
         let result = json!([
@@ -538,7 +513,6 @@ mod tests {
         assert_eq!(titles, ["Import `HashMap`"]);
     }
 
-    /// A server answering `null` looked and found nothing, which is not an error.
     #[test]
     fn nothing_offered_is_not_a_failure() {
         assert!(offered_from(&Value::Null).is_empty());

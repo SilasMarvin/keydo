@@ -13,13 +13,11 @@ pub enum DispatchMessage {
     Event(Event),
     Action(ActionInvocation),
     ServerAction(ServerAction),
-    /// Paint again: no handler runs and no state changes, so the editor does not count as busy
-    /// for it.
+    /// Paint again. No handler runs, so the editor does not count as busy for it.
     Redraw,
 }
 
-/// Who a message is for. [`Audience::Window`] is dropped once that window has closed;
-/// [`Audience::Global`] belongs to no window and keeps arriving.
+/// Who a message is for. A message addressed to a window is dropped once that window closes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Audience {
     Window(WindowId),
@@ -30,7 +28,7 @@ pub trait DispatchSink: Send + Sync {
     fn dispatch(&self, audience: Audience, message: DispatchMessage);
 }
 
-/// Gets messages onto the main loop from anywhere, including off it. It names no window, so a
+/// Gets messages onto the main loop from anywhere, including off it. Names no window, so a
 /// background task can hold one for as long as it lives.
 #[derive(Clone)]
 pub struct DispatchBus {
@@ -42,10 +40,8 @@ impl DispatchBus {
         Self { sink }
     }
 
-    /// Dispatches an event that is not about any one window.
-    ///
-    /// A [`PerWindow`] event cannot go through here; it needs a [`WindowDispatch`], which only
-    /// a handler running inside that window can hand out.
+    /// Dispatches an event that is not about any one window. A [`PerWindow`] event needs a
+    /// [`WindowDispatch`] instead.
     pub fn dispatch_event<E: KeydoEvent<Scope = Global>>(&self, payload: E::Payload)
     where
         E::Payload: Send + Sync + 'static,
@@ -53,8 +49,7 @@ impl DispatchBus {
         self.sink.dispatch(Audience::Global, DispatchMessage::Event(Event::new::<E>(payload)));
     }
 
-    /// Runs an action in a named window. The window is named deliberately, and the action is
-    /// dropped if it has closed — so this is for the case where you know which window and why.
+    /// Runs an action in a named window, dropping it if that window has closed.
     pub fn dispatch_action_to(&self, window_id: WindowId, invocation: ActionInvocation) {
         self.sink.dispatch(Audience::Window(window_id), DispatchMessage::Action(invocation));
     }
@@ -63,11 +58,18 @@ impl DispatchBus {
         self.sink.dispatch(Audience::Window(window_id), DispatchMessage::ServerAction(action));
     }
 
-    /// Asks for every window to be painted again.
-    ///
-    /// For something that draws from state the main loop cannot see changing — an animation
-    /// off a timer, most of all. It is not an event: no handler runs, and the editor does not
-    /// count as busy for it.
+    fn dispatch_event_to<E: KeydoEvent>(&self, window_id: WindowId, payload: E::Payload)
+    where
+        E::Payload: Send + Sync + 'static,
+    {
+        self.sink.dispatch(
+            Audience::Window(window_id),
+            DispatchMessage::Event(Event::new::<E>(payload)),
+        );
+    }
+
+    /// Repaints every window, for something drawing from state the main loop cannot see change —
+    /// an animation off a timer. No handler runs, and the editor does not count as busy for it.
     pub fn redraw(&self) {
         self.sink.dispatch(Audience::Global, DispatchMessage::Redraw);
     }
@@ -75,9 +77,8 @@ impl DispatchBus {
 
 /// A [`DispatchBus`] that also speaks for one window.
 ///
-/// Anything sent through the window half is dropped once that window closes. Hold one only for
-/// as long as you are inside that window's handler; to keep a handle past that, keep the
-/// [`DispatchBus`] it derefs to.
+/// Anything sent through the window half is dropped once that window closes, so do not hold one
+/// past that window's handler; keep the [`DispatchBus`] from [`bus`](Self::bus) instead.
 #[derive(Clone)]
 pub struct WindowDispatch {
     window_id: WindowId,
@@ -93,7 +94,7 @@ impl WindowDispatch {
         self.window_id
     }
 
-    /// The window-independent half, which is what outlives this window.
+    /// The window-independent half, which outlives this window.
     pub fn bus(&self) -> &DispatchBus {
         &self.bus
     }
@@ -103,10 +104,7 @@ impl WindowDispatch {
     where
         E::Payload: Send + Sync + 'static,
     {
-        self.bus.sink.dispatch(
-            Audience::Window(self.window_id),
-            DispatchMessage::Event(Event::new::<E>(payload)),
-        );
+        self.bus.dispatch_event_to::<E>(self.window_id, payload);
     }
 
     pub fn dispatch_action(&self, invocation: ActionInvocation) {

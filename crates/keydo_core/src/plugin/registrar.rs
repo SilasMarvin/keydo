@@ -46,8 +46,8 @@ pub struct WindowEventBinder<'r, 's, P, E> {
 }
 
 impl<'r, 's, P: Plugin, E: KeydoEvent<Scope = PerWindow>> WindowEventBinder<'r, 's, P, E> {
-    /// Registers the handler. Same four shapes as [`EventBinder::call`], but the context is a
-    /// full [`ExecutionContext`].
+    /// Registers the handler. The same four shapes as [`EventBinder::call`], over an
+    /// [`ExecutionContext`].
     pub fn call<H, M>(self, handler: H)
     where
         H: WindowEventHandler<P, E, M> + 'static,
@@ -156,9 +156,8 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         self.register_typed_action::<A, H, M>(handler)
     }
 
-    /// Listens for an event that is not about a window, such as a buffer being opened or a
-    /// language server answering. The handler is given a [`KeydoContext`], which has no window
-    /// in it to read.
+    /// Listens for a [`Global`] event, such as a buffer being opened. The handler is given a
+    /// [`KeydoContext`], with no window in it.
     ///
     /// ```ignore
     /// registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
@@ -167,8 +166,8 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         EventBinder { registrar: self, _marker: PhantomData }
     }
 
-    /// Listens for a [`PerWindow`] event: input a window received, or a refresh for a widget
-    /// it holds. The handler is given a full [`ExecutionContext`], with that window.
+    /// Listens for a [`PerWindow`] event. The handler is given a full [`ExecutionContext`],
+    /// including the window the event belongs to.
     ///
     /// ```ignore
     /// registrar.on_window::<WindowOpened>().call(Self::on_window_opened);

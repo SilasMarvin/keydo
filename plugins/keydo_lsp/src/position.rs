@@ -1,9 +1,8 @@
 //! Between LSP positions and char offsets.
 //!
-//! LSP counts columns in UTF-16 code units by default; keydo counts characters. The
-//! conversion is therefore not `line[..col].len()` and cannot be skipped for ASCII-looking
-//! files — one emoji in a comment shifts every column after it on that line. Servers can
-//! negotiate `utf-8` via `positionEncoding`, which we do not request, so this stays UTF-16.
+//! The wire counts columns in UTF-16 code units; keydo counts characters. A server can
+//! negotiate `utf-8` through `positionEncoding`, which this client does not request, so every
+//! column crossing here needs converting — one emoji shifts the rest of its line.
 
 use ropey::RopeSlice;
 use serde::Deserialize;
@@ -22,7 +21,7 @@ pub struct Range {
     pub end: Position,
 }
 
-/// `Location`: a file and a place in it, which is how a server names everywhere it points.
+/// A file and a place in it: how a server names everywhere it points.
 #[derive(Debug, Deserialize)]
 pub struct Location {
     pub uri: String,
@@ -31,19 +30,17 @@ pub struct Location {
     pub range: Option<Range>,
 }
 
-/// A column for the open-file action, which is 1-based and counts characters.
+/// A 1-based character column for the open-file action, for a file that is not open and so
+/// has no text to convert the server's UTF-16 column against.
 ///
-/// The server's column is in UTF-16 units and this is the answer for a file that is not open,
-/// so there is no text to convert it against. They agree for ASCII, which is where results
-/// overwhelmingly land; a line with an emoji before the result puts the cursor a column or two
-/// off, on the right line. Use [`column_in`] wherever the text is in hand.
+/// The two agree for ASCII; an astral char earlier on the line lands the cursor a column or
+/// two off, on the right line. Use [`column_in`] wherever the text is in hand.
 pub fn approximate_column(position: Position) -> usize {
     position.character + 1
 }
 
 /// The same column, converted exactly against the text it names a place in. Falls back to
-/// [`approximate_column`] for a position the text does not have, which is a server that has
-/// not seen the latest edit.
+/// [`approximate_column`] for a position the text does not have.
 pub fn column_in(text: RopeSlice, position: Position) -> usize {
     match position_to_char(text, position) {
         Some(char_idx) => char_idx - text.line_to_char(position.line) + 1,
@@ -59,17 +56,15 @@ pub fn position_to_char(text: RopeSlice, pos: Position) -> Option<usize> {
         return None;
     }
     let line_start = text.line_to_char(pos.line);
-    // Measured without the line terminator: counting it would let a column past the end of a
-    // line resolve onto the next one, which is the opposite of clamping.
+    // Without the line terminator: counting it would let an over-long column resolve onto the
+    // next line rather than clamping.
     let column = pos.character.min(line_len_utf16(text, pos.line));
     Some(text.utf16_cu_to_char(text.char_to_utf16_cu(line_start) + column))
 }
 
-/// Where `char_idx` is, in the coordinates a server speaks.
-///
-/// The inverse of [`position_to_char`], and the direction every request goes: a cursor is a
-/// char offset here and a UTF-16 column on the wire. An offset past the end of the text names
-/// the very end rather than failing — a cursor cannot be anywhere else.
+/// Where `char_idx` is, in the UTF-16 coordinates a server speaks. The inverse of
+/// [`position_to_char`]. An offset past the end of the text names the very end rather than
+/// failing — a cursor cannot be anywhere else.
 pub fn char_to_position(text: RopeSlice, char_idx: usize) -> Position {
     let char_idx = char_idx.min(text.len_chars());
     let line = text.char_to_line(char_idx);
@@ -130,8 +125,6 @@ mod tests {
         assert_eq!(position_to_char(rope.slice(..), pos(0, 1)), Some(1));
     }
 
-    /// The clamp lands on the last character of the line, not on its newline and not past it.
-    /// `<=` here would pass on the answer that swallows the terminator.
     #[test]
     fn a_column_past_the_line_end_clamps_to_that_line() {
         let rope = Rope::from_str("ab\ncd\n");
@@ -142,8 +135,7 @@ mod tests {
         assert_eq!(rope.char(clamped), '\n', "and the newline is still the next char");
     }
 
-    /// A range ending at a line end must not absorb the newline: a diagnostic or a format edit
-    /// that does joins the line to the one after it.
+    /// A range that absorbs the newline joins the line to the one after it.
     #[test]
     fn a_range_ending_at_a_line_end_stops_before_the_newline() {
         let rope = Rope::from_str("ab\ncd\n");
@@ -184,7 +176,6 @@ mod tests {
         assert!(chars.start <= chars.end);
     }
 
-    /// Every request carries a cursor, so this direction is on the hot path for every feature.
     #[test]
     fn a_char_offset_becomes_the_position_it_came_from() {
         let rope = Rope::from_str("fn main() {\n    let x = 1;\n}\n");
@@ -214,8 +205,6 @@ mod tests {
         assert_eq!(position_to_char(text, position), Some(after_crab));
     }
 
-    /// The open-file action counts characters, so a line with an astral char before the
-    /// result has fewer columns than the server counted units.
     #[test]
     fn a_column_is_converted_against_the_text_it_names() {
         let rope = Rope::from_str("let 🦀_count = 1;\n");

@@ -30,6 +30,7 @@ use crate::buffer::store::BufferStore;
 use crate::config::GlobalConfig;
 use crate::context::ExecutionContextFactory;
 use crate::context::RuntimeEnv;
+use crate::dispatch::Audience;
 use crate::dispatch::DispatchMessage;
 use crate::dispatch::DispatchSink;
 use crate::dispatch::WindowDispatch;
@@ -174,9 +175,8 @@ impl KeydoEvent for WindowOpened {
     type Payload = WindowId;
 }
 
-/// A window is gone, after the fact. Not a [`PerWindow`](crate::event::PerWindow) event: there
-/// is no longer a window to deliver it to, and the point of it is to let whatever kept
-/// per-window state let go of this one's.
+/// A window is gone. Deliberately not [`PerWindow`](crate::event::PerWindow): there is no window
+/// left to deliver it to, and its whole job is to let listeners drop the state they kept for it.
 pub struct WindowClosed;
 
 impl KeydoEvent for WindowClosed {
@@ -681,7 +681,7 @@ impl Window {
         // If we remove the main widget we close the window
         if widget_id == self.main_widget_id() {
             self.dispatch_sink.dispatch(
-                crate::dispatch::Audience::Window(self.id),
+                Audience::Window(self.id),
                 DispatchMessage::ServerAction(crate::server::ServerAction::CloseWindow {
                     id: self.id,
                 }),
@@ -1348,7 +1348,7 @@ mod tests {
     struct NoopDispatchSink;
 
     impl DispatchSink for NoopDispatchSink {
-        fn dispatch(&self, _audience: crate::dispatch::Audience, _message: DispatchMessage) {}
+        fn dispatch(&self, _audience: Audience, _message: DispatchMessage) {}
     }
 
     fn make_window() -> Window {
@@ -1861,7 +1861,7 @@ mod tests {
     fn dispatch_applies_queued_ops() {
         let mut window = window_with_queueing_main();
         let env = test_env();
-        let dispatch = crate::dispatch::WindowDispatch::new(0, Arc::new(NoopDispatchSink));
+        let dispatch = WindowDispatch::new(0, Arc::new(NoopDispatchSink));
         let roots = ahash::AHashMap::default();
         let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
 
@@ -1878,7 +1878,7 @@ mod tests {
         // event half applied.
         let mut window = window_with_queueing_main();
         let env = test_env();
-        let dispatch = crate::dispatch::WindowDispatch::new(0, Arc::new(NoopDispatchSink));
+        let dispatch = WindowDispatch::new(0, Arc::new(NoopDispatchSink));
         let roots = ahash::AHashMap::default();
         let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
 

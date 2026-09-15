@@ -62,10 +62,9 @@ impl BufferStore {
         }
     }
 
-    /// Takes the buffers closed since the last call, so an event can be fired for each.
-    ///
-    /// A buffer closes when its last handle drops, which is a `Drop` deep inside a window being
-    /// torn down: there is no context there to dispatch from, so the ids wait here instead.
+    /// Takes the buffers closed since the last call, so an event can be fired for each. They
+    /// queue here because the close happens in a `Drop`, with no context in reach to dispatch
+    /// from.
     pub fn take_closed(&self) -> Vec<BufferId> {
         std::mem::take(&mut *self.closed.write())
     }
@@ -180,7 +179,6 @@ mod tests {
         assert!(store.take_closed().is_empty());
     }
 
-    /// `remove` is the forcible path, and a buffer the store no longer has cannot close again.
     #[test]
     fn removing_a_buffer_closes_it_exactly_once() {
         let store = store();

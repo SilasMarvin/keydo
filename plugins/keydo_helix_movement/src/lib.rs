@@ -321,8 +321,8 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<PasteSystemClipboardBefore>().keys("Leader P");
     layer.bind::<EditorNormal>().action::<ReplaceWithSystemClipboard>().keys("Leader R");
 
-    // Language server. `g d`, `g r`, `Leader a`, `Leader s`, `Leader S` and `Leader k` are
-    // helix's own; formatting has no helix default, so it sits under the leader with the rest.
+    // Language server. Helix's own bindings, except formatting, which has no helix default and
+    // so sits under the leader with the rest.
     layer.bind::<EditorNormal>().action::<GotoDefinition>().keys("g d");
     layer.bind::<EditorNormal>().action::<FindReferences>().keys("g r");
     layer.bind::<EditorNormal>().action::<Hover>().keys("Leader k");
@@ -467,8 +467,8 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorSelect>().action::<PasteSystemClipboardAfter>().keys("Leader p");
     layer.bind::<EditorSelect>().action::<PasteSystemClipboardBefore>().keys("Leader P");
     layer.bind::<EditorSelect>().action::<ReplaceWithSystemClipboard>().keys("Leader R");
-    // The one language server key that means something different with a selection: what the
-    // server is asked about is the selection, so this is where "extract into function" lives.
+    // The one language server key that means something different with a selection: the server
+    // is asked about the selection, so this is where "extract into function" lives.
     layer.bind::<EditorSelect>().action::<CodeActions>().keys("Leader a");
     layer.bind::<EditorSelect>().action::<InsertBefore>().keys("i");
     layer.bind::<EditorSelect>().action::<AppendAfter>().keys("a");

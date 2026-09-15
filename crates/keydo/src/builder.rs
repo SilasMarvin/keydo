@@ -81,9 +81,9 @@ impl<L> KeydoBuilder<L> {
     {
         let actions = self.actions.finish()?;
 
-        // Here rather than at startup. A binding naming an action nothing registered is a
-        // mistake in how the editor was assembled, and the assembly is right here — deferring
-        // it to `run` means a config can be built in a test, pass, and still refuse to start.
+        // Here rather than in `run`: a binding naming an unregistered action is a mistake in how
+        // the editor was assembled, and a config that defers the check can build in a test, pass,
+        // and still refuse to start.
         actions.validate_keymaps(&self.keymaps)?;
 
         let plugins = PluginRegistry::new(self.plugins, &actions).map_err(

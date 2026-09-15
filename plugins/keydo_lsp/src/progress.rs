@@ -17,8 +17,8 @@ pub enum ProgressToken {
 }
 
 /// A stream's `message` is deliberately not read: rust-analyzer's is a full path to the
-/// proc-macro shared object it is loading, which is both unbounded and useless to a reader.
-/// The title says what is happening and the percentage says how far along.
+/// proc-macro shared object it is loading, which is unbounded and useless to a reader. The
+/// title says what is happening and the percentage says how far along.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum WorkDone {
@@ -44,7 +44,7 @@ impl ProgressParams {
     /// The work-done payload, or `None` for a progress kind we do not model (partial results
     /// share the `$/progress` channel).
     pub fn work_done(&self) -> Option<WorkDone> {
-        serde_json::from_value(self.value.clone()).ok()
+        WorkDone::deserialize(&self.value).ok()
     }
 }
 
@@ -79,7 +79,6 @@ mod tests {
         assert_eq!(progress.work_done(), Some(WorkDone::Report { percentage: Some(17) }));
     }
 
-    /// Servers end a stream with and without a closing message, and both are the same end.
     #[test]
     fn an_end_reads_whether_or_not_it_carries_a_message() {
         for value in [

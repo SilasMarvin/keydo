@@ -1,7 +1,7 @@
 //! JSON-RPC 2.0 envelopes, in the subset the language server protocol uses.
 //!
-//! One wire struct covers all three message shapes, because that is how they arrive: which of
-//! the three a payload is can only be told from which fields are present.
+//! One flat shape covers all three message kinds, because that is how they arrive: which kind
+//! a payload is can only be told from which fields are present.
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -76,58 +76,51 @@ impl Message {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Deserialize)]
 struct Wire {
+    #[allow(dead_code, reason = "parsed so a message missing it is refused")]
     jsonrpc: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     id: Option<RequestId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     method: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     params: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     result: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     error: Option<ResponseError>,
 }
 
 const VERSION: &str = "2.0";
 
 impl Serialize for Message {
+    /// Writes the fields directly rather than filling in a struct, so an outgoing `didChange`
+    /// does not clone the whole document on its way to the wire.
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let wire = match self.clone() {
-            Message::Request { id, method, params } => Wire {
-                jsonrpc: VERSION.to_string(),
-                id: Some(id),
-                method: Some(method),
-                params: Some(params),
-                result: None,
-                error: None,
-            },
-            Message::Notification { method, params } => Wire {
-                jsonrpc: VERSION.to_string(),
-                id: None,
-                method: Some(method),
-                params: Some(params),
-                result: None,
-                error: None,
-            },
+        use serde::ser::SerializeMap;
+
+        let mut wire = serializer.serialize_map(None)?;
+        wire.serialize_entry("jsonrpc", VERSION)?;
+        match self {
+            Message::Request { id, method, params } => {
+                wire.serialize_entry("id", id)?;
+                wire.serialize_entry("method", method)?;
+                wire.serialize_entry("params", params)?;
+            }
+            Message::Notification { method, params } => {
+                wire.serialize_entry("method", method)?;
+                wire.serialize_entry("params", params)?;
+            }
             Message::Response { id, result } => {
-                let (result, error) = match result {
-                    Ok(value) => (Some(value), None),
-                    Err(error) => (None, Some(error)),
-                };
-                Wire {
-                    jsonrpc: VERSION.to_string(),
-                    id: Some(id),
-                    method: None,
-                    params: None,
-                    result,
-                    error,
+                wire.serialize_entry("id", id)?;
+                match result {
+                    Ok(value) => wire.serialize_entry("result", value)?,
+                    Err(error) => wire.serialize_entry("error", error)?,
                 }
             }
-        };
-        wire.serialize(serializer)
+        }
+        wire.end()
     }
 }
 

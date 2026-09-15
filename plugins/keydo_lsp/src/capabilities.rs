@@ -1,9 +1,9 @@
 //! What a server says it can do, from the `initialize` result.
 //!
-//! Every field is optional in the protocol and most may be either `true` or an options object,
-//! so "does it do this" is really "is it present and not `false`". Asking a server for
-//! something it never offered is how a client gets an error back for a feature the user thinks
-//! is broken, so the answer is kept and checked rather than assumed.
+//! Every field is optional and most may be either `true` or an options object, so "does it do
+//! this" is really "is it present and not `false`". Asking a server for something it never
+//! offered comes back as an error the user reads as the feature being broken, so the answer is
+//! kept and checked rather than assumed.
 
 use std::path::PathBuf;
 
@@ -12,10 +12,9 @@ use serde_json::Value;
 
 /// Whether the server wants to be told about document changes.
 ///
-/// `textDocumentSync` is either the kind directly or an object with a `change` field, and kind
-/// `0` is the one refusal. Every other kind — including one this client does not recognise —
-/// reads as yes: sending a document the server did not want is wasteful, but never telling it
-/// is a correctness bug. A server asking for incremental changes gets full text, which is
+/// `textDocumentSync` is either the sync kind directly or an object with a `change` field, and
+/// kind `0` is the one refusal — every other kind, including one this client does not
+/// recognise, reads as yes. A server asking for incremental changes gets full text, which is
 /// always a legal `contentChanges` entry.
 fn wants_changes(value: Option<&Value>) -> bool {
     let kind = match value {
@@ -39,23 +38,21 @@ pub struct Capabilities {
     pub code_action: bool,
     /// Fills in the edit for one chosen action, so the list can be asked for without them.
     pub code_action_resolve: bool,
-    /// Lists what is in one file.
     pub document_symbol: bool,
-    /// Searches the whole project for a symbol by name.
     pub workspace_symbol: bool,
     /// Serves `textDocument/diagnostic`, so diagnostics can be asked for rather than waited on.
     pub pull_diagnostics: bool,
     /// The namespace a server files its pulled diagnostics under, if it named one.
     ///
-    /// A server may answer on both channels at once with different things: rust-analyzer
-    /// pushes what `cargo check` found and serves its own analysis on request. This is what
-    /// keeps the two apart, so neither set clears the other.
+    /// A server may answer on both channels with different things — rust-analyzer pushes what
+    /// `cargo check` found and serves its own analysis on request — and this keeps them apart,
+    /// so neither set clears the other.
     pub diagnostic_identifier: Option<String>,
 }
 
 impl Default for Capabilities {
-    /// What to assume about a server that answered `initialize` without saying anything: it
-    /// accepts documents, and offers no features.
+    /// A server that answered `initialize` saying nothing accepts documents and offers no
+    /// features.
     fn default() -> Self {
         Self {
             wants_changes: true,
@@ -114,7 +111,7 @@ impl Capabilities {
     }
 }
 
-/// Named so a failure reads as the feature that was refused rather than a bare `false`.
+/// A feature this client asks servers for, named so a refusal can say which was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Feature {
     Hover,
@@ -184,9 +181,6 @@ mod tests {
         assert!(!capabilities.hover);
     }
 
-    /// The namespace that keeps a server's two channels apart. rust-analyzer answers with
-    /// exactly this, and without reading it its pulled analysis and its pushed `cargo check`
-    /// output would keep clearing each other.
     #[test]
     fn the_namespace_a_server_files_pulled_diagnostics_under_is_read() {
         let capabilities = Capabilities::from_initialize(&json!({
@@ -203,9 +197,7 @@ mod tests {
         assert_eq!(capabilities.diagnostic_identifier.as_deref(), Some("rust-analyzer"));
     }
 
-    /// The identifier is optional, and a server serving diagnostics without one still serves
-    /// them. Its pulled set is then the same namespace as its pushed set, which is what the
-    /// protocol says an absent identifier means.
+    /// An absent identifier means the pulled set shares the namespace of the pushed set.
     #[test]
     fn a_server_that_names_no_namespace_still_serves_diagnostics() {
         let capabilities = Capabilities::from_initialize(&json!({
@@ -216,7 +208,6 @@ mod tests {
         assert_eq!(capabilities.diagnostic_identifier, None);
     }
 
-    /// Most capabilities are `true` or an options object, and both mean yes.
     #[test]
     fn a_capability_counts_as_offered_whether_it_is_true_or_an_options_object() {
         let capabilities = Capabilities::from_initialize(&json!({
@@ -230,8 +221,6 @@ mod tests {
         assert!(capabilities.rename);
     }
 
-    /// A server that offers code actions may or may not fill their edits in on request, and
-    /// sending `codeAction/resolve` to one that does not is a round trip to an error.
     #[test]
     fn whether_a_server_resolves_code_actions_is_read_from_the_options_object() {
         let resolves = Capabilities::from_initialize(&json!({
@@ -258,8 +247,6 @@ mod tests {
         assert!(!capabilities.definition);
     }
 
-    /// The kind arrives either bare or inside an options object, and not telling a server
-    /// about a change is a correctness bug — so anything but an outright `0` reads as yes.
     #[test]
     fn every_sync_kind_but_a_refusal_means_the_server_is_told_about_changes() {
         for capabilities in [json!(1), json!(2), json!(99), json!({ "change": 1, "save": true })] {

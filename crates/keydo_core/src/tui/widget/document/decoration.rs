@@ -321,12 +321,11 @@ pub fn draw_virtual_lines(renderer: &mut TextRenderer, lowered: &LoweredDecorati
 }
 
 /// Flattens (possibly overlapping) range highlights into disjoint segments by sweeping the
-/// endpoints. Within a segment the covering styles *patch* low→high priority, so a low
-/// priority underline and a high priority bg both survive — the same rule line highlights use.
-/// Equal priorities are settled by the order they reached the sink, the later one on top.
-fn flatten_ranges(highlights: Vec<RangeHighlight>) -> Vec<(Range<usize>, Style)> {
-    let highlights: Vec<RangeHighlight> =
-        highlights.into_iter().filter(|h| h.range.start < h.range.end).collect();
+/// endpoints. Within a segment the covering styles patch low→high priority — as line highlights
+/// do — so a low priority underline and a high priority bg both survive. Equal priorities are
+/// settled by the order they reached the sink, the later one on top.
+fn flatten_ranges(mut highlights: Vec<RangeHighlight>) -> Vec<(Range<usize>, Style)> {
+    highlights.retain(|h| !h.range.is_empty());
     if highlights.is_empty() {
         return Vec::new();
     }
@@ -361,8 +360,8 @@ fn flatten_ranges(highlights: Vec<RangeHighlight>) -> Vec<(Range<usize>, Style)>
             let (_, delta, idx) = events[i];
             if delta > 0 {
                 active.push(idx);
-            } else if let Some(at) = active.iter().position(|&a| a == idx) {
-                active.remove(at);
+            } else {
+                active.retain(|&a| a != idx);
             }
             i += 1;
         }
@@ -546,8 +545,8 @@ mod tests {
         assert_eq!(styles[2].expect("past the error").bg, None, "bg ends with its range");
     }
 
-    /// Equal priorities are a tie the sink breaks: the highlight emitted later patches over the
-    /// one emitted earlier, whatever has opened and closed around them in between.
+    /// A tie on priority goes to whichever reached the sink later, however many ranges have
+    /// opened and closed around the two in between.
     #[test]
     fn equal_priority_ranges_resolve_in_sink_order() {
         let rope = Rope::from_str("abcdef");

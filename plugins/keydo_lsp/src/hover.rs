@@ -2,9 +2,7 @@
 //!
 //! The answer is markdown or plain text of unbounded length from a source that is not us, so
 //! it is trimmed to something a floating panel can hold before it goes anywhere near the
-//! screen. A hover is also the clearest case of an answer that must be discarded rather than
-//! shown late: it is about where the cursor was, and by the time it lands the cursor may have
-//! moved.
+//! screen. It describes where the cursor was, so it is dropped rather than shown late.
 
 use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
@@ -16,6 +14,7 @@ use keydo_core::plugin::deps::clap;
 use keydo_core::register_action;
 use keydo_core::window::WindowId;
 use serde::Deserialize;
+use serde::Serialize;
 use serde_json::Value;
 
 /// How many lines of a server's prose to keep. Documentation for a well-commented function is
@@ -57,15 +56,13 @@ pub(crate) fn contents_of(result: &Value) -> Option<String> {
         Value::String(text) => text.clone(),
         Value::Object(_) => {
             // Either MarkupContent or the deprecated `{ language, value }`; both have `value`.
-            serde_json::from_value::<Markup>(contents.clone()).ok()?.value
+            Markup::deserialize(contents).ok()?.value
         }
         Value::Array(items) => items
             .iter()
             .filter_map(|item| match item {
                 Value::String(text) => Some(text.clone()),
-                Value::Object(_) => {
-                    serde_json::from_value::<Markup>(item.clone()).ok().map(|m| m.value)
-                }
+                Value::Object(_) => Markup::deserialize(item).ok().map(|markup| markup.value),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -78,9 +75,9 @@ pub(crate) fn contents_of(result: &Value) -> Option<String> {
 
 /// Cuts server-controlled prose down to something a panel can show.
 ///
-/// Read as a stream and stopped one line past the limit, because the text is a server's and
-/// its length is nothing this client bounds: a million blank lines must cost a million
-/// comparisons and thirteen allocations, not a million of each.
+/// Read as a stream and stopped one line past the limit: the text is a server's and nothing
+/// bounds it, so a million blank lines must cost a million comparisons and thirteen
+/// allocations, not a million of each.
 fn trim(text: &str) -> String {
     let mut kept: Vec<String> = Vec::new();
     let mut blanks = 0;
@@ -89,8 +86,8 @@ fn trim(text: &str) -> String {
     // that is not rendering markdown.
     for line in text.lines().filter(|line| !line.trim_start().starts_with("```")) {
         if line.trim().is_empty() {
-            // Held back rather than kept: a blank run before the first line or after the last
-            // is padding, and only one in the middle is a paragraph break.
+            // Held back rather than kept: a blank run is padding before the first line or
+            // after the last, and a paragraph break only in between.
             blanks += usize::from(!kept.is_empty());
             continue;
         }
@@ -117,100 +114,6 @@ fn cut(line: &str) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn markup_content_is_read() {
-        let result = json!({ "contents": { "kind": "markdown", "value": "fn compute(n: i32)" } });
-
-        assert_eq!(contents_of(&result).as_deref(), Some("fn compute(n: i32)"));
-    }
-
-    #[test]
-    fn a_bare_string_is_read() {
-        assert_eq!(contents_of(&json!({ "contents": "i32" })).as_deref(), Some("i32"));
-    }
-
-    /// The deprecated shapes are still what some servers send.
-    #[test]
-    fn an_array_of_marked_strings_is_joined() {
-        let result = json!({ "contents": [
-            { "language": "rust", "value": "fn compute(n: i32) -> i32" },
-            "Doubles its argument.",
-        ]});
-
-        assert_eq!(
-            contents_of(&result).as_deref(),
-            Some("fn compute(n: i32) -> i32\nDoubles its argument.")
-        );
-    }
-
-    #[test]
-    fn a_server_with_nothing_to_say_produces_nothing() {
-        assert_eq!(contents_of(&Value::Null), None);
-        assert_eq!(contents_of(&json!({ "contents": "" })), None);
-        assert_eq!(contents_of(&json!({ "contents": "   \n  \n" })), None);
-    }
-
-    /// Code fences are markdown we are not rendering, so they are noise rather than structure.
-    #[test]
-    fn code_fences_are_dropped() {
-        let result = json!({ "contents": "```rust\nfn compute(n: i32)\n```\nDoubles it." });
-
-        assert_eq!(contents_of(&result).as_deref(), Some("fn compute(n: i32)\nDoubles it."));
-    }
-
-    /// The text is a server's, not ours, and a panel taller than the screen shows nothing.
-    #[test]
-    fn a_very_long_answer_is_cut_and_says_so() {
-        let long = (0..100).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
-
-        let shown = contents_of(&json!({ "contents": long })).expect("some text");
-
-        let lines: Vec<&str> = shown.lines().collect();
-        assert_eq!(lines.len(), MAX_LINES + 1);
-        assert_eq!(*lines.last().expect("a last line"), "…");
-    }
-
-    #[test]
-    fn a_single_enormous_line_is_cut_too() {
-        let wide = "x".repeat(10_000);
-
-        let shown = contents_of(&json!({ "contents": wide })).expect("some text");
-
-        assert_eq!(shown.chars().count(), MAX_LINE);
-        assert!(shown.ends_with('…'));
-    }
-
-    /// Blank lines are the cheapest thing a server can send a lot of, and the body has no
-    /// bound. Reading the whole of one to keep twelve lines of it hangs the editor.
-    #[test]
-    fn a_pathological_run_of_blank_lines_costs_nothing() {
-        let padded = format!("{}fn compute(n: i32)", "\n".repeat(100_000));
-
-        assert_eq!(
-            contents_of(&json!({ "contents": padded })).as_deref(),
-            Some("fn compute(n: i32)")
-        );
-    }
-
-    /// The ellipsis says text was left out, so blank padding at the end must not earn one.
-    #[test]
-    fn trailing_blank_lines_are_not_text_left_out() {
-        let lines = (0..MAX_LINES).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
-        let padded = format!("{lines}{}", "\n".repeat(20));
-
-        let shown = contents_of(&json!({ "contents": padded })).expect("some text");
-
-        assert_eq!(shown.lines().count(), MAX_LINES);
-        assert!(!shown.ends_with('…'));
-    }
-}
-
 /// Actions: one to ask, one to show what came back in the window that asked.
 pub struct Hover;
 
@@ -229,7 +132,7 @@ register_action!(Hover, crate::LspPlugin::hover);
 /// Internal: dispatched to the window that asked, once an answer is in hand.
 pub(crate) struct ShowHover;
 
-#[derive(Debug, Clone, clap::Parser, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, clap::Parser, Serialize, Deserialize)]
 pub(crate) struct ShowHoverArgs {
     /// The char offset the question was about. The panel only opens if the cursor is still
     /// there.
@@ -249,12 +152,10 @@ impl KeydoAction for ShowHover {
 
 register_action!(ShowHover, crate::LspPlugin::show_hover);
 
-/// The panel the answer is shown in.
-///
-/// A floating widget per window, empty until an answer lands and empty again on the next
-/// keypress — a hover describes where the cursor is, so it stops being true as soon as the
-/// cursor moves.
+/// The panel the answer is shown in: a floating widget per window, empty until an answer lands.
 pub(crate) mod panel {
+    use std::any::Any;
+
     use keydo_core::plugin::deps::ratatui::buffer::Buffer;
     use keydo_core::plugin::deps::ratatui::layout::Rect;
     use keydo_core::plugin::deps::ratatui::widgets::Block;
@@ -291,7 +192,8 @@ pub(crate) mod panel {
             self.asked_at = Some(asked_at);
         }
 
-        /// Drops the answer, for good: it described one position, and the cursor has left it.
+        /// Drops the answer for good, position and all: the buffer may change before the
+        /// cursor comes back, and the answer would then describe text that is not there.
         fn dismiss(&mut self) {
             self.contents = None;
             self.asked_at = None;
@@ -361,19 +263,17 @@ pub(crate) mod panel {
                 .render(inner, buf);
         }
 
-        fn as_any(&self) -> &dyn std::any::Any {
+        fn as_any(&self) -> &dyn Any {
             self
         }
 
-        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        fn as_any_mut(&mut self) -> &mut dyn Any {
             self
         }
     }
 
-    /// Whether an answer asked about `asked_at` still describes where the cursor is.
-    ///
-    /// A window showing no document has no cursor, and an answer about nowhere describes
-    /// nothing: neither is the position this was asked about.
+    /// Whether an answer asked about `asked_at` still describes where the cursor is. A window
+    /// showing no document has no cursor, which is not that position either.
     fn still_describes(asked_at: Option<usize>, cursor: Option<usize>) -> bool {
         asked_at.is_some() && asked_at == cursor
     }
@@ -420,7 +320,6 @@ pub(crate) mod panel {
             assert_eq!(area.height, 3, "one line, plus the border");
         }
 
-        /// A hover describes one position, and the cursor moving off it is what ends it.
         #[test]
         fn an_answer_stands_only_where_it_was_asked() {
             assert!(still_describes(Some(42), Some(42)));
@@ -429,9 +328,6 @@ pub(crate) mod panel {
             assert!(!still_describes(None, None), "nothing was asked");
         }
 
-        /// Dismissal forgets the position too, so a cursor that wanders off and comes back
-        /// finds nothing waiting: the buffer may have changed in between, and the answer
-        /// would be describing text that is no longer there.
         #[test]
         fn a_dismissed_panel_keeps_nothing_to_come_back_to() {
             let mut panel = HoverPanel::new();
@@ -453,5 +349,97 @@ pub(crate) mod panel {
 
             assert!(area.y + area.height <= cramped.height - BOTTOM_MARGIN);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn markup_content_is_read() {
+        let result = json!({ "contents": { "kind": "markdown", "value": "fn compute(n: i32)" } });
+
+        assert_eq!(contents_of(&result).as_deref(), Some("fn compute(n: i32)"));
+    }
+
+    #[test]
+    fn a_bare_string_is_read() {
+        assert_eq!(contents_of(&json!({ "contents": "i32" })).as_deref(), Some("i32"));
+    }
+
+    /// The deprecated shapes are still what some servers send.
+    #[test]
+    fn an_array_of_marked_strings_is_joined() {
+        let result = json!({ "contents": [
+            { "language": "rust", "value": "fn compute(n: i32) -> i32" },
+            "Doubles its argument.",
+        ]});
+
+        assert_eq!(
+            contents_of(&result).as_deref(),
+            Some("fn compute(n: i32) -> i32\nDoubles its argument.")
+        );
+    }
+
+    #[test]
+    fn a_server_with_nothing_to_say_produces_nothing() {
+        assert_eq!(contents_of(&Value::Null), None);
+        assert_eq!(contents_of(&json!({ "contents": "" })), None);
+        assert_eq!(contents_of(&json!({ "contents": "   \n  \n" })), None);
+    }
+
+    #[test]
+    fn code_fences_are_dropped() {
+        let result = json!({ "contents": "```rust\nfn compute(n: i32)\n```\nDoubles it." });
+
+        assert_eq!(contents_of(&result).as_deref(), Some("fn compute(n: i32)\nDoubles it."));
+    }
+
+    #[test]
+    fn a_very_long_answer_is_cut_and_says_so() {
+        let long = (0..100).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+
+        let shown = contents_of(&json!({ "contents": long })).expect("some text");
+
+        let lines: Vec<&str> = shown.lines().collect();
+        assert_eq!(lines.len(), MAX_LINES + 1);
+        assert_eq!(*lines.last().expect("a last line"), "…");
+    }
+
+    #[test]
+    fn a_single_enormous_line_is_cut_too() {
+        let wide = "x".repeat(10_000);
+
+        let shown = contents_of(&json!({ "contents": wide })).expect("some text");
+
+        assert_eq!(shown.chars().count(), MAX_LINE);
+        assert!(shown.ends_with('…'));
+    }
+
+    /// Blank lines are the cheapest thing a server can send a lot of, and reading the whole of
+    /// one to keep twelve lines hangs the editor.
+    #[test]
+    fn a_pathological_run_of_blank_lines_costs_nothing() {
+        let padded = format!("{}fn compute(n: i32)", "\n".repeat(100_000));
+
+        assert_eq!(
+            contents_of(&json!({ "contents": padded })).as_deref(),
+            Some("fn compute(n: i32)")
+        );
+    }
+
+    /// The ellipsis says text was left out, so blank padding at the end must not earn one.
+    #[test]
+    fn trailing_blank_lines_are_not_text_left_out() {
+        let lines = (0..MAX_LINES).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+        let padded = format!("{lines}{}", "\n".repeat(20));
+
+        let shown = contents_of(&json!({ "contents": padded })).expect("some text");
+
+        assert_eq!(shown.lines().count(), MAX_LINES);
+        assert!(!shown.ends_with('…'));
     }
 }

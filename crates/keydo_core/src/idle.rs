@@ -1,8 +1,7 @@
-//! The editor going quiet: [`EditorIdle`] fires once each time nothing has happened for a
-//! moment, and not again until something does and the editor goes quiet afresh.
-
 use crate::event::KeydoEvent;
 
+/// Fires once each time the editor has been quiet for a moment, and not again until something
+/// happens and it goes quiet afresh.
 pub struct EditorIdle;
 
 impl KeydoEvent for EditorIdle {

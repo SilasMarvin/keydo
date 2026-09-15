@@ -1,18 +1,11 @@
 //! A list of places a symbol is, offered as a picker.
 //!
-//! Find references is why this exists and goto definition shares it: a trait method or a macro
-//! has more than one definition, and `Location[]` is the same answer either way. What differs
-//! is when a list is worth showing. References always is — there is no first answer worth
-//! jumping to blind — while a definition usually has exactly one, and a picker for one row is
-//! a key press asking for another.
+//! Goto definition shares this: a trait method or a macro has more than one definition, and
+//! `Location[]` is the same answer either way. What differs is when a list is worth showing —
+//! references always, a definition only once it turns out to be several.
 //!
-//! The picker runs in its own floating window, which is a different window from the one that
-//! asked: the results are parked on the plugin between the two, and the window that asked
-//! rides along so the jump lands back where it started.
-//!
-//! A server answers with positions and nothing else — a `Location` is a URI and a range — so
-//! what is at each of them is the picker's file preview, which reads the selected file and
-//! only that one.
+//! A `Location` is a URI and a range and nothing more, so what is at each of them comes from
+//! the picker's file preview, which reads the selected file and only that one.
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -25,6 +18,7 @@ use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::ExecutionContext;
+use keydo_core::event::Global;
 use keydo_core::event::KeydoEvent;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::register_action;
@@ -47,7 +41,7 @@ use crate::picker::Located;
 pub(crate) struct ReferencesResolved;
 
 impl KeydoEvent for ReferencesResolved {
-    type Scope = keydo_core::event::Global;
+    type Scope = Global;
     type Payload = ResolvedReferences;
 }
 
@@ -72,7 +66,7 @@ pub(crate) struct Reference {
 }
 
 impl Reference {
-    /// `path:line:column`, the way a reference has always been written down.
+    /// `path:line:column`.
     fn location(&self) -> String {
         format!("{}:{}:{}", self.rel, self.line, self.column)
     }
@@ -135,8 +129,8 @@ pub(crate) fn mount(ctx: &mut dyn ExecutionContext, title: &str, targets: Vec<Ta
     let config = PickerConfig {
         title: format!("{title} ({})", references.len()),
         placeholder: "Filter…".into(),
-        // Truncated from the start, so a path too long to fit loses its root rather than the
-        // file and line that say which reference this is.
+        // Truncated from the start, so an over-long path loses its root rather than the file
+        // and line that say which reference this is.
         columns: vec![ColumnSpec::new("Location", Constraint::Percentage(100)).truncate_start()],
         preview: Some(Box::new(picker::file_preview::<Reference>(&*ctx))),
         debounce_ms: 0,
@@ -154,10 +148,8 @@ pub(crate) fn mount(ctx: &mut dyn ExecutionContext, title: &str, targets: Vec<Ta
 }
 
 /// Gathers references by file, keeping files in the order the server first mentioned them and
-/// ordering within a file by position.
-///
-/// A symbol's uses are read file by file, so a list that jumps between files and back is
-/// harder to walk than the same list grouped — whatever order the server happened to answer in.
+/// ordering within a file by position: a symbol's uses are read file by file, whatever order
+/// the server answered in.
 fn ordered(mut targets: Vec<Target>) -> Vec<Target> {
     let mut first_mention: HashMap<PathBuf, usize> = HashMap::new();
     for target in &targets {
@@ -169,7 +161,7 @@ fn ordered(mut targets: Vec<Target>) -> Vec<Target> {
 }
 
 /// `path` as the user would name it: relative to the workspace when it is inside it, whole
-/// when it is not, since a reference into a dependency has no relative name worth showing.
+/// when it is not.
 fn relative(root: &Path, path: &Path) -> String {
     path.strip_prefix(root).unwrap_or(path).display().to_string()
 }
@@ -303,7 +295,6 @@ mod tests {
         assert_eq!(reference.filter_text(), "src/a.rs:12:5", "filtering reaches the file and line");
     }
 
-    /// A symbol's uses are read file by file, whatever order the server answered in.
     #[test]
     fn references_in_the_same_file_are_gathered_together() {
         let targets =

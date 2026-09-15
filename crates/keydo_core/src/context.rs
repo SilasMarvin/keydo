@@ -32,11 +32,10 @@ use crate::window::WindowOp;
 use crate::window::WindowView;
 use crate::workspace::WorkspaceSnapshot;
 
-/// Everything the editor holds that is true regardless of where anyone is looking.
+/// The runtime surface that belongs to no window: buffers, config, the runtime, the workspace.
 ///
-/// Buffers, config, the runtime, the workspace: none of it belongs to a window, and all of it
-/// is reachable without one. Handlers for events that are not about a window get this and only
-/// this, so there is no window for them to read by accident.
+/// Handlers for [`Global`](crate::event::Global) events get this alone, so there is no window in
+/// reach for them to read the wrong one.
 pub trait KeydoContext {
     fn buffers(&self) -> &Arc<BufferStore>;
     fn config(&self) -> &Arc<GlobalConfig>;
@@ -45,17 +44,18 @@ pub trait KeydoContext {
     fn server(&self) -> &ServerSnapshot;
     fn workspace(&self) -> &WorkspaceSnapshot<'_>;
     fn globals(&self) -> &GlobalExtensions;
-    /// Gets events onto the main loop. Safe to keep: there is no window in it to go stale.
+    /// Gets events onto the main loop. Safe to keep: it names no window to go stale.
     fn dispatch(&self) -> &DispatchBus;
     // TODO: Change to actions
     fn action_registry(&self) -> &ActionRegistry;
 }
 
-/// A [`KeydoContext`] running inside a window, which actions and window events get.
+/// A [`KeydoContext`] running inside a window, which actions and
+/// [`PerWindow`](crate::event::PerWindow) events get.
 pub trait ExecutionContext: KeydoContext {
     fn window(&mut self) -> WindowContext<'_>;
-    /// Speaks for this window. Anything sent through it is dropped once the window closes, so
-    /// do not store it past the handler — keep [`KeydoContext::dispatch`] instead.
+    /// Speaks for this window. Anything sent through it is dropped once the window closes, so do
+    /// not store it past the handler — keep [`KeydoContext::dispatch`] instead.
     fn window_dispatch(&self) -> &WindowDispatch;
 }
 
@@ -230,11 +230,8 @@ impl ExecutionContext for ExecutionContextInner<'_> {
     }
 }
 
-/// The context for an event that is not about any window.
-///
-/// There is no window field, which is the whole point: a handler here cannot read one, so it
-/// cannot read the wrong one. `workspace` is rooted at the editor's working directory rather
-/// than at whatever buffer some window happens to be showing.
+/// The context for an event that is not about any window. Its workspace snapshot is rooted at
+/// the editor's working directory rather than at whatever buffer a window happens to be showing.
 pub struct GlobalContextInner<'a> {
     env: &'a RuntimeEnv,
     dispatch: &'a DispatchBus,

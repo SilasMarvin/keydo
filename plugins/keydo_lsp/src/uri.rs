@@ -1,15 +1,14 @@
 //! `file://` URIs, the only form the protocol uses to name a document.
 
+use std::path::Path;
 use std::path::PathBuf;
 
-/// The URI for a path. The protocol wants RFC 3986, so anything outside the unreserved set
-/// is percent-encoded.
+/// The URI for a path. RFC 3986: anything outside the unreserved set is percent-encoded.
 ///
-/// The path always begins with a `/` after the empty authority. A Windows path starts with a
-/// drive letter instead, and without the separator `C:/src/a.rs` would encode to
-/// `file://C%3A/src/a.rs`, where everything before the next `/` parses as the *authority*
-/// rather than as the path.
-pub fn from_path(path: &std::path::Path) -> String {
+/// The path always begins with a `/` after the empty authority. Without it a Windows
+/// `C:/src/a.rs` would encode to `file://C%3A/src/a.rs`, where everything before the next `/`
+/// parses as the *authority* rather than as the path.
+pub fn from_path(path: &Path) -> String {
     let text = path.to_string_lossy();
     let mut uri = String::from("file://");
     if !text.starts_with('/') {
@@ -19,8 +18,7 @@ pub fn from_path(path: &std::path::Path) -> String {
         match byte {
             b'/' | b'-' | b'.' | b'_' | b'~' => uri.push(*byte as char),
             // A drive letter's colon is left alone: servers echo `file:///C:/...` back, and a
-            // percent-encoded one would not match what they send. Only the second byte of the
-            // whole path can be one.
+            // percent-encoded one would not match. Only the path's second byte can be one.
             b':' if index == 1 && starts_with_drive(&text) => uri.push(':'),
             b'\\' => uri.push('/'),
             b if b.is_ascii_alphanumeric() => uri.push(*b as char),
@@ -30,12 +28,11 @@ pub fn from_path(path: &std::path::Path) -> String {
     uri
 }
 
-/// Whether `text` begins with a `C:` drive letter.
 fn starts_with_drive(text: &str) -> bool {
     let mut chars = text.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphabetic())
         && chars.next() == Some(':')
-        && matches!(chars.next(), Some('/') | Some('\\') | None)
+        && matches!(chars.next(), Some('/' | '\\') | None)
 }
 
 /// The path a `file://` URI names, or `None` for any other scheme — a server can report
@@ -69,8 +66,6 @@ pub fn to_path(uri: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
 
     #[test]
@@ -101,31 +96,29 @@ mod tests {
         assert_eq!(to_path("jdt://contents/rt.jar"), None);
     }
 
-    /// Without the separator the drive letter parses as the URI's authority, not its path.
     #[test]
     fn a_windows_path_keeps_its_drive_letter_in_the_path() {
-        let uri = from_path(std::path::Path::new(r"C:\src\a.rs"));
+        let uri = from_path(Path::new(r"C:\src\a.rs"));
 
         assert_eq!(uri, "file:///C:/src/a.rs");
         assert!(uri.starts_with("file:///"), "three slashes: the authority is empty");
     }
 
-    /// A colon anywhere else is not a drive letter and still has to be encoded.
     #[test]
     fn a_colon_in_a_file_name_is_still_encoded() {
-        let uri = from_path(std::path::Path::new("/tmp/od:d/a.rs"));
+        let uri = from_path(Path::new("/tmp/od:d/a.rs"));
 
         assert_eq!(uri, "file:///tmp/od%3Ad/a.rs");
     }
 
     #[test]
     fn a_windows_path_survives_the_round_trip() {
-        let uri = from_path(std::path::Path::new(r"C:\src\a.rs"));
+        let uri = from_path(Path::new(r"C:\src\a.rs"));
 
         assert_eq!(to_path(&uri), Some(PathBuf::from("C:/src/a.rs")));
     }
 
-    /// A posix path that merely looks drive-like keeps its leading slash.
+    /// `/c/a.rs` looks drive-like and is not: its leading slash stays.
     #[test]
     fn a_posix_path_keeps_its_root() {
         assert_eq!(to_path("file:///tmp/a.rs"), Some(PathBuf::from("/tmp/a.rs")));

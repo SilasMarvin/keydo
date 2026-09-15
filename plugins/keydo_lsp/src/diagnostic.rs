@@ -1,10 +1,10 @@
 //! Diagnostics: the wire shapes, the mark namespace they live in, the events that carry them
 //! from a server task to the main loop, and everything the client holds between them.
 //!
-//! Servers say what is wrong with a file two ways — pushing when they feel like it, and
-//! answering when asked — and both end up in the same marks. [`Tracker`] is what the hub holds:
-//! the last thing each stream said, what each server compared against, and which buffers are
-//! waiting to be asked at the next quiet moment.
+//! Servers both push diagnostics and answer `textDocument/diagnostic` when asked; both end up
+//! in the same marks. [`Tracker`] is what the hub holds: the last thing each stream said, what
+//! each server compared against, and which buffers are waiting to be asked at the next quiet
+//! moment.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -55,10 +55,8 @@ impl Severity {
     /// The colour to draw this severity in where a foreground is what is wanted — a gutter
     /// sign, a message line.
     ///
-    /// Themes style `diagnostic.*` for inline use, which means a curl under the text and no
-    /// foreground at all, so the underline's colour stands in when that is all one said. A
-    /// theme that defines the key at all falls back to the severity's own colour, without
-    /// which an error and a hint draw identically.
+    /// Themes style `diagnostic.*` for inline use: a curl under the text, often with no
+    /// foreground at all, so the underline's colour stands in before the severity's own.
     pub fn color(self, theme: &Theme) -> Color {
         theme
             .try_get(self.theme_key())
@@ -72,9 +70,6 @@ impl Severity {
     }
 }
 
-/// Back to the wire, so a diagnostic can be handed to a server as the context for a code
-/// action: the protocol asks for the diagnostics the client already has, in the shape it sent
-/// them.
 impl From<Severity> for u8 {
     fn from(severity: Severity) -> Self {
         match severity {
@@ -102,10 +97,9 @@ impl TryFrom<u8> for Severity {
 
 /// One diagnostic as it arrives, positions still in LSP coordinates.
 ///
-/// Serializable as well as deserializable because a code action request carries the
-/// diagnostics the client already holds, and the server expects them back as it sent them.
-/// The absent fields are left out rather than sent as null: they are optional on the wire,
-/// and a null is a different thing from a key that is not there.
+/// Serializable too: a code action request carries back the diagnostics the client already
+/// holds, and the server expects them in the shape it sent. Absent optional fields are left out
+/// rather than sent as null, which on the wire is a different thing.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WireDiagnostic {
@@ -125,24 +119,22 @@ pub struct WireDiagnostic {
 #[serde(rename_all = "camelCase")]
 pub struct PublishDiagnosticsParams {
     pub uri: String,
-    /// Read one at a time. A whole-collection deserialize means one item the client cannot
-    /// read — an unknown severity, a `code` in a shape serde does not expect — discards every
-    /// other diagnostic in the file, and the user sees a clean file that is not clean.
+    /// Read one at a time: one item the client cannot read — an unknown severity, a `code` in
+    /// a shape serde does not expect — must not discard every other diagnostic in the file and
+    /// leave the user looking at a clean file that is not clean.
     #[serde(deserialize_with = "each_readable")]
     pub diagnostics: Vec<WireDiagnostic>,
     /// The document version these were computed against, when the server echoes it back.
-    /// Optional in the protocol and not sent by every server, so its absence means "no idea",
-    /// not "current".
+    /// Optional in the protocol, so its absence means "no idea", not "current".
     #[serde(default)]
     pub version: Option<i64>,
 }
 
 /// Which stream a set of diagnostics arrived on: a server, and the channel it used.
 ///
-/// A server can answer on both channels at once, with different things. rust-analyzer pushes
-/// what `cargo check` found — rustc's own wording, borrows, clippy — and serves its own
-/// analysis of the unsaved buffer when asked. Each set is complete for its channel and says
-/// nothing about the other, so replacing one must not touch the other.
+/// One server answers on both channels with different things — rust-analyzer pushes what
+/// `cargo check` found and serves its own analysis of the unsaved buffer when asked. Each set
+/// is complete only for its own channel, so replacing one must not touch the other.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Provider {
     pub server: String,
@@ -151,7 +143,7 @@ pub struct Provider {
 
 /// The two ways diagnostics arrive from one server.
 ///
-/// The channel is what keeps them apart, rather than the `identifier` a server declares for
+/// The channel keeps them apart rather than the `identifier` a server declares for
 /// `textDocument/diagnostic`: that is optional, and a server serving diagnostics without one
 /// would otherwise be indistinguishable from itself pushing.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -188,8 +180,8 @@ pub struct Diagnostic {
 
 impl Diagnostic {
     pub fn from_wire(wire: WireDiagnostic, provider: &Provider) -> Self {
-        let code = wire.code.as_ref().map(|code| match code {
-            Value::String(text) => text.clone(),
+        let code = wire.code.map(|code| match code {
+            Value::String(text) => text,
             other => other.to_string(),
         });
         let origin = match (wire.source, code) {
@@ -206,7 +198,8 @@ impl Diagnostic {
         }
     }
 
-    /// One line: what to show when there is room for a single row.
+    /// The first line of the message with the origin appended, for where there is room for one
+    /// row.
     pub fn label(&self) -> String {
         let message = self.message.lines().next().unwrap_or_default();
         match &self.origin {
@@ -225,12 +218,10 @@ impl MarkNamespace for Diagnostics {
 
     fn defaults() -> MarkOptions {
         MarkOptions {
-            // A diagnostic describes text. Delete all of it and the diagnostic no longer has
-            // anything to point at, so hide it rather than let it collapse to a point and
-            // re-widen onto whatever is adjacent. Undo brings both the text and it back.
+            // Delete a diagnostic's text and it has nothing left to point at: hide it rather
+            // than let it collapse to a point and re-widen onto whatever is now adjacent. Undo
+            // brings the text and the diagnostic back together.
             invalidate: true,
-            // The rest of the defaults suit a diagnostic as they are: typing at either edge
-            // does not widen the mark, and text typed inside it stays covered.
             ..MarkOptions::default()
         }
     }
@@ -253,7 +244,7 @@ impl KeydoEvent for DiagnosticsPublished {
     type Payload = PublishedDiagnostics;
 }
 
-/// Keeps the diagnostics that can be read and drops the ones that cannot, one by one.
+/// Drops the items that cannot be read rather than failing the whole list.
 fn each_readable<'de, D>(deserializer: D) -> Result<Vec<WireDiagnostic>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -301,12 +292,11 @@ pub struct ReportedDiagnostics {
     /// The pull channel, which is a different set from what the same server pushes.
     pub provider: Provider,
     pub path: PathBuf,
-    /// The buffer this was asked about. A pull is a question about one buffer's text, so the
-    /// answer belongs to that buffer and not to every buffer that happens to share its path —
-    /// two views of one file do not have to hold the same text.
+    /// The buffer this was asked about: a pull is a question about one buffer's text, and two
+    /// views of one path do not have to hold the same text.
     pub buffer_id: BufferId,
-    /// The version that buffer was at when the question went out. A report carries none of its
-    /// own, so this is what tells an answer computed against text the buffer has left behind.
+    /// The mutation epoch that buffer was at when the question went out. A report carries no
+    /// version of its own, so this is the only thing a stale answer can be caught by.
     pub asked_at: i64,
     pub report: Report,
 }
@@ -314,8 +304,8 @@ pub struct ReportedDiagnostics {
 /// A `DocumentDiagnosticReport`, the answer to `textDocument/diagnostic`.
 ///
 /// Two shapes: `full`, which carries the diagnostics, and `unchanged`, which says "the same as
-/// last time you asked" and carries none. The result id identifies what the server compared
-/// against, and is handed back on the next request so it can answer `unchanged` again.
+/// last time you asked". The result id names what the server compared against, and is handed
+/// back on the next request so it can answer `unchanged` again.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Report {
     Full { result_id: Option<String>, diagnostics: Vec<WireDiagnostic> },
@@ -349,12 +339,10 @@ impl Report {
 /// showing it.
 #[derive(Default)]
 pub struct Tracker {
-    /// The last thing each stream said about a file, by path then provider. A server publishes
-    /// once per change, not once per reader, so a buffer that opens a file the server has
-    /// already diagnosed would otherwise sit undecorated until the next edit.
-    ///
-    /// Keyed by provider rather than by server name because one server answers on two channels
-    /// with different things, and each channel's set is complete only for itself.
+    /// The last thing each stream said about a file. A server publishes once per change, not
+    /// once per reader, so without this a buffer that opens an already-diagnosed file sits
+    /// undecorated until the next edit. Keyed by provider, not by server name: one server's two
+    /// channels are two sets, each complete only for itself.
     published: HashMap<PathBuf, HashMap<Provider, Vec<WireDiagnostic>>>,
     /// Buffers edited since the last quiet moment, waiting to be asked about. Only servers that
     /// serve `textDocument/diagnostic` use this; the rest push without being asked.
@@ -365,18 +353,20 @@ pub struct Tracker {
 }
 
 impl Tracker {
-    /// What every stream last said about `path`, so a buffer that opens it starts out
-    /// decorated: nothing on the wire would prompt another publish.
-    pub fn stored(&self, path: &Path) -> impl Iterator<Item = (&Provider, &Vec<WireDiagnostic>)> {
-        self.published.get(path).into_iter().flatten()
+    /// What every stream last said about `path`, for a buffer that opens it later.
+    pub fn stored(&self, path: &Path) -> impl Iterator<Item = (&Provider, &[WireDiagnostic])> {
+        self.published
+            .get(path)
+            .into_iter()
+            .flatten()
+            .map(|(provider, diagnostics)| (provider, diagnostics.as_slice()))
     }
 
     /// The diagnostics held for `path` that touch `range`.
     ///
-    /// Read from the last publish rather than from the buffer's marks: what the server wants
-    /// back is what it sent, and the marks have been through `Diagnostic::from_wire`. A buffer
-    /// edited since then has moved the text under these ranges, which is the same staleness
-    /// every client has here.
+    /// Read from the last publish rather than from the buffer's marks: a code action has to
+    /// hand the server back what it sent, and the marks have been through
+    /// `Diagnostic::from_wire`.
     pub fn over(&self, path: &Path, range: position::Range) -> Vec<WireDiagnostic> {
         let Some(streams) = self.published.get(path) else {
             return Vec::new();
@@ -427,8 +417,7 @@ impl Tracker {
         };
     }
 
-    /// Lets go of a file no buffer holds any more. What a result id described belongs to the
-    /// server that minted it, and this file is not something either side is looking at.
+    /// Lets go of a file no buffer holds any more, including what its servers compared against.
     pub fn forget_file(&mut self, path: &Path) {
         self.published.remove(path);
         self.result_ids.retain(|(_, held), _| held != path);
@@ -460,8 +449,8 @@ impl LspPlugin {
             return Ok(());
         }
 
-        // Kept so a buffer opened on this file later starts out decorated. Only for paths
-        // something is tracking: the empty check above is what bounds this map.
+        // Kept so a buffer that opens this file later starts out decorated. Only for paths a
+        // buffer holds, which is what bounds this map.
         let provider = Provider::pushed_by(&published.server);
         self.diagnostics.record(&published.path, &provider, &published.diagnostics);
 
@@ -470,9 +459,8 @@ impl LspPlugin {
                 continue;
             };
             if is_stale(&buffer_arc.read(), published.version) {
-                // Computed against text the buffer has moved on from. Resolving it now would
-                // put the squiggles at coordinates that mean something else; the server has
-                // our newer version already and will say so again.
+                // These coordinates mean something else now. The server already has the newer
+                // version and will publish against it.
                 tracing::debug!(
                     server = %published.server,
                     "dropping diagnostics for version {:?}; the buffer has moved on",
@@ -491,11 +479,7 @@ impl LspPlugin {
         Ok(())
     }
 
-    /// Asks for diagnostics once the editing stops.
-    ///
-    /// A server that serves them on request is not told to work on every keystroke: it is
-    /// asked once the user pauses, which is the difference between a responsive editor and one
-    /// that recomputes a file's analysis per character.
+    /// Asks for diagnostics once the editing stops, rather than on every keystroke.
     pub(crate) fn on_idle(&mut self, _payload: &(), ctx: &mut dyn KeydoContext) -> PluginResult {
         for buffer_id in self.diagnostics.take_due() {
             self.pull_diagnostics(buffer_id, ctx);
@@ -510,31 +494,22 @@ impl LspPlugin {
         };
         let uri = tracked.uri.clone();
         let path = tracked.path.clone();
-        let servers: Vec<ServerKey> = tracked.servers.clone();
-        // What the buffer holds as the question goes out. A report names no version on the
-        // wire, so this is the only thing an answer can be measured against.
+        let servers = tracked.servers.clone();
         let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
             return;
         };
         let asked_at = buffer_arc.read().history.mutation_epoch() as i64;
         let dispatch = ctx.dispatch().clone();
         for attached in servers {
-            if !self.capabilities.get(&attached).is_some_and(|caps| caps.pull_diagnostics) {
+            let Some(caps) = self.capabilities.get(&attached).filter(|caps| caps.pull_diagnostics)
+            else {
                 continue;
-            }
-            // The namespace this server files pulled diagnostics under, so its own analysis
-            // and the `cargo check` output it pushes stay two sets rather than one that keeps
-            // overwriting itself.
-            let provider = Provider::pulled_from(
-                &attached.name,
-                self.capabilities
-                    .get(&attached)
-                    .and_then(|caps| caps.diagnostic_identifier.clone()),
-            );
-            let previous = self.diagnostics.result_id(&attached, &path).map(str::to_string);
+            };
+            let provider =
+                Provider::pulled_from(&attached.name, caps.diagnostic_identifier.clone());
             let mut params = serde_json::json!({ "textDocument": { "uri": uri } });
-            if let Some(previous) = previous {
-                params["previousResultId"] = Value::String(previous);
+            if let Some(previous) = self.diagnostics.result_id(&attached, &path) {
+                params["previousResultId"] = Value::String(previous.to_string());
             }
             let dispatch = dispatch.clone();
             let server = attached.name.clone();
@@ -548,10 +523,9 @@ impl LspPlugin {
                 Box::new(move |answer| {
                     let result = match answer {
                         Ok(result) => result,
-                        // Asked again at the next quiet moment. A server busy indexing
-                        // refuses like this for as long as it is busy, and the buffer was
-                        // taken off the due list to ask — so dropping it here is how an edit
-                        // made during a load ends up with no diagnostics at all.
+                        // Re-queued, not dropped: a server busy indexing refuses for as long
+                        // as it is busy, and the buffer has already left the due list, so
+                        // dropping it leaves an edit made during a load with no diagnostics.
                         Err(failure) if failure.worth_asking_again() => {
                             tracing::debug!(%server, "diagnostics refused for now: {failure}");
                             dispatch.dispatch_event::<DiagnosticsStale>(StaleDiagnostics {
@@ -586,20 +560,20 @@ impl LspPlugin {
         ctx: &mut dyn KeydoContext,
     ) -> PluginResult {
         if self.buffers_for_path(&reported.path).is_empty() {
-            // The buffer closed while the server worked. Keeping the report would leave an
-            // entry nothing will ever remove, and replay it the next time the file is opened.
+            // The buffer closed while the server worked. Recording it would leave an entry
+            // nothing removes, and replay it the next time the file is opened.
             return Ok(());
         }
         let attached = self
             .tracked
             .values()
             .filter(|tracked| tracked.path == reported.path)
-            .flat_map(|tracked| tracked.servers.iter())
+            .flat_map(|tracked| &tracked.servers)
             .find(|attached| attached.name == reported.provider.server)
             .cloned();
         if let Some(attached) = attached {
-            // A report with no id of its own supersedes whatever the stored one described, and
-            // naming that again would ask the server to compare against something it replaced.
+            // A report with no id of its own supersedes whatever the stored one described:
+            // handing that back would ask the server to compare against something it replaced.
             self.diagnostics.compared_against(
                 &attached,
                 &reported.path,
@@ -615,8 +589,6 @@ impl LspPlugin {
         let Some(buffer_arc) = ctx.buffers().get(reported.buffer_id) else {
             return Ok(());
         };
-        // A report carries no version on the wire, but the client knows the epoch it asked at
-        // — and the buffer may have moved on while the server worked.
         if is_stale(&buffer_arc.read(), Some(reported.asked_at)) {
             tracing::debug!(
                 server = %reported.provider.server,
@@ -655,8 +627,8 @@ impl LspPlugin {
 
 /// Whether a publish describes text the buffer no longer has.
 ///
-/// A server that does not echo the version leaves nothing to compare, and its answer is taken:
-/// refusing everything from such a server would mean showing nothing at all.
+/// A server that does not echo the version leaves nothing to compare and is believed: refusing
+/// everything from one would mean showing nothing at all.
 pub fn is_stale(buffer: &Buffer, published: Option<i64>) -> bool {
     let Some(published) = published else {
         return false;
@@ -669,20 +641,18 @@ pub fn is_stale(buffer: &Buffer, published: Option<i64>) -> bool {
 /// naming a line the buffer no longer has is stale past saving, and is dropped rather than
 /// clamped.
 pub fn apply(buffer: &mut Buffer, provider: &Provider, diagnostics: &[WireDiagnostic]) -> usize {
-    let rope = buffer.rope.clone();
-    let text = rope.slice(..);
-
-    let mut resolved = Vec::with_capacity(diagnostics.len());
-    for wire in diagnostics {
-        let Some(chars) = position::range_to_chars(text, wire.range) else {
-            continue;
-        };
-        resolved.push((
-            // A mark's range is char offsets; the bare `Range` here is the wire's positions.
-            keydo_stdx::range::Range { start: chars.start, end: chars.end },
-            Diagnostic::from_wire(wire.clone(), provider),
-        ));
-    }
+    let text = buffer.rope.slice(..);
+    let resolved: Vec<_> = diagnostics
+        .iter()
+        .filter_map(|wire| {
+            let chars = position::range_to_chars(text, wire.range)?;
+            Some((
+                // A mark's range is char offsets; the wire's `Range` is UTF-16 positions.
+                keydo_stdx::range::Range { start: chars.start, end: chars.end },
+                Diagnostic::from_wire(wire.clone(), provider),
+            ))
+        })
+        .collect();
 
     let count = resolved.len();
     let tree = buffer.marks.get_mut::<Diagnostics>();
@@ -766,17 +736,13 @@ mod tests {
 
     #[test]
     fn a_diagnostic_hides_when_its_text_is_deleted_but_survives_undo() {
-        // `invalidate` is what stops a diagnostic whose span was deleted from collapsing to a
-        // point and re-widening onto whatever is now adjacent; `undo_restore` is what brings
-        // it back with the text. The marktree's own tests cover how the two behave.
+        // `invalidate` stops a diagnostic whose span was deleted from collapsing to a point
+        // and re-widening; `undo_restore` brings it back with the text.
         let options = Diagnostics::defaults();
         assert!(options.invalidate);
         assert!(options.undo_restore);
     }
 
-    /// The two channels have to stay two sets even for a server that serves diagnostics and
-    /// declares no namespace for them — the case a name-derived key cannot tell apart, where
-    /// each arrival wiped the other.
     #[test]
     fn a_push_and_a_nameless_pull_from_one_server_are_different_channels() {
         let server = "gopls";
@@ -832,8 +798,6 @@ mod apply_tests {
             .collect()
     }
 
-    /// A publish computed against text the buffer has moved on from would land its squiggles
-    /// at coordinates that now mean something else.
     #[test]
     fn diagnostics_for_a_version_the_buffer_has_passed_are_dropped() {
         let buffer = buffer("one\n");
@@ -844,8 +808,6 @@ mod apply_tests {
         assert!(!is_stale(&buffer, Some(epoch + 1)), "newer than we know about, so not stale");
     }
 
-    /// Plenty of servers never echo a version. Refusing everything from one would mean showing
-    /// nothing at all.
     #[test]
     fn a_server_that_names_no_version_is_believed() {
         let buffer = buffer("one\n");
@@ -853,8 +815,6 @@ mod apply_tests {
         assert!(!is_stale(&buffer, None));
     }
 
-    /// The reopen case: a buffer that opens a file the server already diagnosed is handed the
-    /// stored publish, because nothing on the wire will prompt another one.
     #[test]
     fn a_stored_publish_decorates_a_buffer_that_opens_later() {
         let mut buffer = buffer("one\ntwo\n");
@@ -877,13 +837,12 @@ mod apply_tests {
         assert_eq!(found, ["rust again", "typo"]);
     }
 
-    /// The bug this key exists for. rust-analyzer answers a pull with its own analysis and
-    /// pushes what `cargo check` found, both under its own name; keyed by name alone, each
-    /// arrival wiped the other and a saved file's errors lasted until the next idle pull.
+    /// rust-analyzer answers a pull with its own analysis and pushes what `cargo check` found,
+    /// both under its own name.
     #[test]
     fn a_pull_and_a_push_from_one_server_do_not_erase_each_other() {
-        // The identifier is optional, and a server that declares none is the case a key made
-        // out of the server's name alone cannot tell apart from its own pushes.
+        // A server that declares no identifier is the case a name-only key cannot tell apart
+        // from that server's own pushes.
         for identifier in [Some("rust-analyzer".to_string()), None] {
             let mut buffer = buffer("one\ntwo\n");
             let pushed = Provider::pushed_by("rust-analyzer");
@@ -904,8 +863,6 @@ mod apply_tests {
         }
     }
 
-    /// A publish naming a line the buffer no longer has is stale past saving. Dropping it is
-    /// what keeps a diagnostic from landing on unrelated text.
     #[test]
     fn a_range_past_the_end_of_the_buffer_is_dropped() {
         let mut buffer = buffer("one\n");
@@ -934,7 +891,6 @@ mod readable_tests {
         })
     }
 
-    /// One item the client cannot read must not take the rest of the file's errors with it.
     #[test]
     fn an_unreadable_diagnostic_does_not_discard_the_readable_ones() {
         // Severity 0 is not a severity; 1 and 2 are error and warning.
@@ -998,7 +954,6 @@ mod report_tests {
         assert_eq!(diagnostics[0].message, "bad");
     }
 
-    /// Servers may omit the kind, and `full` is what that means.
     #[test]
     fn a_report_with_no_kind_is_full() {
         let result = json!({ "items": [item("bad")] });
@@ -1006,7 +961,6 @@ mod report_tests {
         assert!(matches!(Report::from_wire(&result), Some(Report::Full { .. })));
     }
 
-    /// The point of the pull model: the server says "nothing changed" instead of resending.
     #[test]
     fn an_unchanged_report_carries_only_its_id() {
         let result = json!({ "kind": "unchanged", "resultId": "r2" });
@@ -1065,7 +1019,6 @@ mod tracker_tests {
             .collect()
     }
 
-    /// A quickfix is a fix *for* a diagnostic, and the server has no other way to know which.
     /// Touching at an edge counts; sitting next to it does not.
     #[test]
     fn a_range_picks_up_the_diagnostics_it_touches() {
@@ -1085,8 +1038,7 @@ mod tracker_tests {
         );
     }
 
-    /// A cursor with nothing selected is an empty range, and a diagnostic it sits inside is
-    /// exactly the one the user pressed the key for.
+    /// A cursor with nothing selected is an empty range.
     #[test]
     fn an_empty_range_still_finds_what_it_sits_inside() {
         let tracker = holding(&[wire(at(3, 2, 9), "here"), wire(at(4, 2, 9), "next line")]);
@@ -1095,8 +1047,8 @@ mod tracker_tests {
         assert!(over(&tracker, at(9, 0, 0)).is_empty());
     }
 
-    /// Lines are compared before characters: a range ending early on a later line still covers
-    /// a diagnostic that started late on an earlier one.
+    /// Positions compare line first: a range ending early on a later line still covers a
+    /// diagnostic that started late on an earlier one.
     #[test]
     fn a_range_spanning_lines_is_not_compared_by_character() {
         let tracker = holding(&[wire(at(1, 40, 50), "late on line one")]);
@@ -1105,7 +1057,6 @@ mod tracker_tests {
         assert!(over(&tracker, span((2, 0), (3, 90))).is_empty());
     }
 
-    /// A file no buffer holds any more must not replay its diagnostics when it is reopened.
     #[test]
     fn a_closed_file_is_forgotten_along_with_what_its_servers_compared_against() {
         let mut tracker = holding(&[wire(at(0, 0, 1), "boom")]);

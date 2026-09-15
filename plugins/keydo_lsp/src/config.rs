@@ -1,8 +1,7 @@
 //! Server definitions, read from the same `languages.toml` the rest of the editor uses.
 //!
-//! `keydo_core` has no language-server type and does not need one. The loader already merges
-//! the user's file over the built-in defaults as raw TOML, and serde drops keys it does not
-//! know about, so this plugin owns its own schema and its own error messages:
+//! The loader merges the user's file over the built-in defaults as raw TOML and serde drops
+//! keys it does not know, so this plugin owns its own schema and its own error messages:
 //!
 //! ```toml
 //! [[language]]
@@ -37,20 +36,18 @@ pub struct ServerConfig {
     pub args: Vec<String>,
     /// Settings for the server itself, handed over at startup as `initializationOptions`.
     ///
-    /// `args` is the command line; this is what the server is told once it is running. Every
-    /// server spells its own settings its own way and the protocol carries them as one opaque
-    /// blob, so whatever TOML the user wrote is converted to JSON and passed through unread.
+    /// `args` is the command line; this is what the server is told once it is running. The
+    /// protocol carries it as one opaque blob, so the user's TOML is converted to JSON and
+    /// passed through unread.
     #[serde(default)]
     pub config: Option<toml::Value>,
     /// Files that mark a project root, searched upward from the file being opened, **in the
     /// order given**: every ancestor is tried against the first marker before the second is
     /// considered at all.
     ///
-    /// The editor's own root is wherever a file happened to be opened from, which is not
-    /// where a server wants to be pointed — rust-analyzer given `src/` finds no `Cargo.toml`
-    /// above it and analyzes nothing. The ordering is what separates a workspace from its
-    /// members: `Cargo.lock` sits only at the workspace root, so listing it first means every
-    /// crate in a workspace shares one server instead of starting one apiece.
+    /// That ordering is what separates a workspace from its members: `Cargo.lock` sits only
+    /// at the workspace root, so listing it first puts every crate in a workspace on one
+    /// server instead of one apiece.
     #[serde(default)]
     pub roots: Vec<String>,
 }
@@ -77,19 +74,18 @@ impl ServerConfig {
     }
 }
 
-/// TOML as JSON. Server settings are written in the config file and carried on the wire, and
-/// every TOML type but one has an exact JSON counterpart.
+/// TOML as JSON: every TOML type but `Datetime` has an exact JSON counterpart.
 fn to_json(value: &toml::Value) -> serde_json::Value {
     match value {
         toml::Value::String(text) => serde_json::Value::String(text.clone()),
         toml::Value::Integer(number) => serde_json::Value::from(*number),
         // JSON has no non-finite numbers, and TOML's `nan` and `inf` are what would arrive
-        // here. No server setting is either, so null — "nothing" — is the honest reading.
+        // here; null is the honest reading of a setting that cannot cross.
         toml::Value::Float(number) => serde_json::Number::from_f64(*number)
             .map_or(serde_json::Value::Null, serde_json::Value::Number),
         toml::Value::Boolean(flag) => serde_json::Value::Bool(*flag),
-        // The one with no counterpart. Written out the way TOML spells it, which is RFC 3339
-        // — the same thing a server reading a date out of JSON expects.
+        // RFC 3339: the way TOML spells it, and what a server reading a date out of JSON
+        // expects.
         toml::Value::Datetime(when) => serde_json::Value::String(when.to_string()),
         toml::Value::Array(items) => items.iter().map(to_json).collect(),
         toml::Value::Table(table) => serde_json::Value::Object(
@@ -111,8 +107,8 @@ impl Config {
         Ok(Self::from_toml(&merged))
     }
 
-    /// Languages with no `language-servers` key contribute nothing, which is how a language
-    /// opts out: by saying nothing.
+    /// Reads the server definitions and which servers each language named. A language with no
+    /// `language-servers` key contributes nothing, which is how one opts out.
     pub fn from_toml(merged: &toml::Value) -> Self {
         let mut definitions = HashMap::new();
         if let Some(table) = merged.get("language-server").and_then(toml::Value::as_table) {
@@ -225,11 +221,8 @@ mod tests {
         assert_eq!(options["check"]["command"], serde_json::json!("clippy"));
     }
 
-    /// A server told nothing is told nothing, rather than told an empty object: some read the
-    /// key only when it is there.
-    /// The default the editor ships turned on. rust-analyzer reports nothing but syntax errors
-    /// without it, so this is the difference between a mistyped import showing up as it is
-    /// typed and not showing up until `cargo check` runs on the next save.
+    /// rust-analyzer reports nothing but syntax errors without this, so it is the difference
+    /// between a mistyped import showing as it is typed and not showing until the next save.
     #[test]
     fn rust_analyzer_ships_with_name_resolution_turned_on() {
         let config = Config::from_toml(&keydo_loader::config::default_lang_config());
@@ -239,6 +232,8 @@ mod tests {
         assert_eq!(options["diagnostics"]["experimental"]["enable"], serde_json::json!(true));
     }
 
+    /// Told nothing rather than told an empty object: some servers read the key only when it
+    /// is there.
     #[test]
     fn a_server_with_no_settings_has_no_options() {
         let config = parse(
@@ -323,7 +318,7 @@ mod tests {
     #[test]
     fn an_earlier_marker_beats_a_nearer_one() {
         // The shape of a cargo workspace: the lockfile is at the root, the member has only a
-        // manifest. Listing the lockfile first keeps every member on one server.
+        // manifest.
         let dir = tempfile::tempdir().expect("temp dir");
         let workspace = dir.path().join("workspace");
         let member = workspace.join("crates").join("member");
@@ -347,8 +342,8 @@ mod tests {
 
     #[test]
     fn a_crate_outside_the_workspace_keeps_its_own_root() {
-        // An excluded crate carries its own lockfile, which is exactly how it is told apart
-        // from a member of the workspace above it.
+        // An excluded crate carries its own lockfile, which is how it is told apart from a
+        // member of the workspace above it.
         let dir = tempfile::tempdir().expect("temp dir");
         let workspace = dir.path().join("workspace");
         let excluded = workspace.join("plugins").join("thing");

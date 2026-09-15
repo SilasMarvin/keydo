@@ -1,18 +1,19 @@
 //! A small floating panel that says a language server is still getting ready.
 //!
-//! It reads the same server states the statusline does, and shows only the servers that are
-//! not ready yet — so it is empty, and therefore invisible, the moment they all are. Each one
-//! gets its own bordered block, titled with the server's name and holding what that server is
-//! doing right now.
+//! It reads the same server states the statusline does and shows only the ones that are not
+//! ready yet, so it is empty — and therefore invisible — the moment they all are.
 //!
-//! The animation is driven by a plain repaint on a timer, not by an event: nothing happens
-//! when a frame advances, and the frame number is read off the clock rather than counted, so
-//! every window's panel animates in step however their renders interleave.
+//! The animation is a plain repaint on a timer rather than an event, and the frame number is
+//! read off the clock rather than counted, so every window's panel animates in step however
+//! their renders interleave.
 
+use std::any::Any;
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use std::thread;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -50,16 +51,13 @@ const BLOCK_HEIGHT: u16 = 4;
 static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 /// Which animation frame it is right now.
-///
-/// Time, not a counter: a counter has to be advanced by something, and the only thing that
-/// would advance it is an event, which is what this whole path exists to avoid being.
 fn frame() -> usize {
     (EPOCH.elapsed().as_millis() / TICK.as_millis()) as usize
 }
 
 /// One server's entry in the panel.
 struct Row {
-    /// The server's name, which titles its block.
+    /// Titles the server's block.
     name: String,
     /// What it is doing — whatever it reports, or how far it has got if it reports nothing.
     phase: String,
@@ -96,13 +94,13 @@ pub fn start_ticking(dispatch: &DispatchBus, ticking: &Arc<AtomicBool>) {
     }
     let ticking = Arc::clone(ticking);
     let dispatch = dispatch.clone();
-    std::thread::spawn(move || {
+    thread::spawn(move || {
         loop {
-            std::thread::sleep(TICK);
+            thread::sleep(TICK);
             if LoadingWidget::rows().is_empty() {
-                // Give the flag up before the last look, so a server that starts loading in
-                // the gap either finds it clear and starts its own ticker or is caught by this
-                // one below. Clearing it afterwards could lose both.
+                // Given up before the last look, so a server that starts loading in the gap
+                // either finds the flag clear and starts its own ticker or is caught below.
+                // Clearing it afterwards could lose both.
                 ticking.store(false, Ordering::Release);
                 if LoadingWidget::rows().is_empty() {
                     // One last paint, or the panel stays on screen until something else
@@ -122,8 +120,7 @@ pub fn start_ticking(dispatch: &DispatchBus, ticking: &Arc<AtomicBool>) {
     });
 }
 
-/// Keeps the servers that are still getting ready. Everything the panel shows is derived
-/// here, so what it draws is a function of the server states and nothing else.
+/// Keeps the servers that are still getting ready.
 fn rows_from(servers: Vec<(String, State)>) -> Vec<Row> {
     servers
         .into_iter()
@@ -147,11 +144,11 @@ fn row(name: String, state: &State) -> Row {
 /// The filled part of a bar, left to right.
 ///
 /// One span covers every case but a travelling block straddling the ends of the track, which
-/// is two — and never more, which is why this is not a list.
+/// is two and never more — hence two fields rather than a list.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Fill {
-    left: Option<std::ops::Range<usize>>,
-    right: Option<std::ops::Range<usize>>,
+    left: Option<Range<usize>>,
+    right: Option<Range<usize>>,
 }
 
 impl Fill {
@@ -159,19 +156,19 @@ impl Fill {
         Self::default()
     }
 
-    fn one(span: std::ops::Range<usize>) -> Self {
+    fn one(span: Range<usize>) -> Self {
         if span.is_empty() {
             return Self::empty();
         }
         Self { left: Some(span), right: None }
     }
 
-    fn split(left: std::ops::Range<usize>, right: std::ops::Range<usize>) -> Self {
+    fn split(left: Range<usize>, right: Range<usize>) -> Self {
         Self { left: Some(left), right: Some(right) }
     }
 
     /// The filled spans, in order and disjoint.
-    fn spans(&self) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    fn spans(&self) -> impl Iterator<Item = Range<usize>> + '_ {
         self.left.iter().chain(self.right.iter()).cloned()
     }
 }
@@ -179,9 +176,8 @@ impl Fill {
 /// What of a bar `width` cells wide is filled on `frame`.
 ///
 /// A stage that reports a percentage fills from the left. One that does not gets a block
-/// travelling rightwards forever: it says "still working" without claiming to know how much is
-/// left. The block wraps around the ends rather than snapping back, so it keeps its size and
-/// its direction and there is no frame where it is missing or doubling back.
+/// travelling rightwards forever, wrapping around the ends rather than snapping back, so it
+/// keeps its size and its direction in every frame.
 fn fill(width: usize, percentage: Option<u32>, frame: usize) -> Fill {
     if width == 0 {
         return Fill::empty();
@@ -205,11 +201,12 @@ fn fill(width: usize, percentage: Option<u32>, frame: usize) -> Fill {
 /// `Indexing                52%`, with the phase trimmed to whatever is left before the number.
 fn label(row: &Row, width: usize) -> Line<'static> {
     let percentage = row.percentage.map(|p| format!("{}%", p.min(100))).unwrap_or_default();
-    let mut phase = row.phase.clone();
     let room = width.saturating_sub(percentage.chars().count() + 1);
-    if phase.chars().count() > room {
-        phase = phase.chars().take(room.saturating_sub(1)).chain(['…']).collect();
-    }
+    let phase = if row.phase.chars().count() > room {
+        row.phase.chars().take(room.saturating_sub(1)).chain(['…']).collect()
+    } else {
+        row.phase.clone()
+    };
     let gap = width.saturating_sub(phase.chars().count() + percentage.chars().count());
     Line::from(vec![Span::raw(phase), Span::raw(" ".repeat(gap)), Span::raw(percentage)])
 }
@@ -221,18 +218,20 @@ fn block_areas(area: Rect, rows: usize) -> Vec<Rect> {
     (0..rows)
         .map(|index| index as u16 * BLOCK_HEIGHT)
         .take_while(|offset| offset + BLOCK_HEIGHT <= area.height)
-        .map(|offset| Rect { x: area.x, y: area.y + offset, width: area.width, ..area })
-        .map(|rect| Rect { height: BLOCK_HEIGHT, ..rect })
+        .map(|offset| Rect {
+            x: area.x,
+            y: area.y + offset,
+            width: area.width,
+            height: BLOCK_HEIGHT,
+        })
         .collect()
 }
 
 /// Whether there is anything to draw.
 ///
-/// Every window gets a panel, because a window is where one has to live, and at the moment a
-/// window opens there is no telling what it will end up showing. But a window showing a picker
-/// or a splash screen is not showing code being analysed, and telling its user about an
-/// analyzer they did not invoke is noise — the file picker opening its own pane and reporting
-/// rust-analyzer's progress is the case that made this obvious.
+/// Every window gets a panel, because a window is where one has to live and there is no
+/// telling what a new one will show. But a window showing a picker or a splash screen is not
+/// showing code being analysed, and an analyzer its user never invoked is noise.
 fn shows(main_is_an_editor: bool, loading: usize) -> bool {
     main_is_an_editor && loading > 0
 }
@@ -246,9 +245,9 @@ impl Renderable for LoadingWidget {
         _current_widget_context: CurrentWidgetContext,
     ) {
         let rows = Self::rows();
-        // Decided here rather than in `floating_area`, which is handed a rectangle and
-        // nothing else. A floating widget that paints nothing is invisible, so claiming an
-        // area and declining to use it costs only the claim.
+        // Decided here rather than in `floating_area`, which is handed a rectangle and nothing
+        // else. A floating widget that paints nothing is invisible, so an unused claim costs
+        // only the claim.
         if !shows(ctx.window().main_ref::<Editor>().is_some(), rows.len()) {
             return;
         }
@@ -262,7 +261,6 @@ impl Renderable for LoadingWidget {
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
                 .border_style(accent)
-                // Padded, so the name is not welded to the corner of the box.
                 .title(Span::styled(format!(" {} ", row.name), accent));
             let inner = block.inner(slot);
             block.render(slot, buf);
@@ -286,11 +284,11 @@ impl Renderable for LoadingWidget {
         }
     }
 
-    fn as_any(&self) -> &dyn std::any::Any {
+    fn as_any(&self) -> &dyn Any {
         self
     }
 
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+    fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
 }
@@ -324,9 +322,6 @@ mod tests {
         Rect { x: 0, y: 0, width: 120, height: 40 }
     }
 
-    /// A picker or a splash screen is not showing code, and an analyzer its user never
-    /// invoked is not their business. The file picker opens a pane of its own, which is how
-    /// this turned up.
     #[test]
     fn only_a_window_showing_code_reports_an_analyzer() {
         assert!(shows(true, 1), "an editor with a server loading");
@@ -334,8 +329,6 @@ mod tests {
         assert!(!shows(true, 0), "an editor with nothing loading");
     }
 
-    /// The panel is only there while something is loading; a ready server leaves nothing to
-    /// draw, and an area of nothing is how it goes away.
     #[test]
     fn nothing_loading_gives_the_panel_no_area() {
         let area = area_for(0, full());
@@ -363,7 +356,6 @@ mod tests {
         assert_eq!(two.y + two.height, one.y + one.height, "both still clear the status line");
     }
 
-    /// A window too short for every server still has to leave the status line alone.
     #[test]
     fn the_panel_never_grows_into_the_status_line() {
         let cramped = Rect { x: 0, y: 0, width: 40, height: 6 };
@@ -373,7 +365,6 @@ mod tests {
         assert!(area.y + area.height <= cramped.height - BOTTOM_MARGIN);
     }
 
-    /// Each server gets its own block, stacked downwards and the full width of the panel.
     #[test]
     fn every_server_gets_its_own_block() {
         let areas = block_areas(area_for(3, full()), 3);
@@ -386,8 +377,7 @@ mod tests {
         assert!(areas.iter().all(|rect| rect.height == BLOCK_HEIGHT));
     }
 
-    /// A panel clamped by a short window must not draw a block with its bottom border cut off:
-    /// a half-drawn box reads as a rendering fault rather than as a small panel.
+    /// A block with its bottom border cut off reads as a rendering fault, not a small panel.
     #[test]
     fn a_block_that_does_not_fit_whole_is_left_out() {
         let cramped = Rect { x: 0, y: 0, width: 40, height: 8 };
@@ -436,7 +426,6 @@ mod tests {
         cells.into_iter().collect()
     }
 
-    /// A bar for a stage that says how far along it is.
     #[test]
     fn a_reported_percentage_fills_the_bar_from_the_left() {
         assert_eq!(bar(10, Some(0), 0), "░░░░░░░░░░");
@@ -455,7 +444,7 @@ mod tests {
         assert_eq!(bar(10, Some(250), 0), "██████████");
     }
 
-    /// `$/progress` makes the percentage optional and plenty of servers never send one. That
+    /// `$/progress` makes the percentage optional and plenty of servers never send one; that
     /// stage still has to look like it is working.
     #[test]
     fn a_stage_with_no_percentage_moves_a_block_rightwards() {
@@ -464,8 +453,8 @@ mod tests {
         assert_eq!(bar(10, None, 2), "░░██░░░░░░");
     }
 
-    /// The block leaves at the right and arrives at the left in the same step. It never
-    /// doubles back, and there is no frame where the bar is empty or the block is short.
+    /// The block leaves at the right and arrives at the left in the same step, never doubling
+    /// back and never leaving a frame short.
     #[test]
     fn the_block_wraps_around_the_end_rather_than_reversing() {
         assert_eq!(bar(10, None, 8), "░░░░░░░░██");
@@ -499,12 +488,11 @@ mod tests {
         assert_eq!(fill(0, None, 3), Fill::empty());
     }
 
-    /// The animation runs off the clock, so two panels rendered a moment apart are on the
-    /// same frame and a panel that is not re-rendered does not fall behind.
+    /// Off the clock, so two panels rendered a moment apart are on the same frame.
     #[test]
     fn the_frame_comes_from_elapsed_time() {
         let first = frame();
-        std::thread::sleep(TICK * 2);
+        thread::sleep(TICK * 2);
 
         let later = frame();
 
@@ -515,7 +503,7 @@ mod tests {
         line.spans.iter().map(|span| span.content.as_ref()).collect()
     }
 
-    /// The name is the block's title, so the line inside is the phase and the number.
+    /// The name is the block's title, so the line inside is the phase and the number alone.
     #[test]
     fn the_label_puts_the_percentage_on_the_right() {
         let row =

@@ -3,6 +3,7 @@
 //! [`spawn`] is generic over the reader and writer rather than taking a child process, so the
 //! framing can be exercised over an in-memory duplex with no subprocess involved.
 
+use snafu::ResultExt;
 use snafu::Snafu;
 use tokio::io::AsyncBufReadExt;
 use tokio::io::AsyncRead;
@@ -45,7 +46,7 @@ pub struct Transport {
     pub incoming: mpsc::UnboundedReceiver<Message>,
 }
 
-pub fn spawn<R, W>(reader: R, writer: W) -> Transport
+pub fn spawn<R, W>(reader: R, mut writer: W) -> Transport
 where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
@@ -64,9 +65,8 @@ where
                     }
                 }
                 Ok(None) => return,
-                // One message the client could not read. The frame boundary is known, so the
-                // next one is still readable; giving up here would take down a session over a
-                // notification nobody was waiting for.
+                // The frame said where this message ends, so the next one is still readable.
+                // Giving up here would take a session down over one unreadable notification.
                 Err(TransportError::Body { source }) => {
                     tracing::warn!("skipping an unreadable message from the server: {source}");
                 }
@@ -79,7 +79,6 @@ where
     });
 
     tokio::spawn(async move {
-        let mut writer = writer;
         while let Some(message) = outgoing_rx.recv().await {
             if let Err(err) = write_message(&mut writer, &message).await {
                 tracing::error!("writing to language server: {err}");
@@ -101,23 +100,18 @@ where
         // Headers are ASCII and `\r\n` terminated, but a server that dies mid-header would
         // hand us a partial line, so read bytes and validate rather than assuming UTF-8.
         let mut line = Vec::new();
-        let read = reader
-            .read_until(b'\n', &mut line)
-            .await
-            .map_err(|source| TransportError::Read { source })?;
+        let read = reader.read_until(b'\n', &mut line).await.context(ReadSnafu)?;
         if read == 0 {
             return Ok(None);
         }
-        let line =
-            String::from_utf8(line).map_err(|source| TransportError::HeaderEncoding { source })?;
+        let line = String::from_utf8(line).context(HeaderEncodingSnafu)?;
         let line = line.trim_end_matches(['\r', '\n']);
         if line.is_empty() {
             match content_length {
                 Some(length) => break length,
-                // A blank line with no length before it ends a header block that was never a
-                // message: a wrapper script echoing a newline, or one printing a line of its
-                // own first. Nothing of a real message has been consumed, so the headers
-                // start again on the next line rather than the session ending here.
+                // A header block that named no length was never a message — a wrapper script
+                // echoing a newline, or printing a banner. Nothing of a real message has been
+                // consumed, so the headers start again on the next line.
                 None => continue,
             }
         }
@@ -139,25 +133,21 @@ where
     };
 
     let mut body = vec![0; length];
-    reader.read_exact(&mut body).await.map_err(|source| TransportError::Read { source })?;
-    // The framing already said where this message ends, so one the client cannot make sense of
-    // costs that message and not the connection. `Ok(None)` here would mean end of stream, so
-    // an undecodable body is reported as itself and the caller reads on.
-    match serde_json::from_slice(&body) {
-        Ok(message) => Ok(Some(message)),
-        Err(source) => Err(TransportError::Body { source }),
-    }
+    reader.read_exact(&mut body).await.context(ReadSnafu)?;
+    // `Ok(None)` means end of stream, so an undecodable body has to be an error instead —
+    // that is what lets the caller skip it and read the next frame.
+    serde_json::from_slice(&body).map(Some).context(BodySnafu)
 }
 
 async fn write_message<W>(writer: &mut W, message: &Message) -> Result<(), TransportError>
 where
     W: AsyncWrite + Unpin,
 {
-    let body = serde_json::to_vec(message).map_err(|source| TransportError::Body { source })?;
+    let body = serde_json::to_vec(message).context(BodySnafu)?;
     let header = format!("Content-Length: {}\r\n\r\n", body.len());
-    writer.write_all(header.as_bytes()).await.map_err(|source| TransportError::Write { source })?;
-    writer.write_all(&body).await.map_err(|source| TransportError::Write { source })?;
-    writer.flush().await.map_err(|source| TransportError::Write { source })?;
+    writer.write_all(header.as_bytes()).await.context(WriteSnafu)?;
+    writer.write_all(&body).await.context(WriteSnafu)?;
+    writer.flush().await.context(WriteSnafu)?;
     Ok(())
 }
 
@@ -219,8 +209,6 @@ mod tests {
         assert!(decode(b"").await.expect("read").is_none());
     }
 
-    /// The frame said where this message ends, so the next one is still readable. Reporting
-    /// the body separately is what lets the reader carry on instead of dropping the session.
     #[tokio::test]
     async fn an_unreadable_body_is_reported_as_itself() {
         let bytes = framed("{not json at all");
@@ -255,8 +243,7 @@ mod tests {
     }
 
     /// A wrapper that prints a line of its own — a debugger port, a version banner — ends a
-    /// header block that never named a length. The message after it is still a message, and
-    /// nothing of it has been consumed, so the session carries on.
+    /// header block that never named a length, with nothing of the next message consumed.
     #[tokio::test]
     async fn a_stray_non_blank_line_before_the_headers_does_not_end_the_session() {
         let mut bytes = b"Debugger listening on ws://127.0.0.1:9229/abc\r\n\r\n".to_vec();
@@ -268,8 +255,8 @@ mod tests {
         assert_eq!(method, "late");
     }
 
-    /// A server that dies mid-header leaves a line with no terminator behind it. That is the
-    /// end of the stream, not a message and not an error.
+    /// A server that dies mid-header leaves a line with no terminator: the end of the stream,
+    /// not a message and not an error.
     #[tokio::test]
     async fn a_header_line_unterminated_at_eof_ends_the_stream() {
         assert!(decode(b"Content-Length: 12").await.expect("read").is_none());
@@ -310,12 +297,10 @@ mod tests {
             .send(Message::request(1, "initialize", json!({"processId": null})))
             .expect("send");
 
-        // Read it back off the far end exactly as a server would.
         let mut server_side = BufReader::new(their_read);
         let seen = read_message(&mut server_side).await.expect("read").expect("a message");
         assert_eq!(seen, Message::request(1, "initialize", json!({"processId": null})));
 
-        // And a reply travels the other way.
         let body = r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}"#;
         their_write.write_all(&framed(body)).await.expect("write");
 

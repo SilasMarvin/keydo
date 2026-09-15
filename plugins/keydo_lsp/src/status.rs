@@ -1,9 +1,8 @@
 //! What each language server is doing, and what the focused buffer's diagnostics add up to.
 //!
 //! The loading panel is a widget and the diagnostic counts are a statusline segment; neither
-//! gets a handle on the plugin, so server state lives in a process-global behind a lock, the
-//! same shape the git plugin uses for its toggles. Diagnostics need no such thing: they are
-//! already marks on the buffer, which the context can reach.
+//! gets a handle on the plugin, so server state lives in a process-global behind a lock.
+//! Diagnostics need no such thing: they are already marks on the buffer.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -19,8 +18,8 @@ use crate::diagnostic::Diagnostic;
 use crate::diagnostic::Diagnostics;
 use crate::diagnostic::Severity;
 
-/// A server changed state. Carries nothing: the state is in [`shared`], and the point of the
-/// event is to reach the main loop, which redraws whatever a frame reads.
+/// A server changed state. Carries nothing: the state is in [`shared`], and the event exists
+/// only to wake the main loop into a redraw.
 pub struct ServerStatusChanged;
 
 impl KeydoEvent for ServerStatusChanged {
@@ -29,10 +28,6 @@ impl KeydoEvent for ServerStatusChanged {
 }
 
 /// One `$/progress` stream in flight — indexing, fetching metadata, building.
-///
-/// The report's `message` is deliberately not kept: rust-analyzer's is a full path to the
-/// proc-macro shared object it is loading, which is both unbounded and useless to read. The
-/// title says what is happening and the percentage says how far along.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Activity {
     pub title: String,
@@ -47,11 +42,8 @@ pub enum State {
     /// Spawned; the handshake has not come back yet.
     Starting,
     /// Answering, but not yet able to answer well: still indexing, fetching metadata or
-    /// building. `activity` is whatever it is reporting right now, if anything.
-    ///
-    /// The handshake is not the end of this. rust-analyzer replies to `initialize` in about a
-    /// tenth of a second and then spends a minute becoming useful, so a client that calls that
-    /// ready says ready through the whole window where nothing works.
+    /// building. rust-analyzer replies to `initialize` in a tenth of a second and then spends a
+    /// minute becoming useful, so the handshake coming back is not readiness.
     Loading {
         activity: Option<Activity>,
     },
@@ -67,7 +59,7 @@ impl State {
 
 /// Identifies one language server: the process, the connection to it, and what it is doing are
 /// all named by this. The root is half of it because a name is not unique when two projects are
-/// open at once, and because it is derived from the file rather than the editor's own root.
+/// open at once; it is derived from the file, not from the editor's own root.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ServerKey {
     pub name: String,
@@ -88,8 +80,8 @@ impl Shared {
         self.servers.read().expect("not poisoned").get(key).cloned()
     }
 
-    /// Whether this server still has a session. It is dropped from the map when its own ends,
-    /// which is the only word the editor gets that a server has gone.
+    /// Whether this server still has a session. It is dropped from the map when its session
+    /// ends, which is the only word the editor gets that a server has gone.
     pub fn is_running(&self, key: &ServerKey) -> bool {
         self.servers.read().expect("not poisoned").contains_key(key)
     }
@@ -104,14 +96,10 @@ impl Shared {
         let servers = self.servers.read().expect("not poisoned");
         let mut worst: HashMap<&str, &State> = HashMap::new();
         for (key, state) in servers.iter() {
-            worst
-                .entry(key.name.as_str())
-                .and_modify(|current| {
-                    if state < *current {
-                        *current = state;
-                    }
-                })
-                .or_insert(state);
+            let held = worst.entry(key.name.as_str()).or_insert(state);
+            if state < *held {
+                *held = state;
+            }
         }
         let mut folded: Vec<(String, State)> =
             worst.into_iter().map(|(name, state)| (name.to_string(), state.clone())).collect();
@@ -144,10 +132,9 @@ impl Counts {
 
 /// The focused buffer's diagnostic counts.
 pub fn counts_for(ctx: &ViewContext<'_>) -> Counts {
-    let Some(buffer_id) = ctx.window().active_buffer_id() else {
-        return Counts::default();
-    };
-    let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
+    let Some(buffer_arc) =
+        ctx.window().active_buffer_id().and_then(|buffer_id| ctx.buffers().get(buffer_id))
+    else {
         return Counts::default();
     };
     let buffer = buffer_arc.read();
@@ -160,11 +147,9 @@ pub fn counts_for(ctx: &ViewContext<'_>) -> Counts {
 
 /// Adds up the severities of the diagnostics the buffer is actually showing.
 ///
-/// An invalid mark is one whose text has been deleted — `Diagnostics` hides those rather than
-/// letting them collapse onto whatever is now adjacent — and the tree still yields them. The
-/// squiggles and the gutter signs both skip them, so counting one here is a statusline
-/// reporting errors nothing on screen can show.
-fn counts_of<'a>(diagnostics: impl Iterator<Item = (Mark, &'a Diagnostic)>) -> Counts {
+/// The tree still yields marks whose text has been deleted; the squiggles and the gutter signs
+/// skip those, so counting one here reports an error nothing on screen can show.
+fn counts_of<'a>(diagnostics: impl IntoIterator<Item = (Mark, &'a Diagnostic)>) -> Counts {
     let mut counts = Counts::default();
     for (mark, diagnostic) in diagnostics {
         if !mark.is_valid() {
@@ -198,7 +183,6 @@ mod tests {
         State::Loading { activity: Some(Activity { title: title.into(), percentage }) }
     }
 
-    /// The handshake coming back is not readiness, and the indicator keys off this.
     #[test]
     fn a_server_that_is_up_but_still_indexing_is_not_ready() {
         assert!(State::Starting.is_loading());
@@ -252,9 +236,6 @@ mod tests {
         assert!(Counts::default().is_empty());
     }
 
-    /// Deleting the text a diagnostic describes hides its squiggle and its gutter sign. A
-    /// count that still includes it leaves the statusline reporting an error the user has
-    /// already removed and cannot see anywhere.
     #[test]
     fn a_diagnostic_whose_text_was_deleted_is_not_counted() {
         let mut buffer =
@@ -273,7 +254,7 @@ mod tests {
         let diagnostic = tree.payload(live.id).expect("its payload");
         let deleted = Mark { flags: MarkFlags::INVALID, ..live };
 
-        assert_eq!(counts_of([(live, diagnostic)].into_iter()).errors, 1);
-        assert_eq!(counts_of([(deleted, diagnostic)].into_iter()).errors, 0);
+        assert_eq!(counts_of([(live, diagnostic)]).errors, 1);
+        assert_eq!(counts_of([(deleted, diagnostic)]).errors, 0);
     }
 }

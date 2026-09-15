@@ -1,13 +1,16 @@
 //! Jumping to where something is defined.
 //!
-//! The shape every request/response feature uses. The action runs in a window and knows which
-//! one; the answer arrives on the server's task, which knows no window at all. So the window
-//! travels in the payload, is named explicitly when the answer comes back, and the jump is
-//! simply dropped if that window has closed in the meantime.
+//! The shape every request/response feature uses: the action runs in a window, and the answer
+//! arrives on the server's task, which has none. The window therefore travels in the payload,
+//! and the jump is dropped if it has closed by the time the answer lands.
 
 use std::path::PathBuf;
 
+use keydo_core::action::KeydoAction;
+use keydo_core::action::PluginTarget;
+use keydo_core::event::Global;
 use keydo_core::event::KeydoEvent;
+use keydo_core::register_action;
 use keydo_core::window::WindowId;
 use serde::Deserialize;
 use serde_json::Value;
@@ -31,7 +34,7 @@ pub(crate) struct Target {
 pub(crate) struct DefinitionResolved;
 
 impl KeydoEvent for DefinitionResolved {
-    type Scope = keydo_core::event::Global;
+    type Scope = Global;
     type Payload = ResolvedDefinition;
 }
 
@@ -53,10 +56,9 @@ struct LocationLink {
 ///
 /// The result is `Location | Location[] | LocationLink[] | null`, and an empty array means the
 /// server looked and found nothing. `textDocument/references` answers in the same shape, which
-/// is why this is not specific to definitions — and why goto can offer the same list when a
-/// definition turns out to be several.
+/// is why this is not specific to definitions.
 pub(crate) fn all_targets(result: &Value) -> Vec<Target> {
-    if let Ok(location) = serde_json::from_value::<Location>(result.clone()) {
+    if let Ok(location) = Location::deserialize(result) {
         return target_of(&location).into_iter().collect();
     }
     let Some(items) = result.as_array() else {
@@ -68,13 +70,12 @@ pub(crate) fn all_targets(result: &Value) -> Vec<Target> {
 /// One element of the array, read as either shape.
 ///
 /// Per element rather than per array: the two shapes can be mixed in one answer, and an element
-/// in neither — a URI with no range, a range with no end — then costs only itself. A list of
-/// places to jump to is still useful when one of them was unreadable.
+/// in neither then costs only itself.
 fn one_of(item: &Value) -> Option<Target> {
-    if let Ok(location) = serde_json::from_value::<Location>(item.clone()) {
+    if let Ok(location) = Location::deserialize(item) {
         return target_of(&location);
     }
-    let link: LocationLink = serde_json::from_value(item.clone()).ok()?;
+    let link = LocationLink::deserialize(item).ok()?;
     Some(Target {
         path: uri::to_path(&link.target_uri)?,
         line: link.target_selection_range.start.line + 1,
@@ -90,6 +91,21 @@ fn target_of(location: &Location) -> Option<Target> {
         column: approximate_column(start),
     })
 }
+
+/// The action. Its handler is a method on the plugin, because it needs the running servers
+/// and what each of them said it can do.
+pub struct GotoDefinition;
+
+impl KeydoAction for GotoDefinition {
+    const ID: &'static str = "keydo_lsp.goto_definition";
+    const TITLE: &'static str = "Goto Definition";
+    const DESCRIPTION: &'static str = "Jump to where the symbol under the cursor is defined.";
+    const CATEGORY: &'static str = "LSP";
+    type Params = ();
+    type Target = PluginTarget<crate::LspPlugin>;
+}
+
+register_action!(GotoDefinition, crate::LspPlugin::goto_definition);
 
 #[cfg(test)]
 mod tests {
@@ -116,8 +132,6 @@ mod tests {
         assert_eq!((target.line, target.column), (42, 9), "the wire is 0-based, the action is 1");
     }
 
-    /// A trait method or a macro has more than one definition, and references has many by
-    /// nature. Keeping them all is what lets a picker offer them.
     #[test]
     fn every_location_is_kept_in_the_order_the_server_gave_them() {
         let many = json!([
@@ -134,8 +148,6 @@ mod tests {
         );
     }
 
-    /// One unreadable entry does not cost the rest: a list of places to jump to is still
-    /// useful when one of them was a URI we cannot open.
     #[test]
     fn an_unusable_location_is_dropped_rather_than_losing_the_others() {
         let mixed = json!([
@@ -149,8 +161,8 @@ mod tests {
         assert_eq!(targets.len(), 2, "the two real files survived");
     }
 
-    /// A malformed element is one row of many, not the whole answer. Reading the array as a
-    /// `Vec` would lose the other two hundred and report "no definition found".
+    /// Reading the array as a `Vec` would lose every other element and report "no definition
+    /// found".
     #[test]
     fn a_malformed_element_is_dropped_rather_than_losing_the_others() {
         let mixed = json!([
@@ -170,8 +182,7 @@ mod tests {
         );
     }
 
-    /// Nothing stops a server mixing the two shapes, and reading the array as one or the other
-    /// loses everything when it does.
+    /// Nothing stops a server mixing the two shapes in one array.
     #[test]
     fn a_mixed_array_keeps_both_shapes() {
         let mixed = json!([
@@ -237,7 +248,6 @@ mod tests {
         assert_eq!((target.line, target.column), (4, 8), "the selection range, not the whole item");
     }
 
-    /// A server that looked and found nothing is not an error, and must not be read as one.
     #[test]
     fn nothing_found_is_no_targets() {
         assert!(all_targets(&Value::Null).is_empty());
@@ -251,18 +261,3 @@ mod tests {
         assert!(all_targets(&result).is_empty());
     }
 }
-
-/// The action. Its handler is a method on the plugin, because it needs the running servers
-/// and what each of them said it can do.
-pub struct GotoDefinition;
-
-impl keydo_core::action::KeydoAction for GotoDefinition {
-    const ID: &'static str = "keydo_lsp.goto_definition";
-    const TITLE: &'static str = "Goto Definition";
-    const DESCRIPTION: &'static str = "Jump to where the symbol under the cursor is defined.";
-    const CATEGORY: &'static str = "LSP";
-    type Params = ();
-    type Target = keydo_core::action::PluginTarget<crate::LspPlugin>;
-}
-
-keydo_core::register_action!(GotoDefinition, crate::LspPlugin::goto_definition);

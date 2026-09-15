@@ -1,13 +1,12 @@
 //! A `WorkspaceEdit`: changes to several files at once, some of which are not open.
 //!
-//! Renames and code actions both answer with one. The protocol gives
-//! two spellings — a flat `changes` map of text edits, and `documentChanges`, which can also
-//! create, rename and delete files. Renaming a Rust module is a rename of its file, so the
-//! file operations are not an optional extra: declining them makes the server refuse the whole
-//! rename, and the error it gives blames the client.
+//! Renames and code actions both answer with one. The protocol gives two spellings — a flat
+//! `changes` map of text edits, and `documentChanges`, which can also create, rename and delete
+//! files. The file operations are not an optional extra: renaming a Rust module is a rename of
+//! its file, and a server told the client cannot do that refuses the whole rename.
 //!
-//! Order is part of the meaning. A rename followed by edits means the edits belong to the file
-//! under its new name, so the changes are kept as a list rather than a map.
+//! Order is part of the meaning — a rename followed by edits means the edits belong to the file
+//! under its new name — so the changes are kept as a list rather than a map.
 
 use std::path::PathBuf;
 
@@ -32,8 +31,8 @@ pub struct WorkspaceEdit {
     pub changes: Vec<Change>,
 }
 
-/// Why a `WorkspaceEdit` could not be used. Refuses the whole edit: a rename that lands in four
-/// files out of five is worse than one that does not happen.
+/// Why a `WorkspaceEdit` could not be used. One unusable change refuses the whole edit: a
+/// rename that lands in four files out of five is worse than one that does not happen.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unusable {
     /// A `file://` URI that is not a path we can open, or some other scheme entirely.
@@ -106,12 +105,12 @@ impl WorkspaceEdit {
         let Some(changes) = result.get("changes").and_then(Value::as_object) else {
             return Ok(Self::default());
         };
-        // A map has no order of its own; by path, so the same answer applies the same way
-        // twice rather than however the hashing came out.
+        // A map has no order of its own, so sort by path: the same answer then applies the same
+        // way twice rather than however the hashing came out.
         let mut paths: Vec<(PathBuf, Vec<TextEdit>)> = Vec::with_capacity(changes.len());
         for (raw_uri, edits) in changes {
             let path = uri::to_path(raw_uri).ok_or_else(|| Unusable::NotAFile(raw_uri.clone()))?;
-            paths.push((path, text_edits(edits)));
+            paths.push((path, text_edits(edits.as_array().map_or(&[], Vec::as_slice))));
         }
         paths.sort_by(|left, right| left.0.cmp(&right.0));
         Ok(Self {
@@ -125,7 +124,7 @@ impl WorkspaceEdit {
     fn from_document_changes(changes: &[Value]) -> Result<Self, Unusable> {
         let mut out = Vec::with_capacity(changes.len());
         for change in changes {
-            let change: DocumentChange = serde_json::from_value(change.clone())
+            let change = DocumentChange::deserialize(change)
                 .map_err(|_| Unusable::Unreadable("a malformed document change"))?;
             let options = change.options.unwrap_or_default();
             let path = |raw: Option<String>| {
@@ -159,7 +158,7 @@ impl WorkspaceEdit {
                     Change::Edits {
                         path,
                         version: document.version,
-                        edits: text_edits(&Value::Array(change.edits)),
+                        edits: text_edits(&change.edits),
                     }
                 }
             });
@@ -172,14 +171,13 @@ impl WorkspaceEdit {
     }
 }
 
-/// The `TextEdit`s in a value, ignoring anything that does not parse as one.
+/// The `TextEdit`s among `items`, ignoring anything that does not parse as one.
 ///
 /// `AnnotatedTextEdit` adds a field and is otherwise a `TextEdit`, so it parses here too. A
 /// `SnippetTextEdit` does not, and is skipped rather than pasted in with its `$1` placeholders
 /// showing.
-fn text_edits(value: &Value) -> Vec<TextEdit> {
-    let Some(items) = value.as_array() else { return Vec::new() };
-    items.iter().filter_map(|item| serde_json::from_value(item.clone()).ok()).collect()
+fn text_edits(items: &[Value]) -> Vec<TextEdit> {
+    items.iter().filter_map(|item| TextEdit::deserialize(item).ok()).collect()
 }
 
 #[cfg(test)]
@@ -220,8 +218,6 @@ mod tests {
         assert_eq!(edits_for(&parsed, "/w/a.rs")[0].new_text, "renamed");
     }
 
-    /// A map has no order of its own, so the same answer has to apply the same way twice
-    /// rather than however the hashing came out.
     #[test]
     fn the_flat_map_is_ordered_by_path() {
         let wire = json!({
@@ -283,8 +279,8 @@ mod tests {
         assert!(!edits_for(&parsed, "/w/new.rs").is_empty());
     }
 
-    /// Renaming a Rust module renames its file and rewrites the `mod` line that names it.
-    /// This is the shape rust-analyzer sends, and refusing it is what made rename look broken.
+    /// The shape rust-analyzer sends: renaming a Rust module renames its file and rewrites the
+    /// `mod` line that names it.
     #[test]
     fn a_module_rename_carries_a_file_rename_and_its_edits() {
         let wire = json!({
@@ -323,8 +319,6 @@ mod tests {
         );
     }
 
-    /// A rename before edits means those edits belong to the file under its new name, so the
-    /// list has to stay in the order it arrived.
     #[test]
     fn the_order_the_server_asked_for_is_kept() {
         let wire = json!({

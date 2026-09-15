@@ -104,7 +104,7 @@ impl ToastWidget {
 
         let generation = self.refresh_generation.fetch_add(1, Ordering::Relaxed) + 1;
         let generation_guard = Arc::clone(&self.refresh_generation);
-        // The window half: a timer for toasts in a window that has gone should wake nothing.
+        // The window-bound handle: a timer for a window that has gone should wake nothing.
         let dispatch = ctx.window_dispatch().clone();
         let delay = next_deadline.saturating_duration_since(Instant::now());
 

@@ -1,9 +1,13 @@
-//! Language server support.
+//! Language server support: diagnostics, hover, goto definition, find references, code
+//! actions, rename, formatting, and symbol search over a file or the project.
 //!
-//! Server results that describe positions are stored as marks, so they keep pointing at the
-//! right text as the buffer is edited. Nothing is mapped forward by hand: a result is
-//! resolved against the rope once, when it arrives, and the marktree carries it from there
-//! until the server publishes again.
+//! Every feature is a pair — an action that asks and a handler that takes what comes back.
+//! Nothing blocks: a request leaves on the server's task and its reply lands there too, with
+//! no window and no `&mut self` to work with, so it dispatches an event that the handler picks
+//! up on the editor loop.
+//!
+//! Results that describe positions are stored as marks, so they keep pointing at the right
+//! text as the buffer is edited; nothing is mapped forward by hand.
 
 mod apply;
 mod capabilities;
@@ -73,6 +77,7 @@ use keydo_core_actions::FilePosition;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
 use serde_json::Value;
+use serde_json::json;
 
 use crate::apply::ApplyEdits;
 use crate::apply::ApplyEditsArgs;
@@ -85,6 +90,7 @@ use crate::capabilities::ServerCapabilities;
 use crate::code_action::CodeActionsResolved;
 use crate::code_action::ResolvedCodeActions;
 use crate::config::Config;
+use crate::config::ServerConfig;
 use crate::decoration::DiagnosticDecorationProvider;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::DiagnosticsReported;
@@ -119,17 +125,14 @@ use crate::symbol::ResolvedSymbols;
 /// to the config or re-deriving the language.
 struct Tracked {
     uri: String,
-    /// The same file as `uri`, kept decoded because every publish arrives keyed by path.
+    /// The same file as `uri`, decoded: diagnostics arrive keyed by path.
     path: PathBuf,
-    /// What the servers were told this document is, so it can be announced again under a new
-    /// name or to a new process without deriving the language a second time.
     language_id: String,
-    /// The servers this buffer was opened against.
     servers: Vec<ServerKey>,
 }
 
-/// A list of places waiting for someone to choose from it. Find references and goto both
-/// park one; the title is what tells the reader which.
+/// A list of places waiting to be chosen from. Find references and a multi-target goto both
+/// park one; `title` is what tells them apart.
 struct ParkedLocations {
     title: String,
     targets: Vec<goto::Target>,
@@ -148,10 +151,9 @@ struct ParkedActions {
 struct Selected {
     /// The cursor as a char offset, which is what a hover answer is checked against.
     offset: usize,
-    /// The cursor in the coordinates a server speaks.
+    /// The cursor in LSP coordinates: 0-based line, column in UTF-16 code units.
     position: position::Position,
-    /// The whole selection, which is the difference between being offered "extract into
-    /// function" and not.
+    /// The whole selection, which is what a code action is asked about.
     range: position::Range,
 }
 
@@ -159,8 +161,7 @@ struct Selected {
 /// to name the server that gave it.
 type OnResult = Box<dyn FnOnce(Value) + Send>;
 
-/// A server finished with a question — answered it, or refused it. Dispatched from the server's
-/// task, because that is where a request ends.
+/// A server finished with a question — answered it, or refused it.
 struct RequestSettled;
 
 impl KeydoEvent for RequestSettled {
@@ -178,38 +179,32 @@ pub struct LspPlugin {
     config: Config,
     servers: Servers,
     tracked: HashMap<BufferId, Tracked>,
-    /// What every server has said is wrong with the files that are open, and which of them
-    /// are waiting to be asked again.
     diagnostics: diagnostic::Tracker,
-    /// The question each server is still working on, per feature, so a second one supersedes
-    /// rather than races the first. Two answers to one question is two jumps, or two pickers.
+    /// The request id each server is still working on, per feature, so a second question
+    /// supersedes the first rather than racing it.
     in_flight: HashMap<(ServerKey, Feature), i64>,
-    /// The same, for a project search — where superseding matters most, because a question
-    /// goes out every time the query changes. Keyed by the search as well as the server: two
-    /// searches can be open, and neither supersedes the other's questions.
+    /// The same for project searches, keyed by the search too: two can be open at once, and
+    /// neither supersedes the other's questions.
     in_flight_workspace_symbols: HashMap<(u64, ServerKey), i64>,
-    /// Answers waiting for the pickers that will show them.
     references: Parked<ParkedLocations>,
-    /// The same, for code actions — but read past the picker opening rather than claimed by
-    /// it. A row names the action it would take instead of carrying it, so the offers have to
-    /// still be here when one is chosen.
+    /// Peeked rather than claimed when the picker opens: a row names its action instead of
+    /// carrying it, so the offers must still be here when one is chosen.
     code_actions: Parked<ParkedActions>,
-    /// The same, for this file's symbols.
     document_symbols: Parked<Vec<symbol::Symbol>>,
-    /// Where the open project searches are putting their results. Set by a picker each time
-    /// its query changes and read by whatever answers, which is how an answer reaches a window
-    /// that was not there when the question was framed.
+    /// Where the open project searches put their results: set by a picker as its query
+    /// changes, read by whatever answers, which is how an answer reaches a window that did
+    /// not exist when the question was framed.
     workspace_symbol_results: symbol::Results,
-    /// What to number the next project search. Nothing is parked for one — there is no answer
-    /// until there is a query — but two open searches still have to be told apart.
+    /// Numbers the next project search, so two open ones can be told apart.
     next_search: u64,
-    /// Each window's hover panel: one per window, so these are also every open window there is.
+    /// One entry per open window, which also makes this the plugin's record of which
+    /// windows exist; read it through [`LspPlugin::windows`] rather than for its keys.
     hover_panels: HashMap<WindowId, RenderHandle<HoverPanel>>,
     /// What each running server said it can do, so a feature it never offered is reported as
     /// that rather than sent and failed.
     capabilities: HashMap<ServerKey, Capabilities>,
-    /// Whether the loading panels' animation is already running. One ticker drives every
-    /// window's panel, so this is what keeps there being exactly one.
+    /// Whether the loading animation is already running: one ticker drives every window's
+    /// panel.
     ticking: Arc<AtomicBool>,
 }
 
@@ -232,10 +227,8 @@ impl LspPlugin {
                 // A scratch buffer has no URI to name, so no server can be told about it.
                 return Ok(());
             };
-            // A picker preview is a few hundred lines of a file, loaded to be looked at. The
-            // protocol has one document per URI and the client's text is its truth, so
-            // announcing a fragment would replace the server's view of the whole file with it
-            // — and arrowing down a file list would do that to every file in turn.
+            // The client's text is the server's truth for a URI, so announcing a picker
+            // preview's first few hundred lines would replace its view of the whole file.
             if !matches!(load, FileLoad::Complete) {
                 tracing::trace!(path = %path.display(), "not telling servers about a partial load");
                 return Ok(());
@@ -251,7 +244,7 @@ impl LspPlugin {
             )
         };
 
-        let configured: Vec<(String, config::ServerConfig)> = self
+        let configured: Vec<(String, ServerConfig)> = self
             .config
             .servers_for(&language_id)
             .into_iter()
@@ -262,12 +255,10 @@ impl LspPlugin {
         }
 
         // Servers report diagnostics against their own canonical path, so a buffer opened
-        // through a symlink would never match what comes back. Canonicalize once, here, and
-        // let both the URI we send and the path we match on come from it.
+        // through a symlink would never match what comes back.
         let path = path.canonicalize().unwrap_or(path);
-        // Reopening a file — a new split, or a window replacing a closed one — fires this
-        // again for a document the server already holds. Telling it twice is an error on its
-        // side, and the buffer's marks survived anyway, so only the tracking is refreshed.
+        // A second view of a file the servers already hold — a split, or a window replacing a
+        // closed one — must not be announced twice; only the tracking is refreshed.
         let already_open = !self.buffers_for_path(&path).is_empty();
 
         let editor_root = ctx.workspace().active_root().clone();
@@ -305,9 +296,8 @@ impl LspPlugin {
             return Ok(());
         }
 
-        // A file the servers already diagnosed — the picker previewed it, or this is a second
-        // view of something already open — gets what they last said right now. Nothing else
-        // would prompt a publish: the servers hold this document already and see no change.
+        // Nothing would prompt a fresh publish for a document the servers already hold, so a
+        // file they have already diagnosed gets what they last said now.
         for (provider, diagnostics) in self.diagnostics.stored(&path) {
             diagnostic::apply(&mut buffer_arc.write(), provider, diagnostics);
         }
@@ -319,9 +309,8 @@ impl LspPlugin {
         Ok(())
     }
 
-    /// Tells the servers a file is gone once the last buffer holding it closes. A file open in
-    /// two places is still open after one of them goes, so the notice waits for the last: a
-    /// server that is told a document closed drops its diagnostics for it.
+    /// Tells the servers a file is gone once the last buffer holding it closes — a server told a
+    /// document closed drops its diagnostics for it.
     fn on_buffer_closed(&mut self, buffer_id: &BufferId) -> PluginResult {
         let Some(closed) = self.tracked.remove(buffer_id) else {
             return Ok(());
@@ -337,9 +326,7 @@ impl LspPlugin {
                 &attached.root,
                 Notice::DidClose { uri: closed.uri.clone() },
             );
-            // A language server with nothing open is a long-running process holding a whole
-            // project's analysis for nobody. Starting one again is slow, but paying that when
-            // a file is reopened beats paying for it the whole time it is not.
+            // A server with nothing open is holding a whole project's analysis for nobody.
             if !self.tracked.values().any(|tracked| tracked.servers.contains(attached)) {
                 tracing::info!(server = %attached.name, "last document closed; winding down");
                 self.servers.shutdown(&attached.name, &attached.root);
@@ -351,9 +338,8 @@ impl LspPlugin {
 
     /// Drops everything held on behalf of a server that is no longer there.
     ///
-    /// Its capabilities most of all: while they are still here `offers` keeps saying yes, so
-    /// every request is sent to a connection that is gone and comes back as "no language
-    /// server here offers that" — the one thing that is not wrong.
+    /// Its capabilities most of all: while those remain, `offers` keeps saying yes and every
+    /// request goes out over a connection that is gone.
     fn forget(&mut self, attached: &ServerKey) {
         self.capabilities.remove(attached);
         self.diagnostics.forget_comparisons(attached);
@@ -363,9 +349,8 @@ impl LspPlugin {
 
     /// Tells a server that has just started about the documents that were already open.
     ///
-    /// A server that crashed is dropped and started again by the next buffer that needs one,
-    /// with an empty document map. Every file open before the crash is then a URI the new
-    /// process has never heard of, and every later change, hover and goto names it.
+    /// A restarted server has an empty document map, so every file open before it restarted
+    /// is a URI it has never heard of — and every later change, hover and goto names one.
     fn reannounce(&mut self, attached: &ServerKey, buffers: &BufferStore) {
         let open: Vec<(BufferId, String, String)> = self
             .tracked
@@ -411,9 +396,8 @@ impl LspPlugin {
 
     /// Tells the servers what a buffer now holds after it was reloaded from disk.
     ///
-    /// A refresh replaces the rope wholesale and clears every mark, so without this the server
-    /// keeps analysing the text from before the reload and every position it reports — every
-    /// squiggle, hover and jump — is computed against a file that is no longer there.
+    /// A refresh replaces the rope wholesale and clears every mark, so without this every
+    /// position the server reports is computed against text that is no longer there.
     fn on_buffer_refreshed(
         &mut self,
         buffer_id: &BufferId,
@@ -472,11 +456,9 @@ impl LspPlugin {
 
     /// Asks every server attached to `buffer_id` that offers `feature` the same question.
     ///
-    /// Each server is asked at most one question per feature at a time: a second supersedes the
-    /// first, because two answers to one question is two jumps or two pickers over each other.
-    /// `answer` says what this feature does with one server's reply and nothing else — who to
-    /// ask, what to supersede and what to say when a server refuses are the same for all of
-    /// them.
+    /// At most one question per server per feature is in flight: a second supersedes the
+    /// first, because two answers to one question is two jumps, or two pickers over each
+    /// other.
     fn ask(
         &mut self,
         ctx: &mut dyn ExecutionContext,
@@ -492,8 +474,8 @@ impl LspPlugin {
         let servers: Vec<ServerKey> = tracked.servers.clone();
         let bus = ctx.dispatch().clone();
         let mut asked = false;
-        // A server that offers the feature but has no connection left to carry the question.
-        // Named, because "nobody here does that" would be the one thing that is not wrong.
+        // A server that offers the feature but has no connection left to carry it — named, so
+        // the error is not "nobody here does that".
         let mut unreachable = None;
         for attached in servers {
             if !self.offers(&attached, feature) {
@@ -515,8 +497,8 @@ impl LspPlugin {
                 Box::new(move |reply| {
                     match reply {
                         Ok(result) => take(result),
-                        // A superseded question is not a failure: the user asked again, which
-                        // is the answer they wanted, and whoever cancelled it took its id.
+                        // A superseded question is not a failure: the user asked again, and
+                        // whoever cancelled it already took its id.
                         Err(RequestFailed::Cancelled) => return,
                         Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
                     }
@@ -526,8 +508,8 @@ impl LspPlugin {
                     });
                 }),
             );
-            // `None` means the connection was gone, so nothing was asked and nothing will
-            // answer. Counting it would leave the user with neither an answer nor an error.
+            // No id means the connection was gone: nothing was asked, and nothing will
+            // answer — so this must not count as having asked.
             let Some(id) = id else {
                 unreachable = Some(attached.name);
                 continue;
@@ -553,8 +535,8 @@ impl LspPlugin {
 
     /// Asks every attached server that offers it where the symbol under the cursor is defined.
     ///
-    /// The window is captured here, while we are in it, and travels with the request: the
-    /// answer arrives on the server's task, which has no window of its own to jump in.
+    /// The window is captured here and travels with the request: the answer arrives on the
+    /// server's task, which has no window of its own to jump in.
     pub(crate) fn goto_definition(
         &mut self,
         _payload: &(),
@@ -570,7 +552,7 @@ impl LspPlugin {
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return Ok(PluginActionOutcome::Done);
         };
-        let params = serde_json::json!({
+        let params = json!({
             "textDocument": { "uri": tracked.uri },
             "position": at.position,
         });
@@ -579,21 +561,17 @@ impl LspPlugin {
             let dispatch = dispatch.clone();
             Box::new(move |result| {
                 let mut targets = goto::all_targets(&result);
+                // One answer is not a list, and more than one — a trait method, a macro, an
+                // item behind two cfgs — is a real answer that must not be narrowed to its
+                // first without asking.
                 match targets.len() {
-                    // The same shape of failure as a server that does not offer goto at all,
-                    // which is already reported as an error.
                     0 => dispatch.dispatch_event::<UserNotification>(Notification::error(
                         "No definition found",
                     )),
-                    // One answer is not a list. Opening a picker to press Enter on its only row
-                    // would be asking for a second key press to do what the first one already
-                    // said.
                     1 => dispatch.dispatch_event::<DefinitionResolved>(ResolvedDefinition {
                         window_id,
                         target: targets.remove(0),
                     }),
-                    // A trait method, a macro, an item behind two cfgs: more than one place is
-                    // a real answer, and taking the first of them silently picks for the user.
                     _ => dispatch.dispatch_event::<ReferencesResolved>(ResolvedReferences {
                         window_id,
                         title: "Definitions".into(),
@@ -626,18 +604,20 @@ impl LspPlugin {
         };
 
         let uri = tracked.uri.clone();
-        let servers: Vec<ServerKey> = tracked.servers.clone();
         let dispatch = ctx.dispatch().clone();
         // One formatter: two servers both reformatting the same file would fight.
-        let Some(attached) =
-            servers.into_iter().find(|attached| self.offers(attached, Feature::Formatting))
+        let Some(attached) = tracked
+            .servers
+            .iter()
+            .find(|attached| self.offers(attached, Feature::Formatting))
+            .cloned()
         else {
             return Err(anyhow::anyhow!(
                 "No language server here offers {}",
                 Feature::Formatting.label()
             ));
         };
-        let params = serde_json::json!({
+        let params = json!({
             "textDocument": { "uri": uri },
             "options": { "tabSize": indent_width, "insertSpaces": insert_spaces },
         });
@@ -698,7 +678,7 @@ impl LspPlugin {
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return Ok(PluginActionOutcome::Done);
         };
-        let params = serde_json::json!({
+        let params = json!({
             "textDocument": { "uri": tracked.uri },
             "position": at.position,
         });
@@ -717,11 +697,7 @@ impl LspPlugin {
         })
     }
 
-    /// Shows what a server said, unless the cursor has moved since it was asked.
-    ///
-    /// A hover describes one position. An answer that arrives after the cursor has left it is
-    /// about somewhere the user is no longer looking, and showing it would be a lie rather
-    /// than a delay.
+    /// Hands a hover answer to the window that asked for it.
     fn on_hover_resolved(
         &mut self,
         resolved: &ResolvedHover,
@@ -759,10 +735,8 @@ impl LspPlugin {
         Ok(PluginActionOutcome::Done)
     }
 
-    /// Where the primary selection is in `buffer_id`, in each shape a request wants it.
-    ///
-    /// Read once and projected three ways rather than three times: they would otherwise be
-    /// three reads of one selection, which is three chances to disagree about where it is.
+    /// Where the primary selection is in `buffer_id`, in each shape a request wants it. Read
+    /// once and projected, so the three cannot disagree about where the cursor is.
     fn selected(&self, buffer_id: BufferId, ctx: &mut dyn ExecutionContext) -> Option<Selected> {
         let buffer_arc = ctx.buffers().get(buffer_id)?;
         let window = ctx.window();
@@ -783,9 +757,6 @@ impl LspPlugin {
     }
 
     /// Opens what a server pointed at, in the window that asked.
-    ///
-    /// The window is named rather than assumed, and a window that has closed simply does not
-    /// get the jump — there is nowhere to put it.
     fn on_definition_resolved(
         &mut self,
         resolved: &ResolvedDefinition,
@@ -820,11 +791,10 @@ impl LspPlugin {
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return Ok(PluginActionOutcome::Done);
         };
-        let params = serde_json::json!({
+        let params = json!({
             "textDocument": { "uri": tracked.uri },
             "position": at.position,
-            // The declaration is one of the places the symbol is, and a list that cannot take
-            // you back to it is a worse list.
+            // The declaration is one of the places the symbol is.
             "context": { "includeDeclaration": true },
         });
         let dispatch = ctx.dispatch().clone();
@@ -849,8 +819,8 @@ impl LspPlugin {
 
     /// Parks an answer and asks the window that wanted it to open the picker.
     ///
-    /// Two hops, because neither end can do the other's half: this handler has no window to
-    /// launch a pane from, and the pane that shows the list is a window that never asked.
+    /// Two hops: this handler has no window to launch a pane from, and the pane that ends up
+    /// showing the list is a window that never asked.
     fn on_references_resolved(
         &mut self,
         resolved: &ResolvedReferences,
@@ -914,10 +884,9 @@ impl LspPlugin {
         };
         let uri = tracked.uri.clone();
         let path = tracked.path.clone();
-        // The diagnostics the client already holds over that range. A quickfix is a fix *for*
-        // one, and the protocol has no other way for the server to know which it should be
-        // fixing — so a request sent without them gets the refactors and none of the fixes.
-        let params = serde_json::json!({
+        // A quickfix is a fix *for* a diagnostic and the protocol has no other way to say
+        // which, so a request sent without them gets the refactors and none of the fixes.
+        let params = json!({
             "textDocument": { "uri": uri },
             "range": at.range,
             "context": { "diagnostics": self.diagnostics.over(&path, at.range) },
@@ -981,10 +950,8 @@ impl LspPlugin {
         code_action::spawn_float(ctx, payload.params.batch)
     }
 
-    /// Mounts the picker, in the floating client.
-    ///
-    /// The titles cross and the edits stay: a row names what it would do, and the doing
-    /// happens back here where the answer already is.
+    /// Mounts the picker, in the floating client. Only the titles cross: the edits stay
+    /// parked here, where applying one happens.
     pub(crate) fn show_code_actions(
         &mut self,
         payload: &ParsedActionParams<picker::BatchArgs>,
@@ -1004,8 +971,7 @@ impl LspPlugin {
         payload: &ParsedActionParams<code_action::ChoiceArgs>,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginActionResult {
-        // Taken, not read: the question has been answered, and the other offers were answers
-        // to the same one.
+        // Taken, not peeked: the question has been answered.
         let Some(mut parked) = self.code_actions.claim(payload.params.batch) else {
             return Ok(PluginActionOutcome::Done);
         };
@@ -1014,16 +980,15 @@ impl LspPlugin {
         }
         let chosen = parked.offered.swap_remove(payload.params.index);
         tracing::info!("applying code action: {}", chosen.title);
-        // The list was asked for without its edits, so most arrive here with nothing to apply
-        // and the server is asked for this one — and only this one.
+        // The list was asked for without its edits, so most arrive with nothing to apply and
+        // the server is asked to fill in this one — and only this one.
         let Some(edit) = chosen.edit else {
             let resolves = self
                 .capabilities
                 .get(&parked.attached)
                 .is_some_and(|caps| caps.code_action_resolve);
             if !resolves {
-                // Nothing to apply, and the server said it does not fill edits in. The same
-                // answer `codeAction/resolve` would give, without the round trip.
+                // The same answer `codeAction/resolve` would give, without the round trip.
                 return Err(anyhow::anyhow!("{} cannot be applied here", chosen.title));
             }
             return self.resolve_code_action(&parked.attached, parked.origin, chosen, ctx);
@@ -1057,8 +1022,7 @@ impl LspPlugin {
                             origin,
                         });
                     }
-                    // Resolved to nothing this client can do — an action whose work is a
-                    // command to run. Said out loud rather than silently doing nothing, since
+                    // An action whose work is a command to run, not an edit. Said out loud:
                     // the user pressed a key and is waiting for something to happen.
                     None => {
                         dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
@@ -1067,9 +1031,8 @@ impl LspPlugin {
                     }
                 },
                 Err(RequestFailed::Cancelled) => {}
-                // A server that offers code actions without resolving them answers this, which
-                // is it saying the action had no edit to fill in. The same answer as above,
-                // rather than a protocol error the user can do nothing with.
+                // A server that offers code actions without resolving them answers
+                // method-not-found, which is it saying the action had no edit to fill in.
                 Err(RequestFailed::Server { code: code_action::METHOD_NOT_FOUND, .. }) => {
                     dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
                         "{title} cannot be applied here"
@@ -1095,10 +1058,10 @@ impl LspPlugin {
             return Ok(PluginActionOutcome::Done);
         };
         let path = tracked.path.clone();
-        let params = serde_json::json!({ "textDocument": { "uri": tracked.uri } });
+        let params = json!({ "textDocument": { "uri": tracked.uri } });
         let dispatch = ctx.dispatch().clone();
-        // The file the answer will be about, so its columns can be converted out of the UTF-16
-        // units a server counts in rather than guessed at.
+        // The file the answer will be about: its columns arrive as UTF-16 code units, and
+        // converting them needs the text.
         let buffers = Arc::clone(ctx.buffers());
         self.ask(
             ctx,
@@ -1174,8 +1137,8 @@ impl LspPlugin {
 
     /// Opens the project search.
     ///
-    /// Nothing is asked here and there is no batch to park: a project search has no answer
-    /// until there is a query, and the query is typed into a window that does not exist yet.
+    /// Nothing is asked and nothing parked: a project search has no answer until there is a
+    /// query, and the query is typed into a window that does not exist yet.
     pub(crate) fn workspace_symbols(
         &mut self,
         _payload: &(),
@@ -1207,8 +1170,8 @@ impl LspPlugin {
 
     /// One project search, sent as the query changes.
     ///
-    /// Asked of every running server rather than of a buffer's, because the question is about
-    /// the project and the window it was asked from is holding a picker, not a file.
+    /// Asked of every running server rather than of a buffer's: the question is about the
+    /// project, and the window it came from is holding a picker rather than a file.
     fn search_workspace_symbols(
         &mut self,
         query: &symbol::Query,
@@ -1221,14 +1184,12 @@ impl LspPlugin {
             .filter(|(_, caps)| Feature::WorkspaceSymbol.offered_by(caps))
             .map(|(attached, _)| attached.clone())
             .collect();
-        // A search whose picker has closed took its slot with it, and nothing is left waiting
-        // on the questions it had in the air.
+        // A closed picker took its slot with it; nothing is left waiting on its questions.
         let open = symbol::open_searches(&self.workspace_symbol_results);
         self.in_flight_workspace_symbols.retain(|(batch, _), _| open.contains(batch));
         for attached in servers {
-            // This search's query moved on, so the answer to its last one is an answer to a
-            // question nobody is asking any more. Only this search's: another open one is
-            // still waiting on the question it asked.
+            // This search's query moved on. Only this search's: another open one is still
+            // waiting on the question it asked.
             let asking = (query.batch, attached.clone());
             if let Some(previous) = self.in_flight_workspace_symbols.remove(&asking) {
                 self.servers.cancel(&attached.name, &attached.root, previous);
@@ -1238,7 +1199,7 @@ impl LspPlugin {
             let server_name = attached.name.clone();
             let root = root.clone();
             let (batch, generation) = (query.batch, query.generation);
-            let params = serde_json::json!({ "query": query.text });
+            let params = json!({ "query": query.text });
             let id = self.servers.request(
                 &attached.name,
                 &attached.root,
@@ -1252,9 +1213,8 @@ impl LspPlugin {
                             return Self::report_failure(&dispatch, &server_name, &failure);
                         }
                     };
-                    // Nothing if the picker has closed or has typed past this query: a
-                    // cancel is best-effort, and an answer to a query the user deleted
-                    // appearing under the one they are typing is worse than no answer.
+                    // A cancel is best-effort, so drop an answer whose picker has closed or
+                    // has typed past this query.
                     let Some(injector) = symbol::injector_for(&results, batch, generation) else {
                         return;
                     };
@@ -1271,12 +1231,10 @@ impl LspPlugin {
 
     /// Tells the user a request failed, in the words the failure deserves.
     ///
-    /// A server that answers "not now" — `ContentModified`, `ServerCancelled` — is not broken;
-    /// it is busy, which rust-analyzer is throughout the minute it spends indexing and which is
-    /// exactly when a key is most likely to be pressed. Reporting that as an error reads as the
-    /// feature being broken, so it is a warning that says what is actually happening. The
-    /// diagnostics pull re-asks on its own; a keypress has nobody to re-ask for, so the honest
-    /// thing is to say so and let the user press again.
+    /// `ContentModified` and `ServerCancelled` mean "not now", not "broken" — which is what
+    /// rust-analyzer answers throughout the minute it spends indexing, exactly when a key is
+    /// most likely to be pressed. Nothing re-asks for a keypress, so those are a warning to
+    /// try again rather than an error.
     fn report_failure(dispatch: &DispatchBus, server: &str, failure: &RequestFailed) {
         let notification = if failure.worth_asking_again() {
             Notification::warning(format!("{server} is still busy — try again in a moment"))
@@ -1300,9 +1258,9 @@ impl LspPlugin {
 
     /// Opens the rename prompt over the symbol under the cursor.
     ///
-    /// Nothing is sent yet: there is no question until a name is typed. The prompt starts
-    /// holding the name the symbol has now, read from the buffer rather than asked of the
-    /// server, so it appears in the same frame as the keypress.
+    /// Nothing is sent yet: there is no question until a name is typed. The prompt is seeded
+    /// from the buffer rather than from the server, so it appears in the frame the key was
+    /// pressed in.
     pub(crate) fn rename(
         &mut self,
         _payload: &(),
@@ -1314,14 +1272,11 @@ impl LspPlugin {
         let Some(at) = self.selected(buffer_id, ctx) else {
             return Ok(PluginActionOutcome::Done);
         };
-        // No server holds this buffer, so there is nobody to refuse: the same silence every
-        // other feature answers with.
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return Ok(PluginActionOutcome::Done);
         };
         let uri = tracked.uri.clone();
-        let servers: Vec<ServerKey> = tracked.servers.clone();
-        if !servers.iter().any(|attached| self.offers(attached, Feature::Rename)) {
+        if !tracked.servers.iter().any(|attached| self.offers(attached, Feature::Rename)) {
             return Err(anyhow::anyhow!(
                 "No language server here offers {}",
                 Feature::Rename.label()
@@ -1354,14 +1309,13 @@ impl LspPlugin {
         let Some(tracked) = self.tracked.get(&request.buffer_id) else {
             return Ok(());
         };
-        let servers: Vec<ServerKey> = tracked.servers.clone();
         let Some(attached) =
-            servers.into_iter().find(|attached| self.offers(attached, Feature::Rename))
+            tracked.servers.iter().find(|attached| self.offers(attached, Feature::Rename)).cloned()
         else {
             return Ok(());
         };
         let dispatch = ctx.dispatch().clone();
-        let params = serde_json::json!({
+        let params = json!({
             "textDocument": { "uri": request.uri },
             "position": { "line": request.position.line, "character": request.position.character },
             "newName": request.new_name,
@@ -1401,11 +1355,9 @@ impl LspPlugin {
         Ok(())
     }
 
-    /// Lets go of a server that has gone, and starts the loading animation if a server that is
-    /// still here needs one.
-    ///
-    /// A session dropping out of the shared map is the only word the editor gets that a server
-    /// has stopped, and this is dispatched on exactly that transition.
+    /// Lets go of servers that have gone, and starts the loading animation if one still here
+    /// needs it. A session dropping out of the shared map is the only word the editor gets
+    /// that a server stopped.
     fn on_status_changed(&mut self, _payload: &(), ctx: &mut dyn KeydoContext) -> PluginResult {
         let gone: Vec<ServerKey> = self
             .capabilities
@@ -1421,20 +1373,25 @@ impl LspPlugin {
         Ok(())
     }
 
-    /// Puts the loading indicator in each window as it opens. A floating widget belongs to a
-    /// window, so there is one per window rather than one for the editor.
+    /// Puts this window's loading indicator and hover panel in place. A floating widget
+    /// belongs to a window, so there is one of each per window rather than one per editor.
     fn on_window_opened(
         &mut self,
         window_id: &WindowId,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
-        // Nothing is registered against it: it draws from the shared server states, and the
-        // frames come from a repaint on a timer rather than from an event it handles.
+        // Render-only: it draws from the shared server states, and its frames come from a
+        // repaint on a timer rather than from an event it handles.
         ctx.window().add_floating_render_only(LoadingWidget::new(), 240);
 
         let hover = ctx.window().add_floating_render_only(HoverPanel::new(), 245);
         self.hover_panels.insert(*window_id, hover);
         Ok(())
+    }
+
+    /// The windows this plugin is loaded into.
+    pub(crate) fn windows(&self) -> impl Iterator<Item = WindowId> + '_ {
+        self.hover_panels.keys().copied()
     }
 
     /// Every buffer holding this file. The same file can be open more than once — a split, or
@@ -1455,42 +1412,46 @@ impl Plugin for LspPlugin {
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
         self.config = Config::load()?;
+
         registrar.on_window::<WindowOpened>().call(Self::on_window_opened);
         registrar.on::<WindowClosed>().call(Self::on_window_closed);
-        registrar.on::<ServerStatusChanged>().call(Self::on_status_changed);
-        registrar.on::<ServerCapabilities>().call(Self::on_server_capabilities);
-        registrar.on::<RequestSettled>().call(Self::on_request_settled);
-        registrar.on::<DefinitionResolved>().call(Self::on_definition_resolved);
-        registrar.on::<ReferencesResolved>().call(Self::on_references_resolved);
-        registrar.on::<CodeActionsResolved>().call(Self::on_code_actions_resolved);
-        registrar.on::<DocumentSymbolsResolved>().call(Self::on_document_symbols_resolved);
-        registrar.on::<symbol::WorkspaceSymbolQuery>().call(Self::search_workspace_symbols);
-        // The edit that comes back from resolving is applied the same way a rename's is.
-        registrar.on::<code_action::CodeActionResolved>().call(Self::apply_workspace_edit);
-        registrar.on::<HoverResolved>().call(Self::on_hover_resolved);
-        registrar.on::<FormattingResolved>().call(Self::on_formatting_resolved);
-        registrar.on::<DiagnosticsReported>().call(Self::on_diagnostics_reported);
-        registrar.on::<DiagnosticsStale>().call(Self::on_diagnostics_stale);
-        registrar.on::<EditorIdle>().call(Self::on_idle);
-        registrar.on::<RenameRequested>().call(Self::on_rename_requested);
-        registrar.on::<RenameResolved>().call(Self::apply_workspace_edit);
+
         registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
         registrar.on::<ClosedBuffer>().call(Self::on_buffer_closed);
         registrar.on::<EditedBuffer>().call(Self::on_buffer_edited);
         registrar.on::<SavedBuffer>().call(Self::on_buffer_saved);
         registrar.on::<RefreshedBuffer>().call(Self::on_buffer_refreshed);
+
+        registrar.on::<ServerStatusChanged>().call(Self::on_status_changed);
+        registrar.on::<ServerCapabilities>().call(Self::on_server_capabilities);
+        registrar.on::<RequestSettled>().call(Self::on_request_settled);
+
+        registrar.on::<HoverResolved>().call(Self::on_hover_resolved);
+        registrar.on::<DefinitionResolved>().call(Self::on_definition_resolved);
+        registrar.on::<ReferencesResolved>().call(Self::on_references_resolved);
+        registrar.on::<FormattingResolved>().call(Self::on_formatting_resolved);
+        registrar.on::<CodeActionsResolved>().call(Self::on_code_actions_resolved);
+        registrar.on::<code_action::CodeActionResolved>().call(Self::apply_workspace_edit);
+        registrar.on::<RenameRequested>().call(Self::on_rename_requested);
+        registrar.on::<RenameResolved>().call(Self::apply_workspace_edit);
+        registrar.on::<DocumentSymbolsResolved>().call(Self::on_document_symbols_resolved);
+        registrar.on::<symbol::WorkspaceSymbolQuery>().call(Self::search_workspace_symbols);
+
         registrar.on::<DiagnosticsPublished>().call(Self::on_diagnostics_published);
+        registrar.on::<DiagnosticsReported>().call(Self::on_diagnostics_reported);
+        registrar.on::<DiagnosticsStale>().call(Self::on_diagnostics_stale);
+        registrar.on::<EditorIdle>().call(Self::on_idle);
+
         registrar.register_decoration(DiagnosticDecorationProvider);
         registrar.register_gutter(DiagnosticGutter);
 
-        // The rename prompt's own keys. They belong here rather than in a keymap that binds
-        // this plugin's actions, because the mode they are scoped to is this plugin's: nothing
-        // else can be in it, and nothing else should have to know it exists.
+        // The prompt's and the pickers' own keys. They live here rather than in a keymap that
+        // binds this plugin's actions, because the modes they are scoped to are this plugin's:
+        // nothing else can be in one, and nothing else should have to know it exists.
         let layer = registrar.keymaps_mut().push_layer(LayerId::new("keydo_lsp.defaults"), 0);
         layer.bind::<rename::RenameMode>().action::<rename::CommitRename>().keys("Enter");
         layer.bind::<rename::RenameMode>().action::<rename::CancelRename>().keys("Esc");
 
-        // The references picker's own keys, scoped to its mode for the same reason.
         layer
             .bind::<references::ReferencesMode>()
             .action::<references::OpenReferenceSelection>()
@@ -1505,14 +1466,12 @@ impl Plugin for LspPlugin {
             .action::<references::CancelReferences>()
             .keys("Esc");
 
-        // The symbols picker's, likewise. One mode serves both searches: the rows are the
-        // same thing, found two ways.
+        // One mode serves both symbol searches: the rows are the same thing, found two ways.
         layer.bind::<symbol::SymbolsMode>().action::<symbol::OpenSymbolSelection>().keys("Enter");
         layer.bind::<symbol::SymbolsMode>().action::<symbol::NextSymbol>().keys("Down");
         layer.bind::<symbol::SymbolsMode>().action::<symbol::PrevSymbol>().keys("Up");
         layer.bind::<symbol::SymbolsMode>().action::<symbol::CancelSymbols>().keys("Esc");
 
-        // The code actions picker's, likewise.
         layer
             .bind::<code_action::CodeActionsMode>()
             .action::<code_action::ApplyCodeActionSelection>()
@@ -1576,8 +1535,6 @@ mod tests {
             .collect()
     }
 
-    /// A file can be open in two places — a split, or a picker preview left behind — and a
-    /// diagnostic belongs in all of them.
     #[test]
     fn every_buffer_holding_a_file_is_found() {
         let mut plugin = LspPlugin::default();
@@ -1591,8 +1548,6 @@ mod tests {
         assert_eq!(plugin.buffers_for_path(Path::new("/work/c.rs")), Vec::<BufferId>::new());
     }
 
-    /// A file open in two places is still open after one of them goes, and a server told a
-    /// document closed drops its diagnostics for it.
     #[test]
     fn a_file_is_closed_once_the_last_buffer_holding_it_goes() {
         let mut plugin = LspPlugin::default();
@@ -1610,7 +1565,6 @@ mod tests {
         );
     }
 
-    /// A server with nothing open is a process holding a whole project's analysis for nobody.
     #[test]
     fn the_last_document_closing_winds_the_server_down() {
         let mut plugin = LspPlugin::default();
@@ -1631,8 +1585,8 @@ mod tests {
         assert!(matches!(sent(&mut received).last(), Some(Outbound::Shutdown)));
     }
 
-    /// A buffer whose file moved out from under it would write to the old path on the next
-    /// save, and to a server a document is its URI — so both ends have to be told.
+    /// A document is its URI to a server, and the buffer would otherwise still write to the
+    /// old path — so both ends have to be told.
     #[test]
     fn a_renamed_file_is_repointed_and_reopened() {
         let buffers = Arc::new(BufferStore::new());
