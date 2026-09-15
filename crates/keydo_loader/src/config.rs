@@ -57,14 +57,11 @@ const SERVERS_KEY: &str = "language-server";
 
 /// Merges a user's languages.toml over the built-in one.
 ///
-/// [`merge_toml_values`](crate::merge_toml_values) stops three levels in, which is what keeps a
-/// language's `file_types` a replacement rather than an append. Server settings sit at exactly
-/// that floor, so the `language-server` subtree is lifted out and merged all the way down
-/// instead: under the shallow merge, setting one server option replaces the whole table and
-/// silently switches off every option shipped turned on.
+/// The `language-server` subtree merges all the way down. Everything else stops three levels
+/// in, leaving a language's own keys a replacement.
 fn merge_lang_configs(mut default: toml::Value, mut user: toml::Value) -> toml::Value {
     let servers = match (take_servers(&mut default), take_servers(&mut user)) {
-        (Some(default), Some(user)) => Some(merge_tables(default, user)),
+        (Some(default), Some(user)) => Some(crate::merge_toml_values(default, user, usize::MAX)),
         (default, user) => default.or(user),
     };
     let mut merged = crate::merge_toml_values(default, user, 3);
@@ -76,24 +73,6 @@ fn merge_lang_configs(mut default: toml::Value, mut user: toml::Value) -> toml::
 
 fn take_servers(config: &mut toml::Value) -> Option<toml::Value> {
     config.as_table_mut()?.remove(SERVERS_KEY)
-}
-
-/// Merges `right` over `left`, recursing for as long as both sides are tables. Anything else —
-/// a scalar, an array, a type that changed — is `right` outright.
-fn merge_tables(left: toml::Value, right: toml::Value) -> toml::Value {
-    match (left, right) {
-        (toml::Value::Table(mut left), toml::Value::Table(right)) => {
-            for (key, value) in right {
-                let combined = match left.remove(&key) {
-                    Some(existing) => merge_tables(existing, value),
-                    None => value,
-                };
-                left.insert(key, combined);
-            }
-            toml::Value::Table(left)
-        }
-        (_, right) => right,
-    }
 }
 
 const QUALIFIER: &str = "com";
@@ -217,8 +196,6 @@ mod tests {
         );
     }
 
-    /// A list is a whole answer: a user naming a server's arguments means those, not those on
-    /// the end of ours.
     #[test]
     fn an_array_inside_a_setting_is_replaced_rather_than_appended() {
         let default = toml(
@@ -240,7 +217,6 @@ mod tests {
         assert_eq!(features.len(), 1, "the user's list, not both lists");
     }
 
-    /// A language's own keys still replace, which is what the shallow depth is there for.
     #[test]
     fn deepening_the_server_settings_leaves_the_rest_of_the_merge_alone() {
         let default = toml(

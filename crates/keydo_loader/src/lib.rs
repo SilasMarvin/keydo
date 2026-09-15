@@ -203,24 +203,24 @@ pub fn merge_toml_values(left: toml::Value, right: toml::Value, merge_depth: usi
 
     match (left, right) {
         (Value::Array(mut left_items), Value::Array(right_items)) => {
-            if merge_depth > 0 {
-                left_items.reserve(right_items.len());
-                for rvalue in right_items {
-                    let lvalue = get_name(&rvalue)
-                        .and_then(|rname| {
-                            left_items.iter().position(|v| get_name(v) == Some(rname))
-                        })
-                        .map(|lpos| left_items.remove(lpos));
-                    let mvalue = match lvalue {
-                        Some(lvalue) => merge_toml_values(lvalue, rvalue, merge_depth - 1),
-                        None => rvalue,
-                    };
-                    left_items.push(mvalue);
-                }
-                Value::Array(left_items)
-            } else {
-                Value::Array(right_items)
+            // Named tables (`[[language]]`) pair up by name and merge; any other array is
+            // replaced by the right side.
+            let named = |items: &[Value]| items.iter().all(|item| get_name(item).is_some());
+            if merge_depth == 0 || !named(&left_items) || !named(&right_items) {
+                return Value::Array(right_items);
             }
+            left_items.reserve(right_items.len());
+            for rvalue in right_items {
+                let lvalue = get_name(&rvalue)
+                    .and_then(|rname| left_items.iter().position(|v| get_name(v) == Some(rname)))
+                    .map(|lpos| left_items.remove(lpos));
+                let mvalue = match lvalue {
+                    Some(lvalue) => merge_toml_values(lvalue, rvalue, merge_depth - 1),
+                    None => rvalue,
+                };
+                left_items.push(mvalue);
+            }
+            Value::Array(left_items)
         }
         (Value::Table(mut left_map), Value::Table(right_map)) => {
             if merge_depth > 0 {
@@ -330,6 +330,35 @@ mod merge_toml_tests {
         // We added a new keys, so check them
         assert_eq!(rust.get("test").unwrap().as_str().unwrap(), "bbb");
         assert_eq!(rust_indent.get("test").unwrap().as_str().unwrap(), "aaa");
+    }
+
+    /// `[[language]]` entries pair up by name; a plain list is the right side's answer whole.
+    #[test]
+    fn a_list_of_names_merges_and_a_list_of_anything_else_replaces() {
+        let base: Value = toml::from_str(
+            r#"
+            [[language]]
+            name = "rust"
+            file-types = ["rs", "rs.in"]
+            [[language]]
+            name = "python"
+            "#,
+        )
+        .unwrap();
+        let user: Value =
+            toml::from_str("[[language]]\nname = \"rust\"\nfile-types = [\"rs\"]").unwrap();
+
+        let merged = merge_toml_values(base, user, 4);
+
+        let languages = merged.get("language").unwrap().as_array().unwrap();
+        assert_eq!(languages.len(), 2, "python is still there");
+        let rust =
+            languages.iter().find(|v| v.get("name").unwrap().as_str().unwrap() == "rust").unwrap();
+        assert_eq!(
+            rust.get("file-types").unwrap().as_array().unwrap(),
+            &vec![Value::String("rs".into())],
+            "the user's list, not both lists"
+        );
     }
 
     #[test]
