@@ -66,18 +66,24 @@ pub struct ServerKey {
     pub root: PathBuf,
 }
 
+/// Which session an entry belongs to. A server asked to wind down keeps its session alive
+/// until it answers, and the next buffer that needs it starts a new one under the same key, so
+/// the two overlap — and without this the old one's departure would clear the new one's state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionId(pub u64);
+
 #[derive(Default)]
 pub struct Shared {
-    servers: RwLock<HashMap<ServerKey, State>>,
+    servers: RwLock<HashMap<ServerKey, (SessionId, State)>>,
 }
 
 impl Shared {
-    pub fn set(&self, key: ServerKey, state: State) {
-        self.servers.write().expect("not poisoned").insert(key, state);
+    pub fn set(&self, key: ServerKey, session: SessionId, state: State) {
+        self.servers.write().expect("not poisoned").insert(key, (session, state));
     }
 
     pub fn state_of(&self, key: &ServerKey) -> Option<State> {
-        self.servers.read().expect("not poisoned").get(key).cloned()
+        self.servers.read().expect("not poisoned").get(key).map(|(_, state)| state.clone())
     }
 
     /// Whether this server still has a session. It is dropped from the map when its session
@@ -86,8 +92,13 @@ impl Shared {
         self.servers.read().expect("not poisoned").contains_key(key)
     }
 
-    pub fn remove(&self, key: &ServerKey) {
-        self.servers.write().expect("not poisoned").remove(key);
+    /// Forgets `key`, but only while it still names `session`. A session that has been replaced
+    /// takes nothing with it when it finally ends.
+    pub fn remove(&self, key: &ServerKey, session: SessionId) {
+        let mut servers = self.servers.write().expect("not poisoned");
+        if servers.get(key).is_some_and(|(held, _)| *held == session) {
+            servers.remove(key);
+        }
     }
 
     /// Every server's state, worst-first, deduplicated by name: two roots running the same
@@ -95,7 +106,7 @@ impl Shared {
     pub fn worst_by_name(&self) -> Vec<(String, State)> {
         let servers = self.servers.read().expect("not poisoned");
         let mut worst: HashMap<&str, &State> = HashMap::new();
-        for (key, state) in servers.iter() {
+        for (key, (_, state)) in servers.iter() {
             let held = worst.entry(key.name.as_str()).or_insert(state);
             if state < *held {
                 *held = state;
@@ -195,8 +206,8 @@ mod tests {
     #[test]
     fn the_worse_state_wins_when_one_server_runs_for_two_roots() {
         let shared = Shared::default();
-        shared.set(key("rust-analyzer", "/a"), State::Ready);
-        shared.set(key("rust-analyzer", "/b"), busy("Indexing", Some(10)));
+        shared.set(key("rust-analyzer", "/a"), SessionId(1), State::Ready);
+        shared.set(key("rust-analyzer", "/b"), SessionId(1), busy("Indexing", Some(10)));
 
         let folded = shared.worst_by_name();
         assert_eq!(folded.len(), 1, "one name, one line");
@@ -206,16 +217,16 @@ mod tests {
     #[test]
     fn failure_outranks_every_other_state() {
         let shared = Shared::default();
-        shared.set(key("rust-analyzer", "/a"), State::Ready);
-        shared.set(key("rust-analyzer", "/b"), State::Failed("no manifest".into()));
+        shared.set(key("rust-analyzer", "/a"), SessionId(1), State::Ready);
+        shared.set(key("rust-analyzer", "/b"), SessionId(1), State::Failed("no manifest".into()));
         assert!(matches!(shared.worst_by_name()[0].1, State::Failed(_)));
     }
 
     #[test]
     fn several_servers_each_get_a_line() {
         let shared = Shared::default();
-        shared.set(key("rust-analyzer", "/a"), State::Ready);
-        shared.set(key("gopls", "/b"), State::Starting);
+        shared.set(key("rust-analyzer", "/a"), SessionId(1), State::Ready);
+        shared.set(key("gopls", "/b"), SessionId(1), State::Starting);
 
         let folded = shared.worst_by_name();
         assert_eq!(folded.len(), 2);
@@ -225,8 +236,8 @@ mod tests {
     #[test]
     fn a_removed_server_stops_being_reported() {
         let shared = Shared::default();
-        shared.set(key("rust-analyzer", "/a"), State::Ready);
-        shared.remove(&key("rust-analyzer", "/a"));
+        shared.set(key("rust-analyzer", "/a"), SessionId(1), State::Ready);
+        shared.remove(&key("rust-analyzer", "/a"), SessionId(1));
         assert!(shared.worst_by_name().is_empty());
     }
 
@@ -246,7 +257,7 @@ mod tests {
             Diagnostic {
                 severity: Severity::Error,
                 message: "boom".into(),
-                provider: Provider::pushed_by("rust-analyzer"),
+                provider: Provider::pushed_by(key("rust-analyzer", "/w")),
                 origin: None,
             },
         );
@@ -256,5 +267,23 @@ mod tests {
 
         assert_eq!(counts_of([(live, diagnostic)]).errors, 1);
         assert_eq!(counts_of([(deleted, diagnostic)]).errors, 0);
+    }
+
+    /// A server asked to wind down keeps its session until it answers, and the next buffer
+    /// that needs it starts a new one under the same key. The old one ending must not clear
+    /// the new one's state.
+    #[test]
+    fn a_replaced_session_takes_nothing_with_it_when_it_ends() {
+        let shared = Shared::default();
+        let key = key("rust-analyzer", "/w");
+
+        shared.set(key.clone(), SessionId(1), State::Ready);
+        shared.set(key.clone(), SessionId(2), State::Starting);
+        shared.remove(&key, SessionId(1));
+
+        assert_eq!(shared.state_of(&key), Some(State::Starting), "the new session is untouched");
+
+        shared.remove(&key, SessionId(2));
+        assert!(!shared.is_running(&key), "its own session ending does clear it");
     }
 }

@@ -337,7 +337,10 @@ fn flatten_ranges(mut highlights: Vec<RangeHighlight>) -> Vec<(Range<usize>, Sty
         events.push((h.range.start, 1, i));
         events.push((h.range.end, -1, i));
     }
-    events.sort_unstable_by_key(|&(pos, delta, _)| (pos, delta));
+    // The index is part of the key, not left to the sort: two ranges of equal priority that
+    // open at one offset are settled by the order they reached the sink, and an unstable sort
+    // promises nothing about equal keys.
+    events.sort_unstable_by_key(|&(pos, delta, at)| (pos, delta, at));
 
     let mut segments: Vec<(Range<usize>, Style)> = Vec::new();
     let mut active: Vec<usize> = Vec::new();

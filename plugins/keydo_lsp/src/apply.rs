@@ -528,11 +528,18 @@ impl LspPlugin {
                 (guard.history.mutation_epoch() as i64, guard.rope.to_string())
             };
             let Some(tracked) = self.tracked.get_mut(&buffer_id) else { continue };
+            let was = std::mem::replace(&mut tracked.path, to.clone());
             let old_uri = std::mem::replace(&mut tracked.uri, uri::from_path(&to));
             let new_uri = tracked.uri.clone();
             let language_id = tracked.language_id.clone();
-            tracked.path = to.clone();
-            for attached in tracked.servers.clone() {
+            let servers = tracked.servers.clone();
+            // Under its old name this is a file no buffer holds any more. Left behind, its
+            // stored diagnostics outlive it and its result ids would be handed back to a
+            // server for a document it was told had closed.
+            if self.buffers_for_path(&was).is_empty() {
+                self.diagnostics.forget_file(&was);
+            }
+            for attached in servers {
                 self.servers.notify(&attached, Notice::DidClose { uri: old_uri.clone() });
                 // To a server a document is its URI, so under its new name this is one it has
                 // never been told about — including by the diagnostics pull queued below.

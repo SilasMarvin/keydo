@@ -34,6 +34,7 @@ mod uri;
 mod workspace;
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -172,6 +173,10 @@ impl KeydoEvent for RequestSettled {
 struct SettledRequest {
     attached: ServerKey,
     feature: Feature,
+    /// Which request settled. An answer reaches the editor loop as an event, so by the time it
+    /// is handled the user may have asked again and the slot may already hold a newer id —
+    /// which this session must not clear, or nothing will cancel it.
+    id: i64,
 }
 
 #[derive(Default)]
@@ -203,6 +208,9 @@ pub struct LspPlugin {
     /// What each running server said it can do, so a feature it never offered is reported as
     /// that rather than sent and failed.
     capabilities: HashMap<ServerKey, Capabilities>,
+    /// The servers that have reported themselves ready, so becoming ready is noticed once
+    /// rather than on every status change afterwards.
+    ready: HashSet<ServerKey>,
     /// Whether the loading animation is already running: one ticker drives every window's
     /// panel.
     ticking: Arc<AtomicBool>,
@@ -340,6 +348,7 @@ impl LspPlugin {
     /// request goes out over a connection that is gone.
     fn forget(&mut self, attached: &ServerKey) {
         self.capabilities.remove(attached);
+        self.ready.remove(attached);
         self.diagnostics.forget_comparisons(attached);
         self.in_flight.retain(|(server, _), _| server != attached);
         self.in_flight_workspace_symbols.retain(|(_, server), _| server != attached);
@@ -483,8 +492,10 @@ impl LspPlugin {
             let dispatch = bus.clone();
             let settled = attached.clone();
             let server_name = attached.name.clone();
-            let id = self.servers.request(
+            let asked_id = self.servers.next_request_id();
+            let sent = self.servers.request(
                 &attached,
+                asked_id,
                 method,
                 params.clone(),
                 Box::new(move |reply| {
@@ -498,16 +509,17 @@ impl LspPlugin {
                     dispatch.dispatch_event::<RequestSettled>(SettledRequest {
                         attached: settled,
                         feature,
+                        id: asked_id,
                     });
                 }),
             );
-            // No id means the connection was gone: nothing was asked, and nothing will
+            // Not sent means the connection was gone: nothing was asked, and nothing will
             // answer — so this must not count as having asked.
-            let Some(id) = id else {
+            if !sent {
                 unreachable = Some(attached.name);
                 continue;
-            };
-            self.in_flight.insert(key, id);
+            }
+            self.in_flight.insert(key, asked_id);
             asked = true;
         }
         if asked {
@@ -520,9 +532,12 @@ impl LspPlugin {
     }
 
     /// Lets go of a question that has been answered, so the next one does not cancel an id the
-    /// server has already finished with.
+    /// server has already finished with — but only if it is still the question in flight.
     fn on_request_settled(&mut self, settled: &SettledRequest) -> PluginResult {
-        self.in_flight.remove(&(settled.attached.clone(), settled.feature));
+        let key = (settled.attached.clone(), settled.feature);
+        if self.in_flight.get(&key) == Some(&settled.id) {
+            self.in_flight.remove(&key);
+        }
         Ok(())
     }
 
@@ -615,8 +630,10 @@ impl LspPlugin {
             "options": { "tabSize": indent_width, "insertSpaces": insert_spaces },
         });
         let server_name = attached.name.clone();
+        let id = self.servers.next_request_id();
         self.servers.request(
             &attached,
+            id,
             "textDocument/formatting",
             params,
             Box::new(move |answer| match answer {
@@ -1001,8 +1018,10 @@ impl LspPlugin {
         let dispatch = ctx.dispatch().clone();
         let title = chosen.title.clone();
         let server_name = attached.name.clone();
+        let id = self.servers.next_request_id();
         self.servers.request(
             attached,
+            id,
             "codeAction/resolve",
             chosen.raw,
             Box::new(move |answer| match answer {
@@ -1191,8 +1210,10 @@ impl LspPlugin {
             let root = root.clone();
             let (batch, generation) = (query.batch, query.generation);
             let params = json!({ "query": query.text });
-            let id = self.servers.request(
+            let asked_id = self.servers.next_request_id();
+            let sent = self.servers.request(
                 &attached,
+                asked_id,
                 "workspace/symbol",
                 params,
                 Box::new(move |answer| {
@@ -1213,7 +1234,10 @@ impl LspPlugin {
                     }
                 }),
             );
-            let Some(id) = id else { continue };
+            if !sent {
+                continue;
+            }
+            let id = asked_id;
             self.in_flight_workspace_symbols.insert(asking, id);
         }
         Ok(())
@@ -1311,8 +1335,10 @@ impl LspPlugin {
             "newName": request.new_name,
         });
         let server_name = attached.name.clone();
+        let id = self.servers.next_request_id();
         self.servers.request(
             &attached,
+            id,
             "textDocument/rename",
             params,
             Box::new(move |answer| match answer {
@@ -1357,6 +1383,22 @@ impl LspPlugin {
         for attached in gone {
             tracing::debug!(server = %attached.name, "no longer running; forgetting what it said");
             self.forget(&attached);
+        }
+        // A server refuses everything while it indexes, and nothing retries those refusals.
+        // Becoming ready is the moment to ask again, and the only one that arrives on its own.
+        let ready: Vec<ServerKey> = self
+            .capabilities
+            .keys()
+            .filter(|attached| {
+                status::shared().state_of(attached) == Some(status::State::Ready)
+                    && !self.ready.contains(*attached)
+            })
+            .cloned()
+            .collect();
+        for attached in ready {
+            tracing::debug!(server = %attached.name, "ready; asking again about what it holds");
+            self.ready.insert(attached.clone());
+            self.ask_again(&attached);
         }
         loading::start_ticking(ctx.dispatch(), &self.ticking);
         Ok(())

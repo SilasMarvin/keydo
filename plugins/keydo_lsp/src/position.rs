@@ -4,6 +4,7 @@
 //! negotiate `utf-8` through `positionEncoding`, which this client does not request, so every
 //! column crossing here needs converting — one emoji shifts the rest of its line.
 
+use keydo_core::line_ending::LineEnding;
 use ropey::RopeSlice;
 use serde::Deserialize;
 use serde::Serialize;
@@ -73,16 +74,25 @@ pub fn char_to_position(text: RopeSlice, char_idx: usize) -> Position {
     Position { line, character }
 }
 
-/// A line's length in UTF-16 code units, not counting the newline that ends it.
+/// A line's length in UTF-16 code units, not counting the break that ends it.
+///
+/// Every break the rope knows is one character except `\r\n`, which is two. Stripping only
+/// `\n` would leave a line ended by a bare `\r` — or by any of the other characters the rope
+/// breaks on — one unit too long, and an over-long column would then resolve onto the next
+/// line instead of clamping to the end of this one.
 fn line_len_utf16(text: RopeSlice, line: usize) -> usize {
     let slice = text.line(line);
     let mut units = slice.len_utf16_cu();
     let mut chars = slice.chars_at(slice.len_chars());
-    if chars.prev() == Some('\n') {
-        units -= 1;
-        if chars.prev() == Some('\r') {
+    match chars.prev() {
+        Some('\n') => {
             units -= 1;
+            if chars.prev() == Some('\r') {
+                units -= 1;
+            }
         }
+        Some(last) if LineEnding::from_char(last).is_some() => units -= last.len_utf16(),
+        _ => {}
     }
     units
 }
@@ -229,5 +239,17 @@ mod tests {
         let position = char_to_position(text, 999);
 
         assert_eq!(position_to_char(text, position), Some(text.len_chars()));
+    }
+
+    /// A line ended by a bare `\r` is as long as its text, not its text plus the `\r`. An
+    /// over-long column has to clamp to the end of the line it names rather than spill onto
+    /// the next one.
+    #[test]
+    fn a_column_past_the_end_clamps_on_a_line_the_rope_ended_with_a_bare_cr() {
+        let text = Rope::from_str("ab\rcd\n");
+
+        let at = position_to_char(text.slice(..), Position { line: 0, character: 99 });
+
+        assert_eq!(at, Some(2), "the end of `ab`, not the start of `cd`");
     }
 }

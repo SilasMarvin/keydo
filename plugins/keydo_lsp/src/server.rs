@@ -37,6 +37,7 @@ use crate::progress::WorkDone;
 use crate::status::Activity;
 use crate::status::ServerKey;
 use crate::status::ServerStatusChanged;
+use crate::status::SessionId;
 use crate::status::State;
 use crate::status::shared as status;
 use crate::transport;
@@ -163,6 +164,8 @@ pub struct Servers {
     running: HashMap<ServerKey, mpsc::UnboundedSender<Outbound>>,
     /// Request ids, unique across every connection — the protocol needs only per-connection.
     next_id: i64,
+    /// Numbers the sessions, so one that has been replaced can tell it is no longer current.
+    next_session: u64,
 }
 
 impl Servers {
@@ -204,15 +207,18 @@ impl Servers {
         let connection = transport::spawn(stdout, stdin);
         transport::drain_stderr(key.name.clone(), stderr);
 
+        self.next_session += 1;
+        let id = SessionId(self.next_session);
         let (outbound_tx, outbound_rx) = mpsc::unbounded_channel();
         let session = Session::new(
             key.clone(),
+            id,
             connection,
             outbound_rx,
             dispatch.clone(),
             config.initialization_options(),
         );
-        status().set(key.clone(), State::Starting);
+        status().set(key.clone(), id, State::Starting);
         dispatch.dispatch_event::<ServerStatusChanged>(());
         handle.spawn(async move {
             let key = session.key.clone();
@@ -221,15 +227,13 @@ impl Servers {
             // A server that goes away unasked leaves hover and goto quiet and the statusline
             // empty, with only a log line to explain it. One that already reported why it
             // failed needs no second announcement.
-            if ended == Ended::Unexpectedly
-                && !matches!(status().state_of(&key), Some(State::Failed(_)))
-            {
+            if ended == Ended::Unexpectedly {
                 dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
                     "{}: connection closed",
                     key.name
                 )));
             }
-            status().remove(&key);
+            status().remove(&key, id);
             // The statusline and the panel read that map, and only a message reaching the main
             // loop redraws them.
             dispatch.dispatch_event::<ServerStatusChanged>(());
@@ -257,22 +261,30 @@ impl Servers {
         self.send(key, Outbound::Notice(notice));
     }
 
-    /// Asks a running server something. `reply` runs when it answers, or with
-    /// [`RequestFailed::Disconnected`] if the connection ends first — never not at all.
+    /// Asks a running server something under `id`, from [`next_request_id`](Self::next_request_id).
     ///
-    /// Returns the id, so a caller that has since moved on can [`cancel`](Self::cancel) it.
-    /// `None` means no such server is running and `reply` was never registered.
+    /// `reply` runs when the server answers, or with [`RequestFailed::Disconnected`] when the
+    /// connection ends first. `false` means no such server is running, and then it never runs
+    /// at all — the caller has nothing outstanding to wait for.
+    /// The id the next request will go out under.
+    ///
+    /// Taken before the request is built, because the reply can run as soon as it is sent and
+    /// a caller that keeps track of what it asked needs to know the id inside its own callback.
+    pub fn next_request_id(&mut self) -> i64 {
+        // Past the ids each session reserves for the handshake and the wind-down.
+        self.next_id += 1;
+        self.next_id + SHUTDOWN_ID
+    }
+
     pub fn request(
         &mut self,
         key: &ServerKey,
+        id: i64,
         method: &'static str,
         params: Value,
         reply: OnAnswer,
-    ) -> Option<i64> {
-        // Past the ids each session reserves for the handshake and the wind-down.
-        let id = self.next_id + SHUTDOWN_ID + 1;
-        self.next_id += 1;
-        self.send(key, Outbound::Request { id, method, params, reply }).then_some(id)
+    ) -> bool {
+        self.send(key, Outbound::Request { id, method, params, reply })
     }
 
     /// Asks a server to wind down, and forgets it. One that does not answer is killed when its
@@ -328,9 +340,20 @@ impl Servers {
     }
 }
 
+/// Sleeps until `deadline`, or forever when there is none — a select arm that must not fire.
+async fn wait_until(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Owns one server connection for its lifetime.
 struct Session {
     key: ServerKey,
+    /// Which run of this server this is. Only an entry still naming it is this session's to
+    /// clear, because a wind-down and a restart overlap.
+    session: SessionId,
     outgoing: mpsc::UnboundedSender<Message>,
     incoming: mpsc::UnboundedReceiver<Message>,
     outgoing_queue: mpsc::UnboundedReceiver<Outbound>,
@@ -352,6 +375,13 @@ struct Session {
     capabilities: Capabilities,
     /// A `shutdown` has gone out, so the answer to it means "now send `exit`".
     shutting_down: bool,
+    /// This session already told the user why it failed, so its ending is not a surprise to
+    /// announce a second time.
+    reported_failure: bool,
+    /// When to stop waiting for that answer. A server that neither replies nor closes its
+    /// output would otherwise hold this task — and with it the process handle whose drop is
+    /// what kills the server — for as long as the editor runs.
+    wind_down_by: Option<tokio::time::Instant>,
     /// This server sends `experimental/serverStatus`, so it — rather than the end of a
     /// progress stream — says when loading is over.
     reports_status: bool,
@@ -406,6 +436,8 @@ struct ServerStatus {
 /// Why a session stopped, which decides whether the user hears about it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ended {
+    /// The session reported why it failed, so its ending needs no second announcement.
+    Failed,
     AsAsked,
     Unexpectedly,
 }
@@ -413,6 +445,7 @@ enum Ended {
 impl Session {
     fn new(
         key: ServerKey,
+        session: SessionId,
         connection: transport::Transport,
         outgoing_queue: mpsc::UnboundedReceiver<Outbound>,
         dispatch: DispatchBus,
@@ -420,6 +453,7 @@ impl Session {
     ) -> Self {
         Self {
             key,
+            session,
             outgoing: connection.outgoing,
             incoming: connection.incoming,
             outgoing_queue,
@@ -430,6 +464,8 @@ impl Session {
             pending: HashMap::new(),
             capabilities: Capabilities::default(),
             shutting_down: false,
+            reported_failure: false,
+            wind_down_by: None,
             reports_status: false,
             quiescent: false,
             progress: Vec::new(),
@@ -446,6 +482,7 @@ impl Session {
         loop {
             // Both arms borrow `self`, so the select only picks what happened; handling it
             // runs after, where the whole session is reachable.
+            let deadline = self.wind_down_by;
             let next = tokio::select! {
                 message = self.incoming.recv() => message.map(Event::Received),
                 // Once `shutdown` has gone out the editor has already dropped its handle, so
@@ -453,6 +490,10 @@ impl Session {
                 // answer that ends the session properly.
                 outbound = self.outgoing_queue.recv(), if !self.shutting_down => {
                     outbound.map(Event::ToSend)
+                }
+                () = wait_until(deadline) => {
+                    tracing::warn!(server = %self.key.name, "no answer to shutdown; giving up");
+                    None
                 }
             };
             // `None` from either side means that end is gone: the connection is done.
@@ -467,7 +508,11 @@ impl Session {
             }
         }
         self.abandon_pending();
-        if self.shutting_down { Ended::AsAsked } else { Ended::Unexpectedly }
+        match (self.shutting_down, self.reported_failure) {
+            (true, _) => Ended::AsAsked,
+            (false, true) => Ended::Failed,
+            (false, false) => Ended::Unexpectedly,
+        }
     }
 
     /// Sends something, or holds it until the handshake comes back.
@@ -478,7 +523,7 @@ impl Session {
             // shown an error about instead.
             Outbound::Shutdown => self.write(Outbound::Shutdown),
             Outbound::Notice(notice) => {
-                if !self.wants(&notice) {
+                if !self.wants_documents() {
                     return;
                 }
                 self.remember(&notice);
@@ -505,7 +550,7 @@ impl Session {
                 // The protocol asks for `shutdown`, an answer, then `exit` — which is what
                 // gives a server with caches to flush the chance to do it.
                 self.shutting_down = true;
-                self.pending.insert(SHUTDOWN_ID, ("shutdown", Box::new(|_| {})));
+                self.wind_down_by = Some(tokio::time::Instant::now() + WIND_DOWN);
                 Message::request(SHUTDOWN_ID, "shutdown", Value::Null)
             }
             Outbound::Cancel { id } => {
@@ -521,9 +566,20 @@ impl Session {
     }
 
     /// Fails everything still waiting. A reply that never runs is a caller that waits forever.
+    ///
+    /// A wind-down the editor asked for fails them as cancelled rather than disconnected: the
+    /// user closed the last buffer, and being told that hover "was dropped" for it is noise
+    /// about something that went right.
     fn abandon_pending(&mut self) {
+        let failure = |method| {
+            if self.shutting_down {
+                RequestFailed::Cancelled
+            } else {
+                RequestFailed::Disconnected { method }
+            }
+        };
         for (method, reply) in std::mem::take(&mut self.pending).into_values() {
-            reply(Err(RequestFailed::Disconnected { method }));
+            reply(Err(failure(method)));
         }
         // A request that never went out is owed the same answer: held back for a handshake
         // that never came, or still on its way in when the server closed its output.
@@ -533,21 +589,20 @@ impl Session {
         }
         for outbound in unsent {
             if let Outbound::Request { method, reply, .. } = outbound {
-                reply(Err(RequestFailed::Disconnected { method }));
+                reply(Err(failure(method)));
             }
         }
     }
 
-    /// Whether the server asked to hear this.
+    /// Whether the server takes document notifications at all.
     ///
-    /// `save` is deliberately not checked: a server that declares its sync as a bare kind
-    /// rather than an options object says nothing about saves, and reading that as "no" would
-    /// stop the `didSave` that makes rust-analyzer run `cargo check`.
-    fn wants(&self, notice: &Notice) -> bool {
-        match notice {
-            Notice::DidSave { .. } => true,
-            _ => self.capabilities.wants_changes,
-        }
+    /// One that does not was never told any document exists, so every notice about one — a
+    /// save included — names nothing it holds. The `save` options are deliberately not read
+    /// beyond that: a server declaring its sync as a bare kind rather than an options object
+    /// says nothing about saves, and reading that as "no" would stop the `didSave` that makes
+    /// rust-analyzer run `cargo check`.
+    fn wants_documents(&self) -> bool {
+        self.capabilities.wants_changes
     }
 
     /// Tracks what the server has been told each document holds.
@@ -684,12 +739,17 @@ impl Session {
             Message::Notification { method, .. } => {
                 tracing::trace!(server = %self.key.name, "notification: {method}");
             }
-            Message::Response { id: RequestId::Number(SHUTDOWN_ID), .. } if self.shutting_down => {
-                let _ = self.outgoing.send(Message::notification("exit", Value::Null));
-                self.pending.remove(&SHUTDOWN_ID);
-                return ControlFlow::Break(());
-            }
-            Message::Response { id: RequestId::Number(id), result } => {
+            Message::Response { id, result } => {
+                // Every id this client mints is a number, but a server may echo it back as a
+                // string, which the protocol allows and this would otherwise not recognise.
+                let Some(id) = id.as_number() else {
+                    tracing::debug!(server = %self.key.name, "response to unknown request {id}");
+                    return ControlFlow::Continue(());
+                };
+                if id == SHUTDOWN_ID && self.shutting_down {
+                    let _ = self.outgoing.send(Message::notification("exit", Value::Null));
+                    return ControlFlow::Break(());
+                }
                 let Some((method, reply)) = self.pending.remove(&id) else {
                     tracing::debug!(server = %self.key.name, "response to unknown request {id}");
                     return ControlFlow::Continue(());
@@ -699,9 +759,6 @@ impl Session {
                     code: error.code,
                     message: error.message,
                 }));
-            }
-            Message::Response { id, .. } => {
-                tracing::debug!(server = %self.key.name, "response to unknown request {id}");
             }
         }
         ControlFlow::Continue(())
@@ -722,7 +779,7 @@ impl Session {
             return;
         };
         self.dispatch.dispatch_event::<DiagnosticsPublished>(PublishedDiagnostics {
-            server: self.key.name.clone(),
+            server: self.key.clone(),
             path,
             diagnostics: params.diagnostics,
             version: params.version,
@@ -735,7 +792,10 @@ impl Session {
     /// The redraw is not optional: the statusline and the loading panel both read that map,
     /// and nothing but a message reaching the main loop re-renders them. A state change that
     /// does not dispatch is one the user does not see until they next press a key.
-    fn set_state(&self, state: State) {
+    fn set_state(&mut self, state: State) {
+        if matches!(state, State::Failed(_)) {
+            self.reported_failure = true;
+        }
         let announce = match &state {
             State::Failed(reason) => {
                 Some(Notification::error(format!("{} failed: {reason}", self.key.name)))
@@ -743,7 +803,7 @@ impl Session {
             // The loading panel reports these by disappearing; only a failure needs a toast.
             State::Ready | State::Starting | State::Loading { .. } => None,
         };
-        status().set(self.key.clone(), state);
+        status().set(self.key.clone(), self.session, state);
         self.dispatch.dispatch_event::<ServerStatusChanged>(());
         if let Some(notification) = announce {
             self.dispatch.dispatch_event::<UserNotification>(notification);
@@ -782,8 +842,14 @@ impl Session {
                 self.progress.remove(index);
             }
         }
-        let state = match self.progress.last() {
-            Some((_, activity)) => State::Loading { activity: Some(activity.clone()) },
+        // A server that reported an error stays failed until it says otherwise. Progress
+        // knows nothing about health, so recomputing from it would clear the failure — and
+        // announce it again the next time the server repeated it.
+        if matches!(status().state_of(&self.key), Some(State::Failed(_))) {
+            return;
+        }
+        let state = match self.current_activity() {
+            Some(activity) => State::Loading { activity: Some(activity) },
             // Every stream has ended, which is the end of loading only for a server with no
             // better way to say so; rust-analyzer waits for its own quiescence signal. Once
             // that has arrived the opposite holds — a stream is then a check or a reload on an
@@ -1027,7 +1093,8 @@ mod tests {
 
         let key = ServerKey { name: name.to_string(), root: PathBuf::from(root) };
         let connection = transport::Transport { outgoing, incoming };
-        let session = Session::new(key.clone(), connection, notices, dispatch, options);
+        let session =
+            Session::new(key.clone(), SessionId(1), connection, notices, dispatch, options);
         (session, Harness { outbound: notices_tx, to_session, from_session, events, key })
     }
 
@@ -1271,7 +1338,7 @@ mod tests {
         .await
         .expect("a DiagnosticsPublished event within 5s");
 
-        assert_eq!(published.0, "fake");
+        assert_eq!(published.0.name, "fake");
         assert_eq!(published.1, PathBuf::from("/work/a.rs"));
         assert_eq!(published.2, 1);
         assert_eq!(published.3, "cannot find value `a`");

@@ -123,7 +123,13 @@ fn displayed_span(text: RopeSlice, range: Range) -> std::ops::Range<usize> {
         return start..before;
     }
 
-    point..(point + 1).min(line_end).max(point)
+    if point < line_end {
+        return point..point + 1;
+    }
+    // Nothing ahead: the point is at the very end of the document, which is exactly where an
+    // unclosed brace is reported. Drawn forwards it would be a zero-width range and nothing
+    // would appear, so the character behind it carries the mark instead.
+    point.saturating_sub(1)..point
 }
 
 /// Where a mark query covering up to `line` ends: one past the line's terminator, and one past
@@ -241,5 +247,19 @@ mod tests {
         let end = visible_end(text, text.len_lines() - 1);
 
         assert!(end > text.len_chars(), "a point at {} has to be inside", text.len_chars());
+    }
+
+    /// rust-analyzer reports an unclosed brace as a point at `len_chars`, past the last
+    /// character. Drawn forwards that is a zero-width range and nothing appears, leaving a
+    /// margin sign and a message with no squiggle under them.
+    #[test]
+    fn a_point_at_the_end_of_the_document_is_drawn_on_the_character_behind_it() {
+        let text = Rope::from_str("fn main() {\n");
+        let end = text.len_chars();
+
+        let span = displayed_span(text.slice(..), Range { start: end, end });
+
+        assert!(!span.is_empty(), "a diagnostic the user can see");
+        assert_eq!(span, (end - 1)..end);
     }
 }

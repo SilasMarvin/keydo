@@ -137,7 +137,9 @@ pub struct PublishDiagnosticsParams {
 /// is complete only for its own channel, so replacing one must not touch the other.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Provider {
-    pub server: String,
+    /// The whole identity, not the name: two projects open at once run two servers under one
+    /// name, and each would otherwise clear the other's diagnostics for a file they share.
+    pub server: ServerKey,
     pub channel: Channel,
 }
 
@@ -154,14 +156,14 @@ pub enum Channel {
 
 impl Provider {
     /// The channel a server pushes on, which the protocol leaves unnamed.
-    pub fn pushed_by(server: &str) -> Self {
-        Self { server: server.to_string(), channel: Channel::Pushed }
+    pub fn pushed_by(server: ServerKey) -> Self {
+        Self { server, channel: Channel::Pushed }
     }
 
     /// The channel a server answers `textDocument/diagnostic` on, under whatever namespace it
     /// declared for it.
-    pub fn pulled_from(server: &str, identifier: Option<String>) -> Self {
-        Self { server: server.to_string(), channel: Channel::Pulled(identifier) }
+    pub fn pulled_from(server: ServerKey, identifier: Option<String>) -> Self {
+        Self { server, channel: Channel::Pulled(identifier) }
     }
 }
 
@@ -232,7 +234,7 @@ pub struct DiagnosticsPublished;
 
 pub struct PublishedDiagnostics {
     /// A push names no channel of its own; [`Provider::pushed_by`] is what makes it one.
-    pub server: String,
+    pub server: ServerKey,
     pub path: PathBuf,
     pub diagnostics: Vec<WireDiagnostic>,
     /// What the server had when it computed these, if it said.
@@ -452,7 +454,7 @@ impl LspPlugin {
         if buffer_ids.is_empty() {
             // Diagnostics for a file no buffer holds — a dependency, or a closed tab.
             tracing::debug!(
-                server = %published.server,
+                server = %published.server.name,
                 "diagnostics for an untracked file: {}",
                 published.path.display()
             );
@@ -461,7 +463,7 @@ impl LspPlugin {
 
         // Kept so a buffer that opens this file later starts out decorated. Only for paths a
         // buffer holds, which is what bounds this map.
-        let provider = Provider::pushed_by(&published.server);
+        let provider = Provider::pushed_by(published.server.clone());
         self.diagnostics.record(&published.path, &provider, &published.diagnostics);
 
         for buffer_id in buffer_ids {
@@ -472,7 +474,7 @@ impl LspPlugin {
                 // These coordinates mean something else now. The server already has the newer
                 // version and will publish against it.
                 tracing::debug!(
-                    server = %published.server,
+                    server = %published.server.name,
                     "dropping diagnostics for version {:?}; the buffer has moved on",
                     published.version
                 );
@@ -480,7 +482,7 @@ impl LspPlugin {
             }
             let resolved = apply(&mut buffer_arc.write(), &provider, &published.diagnostics);
             tracing::debug!(
-                server = %published.server,
+                server = %published.server.name,
                 "{} of {} diagnostics resolved into marks",
                 resolved,
                 published.diagnostics.len()
@@ -516,31 +518,29 @@ impl LspPlugin {
                 continue;
             };
             let provider =
-                Provider::pulled_from(&attached.name, caps.diagnostic_identifier.clone());
+                Provider::pulled_from(attached.clone(), caps.diagnostic_identifier.clone());
             let mut params = serde_json::json!({ "textDocument": { "uri": uri } });
             if let Some(previous) = self.diagnostics.result_id(&attached, &path) {
                 params["previousResultId"] = Value::String(previous.to_string());
             }
             let dispatch = dispatch.clone();
             let server = attached.name.clone();
-            let root = attached.root.clone();
             let path = path.clone();
+            let id = self.servers.next_request_id();
             self.servers.request(
                 &attached,
+                id,
                 "textDocument/diagnostic",
                 params,
                 Box::new(move |answer| {
                     let result = match answer {
                         Ok(result) => result,
-                        // Re-queued, not dropped: a server busy indexing refuses for as long
-                        // as it is busy, and the buffer has already left the due list, so
-                        // dropping it leaves an edit made during a load with no diagnostics.
+                        // Left alone, deliberately. A server busy indexing refuses for as
+                        // long as it is busy, and asking again on the next quiet moment is
+                        // asking four times a second for a minute — each refusal re-queueing
+                        // every buffer it holds. Becoming ready is what queues them instead.
                         Err(failure) if failure.worth_asking_again() => {
                             tracing::debug!(%server, "diagnostics refused for now: {failure}");
-                            dispatch.dispatch_event::<DiagnosticsStale>(StaleDiagnostics {
-                                server,
-                                root,
-                            });
                             return;
                         }
                         Err(RequestFailed::Cancelled) => return,
@@ -573,18 +573,11 @@ impl LspPlugin {
             // nothing removes, and replay it the next time the file is opened.
             return Ok(());
         }
-        let attached = self
-            .tracked
-            .values()
-            .filter(|tracked| tracked.path == reported.path)
-            .flat_map(|tracked| &tracked.servers)
-            .find(|attached| attached.name == reported.provider.server)
-            .cloned();
-        if let Some(attached) = attached {
+        {
             // A report with no id of its own supersedes whatever the stored one described:
             // handing that back would ask the server to compare against something it replaced.
             self.diagnostics.compared_against(
-                &attached,
+                &reported.provider.server,
                 &reported.path,
                 reported.report.result_id(),
             );
@@ -600,7 +593,7 @@ impl LspPlugin {
         };
         if is_stale(&buffer_arc.read(), Some(reported.asked_at)) {
             tracing::debug!(
-                server = %reported.provider.server,
+                server = %reported.provider.server.name,
                 "dropping diagnostics asked for at version {}; the buffer has moved on",
                 reported.asked_at
             );
@@ -608,7 +601,7 @@ impl LspPlugin {
         }
         let resolved = apply(&mut buffer_arc.write(), &reported.provider, diagnostics);
         tracing::debug!(
-            server = %reported.provider.server,
+            server = %reported.provider.server.name,
             "{} of {} diagnostics resolved into marks",
             resolved,
             diagnostics.len()
@@ -619,18 +612,23 @@ impl LspPlugin {
     /// Re-asks a server that said its answers may have gone stale.
     pub(crate) fn on_diagnostics_stale(&mut self, stale: &StaleDiagnostics) -> PluginResult {
         let attached = ServerKey { name: stale.server.clone(), root: stale.root.clone() };
-        // Every buffer this server holds, at the next quiet moment rather than right now: a
-        // refresh often arrives in a burst as a build finishes.
+        // What the server compared against is gone, so ask for everything afresh.
+        self.diagnostics.forget_comparisons(&attached);
+        self.ask_again(&attached);
+        Ok(())
+    }
+
+    /// Queues every buffer this server holds, at the next quiet moment rather than right now:
+    /// whatever prompted this — a build finishing, a server finally becoming ready — arrives
+    /// in a burst.
+    pub(crate) fn ask_again(&mut self, attached: &ServerKey) {
         let due: Vec<BufferId> = self
             .tracked
             .iter()
-            .filter(|(_, tracked)| tracked.servers.contains(&attached))
+            .filter(|(_, tracked)| tracked.servers.contains(attached))
             .map(|(buffer_id, _)| *buffer_id)
             .collect();
-        // What the server compared against is gone, so ask for everything afresh.
-        self.diagnostics.forget_comparisons(&attached);
         self.diagnostics.extend_due(due);
-        Ok(())
     }
 }
 
@@ -674,6 +672,11 @@ pub fn apply(buffer: &mut Buffer, provider: &Provider, diagnostics: &[WireDiagno
 mod tests {
     use super::*;
 
+    /// A server key for a name, where the root is not what the test is about.
+    fn named(name: &str) -> ServerKey {
+        ServerKey { name: name.into(), root: PathBuf::from("/w") }
+    }
+
     fn wire(json: Value) -> WireDiagnostic {
         serde_json::from_value(json).expect("a diagnostic")
     }
@@ -697,7 +700,8 @@ mod tests {
             "message": "boom",
         }));
         assert_eq!(
-            Diagnostic::from_wire(diagnostic, &Provider::pushed_by("rust-analyzer")).severity,
+            Diagnostic::from_wire(diagnostic, &Provider::pushed_by(named("rust-analyzer")))
+                .severity,
             Severity::Error
         );
     }
@@ -711,7 +715,8 @@ mod tests {
             "source": "rustc",
             "code": "E0308",
         }));
-        let diagnostic = Diagnostic::from_wire(diagnostic, &Provider::pushed_by("rust-analyzer"));
+        let diagnostic =
+            Diagnostic::from_wire(diagnostic, &Provider::pushed_by(named("rust-analyzer")));
         assert_eq!(diagnostic.origin.as_deref(), Some("rustc(E0308)"));
         assert_eq!(diagnostic.label(), "mismatched types [rustc(E0308)]");
     }
@@ -725,7 +730,7 @@ mod tests {
             "code": 42,
         }));
         assert_eq!(
-            Diagnostic::from_wire(diagnostic, &Provider::pushed_by("x")).origin.as_deref(),
+            Diagnostic::from_wire(diagnostic, &Provider::pushed_by(named("x"))).origin.as_deref(),
             Some("42")
         );
     }
@@ -738,7 +743,7 @@ mod tests {
             "message": "expected `i32`\n   found `&str`",
         }));
         assert_eq!(
-            Diagnostic::from_wire(diagnostic, &Provider::pushed_by("x")).label(),
+            Diagnostic::from_wire(diagnostic, &Provider::pushed_by(named("x"))).label(),
             "expected `i32`"
         );
     }
@@ -756,10 +761,10 @@ mod tests {
     fn a_push_and_a_nameless_pull_from_one_server_are_different_channels() {
         let server = "gopls";
 
-        assert_ne!(Provider::pushed_by(server), Provider::pulled_from(server, None));
+        assert_ne!(Provider::pushed_by(named(server)), Provider::pulled_from(named(server), None));
         assert_ne!(
-            Provider::pulled_from(server, None),
-            Provider::pulled_from(server, Some("gopls".into()))
+            Provider::pulled_from(named(server), None),
+            Provider::pulled_from(named(server), Some("gopls".into()))
         );
     }
 
@@ -781,6 +786,11 @@ mod apply_tests {
 
     use super::*;
     use crate::position::Position;
+
+    /// A server key for a name, where the root is not what the test is about.
+    fn named(name: &str) -> ServerKey {
+        ServerKey { name: name.into(), root: PathBuf::from("/w") }
+    }
 
     fn buffer(text: &str) -> Buffer {
         Buffer::builder().from_rope("test", Rope::from_str(text)).build().expect("buffer")
@@ -824,22 +834,38 @@ mod apply_tests {
         assert!(!is_stale(&buffer, None));
     }
 
+    /// Two projects open at once run two servers under one name. A file both have something
+    /// to say about must not have one of them clear the other's marks.
+    #[test]
+    fn one_name_at_two_roots_is_two_providers() {
+        let mut buffer = buffer("one\ntwo\n");
+        let here = ServerKey { name: "rust-analyzer".into(), root: PathBuf::from("/a") };
+        let there = ServerKey { name: "rust-analyzer".into(), root: PathBuf::from("/b") };
+
+        apply(&mut buffer, &Provider::pushed_by(here), &[wire(0, "from /a")]);
+        apply(&mut buffer, &Provider::pushed_by(there), &[wire(1, "from /b")]);
+
+        let mut held = messages(&mut buffer);
+        held.sort();
+        assert_eq!(held, ["from /a", "from /b"]);
+    }
+
     #[test]
     fn a_stored_publish_decorates_a_buffer_that_opens_later() {
         let mut buffer = buffer("one\ntwo\n");
         let stored = vec![wire(0, "first"), wire(1, "second")];
 
-        assert_eq!(apply(&mut buffer, &Provider::pushed_by("rust-analyzer"), &stored), 2);
+        assert_eq!(apply(&mut buffer, &Provider::pushed_by(named("rust-analyzer")), &stored), 2);
         assert_eq!(messages(&mut buffer), ["first", "second"]);
     }
 
     #[test]
     fn a_publish_replaces_only_its_own_servers_marks() {
         let mut buffer = buffer("one\ntwo\n");
-        apply(&mut buffer, &Provider::pushed_by("rust-analyzer"), &[wire(0, "rust")]);
-        apply(&mut buffer, &Provider::pushed_by("typos"), &[wire(1, "typo")]);
+        apply(&mut buffer, &Provider::pushed_by(named("rust-analyzer")), &[wire(0, "rust")]);
+        apply(&mut buffer, &Provider::pushed_by(named("typos")), &[wire(1, "typo")]);
 
-        apply(&mut buffer, &Provider::pushed_by("rust-analyzer"), &[wire(0, "rust again")]);
+        apply(&mut buffer, &Provider::pushed_by(named("rust-analyzer")), &[wire(0, "rust again")]);
 
         let mut found = messages(&mut buffer);
         found.sort();
@@ -854,8 +880,8 @@ mod apply_tests {
         // from that server's own pushes.
         for identifier in [Some("rust-analyzer".to_string()), None] {
             let mut buffer = buffer("one\ntwo\n");
-            let pushed = Provider::pushed_by("rust-analyzer");
-            let pulled = Provider::pulled_from("rust-analyzer", identifier.clone());
+            let pushed = Provider::pushed_by(named("rust-analyzer"));
+            let pulled = Provider::pulled_from(named("rust-analyzer"), identifier.clone());
 
             apply(&mut buffer, &pushed, &[wire(0, "mismatched types")]);
             apply(&mut buffer, &pulled, &[wire(1, "expected i32")]);
@@ -876,7 +902,7 @@ mod apply_tests {
     fn a_range_past_the_end_of_the_buffer_is_dropped() {
         let mut buffer = buffer("one\n");
         assert_eq!(
-            apply(&mut buffer, &Provider::pushed_by("rust-analyzer"), &[wire(9, "gone")]),
+            apply(&mut buffer, &Provider::pushed_by(named("rust-analyzer")), &[wire(9, "gone")]),
             0
         );
         assert!(messages(&mut buffer).is_empty());
@@ -992,6 +1018,11 @@ mod tracker_tests {
     use super::*;
     use crate::position::Position;
 
+    /// A server key for a name, where the root is not what the test is about.
+    fn named(name: &str) -> ServerKey {
+        ServerKey { name: name.into(), root: PathBuf::from("/w") }
+    }
+
     fn at(line: usize, from: usize, to: usize) -> Range {
         Range { start: Position { line, character: from }, end: Position { line, character: to } }
     }
@@ -1016,7 +1047,7 @@ mod tracker_tests {
 
     fn holding(diagnostics: &[WireDiagnostic]) -> Tracker {
         let mut tracker = Tracker::default();
-        tracker.record(Path::new("/w/a.rs"), &Provider::pushed_by("rustc"), diagnostics);
+        tracker.record(Path::new("/w/a.rs"), &Provider::pushed_by(named("rustc")), diagnostics);
         tracker
     }
 

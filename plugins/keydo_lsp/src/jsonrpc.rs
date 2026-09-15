@@ -16,6 +16,17 @@ pub enum RequestId {
     String(String),
 }
 
+impl RequestId {
+    /// The numeric form, which is the only one this client mints. A server may echo one back
+    /// as a string, which the protocol allows and this reads as the number it spells.
+    pub fn as_number(&self) -> Option<i64> {
+        match self {
+            Self::Number(id) => Some(*id),
+            Self::String(id) => id.parse().ok(),
+        }
+    }
+}
+
 impl From<i64> for RequestId {
     fn from(value: i64) -> Self {
         Self::Number(value)

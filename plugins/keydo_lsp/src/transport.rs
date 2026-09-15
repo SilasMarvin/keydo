@@ -15,8 +15,13 @@ use tokio::sync::mpsc;
 
 use crate::jsonrpc::Message;
 
-/// Guards against a corrupt or hostile header wedging us on a huge allocation.
+/// The largest body this client will read. A corrupt or hostile `Content-Length` would
+/// otherwise be an allocation of whatever it says.
 const MAX_CONTENT_LENGTH: usize = 128 * 1024 * 1024;
+
+/// The longest a single header line may be. A real one is tens of bytes; this is the guard for
+/// output that is not a header at all and has no newline in it.
+const MAX_HEADER_LINE: usize = 8 * 1024;
 
 #[derive(Debug, Snafu)]
 pub enum TransportError {
@@ -31,6 +36,9 @@ pub enum TransportError {
 
     #[snafu(display("Content-Length {value:?} is not a length"))]
     MalformedContentLength { value: String },
+
+    #[snafu(display("A header line ran past the {MAX_HEADER_LINE} byte limit"))]
+    HeaderTooLong,
 
     #[snafu(display("Content-Length {length} exceeds the {MAX_CONTENT_LENGTH} byte limit"))]
     ContentTooLarge { length: usize },
@@ -100,9 +108,19 @@ where
         // Headers are ASCII and `\r\n` terminated, but a server that dies mid-header would
         // hand us a partial line, so read bytes and validate rather than assuming UTF-8.
         let mut line = Vec::new();
-        let read = reader.read_until(b'\n', &mut line).await.context(ReadSnafu)?;
+        // Capped for the same reason the body is: a server writing a binary blob to stdout
+        // with no newline in it would otherwise be read into memory in full before anything
+        // could object.
+        let read = reader
+            .take(MAX_HEADER_LINE as u64)
+            .read_until(b'\n', &mut line)
+            .await
+            .context(ReadSnafu)?;
         if read == 0 {
             return Ok(None);
+        }
+        if read == MAX_HEADER_LINE && !line.ends_with(b"\n") {
+            return HeaderTooLongSnafu.fail();
         }
         let line = String::from_utf8(line).context(HeaderEncodingSnafu)?;
         let line = line.trim_end_matches(['\r', '\n']);
