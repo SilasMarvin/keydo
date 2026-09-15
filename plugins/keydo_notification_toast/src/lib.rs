@@ -34,7 +34,7 @@ const TOAST_WIDTH: u16 = 64;
 pub struct ToastRefresh;
 
 impl KeydoEvent for ToastRefresh {
-    type Scope = keydo_core::event::Global;
+    type Scope = keydo_core::event::PerWindow;
     type Payload = ();
 }
 
@@ -104,7 +104,8 @@ impl ToastWidget {
 
         let generation = self.refresh_generation.fetch_add(1, Ordering::Relaxed) + 1;
         let generation_guard = Arc::clone(&self.refresh_generation);
-        let dispatch = ctx.dispatch().clone();
+        // The window half: a timer for toasts in a window that has gone should wake nothing.
+        let dispatch = ctx.window_dispatch().clone();
         let delay = next_deadline.saturating_duration_since(Instant::now());
 
         std::thread::spawn(move || {
