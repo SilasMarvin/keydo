@@ -182,13 +182,12 @@ struct VirtBlock {
 /// "reserve N rows == draw N rows" a single-owner property.
 #[derive(Default)]
 pub struct LoweredDecorations {
-    /// Sorted by `anchor_end_char` (equivalently by `anchor_doc_line`).
+    /// Sorted by `anchor_doc_line`, at most one block per line.
     virt: Vec<VirtBlock>,
     /// Doc line → priority-merged background style. Painted full-width under the line's
     /// glyphs; the text draw patches its own fg (and any bg) on top.
     line_bg: HashMap<usize, Style>,
-    /// Disjoint char ranges, sorted by start, each carrying the style of every highlight
-    /// covering it merged low→high priority.
+    /// Disjoint char ranges, sorted by start, each with its covering styles merged low→high.
     ranges: Vec<(Range<usize>, Style)>,
 }
 
@@ -202,29 +201,27 @@ impl LoweredDecorations {
 
     fn lower(sink: DecorationSink, doc: RopeSlice) -> Self {
         let len_lines = doc.len_lines();
-        // Winner-take-all per anchor doc line: a virtual cell holds one glyph, so the
-        // highest-priority block at a given anchor wins.
-        let mut best: HashMap<usize, (i32, VirtBlock)> = HashMap::new();
+        // Every provider's rows at an anchor, stacked lowest priority first.
+        let mut stacked: HashMap<usize, Vec<(i32, Vec<VirtualLine>)>> = HashMap::new();
         for vls in sink.virtual_lines {
-            let anchor = vls.anchor_doc_line;
-            if anchor >= len_lines {
+            if vls.anchor_doc_line >= len_lines {
                 continue;
             }
-            let anchor_end_char = doc.line_to_char((anchor + 1).min(len_lines));
-            let block = VirtBlock { anchor_doc_line: anchor, anchor_end_char, lines: vls.lines };
-            match best.entry(anchor) {
-                std::collections::hash_map::Entry::Occupied(mut e) => {
-                    if vls.priority > e.get().0 {
-                        e.insert((vls.priority, block));
-                    }
-                }
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    e.insert((vls.priority, block));
-                }
-            }
+            stacked.entry(vls.anchor_doc_line).or_default().push((vls.priority, vls.lines));
         }
-        let mut virt: Vec<VirtBlock> = best.into_values().map(|(_, block)| block).collect();
-        virt.sort_by_key(|block| block.anchor_end_char);
+        let mut virt: Vec<VirtBlock> = stacked
+            .into_iter()
+            .map(|(anchor, mut blocks)| {
+                blocks.sort_by_key(|(priority, _)| *priority);
+                VirtBlock {
+                    anchor_doc_line: anchor,
+                    anchor_end_char: doc.line_to_char((anchor + 1).min(len_lines)),
+                    lines: blocks.into_iter().flat_map(|(_, lines)| lines).collect(),
+                }
+            })
+            .collect();
+        // By anchor line: the last line and the phantom one after it share an `anchor_end_char`.
+        virt.sort_unstable_by_key(|block| block.anchor_doc_line);
 
         // Line highlights *patch* low→high priority so a diff bg composes under syntax fg
         // (never winner-take-all — that would erase the fg).
@@ -282,16 +279,18 @@ impl LineAnnotation for VirtLineReservation<'_> {
         &mut self,
         line_end_char_idx: usize,
         _line_end_visual_pos: Position,
-        _doc_line: usize,
+        doc_line: usize,
     ) -> Position {
         let mut rows = 0;
         while let Some(block) = self.blocks.get(self.next) {
-            if block.anchor_end_char <= line_end_char_idx {
-                rows += block.lines.len();
-                self.next += 1;
-            } else {
+            // The line, not just the char: a document ending in a newline has a phantom line
+            // after the last one, and the two share an `anchor_end_char`. Charging both to the
+            // first would reserve rows the draw puts under the second.
+            if block.anchor_doc_line > doc_line || block.anchor_end_char > line_end_char_idx {
                 break;
             }
+            rows += block.lines.len();
+            self.next += 1;
         }
         Position::new(rows, 0)
     }
@@ -320,10 +319,8 @@ pub fn draw_virtual_lines(renderer: &mut TextRenderer, lowered: &LoweredDecorati
     }
 }
 
-/// Flattens (possibly overlapping) range highlights into disjoint segments by sweeping the
-/// endpoints. Within a segment the covering styles patch low→high priority — as line highlights
-/// do — so a low priority underline and a high priority bg both survive. Equal priorities are
-/// settled by the order they reached the sink, the later one on top.
+/// Flattens overlapping range highlights into disjoint segments, each patching its covering
+/// styles low→high priority. Equal priorities are settled by sink order, the later on top.
 fn flatten_ranges(mut highlights: Vec<RangeHighlight>) -> Vec<(Range<usize>, Style)> {
     highlights.retain(|h| !h.range.is_empty());
     if highlights.is_empty() {
@@ -337,9 +334,7 @@ fn flatten_ranges(mut highlights: Vec<RangeHighlight>) -> Vec<(Range<usize>, Sty
         events.push((h.range.start, 1, i));
         events.push((h.range.end, -1, i));
     }
-    // The index is part of the key, not left to the sort: two ranges of equal priority that
-    // open at one offset are settled by the order they reached the sink, and an unstable sort
-    // promises nothing about equal keys.
+    // The index is part of the key: an unstable sort promises nothing about equal ones.
     events.sort_unstable_by_key(|&(pos, delta, at)| (pos, delta, at));
 
     let mut segments: Vec<(Range<usize>, Style)> = Vec::new();
@@ -349,12 +344,12 @@ fn flatten_ranges(mut highlights: Vec<RangeHighlight>) -> Vec<(Range<usize>, Sty
     while i < events.len() {
         let pos = events[i].0;
         if pos > prev && !active.is_empty() {
-            active.sort_by_key(|&idx| highlights[idx].priority);
+            // Sink index breaks a priority tie: the later of two equal claims lands on top.
+            active.sort_by_key(|&idx| (highlights[idx].priority, idx));
             let style = active
                 .iter()
                 .fold(Style::default(), |merged, &idx| merged.patch(highlights[idx].style));
             match segments.last_mut() {
-                // Coalesce a run of identical styles so the cursor walks fewer segments.
                 Some((range, last)) if range.end == prev && *last == style => range.end = pos,
                 _ => segments.push((prev..pos, style)),
             }
@@ -373,8 +368,7 @@ fn flatten_ranges(mut highlights: Vec<RangeHighlight>) -> Vec<(Range<usize>, Sty
     segments
 }
 
-/// Advances through the lowered range styles to style graphemes as they draw. Mirrors the
-/// selection cursor: `char_idx` must be non-decreasing across calls.
+/// Styles graphemes as they draw; `char_idx` must be non-decreasing across calls.
 pub struct RangeStyleCursor<'a> {
     segments: &'a [(Range<usize>, Style)],
     idx: usize,
@@ -420,7 +414,7 @@ mod tests {
                     lines: (0..rows).map(|_| VirtualLine { spans: vec![] }).collect(),
                 })
                 .collect();
-            virt.sort_by_key(|block| block.anchor_end_char);
+            virt.sort_unstable_by_key(|block| block.anchor_doc_line);
             Self { virt, line_bg: HashMap::new(), ranges: Vec::new() }
         }
     }
@@ -436,6 +430,10 @@ mod tests {
             viewport_width: 17,
             soft_wrap_at_text_width: false,
         }
+    }
+
+    fn line(text: &str) -> VirtualLine {
+        VirtualLine { spans: vec![(text.to_string(), Style::default())] }
     }
 
     /// Row of the first grapheme of `line` in the block starting at char 0.
@@ -458,6 +456,31 @@ mod tests {
         let with = row_of_line(doc, 2, &tf, &ann);
 
         assert_eq!(with, base + 3, "reserved rows must shift following lines down");
+    }
+
+    /// A document ending in a newline has a phantom line after its last, and the two share an
+    /// `anchor_end_char`. Charged to the same line, the second block's rows are reserved above
+    /// where it draws.
+    #[test]
+    fn a_block_on_the_last_line_and_one_after_it_are_reserved_separately() {
+        let rope = Rope::from_str("line0\nline1\n");
+        let doc = rope.slice(..);
+        let tf = text_format(false);
+
+        let last = LoweredDecorations::from_blocks(doc, &[(1, 2)]);
+        let mut only_last = TextAnnotations::default();
+        only_last.add_line_annotation(last.reservation());
+        let after_one_block = row_of_line(doc, 2, &tf, &only_last);
+
+        let both = LoweredDecorations::from_blocks(doc, &[(1, 2), (2, 3)]);
+        let mut with_both = TextAnnotations::default();
+        with_both.add_line_annotation(both.reservation());
+
+        assert_eq!(
+            row_of_line(doc, 2, &tf, &with_both),
+            after_one_block,
+            "a block anchored on the phantom line does not push the phantom line down"
+        );
     }
 
     #[test]
@@ -534,7 +557,6 @@ mod tests {
     fn overlapping_ranges_patch_low_to_high_priority() {
         let rope = Rope::from_str("abcdef");
         let mut sink = DecorationSink::default();
-        // A warning underline across the whole span, an error bg on its middle.
         sink.range_highlight(0..6, Style::new().add_modifier(Modifier::UNDERLINED), 1);
         sink.range_highlight(2..4, Style::new().bg(Color::Red), 5);
 
@@ -548,8 +570,6 @@ mod tests {
         assert_eq!(styles[2].expect("past the error").bg, None, "bg ends with its range");
     }
 
-    /// A tie on priority goes to whichever reached the sink later, however many ranges have
-    /// opened and closed around the two in between.
     #[test]
     fn equal_priority_ranges_resolve_in_sink_order() {
         let rope = Rope::from_str("abcdef");
@@ -564,6 +584,48 @@ mod tests {
         assert_eq!(styles[0].expect("covered").bg, Some(Color::Red), "under the first two");
         assert_eq!(styles[1].expect("covered").bg, Some(Color::Blue), "under all three");
         assert_eq!(styles[2].expect("covered").bg, Some(Color::Blue), "once the first has gone");
+    }
+
+    #[test]
+    fn a_later_equal_priority_range_wins_even_though_it_opens_first() {
+        let rope = Rope::from_str("abcdef");
+        let mut sink = DecorationSink::default();
+        sink.range_highlight(3..6, Style::new().bg(Color::Green), 0);
+        sink.range_highlight(0..6, Style::new().bg(Color::Red), 0);
+
+        let lowered = LoweredDecorations::lower(sink, rope.slice(..));
+
+        let styles = styles_at(&lowered, &[1, 4]);
+        assert_eq!(styles[0].expect("covered").bg, Some(Color::Red), "only the second covers it");
+        assert_eq!(styles[1].expect("covered").bg, Some(Color::Red), "the later of the two");
+    }
+
+    #[test]
+    fn two_providers_at_one_anchor_both_get_their_rows() {
+        let rope = Rope::from_str("one\ntwo\n");
+        let mut sink = DecorationSink::default();
+        sink.virtual_lines(0, vec![line("low")], 10);
+        sink.virtual_lines(0, vec![line("high")], 200);
+
+        let lowered = LoweredDecorations::lower(sink, rope.slice(..));
+
+        let block = lowered.block_for_line(0).expect("a block on the first line");
+        let texts: Vec<&str> =
+            block.lines.iter().map(|line| line.spans.first().expect("a span").0.as_str()).collect();
+        assert_eq!(texts, ["low", "high"], "both, lowest priority first");
+    }
+
+    #[test]
+    fn a_block_on_the_last_line_is_still_found() {
+        let rope = Rope::from_str("one\ntwo\n");
+        let mut sink = DecorationSink::default();
+        sink.virtual_lines(1, vec![line("on two")], 0);
+        sink.virtual_lines(2, vec![line("past the end")], 0);
+
+        let lowered = LoweredDecorations::lower(sink, rope.slice(..));
+
+        assert!(lowered.block_for_line(1).is_some(), "the last line with text on it");
+        assert!(lowered.block_for_line(2).is_some(), "the phantom line after the newline");
     }
 
     #[test]
