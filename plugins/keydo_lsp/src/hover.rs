@@ -20,14 +20,14 @@ const MAX_LINES: usize = 12;
 const MAX_LINE: usize = 200;
 
 /// A server answered a hover request.
-pub struct HoverResolved;
+pub(crate) struct HoverResolved;
 
 impl KeydoEvent for HoverResolved {
     type Scope = keydo_core::event::Global;
     type Payload = ResolvedHover;
 }
 
-pub struct ResolvedHover {
+pub(crate) struct ResolvedHover {
     pub window_id: WindowId,
     /// Where the cursor was when this was asked. The answer describes that position, so it is
     /// dropped if the cursor has since moved.
@@ -46,7 +46,7 @@ struct Markup {
 /// The result is `{ contents, range? }` where `contents` is `MarkedString | MarkedString[] |
 /// MarkupContent`, and `MarkedString` is itself a string or `{ language, value }`. Every shape
 /// is still in the wild, so all of them are read.
-pub fn contents_of(result: &Value) -> Option<String> {
+pub(crate) fn contents_of(result: &Value) -> Option<String> {
     let contents = result.get("contents")?;
     let text = match contents {
         Value::String(text) => text.clone(),
@@ -72,31 +72,44 @@ pub fn contents_of(result: &Value) -> Option<String> {
 }
 
 /// Cuts server-controlled prose down to something a panel can show.
+///
+/// Read as a stream and stopped one line past the limit, because the text is a server's and
+/// its length is nothing this client bounds: a million blank lines must cost a million
+/// comparisons and thirteen allocations, not a million of each.
 fn trim(text: &str) -> String {
-    let mut lines: Vec<String> = text
-        .lines()
-        .map(|line| {
-            if line.chars().count() <= MAX_LINE {
-                line.to_string()
-            } else {
-                line.chars().take(MAX_LINE - 1).chain(['…']).collect()
-            }
-        })
-        .collect();
+    let mut kept: Vec<String> = Vec::new();
+    let mut blanks = 0;
+    let mut cut_short = false;
     // Servers commonly wrap the signature in a code fence; the fences are noise in a panel
     // that is not rendering markdown.
-    lines.retain(|line| !line.trim_start().starts_with("```"));
-    while lines.first().is_some_and(|line| line.trim().is_empty()) {
-        lines.remove(0);
+    for line in text.lines().filter(|line| !line.trim_start().starts_with("```")) {
+        if line.trim().is_empty() {
+            // Held back rather than kept: a blank run before the first line or after the last
+            // is padding, and only one in the middle is a paragraph break.
+            blanks += usize::from(!kept.is_empty());
+            continue;
+        }
+        if kept.len() + blanks >= MAX_LINES {
+            cut_short = true;
+            break;
+        }
+        kept.resize(kept.len() + blanks, String::new());
+        blanks = 0;
+        kept.push(cut(line));
     }
-    while lines.last().is_some_and(|line| line.trim().is_empty()) {
-        lines.pop();
+    if cut_short {
+        kept.push("…".to_string());
     }
-    if lines.len() > MAX_LINES {
-        lines.truncate(MAX_LINES);
-        lines.push("…".to_string());
+    kept.join("\n")
+}
+
+/// One line, at most [`MAX_LINE`] characters of it.
+fn cut(line: &str) -> String {
+    if line.chars().count() <= MAX_LINE {
+        line.to_string()
+    } else {
+        line.chars().take(MAX_LINE - 1).chain(['…']).collect()
     }
-    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -167,6 +180,30 @@ mod tests {
         assert_eq!(shown.chars().count(), MAX_LINE);
         assert!(shown.ends_with('…'));
     }
+
+    /// Blank lines are the cheapest thing a server can send a lot of, and the body has no
+    /// bound. Reading the whole of one to keep twelve lines of it hangs the editor.
+    #[test]
+    fn a_pathological_run_of_blank_lines_costs_nothing() {
+        let padded = format!("{}fn compute(n: i32)", "\n".repeat(100_000));
+
+        assert_eq!(
+            contents_of(&json!({ "contents": padded })).as_deref(),
+            Some("fn compute(n: i32)")
+        );
+    }
+
+    /// The ellipsis says text was left out, so blank padding at the end must not earn one.
+    #[test]
+    fn trailing_blank_lines_are_not_text_left_out() {
+        let lines = (0..MAX_LINES).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+        let padded = format!("{lines}{}", "\n".repeat(20));
+
+        let shown = contents_of(&json!({ "contents": padded })).expect("some text");
+
+        assert_eq!(shown.lines().count(), MAX_LINES);
+        assert!(!shown.ends_with('…'));
+    }
 }
 
 /// Actions: one to ask, one to show what came back in the window that asked.
@@ -185,10 +222,10 @@ impl keydo_core::action::KeydoAction for Hover {
 keydo_core::register_action!(Hover, crate::LspPlugin::hover);
 
 /// Internal: dispatched to the window that asked, once an answer is in hand.
-pub struct ShowHover;
+pub(crate) struct ShowHover;
 
 #[derive(Debug, Clone, clap::Parser, serde::Serialize, serde::Deserialize)]
-pub struct ShowHoverArgs {
+pub(crate) struct ShowHoverArgs {
     /// The char offset the question was about. The panel only opens if the cursor is still
     /// there.
     pub asked_at: usize,
@@ -212,7 +249,7 @@ keydo_core::register_action!(ShowHover, crate::LspPlugin::show_hover);
 /// A floating widget per window, empty until an answer lands and empty again on the next
 /// keypress — a hover describes where the cursor is, so it stops being true as soon as the
 /// cursor moves.
-pub mod panel {
+pub(crate) mod panel {
     use keydo_core::plugin::deps::ratatui::buffer::Buffer;
     use keydo_core::plugin::deps::ratatui::layout::Rect;
     use keydo_core::plugin::deps::ratatui::widgets::Block;
@@ -231,7 +268,7 @@ pub mod panel {
     const BOTTOM_MARGIN: u16 = 1;
 
     #[derive(Default)]
-    pub struct HoverPanel {
+    pub(crate) struct HoverPanel {
         contents: Option<String>,
         /// Where the cursor was when this answer was asked for. The panel describes that one
         /// position, so it stops being true the moment the cursor leaves it.
@@ -239,13 +276,19 @@ pub mod panel {
     }
 
     impl HoverPanel {
-        pub fn new() -> Self {
+        pub(crate) fn new() -> Self {
             Self::default()
         }
 
-        pub fn show(&mut self, contents: String, asked_at: usize) {
+        pub(crate) fn show(&mut self, contents: String, asked_at: usize) {
             self.contents = Some(contents);
             self.asked_at = Some(asked_at);
+        }
+
+        /// Drops the answer, for good: it described one position, and the cursor has left it.
+        fn dismiss(&mut self) {
+            self.contents = None;
+            self.asked_at = None;
         }
 
         /// Where the cursor is now, if this window is showing a document.
@@ -284,9 +327,8 @@ pub mod panel {
             if self.contents.is_none() {
                 return;
             }
-            if Self::cursor(ctx) != self.asked_at {
-                self.contents = None;
-                self.asked_at = None;
+            if !still_describes(self.asked_at, Self::cursor(ctx)) {
+                self.dismiss();
             }
         }
 
@@ -320,6 +362,14 @@ pub mod panel {
         fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
             self
         }
+    }
+
+    /// Whether an answer asked about `asked_at` still describes where the cursor is.
+    ///
+    /// A window showing no document has no cursor, and an answer about nowhere describes
+    /// nothing: neither is the position this was asked about.
+    fn still_describes(asked_at: Option<usize>, cursor: Option<usize>) -> bool {
+        asked_at.is_some() && asked_at == cursor
     }
 
     impl Floatable for HoverPanel {
@@ -364,14 +414,27 @@ pub mod panel {
             assert_eq!(area.height, 3, "one line, plus the border");
         }
 
-        /// A hover describes where the cursor is, so moving the cursor ends it.
+        /// A hover describes one position, and the cursor moving off it is what ends it.
         #[test]
-        fn a_key_dismisses_it() {
+        fn an_answer_stands_only_where_it_was_asked() {
+            assert!(still_describes(Some(42), Some(42)));
+            assert!(!still_describes(Some(42), Some(43)), "the cursor moved");
+            assert!(!still_describes(Some(42), None), "this window stopped showing a document");
+            assert!(!still_describes(None, None), "nothing was asked");
+        }
+
+        /// Dismissal forgets the position too, so a cursor that wanders off and comes back
+        /// finds nothing waiting: the buffer may have changed in between, and the answer
+        /// would be describing text that is no longer there.
+        #[test]
+        fn a_dismissed_panel_keeps_nothing_to_come_back_to() {
             let mut panel = HoverPanel::new();
-            panel.show("something".into(), 0);
-            panel.contents = None;
+            panel.show("something".into(), 7);
+
+            panel.dismiss();
 
             assert_eq!(panel.floating_area(full()).height, 0);
+            assert_eq!(panel.asked_at, None);
         }
 
         #[test]

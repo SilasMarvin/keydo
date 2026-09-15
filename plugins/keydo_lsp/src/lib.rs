@@ -17,6 +17,7 @@ mod gutter;
 pub mod hover;
 mod jsonrpc;
 mod loading;
+mod picker;
 mod position;
 mod progress;
 pub mod references;
@@ -175,8 +176,9 @@ pub struct LspPlugin {
     /// The same, for this file's symbols.
     in_flight_document_symbols: HashMap<Attached, i64>,
     /// The same, for a project search — where superseding matters most, because a question
-    /// goes out every time the query changes.
-    in_flight_workspace_symbols: HashMap<Attached, i64>,
+    /// goes out every time the query changes. Keyed by the search as well as the server: two
+    /// searches can be open, and neither supersedes the other's questions.
+    in_flight_workspace_symbols: HashMap<(u64, Attached), i64>,
     /// Answers waiting for their pickers, by the number the pane showing one was launched
     /// with. Parked here because the window that asked and the window that shows the list are
     /// not the same window, and keyed rather than a single slot because two questions can be
@@ -189,8 +191,8 @@ pub struct LspPlugin {
     code_actions: HashMap<u64, ParkedActions>,
     /// The same, for this file's symbols.
     document_symbols: HashMap<u64, Vec<symbol::Symbol>>,
-    /// Where an open project search is putting its results. Set by the picker each time the
-    /// query changes and read by whatever answers, which is how an answer reaches a window
+    /// Where the open project searches are putting their results. Set by a picker each time
+    /// its query changes and read by whatever answers, which is how an answer reaches a window
     /// that was not there when the question was framed.
     workspace_symbol_results: symbol::Results,
     next_batch: u64,
@@ -743,7 +745,7 @@ impl LspPlugin {
     }
 
     /// Puts the answer in this window's panel, if the cursor is still where it was asked.
-    pub fn show_hover(
+    pub(crate) fn show_hover(
         &mut self,
         payload: &keydo_core::action::ParsedActionParams<ShowHoverArgs>,
         ctx: &mut dyn ExecutionContext,
@@ -888,14 +890,14 @@ impl LspPlugin {
             batch,
             ParkedLocations { title: resolved.title.clone(), targets: resolved.targets.clone() },
         );
-        while self.references.len() > references::UNCLAIMED_LIMIT {
+        while self.references.len() > picker::UNCLAIMED_LIMIT {
             let Some(oldest) = self.references.keys().min().copied() else { break };
             self.references.remove(&oldest);
         }
         let request = keydo_core::action::ActionRequest::typed_plugin::<
             references::OpenReferences,
             _,
-        >(references::BatchArgs { batch })?;
+        >(picker::BatchArgs { batch })?;
         if let Some(invocation) = request.resolve(ctx.action_registry())? {
             ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
         }
@@ -903,18 +905,18 @@ impl LspPlugin {
     }
 
     /// Launches the floating client that will hold the picker.
-    pub fn open_references(
+    pub(crate) fn open_references(
         &mut self,
-        payload: &keydo_core::action::ParsedActionParams<references::BatchArgs>,
+        payload: &keydo_core::action::ParsedActionParams<picker::BatchArgs>,
         ctx: &mut dyn ExecutionContext,
     ) -> keydo_core::action::PluginActionResult {
         references::spawn_float(ctx, payload.params.batch)
     }
 
     /// Mounts the picker, in the floating client.
-    pub fn show_references(
+    pub(crate) fn show_references(
         &mut self,
-        payload: &keydo_core::action::ParsedActionParams<references::BatchArgs>,
+        payload: &keydo_core::action::ParsedActionParams<picker::BatchArgs>,
         ctx: &mut dyn ExecutionContext,
     ) -> keydo_core::action::PluginActionResult {
         // A pane shows the answer it was launched for, and claims it: nothing else will.
@@ -1028,7 +1030,7 @@ impl LspPlugin {
                 offered: resolved.offered.clone(),
             },
         );
-        while self.code_actions.len() > references::UNCLAIMED_LIMIT {
+        while self.code_actions.len() > picker::UNCLAIMED_LIMIT {
             let Some(oldest) = self.code_actions.keys().min().copied() else { break };
             self.code_actions.remove(&oldest);
         }
@@ -1204,6 +1206,9 @@ impl LspPlugin {
         let path = tracked.path.clone();
         let servers: Vec<Attached> = tracked.servers.clone();
         let dispatch = ctx.dispatch().clone();
+        // The file the answer will be about, so its columns can be converted out of the
+        // UTF-16 units a server counts in rather than guessed at.
+        let buffers = Arc::clone(ctx.buffers());
         let mut asked = false;
         for attached in servers {
             if !self.offers(&attached, Feature::DocumentSymbol) {
@@ -1214,6 +1219,7 @@ impl LspPlugin {
             }
             let dispatch = dispatch.clone();
             let path = path.clone();
+            let buffers = Arc::clone(&buffers);
             let params = serde_json::json!({ "textDocument": { "uri": uri } });
             let server_name = attached.name.clone();
             let id = self.servers.request(
@@ -1223,7 +1229,13 @@ impl LspPlugin {
                 params,
                 Box::new(move |answer| match answer {
                     Ok(result) => {
-                        let symbols = symbol::in_document(&result, &path);
+                        let Some(buffer) = buffers.get(buffer_id) else {
+                            return;
+                        };
+                        let symbols = {
+                            let buffer = buffer.read();
+                            symbol::in_document(&result, &path, buffer.rope.slice(..))
+                        };
                         if symbols.is_empty() {
                             dispatch.dispatch_event::<UserNotification>(Notification::error(
                                 "Nothing in this file the server can name",
@@ -1262,14 +1274,14 @@ impl LspPlugin {
         self.next_batch += 1;
         let batch = self.next_batch;
         self.document_symbols.insert(batch, resolved.symbols.clone());
-        while self.document_symbols.len() > references::UNCLAIMED_LIMIT {
+        while self.document_symbols.len() > picker::UNCLAIMED_LIMIT {
             let Some(oldest) = self.document_symbols.keys().min().copied() else { break };
             self.document_symbols.remove(&oldest);
         }
         let request = keydo_core::action::ActionRequest::typed_plugin::<
             symbol::OpenDocumentSymbols,
             _,
-        >(symbol::BatchArgs { batch })?;
+        >(picker::BatchArgs { batch })?;
         if let Some(invocation) = request.resolve(ctx.action_registry())? {
             ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
         }
@@ -1277,18 +1289,18 @@ impl LspPlugin {
     }
 
     /// Launches the floating client that will hold the picker.
-    pub fn open_document_symbols(
+    pub(crate) fn open_document_symbols(
         &mut self,
-        payload: &keydo_core::action::ParsedActionParams<symbol::BatchArgs>,
+        payload: &keydo_core::action::ParsedActionParams<picker::BatchArgs>,
         ctx: &mut dyn ExecutionContext,
     ) -> keydo_core::action::PluginActionResult {
         symbol::spawn_document_float(ctx, payload.params.batch)
     }
 
     /// Mounts the picker, in the floating client.
-    pub fn show_document_symbols(
+    pub(crate) fn show_document_symbols(
         &mut self,
-        payload: &keydo_core::action::ParsedActionParams<symbol::BatchArgs>,
+        payload: &keydo_core::action::ParsedActionParams<picker::BatchArgs>,
         ctx: &mut dyn ExecutionContext,
     ) -> keydo_core::action::PluginActionResult {
         // A pane shows the answer it was launched for, and claims it: nothing else will.
@@ -1314,16 +1326,23 @@ impl LspPlugin {
                 Feature::WorkspaceSymbol.label()
             ));
         }
-        symbol::spawn_workspace_float(ctx)
+        // No answer to park, but still a number: it is what tells two open searches apart, so
+        // that one's answers are never pushed into the other's list.
+        self.next_batch += 1;
+        symbol::spawn_workspace_float(ctx, self.next_batch)
     }
 
     /// Mounts the empty project search, in the floating client.
-    pub fn show_workspace_symbols(
+    pub(crate) fn show_workspace_symbols(
         &mut self,
-        _payload: &(),
+        payload: &keydo_core::action::ParsedActionParams<picker::BatchArgs>,
         ctx: &mut dyn ExecutionContext,
     ) -> keydo_core::action::PluginActionResult {
-        symbol::mount_workspace(ctx, Arc::clone(&self.workspace_symbol_results));
+        symbol::mount_workspace(
+            ctx,
+            payload.params.batch,
+            Arc::clone(&self.workspace_symbol_results),
+        );
         Ok(keydo_core::action::PluginActionOutcome::Done)
     }
 
@@ -1333,7 +1352,7 @@ impl LspPlugin {
     /// the project and the window it was asked from is holding a picker, not a file.
     fn search_workspace_symbols(
         &mut self,
-        query: &String,
+        query: &symbol::Query,
         ctx: &mut dyn KeydoContext,
     ) -> PluginResult {
         let root = ctx.workspace().active_root().clone();
@@ -1343,15 +1362,22 @@ impl LspPlugin {
             .filter(|(_, caps)| Feature::WorkspaceSymbol.offered_by(caps))
             .map(|(attached, _)| attached.clone())
             .collect();
+        // A search whose picker has closed took its slot with it, and nothing is left waiting
+        // on the questions it had in the air.
+        let open = symbol::open_searches(&self.workspace_symbol_results);
+        self.in_flight_workspace_symbols.retain(|(batch, _), _| open.contains(batch));
         for attached in servers {
-            // The query moved on, so the answer to the last one is an answer to a question
-            // nobody is asking any more.
-            if let Some(previous) = self.in_flight_workspace_symbols.remove(&attached) {
+            // This search's query moved on, so the answer to its last one is an answer to a
+            // question nobody is asking any more. Only this search's: another open one is
+            // still waiting on the question it asked.
+            let asking = (query.batch, attached.clone());
+            if let Some(previous) = self.in_flight_workspace_symbols.remove(&asking) {
                 self.servers.cancel(&attached.name, &attached.root, previous);
             }
             let results = Arc::clone(&self.workspace_symbol_results);
             let root = root.clone();
-            let params = serde_json::json!({ "query": query });
+            let (batch, generation) = (query.batch, query.generation);
+            let params = serde_json::json!({ "query": query.text });
             let id = self.servers.request(
                 &attached.name,
                 &attached.root,
@@ -1359,10 +1385,10 @@ impl LspPlugin {
                 params,
                 Box::new(move |answer| {
                     let Ok(result) = answer else { return };
-                    // Straight into whichever injector the picker is holding open. An answer
-                    // arriving after the query moved on lands in the new one, which is the
-                    // same thing every server's own late answer does.
-                    let Some(injector) = results.lock().expect("not poisoned").clone() else {
+                    // Nothing if the picker has closed or has typed past this query: a
+                    // cancel is best-effort, and an answer to a query the user deleted
+                    // appearing under the one they are typing is worse than no answer.
+                    let Some(injector) = symbol::injector_for(&results, batch, generation) else {
                         return;
                     };
                     for found in symbol::relative_to(&root, symbol::in_workspace(&result)) {
@@ -1371,7 +1397,7 @@ impl LspPlugin {
                 }),
             );
             let Some(id) = id else { continue };
-            self.in_flight_workspace_symbols.insert(attached, id);
+            self.in_flight_workspace_symbols.insert(asking, id);
         }
         Ok(())
     }

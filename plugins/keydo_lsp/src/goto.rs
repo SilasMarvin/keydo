@@ -12,12 +12,14 @@ use keydo_core::window::WindowId;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::position::Position;
+use crate::position::Location;
+use crate::position::Range;
+use crate::position::approximate_column;
 use crate::uri;
 
 /// Where a server says something is defined.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Target {
+pub(crate) struct Target {
     pub path: PathBuf,
     /// 1-based, because that is what the open-file action takes.
     pub line: usize,
@@ -26,23 +28,16 @@ pub struct Target {
 
 /// A server answered a goto request. Carries the window that asked, because the answer arrives
 /// somewhere that has no window of its own.
-pub struct DefinitionResolved;
+pub(crate) struct DefinitionResolved;
 
 impl KeydoEvent for DefinitionResolved {
     type Scope = keydo_core::event::Global;
     type Payload = ResolvedDefinition;
 }
 
-pub struct ResolvedDefinition {
+pub(crate) struct ResolvedDefinition {
     pub window_id: WindowId,
     pub target: Target,
-}
-
-/// `Location`, as sent for a plain definition result.
-#[derive(Debug, Deserialize)]
-struct Location {
-    uri: String,
-    range: crate::position::Range,
 }
 
 /// `LocationLink`, sent instead when the client asks for link support. We do not, but a server
@@ -51,7 +46,7 @@ struct Location {
 #[serde(rename_all = "camelCase")]
 struct LocationLink {
     target_uri: String,
-    target_selection_range: crate::position::Range,
+    target_selection_range: Range,
 }
 
 /// Every place an answer points at, in the order the server gave them.
@@ -60,43 +55,40 @@ struct LocationLink {
 /// server looked and found nothing. `textDocument/references` answers in the same shape, which
 /// is why this is not specific to definitions — and why goto can offer the same list when a
 /// definition turns out to be several.
-pub fn all_targets(result: &Value) -> Vec<Target> {
-    let single = |location: Location| {
-        Some(Target {
-            path: uri::to_path(&location.uri)?,
-            line: location.range.start.line + 1,
-            column: column_of(location.range.start),
-        })
-    };
+pub(crate) fn all_targets(result: &Value) -> Vec<Target> {
     if let Ok(location) = serde_json::from_value::<Location>(result.clone()) {
-        return single(location).into_iter().collect();
+        return target_of(&location).into_iter().collect();
     }
-    if let Ok(locations) = serde_json::from_value::<Vec<Location>>(result.clone()) {
-        return locations.into_iter().filter_map(single).collect();
-    }
-    let Ok(links) = serde_json::from_value::<Vec<LocationLink>>(result.clone()) else {
+    let Some(items) = result.as_array() else {
         return Vec::new();
     };
-    links
-        .into_iter()
-        .filter_map(|link| {
-            Some(Target {
-                path: uri::to_path(&link.target_uri)?,
-                line: link.target_selection_range.start.line + 1,
-                column: column_of(link.target_selection_range.start),
-            })
-        })
-        .collect()
+    items.iter().filter_map(one_of).collect()
 }
 
-/// A column for the open-file action, which is 1-based and counts characters.
+/// One element of the array, read as either shape.
 ///
-/// The server's column is in UTF-16 units and cannot be converted without the target file's
-/// text, which is not open yet. They agree for ASCII, which is where definitions overwhelmingly
-/// land; a wrong column on a line with an emoji before the definition puts the cursor a column
-/// or two off, on the right line.
-fn column_of(position: Position) -> usize {
-    position.character + 1
+/// Per element rather than per array: the two shapes can be mixed in one answer, and an element
+/// in neither — a URI with no range, a range with no end — then costs only itself. A list of
+/// places to jump to is still useful when one of them was unreadable.
+fn one_of(item: &Value) -> Option<Target> {
+    if let Ok(location) = serde_json::from_value::<Location>(item.clone()) {
+        return target_of(&location);
+    }
+    let link: LocationLink = serde_json::from_value(item.clone()).ok()?;
+    Some(Target {
+        path: uri::to_path(&link.target_uri)?,
+        line: link.target_selection_range.start.line + 1,
+        column: approximate_column(link.target_selection_range.start),
+    })
+}
+
+fn target_of(location: &Location) -> Option<Target> {
+    let start = location.range?.start;
+    Some(Target {
+        path: uri::to_path(&location.uri)?,
+        line: start.line + 1,
+        column: approximate_column(start),
+    })
 }
 
 #[cfg(test)]
@@ -155,6 +147,50 @@ mod tests {
         let targets = all_targets(&mixed);
 
         assert_eq!(targets.len(), 2, "the two real files survived");
+    }
+
+    /// A malformed element is one row of many, not the whole answer. Reading the array as a
+    /// `Vec` would lose the other two hundred and report "no definition found".
+    #[test]
+    fn a_malformed_element_is_dropped_rather_than_losing_the_others() {
+        let mixed = json!([
+            location("file:///w/a.rs", 0, 0),
+            { "uri": "file:///w/b.rs" },
+            { "uri": "file:///w/c.rs", "range": { "start": { "line": 1, "character": 0 } } },
+            { "range": { "start": { "line": 1, "character": 0 },
+                         "end": { "line": 1, "character": 1 } } },
+            location("file:///w/d.rs", 2, 0),
+        ]);
+
+        let targets = all_targets(&mixed);
+
+        assert_eq!(
+            targets.iter().map(|target| target.path.clone()).collect::<Vec<_>>(),
+            [PathBuf::from("/w/a.rs"), PathBuf::from("/w/d.rs")]
+        );
+    }
+
+    /// Nothing stops a server mixing the two shapes, and reading the array as one or the other
+    /// loses everything when it does.
+    #[test]
+    fn a_mixed_array_keeps_both_shapes() {
+        let mixed = json!([
+            location("file:///w/a.rs", 0, 0),
+            {
+                "targetUri": "file:///w/b.rs",
+                "targetSelectionRange": {
+                    "start": { "line": 3, "character": 2 },
+                    "end": { "line": 3, "character": 6 },
+                },
+            },
+        ]);
+
+        let targets = all_targets(&mixed);
+
+        assert_eq!(
+            targets.iter().map(|target| (target.path.clone(), target.line)).collect::<Vec<_>>(),
+            [(PathBuf::from("/w/a.rs"), 1), (PathBuf::from("/w/b.rs"), 4)]
+        );
     }
 
     #[test]

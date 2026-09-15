@@ -45,9 +45,9 @@ source = { git = "https://github.com/tree-sitter-grammars/tree-sitter-markdown",
 command = "rust-analyzer"
 roots = ["Cargo.lock", "Cargo.toml"]
 
-# Settings for the server itself, sent with the handshake. `args` above is the command line;
-# this is what the server is told once it is running, and every server spells its own settings
-# its own way.
+# Settings for the server itself, sent with the handshake: `command` above is how the server is
+# started, this is what it is told once it is running. Every server spells its own settings its
+# own way, so this table is passed through unread.
 #
 # rust-analyzer keeps name resolution behind an experimental flag: an unresolved import, an
 # unresolved macro, a name that is not in scope. Without it the only thing reported before a

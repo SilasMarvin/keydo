@@ -22,6 +22,35 @@ pub struct Range {
     pub end: Position,
 }
 
+/// `Location`: a file and a place in it, which is how a server names everywhere it points.
+#[derive(Debug, Deserialize)]
+pub struct Location {
+    pub uri: String,
+    /// Absent on a `WorkspaceSymbol` the server wants resolved before it will say where it is.
+    #[serde(default)]
+    pub range: Option<Range>,
+}
+
+/// A column for the open-file action, which is 1-based and counts characters.
+///
+/// The server's column is in UTF-16 units and this is the answer for a file that is not open,
+/// so there is no text to convert it against. They agree for ASCII, which is where results
+/// overwhelmingly land; a line with an emoji before the result puts the cursor a column or two
+/// off, on the right line. Use [`column_in`] wherever the text is in hand.
+pub fn approximate_column(position: Position) -> usize {
+    position.character + 1
+}
+
+/// The same column, converted exactly against the text it names a place in. Falls back to
+/// [`approximate_column`] for a position the text does not have, which is a server that has
+/// not seen the latest edit.
+pub fn column_in(text: RopeSlice, position: Position) -> usize {
+    match position_to_char(text, position) {
+        Some(char_idx) => char_idx - text.line_to_char(position.line) + 1,
+        None => approximate_column(position),
+    }
+}
+
 /// The char offset of `pos`, or `None` if the line does not exist — a stale position from a
 /// server that has not seen the latest edit. A column past the end of its line clamps to the
 /// line end rather than spilling onto the next one.
@@ -183,6 +212,24 @@ mod tests {
         assert_eq!(position.line, 0);
         assert_eq!(position.character, 11, "nine ASCII chars, then two units for the crab");
         assert_eq!(position_to_char(text, position), Some(after_crab));
+    }
+
+    /// The open-file action counts characters, so a line with an astral char before the
+    /// result has fewer columns than the server counted units.
+    #[test]
+    fn a_column_is_converted_against_the_text_it_names() {
+        let rope = Rope::from_str("let 🦀_count = 1;\n");
+        let text = rope.slice(..);
+
+        // "let " is four units and the crab is two, so unit 6 is char 5, the underscore.
+        assert_eq!(column_in(text, pos(0, 6)), 6);
+        assert_eq!(approximate_column(pos(0, 6)), 7, "the unconverted column is one too far");
+    }
+
+    #[test]
+    fn a_column_on_a_line_the_text_lacks_falls_back() {
+        let rope = Rope::from_str("ab\n");
+        assert_eq!(column_in(rope.slice(..), pos(9, 3)), 4);
     }
 
     #[test]

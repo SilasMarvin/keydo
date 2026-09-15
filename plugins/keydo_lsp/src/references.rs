@@ -19,68 +19,48 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 
-use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
-use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
-use keydo_core::action::WidgetActionOutcome;
-use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
-use keydo_core::command::CommandExt;
-use keydo_core::command::LaunchMode;
 use keydo_core::context::ExecutionContext;
 use keydo_core::event::KeydoEvent;
-use keydo_core::plugin::deps::clap;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::register_action;
 use keydo_core::register_mode;
 use keydo_core::register_widget_action_in;
-use keydo_core::tui::widget::WidgetId;
 use keydo_core::window::WindowId;
-use keydo_core_actions::FilePosition;
-use keydo_core_actions::OpenFile;
-use keydo_core_actions::OpenFileArgs;
 use keydo_picker::ColumnSpec;
 use keydo_picker::NucleoMatcher;
 use keydo_picker::PickerConfig;
 use keydo_picker::PickerItem;
-use keydo_picker::PickerRefresh;
 use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
-use keydo_picker::preview::file::FilePreviewWidget;
-use keydo_picker::preview::file::FileTarget;
-use serde::Deserialize;
-use serde::Serialize;
 
 use crate::goto::Target;
+use crate::picker;
+use crate::picker::Located;
 
 /// A server answered a references request. Carries the window that asked, because the answer
 /// arrives on the server's task, which has no window of its own.
-pub struct ReferencesResolved;
+pub(crate) struct ReferencesResolved;
 
 impl KeydoEvent for ReferencesResolved {
     type Scope = keydo_core::event::Global;
     type Payload = ResolvedReferences;
 }
 
-pub struct ResolvedReferences {
+pub(crate) struct ResolvedReferences {
     pub window_id: WindowId,
     /// What the picker is a list of, which is not always references.
     pub title: String,
     pub targets: Vec<Target>,
 }
 
-/// How many unclaimed answers to keep.
-///
-/// An answer is parked until its pane appears and claims it, and a pane that never appears —
-/// a multiplexer that refused to open one — would otherwise hold its answer forever.
-pub(crate) const UNCLAIMED_LIMIT: usize = 4;
-
 /// One place a symbol is used.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Reference {
+pub(crate) struct Reference {
     /// Absolute, because that is what opening it takes.
     path: PathBuf,
     /// Relative to the workspace root when it is under it, because that is what is worth
@@ -112,9 +92,23 @@ impl PickerItem for Reference {
     }
 }
 
-pub type ReferencesWidget = PickerWidget<NucleoMatcher<Reference>, Reference>;
+impl Located for Reference {
+    fn path(&self) -> &Path {
+        &self.path
+    }
 
-pub struct ReferencesMode;
+    fn line(&self) -> usize {
+        self.line
+    }
+
+    fn column(&self) -> usize {
+        self.column
+    }
+}
+
+pub(crate) type ReferencesWidget = PickerWidget<NucleoMatcher<Reference>, Reference>;
+
+pub(crate) struct ReferencesMode;
 
 register_mode! {
     ReferencesMode {
@@ -138,20 +132,13 @@ pub(crate) fn mount(ctx: &mut dyn ExecutionContext, title: &str, targets: Vec<Ta
         })
         .collect();
 
-    let preview = FilePreviewWidget::new(
-        // The preview counts lines from zero and a reference counts from one.
-        Box::new(|reference: &Reference| {
-            FileTarget::new(reference.path.clone(), Some(reference.line.saturating_sub(1)))
-        }),
-        &*ctx,
-    );
     let config = PickerConfig {
         title: format!("{title} ({})", references.len()),
         placeholder: "Filter…".into(),
         // Truncated from the start, so a path too long to fit loses its root rather than the
         // file and line that say which reference this is.
         columns: vec![ColumnSpec::new("Location", Constraint::Percentage(100)).truncate_start()],
-        preview: Some(Box::new(preview)),
+        preview: Some(Box::new(picker::file_preview::<Reference>(&*ctx))),
         debounce_ms: 0,
         recreate_injector_on_query_change: false,
     };
@@ -163,12 +150,7 @@ pub(crate) fn mount(ctx: &mut dyn ExecutionContext, title: &str, targets: Vec<Ta
         injector.push(reference);
     }
 
-    let handle = ctx.window().set_main_focus::<ReferencesMode>(widget);
-    if let Err(err) = ctx.window().set_focus(handle) {
-        tracing::error!("failed to focus the references picker: {err}");
-        return;
-    }
-    ctx.window().on::<PickerRefresh>().target_focus(handle).call(ReferencesWidget::on_refresh);
+    picker::focus::<ReferencesMode, _, _>(ctx, widget, "references");
 }
 
 /// Gathers references by file, keeping files in the order the server first mentioned them and
@@ -176,51 +158,20 @@ pub(crate) fn mount(ctx: &mut dyn ExecutionContext, title: &str, targets: Vec<Ta
 ///
 /// A symbol's uses are read file by file, so a list that jumps between files and back is
 /// harder to walk than the same list grouped — whatever order the server happened to answer in.
-fn ordered(targets: Vec<Target>) -> Vec<Target> {
-    let mut order: Vec<PathBuf> = Vec::new();
-    let mut groups: HashMap<PathBuf, Vec<Target>> = HashMap::new();
-    for target in targets {
-        let entry = groups.entry(target.path.clone());
-        if matches!(entry, std::collections::hash_map::Entry::Vacant(_)) {
-            order.push(target.path.clone());
-        }
-        entry.or_default().push(target);
+fn ordered(mut targets: Vec<Target>) -> Vec<Target> {
+    let mut first_mention: HashMap<PathBuf, usize> = HashMap::new();
+    for target in &targets {
+        let next = first_mention.len();
+        first_mention.entry(target.path.clone()).or_insert(next);
     }
-    order
-        .into_iter()
-        .flat_map(|path| {
-            let mut group = groups.remove(&path).unwrap_or_default();
-            group.sort_by_key(|target| (target.line, target.column));
-            group
-        })
-        .collect()
+    targets.sort_by_key(|target| (first_mention[&target.path], target.line, target.column));
+    targets
 }
 
 /// `path` as the user would name it: relative to the workspace when it is inside it, whole
 /// when it is not, since a reference into a dependency has no relative name worth showing.
 fn relative(root: &Path, path: &Path) -> String {
     path.strip_prefix(root).unwrap_or(path).display().to_string()
-}
-
-fn open_selected(
-    picker: &mut ReferencesWidget,
-    widget_id: WidgetId,
-    _payload: &(),
-    ctx: &mut dyn ExecutionContext,
-) -> WidgetActionResult<ReferencesWidget> {
-    let origin = ctx.window().origin().window_id;
-    if let Some(item) = picker.selected_item() {
-        let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
-            path: item.path,
-            position: Some(FilePosition { line: item.line, column: Some(item.column) }),
-        })?;
-        if let Some(invocation) = request.resolve(ctx.action_registry())? {
-            ctx.dispatch().dispatch_action_to(origin, invocation);
-        }
-    }
-    picker.close();
-    ctx.window().remove_widget(widget_id);
-    Ok(WidgetActionOutcome::Done)
 }
 
 // ── Actions ─────────────────────────────────────────────────────────────────
@@ -241,13 +192,7 @@ register_action!(FindReferences, crate::LspPlugin::find_references);
 
 /// Internal: dispatched to the window that asked, once an answer is in hand. Opening the pane
 /// needs a window, and the handler that receives the answer has none.
-pub struct OpenReferences;
-
-#[derive(Debug, Clone, clap::Parser, Serialize, Deserialize)]
-pub struct BatchArgs {
-    /// Which answer to show. A pane launched for one question does not show another's.
-    pub batch: u64,
-}
+pub(crate) struct OpenReferences;
 
 impl KeydoAction for OpenReferences {
     const ID: &'static str = "keydo_lsp.open_references";
@@ -255,14 +200,14 @@ impl KeydoAction for OpenReferences {
     const DESCRIPTION: &'static str = "Open the references picker in a floating client.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<BatchArgs>;
+    type Params = ParsedActionParams<picker::BatchArgs>;
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
 register_action!(OpenReferences, crate::LspPlugin::open_references);
 
 /// Internal: run by the floating client, in the window that will hold the picker.
-pub struct ShowReferences;
+pub(crate) struct ShowReferences;
 
 impl KeydoAction for ShowReferences {
     const ID: &'static str = "keydo_lsp.show_references";
@@ -270,7 +215,7 @@ impl KeydoAction for ShowReferences {
     const DESCRIPTION: &'static str = "Mount the references picker in the current window.";
     const CATEGORY: &'static str = "LSP";
     const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<BatchArgs>;
+    type Params = ParsedActionParams<picker::BatchArgs>;
     type Target = PluginTarget<crate::LspPlugin>;
 }
 
@@ -278,16 +223,10 @@ register_action!(ShowReferences, crate::LspPlugin::show_references);
 
 /// Launches the floating client that will run [`ShowReferences`].
 pub(crate) fn spawn_float(ctx: &mut dyn ExecutionContext, batch: u64) -> PluginActionResult {
-    let mut command = std::process::Command::new("kdc");
-    command.arg("--action");
-    command.arg(format!("{} {batch}", ShowReferences::ID));
-    command.add_server_arg(ctx);
-    command.add_origin_window_arg(ctx);
-    command.run_in_pane(ctx, LaunchMode::Float)?;
-    Ok(PluginActionOutcome::Done)
+    picker::spawn_float(ctx, format!("{} {batch}", ShowReferences::ID))
 }
 
-pub struct OpenReferenceSelection;
+pub(crate) struct OpenReferenceSelection;
 
 impl KeydoAction for OpenReferenceSelection {
     const ID: &'static str = "keydo_lsp.references.open";
@@ -299,9 +238,9 @@ impl KeydoAction for OpenReferenceSelection {
     type Target = WidgetTarget<ReferencesWidget>;
 }
 
-register_widget_action_in!(OpenReferenceSelection, ReferencesMode, open_selected);
+register_widget_action_in!(OpenReferenceSelection, ReferencesMode, picker::open_selected);
 
-pub struct NextReference;
+pub(crate) struct NextReference;
 
 impl KeydoAction for NextReference {
     const ID: &'static str = "keydo_lsp.references.next";
@@ -315,7 +254,7 @@ impl KeydoAction for NextReference {
 
 register_widget_action_in!(NextReference, ReferencesMode, ReferencesWidget::select_next);
 
-pub struct PrevReference;
+pub(crate) struct PrevReference;
 
 impl KeydoAction for PrevReference {
     const ID: &'static str = "keydo_lsp.references.prev";
@@ -329,7 +268,7 @@ impl KeydoAction for PrevReference {
 
 register_widget_action_in!(PrevReference, ReferencesMode, ReferencesWidget::select_prev);
 
-pub struct CancelReferences;
+pub(crate) struct CancelReferences;
 
 impl KeydoAction for CancelReferences {
     const ID: &'static str = "keydo_lsp.references.cancel";
