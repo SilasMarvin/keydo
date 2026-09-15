@@ -3,15 +3,14 @@ use std::any::TypeId;
 
 /// Something that happened, which plugins can listen for.
 ///
-/// Default to [`Global`]: buffer contents, language server results and repository state mean the
-/// same thing once every window showing them has closed. [`PerWindow`] is for the events that
-/// genuinely are about one window.
+/// Default to [`Global`]; [`PerWindow`] is only for events about one window.
 pub trait KeydoEvent: Send + Sync + 'static {
     type Payload: Send + Sync + 'static;
 
     type Scope: Scope;
 }
 
+/// Keeps [`Scope`] to [`Global`] and [`PerWindow`].
 mod sealed {
     pub trait Sealed {}
     impl Sealed for super::Global {}
@@ -20,9 +19,7 @@ mod sealed {
 
 /// Who an event is for: [`Global`] or [`PerWindow`], and nothing else.
 ///
-/// The scope decides both the handle an event can be sent through and the registration it can be
-/// listened for with, so the two cannot drift apart. Listening for a per-window event as though it
-/// were global does not compile:
+/// Listening for a per-window event as though it were global does not compile:
 ///
 /// ```compile_fail
 /// use keydo_core::event::Global;
@@ -50,8 +47,7 @@ pub trait Scope: sealed::Sealed + Send + Sync + 'static {}
 pub struct Global;
 impl Scope for Global {}
 
-/// About the window it happened in and meaningless anywhere else: input that window received, or
-/// a refresh for a widget it holds. Dropped if that window has closed.
+/// About the window it happened in. Dropped if that window has closed.
 pub struct PerWindow;
 impl Scope for PerWindow {}
 

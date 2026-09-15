@@ -1,7 +1,4 @@
 //! The language server base protocol: `Content-Length`-framed JSON over a pair of pipes.
-//!
-//! [`spawn`] is generic over the reader and writer rather than taking a child process, so the
-//! framing can be exercised over an in-memory duplex with no subprocess involved.
 
 use snafu::ResultExt;
 use snafu::Snafu;
@@ -15,12 +12,10 @@ use tokio::sync::mpsc;
 
 use crate::jsonrpc::Message;
 
-/// The largest body this client will read. A corrupt or hostile `Content-Length` would
-/// otherwise be an allocation of whatever it says.
+/// The largest body this client will read.
 const MAX_CONTENT_LENGTH: usize = 128 * 1024 * 1024;
 
-/// The longest a single header line may be. A real one is tens of bytes; this is the guard for
-/// output that is not a header at all and has no newline in it.
+/// The longest a single header line may be.
 const MAX_HEADER_LINE: usize = 8 * 1024;
 
 #[derive(Debug, Snafu)]
@@ -48,7 +43,7 @@ pub enum TransportError {
 }
 
 /// One server connection. Dropping the sender closes the writer; the receiver ends when the
-/// server closes its output, which is how a crash surfaces.
+/// server closes its output.
 pub struct Transport {
     pub outgoing: mpsc::UnboundedSender<Message>,
     pub incoming: mpsc::UnboundedReceiver<Message>,
@@ -68,13 +63,11 @@ where
             match read_message(&mut reader).await {
                 Ok(Some(message)) => {
                     if incoming_tx.send(message).is_err() {
-                        // Nobody is listening any more; this is the shutdown path.
                         return;
                     }
                 }
                 Ok(None) => return,
                 // The frame said where this message ends, so the next one is still readable.
-                // Giving up here would take a session down over one unreadable notification.
                 Err(TransportError::Body { source }) => {
                     tracing::warn!("skipping an unreadable message from the server: {source}");
                 }
@@ -105,12 +98,9 @@ where
 {
     let mut content_length = None;
     let length = loop {
-        // Headers are ASCII and `\r\n` terminated, but a server that dies mid-header would
-        // hand us a partial line, so read bytes and validate rather than assuming UTF-8.
+        // Headers are ASCII and `\r\n` terminated, but a partial line has to be validated
+        // rather than assumed to be UTF-8.
         let mut line = Vec::new();
-        // Capped for the same reason the body is: a server writing a binary blob to stdout
-        // with no newline in it would otherwise be read into memory in full before anything
-        // could object.
         let read = reader
             .take(MAX_HEADER_LINE as u64)
             .read_until(b'\n', &mut line)
@@ -127,15 +117,13 @@ where
         if line.is_empty() {
             match content_length {
                 Some(length) => break length,
-                // A header block that named no length was never a message — a wrapper script
-                // echoing a newline, or printing a banner. Nothing of a real message has been
-                // consumed, so the headers start again on the next line.
+                // A header block that named no length was never a message; the headers start
+                // again on the next line.
                 None => continue,
             }
         }
         let Some((name, value)) = line.split_once(':') else {
-            // The spec defines only Content-Length and Content-Type; anything unrecognised
-            // is ignored rather than fatal.
+            // The spec defines only Content-Length and Content-Type; ignore anything else.
             continue;
         };
         if name.trim().eq_ignore_ascii_case("content-length") {
@@ -152,8 +140,7 @@ where
 
     let mut body = vec![0; length];
     reader.read_exact(&mut body).await.context(ReadSnafu)?;
-    // `Ok(None)` means end of stream, so an undecodable body has to be an error instead —
-    // that is what lets the caller skip it and read the next frame.
+    // `Ok(None)` means end of stream, so an undecodable body is an error instead.
     serde_json::from_slice(&body).map(Some).context(BodySnafu)
 }
 
@@ -169,8 +156,7 @@ where
     Ok(())
 }
 
-/// Drains a server's stderr into the log. Servers use it for their own diagnostics, and a
-/// full pipe would block them.
+/// Drains a server's stderr into the log; a full pipe would block the server.
 pub fn drain_stderr<R>(name: String, stderr: R)
 where
     R: AsyncRead + Unpin + Send + 'static,
@@ -247,8 +233,6 @@ mod tests {
         assert_eq!(method, "after");
     }
 
-    /// A wrapper script echoing a newline before the server's own output should not take the
-    /// connection down.
     #[tokio::test]
     async fn stray_blank_lines_before_the_headers_are_skipped() {
         let mut bytes = b"\r\n\r\n".to_vec();
@@ -260,8 +244,6 @@ mod tests {
         assert_eq!(method, "late");
     }
 
-    /// A wrapper that prints a line of its own — a debugger port, a version banner — ends a
-    /// header block that never named a length, with nothing of the next message consumed.
     #[tokio::test]
     async fn a_stray_non_blank_line_before_the_headers_does_not_end_the_session() {
         let mut bytes = b"Debugger listening on ws://127.0.0.1:9229/abc\r\n\r\n".to_vec();
@@ -273,8 +255,6 @@ mod tests {
         assert_eq!(method, "late");
     }
 
-    /// A server that dies mid-header leaves a line with no terminator: the end of the stream,
-    /// not a message and not an error.
     #[tokio::test]
     async fn a_header_line_unterminated_at_eof_ends_the_stream() {
         assert!(decode(b"Content-Length: 12").await.expect("read").is_none());
@@ -304,7 +284,6 @@ mod tests {
 
     #[tokio::test]
     async fn messages_round_trip_over_a_duplex() {
-        // Both pumps against an in-memory pipe: what we write is what a server would read.
         let (ours, theirs) = tokio::io::duplex(4096);
         let (our_read, our_write) = tokio::io::split(ours);
         let (their_read, mut their_write) = tokio::io::split(theirs);

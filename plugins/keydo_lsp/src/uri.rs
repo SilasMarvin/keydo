@@ -5,9 +5,7 @@ use std::path::PathBuf;
 
 /// The URI for a path. RFC 3986: anything outside the unreserved set is percent-encoded.
 ///
-/// The path always begins with a `/` after the empty authority. Without it a Windows
-/// `C:/src/a.rs` would encode to `file://C%3A/src/a.rs`, where everything before the next `/`
-/// parses as the *authority* rather than as the path.
+/// The path always begins with a `/` after the empty authority.
 pub fn from_path(path: &Path) -> String {
     let text = path.to_string_lossy();
     let mut uri = String::from("file://");
@@ -17,8 +15,7 @@ pub fn from_path(path: &Path) -> String {
     for (index, byte) in text.as_bytes().iter().enumerate() {
         match byte {
             b'/' | b'-' | b'.' | b'_' | b'~' => uri.push(*byte as char),
-            // A drive letter's colon is left alone: servers echo `file:///C:/...` back, and a
-            // percent-encoded one would not match. Only the path's second byte can be one.
+            // A drive letter's colon is left alone: servers echo `file:///C:/...` back.
             b':' if index == 1 && starts_with_drive(&text) => uri.push(':'),
             b'\\' => uri.push('/'),
             b if b.is_ascii_alphanumeric() => uri.push(*b as char),
@@ -35,14 +32,12 @@ fn starts_with_drive(text: &str) -> bool {
         && matches!(chars.next(), Some('/' | '\\') | None)
 }
 
-/// The path a `file://` URI names, or `None` for any other scheme — a server can report
-/// diagnostics against its own synthetic documents, which no buffer holds.
+/// The path a `file://` URI names, or `None` for any other scheme.
 pub fn to_path(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     // `file://host/path` is not something a language server produces; an empty authority is.
     let rest = rest.strip_prefix("localhost").unwrap_or(rest);
-    // `/C:/src/a.rs` is a Windows path wearing the separator that made the URI well-formed.
-    // Everywhere else the leading slash is part of the path and stays.
+    // `/C:/src/a.rs` is a Windows path; everywhere else the leading slash is part of it.
     let rest = match rest.strip_prefix('/') {
         Some(without_slash) if starts_with_drive(without_slash) => without_slash,
         _ => rest,

@@ -9,8 +9,7 @@ impl KeydoEvent for OpenedBuffer {
     type Payload = BufferId;
 }
 
-/// A buffer's last handle has dropped. Arrives after the fact, so the payload is all that is
-/// left of it: the store no longer has the buffer.
+/// A buffer's last handle has dropped; the store no longer has it.
 pub struct ClosedBuffer;
 
 impl KeydoEvent for ClosedBuffer {

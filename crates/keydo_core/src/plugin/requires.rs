@@ -1,13 +1,8 @@
 //! What a plugin needs loaded alongside it, checked by the compiler.
 //!
-//! A plugin whose keymap binds another plugin's actions does not work on its own. Naming the
-//! requirement in [`Plugin::Requires`](crate::plugin::Plugin::Requires) moves that failure to
-//! `cargo build`: the builder carries the plugins added so far in its own type, and `build`
-//! does not resolve unless every requirement is among them.
-//!
-//! This is a declaration, and a declaration can drift — nothing makes `Requires` agree with
-//! what the keymap actually binds. The check that cannot go stale is the one derived from the
-//! bindings, in `KeydoBuilder::build`. This one fails earlier and says something clearer.
+//! [`Plugin::Requires`](crate::plugin::Plugin::Requires) is a declaration; nothing checks it
+//! against what the keymap actually binds. The check derived from the bindings is in
+//! `KeydoBuilder::build`.
 
 use std::marker::PhantomData;
 
@@ -19,16 +14,13 @@ pub struct Nothing;
 /// `First`, then `Rest`. A list of plugins, spelled as a type.
 pub struct And<First, Rest>(PhantomData<(First, Rest)>);
 
-/// Where in a list a plugin was found. Never written by hand: the compiler infers it, and it
-/// is only here because the two [`Holds`] implementations would otherwise overlap — overlap is
-/// judged on implementation headers alone, and recording the position makes them differ.
+/// Where in a list a plugin was found. Inferred by the compiler; never written by hand.
 pub struct Here;
 
 /// Further down the list than [`Here`].
 pub struct After<I>(PhantomData<I>);
 
-/// A list of loaded plugins containing `P`. Proved by walking it; [`Nothing`] has no
-/// implementation, so running off the end is the failure.
+/// A list of loaded plugins containing `P`.
 #[diagnostic::on_unimplemented(
     message = "plugin `{P}` is required by another plugin you are loading, but was not added",
     label = "add `.add_plugin({P}::new())?` before this",
@@ -52,9 +44,7 @@ where
 
 /// Every plugin in `Self` has what it requires present in `L`.
 ///
-/// `L` stays whole while the walk consumes the head, so a plugin is checked against the entire
-/// set rather than against what happened to be added before it — which is why order does not
-/// matter.
+/// Order does not matter: each plugin is checked against the whole of `L`.
 pub trait Satisfied<L, I> {}
 
 impl<L> Satisfied<L, Nothing> for Nothing {}

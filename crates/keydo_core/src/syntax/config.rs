@@ -49,8 +49,7 @@ mod tests {
 
     #[test]
     fn the_built_in_languages_file_deserializes() {
-        // Plugins add their own keys here (`language-servers`, `[language-server.*]`); serde
-        // must keep ignoring them.
+        // Plugins add their own keys here; serde must keep ignoring them.
         let config: Configuration = keydo_loader::config::default_lang_config()
             .try_into()
             .expect("runtime/languages.toml matches Configuration");
@@ -60,7 +59,6 @@ mod tests {
         );
     }
 
-    /// A user's languages.toml reaches this conversion, so it has to fail rather than panic.
     #[test]
     fn a_language_missing_a_required_key_is_an_error() {
         let value: toml::Value =

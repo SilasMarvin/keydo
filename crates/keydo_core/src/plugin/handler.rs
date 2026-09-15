@@ -17,11 +17,9 @@ pub struct Stateful;
 pub struct StatelessWithContext;
 pub struct StatefulWithContext;
 
-/// Defines a handler ladder: normalizes closures of four shapes (stateless / stateful, with or
-/// without context) into one `call` signature over a given context.
+/// Defines a handler trait normalizing closures of four shapes into one `call` signature.
 ///
-/// One ladder generic over the context cannot be written: `&mut dyn Trait` is invariant in the
-/// trait object's lifetime, so making the context a parameter would pin it to `'static`.
+/// A macro, not a generic: `&mut dyn Trait` is invariant, so a context parameter pins `'static`.
 macro_rules! event_handler_ladder {
     ($handler:ident, $ctx:path) => {
         pub trait $handler<P, E: KeydoEvent, M>: Send + Sync {

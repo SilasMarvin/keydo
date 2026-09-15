@@ -1,8 +1,6 @@
 //! Between LSP positions and char offsets.
 //!
-//! The wire counts columns in UTF-16 code units; keydo counts characters. A server can
-//! negotiate `utf-8` through `positionEncoding`, which this client does not request, so every
-//! column crossing here needs converting — one emoji shifts the rest of its line.
+//! The wire counts columns in UTF-16 code units; keydo counts characters.
 
 use keydo_core::line_ending::LineEnding;
 use ropey::RopeSlice;
@@ -31,17 +29,15 @@ pub struct Location {
     pub range: Option<Range>,
 }
 
-/// A 1-based character column for the open-file action, for a file that is not open and so
-/// has no text to convert the server's UTF-16 column against.
+/// A 1-based character column for the open-file action, when the text is not in hand.
 ///
-/// The two agree for ASCII; an astral char earlier on the line lands the cursor a column or
-/// two off, on the right line. Use [`column_in`] wherever the text is in hand.
+/// Exact only for ASCII; use [`column_in`] wherever the text is available.
 pub fn approximate_column(position: Position) -> usize {
     position.character + 1
 }
 
-/// The same column, converted exactly against the text it names a place in. Falls back to
-/// [`approximate_column`] for a position the text does not have.
+/// The same column, converted exactly against the text. Falls back to [`approximate_column`]
+/// for a position the text does not have.
 pub fn column_in(text: RopeSlice, position: Position) -> usize {
     match position_to_char(text, position) {
         Some(char_idx) => char_idx - text.line_to_char(position.line) + 1,
@@ -49,23 +45,20 @@ pub fn column_in(text: RopeSlice, position: Position) -> usize {
     }
 }
 
-/// The char offset of `pos`, or `None` if the line does not exist — a stale position from a
-/// server that has not seen the latest edit. A column past the end of its line clamps to the
-/// line end rather than spilling onto the next one.
+/// The char offset of `pos`, or `None` if the line does not exist. A column past the end of
+/// its line clamps to the line end.
 pub fn position_to_char(text: RopeSlice, pos: Position) -> Option<usize> {
     if pos.line >= text.len_lines() {
         return None;
     }
     let line_start = text.line_to_char(pos.line);
-    // Without the line terminator: counting it would let an over-long column resolve onto the
-    // next line rather than clamping.
+    // Without the line terminator, so an over-long column clamps to this line.
     let column = pos.character.min(line_len_utf16(text, pos.line));
     Some(text.utf16_cu_to_char(text.char_to_utf16_cu(line_start) + column))
 }
 
 /// Where `char_idx` is, in the UTF-16 coordinates a server speaks. The inverse of
-/// [`position_to_char`]. An offset past the end of the text names the very end rather than
-/// failing — a cursor cannot be anywhere else.
+/// [`position_to_char`]. An offset past the end of the text names the end.
 pub fn char_to_position(text: RopeSlice, char_idx: usize) -> Position {
     let char_idx = char_idx.min(text.len_chars());
     let line = text.char_to_line(char_idx);
@@ -76,10 +69,7 @@ pub fn char_to_position(text: RopeSlice, char_idx: usize) -> Position {
 
 /// A line's length in UTF-16 code units, not counting the break that ends it.
 ///
-/// Every break the rope knows is one character except `\r\n`, which is two. Stripping only
-/// `\n` would leave a line ended by a bare `\r` — or by any of the other characters the rope
-/// breaks on — one unit too long, and an over-long column would then resolve onto the next
-/// line instead of clamping to the end of this one.
+/// Every break the rope knows is one character except `\r\n`, which is two.
 fn line_len_utf16(text: RopeSlice, line: usize) -> usize {
     let slice = text.line(line);
     let mut units = slice.len_utf16_cu();
@@ -130,7 +120,7 @@ mod tests {
 
     #[test]
     fn a_bmp_non_ascii_char_counts_as_one_unit() {
-        // é is two UTF-8 bytes but one UTF-16 unit: a byte-based conversion would be wrong.
+        // é is two UTF-8 bytes but one UTF-16 unit.
         let rope = Rope::from_str("é = 1\n");
         assert_eq!(position_to_char(rope.slice(..), pos(0, 1)), Some(1));
     }
@@ -241,9 +231,7 @@ mod tests {
         assert_eq!(position_to_char(text, position), Some(text.len_chars()));
     }
 
-    /// A line ended by a bare `\r` is as long as its text, not its text plus the `\r`. An
-    /// over-long column has to clamp to the end of the line it names rather than spill onto
-    /// the next one.
+    /// A line ended by a bare `\r` is as long as its text, not its text plus the `\r`.
     #[test]
     fn a_column_past_the_end_clamps_on_a_line_the_rope_ended_with_a_bare_cr() {
         let text = Rope::from_str("ab\rcd\n");

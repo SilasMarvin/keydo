@@ -123,8 +123,7 @@ pub enum PluginDispatchError {
 
 /// The core trait that all Plugins must implement.
 pub trait Plugin: Sized + Send + Sync + 'static {
-    /// The plugins this one cannot work without — written with
-    /// [`requires!`](crate::requires), as `requires![]` or `requires![Other]`.
+    /// The plugins this one cannot work without. Written with [`requires!`](crate::requires).
     type Requires;
 
     /// Called when the plugin is being initialized.

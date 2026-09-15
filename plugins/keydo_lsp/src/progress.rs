@@ -1,14 +1,9 @@
 //! `$/progress`: what a server reports while it is busy.
-//!
-//! rust-analyzer spends its first seconds fetching metadata, building, and indexing, and says
-//! nothing about diagnostics until that finishes. Without this the editor looks broken for
-//! however long the project takes to load.
 
 use serde::Deserialize;
 use serde_json::Value;
 
 /// Correlates a progress stream with the `window/workDoneProgress/create` that opened it.
-/// Servers pick the form; rust-analyzer uses strings.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
 #[serde(untagged)]
 pub enum ProgressToken {
@@ -16,9 +11,7 @@ pub enum ProgressToken {
     String(String),
 }
 
-/// A stream's `message` is deliberately not read: rust-analyzer's is a full path to the
-/// proc-macro shared object it is loading, which is unbounded and useless to a reader. The
-/// title says what is happening and the percentage says how far along.
+/// One work-done payload. A stream's `message` is not read.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum WorkDone {
@@ -41,8 +34,7 @@ pub struct ProgressParams {
 }
 
 impl ProgressParams {
-    /// The work-done payload, or `None` for a progress kind we do not model (partial results
-    /// share the `$/progress` channel).
+    /// The work-done payload, or `None` for a progress kind we do not model.
     pub fn work_done(&self) -> Option<WorkDone> {
         WorkDone::deserialize(&self.value).ok()
     }

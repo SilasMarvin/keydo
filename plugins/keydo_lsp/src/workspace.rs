@@ -1,12 +1,7 @@
 //! A `WorkspaceEdit`: changes to several files at once, some of which are not open.
 //!
-//! Renames and code actions both answer with one. The protocol gives two spellings — a flat
-//! `changes` map of text edits, and `documentChanges`, which can also create, rename and delete
-//! files. The file operations are not an optional extra: renaming a Rust module is a rename of
-//! its file, and a server told the client cannot do that refuses the whole rename.
-//!
-//! Order is part of the meaning — a rename followed by edits means the edits belong to the file
-//! under its new name — so the changes are kept as a list rather than a map.
+//! Two wire spellings: a flat `changes` map of text edits, and `documentChanges`, which can
+//! also create, rename and delete files. Order is part of the meaning, so changes stay a list.
 
 use std::path::PathBuf;
 
@@ -31,8 +26,7 @@ pub struct WorkspaceEdit {
     pub changes: Vec<Change>,
 }
 
-/// Why a `WorkspaceEdit` could not be used. One unusable change refuses the whole edit: a
-/// rename that lands in four files out of five is worse than one that does not happen.
+/// Why a `WorkspaceEdit` could not be used. One unusable change refuses the whole edit.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unusable {
     /// A `file://` URI that is not a path we can open, or some other scheme entirely.
@@ -76,8 +70,7 @@ struct DocumentChange {
 #[serde(rename_all = "camelCase")]
 struct VersionedDocument {
     uri: String,
-    /// `null` when the server means the file on disk rather than a document it holds, which is
-    /// its way of saying it has no version to give.
+    /// `null` when the server means the file on disk rather than a document it holds.
     #[serde(default)]
     version: Option<i64>,
 }
@@ -96,8 +89,7 @@ struct FileOptions {
 }
 
 impl WorkspaceEdit {
-    /// Reads whichever spelling the server used. `documentChanges` wins when both are present,
-    /// which is what the specification says.
+    /// Reads whichever spelling the server used. `documentChanges` wins when both are present.
     pub fn from_wire(result: &Value) -> Result<Self, Unusable> {
         if let Some(changes) = result.get("documentChanges").and_then(Value::as_array) {
             return Self::from_document_changes(changes);
@@ -105,8 +97,7 @@ impl WorkspaceEdit {
         let Some(changes) = result.get("changes").and_then(Value::as_object) else {
             return Ok(Self::default());
         };
-        // A map has no order of its own, so sort by path: the same answer then applies the same
-        // way twice rather than however the hashing came out.
+        // A map has no order of its own, so sort by path.
         let mut paths: Vec<(PathBuf, Vec<TextEdit>)> = Vec::with_capacity(changes.len());
         for (raw_uri, edits) in changes {
             let path = uri::to_path(raw_uri).ok_or_else(|| Unusable::NotAFile(raw_uri.clone()))?;
@@ -173,9 +164,7 @@ impl WorkspaceEdit {
 
 /// The `TextEdit`s among `items`, ignoring anything that does not parse as one.
 ///
-/// `AnnotatedTextEdit` adds a field and is otherwise a `TextEdit`, so it parses here too. A
-/// `SnippetTextEdit` does not, and is skipped rather than pasted in with its `$1` placeholders
-/// showing.
+/// An `AnnotatedTextEdit` parses as one; a `SnippetTextEdit` does not, and is skipped.
 fn text_edits(items: &[Value]) -> Vec<TextEdit> {
     items.iter().filter_map(|item| TextEdit::deserialize(item).ok()).collect()
 }
@@ -261,8 +250,6 @@ mod tests {
         assert_eq!(parsed.changes.len(), 2, "both files");
     }
 
-    /// Both spellings can be present. The specification says the richer one wins, and taking
-    /// the other would silently drop whatever only it expresses.
     #[test]
     fn document_changes_win_when_both_are_sent() {
         let wire = json!({
@@ -279,8 +266,7 @@ mod tests {
         assert!(!edits_for(&parsed, "/w/new.rs").is_empty());
     }
 
-    /// The shape rust-analyzer sends: renaming a Rust module renames its file and rewrites the
-    /// `mod` line that names it.
+    /// The shape rust-analyzer sends for a module rename.
     #[test]
     fn a_module_rename_carries_a_file_rename_and_its_edits() {
         let wire = json!({
@@ -366,8 +352,7 @@ mod tests {
         assert_eq!(parsed.changes.len(), 2, "kept apart here, and gathered when they are applied");
     }
 
-    /// A snippet edit carries `$0` placeholders that only make sense to an editor that
-    /// implements them. Pasting one in literally is worse than leaving it out.
+    /// A snippet edit carries `$0` placeholders this client does not implement.
     #[test]
     fn a_snippet_edit_is_skipped_rather_than_pasted_literally() {
         let mut snippet = edit(0, 0, 1, "fn $1() {}");
@@ -400,8 +385,6 @@ mod tests {
         );
     }
 
-    /// The refusal is shown to the user as it reads, so a change the client could not make
-    /// sense of has to say that rather than borrow the wording for a bad URI.
     #[test]
     fn a_change_that_cannot_be_read_says_so_in_its_own_words() {
         let wire = json!({ "documentChanges": [{ "kind": "rename", "oldUri": 7 }] });

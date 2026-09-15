@@ -13,7 +13,7 @@ pub enum DispatchMessage {
     Event(Event),
     Action(ActionInvocation),
     ServerAction(ServerAction),
-    /// Paint again. No handler runs, so the editor does not count as busy for it.
+    /// Paint again. No handler runs.
     Redraw,
 }
 
@@ -28,8 +28,7 @@ pub trait DispatchSink: Send + Sync {
     fn dispatch(&self, audience: Audience, message: DispatchMessage);
 }
 
-/// Gets messages onto the main loop from anywhere, including off it. Names no window, so a
-/// background task can hold one for as long as it lives.
+/// Gets messages onto the main loop from anywhere, including off it. Names no window.
 #[derive(Clone)]
 pub struct DispatchBus {
     sink: Arc<dyn DispatchSink>,
@@ -40,8 +39,7 @@ impl DispatchBus {
         Self { sink }
     }
 
-    /// Dispatches an event that is not about any one window. A [`PerWindow`] event needs a
-    /// [`WindowDispatch`] instead.
+    /// Dispatches an event that is not about any one window.
     pub fn dispatch_event<E: KeydoEvent<Scope = Global>>(&self, payload: E::Payload)
     where
         E::Payload: Send + Sync + 'static,
@@ -68,8 +66,8 @@ impl DispatchBus {
         );
     }
 
-    /// Repaints every window, for something drawing from state the main loop cannot see change —
-    /// an animation off a timer. No handler runs, and the editor does not count as busy for it.
+    /// Repaints every window, for something drawing from state the main loop cannot see
+    /// change. No handler runs.
     pub fn redraw(&self) {
         self.sink.dispatch(Audience::Global, DispatchMessage::Redraw);
     }
@@ -77,8 +75,8 @@ impl DispatchBus {
 
 /// A [`DispatchBus`] that also speaks for one window.
 ///
-/// Anything sent through the window half is dropped once that window closes, so do not hold one
-/// past that window's handler; keep the [`DispatchBus`] from [`bus`](Self::bus) instead.
+/// Anything sent through the window half is dropped once that window closes; for anything
+/// longer-lived keep the [`DispatchBus`] from [`bus`](Self::bus).
 #[derive(Clone)]
 pub struct WindowDispatch {
     window_id: WindowId,

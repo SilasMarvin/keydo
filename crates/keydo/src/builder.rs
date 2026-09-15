@@ -73,17 +73,13 @@ impl<L> KeydoBuilder<L> {
     ///
     /// - [`Error::ActionRegistry`] if the action search index fails to build.
     /// - [`Error::MissingPluginForAction`] if any registered plugin action has no loaded owner.
-    /// - [`Error::KeymapValidation`] if a binding names an action that was never registered, which
-    ///   is what a keymap referring to a plugin the config did not load looks like.
+    /// - [`Error::KeymapValidation`] if a binding names an action that was never registered.
     pub fn build<I>(self) -> Result<Keydo, Error>
     where
         L: Satisfied<L, I>,
     {
         let actions = self.actions.finish()?;
 
-        // Here rather than in `run`: a binding naming an unregistered action is a mistake in how
-        // the editor was assembled, and a config that defers the check can build in a test, pass,
-        // and still refuse to start.
         actions.validate_keymaps(&self.keymaps)?;
 
         let plugins = PluginRegistry::new(self.plugins, &actions).map_err(
@@ -162,7 +158,6 @@ impl<L> KeydoBuilder<L> {
         // 4. Store the type-erased wrapper.
         self.plugins.push(Box::new(wrapper));
 
-        // Everything moves across unchanged; only the type says something new.
         Ok(KeydoBuilder {
             plugins: self.plugins,
             seen_plugin_types: self.seen_plugin_types,

@@ -347,8 +347,7 @@ fn fancy_status_line() -> StatusLinePlugin {
         Some(Line::from(Span::styled(format!(" {GIT_ICON} {branch} "), style)))
     });
 
-    // One count per severity, each in its own `diagnostic.*` color. A clean buffer shows
-    // nothing at all, so it costs no statusline width.
+    // One count per severity, each in its own `diagnostic.*` color; nothing on a clean buffer.
     let diagnostics_block = Segment::new(|ctx| {
         let counts = keydo_lsp::diagnostic_counts(ctx);
         if counts.is_empty() {
@@ -356,8 +355,7 @@ fn fancy_status_line() -> StatusLinePlugin {
         }
         let theme = ctx.runtime().theme();
         let severity = |key: &str, fallback: Color| {
-            // Themes style `diagnostic.*` as an underline for inline use; the statusline needs a
-            // foreground, so take the underline color when that is all there is.
+            // A theme may give `diagnostic.*` only an underline color; fall back to it for fg.
             let color = theme
                 .try_get(key)
                 .and_then(|style| style.fg.or(style.underline_color))
