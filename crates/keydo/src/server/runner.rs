@@ -1168,19 +1168,9 @@ impl ServerRunner {
         if ops.is_empty() {
             return Ok(());
         }
-        // Grouped in the order the windows were first written to, so a handler that wrote
-        // into two of them gets them applied, and their events dispatched, in that order. A
-        // handler writes into a window or two, so the scan is shorter than hashing.
-        let mut by_window: Vec<(WindowId, Vec<WindowOp>)> = Vec::new();
-        for (window_id, op) in ops {
-            match by_window.iter_mut().find(|(id, _)| *id == window_id) {
-                Some((_, queued)) => queued.push(op),
-                None => by_window.push((window_id, vec![op])),
-            }
-        }
         let dispatch = self.global_bus();
         let mut failure = None;
-        for (window_id, ops) in by_window {
+        for (window_id, ops) in group_by_window(ops) {
             let Some(window_state) = self.windows.get_mut(&window_id) else {
                 tracing::debug!(window_id, "queued writes dropped: window gone");
                 continue;
@@ -1358,6 +1348,22 @@ async fn connect_client(callback_socket: PathBuf) -> Result<KeydoClientClient, R
     Ok(KeydoClientClient::new(client::Config::default(), transport).spawn())
 }
 
+/// Groups queued writes by the window each is for, in the order the windows were first
+/// written to -- so a handler that wrote into two of them gets them applied, and their events
+/// dispatched, in that order.
+///
+/// A scan rather than a map: a handler writes into a window or two.
+fn group_by_window(ops: Vec<(WindowId, WindowOp)>) -> Vec<(WindowId, Vec<WindowOp>)> {
+    let mut by_window: Vec<(WindowId, Vec<WindowOp>)> = Vec::new();
+    for (window_id, op) in ops {
+        match by_window.iter_mut().find(|(id, _)| *id == window_id) {
+            Some((_, queued)) => queued.push(op),
+            None => by_window.push((window_id, vec![op])),
+        }
+    }
+    by_window
+}
+
 pub struct RunnerDispatchSink {
     tx: mpsc::UnboundedSender<ServerMsg>,
 }
@@ -1373,5 +1379,139 @@ impl DispatchSink for RunnerDispatchSink {
         if self.tx.send(ServerMsg::Dispatch { message }).is_err() {
             tracing::error!("Failed to dispatch message; the run loop is gone");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::OnceLock;
+
+    use keydo_core::action::ActionRegistryBuilder;
+    use keydo_core::buffer::store::BufferStore;
+    use keydo_core::config::EditorConfig;
+    use keydo_core::config::GlobalConfig;
+    use keydo_core::config::ThemeConfig;
+    use keydo_core::extensions::GlobalExtensions;
+    use keydo_core::keymap::KeymapRegistry;
+    use keydo_core::keymap::default_leader_sequence;
+    use keydo_core::multiplexer::CommandTemplate;
+    use keydo_core::multiplexer::MultiplexerConfig;
+    use keydo_core::runtime::GlobalRuntime;
+    use keydo_core::server::LoggingInfo;
+    use keydo_core::server::ServerSnapshot;
+    use keydo_core::tui::widget::document::decoration::GlobalDecorationRegistry;
+    use keydo_core::tui::widget::document::gutter::GlobalGutterRegistry;
+    use keydo_core::tui::widget::editor::NoopEditorMovementFactory;
+    use keydo_core::window::WindowOp;
+
+    use super::*;
+
+    /// Built once: `GlobalRuntime::new` reads the theme and language config from disk.
+    fn test_env() -> RuntimeEnv {
+        static CONFIG: OnceLock<(Arc<GlobalConfig>, Arc<GlobalRuntime>)> = OnceLock::new();
+        let (config, runtime) = CONFIG.get_or_init(|| {
+            let multiplexer = MultiplexerConfig::new(
+                CommandTemplate { program: "true", args: &["{script}"] },
+                CommandTemplate { program: "true", args: &["{script}"] },
+            )
+            .expect("test multiplexer config");
+            let config = Arc::new(GlobalConfig {
+                editor_movement: Arc::new(NoopEditorMovementFactory),
+                editor: EditorConfig::default(),
+                leader: default_leader_sequence(),
+                multiplexer,
+                theme: ThemeConfig::default(),
+            });
+            let runtime = Arc::new(GlobalRuntime::new(&config).expect("test runtime"));
+            (config, runtime)
+        });
+        RuntimeEnv {
+            buffers: Arc::new(BufferStore::default()),
+            config: Arc::clone(config),
+            runtime: Arc::clone(runtime),
+            actions: Arc::new(ActionRegistryBuilder::new().finish().expect("action registry")),
+            keymaps: Arc::new(KeymapRegistry::default()),
+            gutters: Arc::new(GlobalGutterRegistry::default()),
+            decorations: Arc::new(GlobalDecorationRegistry::default()),
+            globals: GlobalExtensions::new(),
+            server_snapshot: ServerSnapshot::new(
+                0,
+                LoggingInfo::new(PathBuf::new(), String::new()),
+            ),
+        }
+    }
+
+    /// A runner with no windows, and the channel its dispatches land on.
+    fn test_runner() -> (ServerRunner, mpsc::UnboundedReceiver<ServerMsg>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let sink = Arc::new(RunnerDispatchSink::new(tx));
+        let actions = ActionRegistryBuilder::new().finish().expect("action registry");
+        let plugins =
+            keydo_core::plugin::PluginRegistry::new(Vec::new(), &actions).expect("no plugins");
+        let runner = ServerRunner::new(test_env(), plugins, sink, None);
+        (runner, rx)
+    }
+
+    fn remove(widget_id: u64) -> WindowOp {
+        WindowOp::RemoveWidget { widget_id }
+    }
+
+    #[test]
+    fn writes_are_grouped_by_the_window_they_are_for() {
+        let grouped = group_by_window(vec![(1, remove(10)), (2, remove(20)), (1, remove(11))]);
+
+        assert_eq!(grouped.len(), 2, "two windows");
+        assert_eq!(grouped[0].0, 1);
+        assert_eq!(grouped[1].0, 2);
+    }
+
+    /// The order a handler wrote them in, so the events they dispatch arrive in that order
+    /// rather than in whatever order a hash map happened to hold.
+    #[test]
+    fn a_window_keeps_the_order_its_writes_were_queued_in() {
+        let grouped = group_by_window(vec![(1, remove(10)), (2, remove(20)), (1, remove(11))]);
+
+        let first = &grouped[0].1;
+        assert_eq!(first.len(), 2);
+        assert!(matches!(first[0], WindowOp::RemoveWidget { widget_id: 10 }));
+        assert!(matches!(first[1], WindowOp::RemoveWidget { widget_id: 11 }));
+    }
+
+    /// A server answer comes back into the window that asked. Close that window while the
+    /// server is still thinking and the action lands on nothing -- which is not a failure
+    /// anyone can act on, and `notify_error` would announce it to every window still open.
+    #[test]
+    fn an_action_for_a_window_that_has_closed_is_dropped_quietly() {
+        let (mut runner, mut dispatched) = test_runner();
+        let invocation = ActionInvocation {
+            action: ActionId::new("test.absent"),
+            params: keydo_core::keymap::ParamsSource::Unit,
+            dispatch: None,
+        };
+        let bus = runner.global_bus();
+
+        let outcome =
+            runner.run_action_invocation(7, &invocation, PendingKeysSnapshot::default(), &bus);
+
+        assert!(outcome.is_ok(), "dropped, not failed: {outcome:?}");
+        assert!(dispatched.try_recv().is_err(), "and nobody was told");
+    }
+
+    /// The window a handler wrote into can close before its writes are drained.
+    #[test]
+    fn queued_writes_for_a_window_that_has_closed_are_dropped() {
+        let (mut runner, _dispatched) = test_runner();
+
+        let applied = runner.apply_queued_ops(vec![(7, WindowOp::RemoveWidget { widget_id: 1 })]);
+
+        assert!(applied.is_ok(), "a window that is gone is not a failure: {applied:?}");
+        assert!(runner.written_to.is_empty(), "and nothing is marked for repaint");
+    }
+
+    #[test]
+    fn nothing_queued_groups_to_nothing() {
+        assert!(group_by_window(Vec::new()).is_empty());
     }
 }
