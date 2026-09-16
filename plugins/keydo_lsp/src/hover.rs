@@ -2,9 +2,7 @@
 //!
 //! The answer is unbounded markdown or text, trimmed to what a floating panel can hold.
 
-use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
-use keydo_core::action::ParsedActionParams;
 use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
@@ -14,11 +12,9 @@ use keydo_core::event::Global;
 use keydo_core::event::KeydoEvent;
 use keydo_core::plugin::PluginResult;
 // The derive expands to `clap::` paths, so the crate has to be nameable here.
-use keydo_core::plugin::deps::clap;
 use keydo_core::register_action;
 use keydo_core::window::WindowId;
 use serde::Deserialize;
-use serde::Serialize;
 use serde_json::Value;
 use serde_json::json;
 
@@ -127,28 +123,6 @@ impl KeydoAction for Hover {
 }
 
 register_action!(Hover, crate::LspPlugin::hover);
-
-/// Internal: dispatched to the window that asked, once an answer is in hand.
-pub(crate) struct ShowHover;
-
-#[derive(Debug, Clone, clap::Parser, Serialize, Deserialize)]
-pub(crate) struct ShowHoverArgs {
-    /// The char offset the question was about; the panel opens only if the cursor is there.
-    pub asked_at: usize,
-    pub contents: String,
-}
-
-impl KeydoAction for ShowHover {
-    const ID: &'static str = "keydo_lsp.show_hover";
-    const TITLE: &'static str = "Show Hover";
-    const DESCRIPTION: &'static str = "Show a hover answer in this window.";
-    const CATEGORY: &'static str = "LSP";
-    const SEARCHABLE: bool = false;
-    type Params = ParsedActionParams<ShowHoverArgs>;
-    type Target = PluginTarget<crate::LspPlugin>;
-}
-
-register_action!(ShowHover, crate::LspPlugin::show_hover);
 
 /// The panel the answer is shown in: a floating widget per window, empty until an answer lands.
 pub(crate) mod panel {
@@ -379,42 +353,22 @@ impl LspPlugin {
         })
     }
 
-    /// Hands a hover answer to the window that asked for it.
+    /// Puts a hover answer in the panel of the window that asked.
+    ///
+    /// No staleness check here: the panel keeps the offset it was asked at and draws nothing
+    /// once the cursor has left it, which it re-checks every frame rather than once on arrival.
     pub(crate) fn on_hover_resolved(
         &mut self,
         resolved: &ResolvedHover,
         ctx: &mut dyn KeydoContext,
     ) -> PluginResult {
-        let request = ActionRequest::typed_plugin::<ShowHover, _>(ShowHoverArgs {
-            asked_at: resolved.asked_at,
-            contents: resolved.contents.clone(),
-        })?;
-        if let Some(invocation) = request.resolve(ctx.action_registry())? {
-            ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
-        }
+        let Some(handle) = self.hover_panels.get(&resolved.window_id).copied() else {
+            return Ok(());
+        };
+        let Some(mut window) = ctx.window_by_id(resolved.window_id) else { return Ok(()) };
+        let (contents, asked_at) = (resolved.contents.clone(), resolved.asked_at);
+        window.with_render(handle, move |panel| panel.show(contents, asked_at));
         Ok(())
-    }
-
-    /// Puts the answer in this window's panel, if the cursor is still where it was asked.
-    pub(crate) fn show_hover(
-        &mut self,
-        payload: &ParsedActionParams<ShowHoverArgs>,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginActionResult {
-        let still_there = ctx
-            .window()
-            .active_buffer_id()
-            .and_then(|buffer_id| self.selected(buffer_id, ctx))
-            .is_some_and(|at| at.offset == payload.params.asked_at);
-        if !still_there {
-            return Ok(PluginActionOutcome::Done);
-        }
-        let contents = payload.params.contents.clone();
-        let asked_at = payload.params.asked_at;
-        if let Some(handle) = self.hover_panels.get(&ctx.window_dispatch().window_id()).copied() {
-            ctx.window().with_render(handle, move |panel| panel.show(contents, asked_at));
-        }
-        Ok(PluginActionOutcome::Done)
     }
 }
 

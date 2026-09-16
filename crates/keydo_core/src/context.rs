@@ -26,11 +26,17 @@ use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
 use crate::tui::widget::document::gutter::GlobalGutterRegistry;
 use crate::window::TakenWidget;
 use crate::window::Window;
-use crate::window::WindowCommandError;
 use crate::window::WindowContext;
+use crate::window::WindowId;
 use crate::window::WindowOp;
 use crate::window::WindowView;
 use crate::workspace::WorkspaceSnapshot;
+
+/// Every window the runtime is holding, so a context can reach one by id without naming the
+/// runner's own map type, which lives in a crate `keydo_core` does not depend on.
+pub trait WindowLookup {
+    fn window(&self, window_id: WindowId) -> Option<&Window>;
+}
 
 /// The runtime surface that belongs to no window: buffers, config, the runtime, the workspace.
 pub trait KeydoContext {
@@ -41,6 +47,9 @@ pub trait KeydoContext {
     fn server(&self) -> &ServerSnapshot;
     fn workspace(&self) -> &WorkspaceSnapshot<'_>;
     fn globals(&self) -> &GlobalExtensions;
+    /// Reads and writes any window the runtime is holding. `None` once it has closed.
+    /// Writes are queued and applied after the handler returns, like every window write.
+    fn window_by_id(&mut self, window_id: WindowId) -> Option<WindowContext<'_>>;
     /// Gets events onto the main loop. Names no window, so a plugin can hold onto it.
     fn dispatch(&self) -> &DispatchBus;
     // TODO: Change to actions
@@ -81,16 +90,18 @@ pub struct ExecutionContextInner<'a> {
     /// Live window borrow powering the `window()` reads. Contexts built for a
     /// widget have that widget detached, so those reads never alias its `&mut`.
     window: &'a Window,
+    /// Every window, for `window_by_id`.
+    lookup: &'a dyn WindowLookup,
     /// Deferred-write queue. Handlers push [`WindowOp`]s here via `window()`;
     /// [`Self::into_ops`] hands them back to the caller to apply.
-    pending: Vec<WindowOp>,
+    pending: Vec<(WindowId, WindowOp)>,
 }
 
 impl ExecutionContextInner<'_> {
     /// Consume the context and return its queued ops, releasing the `&Window`
     /// borrow so the caller can re-borrow `&mut Window` to apply them via
     /// [`Window::apply_window_ops`].
-    fn into_ops(self) -> Vec<WindowOp> {
+    fn into_ops(self) -> Vec<(WindowId, WindowOp)> {
         self.pending
     }
 }
@@ -99,6 +110,7 @@ pub struct ExecutionContextFactory<'a> {
     env: &'a RuntimeEnv,
     dispatch: &'a WindowDispatch,
     pending_keys: PendingKeysSnapshot,
+    lookup: &'a dyn WindowLookup,
 }
 
 impl<'a> ExecutionContextFactory<'a> {
@@ -106,8 +118,9 @@ impl<'a> ExecutionContextFactory<'a> {
         env: &'a RuntimeEnv,
         dispatch: &'a WindowDispatch,
         pending_keys: PendingKeysSnapshot,
+        lookup: &'a dyn WindowLookup,
     ) -> Self {
-        Self { env, dispatch, pending_keys }
+        Self { env, dispatch, pending_keys, lookup }
     }
 
     fn build<'w>(
@@ -124,6 +137,7 @@ impl<'a> ExecutionContextFactory<'a> {
             workspace_snapshot: workspace,
             pending_keys: &self.pending_keys,
             window,
+            lookup: self.lookup,
             pending: Vec::new(),
         }
     }
@@ -136,10 +150,10 @@ impl<'a> ExecutionContextFactory<'a> {
     /// handler's ops still apply.
     pub fn with_window<R>(
         &self,
-        window: &mut Window,
+        window: &Window,
         workspace: &WorkspaceSnapshot<'_>,
         run: impl FnOnce(&mut ExecutionContextInner<'_>) -> R,
-    ) -> (R, Vec<WindowOp>) {
+    ) -> (R, Vec<(WindowId, WindowOp)>) {
         let mut ctx = self.build(window, workspace);
         let result = run(&mut ctx);
         (result, ctx.into_ops())
@@ -151,7 +165,7 @@ impl<'a> ExecutionContextFactory<'a> {
         widget_id: WidgetId,
         workspace: &WorkspaceSnapshot<'_>,
         run: impl FnOnce(&mut TakenWidget, &mut ExecutionContextInner<'_>) -> R,
-    ) -> Option<(R, Vec<WindowOp>)> {
+    ) -> Option<(R, Vec<(WindowId, WindowOp)>)> {
         window.with_detached(widget_id, |taken, window| {
             let mut ctx = self.build(window, workspace);
             let result = run(taken, &mut ctx);
@@ -165,20 +179,28 @@ impl<'a> ExecutionContextFactory<'a> {
         widget_id: WidgetId,
         workspace: &WorkspaceSnapshot<'_>,
         run: impl FnOnce(&mut dyn Focusable, &mut ExecutionContextInner<'_>) -> R,
-    ) -> Option<(R, Vec<WindowOp>)> {
+    ) -> Option<(R, Vec<(WindowId, WindowOp)>)> {
         let (result, ops) = self.with_widget(window, widget_id, workspace, |taken, ctx| {
             taken.as_focus_mut().map(|widget| run(widget, ctx))
         })?;
         // `ops` is empty on the render-only path: `run` never ran.
         Some((result?, ops))
     }
-
-    pub fn apply(&self, window: &mut Window, ops: Vec<WindowOp>) -> Result<(), WindowCommandError> {
-        window.apply_window_ops(ops, &self.env.buffers, &self.env.config, self.dispatch)
-    }
 }
 
 impl KeydoContext for ExecutionContextInner<'_> {
+    fn window_by_id(&mut self, window_id: WindowId) -> Option<WindowContext<'_>> {
+        // This handler's own window is held aside by the runner while a widget of it is
+        // detached, so it is not in the lookup. Answer it from the borrow we already have.
+        let window = if window_id == self.window.id {
+            Some(self.window)
+        } else {
+            self.lookup.window(window_id)
+        };
+        let view = WindowView::new(window?, self.pending_keys);
+        Some(WindowContext::new(view, window_id, &mut self.pending))
+    }
+
     fn buffers(&self) -> &Arc<BufferStore> {
         &self.env.buffers
     }
@@ -219,7 +241,7 @@ impl KeydoContext for ExecutionContextInner<'_> {
 impl ExecutionContext for ExecutionContextInner<'_> {
     fn window(&mut self) -> WindowContext<'_> {
         let view = WindowView::new(self.window, self.pending_keys);
-        WindowContext::new(view, &mut self.pending)
+        WindowContext::new(view, self.window.id, &mut self.pending)
     }
 
     fn window_dispatch(&self) -> &WindowDispatch {
@@ -233,19 +255,43 @@ pub struct KeydoContextInner<'a> {
     env: &'a RuntimeEnv,
     dispatch: &'a DispatchBus,
     workspace_snapshot: &'a WorkspaceSnapshot<'a>,
+    lookup: &'a dyn WindowLookup,
+    /// No keys are part-way through a chord when an event arrives that named no window.
+    pending_keys: PendingKeysSnapshot,
+    /// Writes this handler queued against named windows, drained by the runtime after it
+    /// returns — the same deferral a windowed handler has always had.
+    pending: Vec<(WindowId, WindowOp)>,
 }
 
 impl<'a> KeydoContextInner<'a> {
+    /// Consume the context and return the writes it queued, by window.
+    pub fn into_ops(self) -> Vec<(WindowId, WindowOp)> {
+        self.pending
+    }
+
     pub fn new(
         env: &'a RuntimeEnv,
         dispatch: &'a DispatchBus,
         workspace_snapshot: &'a WorkspaceSnapshot<'a>,
+        lookup: &'a dyn WindowLookup,
     ) -> Self {
-        Self { env, dispatch, workspace_snapshot }
+        Self {
+            env,
+            dispatch,
+            workspace_snapshot,
+            lookup,
+            pending_keys: PendingKeysSnapshot::default(),
+            pending: Vec::new(),
+        }
     }
 }
 
 impl KeydoContext for KeydoContextInner<'_> {
+    fn window_by_id(&mut self, window_id: WindowId) -> Option<WindowContext<'_>> {
+        let view = WindowView::new(self.lookup.window(window_id)?, &self.pending_keys);
+        Some(WindowContext::new(view, window_id, &mut self.pending))
+    }
+
     fn buffers(&self) -> &Arc<BufferStore> {
         &self.env.buffers
     }

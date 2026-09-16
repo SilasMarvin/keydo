@@ -45,6 +45,7 @@ use keydo_core::window::WindowClosed;
 use keydo_core::window::WindowCommandError;
 use keydo_core::window::WindowEventDispatchError;
 use keydo_core::window::WindowId;
+use keydo_core::window::WindowOp;
 use keydo_core::window::WindowOpened;
 use keydo_server_common::BufferCellUpdate;
 use keydo_server_common::ClientEvent;
@@ -244,6 +245,44 @@ pub enum ServerMsg {
     },
 }
 
+/// The runtime's windows, so a context can read any of them by id.
+#[derive(Default)]
+pub struct Windows(AHashMap<WindowId, WindowState>);
+
+impl keydo_core::context::WindowLookup for Windows {
+    fn window(&self, window_id: WindowId) -> Option<&keydo_core::window::Window> {
+        self.0.get(&window_id).map(|state| &state.window)
+    }
+}
+
+impl Windows {
+    fn get(&self, window_id: &WindowId) -> Option<&WindowState> {
+        self.0.get(window_id)
+    }
+
+    fn get_mut(&mut self, window_id: &WindowId) -> Option<&mut WindowState> {
+        self.0.get_mut(window_id)
+    }
+
+    fn contains_key(&self, window_id: &WindowId) -> bool {
+        self.0.contains_key(window_id)
+    }
+
+    fn insert(&mut self, window_id: WindowId, state: WindowState) {
+        self.0.insert(window_id, state);
+    }
+
+    /// Takes a window out so it can be lent to a handler as `&mut` while the rest of the
+    /// windows stay readable. Put it back with [`Windows::insert`].
+    fn remove(&mut self, window_id: &WindowId) -> Option<WindowState> {
+        self.0.remove(window_id)
+    }
+
+    fn ids(&self) -> impl Iterator<Item = WindowId> + '_ {
+        self.0.keys().copied()
+    }
+}
+
 pub struct WindowState {
     pub window: Window,
     pub pending_keys: PendingKeys,
@@ -255,10 +294,14 @@ pub struct WindowState {
 pub struct ServerRunner {
     env: RuntimeEnv,
     plugins: keydo_core::plugin::PluginRegistry,
-    windows: AHashMap<WindowId, WindowState>,
+    windows: Windows,
     dispatch_sink: Arc<dyn DispatchSink>,
     splash_factory: Option<crate::SplashFactory>,
     workspace_cache: WorkspaceCache,
+    /// Windows a handler wrote into that are not the one it ran in. The run loop drains this
+    /// into the repaint set, so a write from elsewhere is drawn without every caller having to
+    /// report which windows it touched.
+    written_to: HashSet<WindowId>,
 }
 
 impl ServerRunner {
@@ -276,7 +319,8 @@ impl ServerRunner {
         Self {
             env,
             plugins,
-            windows: AHashMap::new(),
+            windows: Windows::default(),
+            written_to: HashSet::new(),
             dispatch_sink,
             splash_factory,
             workspace_cache: WorkspaceCache::new(),
@@ -371,7 +415,7 @@ impl ServerRunner {
                         }
                     }
                     ServerMsg::Dispatch { message: DispatchMessage::Redraw } => {
-                        render_windows.extend(self.windows.keys().copied());
+                        render_windows.extend(self.windows.ids());
                     }
                     ServerMsg::Dispatch { message: DispatchMessage::Global(event) } => {
                         let span = tracing::info_span!("global_dispatch");
@@ -380,7 +424,7 @@ impl ServerRunner {
                             tracing::error!("Dispatch error: {err:#}");
                         }
                         // Any window could be showing what this was about.
-                        render_windows.extend(self.windows.keys().copied());
+                        render_windows.extend(self.windows.ids());
                         self.flush_buffer_edits_globally();
                         self.flush_closed_buffers_globally();
                     }
@@ -399,6 +443,8 @@ impl ServerRunner {
                     }
                 }
             }
+
+            render_windows.extend(self.written_to.drain());
 
             for window_id in render_windows {
                 if let Err(err) = self.push_render(window_id).await {
@@ -651,19 +697,21 @@ impl ServerRunner {
                 self.run_action_invocation(window_id, &invocation, pending_keys, dispatch)
             }
             BindingInvocation::Inline(handler) => {
-                let factory = ExecutionContextFactory::new(&self.env, dispatch, pending_keys);
+                let factory =
+                    ExecutionContextFactory::new(&self.env, dispatch, pending_keys, &self.windows);
                 let window_state =
-                    self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
+                    self.windows.get(&window_id).context(UnknownWindowSnafu { window_id })?;
                 let workspace_snapshot = self
                     .workspace_cache
                     .snapshot_for_window(window_state.window.active_buffer_id, &self.env.buffers);
                 // Inline keybinds run against the full window (nothing detached).
                 let (result, ops) =
-                    factory.with_window(&mut window_state.window, &workspace_snapshot, |ctx| {
+                    factory.with_window(&window_state.window, &workspace_snapshot, |ctx| {
                         handler(ctx).context(InlineKeybindingSnafu)
                     });
+                drop(factory);
                 if result.is_ok() {
-                    factory.apply(&mut window_state.window, ops).context(WindowCommandsSnafu)?;
+                    self.apply_queued_ops(ops).ok();
                 }
                 result
             }
@@ -689,17 +737,21 @@ impl ServerRunner {
     ) -> Result<(), RunnerError> {
         self.update_workspace_cache_for_event(event);
         let window_state =
-            self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
+            self.windows.get(&window_id).context(UnknownWindowSnafu { window_id })?;
 
         let plugin_workspace_snapshot = self
             .workspace_cache
             .snapshot_for_window(window_state.window.active_buffer_id, &self.env.buffers);
         // Plugin event handlers run against the full window (nothing detached).
-        let factory =
-            ExecutionContextFactory::new(&self.env, dispatch, window_state.pending_keys.snapshot());
+        let factory = ExecutionContextFactory::new(
+            &self.env,
+            dispatch,
+            window_state.pending_keys.snapshot(),
+            &self.windows,
+        );
         let plugins = &mut self.plugins;
         let (plugin_event_result, ops) =
-            factory.with_window(&mut window_state.window, &plugin_workspace_snapshot, |ctx| {
+            factory.with_window(&window_state.window, &plugin_workspace_snapshot, |ctx| {
                 for plugin in plugins.plugins_mut().iter_mut() {
                     if let Err(err) =
                         plugin.handle_window_event(event.event_type, &*event.payload, ctx)
@@ -723,19 +775,34 @@ impl ServerRunner {
                 }
                 Ok(())
             });
-        // Apply queued ops from plugin event handlers.
-        if let Err(err) = factory.apply(&mut window_state.window, ops) {
-            tracing::error!("Plugin event drain failed: {err:#}");
-        }
+        drop(factory);
+        self.apply_queued_ops(ops).ok();
         plugin_event_result?;
 
-        let widget_workspace_snapshot = self
-            .workspace_cache
-            .snapshot_for_window(window_state.window.active_buffer_id, &self.env.buffers);
-        window_state
+        let active_buffer_id = self
+            .windows
+            .get(&window_id)
+            .context(UnknownWindowSnafu { window_id })?
             .window
-            .dispatch_widget_event(event, &self.env, dispatch, &widget_workspace_snapshot)
-            .context(WidgetEventSnafu)?;
+            .active_buffer_id;
+
+        let widget_workspace_snapshot =
+            self.workspace_cache.snapshot_for_window(active_buffer_id, &self.env.buffers);
+        // Held aside for the call: a widget is detached from this window while it runs, so the
+        // window cannot also be lent out through the lookup.
+        let mut window_state =
+            self.windows.remove(&window_id).context(UnknownWindowSnafu { window_id })?;
+        let dispatched = window_state.window.dispatch_widget_event(
+            event,
+            &self.env,
+            dispatch,
+            &widget_workspace_snapshot,
+            &self.windows,
+        );
+        let (dispatched, ops) = dispatched;
+        self.windows.insert(window_id, window_state);
+        self.apply_queued_ops(ops).ok();
+        dispatched.context(WidgetEventSnafu)?;
 
         Ok(())
     }
@@ -770,15 +837,40 @@ impl ServerRunner {
         pending_keys: PendingKeysSnapshot,
         dispatch: &WindowDispatch,
     ) -> Result<(), RunnerError> {
+        // Held aside for the call: a widget action detaches a widget from this window, so the
+        // window cannot also be lent out through the lookup. Put back on every path.
+        let mut window_state =
+            self.windows.remove(&window_id).context(UnknownWindowSnafu { window_id })?;
+        let mut queued = Vec::new();
+        let outcome =
+            self.run_invocation(&mut window_state, invocation, pending_keys, dispatch, &mut queued);
+        self.windows.insert(window_id, window_state);
+        let applied = self.apply_queued_ops(queued).context(WindowCommandsSnafu);
+        outcome.and(applied)
+    }
+
+    /// Runs `invocation` against a window the caller has taken out of the map, pushing what
+    /// its handlers queued onto `queued`.
+    ///
+    /// `queued` is an out-parameter rather than a return value because a handler that fails
+    /// part-way has still queued the writes it made before failing, and those stand — it
+    /// mutated its widget through `&mut` on the way and that cannot be rolled back.
+    fn run_invocation(
+        &mut self,
+        window_state: &mut WindowState,
+        invocation: &ActionInvocation,
+        pending_keys: PendingKeysSnapshot,
+        dispatch: &WindowDispatch,
+        queued: &mut Vec<(WindowId, WindowOp)>,
+    ) -> Result<(), RunnerError> {
         let registered = self
             .env
             .actions
             .get(&invocation.action)
             .context(UnknownActionSnafu { action: invocation.action })?;
 
-        let factory = ExecutionContextFactory::new(&self.env, dispatch, pending_keys);
-        let window_state =
-            self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
+        let factory =
+            ExecutionContextFactory::new(&self.env, dispatch, pending_keys, &self.windows);
 
         let payload = {
             let workspace_snapshot = self
@@ -786,11 +878,11 @@ impl ServerRunner {
                 .snapshot_for_window(window_state.window.active_buffer_id, &self.env.buffers);
             // Param evaluation reads the full window (nothing detached).
             let (outcome, ops) =
-                factory.with_window(&mut window_state.window, &workspace_snapshot, |ctx| {
+                factory.with_window(&window_state.window, &workspace_snapshot, |ctx| {
                     invocation.params.evaluate(ctx)
                 });
-            // Apply any ops queued during param evaluation.
-            factory.apply(&mut window_state.window, ops).ok();
+            // Queued during param evaluation; applied once the window is back in the map.
+            queued.extend(ops);
             outcome
         };
 
@@ -821,7 +913,7 @@ impl ServerRunner {
 
                 // Plugin action handlers run against the full window.
                 let (handle_result, ops) =
-                    factory.with_window(&mut window_state.window, &workspace_snapshot, |ctx| {
+                    factory.with_window(&window_state.window, &workspace_snapshot, |ctx| {
                         plugin.handle_action(&invocation.action, payload.as_ref(), ctx).map_err(
                             |err| match err {
                                 PluginDispatchError::ActionHandlerFailed { source, .. } => {
@@ -841,7 +933,7 @@ impl ServerRunner {
                             },
                         )
                     });
-                factory.apply(&mut window_state.window, ops).ok();
+                queued.extend(ops);
                 handle_result?;
 
                 Ok(())
@@ -883,7 +975,7 @@ impl ServerRunner {
 
                 let outcome = result.context(WidgetActionSnafu { action: invocation.action })?;
 
-                factory.apply(&mut window_state.window, ops).context(WindowCommandsSnafu)?;
+                queued.extend(ops);
 
                 Self::apply_action_outcome(window_state, outcome);
 
@@ -921,16 +1013,25 @@ impl ServerRunner {
         chord: KeyChord,
         dispatch: &WindowDispatch,
     ) -> Result<(), RunnerError> {
-        let window_state =
-            self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
-        let Some(mut claim) = window_state.active_claim.take() else { return Ok(()) };
+        // Held aside for the call: the claimed widget is detached while it runs, so this
+        // window cannot also be lent out through the lookup.
+        let mut window_state =
+            self.windows.remove(&window_id).context(UnknownWindowSnafu { window_id })?;
+        let Some(mut claim) = window_state.active_claim.take() else {
+            self.windows.insert(window_id, window_state);
+            return Ok(());
+        };
 
         let target = window_state.window.focused_widget();
         let workspace_snapshot = self
             .workspace_cache
             .snapshot_for_window(window_state.window.active_buffer_id, &self.env.buffers);
-        let factory =
-            ExecutionContextFactory::new(&self.env, dispatch, window_state.pending_keys.snapshot());
+        let factory = ExecutionContextFactory::new(
+            &self.env,
+            dispatch,
+            window_state.pending_keys.snapshot(),
+            &self.windows,
+        );
         let dispatched = factory.with_focus_widget(
             &mut window_state.window,
             target.id.widget_id(),
@@ -943,14 +1044,15 @@ impl ServerRunner {
                 widget_id = target.id.widget_id(),
                 "active claim dropped: focused widget vanished before the next key"
             );
+            self.windows.insert(window_id, window_state);
             return Ok(());
         };
-
-        factory.apply(&mut window_state.window, ops).context(WindowCommandsSnafu)?;
 
         if flow == Flow::Continue {
             window_state.active_claim = Some(claim);
         }
+        self.windows.insert(window_id, window_state);
+        self.apply_queued_ops(ops).context(WindowCommandsSnafu)?;
 
         Ok(())
     }
@@ -963,7 +1065,7 @@ impl ServerRunner {
 
         let bus = self.global_bus();
         let workspace = self.workspace_cache.snapshot_for_window(None, &self.env.buffers);
-        let mut ctx = KeydoContextInner::new(&self.env, &bus, &workspace);
+        let mut ctx = KeydoContextInner::new(&self.env, &bus, &workspace, &self.windows);
         let mut failure = None;
         for plugin in self.plugins.plugins_mut().iter_mut() {
             if let Err(err) = plugin.handle_event(event.event_type, &*event.payload, &mut ctx) {
@@ -985,22 +1087,80 @@ impl ServerRunner {
             }
         }
 
-        let window_ids: Vec<WindowId> = self.windows.keys().copied().collect();
+        // Writes a handler queued against a named window, now that nothing borrows the map.
+        let queued = ctx.into_ops();
+        self.apply_queued_ops(queued).ok();
+
+        let window_ids: Vec<WindowId> = self.windows.ids().collect();
         for window_id in window_ids {
             let dispatch = self.dispatch_bus(window_id);
-            let Some(window_state) = self.windows.get_mut(&window_id) else { continue };
+            // Held aside for the call: the widget being dispatched to is detached from this
+            // window, so the window cannot also be lent out through the lookup.
+            let Some(mut window_state) = self.windows.remove(&window_id) else { continue };
             let snapshot = self
                 .workspace_cache
                 .snapshot_for_window(window_state.window.active_buffer_id, &self.env.buffers);
-            if let Err(err) =
-                window_state.window.dispatch_widget_event(event, &self.env, &dispatch, &snapshot)
-            {
+            let dispatched = window_state.window.dispatch_widget_event(
+                event,
+                &self.env,
+                &dispatch,
+                &snapshot,
+                &self.windows,
+            );
+            let (dispatched, ops) = dispatched;
+            self.windows.insert(window_id, window_state);
+            self.apply_queued_ops(ops).ok();
+            if let Err(err) = dispatched {
                 tracing::error!("Widget event dispatch failed in window {window_id}: {err}");
             }
             self.settle_widgets(window_id);
         }
 
         if let Some(failure) = failure { Err(failure) } else { Ok(()) }
+    }
+
+    /// Applies what a handler queued, each window's writes through that window's own
+    /// dispatch. A window that closed while the handler ran takes its writes with it, and a
+    /// window written into from elsewhere is marked for repaint.
+    ///
+    /// Reports the first failure but applies every window's writes regardless: one window
+    /// refusing an op is not a reason to drop another's.
+    fn apply_queued_ops(
+        &mut self,
+        ops: Vec<(WindowId, WindowOp)>,
+    ) -> Result<(), WindowCommandError> {
+        if ops.is_empty() {
+            return Ok(());
+        }
+        let mut by_window: AHashMap<WindowId, Vec<WindowOp>> = AHashMap::new();
+        for (window_id, op) in ops {
+            by_window.entry(window_id).or_default().push(op);
+        }
+        let mut failure = None;
+        for (window_id, ops) in by_window {
+            let dispatch = self.dispatch_bus(window_id);
+            let Some(window_state) = self.windows.get_mut(&window_id) else {
+                tracing::debug!(window_id, "queued writes dropped: window gone");
+                continue;
+            };
+            match window_state.window.apply_window_ops(
+                ops,
+                &self.env.buffers,
+                &self.env.config,
+                &dispatch,
+            ) {
+                Ok(()) => {}
+                Err(err) => {
+                    tracing::error!("Queued write failed for window {window_id}: {err:#}");
+                    failure.get_or_insert(err);
+                }
+            }
+            self.written_to.insert(window_id);
+        }
+        match failure {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 
     fn dispatch_bus(&self, window_id: WindowId) -> WindowDispatch {

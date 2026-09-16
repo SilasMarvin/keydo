@@ -160,7 +160,10 @@ impl<'a> WindowView<'a> {
 /// that the runtime drains after the handler returns.
 pub struct WindowContext<'a> {
     view: WindowView<'a>,
-    pending: &'a mut Vec<WindowOp>,
+    /// The window these writes are for. Carried because a handler may hold a context for a
+    /// window other than the one it is running in.
+    window_id: WindowId,
+    pending: &'a mut Vec<(WindowId, WindowOp)>,
 }
 
 /// Every read on [`WindowView`] is available on a [`WindowContext`] directly.
@@ -175,8 +178,17 @@ impl<'a> std::ops::Deref for WindowContext<'a> {
 }
 
 impl<'a> WindowContext<'a> {
-    pub fn new(view: WindowView<'a>, pending: &'a mut Vec<WindowOp>) -> Self {
-        Self { view, pending }
+    pub fn new(
+        view: WindowView<'a>,
+        window_id: WindowId,
+        pending: &'a mut Vec<(WindowId, WindowOp)>,
+    ) -> Self {
+        Self { view, window_id, pending }
+    }
+
+    /// Queues a write against the window this context is for.
+    fn queue(&mut self, op: WindowOp) {
+        self.pending.push((self.window_id, op));
     }
 
     // ----- Queued writes -----
@@ -191,7 +203,7 @@ impl<'a> WindowContext<'a> {
         let widget_id = rand::random();
         let widget_type = TypeId::of::<T>();
         let entry = RenderOnlyEntry { widget: Box::new(widget), widget_type };
-        self.pending.push(WindowOp::AddDockedRenderOnly {
+        self.queue(WindowOp::AddDockedRenderOnly {
             widget_id,
             widget: entry,
             position,
@@ -215,13 +227,7 @@ impl<'a> WindowContext<'a> {
         let focus_id = FocusId::new(widget_id);
         let mode = ModeId::new(M::ID);
         let entry = FocusEntry::new(Box::new(widget), mode);
-        self.pending.push(WindowOp::AddDockedFocus {
-            focus_id,
-            widget: entry,
-            position,
-            size,
-            priority,
-        });
+        self.queue(WindowOp::AddDockedFocus { focus_id, widget: entry, position, size, priority });
         FocusHandle::new(focus_id)
     }
 
@@ -233,7 +239,7 @@ impl<'a> WindowContext<'a> {
         let widget_id = rand::random();
         let widget_type = TypeId::of::<T>();
         let entry = FloatingRenderOnlyEntry { widget: Box::new(widget), widget_type };
-        self.pending.push(WindowOp::AddFloatingRenderOnly { widget_id, widget: entry, z_index });
+        self.queue(WindowOp::AddFloatingRenderOnly { widget_id, widget: entry, z_index });
         RenderHandle::new(widget_id)
     }
 
@@ -249,7 +255,7 @@ impl<'a> WindowContext<'a> {
         let focus_id = FocusId::new(widget_id);
         let mode = ModeId::new(M::ID);
         let entry = FloatingFocusEntry::new(Box::new(widget), mode);
-        self.pending.push(WindowOp::AddFloatingFocus { focus_id, widget: entry, z_index });
+        self.queue(WindowOp::AddFloatingFocus { focus_id, widget: entry, z_index });
         FocusHandle::new(focus_id)
     }
 
@@ -264,12 +270,12 @@ impl<'a> WindowContext<'a> {
         let focus_id = FocusId::new(widget_id);
         let mode = ModeId::new(M::ID);
         let entry = FocusEntry::new(Box::new(widget), mode);
-        self.pending.push(WindowOp::SetMain { focus_id, widget: entry });
+        self.queue(WindowOp::SetMain { focus_id, widget: entry });
         FocusHandle::new(focus_id)
     }
 
     pub fn remove_widget(&mut self, widget_id: WidgetId) {
-        self.pending.push(WindowOp::RemoveWidget { widget_id });
+        self.queue(WindowOp::RemoveWidget { widget_id });
     }
 
     /// Imperative reach: run `f` against the focusable widget addressed by
@@ -280,8 +286,7 @@ impl<'a> WindowContext<'a> {
         handle: FocusHandle<W>,
         f: impl FnOnce(&mut W) + Send + 'static,
     ) {
-        self.pending
-            .push(WindowOp::WithWidget { widget_id: handle.id().widget_id(), f: boxed_reach(f) });
+        self.queue(WindowOp::WithWidget { widget_id: handle.id().widget_id(), f: boxed_reach(f) });
     }
 
     /// Imperative reach against a render-only widget. See [`WindowContext::with_focus`].
@@ -290,11 +295,11 @@ impl<'a> WindowContext<'a> {
         handle: RenderHandle<W>,
         f: impl FnOnce(&mut W) + Send + 'static,
     ) {
-        self.pending.push(WindowOp::WithWidget { widget_id: handle.id(), f: boxed_reach(f) });
+        self.queue(WindowOp::WithWidget { widget_id: handle.id(), f: boxed_reach(f) });
     }
 
     pub fn set_focus<W: Focusable>(&mut self, handle: FocusHandle<W>) -> Result<(), WindowError> {
-        self.pending.push(WindowOp::SetFocus { focus_id: handle.id() });
+        self.queue(WindowOp::SetFocus { focus_id: handle.id() });
         Ok(())
     }
 
@@ -316,7 +321,7 @@ impl<'a> WindowContext<'a> {
                 actual_widget: metadata.widget_type,
             });
         }
-        self.pending.push(WindowOp::PushMode { focus_id, mode });
+        self.queue(WindowOp::PushMode { focus_id, mode });
         Ok(())
     }
 
@@ -338,7 +343,7 @@ impl<'a> WindowContext<'a> {
                 actual_widget: metadata.widget_type,
             });
         }
-        self.pending.push(WindowOp::SetMode { focus_id, mode });
+        self.queue(WindowOp::SetMode { focus_id, mode });
         Ok(())
     }
 
@@ -346,18 +351,18 @@ impl<'a> WindowContext<'a> {
         &mut self,
         handle: FocusHandle<W>,
     ) -> Result<Option<ModeId>, WindowError> {
-        self.pending.push(WindowOp::PopMode { focus_id: handle.id() });
+        self.queue(WindowOp::PopMode { focus_id: handle.id() });
         // The pop happens when the queue drains, after this handler returns, so
         // the popped mode is not knowable here. Always `None`.
         Ok(None)
     }
 
     pub fn set_active_buffer(&mut self, handle: BufferHandle) {
-        self.pending.push(WindowOp::SetActiveBuffer { handle });
+        self.queue(WindowOp::SetActiveBuffer { handle });
     }
 
     pub fn set_active_buffer_with_selection(&mut self, handle: BufferHandle, selection: Selection) {
-        self.pending.push(WindowOp::SetActiveBufferWithSelection { handle, selection });
+        self.queue(WindowOp::SetActiveBufferWithSelection { handle, selection });
     }
 
     pub fn register_listener(
@@ -367,16 +372,11 @@ impl<'a> WindowContext<'a> {
         widget_type: TypeId,
         listener: Box<dyn RunnableEventListener>,
     ) {
-        self.pending.push(WindowOp::RegisterListener {
-            event_type,
-            widget_id,
-            widget_type,
-            listener,
-        });
+        self.queue(WindowOp::RegisterListener { event_type, widget_id, widget_type, listener });
     }
 
     pub fn unregister_listener(&mut self, event_type: TypeId, widget_id: WidgetId) {
-        self.pending.push(WindowOp::UnregisterListener { event_type, widget_id });
+        self.queue(WindowOp::UnregisterListener { event_type, widget_id });
     }
 
     pub fn off<E: KeydoEvent>(&mut self, widget_id: WidgetId) {

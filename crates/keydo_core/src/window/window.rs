@@ -413,23 +413,23 @@ impl Window {
         env: &RuntimeEnv,
         dispatch: &WindowDispatch,
         workspace_snapshot: &WorkspaceSnapshot<'_>,
-    ) -> Result<(), WindowEventDispatchError> {
+        lookup: &dyn crate::context::WindowLookup,
+    ) -> (Result<(), WindowEventDispatchError>, Vec<(WindowId, WindowOp)>) {
         let factory = ExecutionContextFactory::new(
             env,
             dispatch,
             crate::keymap::PendingKeysSnapshot::default(),
+            lookup,
         );
 
-        let mut all_ops = Vec::new();
+        let mut all_ops: Vec<(WindowId, WindowOp)> = Vec::new();
         self.dispatch_input(event, &factory, workspace_snapshot, &mut all_ops);
         let dispatched = self.dispatch_listeners(event, &factory, workspace_snapshot, &mut all_ops);
 
-        // Queued ops apply even when a listener failed.
-        let applied = self
-            .apply_window_ops(all_ops, &env.buffers, &env.config, dispatch)
-            .context(ApplyCommandsSnafu);
-
-        dispatched.and(applied)
+        // Returned rather than applied, like every other handler's writes: the runtime owns
+        // the windows and some of these may be for a different one. Returned even when a
+        // listener failed -- what it queued before failing still stands.
+        (dispatched, all_ops)
     }
 
     fn dispatch_input(
@@ -437,7 +437,7 @@ impl Window {
         event: &Event,
         factory: &ExecutionContextFactory<'_>,
         workspace: &WorkspaceSnapshot<'_>,
-        all_ops: &mut Vec<WindowOp>,
+        all_ops: &mut Vec<(WindowId, WindowOp)>,
     ) {
         if event.event_type != TypeId::of::<TerminalEvent>() {
             return;
@@ -470,7 +470,7 @@ impl Window {
         event: &Event,
         factory: &ExecutionContextFactory<'_>,
         workspace: &WorkspaceSnapshot<'_>,
-        all_ops: &mut Vec<WindowOp>,
+        all_ops: &mut Vec<(WindowId, WindowOp)>,
     ) -> Result<(), WindowEventDispatchError> {
         let Some(listeners) = self.listeners.remove(&event.event_type) else {
             return Ok(());
@@ -486,7 +486,7 @@ impl Window {
         event: &Event,
         factory: &ExecutionContextFactory<'_>,
         workspace: &WorkspaceSnapshot<'_>,
-        all_ops: &mut Vec<WindowOp>,
+        all_ops: &mut Vec<(WindowId, WindowOp)>,
     ) -> Result<(), WindowEventDispatchError> {
         for (widget_id, _, listener) in listeners {
             let Some((outcome, ops)) =
@@ -1235,6 +1235,11 @@ mod tests {
     use crate::config::GlobalConfig;
     use crate::config::ThemeConfig;
     use crate::context::ExecutionContext;
+    use crate::context::ExecutionContextFactory;
+    use crate::context::KeydoContext;
+    use crate::context::KeydoContextInner;
+    use crate::context::WindowLookup;
+    use crate::dispatch::DispatchBus;
     use crate::dispatch::DispatchMessage;
     use crate::dispatch::DispatchSink;
     use crate::extensions::GlobalExtensions;
@@ -1337,6 +1342,26 @@ mod tests {
             const TITLE: &'static str = "Other";
             const DESCRIPTION: &'static str = "Filler.";
             type Widget = Widget2;
+        }
+    }
+
+    /// Stands in for the runtime, which is what applies a handler's queued writes.
+    fn apply_own(
+        window: &mut Window,
+        ops: Vec<(WindowId, WindowOp)>,
+        env: &RuntimeEnv,
+        dispatch: &WindowDispatch,
+    ) {
+        let own = ops.into_iter().map(|(_, op)| op).collect();
+        window.apply_window_ops(own, &env.buffers, &env.config, dispatch).expect("ops applied");
+    }
+
+    /// No other windows in a unit test.
+    struct NoWindows;
+
+    impl crate::context::WindowLookup for NoWindows {
+        fn window(&self, _window_id: WindowId) -> Option<&Window> {
+            None
         }
     }
 
@@ -1860,9 +1885,10 @@ mod tests {
         let roots = ahash::AHashMap::default();
         let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
 
-        window
-            .dispatch_widget_event(&key_event(), env, &dispatch, &workspace)
-            .expect("no handler failed");
+        let (dispatched, ops) =
+            window.dispatch_widget_event(&key_event(), env, &dispatch, &workspace, &NoWindows);
+        dispatched.expect("no handler failed");
+        apply_own(&mut window, ops, env, &dispatch);
         assert_eq!(window.iter_render::<Counter>().count(), 1, "the input handler's op applied");
     }
 
@@ -1885,10 +1911,126 @@ mod tests {
             Box::new(FailingListener),
         );
 
-        let err = window
-            .dispatch_widget_event(&key_event(), env, &dispatch, &workspace)
-            .expect_err("the listener failed");
+        let (dispatched, ops) =
+            window.dispatch_widget_event(&key_event(), env, &dispatch, &workspace, &NoWindows);
+        let Err(err) = dispatched else { panic!("the listener failed") };
         assert!(matches!(err, WindowEventDispatchError::Listener { .. }), "and is reported: {err}");
+        apply_own(&mut window, ops, env, &dispatch);
         assert_eq!(window.iter_render::<Counter>().count(), 1, "but the queued op still applied");
+    }
+
+    /// Stands in for the runtime's window map.
+    struct Lookup<'a>(Vec<&'a Window>);
+
+    impl WindowLookup for Lookup<'_> {
+        fn window(&self, window_id: WindowId) -> Option<&Window> {
+            self.0.iter().copied().find(|window| window.id == window_id)
+        }
+    }
+
+    fn workspace_roots() -> ahash::AHashMap<PathBuf, PathBuf> {
+        ahash::AHashMap::default()
+    }
+
+    #[test]
+    fn a_handler_with_no_window_of_its_own_writes_into_a_named_one() {
+        let mut window = make_window();
+        let window_id = window.id;
+        let env = test_env();
+        let bus = DispatchBus::new(Arc::new(NoopDispatchSink));
+        let roots = workspace_roots();
+        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
+
+        let ops = {
+            let lookup = Lookup(vec![&window]);
+            let mut ctx = KeydoContextInner::new(env, &bus, &workspace, &lookup);
+            let mut target = ctx.window_by_id(window_id).expect("the window is open");
+            target.add_docked_render_only(Counter::default(), DockPosition::Bottom, 1, 1);
+            ctx.into_ops()
+        };
+
+        assert_eq!(ops.len(), 1, "one queued write");
+        assert_eq!(ops[0].0, window_id, "tagged with the window it is for");
+
+        let dispatch = WindowDispatch::new(window_id, Arc::new(NoopDispatchSink));
+        apply_own(&mut window, ops, env, &dispatch);
+        assert_eq!(window.iter_render::<Counter>().count(), 1, "and it landed there");
+    }
+
+    #[test]
+    fn a_window_that_has_closed_cannot_be_written_into() {
+        let window = make_window();
+        let env = test_env();
+        let bus = DispatchBus::new(Arc::new(NoopDispatchSink));
+        let roots = workspace_roots();
+        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
+
+        // The lookup is what the runtime still holds; this window is not in it.
+        let lookup = Lookup(Vec::new());
+        let mut ctx = KeydoContextInner::new(env, &bus, &workspace, &lookup);
+
+        assert!(ctx.window_by_id(window.id).is_none(), "nothing to write into");
+        assert!(ctx.into_ops().is_empty(), "and nothing queued");
+    }
+
+    #[test]
+    fn writes_for_two_windows_are_kept_apart() {
+        let first = make_window();
+        let second = make_window();
+        assert_ne!(first.id, second.id, "two windows");
+        let env = test_env();
+        let bus = DispatchBus::new(Arc::new(NoopDispatchSink));
+        let roots = workspace_roots();
+        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
+
+        let lookup = Lookup(vec![&first, &second]);
+        let mut ctx = KeydoContextInner::new(env, &bus, &workspace, &lookup);
+        ctx.window_by_id(first.id).expect("open").add_docked_render_only(
+            Counter::default(),
+            DockPosition::Bottom,
+            1,
+            1,
+        );
+        ctx.window_by_id(second.id).expect("open").add_docked_render_only(
+            Counter::default(),
+            DockPosition::Bottom,
+            1,
+            1,
+        );
+        ctx.window_by_id(second.id).expect("open").add_docked_render_only(
+            Counter::default(),
+            DockPosition::Bottom,
+            1,
+            2,
+        );
+
+        let ops = ctx.into_ops();
+        assert_eq!(ops.iter().filter(|(id, _)| *id == first.id).count(), 1);
+        assert_eq!(ops.iter().filter(|(id, _)| *id == second.id).count(), 2);
+    }
+
+    #[test]
+    fn a_handler_reaches_its_own_window_while_the_runtime_holds_it_aside() {
+        // A widget is detached from its window for the length of a widget handler, so the
+        // runtime takes that window out of its map and the lookup cannot answer for it. The
+        // context answers from the borrow it already has.
+        let window = make_window();
+        let window_id = window.id;
+        let env = test_env();
+        let dispatch = WindowDispatch::new(window_id, Arc::new(NoopDispatchSink));
+        let roots = workspace_roots();
+        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
+
+        let lookup = Lookup(Vec::new());
+        let factory = ExecutionContextFactory::new(
+            env,
+            &dispatch,
+            crate::keymap::PendingKeysSnapshot::default(),
+            &lookup,
+        );
+        let (found, _ops) =
+            factory.with_window(&window, &workspace, |ctx| ctx.window_by_id(window_id).is_some());
+
+        assert!(found, "its own window, even though the lookup does not hold it");
     }
 }
