@@ -553,7 +553,9 @@ impl ServerRunner {
                 active_claim: None,
             },
         );
-        self.global_bus().dispatch_event::<WindowOpened>(window_id);
+        if let Err(err) = self.handle_global_event(&Event::new::<WindowOpened>(window_id)) {
+            tracing::error!("Window opened handlers failed for window {window_id}: {err:#}");
+        }
         self.settle_widgets(window_id);
 
         Ok(window_id)
@@ -625,6 +627,17 @@ impl ServerRunner {
         pending_keys: PendingKeysSnapshot,
         dispatch: &DispatchBus,
     ) -> Result<(), RunnerError> {
+        // The window closed while this was in flight -- a server answer bouncing back into the
+        // window that asked, say. The action was addressed to it and goes with it; there is
+        // nobody left to tell, and `notify_error` would toast every other window.
+        if !self.windows.contains_key(&window_id) {
+            tracing::debug!(
+                window_id,
+                action = invocation.action.as_str(),
+                "action dropped: window gone"
+            );
+            return Ok(());
+        }
         let result = self.dispatch_invocation(window_id, invocation, pending_keys, dispatch);
         self.settle_widgets(window_id);
         if let Err(err) = result {
