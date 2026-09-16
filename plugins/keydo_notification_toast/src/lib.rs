@@ -233,7 +233,7 @@ impl Plugin for NotificationToastPlugin {
     type Requires = keydo_core::requires![];
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
-        registrar.on_window::<WindowOpened>().call(Self::on_window_opened);
+        registrar.on::<WindowOpened>().call(Self::on_window_opened);
         Ok(())
     }
 }
@@ -241,12 +241,13 @@ impl Plugin for NotificationToastPlugin {
 impl NotificationToastPlugin {
     fn on_window_opened(
         &mut self,
-        _window_id: &keydo_core::window::WindowId,
+        window_id: &keydo_core::window::WindowId,
         ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) -> PluginResult {
         let max_visible = self.max_visible;
         let widget = ToastWidget::new(self.duration, max_visible);
-        let Some(mut window) = ctx.current_window() else { return Ok(()) };
+        // The window that just opened, which this event names; the handler ran for none.
+        let Some(mut window) = ctx.window(*window_id) else { return Ok(()) };
         let handle = window.add_floating_render_only(widget, 250);
         window.on::<UserNotification>().target_render(handle).call(ToastWidget::on_notification);
 

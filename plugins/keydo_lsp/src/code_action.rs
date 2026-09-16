@@ -14,7 +14,6 @@ use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::ExecutionContext;
-use keydo_core::event::Global;
 use keydo_core::event::KeydoEvent;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
@@ -55,7 +54,6 @@ pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
 pub(crate) struct CodeActionsResolved;
 
 impl KeydoEvent for CodeActionsResolved {
-    type Scope = Global;
     type Payload = ResolvedCodeActions;
 }
 
@@ -72,7 +70,6 @@ pub(crate) struct ResolvedCodeActions {
 pub(crate) struct CodeActionResolved;
 
 impl KeydoEvent for CodeActionResolved {
-    type Scope = Global;
     type Payload = ResolvedEdit;
 }
 

@@ -23,8 +23,6 @@ use keydo_core::context::RuntimeEnv;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::dispatch::DispatchMessage;
 use keydo_core::dispatch::DispatchSink;
-use keydo_core::dispatch::WindowDispatch;
-use keydo_core::dispatch::WindowMessage;
 use keydo_core::event::Event;
 use keydo_core::keymap::BindingInvocation;
 use keydo_core::keymap::KeyChord;
@@ -35,6 +33,7 @@ use keydo_core::notification::UserNotification;
 use keydo_core::plugin::PluginDispatchError;
 use keydo_core::server::ServerAction;
 use keydo_core::term::TerminalEvent;
+use keydo_core::term::TerminalInputEvent;
 use keydo_core::tui::widget::Flow;
 use keydo_core::tui::widget::KeyClaim;
 use keydo_core::tui::widget::ViewEnv;
@@ -417,23 +416,58 @@ impl ServerRunner {
                     ServerMsg::Dispatch { message: DispatchMessage::Redraw } => {
                         render_windows.extend(self.windows.ids());
                     }
-                    ServerMsg::Dispatch { message: DispatchMessage::Global(event) } => {
-                        let span = tracing::info_span!("global_dispatch");
-                        let _guard = span.enter();
-                        if let Err(err) = self.handle_global_event(&event) {
-                            tracing::error!("Dispatch error: {err:#}");
+                    ServerMsg::Dispatch { message: DispatchMessage::Event(event) } => {
+                        match event.addressed_to {
+                            Some(window_id) => {
+                                let span =
+                                    tracing::info_span!("window_event", window_id = window_id);
+                                let _guard = span.enter();
+                                let dispatch = self.global_bus();
+                                if let Err(err) = self.process_event(window_id, &event, &dispatch) {
+                                    tracing::error!("Dispatch error for window {window_id}: {err}");
+                                } else if self.windows.contains_key(&window_id) {
+                                    render_windows.insert(window_id);
+                                }
+                            }
+                            None => {
+                                let span = tracing::info_span!("global_dispatch");
+                                let _guard = span.enter();
+                                if let Err(err) = self.handle_global_event(&event) {
+                                    tracing::error!("Dispatch error: {err:#}");
+                                }
+                                // Any window could be showing what this was about.
+                                render_windows.extend(self.windows.ids());
+                            }
                         }
-                        // Any window could be showing what this was about.
-                        render_windows.extend(self.windows.ids());
                         self.flush_buffer_edits_globally();
                         self.flush_closed_buffers_globally();
                     }
                     ServerMsg::Dispatch {
-                        message: DispatchMessage::Window { window_id, message },
+                        message: DispatchMessage::Action { window_id, invocation },
                     } => {
-                        let span = tracing::info_span!("server_dispatch", window_id = window_id);
+                        let span = tracing::info_span!("window_action", window_id = window_id);
                         let _guard = span.enter();
-                        if let Err(err) = self.handle_dispatch(window_id, message).await {
+                        let dispatch = self.global_bus();
+                        if let Err(err) = self.run_action_invocation(
+                            window_id,
+                            &invocation,
+                            PendingKeysSnapshot::default(),
+                            &dispatch,
+                        ) {
+                            tracing::error!("Dispatch error for window {window_id}: {err}");
+                        } else if self.windows.contains_key(&window_id) {
+                            render_windows.insert(window_id);
+                        }
+                        self.flush_buffer_edits_globally();
+                        self.flush_closed_buffers_globally();
+                    }
+                    ServerMsg::Dispatch {
+                        message: DispatchMessage::ServerAction { window_id, action },
+                    } => {
+                        let span =
+                            tracing::info_span!("window_server_action", window_id = window_id);
+                        let _guard = span.enter();
+                        if let Err(err) = self.handle_server_action(window_id, action).await {
                             tracing::error!("Dispatch error for window {window_id}: {err}");
                         } else if self.windows.contains_key(&window_id) {
                             render_windows.insert(window_id);
@@ -519,7 +553,7 @@ impl ServerRunner {
                 active_claim: None,
             },
         );
-        self.dispatch_bus(window_id).dispatch_event::<WindowOpened>(window_id);
+        self.global_bus().dispatch_event::<WindowOpened>(window_id);
         self.settle_widgets(window_id);
 
         Ok(window_id)
@@ -566,7 +600,13 @@ impl ServerRunner {
             );
         };
 
-        match self.handle_dispatch(window_id, WindowMessage::Action(invocation)).await {
+        let dispatch = self.global_bus();
+        match self.run_action_invocation(
+            window_id,
+            &invocation,
+            PendingKeysSnapshot::default(),
+            &dispatch,
+        ) {
             Ok(()) => ServerResponse::Ok(()),
             Err(err) => ServerResponse::Err(err.to_string()),
         }
@@ -577,47 +617,13 @@ impl ServerRunner {
         ServerResponse::Err(message)
     }
 
-    async fn handle_dispatch(
-        &mut self,
-        window_id: WindowId,
-        message: WindowMessage,
-    ) -> Result<(), RunnerError> {
-        let dispatch = self.dispatch_bus(window_id);
-        match message {
-            WindowMessage::Event(event) => {
-                tracing::info!("Dispatching event for window {window_id}: {}", event.event_name);
-                self.process_event(window_id, &event, &dispatch)?;
-            }
-            WindowMessage::Action(invocation) => {
-                tracing::info!(
-                    "Dispatching action for window {window_id}: {}",
-                    invocation.action.as_str()
-                );
-                self.run_action_invocation(
-                    window_id,
-                    &invocation,
-                    PendingKeysSnapshot::default(),
-                    &dispatch,
-                )?;
-            }
-            WindowMessage::ServerAction(server_action) => {
-                tracing::info!(
-                    "Dispatching server action for window {window_id}: {server_action:?}"
-                );
-                self.handle_server_action(window_id, server_action).await?;
-            }
-        }
-
-        Ok(())
-    }
-
     /// Run an action invocation, surfacing failures to the user.
     fn run_action_invocation(
         &mut self,
         window_id: WindowId,
         invocation: &ActionInvocation,
         pending_keys: PendingKeysSnapshot,
-        dispatch: &WindowDispatch,
+        dispatch: &DispatchBus,
     ) -> Result<(), RunnerError> {
         let result = self.dispatch_invocation(window_id, invocation, pending_keys, dispatch);
         self.settle_widgets(window_id);
@@ -633,13 +639,17 @@ impl ServerRunner {
         window_id: WindowId,
         term_event: CrosstermEvent,
     ) -> Result<(), RunnerError> {
-        let dispatch = self.dispatch_bus(window_id);
+        let dispatch = self.global_bus();
         if let CrosstermEvent::Resize(width, height) = term_event {
             let window_state =
                 self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
             window_state.window.width = width;
             window_state.window.height = height;
-            self.process_event(window_id, &Event::new::<TerminalEvent>(term_event), &dispatch)?;
+            self.process_event(
+                window_id,
+                &Event::new::<TerminalEvent>(TerminalInputEvent { window_id, event: term_event }),
+                &dispatch,
+            )?;
             return Ok(());
         }
 
@@ -649,7 +659,11 @@ impl ServerRunner {
         };
 
         let Some(chord) = chord else {
-            self.process_event(window_id, &Event::new::<TerminalEvent>(term_event), &dispatch)?;
+            self.process_event(
+                window_id,
+                &Event::new::<TerminalEvent>(TerminalInputEvent { window_id, event: term_event }),
+                &dispatch,
+            )?;
             return Ok(());
         };
 
@@ -670,9 +684,11 @@ impl ServerRunner {
 
         for outcome in outcomes {
             let result = match outcome {
-                KeyOutcome::Replay(event) => {
-                    self.process_event(window_id, &Event::new::<TerminalEvent>(event), &dispatch)
-                }
+                KeyOutcome::Replay(event) => self.process_event(
+                    window_id,
+                    &Event::new::<TerminalEvent>(TerminalInputEvent { window_id, event }),
+                    &dispatch,
+                ),
                 KeyOutcome::Invoke { invocation, pending_keys } => {
                     self.run_keybind(window_id, invocation, pending_keys, &dispatch)
                 }
@@ -690,7 +706,7 @@ impl ServerRunner {
         window_id: WindowId,
         invocation: BindingInvocation,
         pending_keys: PendingKeysSnapshot,
-        dispatch: &WindowDispatch,
+        dispatch: &DispatchBus,
     ) -> Result<(), RunnerError> {
         match invocation {
             BindingInvocation::Action(invocation) => {
@@ -722,7 +738,7 @@ impl ServerRunner {
         &mut self,
         window_id: WindowId,
         event: &Event,
-        dispatch: &WindowDispatch,
+        dispatch: &DispatchBus,
     ) -> Result<(), RunnerError> {
         let result = self.deliver_event(window_id, event, dispatch);
         self.settle_widgets(window_id);
@@ -733,7 +749,7 @@ impl ServerRunner {
         &mut self,
         window_id: WindowId,
         event: &Event,
-        dispatch: &WindowDispatch,
+        dispatch: &DispatchBus,
     ) -> Result<(), RunnerError> {
         self.update_workspace_cache_for_event(event);
         let window_state =
@@ -753,9 +769,7 @@ impl ServerRunner {
         let (plugin_event_result, ops) =
             factory.with_window(&window_state.window, &plugin_workspace_snapshot, |ctx| {
                 for plugin in plugins.plugins_mut().iter_mut() {
-                    if let Err(err) =
-                        plugin.handle_window_event(event.event_type, &*event.payload, ctx)
-                    {
+                    if let Err(err) = plugin.handle_event(event.event_type, &*event.payload, ctx) {
                         match err {
                             PluginDispatchError::EventHandlerFailed { source, .. } => {
                                 return Err(RunnerError::PluginEvent {
@@ -835,7 +849,7 @@ impl ServerRunner {
         window_id: WindowId,
         invocation: &ActionInvocation,
         pending_keys: PendingKeysSnapshot,
-        dispatch: &WindowDispatch,
+        dispatch: &DispatchBus,
     ) -> Result<(), RunnerError> {
         // Held aside for the call: a widget action detaches a widget from this window, so the
         // window cannot also be lent out through the lookup. Put back on every path.
@@ -860,7 +874,7 @@ impl ServerRunner {
         window_state: &mut WindowState,
         invocation: &ActionInvocation,
         pending_keys: PendingKeysSnapshot,
-        dispatch: &WindowDispatch,
+        dispatch: &DispatchBus,
         queued: &mut Vec<(WindowId, WindowOp)>,
     ) -> Result<(), RunnerError> {
         let registered = self
@@ -1000,7 +1014,7 @@ impl ServerRunner {
         &mut self,
         window_id: WindowId,
         chord: KeyChord,
-        dispatch: &WindowDispatch,
+        dispatch: &DispatchBus,
     ) -> Result<(), RunnerError> {
         let result = self.deliver_active_claim(window_id, chord, dispatch);
         self.settle_widgets(window_id);
@@ -1011,7 +1025,7 @@ impl ServerRunner {
         &mut self,
         window_id: WindowId,
         chord: KeyChord,
-        dispatch: &WindowDispatch,
+        dispatch: &DispatchBus,
     ) -> Result<(), RunnerError> {
         // Held aside for the call: the claimed widget is detached while it runs, so this
         // window cannot also be lent out through the lookup.
@@ -1093,7 +1107,7 @@ impl ServerRunner {
 
         let window_ids: Vec<WindowId> = self.windows.ids().collect();
         for window_id in window_ids {
-            let dispatch = self.dispatch_bus(window_id);
+            let dispatch = self.global_bus();
             // Held aside for the call: the widget being dispatched to is detached from this
             // window, so the window cannot also be lent out through the lookup.
             let Some(mut window_state) = self.windows.remove(&window_id) else { continue };
@@ -1138,7 +1152,7 @@ impl ServerRunner {
         }
         let mut failure = None;
         for (window_id, ops) in by_window {
-            let dispatch = self.dispatch_bus(window_id);
+            let dispatch = self.global_bus();
             let Some(window_state) = self.windows.get_mut(&window_id) else {
                 tracing::debug!(window_id, "queued writes dropped: window gone");
                 continue;
@@ -1161,10 +1175,6 @@ impl ServerRunner {
             Some(err) => Err(err),
             None => Ok(()),
         }
-    }
-
-    fn dispatch_bus(&self, window_id: WindowId) -> WindowDispatch {
-        WindowDispatch::new(window_id, self.dispatch_sink.clone())
     }
 
     fn global_bus(&self) -> DispatchBus {

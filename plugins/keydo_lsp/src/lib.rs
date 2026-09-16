@@ -38,7 +38,6 @@ use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::buffer::store::BufferStore;
 use keydo_core::context::ExecutionContext;
 use keydo_core::dispatch::DispatchBus;
-use keydo_core::event::Global;
 use keydo_core::event::KeydoEvent;
 use keydo_core::keymap::LayerId;
 use keydo_core::notification::Notification;
@@ -116,7 +115,6 @@ type OnResult = Box<dyn FnOnce(Value) + Send>;
 struct RequestSettled;
 
 impl KeydoEvent for RequestSettled {
-    type Scope = Global;
     type Payload = SettledRequest;
 }
 
@@ -599,7 +597,7 @@ impl Plugin for LspPlugin {
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
         self.config = Config::load()?;
 
-        registrar.on_window::<WindowOpened>().call(Self::on_window_opened);
+        registrar.on::<WindowOpened>().call(Self::on_window_opened);
         registrar.on::<WindowClosed>().call(Self::on_window_closed);
 
         registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);

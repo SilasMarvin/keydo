@@ -8,7 +8,6 @@ use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::context::ExecutionContext;
-use keydo_core::event::Global;
 use keydo_core::event::KeydoEvent;
 use keydo_core::indent::IndentStyle;
 use keydo_core::plugin::PluginResult;
@@ -31,7 +30,6 @@ use crate::wire::capabilities::Feature;
 pub(crate) struct FormattingResolved;
 
 impl KeydoEvent for FormattingResolved {
-    type Scope = Global;
     type Payload = ResolvedFormatting;
 }
 

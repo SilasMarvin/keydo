@@ -42,15 +42,7 @@ pub type EventListenerFn<P> = Box<
         + Send
         + Sync,
 >;
-pub type WindowEventListenerFn<P> = Box<
-    dyn Fn(
-            &mut P,
-            &(dyn Any + Send + Sync),
-            &mut dyn ExecutionContext,
-        ) -> Result<(), PluginDispatchError>
-        + Send
-        + Sync,
->;
+
 pub type ActionHandlerFn<P> = Box<
     dyn Fn(
             &mut P,

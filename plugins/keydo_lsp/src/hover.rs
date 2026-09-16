@@ -7,7 +7,6 @@ use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::context::ExecutionContext;
-use keydo_core::event::Global;
 use keydo_core::event::KeydoEvent;
 use keydo_core::plugin::PluginResult;
 // The derive expands to `clap::` paths, so the crate has to be nameable here.
@@ -29,7 +28,6 @@ const MAX_LINE: usize = 200;
 pub(crate) struct HoverResolved;
 
 impl KeydoEvent for HoverResolved {
-    type Scope = Global;
     type Payload = ResolvedHover;
 }
 

@@ -11,7 +11,6 @@ use crate::buffer::store::BufferHandle;
 use crate::buffer::store::BufferStore;
 use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
-use crate::dispatch::WindowDispatch;
 use crate::extensions::GlobalExtensions;
 use crate::keymap::KeymapRegistry;
 use crate::keymap::PendingKeysSnapshot;
@@ -89,7 +88,7 @@ pub struct RuntimeEnv {
 /// The concrete context the runtime constructs and hands to handlers.
 pub struct ExecutionContextInner<'a> {
     env: &'a RuntimeEnv,
-    dispatch: &'a WindowDispatch,
+    dispatch: &'a DispatchBus,
     workspace_snapshot: &'a WorkspaceSnapshot<'a>,
     /// The frame's pending-key snapshot — runtime input, not window state, so it
     /// is carried alongside rather than read off `window`.
@@ -115,7 +114,7 @@ impl ExecutionContextInner<'_> {
 
 pub struct ExecutionContextFactory<'a> {
     env: &'a RuntimeEnv,
-    dispatch: &'a WindowDispatch,
+    dispatch: &'a DispatchBus,
     pending_keys: PendingKeysSnapshot,
     lookup: &'a dyn WindowLookup,
 }
@@ -123,7 +122,7 @@ pub struct ExecutionContextFactory<'a> {
 impl<'a> ExecutionContextFactory<'a> {
     pub fn new(
         env: &'a RuntimeEnv,
-        dispatch: &'a WindowDispatch,
+        dispatch: &'a DispatchBus,
         pending_keys: PendingKeysSnapshot,
         lookup: &'a dyn WindowLookup,
     ) -> Self {
@@ -241,7 +240,7 @@ impl ExecutionContext for ExecutionContextInner<'_> {
     }
 
     fn dispatch(&self) -> &DispatchBus {
-        self.dispatch.bus()
+        self.dispatch
     }
 
     fn action_registry(&self) -> &ActionRegistry {

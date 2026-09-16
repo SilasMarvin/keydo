@@ -141,15 +141,6 @@ pub(crate) mod tests {
             Ok(())
         }
 
-        fn handle_window_event(
-            &mut self,
-            _event_type: TypeId,
-            _payload: &(dyn Any + Send + Sync),
-            _ctx: &mut dyn ExecutionContext,
-        ) -> Result<(), PluginDispatchError> {
-            Ok(())
-        }
-
         fn handle_action(
             &mut self,
             _action_id: &ActionId,
@@ -177,15 +168,6 @@ pub(crate) mod tests {
             _event_type: TypeId,
             _payload: &(dyn Any + Send + Sync),
             _ctx: &mut dyn crate::context::ExecutionContext,
-        ) -> Result<(), PluginDispatchError> {
-            Ok(())
-        }
-
-        fn handle_window_event(
-            &mut self,
-            _event_type: TypeId,
-            _payload: &(dyn Any + Send + Sync),
-            _ctx: &mut dyn ExecutionContext,
         ) -> Result<(), PluginDispatchError> {
             Ok(())
         }

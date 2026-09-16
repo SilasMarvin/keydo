@@ -151,7 +151,6 @@ impl<L> KeydoBuilder<L> {
         let wrapper = PluginWrapper {
             instance: plugin,
             listeners: registrar.listeners,
-            window_listeners: registrar.window_listeners,
             action_handlers: registrar.action_handlers,
         };
 

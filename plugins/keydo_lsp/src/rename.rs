@@ -183,7 +183,6 @@ fn centered(full: Rect) -> Rect {
 pub(crate) struct RenameRequested;
 
 impl KeydoEvent for RenameRequested {
-    type Scope = keydo_core::event::Global;
     type Payload = RenameRequest;
 }
 
@@ -198,7 +197,6 @@ pub(crate) struct RenameRequest {
 pub(crate) struct RenameResolved;
 
 impl KeydoEvent for RenameResolved {
-    type Scope = keydo_core::event::Global;
     type Payload = ResolvedEdit;
 }
 

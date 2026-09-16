@@ -19,9 +19,7 @@ use crate::action::PluginActionOutcome;
 use crate::action::PluginTargetOf;
 use crate::config::GlobalConfig;
 use crate::context::ExecutionContext;
-use crate::event::Global;
 use crate::event::KeydoEvent;
-use crate::event::PerWindow;
 use crate::keymap::KeymapRegistry;
 use crate::plugin::ActionHandlerFn;
 use crate::plugin::EventListenerFn;
@@ -29,39 +27,20 @@ use crate::plugin::Plugin;
 use crate::plugin::PluginActionRegistration;
 use crate::plugin::PluginDispatchError;
 use crate::plugin::PluginResult;
-use crate::plugin::WindowEventListenerFn;
 use crate::plugin::handler::ActionHandler;
 use crate::plugin::handler::EventHandler;
-use crate::plugin::handler::WindowEventHandler;
 use crate::tui::widget::document::decoration::DecorationProvider;
 use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
 use crate::tui::widget::document::gutter::GlobalGutterRegistry;
 use crate::tui::widget::document::gutter::GutterRenderer;
 
-/// Chains registration for a [`PerWindow`] event via `registrar.on_window::<E>().call(handler)`.
-pub struct WindowEventBinder<'r, 's, P, E> {
-    pub registrar: &'r mut PluginRegistrar<'s, P>,
-    _marker: PhantomData<E>,
-}
-
-impl<'r, 's, P: Plugin, E: KeydoEvent<Scope = PerWindow>> WindowEventBinder<'r, 's, P, E> {
-    /// Registers the handler; the same four shapes as [`EventBinder::call`].
-    pub fn call<H, M>(self, handler: H)
-    where
-        H: WindowEventHandler<P, E, M> + 'static,
-        E::Payload: Send + Sync + 'static,
-    {
-        self.registrar.register_window_handler::<E, H, M>(handler);
-    }
-}
-
-/// Chains registration for a [`Global`] event via `registrar.on::<E>().call(handler)`.
+/// Chains registration for an event via `registrar.on::<E>().call(handler)`.
 pub struct EventBinder<'r, 's, P, E> {
     pub registrar: &'r mut PluginRegistrar<'s, P>,
     _marker: PhantomData<E>,
 }
 
-impl<'r, 's, P: Plugin, E: KeydoEvent<Scope = Global>> EventBinder<'r, 's, P, E> {
+impl<'r, 's, P: Plugin, E: KeydoEvent> EventBinder<'r, 's, P, E> {
     /// Registers the specific handler for this event.
     ///
     /// The handler can be a closure or function with one of four signatures:
@@ -86,7 +65,6 @@ pub struct PluginRegistrar<'a, P> {
     gutters: Arc<GlobalGutterRegistry>,
     decorations: Arc<GlobalDecorationRegistry>,
     pub listeners: HashMap<TypeId, Vec<EventListenerFn<P>>>,
-    pub window_listeners: HashMap<TypeId, Vec<WindowEventListenerFn<P>>>,
     pub action_handlers: HashMap<ActionId, (std::any::TypeId, ActionHandlerFn<P>)>,
 }
 
@@ -105,7 +83,6 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
             gutters,
             decorations,
             listeners: HashMap::default(),
-            window_listeners: HashMap::default(),
             action_handlers: HashMap::default(),
         }
     }
@@ -154,30 +131,20 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         self.register_typed_action::<A, H, M>(handler)
     }
 
-    /// Listens for a [`Global`] event. The handler is given a [`ExecutionContext`], with no window.
+    /// Listens for an event. The handler is given an [`ExecutionContext`]; if the event named
+    /// a window, [`window_id`](ExecutionContext::window_id) says which.
     ///
     /// ```ignore
     /// registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
     /// ```
-    pub fn on<'r, E: KeydoEvent<Scope = Global>>(&'r mut self) -> EventBinder<'r, 'a, P, E> {
+    pub fn on<'r, E: KeydoEvent>(&'r mut self) -> EventBinder<'r, 'a, P, E> {
         EventBinder { registrar: self, _marker: PhantomData }
-    }
-
-    /// Listens for a [`PerWindow`] event. The handler is given a full [`ExecutionContext`].
-    ///
-    /// ```ignore
-    /// registrar.on_window::<WindowOpened>().call(Self::on_window_opened);
-    /// ```
-    pub fn on_window<'r, E: KeydoEvent<Scope = PerWindow>>(
-        &'r mut self,
-    ) -> WindowEventBinder<'r, 'a, P, E> {
-        WindowEventBinder { registrar: self, _marker: PhantomData }
     }
 
     /// Internal helper to register the actual handler logic.
     fn register_handler<E, H, M>(&mut self, handler: H)
     where
-        E: KeydoEvent<Scope = Global>,
+        E: KeydoEvent,
         E::Payload: Send + Sync + 'static,
         H: EventHandler<P, E, M> + 'static,
     {
@@ -200,34 +167,6 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
             },
         );
         self.listeners.entry(event_type).or_default().push(trampoline);
-    }
-
-    /// The same, for an event that carries its window.
-    fn register_window_handler<E, H, M>(&mut self, handler: H)
-    where
-        E: KeydoEvent<Scope = PerWindow>,
-        E::Payload: Send + Sync + 'static,
-        H: WindowEventHandler<P, E, M> + 'static,
-    {
-        let event_type = TypeId::of::<E>();
-        let trampoline: WindowEventListenerFn<P> = Box::new(
-            move |plugin: &mut P,
-                  any_payload: &(dyn Any + Send + Sync),
-                  ctx: &mut dyn ExecutionContext| {
-                let Some(payload) = any_payload.downcast_ref::<E::Payload>() else {
-                    tracing::error!("Payload type mismatch for event {:?}", event_type);
-                    return Ok(());
-                };
-                handler.call(plugin, payload, ctx).map_err(|source| {
-                    PluginDispatchError::EventHandlerFailed {
-                        event_type,
-                        source,
-                        location: location!(),
-                    }
-                })
-            },
-        );
-        self.window_listeners.entry(event_type).or_default().push(trampoline);
     }
 
     pub fn register_typed_action<A, H, M>(&mut self, handler: H) -> PluginResult

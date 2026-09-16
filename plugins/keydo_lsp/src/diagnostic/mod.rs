@@ -228,7 +228,6 @@ pub struct PublishedDiagnostics {
 }
 
 impl KeydoEvent for DiagnosticsPublished {
-    type Scope = keydo_core::event::Global;
     type Payload = PublishedDiagnostics;
 }
 
@@ -259,7 +258,6 @@ pub fn readable(items: Vec<Value>) -> Vec<WireDiagnostic> {
 pub struct DiagnosticsStale;
 
 impl KeydoEvent for DiagnosticsStale {
-    type Scope = keydo_core::event::Global;
     type Payload = StaleDiagnostics;
 }
 
@@ -272,7 +270,6 @@ pub struct StaleDiagnostics {
 pub struct DiagnosticsReported;
 
 impl KeydoEvent for DiagnosticsReported {
-    type Scope = keydo_core::event::Global;
     type Payload = ReportedDiagnostics;
 }
 

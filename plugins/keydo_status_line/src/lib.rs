@@ -321,14 +321,15 @@ impl StatusLinePlugin {
 
     fn on_window_opened(
         &mut self,
-        _window_id: &WindowId,
+        window_id: &WindowId,
         ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) -> PluginResult {
         // Freeze the configured layout into the shared copy on first use, then
         // hand every window a clone of that `Arc`.
         let shared = self.shared.get_or_insert_with(|| Arc::new(std::mem::take(&mut self.layout)));
         let widget = StatusLineWidget { layout: Arc::clone(shared) };
-        if let Some(mut window) = ctx.current_window() {
+        // The window that just opened, which this event names; the handler ran for none.
+        if let Some(mut window) = ctx.window(*window_id) {
             window.add_docked_render_only(widget, DockPosition::Bottom, 1, 100);
         }
         Ok(())
@@ -346,7 +347,7 @@ impl Plugin for StatusLinePlugin {
     type Requires = keydo_core::requires![];
 
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
-        registrar.on_window::<WindowOpened>().call(Self::on_window_opened);
+        registrar.on::<WindowOpened>().call(Self::on_window_opened);
         Ok(())
     }
 }

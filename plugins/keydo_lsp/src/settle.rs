@@ -5,7 +5,6 @@
 use std::time::Duration;
 
 use keydo_core::dispatch::DispatchBus;
-use keydo_core::event::Global;
 use keydo_core::event::KeydoEvent;
 use tokio::task::JoinHandle;
 
@@ -16,7 +15,6 @@ const SETTLE_AFTER: Duration = Duration::from_millis(250);
 pub struct Settled;
 
 impl KeydoEvent for Settled {
-    type Scope = Global;
     type Payload = u64;
 }
 
@@ -77,7 +75,7 @@ mod tests {
 
     impl DispatchSink for Collector {
         fn dispatch(&self, message: DispatchMessage) {
-            if let DispatchMessage::Global(Event { payload, .. }) = message
+            if let DispatchMessage::Event(Event { payload, .. }) = message
                 && let Some(generation) = payload.downcast_ref::<u64>()
             {
                 self.settled.lock().expect("not poisoned").push(*generation);

@@ -8,7 +8,6 @@ use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::context::ExecutionContext;
-use keydo_core::event::Global;
 use keydo_core::event::KeydoEvent;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
@@ -44,7 +43,6 @@ pub(crate) struct Target {
 pub(crate) struct DefinitionResolved;
 
 impl KeydoEvent for DefinitionResolved {
-    type Scope = Global;
     type Payload = ResolvedDefinition;
 }
 

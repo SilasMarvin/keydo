@@ -93,7 +93,6 @@ macro_rules! event_handler_ladder {
 }
 
 event_handler_ladder!(EventHandler, ExecutionContext);
-event_handler_ladder!(WindowEventHandler, ExecutionContext);
 
 // --- Action handlers ---
 

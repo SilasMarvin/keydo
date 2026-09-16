@@ -20,7 +20,6 @@ use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::ExecutionContext;
-use keydo_core::event::Global;
 use keydo_core::event::KeydoEvent;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
@@ -60,7 +59,6 @@ use crate::wire::uri;
 pub(crate) struct DocumentSymbolsResolved;
 
 impl KeydoEvent for DocumentSymbolsResolved {
-    type Scope = Global;
     type Payload = ResolvedSymbols;
 }
 
@@ -478,7 +476,6 @@ register_action!(ShowWorkspaceSymbols, crate::LspPlugin::show_workspace_symbols)
 pub(crate) struct WorkspaceSymbolQuery;
 
 impl KeydoEvent for WorkspaceSymbolQuery {
-    type Scope = Global;
     type Payload = Query;
 }
 

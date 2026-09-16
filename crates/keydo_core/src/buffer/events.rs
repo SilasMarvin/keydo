@@ -5,7 +5,6 @@ use crate::transaction::ChangeSet;
 pub struct OpenedBuffer;
 
 impl KeydoEvent for OpenedBuffer {
-    type Scope = crate::event::Global;
     type Payload = BufferId;
 }
 
@@ -13,35 +12,30 @@ impl KeydoEvent for OpenedBuffer {
 pub struct ClosedBuffer;
 
 impl KeydoEvent for ClosedBuffer {
-    type Scope = crate::event::Global;
     type Payload = BufferId;
 }
 
 pub struct FocusedBuffer;
 
 impl KeydoEvent for FocusedBuffer {
-    type Scope = crate::event::Global;
     type Payload = BufferId;
 }
 
 pub struct UnfocusedBuffer;
 
 impl KeydoEvent for UnfocusedBuffer {
-    type Scope = crate::event::Global;
     type Payload = BufferId;
 }
 
 pub struct SavedBuffer;
 
 impl KeydoEvent for SavedBuffer {
-    type Scope = crate::event::Global;
     type Payload = BufferId;
 }
 
 pub struct RefreshedBuffer;
 
 impl KeydoEvent for RefreshedBuffer {
-    type Scope = crate::event::Global;
     type Payload = BufferId;
 }
 
@@ -59,6 +53,5 @@ pub struct BufferEdit {
 pub struct EditedBuffer;
 
 impl KeydoEvent for EditedBuffer {
-    type Scope = crate::event::Global;
     type Payload = BufferEdit;
 }

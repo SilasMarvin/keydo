@@ -30,8 +30,8 @@ use crate::buffer::store::BufferStore;
 use crate::config::GlobalConfig;
 use crate::context::ExecutionContextFactory;
 use crate::context::RuntimeEnv;
+use crate::dispatch::DispatchBus;
 use crate::dispatch::DispatchSink;
-use crate::dispatch::WindowDispatch;
 use crate::event::Event;
 use crate::event::KeydoEvent;
 use crate::extensions::Extensible;
@@ -170,7 +170,6 @@ pub enum WindowEventDispatchError {
 
 pub struct WindowOpened;
 impl KeydoEvent for WindowOpened {
-    type Scope = crate::event::PerWindow;
     type Payload = WindowId;
 }
 
@@ -179,7 +178,6 @@ impl KeydoEvent for WindowOpened {
 pub struct WindowClosed;
 
 impl KeydoEvent for WindowClosed {
-    type Scope = crate::event::Global;
     type Payload = WindowId;
 }
 
@@ -411,7 +409,7 @@ impl Window {
         &mut self,
         event: &Event,
         env: &RuntimeEnv,
-        dispatch: &WindowDispatch,
+        dispatch: &DispatchBus,
         workspace_snapshot: &WorkspaceSnapshot<'_>,
         lookup: &dyn crate::context::WindowLookup,
     ) -> (Result<(), WindowEventDispatchError>, Vec<(WindowId, WindowOp)>) {
@@ -442,9 +440,15 @@ impl Window {
         if event.event_type != TypeId::of::<TerminalEvent>() {
             return;
         }
-        let Some(term_event) = event.payload.downcast_ref::<crossterm::event::Event>() else {
+        let Some(input_event) = event.payload.downcast_ref::<crate::term::TerminalInputEvent>()
+        else {
             return;
         };
+        // The runtime routes input by the window the event names, so anything arriving here is
+        // for this window. Said out loud because turning a keystroke into real input is the one
+        // thing that must not happen in the wrong one.
+        debug_assert_eq!(input_event.window_id, self.id, "input routed to the wrong window");
+        let term_event = &input_event.event;
         let Some(input) = map_terminal_input(term_event) else { return };
         let Some(target) = self.input_target(&input) else { return };
 
@@ -514,7 +518,7 @@ impl Window {
         ops: Vec<WindowOp>,
         buffers: &Arc<BufferStore>,
         config: &GlobalConfig,
-        dispatch: &WindowDispatch,
+        dispatch: &DispatchBus,
     ) -> Result<(), WindowCommandError> {
         let mut error: Option<WindowCommandError> = None;
         for op in ops {
@@ -679,8 +683,8 @@ impl Window {
 
         // If we remove the main widget we close the window
         if widget_id == self.main_widget_id() {
-            WindowDispatch::new(self.id, self.dispatch_sink.clone())
-                .dispatch_server_action(ServerAction::CloseWindow { id: self.id });
+            DispatchBus::new(self.dispatch_sink.clone())
+                .dispatch_server_action_to(self.id, ServerAction::CloseWindow { id: self.id });
             true
         } else {
             let removed = self.docked_widgets.shift_remove(&widget_id).is_some()
@@ -866,7 +870,7 @@ impl Window {
         &mut self,
         buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
         handle: BufferHandle,
-        dispatch: &WindowDispatch,
+        dispatch: &DispatchBus,
         config: &GlobalConfig,
     ) -> Result<(), WindowError> {
         self.set_active_buffer_inner(buffer, handle, None, dispatch, config)
@@ -877,7 +881,7 @@ impl Window {
         buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
         handle: BufferHandle,
         selection: crate::selection::Selection,
-        dispatch: &WindowDispatch,
+        dispatch: &DispatchBus,
         config: &GlobalConfig,
     ) -> Result<(), WindowError> {
         self.set_active_buffer_inner(buffer, handle, Some(selection), dispatch, config)
@@ -888,7 +892,7 @@ impl Window {
         buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
         handle: BufferHandle,
         selection: Option<crate::selection::Selection>,
-        dispatch: &WindowDispatch,
+        dispatch: &DispatchBus,
         config: &GlobalConfig,
     ) -> Result<(), WindowError> {
         let buffer_id = buffer.read().id;
@@ -911,9 +915,9 @@ impl Window {
         self.active_buffer_handle = Some(handle);
 
         if let Some(previous) = previous {
-            dispatch.bus().dispatch_event::<UnfocusedBuffer>(previous);
+            dispatch.dispatch_event::<UnfocusedBuffer>(previous);
         }
-        dispatch.bus().dispatch_event::<FocusedBuffer>(buffer_id);
+        dispatch.dispatch_event::<FocusedBuffer>(buffer_id);
         Ok(())
     }
 
@@ -1349,7 +1353,7 @@ mod tests {
         window: &mut Window,
         ops: Vec<(WindowId, WindowOp)>,
         env: &RuntimeEnv,
-        dispatch: &WindowDispatch,
+        dispatch: &DispatchBus,
     ) {
         let own = ops.into_iter().map(|(_, op)| op).collect();
         window.apply_window_ops(own, &env.buffers, &env.config, dispatch).expect("ops applied");
@@ -1860,11 +1864,14 @@ mod tests {
 
     /// A key event, which `input_target` routes to the focused widget without
     /// consulting the widget rects.
-    fn key_event() -> Event {
-        Event::new::<TerminalEvent>(crossterm::event::Event::Key(KeyEvent::new(
-            KeyCode::Char('a'),
-            KeyModifiers::NONE,
-        )))
+    fn key_event(window_id: WindowId) -> Event {
+        Event::new::<TerminalEvent>(crate::term::TerminalInputEvent {
+            window_id,
+            event: crossterm::event::Event::Key(KeyEvent::new(
+                KeyCode::Char('a'),
+                KeyModifiers::NONE,
+            )),
+        })
     }
 
     fn window_with_queueing_main() -> Window {
@@ -1882,12 +1889,17 @@ mod tests {
     fn dispatch_applies_queued_ops() {
         let mut window = window_with_queueing_main();
         let env = test_env();
-        let dispatch = WindowDispatch::new(0, Arc::new(NoopDispatchSink));
+        let dispatch = DispatchBus::new(Arc::new(NoopDispatchSink));
         let roots = ahash::AHashMap::default();
         let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
 
-        let (dispatched, ops) =
-            window.dispatch_widget_event(&key_event(), env, &dispatch, &workspace, &NoWindows);
+        let (dispatched, ops) = window.dispatch_widget_event(
+            &key_event(window.id),
+            env,
+            &dispatch,
+            &workspace,
+            &NoWindows,
+        );
         dispatched.expect("no handler failed");
         apply_own(&mut window, ops, env, &dispatch);
         assert_eq!(window.iter_render::<Counter>().count(), 1, "the input handler's op applied");
@@ -1900,7 +1912,7 @@ mod tests {
         // event half applied.
         let mut window = window_with_queueing_main();
         let env = test_env();
-        let dispatch = WindowDispatch::new(0, Arc::new(NoopDispatchSink));
+        let dispatch = DispatchBus::new(Arc::new(NoopDispatchSink));
         let roots = ahash::AHashMap::default();
         let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
 
@@ -1912,8 +1924,13 @@ mod tests {
             Box::new(FailingListener),
         );
 
-        let (dispatched, ops) =
-            window.dispatch_widget_event(&key_event(), env, &dispatch, &workspace, &NoWindows);
+        let (dispatched, ops) = window.dispatch_widget_event(
+            &key_event(window.id),
+            env,
+            &dispatch,
+            &workspace,
+            &NoWindows,
+        );
         let Err(err) = dispatched else { panic!("the listener failed") };
         assert!(matches!(err, WindowEventDispatchError::Listener { .. }), "and is reported: {err}");
         apply_own(&mut window, ops, env, &dispatch);
@@ -1953,7 +1970,7 @@ mod tests {
         assert_eq!(ops.len(), 1, "one queued write");
         assert_eq!(ops[0].0, window_id, "tagged with the window it is for");
 
-        let dispatch = WindowDispatch::new(window_id, Arc::new(NoopDispatchSink));
+        let dispatch = DispatchBus::new(Arc::new(NoopDispatchSink));
         apply_own(&mut window, ops, env, &dispatch);
         assert_eq!(window.iter_render::<Counter>().count(), 1, "and it landed there");
     }
@@ -2018,7 +2035,7 @@ mod tests {
         let window = make_window();
         let window_id = window.id;
         let env = test_env();
-        let dispatch = WindowDispatch::new(window_id, Arc::new(NoopDispatchSink));
+        let dispatch = DispatchBus::new(Arc::new(NoopDispatchSink));
         let roots = workspace_roots();
         let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
 

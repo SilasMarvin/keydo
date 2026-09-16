@@ -90,7 +90,6 @@ struct ResolvedBlame {
 struct BranchResolved;
 
 impl KeydoEvent for BranchResolved {
-    type Scope = keydo_core::event::Global;
     type Payload = ResolvedBranch;
 }
 
@@ -98,7 +97,6 @@ impl KeydoEvent for BranchResolved {
 struct DiffResolved;
 
 impl KeydoEvent for DiffResolved {
-    type Scope = keydo_core::event::Global;
     type Payload = ResolvedDiff;
 }
 
@@ -106,7 +104,6 @@ impl KeydoEvent for DiffResolved {
 struct BlameResolved;
 
 impl KeydoEvent for BlameResolved {
-    type Scope = keydo_core::event::Global;
     type Payload = ResolvedBlame;
 }
 

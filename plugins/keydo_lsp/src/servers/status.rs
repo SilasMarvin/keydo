@@ -15,7 +15,6 @@ use keydo_core::event::KeydoEvent;
 pub struct ServerStatusChanged;
 
 impl KeydoEvent for ServerStatusChanged {
-    type Scope = keydo_core::event::Global;
     type Payload = ();
 }
 
