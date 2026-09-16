@@ -28,9 +28,6 @@ use crate::wire::capabilities::Feature;
 use crate::wire::position;
 use crate::wire::position::Position;
 
-/// Below diagnostics: a squiggle is about a mistake and a hint is about a fact.
-const HINT_PRIORITY: i32 = 100;
-
 /// A server answered an inlay hint request.
 pub struct HintsResolved;
 
@@ -270,7 +267,7 @@ impl DecorationProvider for InlayDecorationProvider {
             let Some(hint) = tree.payload(mark.id) else {
                 continue;
             };
-            sink.inline_text(mark.range.start, hint.text.clone(), style, HINT_PRIORITY);
+            sink.inline_text(mark.range.start, hint.text.clone(), style);
         }
     }
 }

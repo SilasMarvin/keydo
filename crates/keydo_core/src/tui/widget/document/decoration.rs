@@ -112,7 +112,6 @@ pub struct InlineText {
     pub char_idx: usize,
     pub text: String,
     pub style: Style,
-    pub priority: i32,
 }
 
 /// Declarative, owned items emitted by a provider. One Vec per kind; the host lowers.
@@ -137,8 +136,11 @@ impl DecorationSink {
 
     /// Text drawn before `char_idx`, moving the document's own text out of the way — an inlay
     /// hint, or anything else that belongs in the line without being in the file.
-    pub fn inline_text(&mut self, char_idx: usize, text: String, style: Style, priority: i32) {
-        self.inline_texts.push(InlineText { char_idx, text, style, priority });
+    ///
+    /// No priority, unlike the rest of this sink: several of these fit at one offset, so they
+    /// are all drawn and none has to win.
+    pub fn inline_text(&mut self, char_idx: usize, text: String, style: Style) {
+        self.inline_texts.push(InlineText { char_idx, text, style });
     }
 
     /// Virtual lines drawn after `anchor_doc_line` (e.g. deleted text at a diff deletion).
@@ -275,11 +277,10 @@ impl LoweredDecorations {
 
     /// Groups inline text by colour, because the formatter styles a whole layer at once.
     ///
-    /// Several hints fit at one offset, unlike a virtual line. Within a colour they are drawn
-    /// highest priority first; across colours the formatter takes the layers in the order they
-    /// were created, so priority orders a layer rather than the offset.
+    /// Several fit at one offset, unlike a virtual line, so they are ordered by offset and
+    /// then by the order they were emitted in.
     fn lower_inline(mut texts: Vec<InlineText>) -> Vec<(Style, Vec<InlineAnnotation>)> {
-        texts.sort_by(|a, b| a.char_idx.cmp(&b.char_idx).then(b.priority.cmp(&a.priority)));
+        texts.sort_by_key(|text| text.char_idx);
         // One layer per distinct style: the annotations in a layer share it, and the formatter
         // hands it back with the grapheme.
         let mut layers: Vec<(Style, Vec<InlineAnnotation>)> = Vec::new();
@@ -471,7 +472,7 @@ mod tests {
     #[test]
     fn inline_text_is_lowered_into_an_annotation_layer() {
         let mut sink = DecorationSink::default();
-        sink.inline_text(4, ": i32".into(), Style::default().fg(Color::Rgb(9, 9, 9)), 0);
+        sink.inline_text(4, ": i32".into(), Style::default().fg(Color::Rgb(9, 9, 9)));
 
         let layers = LoweredDecorations::lower_inline(sink.inline_texts);
 
@@ -486,9 +487,9 @@ mod tests {
     #[test]
     fn two_colours_become_two_layers() {
         let mut sink = DecorationSink::default();
-        sink.inline_text(1, "a".into(), Style::default().fg(Color::Rgb(1, 1, 1)), 0);
-        sink.inline_text(2, "b".into(), Style::default().fg(Color::Rgb(2, 2, 2)), 0);
-        sink.inline_text(3, "c".into(), Style::default().fg(Color::Rgb(1, 1, 1)), 0);
+        sink.inline_text(1, "a".into(), Style::default().fg(Color::Rgb(1, 1, 1)));
+        sink.inline_text(2, "b".into(), Style::default().fg(Color::Rgb(2, 2, 2)));
+        sink.inline_text(3, "c".into(), Style::default().fg(Color::Rgb(1, 1, 1)));
 
         let layers = LoweredDecorations::lower_inline(sink.inline_texts);
 
@@ -503,7 +504,7 @@ mod tests {
         let mut sink = DecorationSink::default();
         let colour = Style::default().fg(Color::Rgb(1, 1, 1));
         for char_idx in [9, 2, 5] {
-            sink.inline_text(char_idx, "x".into(), colour, 0);
+            sink.inline_text(char_idx, "x".into(), colour);
         }
 
         let layers = LoweredDecorations::lower_inline(sink.inline_texts);
@@ -518,8 +519,8 @@ mod tests {
     fn a_named_colour_and_its_modifiers_reach_the_layer() {
         let styled = Style::default().fg(Color::Gray).add_modifier(Modifier::ITALIC);
         let mut sink = DecorationSink::default();
-        sink.inline_text(0, "x".into(), styled, 0);
-        sink.inline_text(1, "y".into(), Style::default(), 0);
+        sink.inline_text(0, "x".into(), styled);
+        sink.inline_text(1, "y".into(), Style::default());
 
         let layers = LoweredDecorations::lower_inline(sink.inline_texts);
 
