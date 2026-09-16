@@ -368,7 +368,10 @@ impl Focusable for Editor {
         input: &TerminalInput,
         ctx: &mut dyn ExecutionContext,
     ) -> InputResult {
-        let mode = ctx.window().focused_widget().mode;
+        // An editor is only ever driven by input inside a window.
+        let Some(mode) = ctx.current_window().map(|window| window.focused_widget().mode) else {
+            return InputResult::NotHandled;
+        };
         let outcome = {
             let buffer_guard = self.document.buffer.read();
             let view = EditorView {

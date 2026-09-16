@@ -14,7 +14,6 @@ use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::ExecutionContext;
-use keydo_core::context::KeydoContext;
 use keydo_core::event::Global;
 use keydo_core::event::KeydoEvent;
 use keydo_core::notification::Notification;
@@ -210,7 +209,9 @@ fn apply_selected(
     _payload: &(),
     ctx: &mut dyn ExecutionContext,
 ) -> WidgetActionResult<CodeActionsWidget> {
-    let origin = ctx.window().origin().window_id;
+    let Some(origin) = ctx.current_window().map(|window| window.origin().window_id) else {
+        return Ok(WidgetActionOutcome::Done);
+    };
     if let Some(item) = picker.selected_item() {
         let request = ActionRequest::typed_plugin::<ApplyCodeAction, _>(ChoiceArgs {
             batch: item.batch,
@@ -221,7 +222,9 @@ fn apply_selected(
         }
     }
     picker.close();
-    ctx.window().remove_widget(widget_id);
+    if let Some(mut window) = ctx.current_window() {
+        window.remove_widget(widget_id);
+    }
     Ok(WidgetActionOutcome::Done)
 }
 
@@ -369,8 +372,9 @@ impl LspPlugin {
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
     ) -> PluginActionResult {
-        let window_id = ctx.window_dispatch().window_id();
-        let Some(buffer_id) = ctx.window().active_buffer_id() else {
+        let Some(window_id) = ctx.window_id() else { return Ok(PluginActionOutcome::Done) };
+        let Some(buffer_id) = ctx.current_window().and_then(|window| window.active_buffer_id())
+        else {
             return Ok(PluginActionOutcome::Done);
         };
         let Some(at) = self.selected(buffer_id, ctx) else {
@@ -424,7 +428,7 @@ impl LspPlugin {
     pub(crate) fn on_code_actions_resolved(
         &mut self,
         resolved: &ResolvedCodeActions,
-        ctx: &mut dyn KeydoContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
         let batch = self.code_actions.park(ParkedActions {
             attached: resolved.attached.clone(),

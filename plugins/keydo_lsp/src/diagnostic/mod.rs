@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::Buffer;
-use keydo_core::context::KeydoContext;
+use keydo_core::context::ExecutionContext;
 use keydo_core::event::KeydoEvent;
 use keydo_core::mark::Mark;
 use keydo_core::mark::MarkNamespace;
@@ -423,7 +423,7 @@ impl LspPlugin {
     pub(crate) fn on_diagnostics_published(
         &mut self,
         published: &PublishedDiagnostics,
-        ctx: &mut dyn KeydoContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
         let buffer_ids = self.buffers_for_path(&published.path);
         if buffer_ids.is_empty() {
@@ -465,14 +465,14 @@ impl LspPlugin {
     }
 
     /// Asks for diagnostics once the editing stops, rather than on every keystroke.
-    pub(crate) fn pull_due_diagnostics(&mut self, ctx: &mut dyn KeydoContext) {
+    pub(crate) fn pull_due_diagnostics(&mut self, ctx: &mut dyn ExecutionContext) {
         for buffer_id in self.diagnostics.take_due() {
             self.pull_diagnostics(buffer_id, ctx);
         }
     }
 
     /// Asks every attached server that serves diagnostics about one buffer.
-    fn pull_diagnostics(&mut self, buffer_id: BufferId, ctx: &mut dyn KeydoContext) {
+    fn pull_diagnostics(&mut self, buffer_id: BufferId, ctx: &mut dyn ExecutionContext) {
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return;
         };
@@ -536,7 +536,7 @@ impl LspPlugin {
     pub(crate) fn on_diagnostics_reported(
         &mut self,
         reported: &ReportedDiagnostics,
-        ctx: &mut dyn KeydoContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
         if self.buffers_for_path(&reported.path).is_empty() {
             // The buffer closed while the server worked.
@@ -581,7 +581,7 @@ impl LspPlugin {
     pub(crate) fn on_diagnostics_stale(
         &mut self,
         stale: &StaleDiagnostics,
-        ctx: &mut dyn KeydoContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
         let attached = ServerKey { name: stale.server.clone(), root: stale.root.clone() };
         // What the server compared against is gone, so ask for everything afresh.
@@ -591,7 +591,7 @@ impl LspPlugin {
     }
 
     /// Queues every buffer this server holds, at the next quiet moment.
-    pub(crate) fn ask_again(&mut self, attached: &ServerKey, ctx: &mut dyn KeydoContext) {
+    pub(crate) fn ask_again(&mut self, attached: &ServerKey, ctx: &mut dyn ExecutionContext) {
         let due: Vec<BufferId> = self
             .tracked
             .iter()

@@ -113,12 +113,13 @@ where
     M: PickerMatcher<T>,
     T: PickerItem,
 {
-    let handle = ctx.window().set_main_focus::<D>(widget);
-    if let Err(err) = ctx.window().set_focus(handle) {
+    let Some(mut window) = ctx.current_window() else { return };
+    let handle = window.set_main_focus::<D>(widget);
+    if let Err(err) = window.set_focus(handle) {
         tracing::error!("failed to focus the {what} picker: {err}");
         return;
     }
-    ctx.window().on::<PickerRefresh>().target_focus(handle).call(PickerWidget::<M, T>::on_refresh);
+    window.on::<PickerRefresh>().target_focus(handle).call(PickerWidget::<M, T>::on_refresh);
 }
 
 /// Opens the selected row in the window the picker was launched from, and closes the picker.
@@ -132,7 +133,9 @@ where
     M: PickerMatcher<T>,
     T: Located,
 {
-    let origin = ctx.window().origin().window_id;
+    let Some(origin) = ctx.current_window().map(|window| window.origin().window_id) else {
+        return Ok(WidgetActionOutcome::Done);
+    };
     if let Some(item) = picker.selected_item() {
         let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
             path: item.path().to_path_buf(),
@@ -143,7 +146,9 @@ where
         }
     }
     picker.close();
-    ctx.window().remove_widget(widget_id);
+    if let Some(mut window) = ctx.current_window() {
+        window.remove_widget(widget_id);
+    }
     Ok(WidgetActionOutcome::Done)
 }
 

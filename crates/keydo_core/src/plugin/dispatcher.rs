@@ -136,7 +136,7 @@ pub(crate) mod tests {
             &mut self,
             _event_type: TypeId,
             _payload: &(dyn Any + Send + Sync),
-            _ctx: &mut dyn crate::context::KeydoContext,
+            _ctx: &mut dyn crate::context::ExecutionContext,
         ) -> Result<(), PluginDispatchError> {
             Ok(())
         }
@@ -176,7 +176,7 @@ pub(crate) mod tests {
             &mut self,
             _event_type: TypeId,
             _payload: &(dyn Any + Send + Sync),
-            _ctx: &mut dyn crate::context::KeydoContext,
+            _ctx: &mut dyn crate::context::ExecutionContext,
         ) -> Result<(), PluginDispatchError> {
             Ok(())
         }

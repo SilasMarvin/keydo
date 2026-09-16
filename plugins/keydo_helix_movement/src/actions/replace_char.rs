@@ -12,7 +12,7 @@ use keydo_core::action::KeydoAction;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
-use keydo_core::context::KeydoContext;
+use keydo_core::context::ExecutionContext;
 use keydo_core::plugin::deps::crossterm::event::KeyCode;
 use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::Flow;

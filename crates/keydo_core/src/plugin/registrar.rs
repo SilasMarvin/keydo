@@ -19,7 +19,6 @@ use crate::action::PluginActionOutcome;
 use crate::action::PluginTargetOf;
 use crate::config::GlobalConfig;
 use crate::context::ExecutionContext;
-use crate::context::KeydoContext;
 use crate::event::Global;
 use crate::event::KeydoEvent;
 use crate::event::PerWindow;
@@ -155,7 +154,7 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         self.register_typed_action::<A, H, M>(handler)
     }
 
-    /// Listens for a [`Global`] event. The handler is given a [`KeydoContext`], with no window.
+    /// Listens for a [`Global`] event. The handler is given a [`ExecutionContext`], with no window.
     ///
     /// ```ignore
     /// registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
@@ -186,7 +185,7 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         let trampoline: EventListenerFn<P> = Box::new(
             move |plugin: &mut P,
                   any_payload: &(dyn Any + Send + Sync),
-                  ctx: &mut dyn KeydoContext| {
+                  ctx: &mut dyn ExecutionContext| {
                 let Some(payload) = any_payload.downcast_ref::<E::Payload>() else {
                     tracing::error!("Payload type mismatch for event {:?}", event_type);
                     return Ok(());

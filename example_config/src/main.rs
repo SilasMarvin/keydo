@@ -14,7 +14,6 @@ use keydo_core::config::EditorConfig;
 use keydo_core::config::GlobalConfig;
 use keydo_core::config::ThemeConfig;
 use keydo_core::context::ExecutionContext;
-use keydo_core::context::KeydoContext;
 use keydo_core::keymap::KeySequence;
 use keydo_core::keymap::LayerId;
 use keydo_core::mode::Mode;
@@ -194,7 +193,10 @@ fn build_editor() -> Result<Keydo, Error> {
     layer
         .bind::<EditorNormal>()
         .func(|ctx| {
-            let buffer_id = ctx.window().active_buffer_id().context("Getting active buffer id")?;
+            let buffer_id = ctx
+                .current_window()
+                .and_then(|window| window.active_buffer_id())
+                .context("Getting active buffer id")?;
             let buffer_arc = ctx.buffers().get(buffer_id).context("Getting active buffer")?;
             let buffer = buffer_arc.read();
             let name = match &buffer.source {

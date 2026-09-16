@@ -7,7 +7,6 @@ use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::context::ExecutionContext;
-use keydo_core::context::KeydoContext;
 use keydo_core::event::Global;
 use keydo_core::event::KeydoEvent;
 use keydo_core::plugin::PluginResult;
@@ -324,8 +323,9 @@ impl LspPlugin {
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
     ) -> PluginActionResult {
-        let window_id = ctx.window_dispatch().window_id();
-        let Some(buffer_id) = ctx.window().active_buffer_id() else {
+        let Some(window_id) = ctx.window_id() else { return Ok(PluginActionOutcome::Done) };
+        let Some(buffer_id) = ctx.current_window().and_then(|window| window.active_buffer_id())
+        else {
             return Ok(PluginActionOutcome::Done);
         };
         let Some(at) = self.selected(buffer_id, ctx) else {
@@ -360,12 +360,12 @@ impl LspPlugin {
     pub(crate) fn on_hover_resolved(
         &mut self,
         resolved: &ResolvedHover,
-        ctx: &mut dyn KeydoContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
         let Some(handle) = self.hover_panels.get(&resolved.window_id).copied() else {
             return Ok(());
         };
-        let Some(mut window) = ctx.window_by_id(resolved.window_id) else { return Ok(()) };
+        let Some(mut window) = ctx.window(resolved.window_id) else { return Ok(()) };
         let (contents, asked_at) = (resolved.contents.clone(), resolved.asked_at);
         window.with_render(handle, move |panel| panel.show(contents, asked_at));
         Ok(())

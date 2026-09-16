@@ -12,7 +12,6 @@ use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::BufferId;
 use keydo_core::chars;
 use keydo_core::context::ExecutionContext;
-use keydo_core::context::KeydoContext;
 use keydo_core::event::KeydoEvent;
 use keydo_core::input::TextInputConfig;
 use keydo_core::input::TextInputMapper;
@@ -98,7 +97,9 @@ impl RenamePrompt {
         ctx: &mut dyn ExecutionContext,
     ) -> WidgetActionResult<Self> {
         let new_name = self.input.text();
-        ctx.window().remove_widget(widget_id);
+        if let Some(mut window) = ctx.current_window() {
+            window.remove_widget(widget_id);
+        }
         if new_name.is_empty() || new_name == self.current {
             return Ok(WidgetActionOutcome::Done);
         }
@@ -117,7 +118,9 @@ impl RenamePrompt {
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
     ) -> WidgetActionResult<Self> {
-        ctx.window().remove_widget(widget_id);
+        if let Some(mut window) = ctx.current_window() {
+            window.remove_widget(widget_id);
+        }
         Ok(WidgetActionOutcome::Done)
     }
 }
@@ -222,8 +225,9 @@ pub(crate) fn open(
     current: String,
 ) -> anyhow::Result<()> {
     let prompt = RenamePrompt::new(buffer_id, uri, position, current);
-    let handle = ctx.window().add_floating_focus::<RenameMode>(prompt, 250);
-    ctx.window().set_focus(handle)?;
+    let Some(mut window) = ctx.current_window() else { return Ok(()) };
+    let handle = window.add_floating_focus::<RenameMode>(prompt, 250);
+    window.set_focus(handle)?;
     Ok(())
 }
 
@@ -262,7 +266,8 @@ impl LspPlugin {
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
     ) -> PluginActionResult {
-        let Some(buffer_id) = ctx.window().active_buffer_id() else {
+        let Some(buffer_id) = ctx.current_window().and_then(|window| window.active_buffer_id())
+        else {
             return Ok(PluginActionOutcome::Done);
         };
         let Some(at) = self.selected(buffer_id, ctx) else {
@@ -296,7 +301,7 @@ impl LspPlugin {
     pub(crate) fn on_rename_requested(
         &mut self,
         request: &RenameRequest,
-        ctx: &mut dyn KeydoContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
         let Some(buffer_arc) = ctx.buffers().get(request.buffer_id) else {
             return Ok(());

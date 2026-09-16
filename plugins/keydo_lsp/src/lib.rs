@@ -37,7 +37,6 @@ use keydo_core::buffer::events::RefreshedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::buffer::store::BufferStore;
 use keydo_core::context::ExecutionContext;
-use keydo_core::context::KeydoContext;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::Global;
 use keydo_core::event::KeydoEvent;
@@ -164,13 +163,13 @@ impl LspPlugin {
     }
 
     /// Marks this buffer due and restarts the wait for the typing to stop.
-    fn diagnostics_due(&mut self, buffer_id: BufferId, ctx: &mut dyn KeydoContext) {
+    fn diagnostics_due(&mut self, buffer_id: BufferId, ctx: &mut dyn ExecutionContext) {
         self.diagnostics.due(buffer_id);
         self.settling.arm(ctx.dispatch());
     }
 
     /// Asks everything marked due, unless newer editing has already superseded this wait.
-    fn on_settled(&mut self, generation: &u64, ctx: &mut dyn KeydoContext) -> PluginResult {
+    fn on_settled(&mut self, generation: &u64, ctx: &mut dyn ExecutionContext) -> PluginResult {
         if self.settling.is_current(*generation) {
             self.pull_due_diagnostics(ctx);
         }
@@ -180,7 +179,7 @@ impl LspPlugin {
     fn on_buffer_opened(
         &mut self,
         buffer_id: &BufferId,
-        ctx: &mut dyn KeydoContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
         let Some(buffer_arc) = ctx.buffers().get(*buffer_id) else {
             return Ok(());
@@ -327,7 +326,11 @@ impl LspPlugin {
         }
     }
 
-    fn on_buffer_edited(&mut self, edit: &BufferEdit, ctx: &mut dyn KeydoContext) -> PluginResult {
+    fn on_buffer_edited(
+        &mut self,
+        edit: &BufferEdit,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginResult {
         let Some(tracked) = self.tracked.get(&edit.buffer_id) else {
             return Ok(());
         };
@@ -348,7 +351,7 @@ impl LspPlugin {
     fn on_buffer_refreshed(
         &mut self,
         buffer_id: &BufferId,
-        ctx: &mut dyn KeydoContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
         let Some(tracked) = self.tracked.get(buffer_id) else {
             return Ok(());
@@ -377,7 +380,7 @@ impl LspPlugin {
     fn on_buffer_saved(
         &mut self,
         buffer_id: &BufferId,
-        _ctx: &mut dyn KeydoContext,
+        _ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
         let Some(tracked) = self.tracked.get(buffer_id) else {
             return Ok(());
@@ -392,7 +395,7 @@ impl LspPlugin {
     fn on_server_capabilities(
         &mut self,
         learned: &LearnedCapabilities,
-        ctx: &mut dyn KeydoContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
         let attached = ServerKey { name: learned.server.clone(), root: learned.root.clone() };
         self.capabilities.insert(attached.clone(), learned.capabilities.clone());
@@ -483,7 +486,7 @@ impl LspPlugin {
     /// Where the primary selection is in `buffer_id`, in each shape a request wants it.
     fn selected(&self, buffer_id: BufferId, ctx: &mut dyn ExecutionContext) -> Option<Selected> {
         let buffer_arc = ctx.buffers().get(buffer_id)?;
-        let window = ctx.window();
+        let window = ctx.current_window()?;
         let editor = window.main_ref::<Editor>()?;
         let selection = editor.document.selection().clone();
         let buffer = buffer_arc.read();
@@ -529,7 +532,7 @@ impl LspPlugin {
     }
 
     /// Lets go of servers that have gone, and starts the loading animation if one needs it.
-    fn on_status_changed(&mut self, _payload: &(), ctx: &mut dyn KeydoContext) -> PluginResult {
+    fn on_status_changed(&mut self, _payload: &(), ctx: &mut dyn ExecutionContext) -> PluginResult {
         let gone: Vec<ServerKey> = self
             .capabilities
             .keys()
@@ -565,10 +568,11 @@ impl LspPlugin {
         window_id: &WindowId,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
+        let Some(mut window) = ctx.window(*window_id) else { return Ok(()) };
         // Render-only: it draws from the shared server states and repaints on a timer.
-        ctx.window().add_floating_render_only(LoadingWidget::new(), 240);
+        window.add_floating_render_only(LoadingWidget::new(), 240);
 
-        let hover = ctx.window().add_floating_render_only(HoverPanel::new(), 245);
+        let hover = window.add_floating_render_only(HoverPanel::new(), 245);
         self.hover_panels.insert(*window_id, hover);
         Ok(())
     }

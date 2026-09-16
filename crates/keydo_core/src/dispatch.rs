@@ -55,7 +55,8 @@ impl DispatchBus {
         self.to_window(window_id, WindowMessage::Action(invocation));
     }
 
-    fn dispatch_server_action_to(&self, window_id: WindowId, action: ServerAction) {
+    /// Acts on a named window, dropping it if that window has closed.
+    pub fn dispatch_server_action_to(&self, window_id: WindowId, action: ServerAction) {
         self.to_window(window_id, WindowMessage::ServerAction(action));
     }
 

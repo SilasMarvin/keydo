@@ -31,6 +31,12 @@ pub enum CommandError {
         location: Location,
         source: std::io::Error,
     },
+
+    #[snafu(display("A pane is launched from a window, and this handler ran for none"))]
+    NoWindow {
+        #[snafu(implicit)]
+        location: Location,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -78,8 +84,8 @@ impl CommandExt for Command {
         ctx: &mut C,
     ) -> Result<&mut Self, CommandError> {
         let server_id = ctx.server().id;
-        let window_id = ctx.window().id();
-        let origin_window_id = ctx.window().origin().window_id;
+        let window_id = ctx.window_id().context(NoWindowSnafu)?;
+        let origin_window_id = ctx.current_window().context(NoWindowSnafu)?.origin().window_id;
         let log_path = &ctx.server().logging.path;
         let log_path_str = os_to_string(log_path.as_os_str(), "KEYDO_LOG_PATH")?;
 
@@ -110,7 +116,10 @@ impl CommandExt for Command {
     }
 
     fn add_origin_window_arg<C: ExecutionContext + ?Sized>(&mut self, ctx: &mut C) -> &mut Self {
-        self.arg("--origin-window").arg(ctx.window().origin().window_id.to_string());
+        if let Some(window) = ctx.current_window() {
+            let origin = window.origin().window_id;
+            self.arg("--origin-window").arg(origin.to_string());
+        }
         self
     }
 
@@ -137,7 +146,7 @@ impl CommandExt for Command {
 }
 
 fn active_buffer_path<C: ExecutionContext + ?Sized>(ctx: &mut C) -> Option<PathBuf> {
-    let buffer_id = ctx.window().active_buffer_id()?;
+    let buffer_id = ctx.current_window()?.active_buffer_id()?;
     let buffer_arc = ctx.buffers().get(buffer_id)?;
     let buffer = buffer_arc.read();
     match &buffer.source {

@@ -1236,7 +1236,6 @@ mod tests {
     use crate::config::ThemeConfig;
     use crate::context::ExecutionContext;
     use crate::context::ExecutionContextFactory;
-    use crate::context::KeydoContext;
     use crate::context::KeydoContextInner;
     use crate::context::WindowLookup;
     use crate::dispatch::DispatchBus;
@@ -1782,7 +1781,9 @@ mod tests {
             _input: &TerminalInput,
             ctx: &mut dyn ExecutionContext,
         ) -> InputResult {
-            ctx.window().add_docked_render_only(Counter::default(), DockPosition::Bottom, 1, 50);
+            if let Some(mut window) = ctx.current_window() {
+                window.add_docked_render_only(Counter::default(), DockPosition::Bottom, 1, 50);
+            }
             InputResult::Handled
         }
     }
@@ -1944,7 +1945,7 @@ mod tests {
         let ops = {
             let lookup = Lookup(vec![&window]);
             let mut ctx = KeydoContextInner::new(env, &bus, &workspace, &lookup);
-            let mut target = ctx.window_by_id(window_id).expect("the window is open");
+            let mut target = ctx.window(window_id).expect("the window is open");
             target.add_docked_render_only(Counter::default(), DockPosition::Bottom, 1, 1);
             ctx.into_ops()
         };
@@ -1969,7 +1970,7 @@ mod tests {
         let lookup = Lookup(Vec::new());
         let mut ctx = KeydoContextInner::new(env, &bus, &workspace, &lookup);
 
-        assert!(ctx.window_by_id(window.id).is_none(), "nothing to write into");
+        assert!(ctx.window(window.id).is_none(), "nothing to write into");
         assert!(ctx.into_ops().is_empty(), "and nothing queued");
     }
 
@@ -1985,19 +1986,19 @@ mod tests {
 
         let lookup = Lookup(vec![&first, &second]);
         let mut ctx = KeydoContextInner::new(env, &bus, &workspace, &lookup);
-        ctx.window_by_id(first.id).expect("open").add_docked_render_only(
+        ctx.window(first.id).expect("open").add_docked_render_only(
             Counter::default(),
             DockPosition::Bottom,
             1,
             1,
         );
-        ctx.window_by_id(second.id).expect("open").add_docked_render_only(
+        ctx.window(second.id).expect("open").add_docked_render_only(
             Counter::default(),
             DockPosition::Bottom,
             1,
             1,
         );
-        ctx.window_by_id(second.id).expect("open").add_docked_render_only(
+        ctx.window(second.id).expect("open").add_docked_render_only(
             Counter::default(),
             DockPosition::Bottom,
             1,
@@ -2029,7 +2030,7 @@ mod tests {
             &lookup,
         );
         let (found, _ops) =
-            factory.with_window(&window, &workspace, |ctx| ctx.window_by_id(window_id).is_some());
+            factory.with_window(&window, &workspace, |ctx| ctx.window(window_id).is_some());
 
         assert!(found, "its own window, even though the lookup does not hold it");
     }

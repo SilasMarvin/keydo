@@ -18,7 +18,6 @@ use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferSource;
 use keydo_core::buffer::store::BufferStore;
 use keydo_core::context::ExecutionContext;
-use keydo_core::context::KeydoContext;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::line_ending::LineEnding;
 use keydo_core::line_ending::NATIVE_LINE_ENDING;
@@ -402,7 +401,7 @@ impl LspPlugin {
     pub(crate) fn apply_workspace_edit(
         &mut self,
         resolved: &ResolvedEdit,
-        ctx: &mut dyn KeydoContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
         let dispatch = ctx.dispatch().clone();
         let mut failed = Vec::new();

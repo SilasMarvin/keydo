@@ -400,11 +400,12 @@ impl LiveGrepPlugin {
         let (widget, _injector): (PickerWidget<NoOpMatcher<GrepItem>, GrepItem>, _) =
             PickerWidget::new(config, None, Some(on_query_change), dispatch.clone());
 
-        let handle = ctx.window().set_main_focus::<GrepPickerMode>(widget);
-        let _ = ctx.window().set_focus(handle);
+        let Some(mut window) = ctx.current_window() else { return Ok(PluginActionOutcome::Done) };
+        let handle = window.set_main_focus::<GrepPickerMode>(widget);
+        let _ = window.set_focus(handle);
 
         // TODO: Remove the need to add this here -- the picker should handle this kind of thing
-        ctx.window()
+        window
             .on::<PickerRefresh>()
             .target_focus(handle)
             .call(PickerWidget::<NoOpMatcher<GrepItem>, GrepItem>::on_refresh);
@@ -445,14 +446,17 @@ pub fn open_in_current(
                 column: Some(item.col_num as usize),
             }),
         })?;
-        if let Some(invocation) = request.resolve(ctx.action_registry())? {
-            let window_id = ctx.window().origin().window_id;
+        if let Some(invocation) = request.resolve(ctx.action_registry())?
+            && let Some(window_id) = ctx.current_window().map(|window| window.origin().window_id)
+        {
             ctx.dispatch().dispatch_action_to(window_id, invocation);
         }
     }
 
     picker_widget.close();
-    ctx.window().remove_widget(widget_id);
+    if let Some(mut window) = ctx.current_window() {
+        window.remove_widget(widget_id);
+    }
     Ok(WidgetActionOutcome::Done)
 }
 
@@ -472,6 +476,8 @@ pub fn open_in_new_pane(
     }
 
     picker_widget.close();
-    ctx.window().remove_widget(widget_id);
+    if let Some(mut window) = ctx.current_window() {
+        window.remove_widget(widget_id);
+    }
     Ok(WidgetActionOutcome::Done)
 }

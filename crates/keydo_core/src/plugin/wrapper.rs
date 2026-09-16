@@ -10,7 +10,6 @@ use ahash::HashMap;
 use crate::action::ActionId;
 use crate::action::PluginActionOutcome;
 use crate::context::ExecutionContext;
-use crate::context::KeydoContext;
 use crate::plugin::ActionHandlerFn;
 use crate::plugin::EventListenerFn;
 use crate::plugin::PluginDispatchError;
@@ -25,7 +24,7 @@ pub trait RunnablePlugin: Send + Sync + 'static {
         &mut self,
         event_type: TypeId,
         payload: &(dyn Any + Send + Sync),
-        ctx: &mut dyn KeydoContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> Result<(), PluginDispatchError>;
 
     /// The same, for an event scoped to one window.
@@ -63,7 +62,7 @@ impl<P: crate::plugin::Plugin> RunnablePlugin for PluginWrapper<P> {
         &mut self,
         event_type: TypeId,
         payload: &(dyn Any + Send + Sync),
-        ctx: &mut dyn KeydoContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> Result<(), PluginDispatchError> {
         if let Some(listeners) = self.listeners.get(&event_type) {
             for listener in listeners {

@@ -20,7 +20,6 @@ use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::ExecutionContext;
-use keydo_core::context::KeydoContext;
 use keydo_core::event::Global;
 use keydo_core::event::KeydoEvent;
 use keydo_core::notification::Notification;
@@ -560,8 +559,9 @@ impl LspPlugin {
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
     ) -> PluginActionResult {
-        let window_id = ctx.window_dispatch().window_id();
-        let Some(buffer_id) = ctx.window().active_buffer_id() else {
+        let Some(window_id) = ctx.window_id() else { return Ok(PluginActionOutcome::Done) };
+        let Some(buffer_id) = ctx.current_window().and_then(|window| window.active_buffer_id())
+        else {
             return Ok(PluginActionOutcome::Done);
         };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
@@ -609,7 +609,7 @@ impl LspPlugin {
     pub(crate) fn on_document_symbols_resolved(
         &mut self,
         resolved: &ResolvedSymbols,
-        ctx: &mut dyn KeydoContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
         let batch = self.document_symbols.park(resolved.symbols.clone());
         let request =
@@ -672,7 +672,7 @@ impl LspPlugin {
     pub(crate) fn search_workspace_symbols(
         &mut self,
         query: &Query,
-        ctx: &mut dyn KeydoContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
         let root = ctx.workspace().active_root().clone();
         let servers: Vec<ServerKey> = self

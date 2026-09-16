@@ -124,14 +124,18 @@ pub fn write_to_system_clipboard<T: ToString>(
     // even when the system clipboard is unreachable or write-only.
     ctx.globals().write().get_or_default::<ClipboardCache>().set(target, content.clone());
 
-    // The window-bound handle: the terminal written to is this window's client, and if the
-    // window has gone there is nothing to write to.
-    let dispatch = ctx.window_dispatch().clone();
+    // The terminal written to is one window's client, so a handler that ran for no window has
+    // nowhere to send the escape sequence. The cache above still stands.
+    let Some(window_id) = ctx.window_id() else { return };
+    let dispatch = ctx.dispatch().clone();
     spawn("keydo.clipboard-write", move || match provider().write(&content, target) {
         Ok(WriteOutcome::Written) => {}
         Ok(WriteOutcome::DelegateToTerminal) => {
             let sequence = osc52_sequence(&content, target);
-            dispatch.dispatch_server_action(ServerAction::WriteTerminal(sequence.into_bytes()));
+            dispatch.dispatch_server_action_to(
+                window_id,
+                ServerAction::WriteTerminal(sequence.into_bytes()),
+            );
         }
         Err(err) => {
             tracing::error!(provider = %provider().name(), "Failed to set the clipboard: {err}");

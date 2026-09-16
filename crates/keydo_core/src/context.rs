@@ -38,8 +38,12 @@ pub trait WindowLookup {
     fn window(&self, window_id: WindowId) -> Option<&Window>;
 }
 
-/// The runtime surface that belongs to no window: buffers, config, the runtime, the workspace.
-pub trait KeydoContext {
+/// What every handler gets: the runtime's global surface, and any window by id.
+///
+/// There is no windowless variant. A handler that ran for one window learns which from
+/// [`window_id`](Self::window_id); one that ran for none gets `None` there and can still reach
+/// any window whose id it knows.
+pub trait ExecutionContext {
     fn buffers(&self) -> &Arc<BufferStore>;
     fn config(&self) -> &Arc<GlobalConfig>;
     fn runtime(&self) -> &Arc<GlobalRuntime>;
@@ -47,22 +51,25 @@ pub trait KeydoContext {
     fn server(&self) -> &ServerSnapshot;
     fn workspace(&self) -> &WorkspaceSnapshot<'_>;
     fn globals(&self) -> &GlobalExtensions;
+
+    /// The window this handler ran for, or `None` when it ran for no one window.
+    fn window_id(&self) -> Option<WindowId>;
+
     /// Reads and writes any window the runtime is holding. `None` once it has closed.
     /// Writes are queued and applied after the handler returns, like every window write.
-    fn window_by_id(&mut self, window_id: WindowId) -> Option<WindowContext<'_>>;
+    fn window(&mut self, window_id: WindowId) -> Option<WindowContext<'_>>;
+
+    /// The window this handler ran for. `None` when it ran for none, or when that window has
+    /// closed since.
+    fn current_window(&mut self) -> Option<WindowContext<'_>> {
+        let window_id = self.window_id()?;
+        self.window(window_id)
+    }
+
     /// Gets events onto the main loop. Names no window, so a plugin can hold onto it.
     fn dispatch(&self) -> &DispatchBus;
     // TODO: Change to actions
     fn action_registry(&self) -> &ActionRegistry;
-}
-
-/// A [`KeydoContext`] running inside a window, which actions and
-/// [`PerWindow`](crate::event::PerWindow) events get.
-pub trait ExecutionContext: KeydoContext {
-    fn window(&mut self) -> WindowContext<'_>;
-    /// Speaks for this window. Anything sent through it is dropped once the window closes; for
-    /// anything longer-lived use [`KeydoContext::dispatch`].
-    fn window_dispatch(&self) -> &WindowDispatch;
 }
 
 /// The runtime's long-lived global handles, grouped so they can be lent as a
@@ -188,8 +195,12 @@ impl<'a> ExecutionContextFactory<'a> {
     }
 }
 
-impl KeydoContext for ExecutionContextInner<'_> {
-    fn window_by_id(&mut self, window_id: WindowId) -> Option<WindowContext<'_>> {
+impl ExecutionContext for ExecutionContextInner<'_> {
+    fn window_id(&self) -> Option<WindowId> {
+        Some(self.window.id)
+    }
+
+    fn window(&mut self, window_id: WindowId) -> Option<WindowContext<'_>> {
         // This handler's own window is held aside by the runner while a widget of it is
         // detached, so it is not in the lookup. Answer it from the borrow we already have.
         let window = if window_id == self.window.id {
@@ -238,17 +249,6 @@ impl KeydoContext for ExecutionContextInner<'_> {
     }
 }
 
-impl ExecutionContext for ExecutionContextInner<'_> {
-    fn window(&mut self) -> WindowContext<'_> {
-        let view = WindowView::new(self.window, self.pending_keys);
-        WindowContext::new(view, self.window.id, &mut self.pending)
-    }
-
-    fn window_dispatch(&self) -> &WindowDispatch {
-        self.dispatch
-    }
-}
-
 /// The context for an event that is not about any window. Its workspace snapshot is rooted at
 /// the editor's working directory.
 pub struct KeydoContextInner<'a> {
@@ -286,8 +286,12 @@ impl<'a> KeydoContextInner<'a> {
     }
 }
 
-impl KeydoContext for KeydoContextInner<'_> {
-    fn window_by_id(&mut self, window_id: WindowId) -> Option<WindowContext<'_>> {
+impl ExecutionContext for KeydoContextInner<'_> {
+    fn window_id(&self) -> Option<WindowId> {
+        None
+    }
+
+    fn window(&mut self, window_id: WindowId) -> Option<WindowContext<'_>> {
         let view = WindowView::new(self.lookup.window(window_id)?, &self.pending_keys);
         Some(WindowContext::new(view, window_id, &mut self.pending))
     }
@@ -363,7 +367,9 @@ pub fn open_buffer_from_url_at<C: ExecutionContext + ?Sized>(
         pos_at_coords(guard.rope.slice(..), Position::new(row, col), true)
     };
 
-    ctx.window().set_active_buffer_with_selection(handle.clone(), Selection::point(char_idx));
+    if let Some(mut window) = ctx.current_window() {
+        window.set_active_buffer_with_selection(handle.clone(), Selection::point(char_idx));
+    }
     Ok(handle)
 }
 
@@ -388,8 +394,8 @@ pub fn insert_buffer<C: ExecutionContext + ?Sized>(
     let buffer_handle = ctx.buffers().insert(buffer);
     let buffer_id = buffer_handle.id();
     ctx.dispatch().dispatch_event::<OpenedBuffer>(buffer_id);
-    if set_active {
-        ctx.window().set_active_buffer(buffer_handle.clone());
+    if set_active && let Some(mut window) = ctx.current_window() {
+        window.set_active_buffer(buffer_handle.clone());
     }
     Ok(buffer_handle)
 }
