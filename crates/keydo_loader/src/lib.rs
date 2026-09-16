@@ -162,38 +162,14 @@ pub fn lang_config_file() -> PathBuf {
     config::config_dir().join("languages.toml")
 }
 
-/// Merge two TOML documents, merging values from `right` onto `left`
+/// Merges `right` over `left`.
 ///
-/// `merge_depth` sets the nesting depth up to which values are merged instead
-/// of overridden.
+/// Tables union: a key both sides spell recurses, a key only one side spells is kept. An
+/// array is the right side's answer whole, except `[[name]]` entries, which pair up by name
+/// and merge.
 ///
-/// When a table exists in both `left` and `right`, the merged table consists of
-/// all keys in `left`'s table unioned with all keys in `right` with the values
-/// of `right` being merged recursively onto values of `left`.
-///
-/// `crate::merge_toml_values(a, b, 3)` combines, for example:
-///
-/// b:
-/// ```toml
-/// [[language]]
-/// name = "toml"
-/// language-server = { command = "taplo", args = ["lsp", "stdio"] }
-/// ```
-/// a:
-/// ```toml
-/// [[language]]
-/// language-server = { command = "/usr/bin/taplo" }
-/// ```
-///
-/// into:
-/// ```toml
-/// [[language]]
-/// name = "toml"
-/// language-server = { command = "/usr/bin/taplo" }
-/// ```
-///
-/// thus it overrides the third depth-level of b with values of a if they exist,
-/// but otherwise merges their values
+/// `merge_depth` caps how far down that reaches; past it the right side replaces outright,
+/// which is how a theme takes a palette from its parent without merging into it.
 pub fn merge_toml_values(left: toml::Value, right: toml::Value, merge_depth: usize) -> toml::Value {
     use toml::Value;
 
@@ -318,7 +294,7 @@ mod merge_toml_tests {
         .expect("Couldn't parse built-in languages config");
         let user: Value = toml::from_str(USER).unwrap();
 
-        let merged = merge_toml_values(base, user, 3);
+        let merged = merge_toml_values(base, user, usize::MAX);
         let languages = merged.get("language").unwrap().as_array().unwrap();
         let rust =
             languages.iter().find(|v| v.get("name").unwrap().as_str().unwrap() == "rust").unwrap();
@@ -348,7 +324,7 @@ mod merge_toml_tests {
         let user: Value =
             toml::from_str("[[language]]\nname = \"rust\"\nfile-types = [\"rs\"]").unwrap();
 
-        let merged = merge_toml_values(base, user, 4);
+        let merged = merge_toml_values(base, user, usize::MAX);
 
         let languages = merged.get("language").unwrap().as_array().unwrap();
         assert_eq!(languages.len(), 2, "python is still there");
@@ -379,13 +355,67 @@ mod merge_toml_tests {
         .expect("Couldn't parse built-in languages config");
         let user: Value = toml::from_str(USER).unwrap();
 
-        let merged = merge_toml_values(base, user, 3);
+        let merged = merge_toml_values(base, user, usize::MAX);
         let languages = merged.get("language").unwrap().as_array().unwrap();
         let rust =
             languages.iter().find(|v| v.get("name").unwrap().as_str().unwrap() == "rust").unwrap();
+        let tooling = rust.get("tooling").unwrap();
         assert_eq!(
-            rust.get("tooling").unwrap().get("args").unwrap().as_array().unwrap(),
-            &vec![Value::String("fmt".into())]
+            tooling.get("args").unwrap().as_array().unwrap(),
+            &vec![Value::String("fmt".into())],
+            "the user's list, not both lists"
+        );
+        assert_eq!(
+            tooling.get("command").unwrap().as_str(),
+            Some("cargo"),
+            "and the key the user did not spell"
+        );
+    }
+
+    /// A server's own settings are its schema, not ours, so a user names one key of one and
+    /// keeps the rest.
+    #[test]
+    fn a_setting_deep_in_a_server_config_merges_rather_than_replacing_the_table() {
+        let base: Value = toml::from_str(
+            r#"
+            [language-server.rust-analyzer]
+            command = "rust-analyzer"
+            [language-server.rust-analyzer.config]
+            diagnostics.experimental.enable = true
+            "#,
         )
+        .unwrap();
+        let user: Value = toml::from_str(
+            r#"
+            [language-server.rust-analyzer.config]
+            check.command = "clippy"
+            "#,
+        )
+        .unwrap();
+
+        let merged = merge_toml_values(base, user, usize::MAX);
+
+        let server = &merged["language-server"]["rust-analyzer"];
+        assert_eq!(server["command"].as_str(), Some("rust-analyzer"));
+        assert_eq!(server["config"]["check"]["command"].as_str(), Some("clippy"));
+        assert_eq!(
+            server["config"]["diagnostics"]["experimental"]["enable"].as_bool(),
+            Some(true),
+            "the setting it was shipped with"
+        );
+    }
+
+    /// The cap is what lets a theme take its parent's palette whole instead of merging into it.
+    #[test]
+    fn past_the_depth_the_right_side_replaces() {
+        let base: Value =
+            toml::from_str("[palette]\nred = \"#ff0000\"\nblue = \"#0000ff\"").unwrap();
+        let user: Value = toml::from_str("[palette]\nred = \"#aa0000\"").unwrap();
+
+        let merged = merge_toml_values(base, user, 1);
+
+        let palette = merged["palette"].as_table().unwrap();
+        assert_eq!(palette.len(), 1, "the user's table, not both tables");
+        assert_eq!(palette["red"].as_str(), Some("#aa0000"));
     }
 }

@@ -44,35 +44,13 @@ pub fn user_lang_config() -> Result<toml::Value, ConfigError> {
             .context(ReadConfigSnafu { path: user_config.clone() })?;
         let user: toml::Value =
             toml::from_str(&contents).context(ParseConfigSnafu { path: user_config.clone() })?;
-        merge_lang_configs(default_lang_config(), user)
+        crate::merge_toml_values(default_lang_config(), user, usize::MAX)
     } else {
         info!("Falling back to default language configuration");
         default_lang_config()
     };
 
     Ok(config)
-}
-
-const SERVERS_KEY: &str = "language-server";
-
-/// Merges a user's languages.toml over the built-in one.
-///
-/// The `language-server` subtree merges all the way down. Everything else stops three levels
-/// in, leaving a language's own keys a replacement.
-fn merge_lang_configs(mut default: toml::Value, mut user: toml::Value) -> toml::Value {
-    let servers = match (take_servers(&mut default), take_servers(&mut user)) {
-        (Some(default), Some(user)) => Some(crate::merge_toml_values(default, user, usize::MAX)),
-        (default, user) => default.or(user),
-    };
-    let mut merged = crate::merge_toml_values(default, user, 3);
-    if let (Some(servers), Some(table)) = (servers, merged.as_table_mut()) {
-        table.insert(SERVERS_KEY.to_string(), servers);
-    }
-    merged
-}
-
-fn take_servers(config: &mut toml::Value) -> Option<toml::Value> {
-    config.as_table_mut()?.remove(SERVERS_KEY)
 }
 
 const QUALIFIER: &str = "com";
@@ -132,111 +110,4 @@ pub fn user_runtime_dir() -> PathBuf {
 /// Returns the cache runtime directory for build artifacts.
 pub fn cache_runtime_dir() -> PathBuf {
     cache_dir().join("runtime")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn toml(text: &str) -> toml::Value {
-        toml::from_str(text).expect("valid toml")
-    }
-
-    #[test]
-    fn a_users_server_setting_joins_the_shipped_ones_rather_than_replacing_them() {
-        let default = toml(
-            r#"
-            [language-server.rust-analyzer]
-            command = "rust-analyzer"
-
-            [language-server.rust-analyzer.config]
-            diagnostics.experimental.enable = true
-            "#,
-        );
-        let user = toml(
-            r#"
-            [language-server.rust-analyzer.config]
-            check.command = "clippy"
-            "#,
-        );
-
-        let merged = merge_lang_configs(default, user);
-
-        let settings = &merged["language-server"]["rust-analyzer"]["config"];
-        assert_eq!(settings["check"]["command"].as_str(), Some("clippy"), "the user's setting");
-        assert_eq!(
-            settings["diagnostics"]["experimental"]["enable"].as_bool(),
-            Some(true),
-            "and the one it was shipped with"
-        );
-    }
-
-    #[test]
-    fn a_user_still_overrides_a_shipped_setting_of_the_same_name() {
-        let default = toml(
-            r#"
-            [language-server.rust-analyzer.config]
-            diagnostics.experimental.enable = true
-            "#,
-        );
-        let user = toml(
-            r#"
-            [language-server.rust-analyzer.config]
-            diagnostics.experimental.enable = false
-            "#,
-        );
-
-        let merged = merge_lang_configs(default, user);
-
-        assert_eq!(
-            merged["language-server"]["rust-analyzer"]["config"]["diagnostics"]["experimental"]
-                ["enable"]
-                .as_bool(),
-            Some(false)
-        );
-    }
-
-    #[test]
-    fn an_array_inside_a_setting_is_replaced_rather_than_appended() {
-        let default = toml(
-            r#"[language-server.ra.config]
-        cargo.features = ["a", "b"]
-        "#,
-        );
-        let user = toml(
-            r#"[language-server.ra.config]
-        cargo.features = ["c"]
-        "#,
-        );
-
-        let merged = merge_lang_configs(default, user);
-
-        let features = merged["language-server"]["ra"]["config"]["cargo"]["features"]
-            .as_array()
-            .expect("an array");
-        assert_eq!(features.len(), 1, "the user's list, not both lists");
-    }
-
-    #[test]
-    fn deepening_the_server_settings_leaves_the_rest_of_the_merge_alone() {
-        let default = toml(
-            r#"
-            [[language]]
-            name = "rust"
-            file_types = ["rs"]
-            "#,
-        );
-        let user = toml(
-            r#"
-            [[language]]
-            name = "rust"
-            file_types = ["rs", "rs.in"]
-            "#,
-        );
-
-        let merged = merge_lang_configs(default, user);
-
-        let types = merged["language"][0]["file_types"].as_array().expect("an array");
-        assert_eq!(types.len(), 2, "replaced by the user's list, not appended to");
-    }
 }
