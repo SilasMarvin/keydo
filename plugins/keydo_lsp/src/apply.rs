@@ -439,8 +439,17 @@ impl LspPlugin {
                                 edits: edits.clone(),
                             })?;
                         if let Some(invocation) = request.resolve(ctx.action_registry())? {
-                            for window_id in self.windows() {
-                                dispatch.dispatch_action_to(window_id, invocation.clone());
+                            // Only windows an editor has the keys in. `ApplyEdits` is a widget
+                            // action against the focused `Editor`, so one sent to a window
+                            // showing a picker fails as "wrong context" -- and that failure is
+                            // reported by a notification, which every window would then show.
+                            for window_id in self.windows().collect::<Vec<_>>() {
+                                let takes_edits = ctx.window(window_id).is_some_and(|window| {
+                                    window.focused_widget().typed::<Editor>().is_some()
+                                });
+                                if takes_edits {
+                                    dispatch.dispatch_action_to(window_id, invocation.clone());
+                                }
                             }
                         }
                     }

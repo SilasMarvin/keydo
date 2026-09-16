@@ -566,7 +566,10 @@ impl LspPlugin {
         window_id: &WindowId,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
-        let Some(mut window) = ctx.window(*window_id) else { return Ok(()) };
+        let Some(mut window) = ctx.window(*window_id) else {
+            tracing::error!(window_id, "no window to mount the LSP panels into");
+            return Ok(());
+        };
         // Render-only: it draws from the shared server states and repaints on a timer.
         window.add_floating_render_only(LoadingWidget::new(), 240);
 

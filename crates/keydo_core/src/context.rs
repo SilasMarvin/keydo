@@ -38,10 +38,6 @@ pub trait WindowLookup {
 }
 
 /// What every handler gets: the runtime's global surface, and any window by id.
-///
-/// There is no windowless variant. A handler that ran for one window learns which from
-/// [`window_id`](Self::window_id); one that ran for none gets `None` there and can still reach
-/// any window whose id it knows.
 pub trait ExecutionContext {
     fn buffers(&self) -> &Arc<BufferStore>;
     fn config(&self) -> &Arc<GlobalConfig>;
@@ -93,21 +89,39 @@ pub struct ExecutionContextInner<'a> {
     /// The frame's pending-key snapshot — runtime input, not window state, so it
     /// is carried alongside rather than read off `window`.
     pending_keys: &'a PendingKeysSnapshot,
-    /// Live window borrow powering the `window()` reads. Contexts built for a
-    /// widget have that widget detached, so those reads never alias its `&mut`.
-    window: &'a Window,
-    /// Every window, for `window_by_id`.
+    /// The window this handler ran for, or `None` when it ran for no one window. Contexts
+    /// built for a widget have that widget detached, so reads through this never alias its
+    /// `&mut`.
+    window: Option<&'a Window>,
     lookup: &'a dyn WindowLookup,
     /// Deferred-write queue. Handlers push [`WindowOp`]s here via `window()`;
     /// [`Self::into_ops`] hands them back to the caller to apply.
     pending: Vec<(WindowId, WindowOp)>,
 }
 
-impl ExecutionContextInner<'_> {
-    /// Consume the context and return its queued ops, releasing the `&Window`
-    /// borrow so the caller can re-borrow `&mut Window` to apply them via
-    /// [`Window::apply_window_ops`].
-    fn into_ops(self) -> Vec<(WindowId, WindowOp)> {
+impl<'a> ExecutionContextInner<'a> {
+    /// A context for a handler that ran for no one window. It can still reach any window it
+    /// knows the id of.
+    pub fn windowless(
+        env: &'a RuntimeEnv,
+        dispatch: &'a DispatchBus,
+        workspace_snapshot: &'a WorkspaceSnapshot<'a>,
+        pending_keys: &'a PendingKeysSnapshot,
+        lookup: &'a dyn WindowLookup,
+    ) -> Self {
+        Self {
+            env,
+            dispatch,
+            workspace_snapshot,
+            pending_keys,
+            window: None,
+            lookup,
+            pending: Vec::new(),
+        }
+    }
+
+    /// Consumes the context and returns its queued ops.
+    pub fn into_ops(self) -> Vec<(WindowId, WindowOp)> {
         self.pending
     }
 }
@@ -142,7 +156,7 @@ impl<'a> ExecutionContextFactory<'a> {
             dispatch: self.dispatch,
             workspace_snapshot: workspace,
             pending_keys: &self.pending_keys,
-            window,
+            window: Some(window),
             lookup: self.lookup,
             pending: Vec::new(),
         }
@@ -154,6 +168,7 @@ impl<'a> ExecutionContextFactory<'a> {
     /// Ops are returned rather than applied so a caller running several handlers
     /// can apply once at the end, and so each caller decides whether a failing
     /// handler's ops still apply.
+    /// Takes `&Window`, not `&mut`: the rest of the map is lent to the same context.
     pub fn with_window<R>(
         &self,
         window: &Window,
@@ -196,102 +211,17 @@ impl<'a> ExecutionContextFactory<'a> {
 
 impl ExecutionContext for ExecutionContextInner<'_> {
     fn window_id(&self) -> Option<WindowId> {
-        Some(self.window.id)
+        self.window.map(|window| window.id)
     }
 
     fn window(&mut self, window_id: WindowId) -> Option<WindowContext<'_>> {
         // This handler's own window is held aside by the runner while a widget of it is
         // detached, so it is not in the lookup. Answer it from the borrow we already have.
-        let window = if window_id == self.window.id {
-            Some(self.window)
-        } else {
-            self.lookup.window(window_id)
+        let window = match self.window {
+            Some(window) if window.id == window_id => Some(window),
+            _ => self.lookup.window(window_id),
         };
         let view = WindowView::new(window?, self.pending_keys);
-        Some(WindowContext::new(view, window_id, &mut self.pending))
-    }
-
-    fn buffers(&self) -> &Arc<BufferStore> {
-        &self.env.buffers
-    }
-
-    fn config(&self) -> &Arc<GlobalConfig> {
-        &self.env.config
-    }
-
-    fn runtime(&self) -> &Arc<GlobalRuntime> {
-        &self.env.runtime
-    }
-
-    fn keymaps(&self) -> &Arc<KeymapRegistry> {
-        &self.env.keymaps
-    }
-
-    fn server(&self) -> &ServerSnapshot {
-        &self.env.server_snapshot
-    }
-
-    fn workspace(&self) -> &WorkspaceSnapshot<'_> {
-        self.workspace_snapshot
-    }
-
-    fn globals(&self) -> &GlobalExtensions {
-        &self.env.globals
-    }
-
-    fn dispatch(&self) -> &DispatchBus {
-        self.dispatch
-    }
-
-    fn action_registry(&self) -> &ActionRegistry {
-        &self.env.actions
-    }
-}
-
-/// The context for an event that is not about any window. Its workspace snapshot is rooted at
-/// the editor's working directory.
-pub struct KeydoContextInner<'a> {
-    env: &'a RuntimeEnv,
-    dispatch: &'a DispatchBus,
-    workspace_snapshot: &'a WorkspaceSnapshot<'a>,
-    lookup: &'a dyn WindowLookup,
-    /// No keys are part-way through a chord when an event arrives that named no window.
-    pending_keys: PendingKeysSnapshot,
-    /// Writes this handler queued against named windows, drained by the runtime after it
-    /// returns — the same deferral a windowed handler has always had.
-    pending: Vec<(WindowId, WindowOp)>,
-}
-
-impl<'a> KeydoContextInner<'a> {
-    /// Consume the context and return the writes it queued, by window.
-    pub fn into_ops(self) -> Vec<(WindowId, WindowOp)> {
-        self.pending
-    }
-
-    pub fn new(
-        env: &'a RuntimeEnv,
-        dispatch: &'a DispatchBus,
-        workspace_snapshot: &'a WorkspaceSnapshot<'a>,
-        lookup: &'a dyn WindowLookup,
-    ) -> Self {
-        Self {
-            env,
-            dispatch,
-            workspace_snapshot,
-            lookup,
-            pending_keys: PendingKeysSnapshot::default(),
-            pending: Vec::new(),
-        }
-    }
-}
-
-impl ExecutionContext for KeydoContextInner<'_> {
-    fn window_id(&self) -> Option<WindowId> {
-        None
-    }
-
-    fn window(&mut self, window_id: WindowId) -> Option<WindowContext<'_>> {
-        let view = WindowView::new(self.lookup.window(window_id)?, &self.pending_keys);
         Some(WindowContext::new(view, window_id, &mut self.pending))
     }
 
@@ -393,8 +323,12 @@ pub fn insert_buffer<C: ExecutionContext + ?Sized>(
     let buffer_handle = ctx.buffers().insert(buffer);
     let buffer_id = buffer_handle.id();
     ctx.dispatch().dispatch_event::<OpenedBuffer>(buffer_id);
-    if set_active && let Some(mut window) = ctx.current_window() {
-        window.set_active_buffer(buffer_handle.clone());
+    if set_active {
+        match ctx.current_window() {
+            Some(mut window) => window.set_active_buffer(buffer_handle.clone()),
+            // Opened, but nowhere to show it: this handler ran for no window.
+            None => tracing::debug!(buffer_id, "buffer not made active: no window"),
+        }
     }
     Ok(buffer_handle)
 }

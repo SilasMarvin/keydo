@@ -18,7 +18,7 @@ use keydo_core::buffer::events::EditedBuffer;
 use keydo_core::buffer::events::OpenedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::context::ExecutionContextFactory;
-use keydo_core::context::KeydoContextInner;
+use keydo_core::context::ExecutionContextInner;
 use keydo_core::context::RuntimeEnv;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::dispatch::DispatchMessage;
@@ -297,9 +297,7 @@ pub struct ServerRunner {
     dispatch_sink: Arc<dyn DispatchSink>,
     splash_factory: Option<crate::SplashFactory>,
     workspace_cache: WorkspaceCache,
-    /// Windows a handler wrote into that are not the one it ran in. The run loop drains this
-    /// into the repaint set, so a write from elsewhere is drawn without every caller having to
-    /// report which windows it touched.
+    /// Windows a handler wrote into, drained into the repaint set each pass round the loop.
     written_to: HashSet<WindowId>,
 }
 
@@ -367,6 +365,9 @@ impl ServerRunner {
                             .await
                         {
                             Ok(window_id) => {
+                                // Its first frame. Nothing else marks a window that has only
+                                // just opened, and a client blocks until one arrives.
+                                render_windows.insert(window_id);
                                 for request in starting_action_requests {
                                     batch.push_back(ServerMsg::DispatchAction {
                                         window_id,
@@ -478,7 +479,15 @@ impl ServerRunner {
                 }
             }
 
-            render_windows.extend(self.written_to.drain());
+            // Settled as well as repainted: a window written into from another window's
+            // handler has had no settle pass of its own, and would be drawn unreconciled.
+            let written_to: Vec<WindowId> = self.written_to.drain().collect();
+            for window_id in written_to {
+                if self.windows.contains_key(&window_id) {
+                    self.settle_widgets(window_id);
+                    render_windows.insert(window_id);
+                }
+            }
 
             for window_id in render_windows {
                 if let Err(err) = self.push_render(window_id).await {
@@ -556,7 +565,6 @@ impl ServerRunner {
         if let Err(err) = self.handle_global_event(&Event::new::<WindowOpened>(window_id)) {
             tracing::error!("Window opened handlers failed for window {window_id}: {err:#}");
         }
-        self.settle_widgets(window_id);
 
         Ok(window_id)
     }
@@ -660,7 +668,7 @@ impl ServerRunner {
             window_state.window.height = height;
             self.process_event(
                 window_id,
-                &Event::new::<TerminalEvent>(TerminalInputEvent { window_id, event: term_event }),
+                &Event::new::<TerminalEvent>(TerminalInputEvent { window_id, input: term_event }),
                 &dispatch,
             )?;
             return Ok(());
@@ -674,7 +682,7 @@ impl ServerRunner {
         let Some(chord) = chord else {
             self.process_event(
                 window_id,
-                &Event::new::<TerminalEvent>(TerminalInputEvent { window_id, event: term_event }),
+                &Event::new::<TerminalEvent>(TerminalInputEvent { window_id, input: term_event }),
                 &dispatch,
             )?;
             return Ok(());
@@ -699,7 +707,7 @@ impl ServerRunner {
             let result = match outcome {
                 KeyOutcome::Replay(event) => self.process_event(
                     window_id,
-                    &Event::new::<TerminalEvent>(TerminalInputEvent { window_id, event }),
+                    &Event::new::<TerminalEvent>(TerminalInputEvent { window_id, input: event }),
                     &dispatch,
                 ),
                 KeyOutcome::Invoke { invocation, pending_keys } => {
@@ -739,9 +747,7 @@ impl ServerRunner {
                         handler(ctx).context(InlineKeybindingSnafu)
                     });
                 drop(factory);
-                if result.is_ok() {
-                    self.apply_queued_ops(ops).ok();
-                }
+                self.apply_queued_ops(ops).ok();
                 result
             }
         }
@@ -879,9 +885,7 @@ impl ServerRunner {
     /// Runs `invocation` against a window the caller has taken out of the map, pushing what
     /// its handlers queued onto `queued`.
     ///
-    /// `queued` is an out-parameter rather than a return value because a handler that fails
-    /// part-way has still queued the writes it made before failing, and those stand — it
-    /// mutated its widget through `&mut` on the way and that cannot be rolled back.
+    /// Fills `queued` on the error path too: what a failing handler wrote before failing stands.
     fn run_invocation(
         &mut self,
         window_state: &mut WindowState,
@@ -1000,9 +1004,8 @@ impl ServerRunner {
                     .fail();
                 };
 
-                let outcome = result.context(WidgetActionSnafu { action: invocation.action })?;
-
                 queued.extend(ops);
+                let outcome = result.context(WidgetActionSnafu { action: invocation.action })?;
 
                 Self::apply_action_outcome(window_state, outcome);
 
@@ -1092,7 +1095,14 @@ impl ServerRunner {
 
         let bus = self.global_bus();
         let workspace = self.workspace_cache.snapshot_for_window(None, &self.env.buffers);
-        let mut ctx = KeydoContextInner::new(&self.env, &bus, &workspace, &self.windows);
+        let pending_keys = PendingKeysSnapshot::default();
+        let mut ctx = ExecutionContextInner::windowless(
+            &self.env,
+            &bus,
+            &workspace,
+            &pending_keys,
+            &self.windows,
+        );
         let mut failure = None;
         for plugin in self.plugins.plugins_mut().iter_mut() {
             if let Err(err) = plugin.handle_event(event.event_type, &*event.payload, &mut ctx) {
@@ -1143,12 +1153,11 @@ impl ServerRunner {
             self.settle_widgets(window_id);
         }
 
-        if let Some(failure) = failure { Err(failure) } else { Ok(()) }
+        failure.map_or(Ok(()), Err)
     }
 
-    /// Applies what a handler queued, each window's writes through that window's own
-    /// dispatch. A window that closed while the handler ran takes its writes with it, and a
-    /// window written into from elsewhere is marked for repaint.
+    /// Applies what a handler queued, grouped by the window each write is for. A window that
+    /// closed while the handler ran takes its writes with it.
     ///
     /// Reports the first failure but applies every window's writes regardless: one window
     /// refusing an op is not a reason to drop another's.
@@ -1159,13 +1168,19 @@ impl ServerRunner {
         if ops.is_empty() {
             return Ok(());
         }
-        let mut by_window: AHashMap<WindowId, Vec<WindowOp>> = AHashMap::new();
+        // Grouped in the order the windows were first written to, so a handler that wrote
+        // into two of them gets them applied, and their events dispatched, in that order. A
+        // handler writes into a window or two, so the scan is shorter than hashing.
+        let mut by_window: Vec<(WindowId, Vec<WindowOp>)> = Vec::new();
         for (window_id, op) in ops {
-            by_window.entry(window_id).or_default().push(op);
+            match by_window.iter_mut().find(|(id, _)| *id == window_id) {
+                Some((_, queued)) => queued.push(op),
+                None => by_window.push((window_id, vec![op])),
+            }
         }
+        let dispatch = self.global_bus();
         let mut failure = None;
         for (window_id, ops) in by_window {
-            let dispatch = self.global_bus();
             let Some(window_state) = self.windows.get_mut(&window_id) else {
                 tracing::debug!(window_id, "queued writes dropped: window gone");
                 continue;
@@ -1184,10 +1199,7 @@ impl ServerRunner {
             }
             self.written_to.insert(window_id);
         }
-        match failure {
-            Some(err) => Err(err),
-            None => Ok(()),
-        }
+        failure.map_or(Ok(()), Err)
     }
 
     fn global_bus(&self) -> DispatchBus {

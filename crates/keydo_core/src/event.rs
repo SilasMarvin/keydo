@@ -76,7 +76,7 @@ mod tests {
     fn input_is_addressed_to_the_window_it_happened_in() {
         let event = Event::new::<TerminalEvent>(TerminalInputEvent {
             window_id: 3,
-            event: crossterm::event::Event::FocusGained,
+            input: crossterm::event::Event::FocusGained,
         });
 
         assert_eq!(event.addressed_to, Some(3));

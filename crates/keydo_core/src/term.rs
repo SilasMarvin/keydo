@@ -8,7 +8,7 @@ pub struct TerminalEvent;
 #[derive(Debug, Clone)]
 pub struct TerminalInputEvent {
     pub window_id: WindowId,
-    pub event: crossterm::event::Event,
+    pub input: crossterm::event::Event,
 }
 
 impl KeydoEvent for TerminalEvent {

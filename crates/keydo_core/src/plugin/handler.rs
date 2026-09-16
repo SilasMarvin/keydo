@@ -16,83 +16,76 @@ pub struct Stateful;
 pub struct StatelessWithContext;
 pub struct StatefulWithContext;
 
-/// Defines a handler trait normalizing closures of four shapes into one `call` signature.
-///
-/// A macro, not a generic: `&mut dyn Trait` is invariant, so a context parameter pins `'static`.
-macro_rules! event_handler_ladder {
-    ($handler:ident, $ctx:path) => {
-        pub trait $handler<P, E: KeydoEvent, M>: Send + Sync {
-            fn call(
-                &self,
-                plugin: &mut P,
-                payload: &E::Payload,
-                ctx: &mut dyn $ctx,
-            ) -> PluginResult;
-        }
-
-        impl<P, E, F> $handler<P, E, Stateless> for F
-        where
-            E: KeydoEvent,
-            F: Fn(&E::Payload) -> PluginResult + Send + Sync,
-        {
-            fn call(
-                &self,
-                _plugin: &mut P,
-                payload: &E::Payload,
-                _ctx: &mut dyn $ctx,
-            ) -> PluginResult {
-                (self)(payload)
-            }
-        }
-
-        impl<P, E, F> $handler<P, E, Stateful> for F
-        where
-            E: KeydoEvent,
-            F: Fn(&mut P, &E::Payload) -> PluginResult + Send + Sync,
-        {
-            fn call(
-                &self,
-                plugin: &mut P,
-                payload: &E::Payload,
-                _ctx: &mut dyn $ctx,
-            ) -> PluginResult {
-                (self)(plugin, payload)
-            }
-        }
-
-        impl<P, E, F> $handler<P, E, StatelessWithContext> for F
-        where
-            E: KeydoEvent,
-            F: Fn(&E::Payload, &mut dyn $ctx) -> PluginResult + Send + Sync,
-        {
-            fn call(
-                &self,
-                _plugin: &mut P,
-                payload: &E::Payload,
-                ctx: &mut dyn $ctx,
-            ) -> PluginResult {
-                (self)(payload, ctx)
-            }
-        }
-
-        impl<P, E, F> $handler<P, E, StatefulWithContext> for F
-        where
-            E: KeydoEvent,
-            F: Fn(&mut P, &E::Payload, &mut dyn $ctx) -> PluginResult + Send + Sync,
-        {
-            fn call(
-                &self,
-                plugin: &mut P,
-                payload: &E::Payload,
-                ctx: &mut dyn $ctx,
-            ) -> PluginResult {
-                (self)(plugin, payload, ctx)
-            }
-        }
-    };
+/// Normalizes closures of four shapes into one `call` signature, so a handler can take the
+/// plugin, the context, both or neither.
+pub trait EventHandler<P, E: KeydoEvent, M>: Send + Sync {
+    fn call(
+        &self,
+        plugin: &mut P,
+        payload: &E::Payload,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginResult;
 }
 
-event_handler_ladder!(EventHandler, ExecutionContext);
+impl<P, E, F> EventHandler<P, E, Stateless> for F
+where
+    E: KeydoEvent,
+    F: Fn(&E::Payload) -> PluginResult + Send + Sync,
+{
+    fn call(
+        &self,
+        _plugin: &mut P,
+        payload: &E::Payload,
+        _ctx: &mut dyn ExecutionContext,
+    ) -> PluginResult {
+        (self)(payload)
+    }
+}
+
+impl<P, E, F> EventHandler<P, E, Stateful> for F
+where
+    E: KeydoEvent,
+    F: Fn(&mut P, &E::Payload) -> PluginResult + Send + Sync,
+{
+    fn call(
+        &self,
+        plugin: &mut P,
+        payload: &E::Payload,
+        _ctx: &mut dyn ExecutionContext,
+    ) -> PluginResult {
+        (self)(plugin, payload)
+    }
+}
+
+impl<P, E, F> EventHandler<P, E, StatelessWithContext> for F
+where
+    E: KeydoEvent,
+    F: Fn(&E::Payload, &mut dyn ExecutionContext) -> PluginResult + Send + Sync,
+{
+    fn call(
+        &self,
+        _plugin: &mut P,
+        payload: &E::Payload,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginResult {
+        (self)(payload, ctx)
+    }
+}
+
+impl<P, E, F> EventHandler<P, E, StatefulWithContext> for F
+where
+    E: KeydoEvent,
+    F: Fn(&mut P, &E::Payload, &mut dyn ExecutionContext) -> PluginResult + Send + Sync,
+{
+    fn call(
+        &self,
+        plugin: &mut P,
+        payload: &E::Payload,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginResult {
+        (self)(plugin, payload, ctx)
+    }
+}
 
 // --- Action handlers ---
 

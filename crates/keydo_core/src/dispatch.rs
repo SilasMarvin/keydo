@@ -13,17 +13,12 @@ use crate::window::WindowId;
 /// on one window, which the sender names.
 #[derive(Debug)]
 pub enum DispatchMessage {
+    /// To whichever windows it says it is for.
     Event(Event),
     /// Runs in that window, and dropped once it has closed.
-    Action {
-        window_id: WindowId,
-        invocation: ActionInvocation,
-    },
+    Action { window_id: WindowId, invocation: ActionInvocation },
     /// Acts on that window, and dropped once it has closed.
-    ServerAction {
-        window_id: WindowId,
-        action: ServerAction,
-    },
+    ServerAction { window_id: WindowId, action: ServerAction },
     /// Paint every window again. Addressed to nobody: no handler runs.
     Redraw,
 }

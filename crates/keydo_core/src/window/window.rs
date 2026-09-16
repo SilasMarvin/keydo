@@ -173,8 +173,6 @@ impl KeydoEvent for WindowOpened {
     type Payload = WindowId;
 }
 
-/// A window is gone. Deliberately not [`PerWindow`](crate::event::PerWindow): there is no window
-/// left to deliver it to, and its whole job is to let listeners drop the state they kept for it.
 pub struct WindowClosed;
 
 impl KeydoEvent for WindowClosed {
@@ -424,9 +422,7 @@ impl Window {
         self.dispatch_input(event, &factory, workspace_snapshot, &mut all_ops);
         let dispatched = self.dispatch_listeners(event, &factory, workspace_snapshot, &mut all_ops);
 
-        // Returned rather than applied, like every other handler's writes: the runtime owns
-        // the windows and some of these may be for a different one. Returned even when a
-        // listener failed -- what it queued before failing still stands.
+        // Some of these are for other windows, and a failing listener's writes still stand.
         (dispatched, all_ops)
     }
 
@@ -444,11 +440,8 @@ impl Window {
         else {
             return;
         };
-        // The runtime routes input by the window the event names, so anything arriving here is
-        // for this window. Said out loud because turning a keystroke into real input is the one
-        // thing that must not happen in the wrong one.
         debug_assert_eq!(input_event.window_id, self.id, "input routed to the wrong window");
-        let term_event = &input_event.event;
+        let term_event = &input_event.input;
         let Some(input) = map_terminal_input(term_event) else { return };
         let Some(target) = self.input_target(&input) else { return };
 
@@ -1240,7 +1233,7 @@ mod tests {
     use crate::config::ThemeConfig;
     use crate::context::ExecutionContext;
     use crate::context::ExecutionContextFactory;
-    use crate::context::KeydoContextInner;
+    use crate::context::ExecutionContextInner;
     use crate::context::WindowLookup;
     use crate::dispatch::DispatchBus;
     use crate::dispatch::DispatchMessage;
@@ -1355,6 +1348,7 @@ mod tests {
         env: &RuntimeEnv,
         dispatch: &DispatchBus,
     ) {
+        assert!(ops.iter().all(|(id, _)| *id == window.id), "every op is for this window");
         let own = ops.into_iter().map(|(_, op)| op).collect();
         window.apply_window_ops(own, &env.buffers, &env.config, dispatch).expect("ops applied");
     }
@@ -1867,7 +1861,7 @@ mod tests {
     fn key_event(window_id: WindowId) -> Event {
         Event::new::<TerminalEvent>(crate::term::TerminalInputEvent {
             window_id,
-            event: crossterm::event::Event::Key(KeyEvent::new(
+            input: crossterm::event::Event::Key(KeyEvent::new(
                 KeyCode::Char('a'),
                 KeyModifiers::NONE,
             )),
@@ -1961,7 +1955,9 @@ mod tests {
 
         let ops = {
             let lookup = Lookup(vec![&window]);
-            let mut ctx = KeydoContextInner::new(env, &bus, &workspace, &lookup);
+            let no_keys = crate::keymap::PendingKeysSnapshot::default();
+            let mut ctx =
+                ExecutionContextInner::windowless(env, &bus, &workspace, &no_keys, &lookup);
             let mut target = ctx.window(window_id).expect("the window is open");
             target.add_docked_render_only(Counter::default(), DockPosition::Bottom, 1, 1);
             ctx.into_ops()
@@ -1985,7 +1981,8 @@ mod tests {
 
         // The lookup is what the runtime still holds; this window is not in it.
         let lookup = Lookup(Vec::new());
-        let mut ctx = KeydoContextInner::new(env, &bus, &workspace, &lookup);
+        let no_keys = crate::keymap::PendingKeysSnapshot::default();
+        let mut ctx = ExecutionContextInner::windowless(env, &bus, &workspace, &no_keys, &lookup);
 
         assert!(ctx.window(window.id).is_none(), "nothing to write into");
         assert!(ctx.into_ops().is_empty(), "and nothing queued");
@@ -2002,7 +1999,9 @@ mod tests {
         let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
 
         let lookup = Lookup(vec![&first, &second]);
-        let mut ctx = KeydoContextInner::new(env, &bus, &workspace, &lookup);
+
+        let no_keys = crate::keymap::PendingKeysSnapshot::default();
+        let mut ctx = ExecutionContextInner::windowless(env, &bus, &workspace, &no_keys, &lookup);
         ctx.window(first.id).expect("open").add_docked_render_only(
             Counter::default(),
             DockPosition::Bottom,
@@ -2040,15 +2039,21 @@ mod tests {
         let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
 
         let lookup = Lookup(Vec::new());
+
         let factory = ExecutionContextFactory::new(
             env,
             &dispatch,
             crate::keymap::PendingKeysSnapshot::default(),
             &lookup,
         );
-        let (found, _ops) =
-            factory.with_window(&window, &workspace, |ctx| ctx.window(window_id).is_some());
+        let (answered, _ops) = factory.with_window(&window, &workspace, |ctx| {
+            ctx.window(window_id).map(|window| window.focused_widget().id.widget_id())
+        });
 
-        assert!(found, "its own window, even though the lookup does not hold it");
+        assert_eq!(
+            answered,
+            Some(window.focused_widget().id.widget_id()),
+            "its own window, even though the lookup does not hold it"
+        );
     }
 }
