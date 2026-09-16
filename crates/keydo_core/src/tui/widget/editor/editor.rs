@@ -366,10 +366,12 @@ impl Focusable for Editor {
     fn handle_input(
         &mut self,
         input: &TerminalInput,
+        current: &CurrentWidgetContext,
         ctx: &mut dyn ExecutionContext,
     ) -> InputResult {
-        // An editor is only ever driven by input inside a window.
-        let Some(mode) = ctx.current_window().map(|window| window.focused_widget().mode) else {
+        // This editor's own mode, not the window's focused one: a key can reach here from an
+        // overlay above that declined it, and the overlay's mode is not what this is doing.
+        let Some(mode) = current.widget.get_mode() else {
             return InputResult::NotHandled;
         };
         let outcome = {

@@ -21,20 +21,16 @@ use serde_json::Value;
 use crate::apply::TextEdit;
 use crate::wire::position::Range;
 
-/// The editor's mode while a completion list is open.
-///
-/// Its own mode, not a flag, because the keymap is chosen per mode: this is what lets Up,
-/// Down, Enter, Tab and Esc mean something here and nothing like it the rest of the time.
-/// Everything not bound in it falls through to the movement engine, so typing goes on typing.
-pub struct EditorCompleting;
+/// The list's own mode. It binds the few keys the list wants; the panel declines everything
+/// else, and it reaches the editor underneath, which never left insert.
+pub struct CompletionList;
 
 register_mode! {
-    EditorCompleting {
-        const ID: &'static str = "keydo_lsp.editor.completing";
+    CompletionList {
+        const ID: &'static str = "keydo_lsp.completion_list";
         const TITLE: &'static str = "Completing";
-        const DESCRIPTION: &'static str = "Typing, with a completion list open.";
-        const TYPES_TEXT: bool = true;
-        type Widget = Editor;
+        const DESCRIPTION: &'static str = "Choosing from a completion list.";
+        type Widget = panel::CompletionPanel;
     }
 }
 
@@ -259,8 +255,6 @@ use keydo_core::action::PluginTarget;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferEdit;
 use keydo_core::context::ExecutionContext;
-use keydo_core::mode::Mode;
-use keydo_core::mode::ModeId;
 use keydo_core::plugin::PluginResult;
 // The derive expands to `clap::` paths, so the crate has to be nameable here.
 use keydo_core::plugin::deps::clap;
@@ -342,12 +336,7 @@ keydo_core::register_action!(CancelCompletion, crate::LspPlugin::cancel_completi
 pub(crate) struct OpenList {
     items: Vec<Item>,
     selected: usize,
-    /// The editor the mode was set on. Held rather than looked up again: a prompt opening
-    /// over the list moves the focus, and the mode has to come off the widget it went on.
-    editor: keydo_core::window::FocusHandle<Editor>,
-    /// What the editor was doing before the list opened, to be put back when it closes.
-    /// Remembered rather than named, so this plugin need not know what another calls insert.
-    previous_mode: ModeId,
+    panel: keydo_core::window::FocusHandle<panel::CompletionPanel>,
 }
 
 impl LspPlugin {
@@ -467,32 +456,21 @@ impl LspPlugin {
         // A fresh answer is a fresh ranking — the server re-scored for what was just typed —
         // so the selection starts at the top rather than holding a row number that now points
         // at something else.
-        // The document's own editor, not whatever holds the focus: the mode belongs on the
-        // widget the typing goes to, and it has to come off the same one when the list closes.
-        let Some(active) =
-            ctx.window(window_id).and_then(|window| window.main_widget().typed::<Editor>())
-        else {
-            return Ok(());
+        let Some(mut window) = ctx.window(window_id) else { return Ok(()) };
+        let showing = items.clone();
+        // Mounted on the first answer and taken down when the list closes. It holds the
+        // focus while it is up, so it cannot stay mounted and empty.
+        let panel = match self.open_completion.get(&window_id) {
+            Some(open) => open.panel,
+            None => {
+                let panel =
+                    window.add_floating_focus::<CompletionList>(panel::CompletionPanel::new(), 246);
+                window.set_focus(panel)?;
+                panel
+            }
         };
-        let previous_mode = match self.open_completion.get(&window_id) {
-            Some(open) => open.previous_mode,
-            None => active.mode,
-        };
-        if let Some(handle) = self.completion_panels.get(&window_id).copied()
-            && let Some(mut window) = ctx.window(window_id)
-        {
-            let showing = items.clone();
-            window.with_render(handle, move |panel| panel.show(showing, 0));
-        }
-        self.open_completion.insert(
-            window_id,
-            OpenList { items, selected: 0, editor: active.handle, previous_mode },
-        );
-        if let Some(mut window) = ctx.window(window_id)
-            && let Err(err) = window.set_mode(active.handle, EditorCompleting::ID.into())
-        {
-            tracing::error!("could not enter the completing mode: {err}");
-        }
+        window.with_focus(panel, move |list| list.show(showing, 0));
+        self.open_completion.insert(window_id, OpenList { items, selected: 0, panel });
         Ok(())
     }
 
@@ -519,24 +497,12 @@ impl LspPlugin {
         typed_prefix(&text.slice(start..cursor).to_string())
     }
 
-    /// Closes this window's list and gives the editor back the keys it had.
+    /// Takes this window's list down. Removing it hands the focus back to whatever was
+    /// under it, which is the editor that was being typed into.
     fn close_completion(&mut self, window_id: WindowId, ctx: &mut dyn ExecutionContext) {
-        if let Some(handle) = self.completion_panels.get(&window_id).copied()
-            && let Some(mut window) = ctx.window(window_id)
-        {
-            window.with_render(handle, |panel| panel.close());
-        }
-        // Only if this window had one open. A window that never opened a list is not in the
-        // completing mode, and putting it "back" would be moving it somewhere it never was.
         let Some(open) = self.open_completion.remove(&window_id) else { return };
-        // On the editor the mode went on, whatever holds the focus now — and before anything
-        // else can fail, because this record is the only thing that knows where to put it
-        // back. An editor left in the completing mode answers no keys but the list's, and the
-        // list is gone.
-        if let Some(mut window) = ctx.window(window_id)
-            && let Err(err) = window.set_mode(open.editor, open.previous_mode)
-        {
-            tracing::error!("could not leave the completing mode: {err}");
+        if let Some(mut window) = ctx.window(window_id) {
+            window.remove_widget(open.panel.id().widget_id());
         }
     }
 
@@ -656,10 +622,9 @@ impl LspPlugin {
         }
         open.selected = (open.selected as isize + by).rem_euclid(len) as usize;
         let selected = open.selected;
-        if let Some(handle) = self.completion_panels.get(&window_id).copied()
-            && let Some(mut window) = ctx.window(window_id)
-        {
-            window.with_render(handle, move |panel| panel.select(selected));
+        let panel = open.panel;
+        if let Some(mut window) = ctx.window(window_id) {
+            window.with_focus(panel, move |list| list.select(selected));
         }
         Ok(PluginActionOutcome::Done)
     }
@@ -898,6 +863,7 @@ mod tests {
 
 /// The floating list the items are shown in.
 pub mod panel {
+    use keydo_core::context::ExecutionContext;
     use keydo_core::plugin::deps::ratatui::buffer::Buffer;
     use keydo_core::plugin::deps::ratatui::layout::Rect;
     use keydo_core::plugin::deps::ratatui::style::Style;
@@ -908,8 +874,11 @@ pub mod panel {
     use keydo_core::plugin::deps::ratatui::widgets::Borders;
     use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
     use keydo_core::plugin::deps::ratatui::widgets::Widget;
+    use keydo_core::term::InputResult;
+    use keydo_core::term::TerminalInput;
     use keydo_core::tui::widget::CurrentWidgetContext;
     use keydo_core::tui::widget::Floatable;
+    use keydo_core::tui::widget::Focusable;
     use keydo_core::tui::widget::Renderable;
     use keydo_core::tui::widget::ViewContext;
 
@@ -944,11 +913,6 @@ pub mod panel {
         /// row is picked out, not what is in it.
         pub(crate) fn select(&mut self, selected: usize) {
             self.selected = selected;
-        }
-
-        pub(crate) fn close(&mut self) {
-            self.items.clear();
-            self.selected = 0;
         }
 
         /// The rows on screen, and where the selection sits among them.
@@ -1015,6 +979,19 @@ pub mod panel {
 
         fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
             self
+        }
+    }
+
+    impl Focusable for CompletionPanel {
+        /// Declines every key. The ones the list wants are bound in its own mode and arrive
+        /// as actions; the rest belong to the editor underneath, which is still typing.
+        fn handle_input(
+            &mut self,
+            _input: &TerminalInput,
+            _current: &CurrentWidgetContext,
+            _ctx: &mut dyn ExecutionContext,
+        ) -> InputResult {
+            InputResult::NotHandled
         }
     }
 
@@ -1093,16 +1070,6 @@ pub mod panel {
             let (rows, cursor) = panel.window();
 
             assert_eq!(rows[cursor].label, "item1");
-        }
-
-        #[test]
-        fn closing_empties_it() {
-            let mut panel = CompletionPanel::new();
-            panel.show(items(3), 0);
-            panel.close();
-
-            assert_eq!(panel.window().0.len(), 0);
-            assert_eq!(panel.floating_area(full()).height, 0);
         }
     }
 }

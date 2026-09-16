@@ -59,7 +59,6 @@ use serde_json::json;
 use crate::code_action::CodeActionsResolved;
 use crate::code_action::ParkedActions;
 use crate::completion::CompletionResolved;
-use crate::completion::panel::CompletionPanel;
 use crate::diagnostic::Counts;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::DiagnosticsReported;
@@ -161,7 +160,6 @@ pub struct LspPlugin {
     /// are typed, which moves the highlight along and closes it at the end of a call.
     showing_signature: HashSet<WindowId>,
     /// The same, for completion.
-    completion_panels: HashMap<WindowId, RenderHandle<CompletionPanel>>,
     /// The open list and which row is chosen. Held here rather than in the widget: accepting
     /// one has to read it, and a reach into a widget cannot hand anything back.
     open_completion: HashMap<WindowId, completion::OpenList>,
@@ -629,7 +627,6 @@ impl LspPlugin {
         self.hover_panels.remove(window_id);
         self.signature_panels.remove(window_id);
         self.showing_signature.remove(window_id);
-        self.completion_panels.remove(window_id);
         self.open_completion.remove(window_id);
         Ok(())
     }
@@ -685,8 +682,6 @@ impl LspPlugin {
         self.signature_panels.insert(*window_id, signature);
         // Above both: a list being chosen from is the one thing on screen being interacted
         // with, and it should not be drawn under a note about the cursor.
-        let completion = window.add_floating_render_only(CompletionPanel::new(), 246);
-        self.completion_panels.insert(*window_id, completion);
         Ok(())
     }
 
@@ -767,27 +762,26 @@ impl Plugin for LspPlugin {
             .action::<references::CancelReferences>()
             .keys("Esc");
 
-        // The completion list's keys, scoped to the mode the editor is in while one is open.
-        // Everything not named here falls through to the movement engine, which is what keeps
-        // typing working with the list up.
+        // The list's own keys. It declines everything else, which then reaches the editor
+        // underneath -- still in insert -- so typing goes on typing with the list up.
         layer
-            .bind::<completion::EditorCompleting>()
+            .bind::<completion::CompletionList>()
             .action::<completion::AcceptCompletion>()
             .keys("Enter");
         layer
-            .bind::<completion::EditorCompleting>()
+            .bind::<completion::CompletionList>()
             .action::<completion::AcceptCompletion>()
             .keys("Tab");
         layer
-            .bind::<completion::EditorCompleting>()
+            .bind::<completion::CompletionList>()
             .action::<completion::NextCompletion>()
             .keys("Down");
         layer
-            .bind::<completion::EditorCompleting>()
+            .bind::<completion::CompletionList>()
             .action::<completion::PrevCompletion>()
             .keys("Up");
         layer
-            .bind::<completion::EditorCompleting>()
+            .bind::<completion::CompletionList>()
             .action::<completion::CancelCompletion>()
             .keys("Esc");
 

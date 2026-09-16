@@ -45,6 +45,7 @@ use crate::keymap::KeymapTrie;
 use crate::mode::ModeId;
 use crate::mode::mode_registry;
 use crate::server::ServerAction;
+use crate::term::InputResult;
 use crate::term::TerminalEvent;
 use crate::term::TerminalInput;
 use crate::term::TerminalInputEvent;
@@ -450,19 +451,36 @@ impl Window {
         let Some(input) = map_terminal_input(term_event) else { return };
         let Some(target) = self.input_target(&input) else { return };
 
-        let dispatched =
-            factory.with_focus_widget(self, target.widget_id(), workspace, |widget, ctx| {
-                let _ = widget.handle_input(&input, ctx);
-            });
-        match dispatched {
-            Some(((), ops)) => all_ops.extend(ops),
-            // `input_target` only ever names a focusable widget, so a miss here
-            // means the focus stack or a widget rect is stale.
-            None => tracing::error!(
-                widget_id = target.widget_id(),
-                "input target resolved to no focusable widget"
-            ),
+        // Down the focus stack until one of them takes it. An overlay that binds a few keys
+        // -- a completion list taking Up and Enter -- declines the rest, and they reach the
+        // widget it is covering, which is still in the mode it was in.
+        for focus_id in self.focus_from(target) {
+            let dispatched = factory.with_focus_widget(
+                self,
+                focus_id.widget_id(),
+                workspace,
+                |widget, current, ctx| widget.handle_input(&input, current, ctx),
+            );
+            match dispatched {
+                Some((InputResult::Handled, ops)) => {
+                    all_ops.extend(ops);
+                    return;
+                }
+                Some((InputResult::NotHandled, ops)) => all_ops.extend(ops),
+                // `input_target` and the focus stack only ever name focusable widgets, so a
+                // miss here means the stack or a widget rect is stale.
+                None => tracing::error!(
+                    widget_id = focus_id.widget_id(),
+                    "input target resolved to no focusable widget"
+                ),
+            }
         }
+    }
+
+    /// `target` and then everything under it in the focus stack, skipping any duplicate of
+    /// `target` further down.
+    fn focus_from(&self, target: FocusId) -> Vec<FocusId> {
+        std::iter::once(target).chain(self.focus_iter_rev().filter(|id| *id != target)).collect()
     }
 
     /// Listener phase: run every listener registered for `event`'s type, pushing
@@ -1213,12 +1231,13 @@ impl Window {
         self.widget_rects.insert(id, rect);
     }
 
+    /// Down the focus stack until one of them has a cursor, the same walk input takes: an
+    /// overlay with no cursor of its own leaves it where the text is.
     pub fn compute_cursor(&self, ctx: &ViewContext) -> Option<CursorRenderInfo> {
-        let focused_id = self.focus_current();
-        let rect = self.widget_rects.get(&focused_id.widget_id())?;
-
-        let cursor =
-            self.get_focus_entry(focused_id).and_then(|entry| entry.widget().cursor(*rect, ctx))?;
+        let cursor = self.focus_iter_rev().find_map(|focus_id| {
+            let rect = self.widget_rects.get(&focus_id.widget_id())?;
+            self.get_focus_entry(focus_id).and_then(|entry| entry.widget().cursor(*rect, ctx))
+        })?;
         Some(CursorRenderInfo {
             primary: PrimaryCursor {
                 position: (cursor.primary.x, cursor.primary.y),
@@ -1803,6 +1822,7 @@ mod tests {
         fn handle_input(
             &mut self,
             _input: &TerminalInput,
+            _current: &CurrentWidgetContext,
             ctx: &mut dyn ExecutionContext,
         ) -> InputResult {
             if let Some(mut window) = ctx.current_window() {
@@ -1821,6 +1841,95 @@ mod tests {
             const TITLE: &'static str = "Queueing";
             const DESCRIPTION: &'static str = "Mode for the op-queueing test widget.";
             type Widget = QueueingWidget;
+        }
+    }
+
+    /// A main widget that puts the cursor somewhere identifiable.
+    #[derive(Default)]
+    struct CursorWidget;
+
+    impl Renderable for CursorWidget {
+        fn render(
+            &mut self,
+            _area: Rect,
+            _buf: &mut Buffer,
+            _ctx: &ViewContext,
+            _current_widget_context: CurrentWidgetContext,
+        ) {
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    impl Focusable for CursorWidget {
+        fn cursor(
+            &self,
+            area: Rect,
+            _ctx: &ViewContext,
+        ) -> Option<crate::tui::widget::cursor::Cursor> {
+            Some(crate::tui::widget::cursor::Cursor::new(Position { x: area.x + 3, y: area.y + 4 }))
+        }
+    }
+
+    const CURSOR_MODE: &str = "test.window.cursor.mode";
+
+    struct CursorWidgetMode;
+    register_mode! {
+        CursorWidgetMode {
+            const ID: &'static str = CURSOR_MODE;
+            const TITLE: &'static str = "Cursor";
+            const DESCRIPTION: &'static str = "Mode for the cursor-bearing test widget.";
+            type Widget = CursorWidget;
+        }
+    }
+
+    /// An overlay that wants none of the keys it is given: it takes the default
+    /// `handle_input`, which declines.
+    #[derive(Default)]
+    struct DecliningWidget;
+
+    impl Renderable for DecliningWidget {
+        fn render(
+            &mut self,
+            _area: Rect,
+            _buf: &mut Buffer,
+            _ctx: &ViewContext,
+            _current_widget_context: CurrentWidgetContext,
+        ) {
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    impl Focusable for DecliningWidget {}
+
+    impl crate::tui::widget::Floatable for DecliningWidget {
+        fn floating_area(&self, full: Rect) -> Rect {
+            full
+        }
+    }
+
+    const DECLINING_MODE: &str = "test.window.declining.mode";
+
+    struct DecliningWidgetMode;
+    register_mode! {
+        DecliningWidgetMode {
+            const ID: &'static str = DECLINING_MODE;
+            const TITLE: &'static str = "Declining";
+            const DESCRIPTION: &'static str = "Mode for the key-declining test widget.";
+            type Widget = DecliningWidget;
         }
     }
 
@@ -1903,6 +2012,89 @@ mod tests {
             None,
             None,
         )
+    }
+
+    /// Mounts a declining overlay over the main widget and gives it the focus.
+    fn cover_with_declining_overlay(window: &mut Window) {
+        let focus_id = FocusId::new(rand::random());
+        window
+            .apply_window_ops(
+                vec![
+                    WindowOp::AddFloatingFocus {
+                        focus_id,
+                        widget: crate::tui::widget::FloatingFocusEntry::new(
+                            Box::new(DecliningWidget),
+                            DECLINING_MODE.into(),
+                        ),
+                        z_index: 10,
+                    },
+                    WindowOp::SetFocus { focus_id },
+                ],
+                &test_env().buffers,
+                &test_env().config,
+                &DispatchBus::new(Arc::new(NoopDispatchSink)),
+            )
+            .expect("overlay mounted");
+        assert_eq!(window.focused_widget().id, focus_id, "the overlay has the keys");
+    }
+
+    /// The reason an overlay can take focus at all: it declines what it does not want, and
+    /// that key reaches what it is covering, which is still in its own mode.
+    #[test]
+    fn a_key_an_overlay_declines_reaches_the_widget_under_it() {
+        let mut window = window_with_queueing_main();
+        cover_with_declining_overlay(&mut window);
+        let env = test_env();
+        let dispatch = DispatchBus::new(Arc::new(NoopDispatchSink));
+        let roots = ahash::AHashMap::default();
+        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
+
+        let (dispatched, ops) = window.dispatch_widget_event(
+            &key_event(window.id),
+            env,
+            &dispatch,
+            &workspace,
+            &NoWindows,
+        );
+
+        assert!(dispatched.is_ok(), "{dispatched:?}");
+        apply_own(&mut window, ops, env, &dispatch);
+        assert_eq!(
+            window.iter_render::<Counter>().count(),
+            1,
+            "the main widget ran, so the key got past the overlay"
+        );
+    }
+
+    /// An overlay with no cursor of its own leaves it where the text is being typed, rather
+    /// than taking the terminal cursor with the focus.
+    #[test]
+    fn the_cursor_comes_from_the_first_widget_under_the_focus_that_has_one() {
+        let mut window = Window::new(
+            100,
+            40,
+            FocusEntry::new(Box::new(CursorWidget), CURSOR_MODE.into()),
+            Arc::new(NoopDispatchSink),
+            None,
+            None,
+        );
+        let env = test_env();
+        let roots = ahash::AHashMap::default();
+        let view_env = ViewEnv { env, workspace: WorkspaceSnapshot::new(PathBuf::new(), &roots) };
+        let area = Rect { x: 0, y: 0, width: 100, height: 40 };
+
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        let before = window.render(&view_env, &mut buffer, area).expect("the main widget has one");
+
+        cover_with_declining_overlay(&mut window);
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        let after = window.render(&view_env, &mut buffer, area);
+
+        assert_eq!(
+            after.map(|info| info.primary.position),
+            Some(before.primary.position),
+            "the overlay has the focus but no cursor, so it stays on the text"
+        );
     }
 
     #[test]

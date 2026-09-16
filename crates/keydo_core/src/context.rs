@@ -18,6 +18,7 @@ use crate::position::pos_at_coords;
 use crate::runtime::GlobalRuntime;
 use crate::selection::Selection;
 use crate::server::ServerSnapshot;
+use crate::tui::widget::CurrentWidgetContext;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::WidgetId;
 use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
@@ -175,10 +176,11 @@ impl<'a> ExecutionContextFactory<'a> {
         window: &mut Window,
         widget_id: WidgetId,
         workspace: &WorkspaceSnapshot<'_>,
-        run: impl FnOnce(&mut dyn Focusable, &mut ExecutionContextInner<'_>) -> R,
+        run: impl FnOnce(&mut dyn Focusable, &CurrentWidgetContext, &mut ExecutionContextInner<'_>) -> R,
     ) -> Option<(R, Vec<(WindowId, WindowOp)>)> {
         let (result, ops) = self.with_widget(window, widget_id, workspace, |taken, ctx| {
-            taken.as_focus_mut().map(|widget| run(widget, ctx))
+            let current = taken.current_widget_context(widget_id);
+            taken.as_focus_mut().map(|widget| run(widget, &current, ctx))
         })?;
         // `ops` is empty on the render-only path: `run` never ran.
         Some((result?, ops))

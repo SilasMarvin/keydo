@@ -209,6 +209,7 @@ impl Focusable for InputLine {
     fn handle_input(
         &mut self,
         input: &TerminalInput,
+        _current: &CurrentWidgetContext,
         ctx: &mut dyn ExecutionContext,
     ) -> InputResult {
         if let Some(intent) = self.mapper.map(input)

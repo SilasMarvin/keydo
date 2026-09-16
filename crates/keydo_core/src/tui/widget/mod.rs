@@ -548,9 +548,17 @@ pub trait Focusable: Renderable {
         None
     }
 
+    /// Returning [`InputResult::NotHandled`] passes the key to the widget below this one
+    /// in the focus stack, so an overlay can take the few keys it wants and let the rest
+    /// reach what it is covering.
+    ///
+    /// `current` describes this widget, the same as it does in [`Renderable::render`] --
+    /// notably its own mode, which is not the window's focused mode when a widget above
+    /// it has the focus.
     fn handle_input(
         &mut self,
         _input: &TerminalInput,
+        _current: &CurrentWidgetContext,
         _ctx: &mut dyn ExecutionContext,
     ) -> InputResult {
         InputResult::NotHandled

@@ -963,7 +963,9 @@ impl ServerRunner {
                     &mut window_state.window,
                     target.id.widget_id(),
                     &workspace_snapshot,
-                    |widget, ctx| (handler)(widget, target.id.widget_id(), payload.as_ref(), ctx),
+                    |widget, _current, ctx| {
+                        (handler)(widget, target.id.widget_id(), payload.as_ref(), ctx)
+                    },
                 );
                 let Some((result, ops)) = dispatched else {
                     return MissingWidgetForActionSnafu {
@@ -1028,7 +1030,7 @@ impl ServerRunner {
             &mut window_state.window,
             target.id.widget_id(),
             &workspace_snapshot,
-            |widget, ctx| claim(widget, target.id.widget_id(), ctx, chord),
+            |widget, _current, ctx| claim(widget, target.id.widget_id(), ctx, chord),
         );
         let Some((flow, ops)) = dispatched else {
             tracing::warn!(

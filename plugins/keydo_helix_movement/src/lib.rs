@@ -14,7 +14,6 @@
 use keydo_core::input::TextInputMapper;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::keymap::LayerId;
-use keydo_core::mode;
 use keydo_core::mode::Mode;
 use keydo_core::mode::ModeId;
 use keydo_core::mode::register_mode;
@@ -57,7 +56,6 @@ register_mode! {
         const ID: &'static str = "keydo_helix_movement.editor.insert";
         const TITLE: &'static str = "Insert";
         const DESCRIPTION: &'static str = "Insert text at the cursor.";
-        const TYPES_TEXT: bool = true;
         type Widget = Editor;
     }
 }
@@ -99,10 +97,8 @@ impl EditorMovement for HelixMovement {
         ctx: &EditorInputContext<'_>,
     ) -> Option<MovementOutcome> {
         // Commands are dispatched through mode-scoped keymap bindings before input reaches
-        // this handler; only text input is left. Which modes those are is each mode's own
-        // declaration — a list open over insert is still a mode you type in — so this asks
-        // rather than naming them.
-        if !mode::types_text(ctx.mode()) {
+        // this handler; only insert-mode text input is left.
+        if ctx.mode() != EditorInsert::ID.into() {
             return None;
         }
 
@@ -114,7 +110,7 @@ impl EditorMovement for HelixMovement {
     }
 
     fn cursor_style(&self, mode: &ModeId) -> CursorStyle {
-        if mode::types_text(*mode) { CursorStyle::Bar } else { CursorStyle::Block }
+        if *mode == EditorInsert::ID.into() { CursorStyle::Bar } else { CursorStyle::Block }
     }
 
     /// In helix the block cursor *is* the selection: a bare cursor selects the

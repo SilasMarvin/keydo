@@ -153,9 +153,10 @@ impl Focusable for RenamePrompt {
     fn handle_input(
         &mut self,
         input: &TerminalInput,
+        _current: &CurrentWidgetContext,
         ctx: &mut dyn ExecutionContext,
     ) -> InputResult {
-        self.input.handle_input(input, ctx)
+        self.input.handle_input(input, _current, ctx)
     }
 }
 
