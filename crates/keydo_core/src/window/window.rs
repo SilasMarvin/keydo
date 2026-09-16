@@ -21,6 +21,9 @@ use snafu::Snafu;
 use snafu::ensure;
 use snafu::location;
 
+use super::pending_keys::KeyOutcome;
+use super::pending_keys::PendingKeys;
+use super::pending_keys::PendingKeysSnapshot;
 use crate::buffer;
 use crate::buffer::BufferId;
 use crate::buffer::events::FocusedBuffer;
@@ -36,6 +39,8 @@ use crate::event::Event;
 use crate::event::KeydoEvent;
 use crate::extensions::Extensible;
 use crate::extensions::Extensions;
+use crate::keymap::KeyChord;
+use crate::keymap::KeymapTrie;
 use crate::mode::ModeId;
 use crate::mode::mode_registry;
 use crate::server::ServerAction;
@@ -264,6 +269,9 @@ pub struct Window {
     /// Per-window plugin state, keyed by type (the natural scope for window-local
     /// data like the jumplist). See [`Extensions`].
     extensions: Extensions,
+    /// The keys typed here that have not resolved into a binding yet, and the ones
+    /// that fired the binding currently running. Read through [`Window::pending_keys`].
+    pending_keys: PendingKeys,
 }
 
 impl Extensible for Window {
@@ -304,6 +312,7 @@ impl Window {
             widget_rects: IndexMap::default(),
             dispatch_sink,
             extensions: Extensions::new(),
+            pending_keys: PendingKeys::default(),
         }
     }
 
@@ -344,6 +353,7 @@ impl Window {
             widget_rects: IndexMap::default(),
             dispatch_sink,
             extensions: Extensions::new(),
+            pending_keys: PendingKeys::default(),
         }
     }
 
@@ -411,12 +421,7 @@ impl Window {
         workspace_snapshot: &WorkspaceSnapshot<'_>,
         lookup: &dyn crate::context::WindowLookup,
     ) -> (Result<(), WindowEventDispatchError>, Vec<(WindowId, WindowOp)>) {
-        let factory = ExecutionContextFactory::new(
-            env,
-            dispatch,
-            crate::keymap::PendingKeysSnapshot::default(),
-            lookup,
-        );
+        let factory = ExecutionContextFactory::new(env, dispatch, lookup);
 
         let mut all_ops: Vec<(WindowId, WindowOp)> = Vec::new();
         self.dispatch_input(event, &factory, workspace_snapshot, &mut all_ops);
@@ -820,6 +825,30 @@ impl Window {
 
     pub fn focused_widget(&self) -> ActiveWidget {
         self.active_widget(self.focus_current())
+    }
+
+    /// The keys in effect in this window. See [`PendingKeys::snapshot`].
+    pub fn pending_keys(&self) -> PendingKeysSnapshot {
+        self.pending_keys.snapshot()
+    }
+
+    pub fn on_key(
+        &mut self,
+        chord: KeyChord,
+        event: crossterm::event::Event,
+        trie: &KeymapTrie,
+        mode: ModeId,
+        counts: bool,
+    ) -> Vec<KeyOutcome> {
+        self.pending_keys.on_key(chord, event, trie, mode, counts)
+    }
+
+    /// Returns what was in effect before, for the caller to put back.
+    pub fn set_keys_in_flight(
+        &mut self,
+        keys: Option<PendingKeysSnapshot>,
+    ) -> Option<PendingKeysSnapshot> {
+        self.pending_keys.set_in_flight(keys)
     }
 
     pub fn focus_stack_most_recent(&self) -> ActiveWidget {
@@ -1411,11 +1440,8 @@ mod tests {
 
     fn settle_once(window: &mut Window) {
         let roots = ahash::AHashMap::default();
-        let env = ViewEnv {
-            env: test_env(),
-            workspace: WorkspaceSnapshot::new(PathBuf::new(), &roots),
-            pending_keys: crate::keymap::PendingKeysSnapshot::default(),
-        };
+        let env =
+            ViewEnv { env: test_env(), workspace: WorkspaceSnapshot::new(PathBuf::new(), &roots) };
         window.settle_widgets(&env);
     }
 
@@ -1931,6 +1957,8 @@ mod tests {
         assert_eq!(window.iter_render::<Counter>().count(), 1, "but the queued op still applied");
     }
 
+    use std::num::NonZeroUsize;
+
     /// Stands in for the runtime's window map.
     struct Lookup<'a>(Vec<&'a Window>);
 
@@ -1944,6 +1972,38 @@ mod tests {
         ahash::AHashMap::default()
     }
 
+    /// The shape the bug had: a handler running for the window whose keys fired it,
+    /// asking about a different one. The context carried a single snapshot, so every
+    /// window it was asked about answered with the acting window's keys.
+    #[test]
+    fn every_window_answers_with_its_own_pending_keys() {
+        let mut typing = make_window();
+        let idle = make_window();
+        let idle_id = idle.id;
+        typing.set_keys_in_flight(Some(PendingKeysSnapshot {
+            keys: Vec::new(),
+            count: NonZeroUsize::new(3),
+        }));
+
+        let env = test_env();
+        let bus = DispatchBus::new(Arc::new(NoopDispatchSink));
+        let roots = workspace_roots();
+        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
+        // Held aside by the runner for the call, so it answers from its own borrow.
+        let lookup = Lookup(vec![&idle]);
+        let factory = ExecutionContextFactory::new(env, &bus, &lookup);
+
+        let ((own, other), _ops) = factory.with_window(&typing, &workspace, |ctx| {
+            (
+                ctx.current_window().expect("its own").pending_keys().count,
+                ctx.window(idle_id).expect("open").pending_keys().count,
+            )
+        });
+
+        assert_eq!(own, NonZeroUsize::new(3), "the window whose keys fired it");
+        assert_eq!(other, None, "and not every window it asks about");
+    }
+
     #[test]
     fn a_handler_with_no_window_of_its_own_writes_into_a_named_one() {
         let mut window = make_window();
@@ -1955,9 +2015,7 @@ mod tests {
 
         let ops = {
             let lookup = Lookup(vec![&window]);
-            let no_keys = crate::keymap::PendingKeysSnapshot::default();
-            let mut ctx =
-                ExecutionContextInner::windowless(env, &bus, &workspace, &no_keys, &lookup);
+            let mut ctx = ExecutionContextInner::windowless(env, &bus, &workspace, &lookup);
             let mut target = ctx.window(window_id).expect("the window is open");
             target.add_docked_render_only(Counter::default(), DockPosition::Bottom, 1, 1);
             ctx.into_ops()
@@ -1981,8 +2039,7 @@ mod tests {
 
         // The lookup is what the runtime still holds; this window is not in it.
         let lookup = Lookup(Vec::new());
-        let no_keys = crate::keymap::PendingKeysSnapshot::default();
-        let mut ctx = ExecutionContextInner::windowless(env, &bus, &workspace, &no_keys, &lookup);
+        let mut ctx = ExecutionContextInner::windowless(env, &bus, &workspace, &lookup);
 
         assert!(ctx.window(window.id).is_none(), "nothing to write into");
         assert!(ctx.into_ops().is_empty(), "and nothing queued");
@@ -2000,8 +2057,7 @@ mod tests {
 
         let lookup = Lookup(vec![&first, &second]);
 
-        let no_keys = crate::keymap::PendingKeysSnapshot::default();
-        let mut ctx = ExecutionContextInner::windowless(env, &bus, &workspace, &no_keys, &lookup);
+        let mut ctx = ExecutionContextInner::windowless(env, &bus, &workspace, &lookup);
         ctx.window(first.id).expect("open").add_docked_render_only(
             Counter::default(),
             DockPosition::Bottom,
@@ -2040,12 +2096,7 @@ mod tests {
 
         let lookup = Lookup(Vec::new());
 
-        let factory = ExecutionContextFactory::new(
-            env,
-            &dispatch,
-            crate::keymap::PendingKeysSnapshot::default(),
-            &lookup,
-        );
+        let factory = ExecutionContextFactory::new(env, &dispatch, &lookup);
         let (answered, _ops) = factory.with_window(&window, &workspace, |ctx| {
             ctx.window(window_id).map(|window| window.focused_widget().id.widget_id())
         });

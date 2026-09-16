@@ -3,10 +3,10 @@ use std::marker::PhantomData;
 
 use snafu::location;
 
+use super::pending_keys::PendingKeysSnapshot;
 use crate::buffer::BufferId;
 use crate::buffer::store::BufferHandle;
 use crate::event::KeydoEvent;
-use crate::keymap::PendingKeysSnapshot;
 use crate::mode::ModeId;
 use crate::selection::Selection;
 use crate::tui::widget::DockPosition;
@@ -52,17 +52,16 @@ fn boxed_reach<W: 'static>(f: impl FnOnce(&mut W) + Send + 'static) -> ReachFn {
     Box::new(move |any| apply_reach(any, f))
 }
 
-/// Read-only view over a window for a render or execution context. Pairs the
+/// Read-only view over a window for a render or execution context. Wraps the
 /// live `&Window` — with the in-flight widget detached, so the widget-scan
-/// methods never alias its `&mut` — with the frame's pending-key snapshot.
+/// methods never alias its `&mut`.
 pub struct WindowView<'a> {
     window: &'a Window,
-    pending_keys: &'a PendingKeysSnapshot,
 }
 
 impl<'a> WindowView<'a> {
-    pub fn new(window: &'a Window, pending_keys: &'a PendingKeysSnapshot) -> Self {
-        Self { window, pending_keys }
+    pub fn new(window: &'a Window) -> Self {
+        Self { window }
     }
 
     // ----- Live widget reads -----
@@ -118,10 +117,6 @@ impl<'a> WindowView<'a> {
 
     // ----- Scalars, read live off the window -----
 
-    pub fn id(&self) -> WindowId {
-        self.window.origin.window_id
-    }
-
     pub fn origin(&self) -> &OriginContext {
         &self.window.origin
     }
@@ -130,8 +125,8 @@ impl<'a> WindowView<'a> {
         self.window.active_buffer_id
     }
 
-    pub fn pending_keys(&self) -> &PendingKeysSnapshot {
-        self.pending_keys
+    pub fn pending_keys(&self) -> PendingKeysSnapshot {
+        self.window.pending_keys()
     }
 
     /// The window's `(width, height)` in cells.

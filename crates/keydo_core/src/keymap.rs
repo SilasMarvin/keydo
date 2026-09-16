@@ -1,6 +1,5 @@
 use std::any::TypeId;
 use std::cmp::Ordering;
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use ahash::AHashMap;
@@ -416,38 +415,6 @@ pub enum ParamsSource {
 impl ParamsSource {
     pub fn static_value<T: Send + Sync + 'static>(value: T) -> Self {
         Self::Static(Arc::new(value))
-    }
-}
-
-/// A snapshot of the pending-key machine at the moment it was taken — a
-/// plain copy, not a live view, so it can lag the machine by design. On a
-/// keybind's execution context the snapshot is from the instant the
-/// binding fired
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PendingKeysSnapshot {
-    /// The chord sequence that resolved (for a fired keybind: the keys
-    /// that matched it).
-    pub keys: Vec<KeyChord>,
-    /// The count prefix typed before the sequence (`3w`).
-    pub count: Option<NonZeroUsize>,
-}
-
-impl PendingKeysSnapshot {
-    pub fn is_empty(&self) -> bool {
-        self.keys.is_empty() && self.count.is_none()
-    }
-}
-
-/// vim's `showcmd` shape: the count then the chords, `3g`.
-impl std::fmt::Display for PendingKeysSnapshot {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some(count) = self.count {
-            write!(f, "{count}")?;
-        }
-        for key in &self.keys {
-            write!(f, "{key}")?;
-        }
-        Ok(())
     }
 }
 
@@ -869,17 +836,6 @@ mod tests {
             assert_eq!(chord.to_string(), token);
             assert_eq!(parse_key_chord(&chord.to_string()).unwrap(), chord);
         }
-    }
-
-    #[test]
-    fn pending_keys_snapshot_displays_count_then_keys() {
-        let snapshot = PendingKeysSnapshot {
-            keys: vec![parse_key_chord("g").unwrap()],
-            count: std::num::NonZeroUsize::new(3),
-        };
-        assert_eq!(snapshot.to_string(), "3g");
-        assert!(!snapshot.is_empty());
-        assert!(PendingKeysSnapshot::default().is_empty());
     }
 
     #[test]

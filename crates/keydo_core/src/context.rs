@@ -13,7 +13,6 @@ use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
 use crate::extensions::GlobalExtensions;
 use crate::keymap::KeymapRegistry;
-use crate::keymap::PendingKeysSnapshot;
 use crate::position::Position;
 use crate::position::pos_at_coords;
 use crate::runtime::GlobalRuntime;
@@ -86,9 +85,6 @@ pub struct ExecutionContextInner<'a> {
     env: &'a RuntimeEnv,
     dispatch: &'a DispatchBus,
     workspace_snapshot: &'a WorkspaceSnapshot<'a>,
-    /// The frame's pending-key snapshot — runtime input, not window state, so it
-    /// is carried alongside rather than read off `window`.
-    pending_keys: &'a PendingKeysSnapshot,
     /// The window this handler ran for, or `None` when it ran for no one window. Contexts
     /// built for a widget have that widget detached, so reads through this never alias its
     /// `&mut`.
@@ -106,18 +102,9 @@ impl<'a> ExecutionContextInner<'a> {
         env: &'a RuntimeEnv,
         dispatch: &'a DispatchBus,
         workspace_snapshot: &'a WorkspaceSnapshot<'a>,
-        pending_keys: &'a PendingKeysSnapshot,
         lookup: &'a dyn WindowLookup,
     ) -> Self {
-        Self {
-            env,
-            dispatch,
-            workspace_snapshot,
-            pending_keys,
-            window: None,
-            lookup,
-            pending: Vec::new(),
-        }
+        Self { env, dispatch, workspace_snapshot, window: None, lookup, pending: Vec::new() }
     }
 
     /// Consumes the context and returns its queued ops.
@@ -129,7 +116,6 @@ impl<'a> ExecutionContextInner<'a> {
 pub struct ExecutionContextFactory<'a> {
     env: &'a RuntimeEnv,
     dispatch: &'a DispatchBus,
-    pending_keys: PendingKeysSnapshot,
     lookup: &'a dyn WindowLookup,
 }
 
@@ -137,10 +123,9 @@ impl<'a> ExecutionContextFactory<'a> {
     pub fn new(
         env: &'a RuntimeEnv,
         dispatch: &'a DispatchBus,
-        pending_keys: PendingKeysSnapshot,
         lookup: &'a dyn WindowLookup,
     ) -> Self {
-        Self { env, dispatch, pending_keys, lookup }
+        Self { env, dispatch, lookup }
     }
 
     fn build<'w>(
@@ -155,7 +140,6 @@ impl<'a> ExecutionContextFactory<'a> {
             env: self.env,
             dispatch: self.dispatch,
             workspace_snapshot: workspace,
-            pending_keys: &self.pending_keys,
             window: Some(window),
             lookup: self.lookup,
             pending: Vec::new(),
@@ -221,7 +205,7 @@ impl ExecutionContext for ExecutionContextInner<'_> {
             Some(window) if window.id == window_id => Some(window),
             _ => self.lookup.window(window_id),
         };
-        let view = WindowView::new(window?, self.pending_keys);
+        let view = WindowView::new(window?);
         Some(WindowContext::new(view, window_id, &mut self.pending))
     }
 
