@@ -24,13 +24,13 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::LspPlugin;
-use crate::capabilities::Feature;
-use crate::position::Location;
-use crate::position::Range;
-use crate::position::approximate_column;
 use crate::references::ReferencesResolved;
 use crate::references::ResolvedReferences;
-use crate::uri;
+use crate::wire::capabilities::Feature;
+use crate::wire::position::Location;
+use crate::wire::position::Range;
+use crate::wire::position::approximate_column;
+use crate::wire::uri;
 
 /// Where a server says something is defined.
 #[derive(Debug, Clone, PartialEq, Eq)]

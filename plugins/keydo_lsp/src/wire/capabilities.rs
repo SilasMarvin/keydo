@@ -10,7 +10,7 @@ use keydo_core::event::KeydoEvent;
 use serde_json::Value;
 use serde_json::json;
 
-use crate::uri;
+use crate::wire::uri;
 
 /// Whether the server wants to be told about document changes.
 ///

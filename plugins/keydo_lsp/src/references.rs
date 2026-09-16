@@ -34,12 +34,12 @@ use keydo_picker::PickerWidget;
 use serde_json::json;
 
 use crate::LspPlugin;
-use crate::capabilities::Feature;
 use crate::goto;
 use crate::goto::ParkedLocations;
 use crate::goto::Target;
-use crate::picker;
-use crate::picker::Located;
+use crate::ui::picker;
+use crate::ui::picker::Located;
+use crate::wire::capabilities::Feature;
 
 /// A server answered a references request.
 pub(crate) struct ReferencesResolved;

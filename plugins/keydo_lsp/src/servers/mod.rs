@@ -1,5 +1,12 @@
-//! Starting language servers and holding the connections. One process per (workspace root,
-//! server name), owned by a task the editor side reaches over a channel.
+//! The servers: how one is defined, started, spoken to, and what it is doing.
+//!
+//! [`Servers`] holds the connections — one process per (workspace root, server name), each
+//! owned by a task the editor side reaches over a channel.
+
+pub mod config;
+pub mod progress;
+pub mod session;
+pub mod status;
 
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -13,18 +20,18 @@ use snafu::Snafu;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
-use crate::config::ServerConfig;
-use crate::jsonrpc::Message;
-use crate::session::Ended;
-use crate::session::SHUTDOWN_ID;
-use crate::session::Session;
-use crate::session::WIND_DOWN;
-use crate::status::ServerKey;
-use crate::status::ServerStatusChanged;
-use crate::status::SessionId;
-use crate::status::State;
-use crate::status::server_states;
-use crate::transport;
+use crate::servers::config::ServerConfig;
+use crate::servers::session::Ended;
+use crate::servers::session::SHUTDOWN_ID;
+use crate::servers::session::Session;
+use crate::servers::session::WIND_DOWN;
+use crate::servers::status::ServerKey;
+use crate::servers::status::ServerStatusChanged;
+use crate::servers::status::SessionId;
+use crate::servers::status::State;
+use crate::servers::status::server_states;
+use crate::wire::jsonrpc::Message;
+use crate::wire::transport;
 
 #[derive(Debug, Snafu)]
 pub enum StartError {

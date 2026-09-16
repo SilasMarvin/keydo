@@ -46,16 +46,16 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::LspPlugin;
-use crate::capabilities::Feature;
-use crate::picker;
-use crate::picker::Located;
-use crate::position::Location;
-use crate::position::Range;
-use crate::position::approximate_column;
-use crate::position::column_in;
-use crate::server::RequestFailed;
-use crate::status::ServerKey;
-use crate::uri;
+use crate::servers::RequestFailed;
+use crate::servers::status::ServerKey;
+use crate::ui::picker;
+use crate::ui::picker::Located;
+use crate::wire::capabilities::Feature;
+use crate::wire::position::Location;
+use crate::wire::position::Range;
+use crate::wire::position::approximate_column;
+use crate::wire::position::column_in;
+use crate::wire::uri;
 
 /// A server answered a document symbol request.
 pub(crate) struct DocumentSymbolsResolved;

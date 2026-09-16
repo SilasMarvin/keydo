@@ -10,7 +10,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::io::BufReader;
 use tokio::sync::mpsc;
 
-use crate::jsonrpc::Message;
+use crate::wire::jsonrpc::Message;
 
 /// The largest body this client will read.
 const MAX_CONTENT_LENGTH: usize = 128 * 1024 * 1024;
@@ -175,7 +175,7 @@ mod tests {
     use tokio::io::AsyncWriteExt;
 
     use super::*;
-    use crate::jsonrpc::RequestId;
+    use crate::wire::jsonrpc::RequestId;
 
     fn framed(body: &str) -> Vec<u8> {
         format!("Content-Length: {}\r\n\r\n{body}", body.len()).into_bytes()

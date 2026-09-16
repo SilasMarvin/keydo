@@ -1,7 +1,10 @@
 //! Diagnostics: the wire shapes, the mark namespace they live in, and the events that carry
 //! them from a server task to the main loop.
 //!
-//! Servers both push diagnostics and answer `textDocument/diagnostic`; both end in the marks.
+//! Servers both push diagnostics and answer `textDocument/diagnostic`; both end in the marks,
+//! which [`decoration`] is what draws.
+
+pub mod decoration;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -24,10 +27,10 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::LspPlugin;
-use crate::position;
-use crate::position::Range;
-use crate::server::RequestFailed;
-use crate::status::ServerKey;
+use crate::servers::RequestFailed;
+use crate::servers::status::ServerKey;
+use crate::wire::position;
+use crate::wire::position::Range;
 
 /// LSP `DiagnosticSeverity`. Ordered worst-first, so `min` picks how a line is reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -799,7 +802,7 @@ mod apply_tests {
     use ropey::Rope;
 
     use super::*;
-    use crate::position::Position;
+    use crate::wire::position::Position;
 
     /// A server key for a name, where the root is not what the test is about.
     fn named(name: &str) -> ServerKey {
@@ -1038,7 +1041,7 @@ mod report_tests {
 #[cfg(test)]
 mod tracker_tests {
     use super::*;
-    use crate::position::Position;
+    use crate::wire::position::Position;
 
     /// A server key for a name, where the root is not what the test is about.
     fn named(name: &str) -> ServerKey {

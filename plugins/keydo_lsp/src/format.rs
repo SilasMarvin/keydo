@@ -25,8 +25,8 @@ use crate::apply::ApplyEdits;
 use crate::apply::ApplyEditsArgs;
 use crate::apply::Origin;
 use crate::apply::TextEdit;
-use crate::capabilities::Feature;
-use crate::server::RequestFailed;
+use crate::servers::RequestFailed;
+use crate::wire::capabilities::Feature;
 
 /// A server answered a formatting request.
 pub(crate) struct FormattingResolved;
@@ -150,7 +150,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::position;
+    use crate::wire::position;
 
     fn edit(line: usize, from: usize, to: usize, text: &str) -> TextEdit {
         TextEdit {

@@ -23,7 +23,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::LspPlugin;
-use crate::capabilities::Feature;
+use crate::wire::capabilities::Feature;
 
 /// How many lines of a server's prose to keep.
 const MAX_LINES: usize = 12;

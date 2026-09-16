@@ -44,10 +44,10 @@ use serde_json::json;
 use crate::LspPlugin;
 use crate::apply::Origin;
 use crate::apply::ResolvedEdit;
-use crate::capabilities::Feature;
-use crate::position::Position;
-use crate::server::RequestFailed;
-use crate::workspace;
+use crate::servers::RequestFailed;
+use crate::wire::capabilities::Feature;
+use crate::wire::position::Position;
+use crate::wire::workspace;
 
 const WIDTH: u16 = 48;
 /// A border, the input line, and a border.

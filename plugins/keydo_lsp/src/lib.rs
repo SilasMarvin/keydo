@@ -4,29 +4,18 @@
 //! Every feature is an action that asks and a handler that takes the answer off an event.
 
 mod apply;
-mod capabilities;
 pub mod code_action;
-mod config;
-mod decoration;
 mod diagnostic;
 pub mod format;
 pub mod goto;
 pub mod hover;
-mod jsonrpc;
-mod loading;
-mod picker;
-mod position;
-mod progress;
 pub mod references;
 pub mod rename;
-mod server;
-mod session;
+mod servers;
 mod settle;
-mod status;
 pub mod symbol;
-mod transport;
-mod uri;
-mod workspace;
+mod ui;
+mod wire;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -67,36 +56,40 @@ use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
 use serde_json::Value;
 
-use crate::capabilities::Capabilities;
-use crate::capabilities::Feature;
-use crate::capabilities::LearnedCapabilities;
-use crate::capabilities::ServerCapabilities;
 use crate::code_action::CodeActionsResolved;
 use crate::code_action::ParkedActions;
-use crate::config::Config;
-use crate::config::ServerConfig;
-use crate::decoration::DiagnosticDecorationProvider;
-use crate::decoration::DiagnosticGutter;
 use crate::diagnostic::Counts;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::DiagnosticsReported;
 use crate::diagnostic::DiagnosticsStale;
+use crate::diagnostic::decoration::DiagnosticDecorationProvider;
+use crate::diagnostic::decoration::DiagnosticGutter;
 use crate::format::FormattingResolved;
 use crate::goto::DefinitionResolved;
 use crate::goto::ParkedLocations;
 use crate::hover::HoverResolved;
 use crate::hover::panel::HoverPanel;
-use crate::loading::LoadingWidget;
-use crate::picker::Parked;
 use crate::references::ReferencesResolved;
 use crate::rename::RenameRequested;
 use crate::rename::RenameResolved;
-use crate::server::Notice;
-use crate::server::RequestFailed;
-use crate::server::Servers;
-use crate::status::ServerKey;
-use crate::status::ServerStatusChanged;
+use crate::servers::Notice;
+use crate::servers::RequestFailed;
+use crate::servers::Servers;
+use crate::servers::config::Config;
+use crate::servers::config::ServerConfig;
+use crate::servers::status;
+use crate::servers::status::ServerKey;
+use crate::servers::status::ServerStatusChanged;
 use crate::symbol::DocumentSymbolsResolved;
+use crate::ui::loading;
+use crate::ui::loading::LoadingWidget;
+use crate::ui::picker::Parked;
+use crate::wire::capabilities::Capabilities;
+use crate::wire::capabilities::Feature;
+use crate::wire::capabilities::LearnedCapabilities;
+use crate::wire::capabilities::ServerCapabilities;
+use crate::wire::position;
+use crate::wire::uri;
 
 /// A buffer the servers have been told about.
 struct TrackedBuffer {
@@ -690,7 +683,7 @@ mod tests {
     use tokio::sync::mpsc::UnboundedReceiver;
 
     use super::*;
-    use crate::server::Outbound;
+    use crate::servers::Outbound;
 
     /// A bus that goes nowhere.
     struct Silent;

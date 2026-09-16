@@ -28,8 +28,8 @@ use keydo_core::tui::widget::Renderable;
 use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::editor::Editor;
 
-use crate::status::State;
-use crate::status::server_states;
+use crate::servers::status::State;
+use crate::servers::status::server_states;
 
 const WIDTH: u16 = 38;
 /// The floating area is the whole window, statusline included, so leave the bottom row alone.
@@ -291,7 +291,7 @@ impl Floatable for LoadingWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::status::Activity;
+    use crate::servers::status::Activity;
 
     fn full() -> Rect {
         Rect { x: 0, y: 0, width: 120, height: 40 }

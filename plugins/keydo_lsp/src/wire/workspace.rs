@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::apply::TextEdit;
-use crate::uri;
+use crate::wire::uri;
 
 /// One thing to do, in the order the server asked for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -288,9 +288,9 @@ mod tests {
                     path: PathBuf::from("/w/lib.rs"),
                     version: Some(1),
                     edits: vec![TextEdit {
-                        range: crate::position::Range {
-                            start: crate::position::Position { line: 0, character: 8 },
-                            end: crate::position::Position { line: 0, character: 12 },
+                        range: crate::wire::position::Range {
+                            start: crate::wire::position::Position { line: 0, character: 8 },
+                            end: crate::wire::position::Position { line: 0, character: 12 },
                         },
                         new_text: "clock".to_string(),
                     }],

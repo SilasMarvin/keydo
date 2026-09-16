@@ -13,33 +13,33 @@ use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
 
-use crate::capabilities;
-use crate::capabilities::Capabilities;
-use crate::capabilities::LearnedCapabilities;
-use crate::capabilities::ServerCapabilities;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::DiagnosticsStale;
 use crate::diagnostic::PublishDiagnosticsParams;
 use crate::diagnostic::PublishedDiagnostics;
 use crate::diagnostic::StaleDiagnostics;
-use crate::jsonrpc::Message;
-use crate::jsonrpc::RequestId;
-use crate::jsonrpc::ResponseError;
-use crate::progress::ProgressParams;
-use crate::progress::ProgressToken;
-use crate::progress::WorkDone;
-use crate::server::Notice;
-use crate::server::OnAnswer;
-use crate::server::Outbound;
-use crate::server::RequestFailed;
-use crate::status::Activity;
-use crate::status::ServerKey;
-use crate::status::ServerStatusChanged;
-use crate::status::SessionId;
-use crate::status::State;
-use crate::status::server_states;
-use crate::transport;
-use crate::uri;
+use crate::servers::Notice;
+use crate::servers::OnAnswer;
+use crate::servers::Outbound;
+use crate::servers::RequestFailed;
+use crate::servers::progress::ProgressParams;
+use crate::servers::progress::ProgressToken;
+use crate::servers::progress::WorkDone;
+use crate::servers::status::Activity;
+use crate::servers::status::ServerKey;
+use crate::servers::status::ServerStatusChanged;
+use crate::servers::status::SessionId;
+use crate::servers::status::State;
+use crate::servers::status::server_states;
+use crate::wire::capabilities;
+use crate::wire::capabilities::Capabilities;
+use crate::wire::capabilities::LearnedCapabilities;
+use crate::wire::capabilities::ServerCapabilities;
+use crate::wire::jsonrpc::Message;
+use crate::wire::jsonrpc::RequestId;
+use crate::wire::jsonrpc::ResponseError;
+use crate::wire::transport;
+use crate::wire::uri;
 
 /// Sleeps until `deadline`, or forever when there is none.
 async fn wait_until(deadline: Option<tokio::time::Instant>) {
@@ -579,7 +579,7 @@ mod tests {
     use keydo_core::event::Event;
 
     use super::*;
-    use crate::server::Answer;
+    use crate::servers::Answer;
 
     /// Collects dispatched events so a test can assert on what reached the main loop.
     #[derive(Default)]
@@ -922,7 +922,7 @@ mod tests {
             .to_session
             .send(Message::err(
                 RequestId::Number(INITIALIZE_ID),
-                crate::jsonrpc::ResponseError {
+                crate::wire::jsonrpc::ResponseError {
                     code: -32603,
                     message: "no workspace".into(),
                     data: None,
@@ -1292,7 +1292,7 @@ mod tests {
             .to_session
             .send(Message::Response {
                 id: RequestId::Number(9),
-                result: Err(crate::jsonrpc::ResponseError {
+                result: Err(crate::wire::jsonrpc::ResponseError {
                     code: -32601,
                     message: "no hover here".into(),
                     data: None,
@@ -1322,7 +1322,7 @@ mod tests {
             .to_session
             .send(Message::Response {
                 id: RequestId::Number(11),
-                result: Err(crate::jsonrpc::ResponseError {
+                result: Err(crate::wire::jsonrpc::ResponseError {
                     code: -32801,
                     message: "content modified".into(),
                     data: None,
@@ -1398,7 +1398,7 @@ mod tests {
             .to_session
             .send(Message::err(
                 RequestId::Number(INITIALIZE_ID),
-                crate::jsonrpc::ResponseError {
+                crate::wire::jsonrpc::ResponseError {
                     code: -32603,
                     message: "no workspace".into(),
                     data: None,

@@ -42,11 +42,11 @@ use serde_json::json;
 use crate::LspPlugin;
 use crate::apply::Origin;
 use crate::apply::ResolvedEdit;
-use crate::capabilities::Feature;
-use crate::picker;
-use crate::server::RequestFailed;
-use crate::status::ServerKey;
-use crate::workspace::WorkspaceEdit;
+use crate::servers::RequestFailed;
+use crate::servers::status::ServerKey;
+use crate::ui::picker;
+use crate::wire::capabilities::Feature;
+use crate::wire::workspace::WorkspaceEdit;
 
 /// `MethodNotFound`: what a server that does not resolve answers `codeAction/resolve` with.
 /// Not a failure.

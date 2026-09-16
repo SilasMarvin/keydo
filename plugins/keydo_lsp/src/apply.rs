@@ -1,4 +1,4 @@
-//! Putting a [`WorkspaceEdit`](crate::workspace::WorkspaceEdit) into the files it names.
+//! Putting a [`WorkspaceEdit`](crate::wire::workspace::WorkspaceEdit) into the files it names.
 //!
 //! Every edit is stated against the document as the server last saw it, and the whole set is
 //! refused if any does not fit. A file some buffer holds is edited through the editor showing
@@ -40,11 +40,11 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::LspPlugin;
-use crate::position;
-use crate::server::Notice;
-use crate::uri;
-use crate::workspace::Change;
-use crate::workspace::WorkspaceEdit;
+use crate::servers::Notice;
+use crate::wire::position;
+use crate::wire::uri;
+use crate::wire::workspace::Change;
+use crate::wire::workspace::WorkspaceEdit;
 
 /// One replacement, in the server's coordinates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -526,8 +526,8 @@ impl LspPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::position::Position;
-    use crate::position::Range;
+    use crate::wire::position::Position;
+    use crate::wire::position::Range;
 
     fn edit(line: usize, from: usize, to: usize, text: &str) -> TextEdit {
         TextEdit {
