@@ -684,7 +684,6 @@ impl Plugin for LspPlugin {
 mod tests {
     use keydo_core::buffer::core::Buffer;
     use keydo_core::buffer::core::FileLoad;
-    use keydo_core::dispatch::Audience;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
     use ropey::Rope;
@@ -697,7 +696,7 @@ mod tests {
     struct Silent;
 
     impl DispatchSink for Silent {
-        fn dispatch(&self, _audience: Audience, _message: DispatchMessage) {}
+        fn dispatch(&self, _message: DispatchMessage) {}
     }
 
     fn key(name: &str) -> ServerKey {
@@ -816,12 +815,7 @@ mod tests {
 
         let to = real.join("bar.rs");
         std::fs::rename(&canonical_from, &to).expect("the rename");
-        plugin.reopen_renamed(
-            &canonical_from,
-            &to,
-            &buffers,
-            &DispatchBus::new(Arc::new(Silent)),
-        );
+        plugin.reopen_renamed(&canonical_from, &to, &buffers, &DispatchBus::new(Arc::new(Silent)));
 
         let canonical_to = to.canonicalize().expect("it exists now");
         assert_eq!(
@@ -834,7 +828,11 @@ mod tests {
             matches!(&buffer.read().source, BufferSource::File { path, .. } if *path == canonical_to),
             "and so did the buffer, which is what stops it saving to the old name"
         );
-        assert_eq!(notices(&mut received).len(), 2, "closed under one name, opened under the other");
+        assert_eq!(
+            notices(&mut received).len(),
+            2,
+            "closed under one name, opened under the other"
+        );
     }
 
     /// Both ends have to be told: the server names the document by URI, the buffer by path.

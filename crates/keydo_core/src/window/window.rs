@@ -30,8 +30,6 @@ use crate::buffer::store::BufferStore;
 use crate::config::GlobalConfig;
 use crate::context::ExecutionContextFactory;
 use crate::context::RuntimeEnv;
-use crate::dispatch::Audience;
-use crate::dispatch::DispatchMessage;
 use crate::dispatch::DispatchSink;
 use crate::dispatch::WindowDispatch;
 use crate::event::Event;
@@ -40,6 +38,7 @@ use crate::extensions::Extensible;
 use crate::extensions::Extensions;
 use crate::mode::ModeId;
 use crate::mode::mode_registry;
+use crate::server::ServerAction;
 use crate::term::TerminalEvent;
 use crate::term::TerminalInput;
 use crate::tui::widget::DockPosition;
@@ -680,12 +679,8 @@ impl Window {
 
         // If we remove the main widget we close the window
         if widget_id == self.main_widget_id() {
-            self.dispatch_sink.dispatch(
-                Audience::Window(self.id),
-                DispatchMessage::ServerAction(crate::server::ServerAction::CloseWindow {
-                    id: self.id,
-                }),
-            );
+            WindowDispatch::new(self.id, self.dispatch_sink.clone())
+                .dispatch_server_action(ServerAction::CloseWindow { id: self.id });
             true
         } else {
             let removed = self.docked_widgets.shift_remove(&widget_id).is_some()
@@ -1348,7 +1343,7 @@ mod tests {
     struct NoopDispatchSink;
 
     impl DispatchSink for NoopDispatchSink {
-        fn dispatch(&self, _audience: Audience, _message: DispatchMessage) {}
+        fn dispatch(&self, _message: DispatchMessage) {}
     }
 
     fn make_window() -> Window {

@@ -20,11 +20,11 @@ use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::context::ExecutionContextFactory;
 use keydo_core::context::KeydoContextInner;
 use keydo_core::context::RuntimeEnv;
-use keydo_core::dispatch::Audience;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::dispatch::DispatchMessage;
 use keydo_core::dispatch::DispatchSink;
 use keydo_core::dispatch::WindowDispatch;
+use keydo_core::dispatch::WindowMessage;
 use keydo_core::event::Event;
 use keydo_core::keymap::BindingInvocation;
 use keydo_core::keymap::KeyChord;
@@ -240,7 +240,6 @@ pub enum ServerMsg {
     },
     // /// Internal dispatch message produced by the dispatch bus once inputs are resolved.
     Dispatch {
-        audience: Audience,
         message: DispatchMessage,
     },
 }
@@ -371,34 +370,33 @@ impl ServerRunner {
                             render_windows.insert(window_id);
                         }
                     }
-                    ServerMsg::Dispatch { message: DispatchMessage::Redraw, .. } => {
+                    ServerMsg::Dispatch { message: DispatchMessage::Redraw } => {
                         render_windows.extend(self.windows.keys().copied());
                     }
-                    ServerMsg::Dispatch { audience, message } => match audience {
-                        Audience::Window(window_id) => {
-                            let span =
-                                tracing::info_span!("server_dispatch", window_id = window_id);
-                            let _guard = span.enter();
-                            if let Err(err) = self.handle_dispatch(window_id, message).await {
-                                tracing::error!("Dispatch error for window {window_id}: {err}");
-                            } else if self.windows.contains_key(&window_id) {
-                                render_windows.insert(window_id);
-                            }
-                            self.flush_buffer_edits_globally();
-                            self.flush_closed_buffers_globally();
+                    ServerMsg::Dispatch { message: DispatchMessage::Global(event) } => {
+                        let span = tracing::info_span!("global_dispatch");
+                        let _guard = span.enter();
+                        if let Err(err) = self.handle_global_event(&event) {
+                            tracing::error!("Dispatch error: {err:#}");
                         }
-                        Audience::Global => {
-                            let span = tracing::info_span!("global_dispatch");
-                            let _guard = span.enter();
-                            if let Err(err) = self.handle_global_dispatch(message) {
-                                tracing::error!("Dispatch error: {err:#}");
-                            }
-                            // Any window could be showing what this was about.
-                            render_windows.extend(self.windows.keys().copied());
-                            self.flush_buffer_edits_globally();
-                            self.flush_closed_buffers_globally();
+                        // Any window could be showing what this was about.
+                        render_windows.extend(self.windows.keys().copied());
+                        self.flush_buffer_edits_globally();
+                        self.flush_closed_buffers_globally();
+                    }
+                    ServerMsg::Dispatch {
+                        message: DispatchMessage::Window { window_id, message },
+                    } => {
+                        let span = tracing::info_span!("server_dispatch", window_id = window_id);
+                        let _guard = span.enter();
+                        if let Err(err) = self.handle_dispatch(window_id, message).await {
+                            tracing::error!("Dispatch error for window {window_id}: {err}");
+                        } else if self.windows.contains_key(&window_id) {
+                            render_windows.insert(window_id);
                         }
-                    },
+                        self.flush_buffer_edits_globally();
+                        self.flush_closed_buffers_globally();
+                    }
                 }
             }
 
@@ -522,7 +520,7 @@ impl ServerRunner {
             );
         };
 
-        match self.handle_dispatch(window_id, DispatchMessage::Action(invocation)).await {
+        match self.handle_dispatch(window_id, WindowMessage::Action(invocation)).await {
             Ok(()) => ServerResponse::Ok(()),
             Err(err) => ServerResponse::Err(err.to_string()),
         }
@@ -536,15 +534,15 @@ impl ServerRunner {
     async fn handle_dispatch(
         &mut self,
         window_id: WindowId,
-        message: DispatchMessage,
+        message: WindowMessage,
     ) -> Result<(), RunnerError> {
         let dispatch = self.dispatch_bus(window_id);
         match message {
-            DispatchMessage::Event(event) => {
+            WindowMessage::Event(event) => {
                 tracing::info!("Dispatching event for window {window_id}: {}", event.event_name);
                 self.process_event(window_id, &event, &dispatch)?;
             }
-            DispatchMessage::Action(invocation) => {
+            WindowMessage::Action(invocation) => {
                 tracing::info!(
                     "Dispatching action for window {window_id}: {}",
                     invocation.action.as_str()
@@ -556,16 +554,11 @@ impl ServerRunner {
                     &dispatch,
                 )?;
             }
-            DispatchMessage::ServerAction(server_action) => {
+            WindowMessage::ServerAction(server_action) => {
                 tracing::info!(
                     "Dispatching server action for window {window_id}: {server_action:?}"
                 );
                 self.handle_server_action(window_id, server_action).await?;
-            }
-            DispatchMessage::Redraw => {
-                tracing::warn!(
-                    "Repaint reached dispatch for window {window_id}; the run loop answers these"
-                );
             }
         }
 
@@ -962,15 +955,11 @@ impl ServerRunner {
         Ok(())
     }
 
-    /// Delivers a message that named no window: plugin handlers run once, every window's
+    /// Delivers an event that named no window: plugin handlers run once, every window's
     /// widgets see it.
-    fn handle_global_dispatch(&mut self, message: DispatchMessage) -> Result<(), RunnerError> {
-        let DispatchMessage::Event(event) = message else {
-            tracing::error!("only events can be dispatched without a window");
-            return Ok(());
-        };
+    fn handle_global_event(&mut self, event: &Event) -> Result<(), RunnerError> {
         tracing::info!("Dispatching event: {}", event.event_name);
-        self.update_workspace_cache_for_event(&event);
+        self.update_workspace_cache_for_event(event);
 
         let bus = self.global_bus();
         let workspace = self.workspace_cache.snapshot_for_window(None, &self.env.buffers);
@@ -1004,7 +993,7 @@ impl ServerRunner {
                 .workspace_cache
                 .snapshot_for_window(window_state.window.active_buffer_id, &self.env.buffers);
             if let Err(err) =
-                window_state.window.dispatch_widget_event(&event, &self.env, &dispatch, &snapshot)
+                window_state.window.dispatch_widget_event(event, &self.env, &dispatch, &snapshot)
             {
                 tracing::error!("Widget event dispatch failed in window {window_id}: {err}");
             }
@@ -1185,9 +1174,9 @@ impl RunnerDispatchSink {
 }
 
 impl DispatchSink for RunnerDispatchSink {
-    fn dispatch(&self, audience: Audience, message: DispatchMessage) {
-        if self.tx.send(ServerMsg::Dispatch { audience, message }).is_err() {
-            tracing::error!("Failed to dispatch message for {audience:?}");
+    fn dispatch(&self, message: DispatchMessage) {
+        if self.tx.send(ServerMsg::Dispatch { message }).is_err() {
+            tracing::error!("Failed to dispatch message; the run loop is gone");
         }
     }
 }

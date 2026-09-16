@@ -41,7 +41,7 @@ pub trait KeydoContext {
     fn server(&self) -> &ServerSnapshot;
     fn workspace(&self) -> &WorkspaceSnapshot<'_>;
     fn globals(&self) -> &GlobalExtensions;
-    /// Gets events onto the main loop. Safe to keep: it names no window to go stale.
+    /// Gets events onto the main loop. Names no window, so a plugin can hold onto it.
     fn dispatch(&self) -> &DispatchBus;
     // TODO: Change to actions
     fn action_registry(&self) -> &ActionRegistry;

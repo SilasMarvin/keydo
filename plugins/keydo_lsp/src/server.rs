@@ -304,7 +304,6 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use keydo_core::dispatch::Audience;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
 
@@ -314,7 +313,7 @@ mod tests {
     struct Silent;
 
     impl DispatchSink for Silent {
-        fn dispatch(&self, _audience: Audience, _message: DispatchMessage) {}
+        fn dispatch(&self, _message: DispatchMessage) {}
     }
 
     fn bus() -> DispatchBus {

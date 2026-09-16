@@ -64,7 +64,6 @@ mod tests {
     use std::sync::Arc;
     use std::sync::Mutex;
 
-    use keydo_core::dispatch::Audience;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
     use keydo_core::event::Event;
@@ -77,8 +76,8 @@ mod tests {
     }
 
     impl DispatchSink for Collector {
-        fn dispatch(&self, _audience: Audience, message: DispatchMessage) {
-            if let DispatchMessage::Event(Event { payload, .. }) = message
+        fn dispatch(&self, message: DispatchMessage) {
+            if let DispatchMessage::Global(Event { payload, .. }) = message
                 && let Some(generation) = payload.downcast_ref::<u64>()
             {
                 self.settled.lock().expect("not poisoned").push(*generation);

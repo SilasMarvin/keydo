@@ -572,10 +572,10 @@ mod tests {
     use std::sync::Arc;
     use std::sync::Mutex;
 
-    use keydo_core::dispatch::Audience;
     use keydo_core::dispatch::DispatchBus;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
+    use keydo_core::dispatch::WindowMessage;
     use keydo_core::event::Event;
 
     use super::*;
@@ -588,10 +588,13 @@ mod tests {
     }
 
     impl DispatchSink for Collector {
-        fn dispatch(&self, _audience: Audience, message: DispatchMessage) {
-            if let DispatchMessage::Event(event) = message {
-                self.events.lock().expect("not poisoned").push(event);
-            }
+        fn dispatch(&self, message: DispatchMessage) {
+            let (DispatchMessage::Global(event)
+            | DispatchMessage::Window { message: WindowMessage::Event(event), .. }) = message
+            else {
+                return;
+            };
+            self.events.lock().expect("not poisoned").push(event);
         }
     }
 
