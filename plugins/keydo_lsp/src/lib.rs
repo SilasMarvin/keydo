@@ -595,8 +595,6 @@ pub fn diagnostic_counts(ctx: &ViewContext<'_>) -> Counts {
 }
 
 impl Plugin for LspPlugin {
-    type Requires = keydo_core::requires![];
-
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
         self.config = Config::load()?;
 

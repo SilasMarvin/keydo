@@ -73,30 +73,30 @@ fn build_editor() -> Result<Keydo, Error> {
     //////////////////////////////////////////////////////////
     // Editor + Plugins
     //////////////////////////////////////////////////////////
-    let builder = Keydo::builder(config, LoggingConfig::from_env());
-    let builder = builder.add_plugin(CoreActionsPlugin::new())?;
+    let mut builder = Keydo::builder(config, LoggingConfig::from_env());
+    builder.add_plugin(CoreActionsPlugin::new())?;
 
-    let builder = builder.add_plugin(HelixMovementPlugin)?;
+    builder.add_plugin(HelixMovementPlugin)?;
 
     // Helix-style buffer search. Installs its own default layer binding `/`, `?`
     // (open the search prompt) and `n`/`N` (next/prev match; extend in select
     // mode), so nothing is needed in the user keymap section below.
-    let builder = builder.add_plugin(BufferSearchPlugin)?;
+    builder.add_plugin(BufferSearchPlugin)?;
 
-    let builder = builder.add_plugin(GitPlugin::new())?;
-    let builder = builder.add_plugin(LspPlugin::new())?;
+    builder.add_plugin(GitPlugin::new())?;
+    builder.add_plugin(LspPlugin::new())?;
 
     let toast = NotificationToastPlugin::new(Duration::from_secs(3), 3);
-    let builder = builder.add_plugin(toast)?;
+    builder.add_plugin(toast)?;
 
     let file_search = FileSearchPlugin::new();
-    let builder = builder.add_plugin(file_search)?;
+    builder.add_plugin(file_search)?;
 
     let live_grep = LiveGrepPlugin::new();
-    let builder = builder.add_plugin(live_grep)?;
+    builder.add_plugin(live_grep)?;
 
     let command_palette = CommandPalettePlugin::new();
-    let builder = builder.add_plugin(command_palette)?;
+    builder.add_plugin(command_palette)?;
 
     let line_numbers = LineNumberPlugin::new(LineNumberConfig::Hybrid {
         relative: RelativeConfig {
@@ -111,14 +111,14 @@ fn build_editor() -> Result<Keydo, Error> {
         show_on_virtual: false,
         show_on_wrapped: false,
     });
-    let builder = builder.add_plugin(line_numbers)?;
+    builder.add_plugin(line_numbers)?;
 
     // Set a fun splash screen -- see it by running: `kdc` with no file to open
     //
     // TODO: Create a configure splash helper that:
     // 1. Builds the spash factory with the appropriate actions shown
     // 2. Sets the appropriate keybindings
-    let builder = builder.set_splash_factory(build_splash_factory);
+    builder.set_splash_factory(build_splash_factory);
 
     //////////////////////////////////////////////////////////
     // StatusLine
@@ -130,7 +130,7 @@ fn build_editor() -> Result<Keydo, Error> {
     // builder.add_plugin(sb)?;
 
     // Fancy version
-    let mut builder = builder.add_plugin(fancy_status_line())?;
+    builder.add_plugin(fancy_status_line())?;
 
     //////////////////////////////////////////////////////////
     // Keymaps

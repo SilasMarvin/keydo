@@ -630,8 +630,6 @@ register_widget_action_in!(CancelSearch, SearchMode, SearchPrompt::cancel);
 pub struct BufferSearchPlugin;
 
 impl Plugin for BufferSearchPlugin {
-    type Requires = keydo_core::requires![];
-
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
         let layer =
             registrar.keymaps_mut().push_layer(LayerId::new("keydo_buffer_search.defaults"), 0);

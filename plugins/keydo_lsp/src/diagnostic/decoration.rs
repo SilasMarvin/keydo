@@ -2,7 +2,7 @@
 //! cursor is in, and a sign in the margin for each line that has one. All read the buffer's
 //! `lsp.diagnostics` marks.
 
-use keydo_core::chars::char_is_word;
+use keydo_core::chars::word_at;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::tui::widget::ViewContext;
@@ -105,17 +105,19 @@ fn displayed_span(text: RopeSlice, range: Range) -> std::ops::Range<usize> {
     let line_start = text.line_to_char(line);
     let line_end = text.line_to_char((line + 1).min(text.len_lines())).max(line_start);
 
-    let start = word_start(text, point, line_start);
-    let end = word_end(text, point, line_end);
-    if start < end {
-        return start..end;
+    let word = word_at(text, point);
+    if !word.is_empty() {
+        return word;
     }
 
-    // The point is on whitespace or punctuation. The token that broke parsing is behind it.
+    // The point is on whitespace or punctuation. The token that broke parsing is behind it,
+    // and `line_start` is the floor because a newline is whitespace too.
     let before = skip_back_while(text, point, line_start, |c| c.is_whitespace());
-    let start = word_start(text, before, line_start);
-    if start < before {
-        return start..before;
+    if before > line_start {
+        let word = word_at(text, before - 1);
+        if !word.is_empty() {
+            return word;
+        }
     }
 
     if point < line_end {
@@ -123,18 +125,6 @@ fn displayed_span(text: RopeSlice, range: Range) -> std::ops::Range<usize> {
     }
     // Nothing ahead: at the very end of the document the character behind carries the mark.
     point.saturating_sub(1)..point
-}
-
-fn word_start(text: RopeSlice, pos: usize, floor: usize) -> usize {
-    skip_back_while(text, pos, floor, char_is_word)
-}
-
-fn word_end(text: RopeSlice, pos: usize, ceiling: usize) -> usize {
-    let mut end = pos;
-    while end < ceiling && char_is_word(text.char(end)) {
-        end += 1;
-    }
-    end
 }
 
 /// Walks left from `pos` while `keep` holds for the character before it, stopping at `floor`.

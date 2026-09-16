@@ -51,21 +51,28 @@ impl BufferStore {
         self.buffers.read().values().cloned().collect()
     }
 
-    /// Points each of `ids` at `to`, for a file that moved on disk, and says which moved.
+    /// Points each of `ids` at `to`, for a file that moved on disk, and hands back the ones
+    /// that moved with the buffer itself -- a caller that renames wants to read what it
+    /// renamed, and one lookup serves both.
     ///
-    /// Which buffers hold a file is the caller's question: a buffer's path is whatever it was
-    /// opened with, and two spellings of one file do not compare equal.
-    pub fn retarget(&self, ids: &[BufferId], to: &std::path::Path) -> Vec<BufferId> {
+    /// A buffer with no file on disk has no name to change and is skipped. Which buffers hold
+    /// a file is the caller's question: a buffer's path is whatever it was opened with, and
+    /// two spellings of one file do not compare equal.
+    pub fn retarget(
+        &self,
+        ids: &[BufferId],
+        to: &std::path::Path,
+    ) -> Vec<(BufferId, Arc<RwLock<Buffer>>)> {
         let buffers = self.buffers.read();
         ids.iter()
-            .filter(|id| {
-                let Some(buffer) = buffers.get(id) else { return false };
-                let mut buffer = buffer.write();
-                let BufferSource::File { load, .. } = &buffer.source else { return false };
-                buffer.source = BufferSource::File { path: to.to_path_buf(), load: load.clone() };
-                true
+            .filter_map(|id| {
+                let buffer = buffers.get(id)?;
+                let mut guard = buffer.write();
+                let BufferSource::File { load, .. } = &guard.source else { return None };
+                guard.source = BufferSource::File { path: to.to_path_buf(), load: load.clone() };
+                drop(guard);
+                Some((*id, Arc::clone(buffer)))
             })
-            .copied()
             .collect()
     }
 
@@ -203,10 +210,22 @@ mod tests {
 
         let moved = store.retarget(&[one.id(), two.id()], Path::new("/work/bar.rs"));
 
-        assert_eq!(moved, [one.id(), two.id()]);
+        assert_eq!(moved.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [one.id(), two.id()]);
         assert_eq!(path_of(&store, one.id()), Path::new("/work/bar.rs"));
         assert_eq!(path_of(&store, two.id()), Path::new("/work/bar.rs"));
         assert_eq!(path_of(&store, elsewhere.id()), Path::new("/work/other.rs"));
+    }
+
+    /// The buffer comes back with the id, so a caller that renames need not look it up again.
+    #[test]
+    fn a_moved_buffer_comes_back_readable() {
+        let store = store();
+        let handle = store.insert(file("/work/foo.rs"));
+
+        let moved = store.retarget(&[handle.id()], Path::new("/work/bar.rs"));
+
+        let (_, buffer) = moved.first().expect("it moved");
+        assert!(!buffer.is_locked(), "handed back unlocked");
     }
 
     #[test]

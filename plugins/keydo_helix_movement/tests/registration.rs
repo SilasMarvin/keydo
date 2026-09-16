@@ -34,9 +34,9 @@ fn config() -> GlobalConfig {
 
 #[test]
 fn plugin_registers_and_builds() {
-    let builder = Keydo::builder(config(), LoggingConfig::from_env());
-    let builder = builder.add_plugin(HelixMovementPlugin).expect("movement plugin registers");
-    let builder = builder.add_plugin(LspPlugin::new()).expect("language server registers");
+    let mut builder = Keydo::builder(config(), LoggingConfig::from_env());
+    builder.add_plugin(HelixMovementPlugin).expect("movement plugin registers");
+    builder.add_plugin(LspPlugin::new()).expect("language server registers");
 
     let _ = builder.build().expect("builder finalizes successfully");
 }

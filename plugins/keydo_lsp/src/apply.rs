@@ -496,8 +496,7 @@ impl LspPlugin {
         // compare equal through `canonicalize`, which needs a file that is still there.
         let to = canonical(to);
         let holding = self.buffers_for_path(from);
-        for buffer_id in buffers.retarget(&holding, &to) {
-            let Some(buffer) = buffers.get(buffer_id) else { continue };
+        for (buffer_id, buffer) in buffers.retarget(&holding, &to) {
             let (version, text) = {
                 let buffer = buffer.read();
                 (buffer.history.mutation_epoch() as i64, buffer.rope.to_string())

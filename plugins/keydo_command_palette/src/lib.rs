@@ -739,8 +739,6 @@ impl CommandPalettePlugin {
 }
 
 impl Plugin for CommandPalettePlugin {
-    type Requires = keydo_core::requires![];
-
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
         let layer =
             registrar.keymaps_mut().push_layer(LayerId::new("keydo_command_palette.defaults"), 10);

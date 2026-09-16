@@ -337,9 +337,7 @@ mod tests {
 
     struct TestPlugin;
 
-    impl Plugin for TestPlugin {
-        type Requires = crate::requires![];
-    }
+    impl Plugin for TestPlugin {}
 
     struct ActFileSearch;
     impl KeydoAction for ActFileSearch {

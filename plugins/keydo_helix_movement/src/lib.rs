@@ -136,8 +136,6 @@ impl EditorMovement for HelixMovement {
 pub struct HelixMovementPlugin;
 
 impl Plugin for HelixMovementPlugin {
-    type Requires = keydo_core::requires![keydo_lsp::LspPlugin];
-
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
         // The movement factory lives in GlobalConfig, which is frozen before
         // plugins load; warn if the user forgot to install it.
