@@ -32,6 +32,10 @@ use crate::workspace::WorkspaceSnapshot;
 
 /// Every window the runtime is holding, so a context can reach one by id without naming the
 /// runner's own map type, which lives in a crate `keydo_core` does not depend on.
+///
+/// The window a handler ran for is not always in here: a handler that runs against a detached
+/// widget needs its window as `&mut`, so the runner holds it aside for the call. That is why
+/// [`ExecutionContextInner`] keeps a borrow of it rather than just its id.
 pub trait WindowLookup {
     fn window(&self, window_id: WindowId) -> Option<&Window>;
 }
@@ -85,9 +89,11 @@ pub struct ExecutionContextInner<'a> {
     env: &'a RuntimeEnv,
     dispatch: &'a DispatchBus,
     workspace_snapshot: &'a WorkspaceSnapshot<'a>,
-    /// The window this handler ran for, or `None` when it ran for no one window. Contexts
-    /// built for a widget have that widget detached, so reads through this never alias its
-    /// `&mut`.
+    /// The window this handler ran for, or `None` when it ran for no one window.
+    ///
+    /// A borrow, not an id: on the detached paths this window is out of [`WindowLookup`] and
+    /// nothing could answer for it, and the view here is the one with the handler's own widget
+    /// removed, so reads through it never alias that widget's `&mut`.
     window: Option<&'a Window>,
     lookup: &'a dyn WindowLookup,
     /// Deferred-write queue. Handlers push [`WindowOp`]s here via `window()`;

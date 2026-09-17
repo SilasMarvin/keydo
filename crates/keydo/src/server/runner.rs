@@ -391,8 +391,7 @@ impl ServerRunner {
                         if let Err(e) = self.handle_client_event(window_id, event) {
                             tracing::error!("Error handling client event {e:?}");
                         }
-                        self.flush_buffer_edits_globally();
-                        self.flush_closed_buffers_globally();
+                        self.flush_buffer_events();
                         if self.windows.contains_key(&window_id) {
                             render_windows.insert(window_id);
                         }
@@ -402,8 +401,7 @@ impl ServerRunner {
                             tracing::info_span!("server_action_request", window_id = window_id);
                         let _guard = span.enter();
                         let response = self.handle_action_request(window_id, request).await;
-                        self.flush_buffer_edits_globally();
-                        self.flush_closed_buffers_globally();
+                        self.flush_buffer_events();
                         let should_render = matches!(response, ServerResponse::Ok(()));
                         if !should_render && let ServerResponse::Err(err) = response {
                             tracing::warn!("Action request rejected: {err}");
@@ -421,7 +419,7 @@ impl ServerRunner {
                                 let span =
                                     tracing::info_span!("window_event", window_id = window_id);
                                 let _guard = span.enter();
-                                let dispatch = self.global_bus();
+                                let dispatch = self.bus();
                                 if let Err(err) = self.process_event(window_id, &event, &dispatch) {
                                     tracing::error!("Dispatch error for window {window_id}: {err}");
                                 } else if self.windows.contains_key(&window_id) {
@@ -429,24 +427,23 @@ impl ServerRunner {
                                 }
                             }
                             None => {
-                                let span = tracing::info_span!("global_dispatch");
+                                let span = tracing::info_span!("windowless_dispatch");
                                 let _guard = span.enter();
-                                if let Err(err) = self.handle_global_event(&event) {
+                                if let Err(err) = self.handle_windowless_event(&event) {
                                     tracing::error!("Dispatch error: {err:#}");
                                 }
                                 // Any window could be showing what this was about.
                                 render_windows.extend(self.windows.ids());
                             }
                         }
-                        self.flush_buffer_edits_globally();
-                        self.flush_closed_buffers_globally();
+                        self.flush_buffer_events();
                     }
                     ServerMsg::Dispatch {
                         message: DispatchMessage::Action { window_id, invocation },
                     } => {
                         let span = tracing::info_span!("window_action", window_id = window_id);
                         let _guard = span.enter();
-                        let dispatch = self.global_bus();
+                        let dispatch = self.bus();
                         if let Err(err) =
                             self.run_action_invocation(window_id, &invocation, &dispatch)
                         {
@@ -454,8 +451,7 @@ impl ServerRunner {
                         } else if self.windows.contains_key(&window_id) {
                             render_windows.insert(window_id);
                         }
-                        self.flush_buffer_edits_globally();
-                        self.flush_closed_buffers_globally();
+                        self.flush_buffer_events();
                     }
                     ServerMsg::Dispatch {
                         message: DispatchMessage::ServerAction { window_id, action },
@@ -468,8 +464,7 @@ impl ServerRunner {
                         } else if self.windows.contains_key(&window_id) {
                             render_windows.insert(window_id);
                         }
-                        self.flush_buffer_edits_globally();
-                        self.flush_closed_buffers_globally();
+                        self.flush_buffer_events();
                     }
                 }
             }
@@ -551,7 +546,7 @@ impl ServerRunner {
             window_id,
             WindowState { window, client, last_buffer: None, active_claim: None },
         );
-        if let Err(err) = self.handle_global_event(&Event::new::<WindowOpened>(window_id)) {
+        if let Err(err) = self.handle_windowless_event(&Event::new::<WindowOpened>(window_id)) {
             tracing::error!("Window opened handlers failed for window {window_id}: {err:#}");
         }
 
@@ -563,9 +558,8 @@ impl ServerRunner {
     /// consistent enough to settle against.
     fn settle_widgets(&mut self, window_id: WindowId) {
         let Some(window_state) = self.windows.get_mut(&window_id) else { return };
-        let workspace = self
-            .workspace_cache
-            .snapshot_for_window(window_state.window.active_buffer_id, &self.env.buffers);
+        let workspace =
+            self.workspace_cache.snapshot(window_state.window.active_buffer_id, &self.env.buffers);
         let env = ViewEnv { env: &self.env, workspace };
         window_state.window.settle_widgets(&env);
     }
@@ -595,7 +589,7 @@ impl ServerRunner {
             );
         };
 
-        let dispatch = self.global_bus();
+        let dispatch = self.bus();
         match self.run_action_invocation(window_id, &invocation, &dispatch) {
             Ok(()) => ServerResponse::Ok(()),
             Err(err) => ServerResponse::Err(err.to_string()),
@@ -639,7 +633,7 @@ impl ServerRunner {
         window_id: WindowId,
         term_event: CrosstermEvent,
     ) -> Result<(), RunnerError> {
-        let dispatch = self.global_bus();
+        let dispatch = self.bus();
         if let CrosstermEvent::Resize(width, height) = term_event {
             let window_state =
                 self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
@@ -743,7 +737,7 @@ impl ServerRunner {
                     self.windows.get(&window_id).context(UnknownWindowSnafu { window_id })?;
                 let workspace_snapshot = self
                     .workspace_cache
-                    .snapshot_for_window(window_state.window.active_buffer_id, &self.env.buffers);
+                    .snapshot(window_state.window.active_buffer_id, &self.env.buffers);
                 // Inline keybinds run against the full window (nothing detached).
                 let (result, ops) =
                     factory.with_window(&window_state.window, &workspace_snapshot, |ctx| {
@@ -776,9 +770,8 @@ impl ServerRunner {
         let window_state =
             self.windows.get(&window_id).context(UnknownWindowSnafu { window_id })?;
 
-        let plugin_workspace_snapshot = self
-            .workspace_cache
-            .snapshot_for_window(window_state.window.active_buffer_id, &self.env.buffers);
+        let plugin_workspace_snapshot =
+            self.workspace_cache.snapshot(window_state.window.active_buffer_id, &self.env.buffers);
         // Plugin event handlers run against the full window (nothing detached).
         let factory = ExecutionContextFactory::new(&self.env, dispatch, &self.windows);
         let plugins = &mut self.plugins;
@@ -816,7 +809,7 @@ impl ServerRunner {
             .active_buffer_id;
 
         let widget_workspace_snapshot =
-            self.workspace_cache.snapshot_for_window(active_buffer_id, &self.env.buffers);
+            self.workspace_cache.snapshot(active_buffer_id, &self.env.buffers);
         // Held aside for the call: a widget is detached from this window while it runs, so the
         // window cannot also be lent out through the lookup.
         let mut window_state =
@@ -898,7 +891,7 @@ impl ServerRunner {
         let payload = {
             let workspace_snapshot = self
                 .workspace_cache
-                .snapshot_for_window(window_state.window.active_buffer_id, &self.env.buffers);
+                .snapshot(window_state.window.active_buffer_id, &self.env.buffers);
             // Param evaluation reads the full window (nothing detached).
             let (outcome, ops) =
                 factory.with_window(&window_state.window, &workspace_snapshot, |ctx| {
@@ -922,7 +915,7 @@ impl ServerRunner {
             keydo_core::action::ActionKind::Plugin { .. } => {
                 let workspace_snapshot = self
                     .workspace_cache
-                    .snapshot_for_window(window_state.window.active_buffer_id, &self.env.buffers);
+                    .snapshot(window_state.window.active_buffer_id, &self.env.buffers);
                 // Resolved before the context opens: nothing has been queued yet,
                 // so failing here has nothing to apply.
                 let plugin =
@@ -981,7 +974,7 @@ impl ServerRunner {
 
                 let workspace_snapshot = self
                     .workspace_cache
-                    .snapshot_for_window(window_state.window.active_buffer_id, &self.env.buffers);
+                    .snapshot(window_state.window.active_buffer_id, &self.env.buffers);
                 let dispatched = factory.with_focus_widget(
                     &mut window_state.window,
                     target.id.widget_id(),
@@ -1045,9 +1038,8 @@ impl ServerRunner {
         };
 
         let target = window_state.window.focused_widget();
-        let workspace_snapshot = self
-            .workspace_cache
-            .snapshot_for_window(window_state.window.active_buffer_id, &self.env.buffers);
+        let workspace_snapshot =
+            self.workspace_cache.snapshot(window_state.window.active_buffer_id, &self.env.buffers);
         let factory = ExecutionContextFactory::new(&self.env, dispatch, &self.windows);
         let dispatched = factory.with_focus_widget(
             &mut window_state.window,
@@ -1076,12 +1068,12 @@ impl ServerRunner {
 
     /// Delivers an event that named no window: plugin handlers run once, every window's
     /// widgets see it.
-    fn handle_global_event(&mut self, event: &Event) -> Result<(), RunnerError> {
+    fn handle_windowless_event(&mut self, event: &Event) -> Result<(), RunnerError> {
         tracing::info!("Dispatching event: {}", event.event_name);
         self.update_workspace_cache_for_event(event);
 
-        let bus = self.global_bus();
-        let workspace = self.workspace_cache.snapshot_for_window(None, &self.env.buffers);
+        let bus = self.bus();
+        let workspace = self.workspace_cache.snapshot(None, &self.env.buffers);
         let mut ctx = ExecutionContextInner::windowless(&self.env, &bus, &workspace, &self.windows);
         let mut failure = None;
         for plugin in self.plugins.plugins_mut().iter_mut() {
@@ -1110,13 +1102,13 @@ impl ServerRunner {
 
         let window_ids: Vec<WindowId> = self.windows.ids().collect();
         for window_id in window_ids {
-            let dispatch = self.global_bus();
+            let dispatch = self.bus();
             // Held aside for the call: the widget being dispatched to is detached from this
             // window, so the window cannot also be lent out through the lookup.
             let Some(mut window_state) = self.windows.remove(&window_id) else { continue };
             let snapshot = self
                 .workspace_cache
-                .snapshot_for_window(window_state.window.active_buffer_id, &self.env.buffers);
+                .snapshot(window_state.window.active_buffer_id, &self.env.buffers);
             let dispatched = window_state.window.dispatch_widget_event(
                 event,
                 &self.env,
@@ -1148,7 +1140,7 @@ impl ServerRunner {
         if ops.is_empty() {
             return Ok(());
         }
-        let dispatch = self.global_bus();
+        let dispatch = self.bus();
         let mut failure = None;
         for (window_id, ops) in group_by_window(ops) {
             let Some(window_state) = self.windows.get_mut(&window_id) else {
@@ -1172,7 +1164,9 @@ impl ServerRunner {
         failure.map_or(Ok(()), Err)
     }
 
-    fn global_bus(&self) -> DispatchBus {
+    /// A handle for getting messages back onto this loop. Every one is the same bus: a
+    /// [`DispatchBus`] names no window, and an event carries its own audience.
+    fn bus(&self) -> DispatchBus {
         DispatchBus::new(self.dispatch_sink.clone())
     }
 
@@ -1181,31 +1175,27 @@ impl ServerRunner {
         if self.windows.remove(&window_id).is_none() {
             return;
         }
-        self.global_bus().dispatch_event::<WindowClosed>(window_id);
-        self.flush_closed_buffers_globally();
+        self.bus().dispatch_event::<WindowClosed>(window_id);
+        self.flush_buffer_events();
     }
 
-    /// Dispatch one `ClosedBuffer` per buffer the store has dropped since the last drain.
-    fn flush_closed_buffers_globally(&self) {
-        let bus = self.global_bus();
-        for buffer_id in self.env.buffers.take_closed() {
-            bus.dispatch_event::<ClosedBuffer>(buffer_id);
-        }
-    }
-
-    /// Drain each buffer's edit outbox and dispatch one `EditedBuffer` per edit.
-    fn flush_buffer_edits_globally(&self) {
-        let bus = self.global_bus();
+    /// Dispatch what the buffers have done since the last drain: one `EditedBuffer` per edit,
+    /// then one `ClosedBuffer` per buffer that has gone.
+    fn flush_buffer_events(&self) {
+        let bus = self.bus();
         for buffer in self.env.buffers.values() {
             for edit in buffer.write().take_pending_edits() {
                 bus.dispatch_event::<EditedBuffer>(edit);
             }
         }
+        for buffer_id in self.env.buffers.take_closed() {
+            bus.dispatch_event::<ClosedBuffer>(buffer_id);
+        }
     }
 
     /// Every window shows notifications.
     fn notify(&self, notification: Notification) {
-        self.global_bus().dispatch_event::<UserNotification>(notification);
+        self.bus().dispatch_event::<UserNotification>(notification);
     }
 
     fn notify_error(&self, message: impl Into<String>) {
@@ -1228,9 +1218,8 @@ impl ServerRunner {
         };
         let mut buffer = ratatui::buffer::Buffer::empty(area);
 
-        let workspace = self
-            .workspace_cache
-            .snapshot_for_window(window_state.window.active_buffer_id, &self.env.buffers);
+        let workspace =
+            self.workspace_cache.snapshot(window_state.window.active_buffer_id, &self.env.buffers);
         let view_env = ViewEnv { env: &self.env, workspace };
         let cursor = window_state.window.render(&view_env, &mut buffer, area);
 
@@ -1472,7 +1461,7 @@ mod tests {
             params: keydo_core::keymap::ParamsSource::Unit,
             dispatch: None,
         };
-        let bus = runner.global_bus();
+        let bus = runner.bus();
 
         let outcome = runner.run_action_invocation(7, &invocation, &bus);
 
