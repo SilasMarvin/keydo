@@ -172,7 +172,7 @@ impl LspPlugin {
                     "end": { "line": end.line, "character": end.character },
                 },
             });
-            let sent = self.servers.request(
+            self.servers.request(
                 &attached,
                 asked_id,
                 "textDocument/inlayHint",
@@ -189,9 +189,6 @@ impl LspPlugin {
                     });
                 }),
             );
-            if !sent {
-                continue;
-            }
             self.in_flight_hints.insert((attached, buffer_id), asked_id);
         }
     }
