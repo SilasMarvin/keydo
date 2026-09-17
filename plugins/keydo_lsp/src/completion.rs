@@ -18,8 +18,8 @@ use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::WindowId;
 use serde_json::Value;
 
-use crate::apply::TextEdit;
 use crate::wire::position::Range;
+use crate::wire::position::TextEdit;
 
 /// The list's own mode. It binds the few keys the list wants; the panel declines everything
 /// else, and it reaches the editor underneath, which never left insert.
@@ -570,8 +570,8 @@ impl LspPlugin {
                 None => return Ok(()),
             },
         };
-        let mut edits: Vec<apply::TextEdit> = item.additional.clone();
-        edits.push(apply::TextEdit { range, new_text: item.text.clone() });
+        let mut edits: Vec<TextEdit> = item.additional.clone();
+        edits.push(TextEdit { range, new_text: item.text.clone() });
         // The same path a rename's edits take into an open buffer: one transaction, through
         // the editor, so it is undoable and the cursor ends up after what was inserted.
         //
@@ -883,12 +883,11 @@ pub mod panel {
     use keydo_core::tui::widget::ViewContext;
 
     use super::Item;
+    use crate::ui::panel;
 
     const WIDTH: u16 = 60;
     /// Enough to choose from without covering the code being written.
     const MAX_ROWS: usize = 10;
-    /// Clear of the status line.
-    const BOTTOM_MARGIN: u16 = 1;
 
     /// A view and nothing else: what to draw and which row is chosen both arrive from the
     /// plugin, which is where the list has to live anyway — accepting one reads it, and a
@@ -927,11 +926,7 @@ pub mod panel {
         }
 
         fn height(&self, full: Rect) -> u16 {
-            if self.items.is_empty() {
-                return 0;
-            }
-            let rows = MAX_ROWS.min(self.items.len()) as u16;
-            rows.saturating_add(2).min(full.height.saturating_sub(BOTTOM_MARGIN))
+            panel::bordered_height(full, MAX_ROWS.min(self.items.len()) as u16)
         }
     }
 
@@ -1000,16 +995,7 @@ pub mod panel {
         /// rather than at it because a floating widget is given the whole frame and nothing
         /// else, so there is no cursor position to anchor to.
         fn floating_area(&self, full: Rect) -> Rect {
-            let height = self.height(full);
-            if height == 0 {
-                return Rect { x: full.x, y: full.y, width: 0, height: 0 };
-            }
-            Rect {
-                x: full.x,
-                y: full.y + full.height.saturating_sub(height + BOTTOM_MARGIN),
-                width: full.width.min(WIDTH),
-                height,
-            }
+            panel::bottom_left(full, WIDTH, self.height(full))
         }
     }
 
