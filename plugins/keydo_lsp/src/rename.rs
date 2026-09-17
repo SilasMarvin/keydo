@@ -256,7 +256,7 @@ impl LspPlugin {
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
     ) -> PluginActionResult {
-        let Some(window_id) = ctx.window_id() else { return Ok(PluginActionOutcome::Done) };
+        let Some(window_id) = ctx.current_window_id() else { return Ok(PluginActionOutcome::Done) };
         let Some(buffer_id) = ctx.window(window_id).and_then(|window| window.active_buffer_id())
         else {
             return Ok(PluginActionOutcome::Done);

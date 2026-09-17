@@ -342,10 +342,9 @@ pub mod panel {
     use keydo_core::tui::widget::ViewContext;
 
     use super::Signature;
+    use crate::ui::panel;
 
     const WIDTH: u16 = 72;
-    /// Clear of the status line.
-    const BOTTOM_MARGIN: u16 = 1;
 
     #[derive(Default)]
     pub struct SignaturePanel {
@@ -390,7 +389,7 @@ pub mod panel {
             let Some(signature) = &self.signature else {
                 return 0;
             };
-            let inner = WIDTH.min(full.width).saturating_sub(2);
+            let inner = panel::inner_width(full, WIDTH);
             if inner == 0 {
                 return 0;
             }
@@ -398,7 +397,7 @@ pub mod panel {
                 .wrap(Wrap { trim: false })
                 .line_count(inner)
                 .max(1) as u16;
-            lines.saturating_add(2).min(full.height.saturating_sub(BOTTOM_MARGIN))
+            panel::bordered_height(full, lines)
         }
     }
 
@@ -447,16 +446,7 @@ pub mod panel {
         /// that corner with hover, which is not a collision in practice: a hover closes the
         /// moment the cursor moves, and an argument cannot be typed without moving it.
         fn floating_area(&self, full: Rect) -> Rect {
-            let height = self.height(full);
-            if height == 0 {
-                return Rect { x: full.x, y: full.y, width: 0, height: 0 };
-            }
-            Rect {
-                x: full.x,
-                y: full.y + full.height.saturating_sub(height + BOTTOM_MARGIN),
-                width: full.width.min(WIDTH),
-                height,
-            }
+            panel::bottom_left(full, WIDTH, self.height(full))
         }
     }
 
@@ -489,7 +479,7 @@ pub mod panel {
             let area = panel.floating_area(full());
 
             assert_eq!(area.x, 0);
-            assert_eq!(area.y + area.height, full().height - BOTTOM_MARGIN);
+            assert_eq!(area.y + area.height, full().height - panel::BOTTOM_MARGIN);
         }
 
         /// The server saying the cursor left the call is the panel closing.
