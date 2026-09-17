@@ -251,6 +251,7 @@ fn filled_in(snippet: &str) -> String {
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginActionOutcome;
+use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferEdit;
@@ -258,6 +259,7 @@ use keydo_core::context::ExecutionContext;
 use keydo_core::plugin::PluginResult;
 // The derive expands to `clap::` paths, so the crate has to be nameable here.
 use keydo_core::plugin::deps::clap;
+use keydo_core::window::FocusHandle;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::json;
@@ -336,7 +338,7 @@ keydo_core::register_action!(CancelCompletion, crate::LspPlugin::cancel_completi
 pub(crate) struct OpenList {
     items: Vec<Item>,
     selected: usize,
-    panel: keydo_core::window::FocusHandle<panel::CompletionPanel>,
+    panel: FocusHandle<panel::CompletionPanel>,
 }
 
 impl LspPlugin {
@@ -510,7 +512,7 @@ impl LspPlugin {
         &mut self,
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
-    ) -> keydo_core::action::PluginActionResult {
+    ) -> PluginActionResult {
         let Some(window_id) = ctx.window_id() else {
             return Ok(PluginActionOutcome::Done);
         };
@@ -592,7 +594,7 @@ impl LspPlugin {
         &mut self,
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
-    ) -> keydo_core::action::PluginActionResult {
+    ) -> PluginActionResult {
         self.move_completion(ctx, 1)
     }
 
@@ -600,16 +602,12 @@ impl LspPlugin {
         &mut self,
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
-    ) -> keydo_core::action::PluginActionResult {
+    ) -> PluginActionResult {
         self.move_completion(ctx, -1)
     }
 
     /// Moves the selection, wrapping — a list you can fall off the end of makes you look at it.
-    fn move_completion(
-        &mut self,
-        ctx: &mut dyn ExecutionContext,
-        by: isize,
-    ) -> keydo_core::action::PluginActionResult {
+    fn move_completion(&mut self, ctx: &mut dyn ExecutionContext, by: isize) -> PluginActionResult {
         let Some(window_id) = ctx.window_id() else {
             return Ok(PluginActionOutcome::Done);
         };
@@ -633,7 +631,7 @@ impl LspPlugin {
         &mut self,
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
-    ) -> keydo_core::action::PluginActionResult {
+    ) -> PluginActionResult {
         if let Some(window_id) = ctx.window_id() {
             self.close_completion(window_id, ctx);
         }

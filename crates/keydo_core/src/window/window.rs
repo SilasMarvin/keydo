@@ -1295,9 +1295,12 @@ mod tests {
     use crate::term::InputResult;
     use crate::term::TerminalEvent;
     use crate::tui::widget::CurrentWidgetContext;
+    use crate::tui::widget::Floatable;
+    use crate::tui::widget::FloatingFocusEntry;
     use crate::tui::widget::RenderOnlyEntry;
     use crate::tui::widget::Renderable;
     use crate::tui::widget::ViewContext;
+    use crate::tui::widget::cursor::Cursor;
     use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
     use crate::tui::widget::document::gutter::GlobalGutterRegistry;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
@@ -1865,12 +1868,8 @@ mod tests {
     }
 
     impl Focusable for CursorWidget {
-        fn cursor(
-            &self,
-            area: Rect,
-            _ctx: &ViewContext,
-        ) -> Option<crate::tui::widget::cursor::Cursor> {
-            Some(crate::tui::widget::cursor::Cursor::new(Position { x: area.x + 3, y: area.y + 4 }))
+        fn cursor(&self, area: Rect, _ctx: &ViewContext) -> Option<Cursor> {
+            Some(Cursor::new(Position { x: area.x + 3, y: area.y + 4 }))
         }
     }
 
@@ -1912,7 +1911,7 @@ mod tests {
 
     impl Focusable for DecliningWidget {}
 
-    impl crate::tui::widget::Floatable for DecliningWidget {
+    impl Floatable for DecliningWidget {
         fn floating_area(&self, full: Rect) -> Rect {
             full
         }
@@ -2019,7 +2018,7 @@ mod tests {
                 vec![
                     WindowOp::AddFloatingFocus {
                         focus_id,
-                        widget: crate::tui::widget::FloatingFocusEntry::new(
+                        widget: FloatingFocusEntry::new(
                             Box::new(DecliningWidget),
                             DECLINING_MODE.into(),
                         ),
