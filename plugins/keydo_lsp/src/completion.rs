@@ -512,17 +512,17 @@ impl LspPlugin {
         ctx: &mut dyn ExecutionContext,
     ) -> keydo_core::action::PluginActionResult {
         let Some(window_id) = ctx.window_id() else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+            return Ok(PluginActionOutcome::Done);
         };
         let Some(open) = self.open_completion.get(&window_id) else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+            return Ok(PluginActionOutcome::Done);
         };
         let Some(item) = open.items.get(open.selected).cloned() else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+            return Ok(PluginActionOutcome::Done);
         };
         let Some(buffer_id) = ctx.window(window_id).and_then(|window| window.active_buffer_id())
         else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+            return Ok(PluginActionOutcome::Done);
         };
         // Before the list closes: what was typed is what the item replaces, and it is read
         // off the buffer the list was narrowed against.
@@ -611,14 +611,14 @@ impl LspPlugin {
         by: isize,
     ) -> keydo_core::action::PluginActionResult {
         let Some(window_id) = ctx.window_id() else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+            return Ok(PluginActionOutcome::Done);
         };
         let Some(open) = self.open_completion.get_mut(&window_id) else {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+            return Ok(PluginActionOutcome::Done);
         };
         let len = open.items.len() as isize;
         if len == 0 {
-            return Ok(keydo_core::action::PluginActionOutcome::Done);
+            return Ok(PluginActionOutcome::Done);
         }
         open.selected = (open.selected as isize + by).rem_euclid(len) as usize;
         let selected = open.selected;
@@ -637,7 +637,7 @@ impl LspPlugin {
         if let Some(window_id) = ctx.window_id() {
             self.close_completion(window_id, ctx);
         }
-        Ok(keydo_core::action::PluginActionOutcome::Done)
+        Ok(PluginActionOutcome::Done)
     }
 }
 

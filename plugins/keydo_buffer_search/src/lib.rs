@@ -342,7 +342,7 @@ impl Focusable for SearchPrompt {
     fn handle_input(
         &mut self,
         input: &TerminalInput,
-        current: &keydo_core::tui::widget::CurrentWidgetContext,
+        current: &CurrentWidgetContext,
         ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) -> InputResult {
         let res = self.input.handle_input(input, current, ctx);

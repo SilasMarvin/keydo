@@ -570,7 +570,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> Focusable for PickerWidget<M, T> {
     fn handle_input(
         &mut self,
         input: &TerminalInput,
-        current: &keydo_core::tui::widget::CurrentWidgetContext,
+        current: &CurrentWidgetContext,
         ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) -> InputResult {
         if let InputResult::Handled = self.input.handle_input(input, current, ctx) {
