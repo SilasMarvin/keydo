@@ -36,8 +36,6 @@ fn plugin_registers_and_builds() {
     };
 
     let mut builder = Keydo::builder(config, LoggingConfig::from_env());
-    // HelixMovementPlugin defines EditorNormal/EditorSelect, which the search
-    // keymap binds into, so it must be registered first.
     builder.add_plugin(HelixMovementPlugin).expect("movement plugin registers");
     builder.add_plugin(LspPlugin::new()).expect("language server registers");
     builder.add_plugin(BufferSearchPlugin).expect("buffer search registers");
