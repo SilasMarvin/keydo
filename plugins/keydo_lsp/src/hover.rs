@@ -139,9 +139,9 @@ pub(crate) mod panel {
     use keydo_core::tui::widget::ViewContext;
     use keydo_core::tui::widget::editor::Editor;
 
+    use crate::ui::panel;
+
     const WIDTH: u16 = 72;
-    /// Clear of the status line.
-    const BOTTOM_MARGIN: u16 = 1;
 
     #[derive(Default)]
     pub(crate) struct HoverPanel {
@@ -180,7 +180,7 @@ pub(crate) mod panel {
             let Some(contents) = &self.contents else {
                 return 0;
             };
-            let inner = WIDTH.min(full.width).saturating_sub(2);
+            let inner = panel::inner_width(full, WIDTH);
             if inner == 0 {
                 return 0;
             }
@@ -188,7 +188,7 @@ pub(crate) mod panel {
                 .wrap(Wrap { trim: false })
                 .line_count(inner)
                 .max(1) as u16;
-            lines.saturating_add(2).min(full.height.saturating_sub(BOTTOM_MARGIN))
+            panel::bordered_height(full, lines)
         }
     }
 
@@ -243,17 +243,7 @@ pub(crate) mod panel {
     impl Floatable for HoverPanel {
         /// Bottom left, opposite the loading panel so the two never cover each other.
         fn floating_area(&self, full: Rect) -> Rect {
-            let height = self.height(full);
-            if height == 0 {
-                return Rect { x: full.x, y: full.y, width: 0, height: 0 };
-            }
-            let width = full.width.min(WIDTH);
-            Rect {
-                x: full.x,
-                y: full.y + full.height.saturating_sub(height + BOTTOM_MARGIN),
-                width,
-                height,
-            }
+            panel::bottom_left(full, WIDTH, self.height(full))
         }
     }
 
@@ -278,7 +268,7 @@ pub(crate) mod panel {
             let area = panel.floating_area(full());
 
             assert_eq!(area.x, 0, "flush left");
-            assert_eq!(area.y + area.height, full().height - BOTTOM_MARGIN);
+            assert_eq!(area.y + area.height, full().height - panel::BOTTOM_MARGIN);
             assert_eq!(area.height, 3, "one line, plus the border");
         }
 
@@ -309,7 +299,7 @@ pub(crate) mod panel {
             let cramped = Rect { x: 0, y: 0, width: 40, height: 8 };
             let area = panel.floating_area(cramped);
 
-            assert!(area.y + area.height <= cramped.height - BOTTOM_MARGIN);
+            assert!(area.y + area.height <= cramped.height - panel::BOTTOM_MARGIN);
         }
     }
 }

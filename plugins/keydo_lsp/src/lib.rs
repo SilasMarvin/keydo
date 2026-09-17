@@ -69,8 +69,10 @@ use crate::hover::panel::HoverPanel;
 use crate::references::ReferencesResolved;
 use crate::rename::RenameRequested;
 use crate::rename::RenameResolved;
+use crate::servers::LearnedCapabilities;
 use crate::servers::Notice;
 use crate::servers::RequestFailed;
+use crate::servers::ServerCapabilities;
 use crate::servers::Servers;
 use crate::servers::config::Config;
 use crate::servers::config::ServerConfig;
@@ -83,8 +85,6 @@ use crate::ui::loading::LoadingWidget;
 use crate::ui::picker::Parked;
 use crate::wire::capabilities::Capabilities;
 use crate::wire::capabilities::Feature;
-use crate::wire::capabilities::LearnedCapabilities;
-use crate::wire::capabilities::ServerCapabilities;
 use crate::wire::position;
 use crate::wire::uri;
 
@@ -385,7 +385,7 @@ impl LspPlugin {
         learned: &LearnedCapabilities,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
-        let attached = ServerKey { name: learned.server.clone(), root: learned.root.clone() };
+        let attached = learned.server.clone();
         self.capabilities.insert(attached.clone(), learned.capabilities.clone());
         // Nothing this server could answer was asked before now: what it can do was unknown, so
         // every question was skipped. This is the first moment it can be asked anything.

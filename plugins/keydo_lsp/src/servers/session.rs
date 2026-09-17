@@ -18,13 +18,12 @@ use crate::diagnostic::DiagnosticsStale;
 use crate::diagnostic::PublishDiagnosticsParams;
 use crate::diagnostic::PublishedDiagnostics;
 use crate::diagnostic::StaleDiagnostics;
+use crate::servers::LearnedCapabilities;
 use crate::servers::Notice;
 use crate::servers::OnAnswer;
 use crate::servers::Outbound;
 use crate::servers::RequestFailed;
-use crate::servers::progress::ProgressParams;
-use crate::servers::progress::ProgressToken;
-use crate::servers::progress::WorkDone;
+use crate::servers::ServerCapabilities;
 use crate::servers::status::Activity;
 use crate::servers::status::ServerKey;
 use crate::servers::status::ServerStatusChanged;
@@ -33,11 +32,12 @@ use crate::servers::status::State;
 use crate::servers::status::server_states;
 use crate::wire::capabilities;
 use crate::wire::capabilities::Capabilities;
-use crate::wire::capabilities::LearnedCapabilities;
-use crate::wire::capabilities::ServerCapabilities;
 use crate::wire::jsonrpc::Message;
 use crate::wire::jsonrpc::RequestId;
 use crate::wire::jsonrpc::ResponseError;
+use crate::wire::progress::ProgressParams;
+use crate::wire::progress::ProgressToken;
+use crate::wire::progress::WorkDone;
 use crate::wire::transport;
 use crate::wire::uri;
 
@@ -339,8 +339,7 @@ impl Session {
                     Ok(result) => {
                         self.capabilities = Capabilities::from_initialize(&result);
                         self.dispatch.dispatch_event::<ServerCapabilities>(LearnedCapabilities {
-                            server: self.key.name.clone(),
-                            root: self.key.root.clone(),
+                            server: self.key.clone(),
                             capabilities: self.capabilities.clone(),
                         });
                         tracing::info!(
@@ -1154,7 +1153,7 @@ mod tests {
         let learned = harness
             .events
             .find(|learned: &LearnedCapabilities| {
-                (learned.server.clone(), learned.capabilities.clone())
+                (learned.server.name.clone(), learned.capabilities.clone())
             })
             .expect("capabilities reached the editor");
         assert_eq!(learned.0, "caps-test");

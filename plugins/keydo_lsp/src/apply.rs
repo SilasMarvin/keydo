@@ -41,17 +41,10 @@ use serde::Serialize;
 use crate::LspPlugin;
 use crate::servers::Notice;
 use crate::wire::position;
+use crate::wire::position::TextEdit;
 use crate::wire::uri;
 use crate::wire::workspace::Change;
 use crate::wire::workspace::WorkspaceEdit;
-
-/// One replacement, in the server's coordinates.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct TextEdit {
-    pub(crate) range: position::Range,
-    #[serde(rename = "newText")]
-    pub(crate) new_text: String,
-}
 
 /// Turns server edits into char-range changes against `text`, in ascending order.
 ///

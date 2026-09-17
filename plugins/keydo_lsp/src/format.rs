@@ -21,9 +21,9 @@ use crate::LspPlugin;
 use crate::apply::ApplyEdits;
 use crate::apply::ApplyEditsArgs;
 use crate::apply::Origin;
-use crate::apply::TextEdit;
 use crate::servers::RequestFailed;
 use crate::wire::capabilities::Feature;
+use crate::wire::position::TextEdit;
 
 /// A server answered a formatting request.
 pub(crate) struct FormattingResolved;

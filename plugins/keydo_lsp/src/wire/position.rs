@@ -95,6 +95,14 @@ pub fn range_to_chars(text: RopeSlice, range: Range) -> Option<std::ops::Range<u
     Some(start..end.max(start))
 }
 
+/// One replacement, in the server's coordinates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TextEdit {
+    pub(crate) range: Range,
+    #[serde(rename = "newText")]
+    pub(crate) new_text: String,
+}
+
 #[cfg(test)]
 mod tests {
     use ropey::Rope;

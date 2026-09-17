@@ -4,9 +4,6 @@
 //! Most of a server's fields are optional and may be either `true` or an options object, so
 //! "offered" means present and not `false`.
 
-use std::path::PathBuf;
-
-use keydo_core::event::KeydoEvent;
 use serde_json::Value;
 use serde_json::json;
 
@@ -145,19 +142,6 @@ impl Feature {
             Self::WorkspaceSymbol => "workspace symbols",
         }
     }
-}
-
-/// A server finished its handshake and said what it can do.
-pub struct ServerCapabilities;
-
-impl KeydoEvent for ServerCapabilities {
-    type Payload = LearnedCapabilities;
-}
-
-pub struct LearnedCapabilities {
-    pub server: String,
-    pub root: PathBuf,
-    pub capabilities: Capabilities,
 }
 
 /// What this client tells a server it can do, in the `initialize` request.

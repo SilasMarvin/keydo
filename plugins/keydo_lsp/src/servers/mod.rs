@@ -4,7 +4,6 @@
 //! owned by a task the editor side reaches over a channel.
 
 pub mod config;
-pub mod progress;
 pub mod session;
 pub mod status;
 
@@ -12,6 +11,7 @@ use std::collections::HashMap;
 use std::process::Stdio;
 
 use keydo_core::dispatch::DispatchBus;
+use keydo_core::event::KeydoEvent;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use serde_json::Value;
@@ -30,6 +30,7 @@ use crate::servers::status::ServerStatusChanged;
 use crate::servers::status::SessionId;
 use crate::servers::status::State;
 use crate::servers::status::server_states;
+use crate::wire::capabilities::Capabilities;
 use crate::wire::jsonrpc::Message;
 use crate::wire::transport;
 
@@ -93,6 +94,18 @@ impl Notice {
 }
 
 pub type Answer = Result<Value, RequestFailed>;
+
+/// A server finished its handshake and said what it can do.
+pub struct ServerCapabilities;
+
+impl KeydoEvent for ServerCapabilities {
+    type Payload = LearnedCapabilities;
+}
+
+pub struct LearnedCapabilities {
+    pub server: ServerKey,
+    pub capabilities: Capabilities,
+}
 
 #[derive(Debug, Snafu)]
 pub enum RequestFailed {

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::apply::TextEdit;
+use crate::wire::position::TextEdit;
 use crate::wire::uri;
 
 /// One thing to do, in the order the server asked for it.
