@@ -434,22 +434,15 @@ impl LspPlugin {
         let dispatch = ctx.dispatch().clone();
         // Asked on every keystroke inside a call, so "nobody here offers that" and "the
         // server has gone" are ordinary here rather than worth a toast on each `(`.
-        let _ = self.ask(
-            ctx,
-            buffer_id,
-            Feature::SignatureHelp,
-            "textDocument/signatureHelp",
-            params,
-            |_| {
-                let dispatch = dispatch.clone();
-                Box::new(move |result| {
-                    dispatch.dispatch_event::<SignatureResolved>(ResolvedSignature {
-                        window_id,
-                        signature: signature::from_wire(&result),
-                    });
-                })
-            },
-        );
+        let _ = self.ask(&dispatch, window_id, buffer_id, Feature::SignatureHelp, params, |_| {
+            let dispatch = dispatch.clone();
+            Box::new(move |result| {
+                dispatch.dispatch_event::<SignatureResolved>(ResolvedSignature {
+                    window_id,
+                    signature: signature::from_wire(&result),
+                });
+            })
+        });
     }
 
     /// How `attached` asked to be told about edits. A server that has not finished its

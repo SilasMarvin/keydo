@@ -206,6 +206,7 @@ impl Feature {
             Self::CodeAction => "textDocument/codeAction",
             Self::DocumentSymbol => "textDocument/documentSymbol",
             Self::WorkspaceSymbol => "workspace/symbol",
+            Self::SignatureHelp => "textDocument/signatureHelp",
         }
     }
 
@@ -441,6 +442,7 @@ mod tests {
             (Feature::CodeAction, "codeActionProvider"),
             (Feature::DocumentSymbol, "documentSymbolProvider"),
             (Feature::WorkspaceSymbol, "workspaceSymbolProvider"),
+            (Feature::SignatureHelp, "signatureHelpProvider"),
         ];
 
         assert_eq!(wiring.len(), Feature::ALL.len(), "every feature belongs in this table");
@@ -472,6 +474,7 @@ mod tests {
             (Feature::CodeAction, "textDocument/codeAction"),
             (Feature::DocumentSymbol, "textDocument/documentSymbol"),
             (Feature::WorkspaceSymbol, "workspace/symbol"),
+            (Feature::SignatureHelp, "textDocument/signatureHelp"),
         ];
 
         assert_eq!(wiring.len(), Feature::ALL.len(), "every feature belongs in this table");
