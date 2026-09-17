@@ -73,8 +73,6 @@
       measured: rust-analyzer does not echo `serverStatusNotification` in its result. Nothing
       functional hangs on it, since a server is asked for what it owes the moment its
       capabilities are known rather than when it reports itself ready
-    - `Servers::request` says `false` when the session has ended, and five callers drop it, so
-      the key does nothing with nothing said. `ask` is the one that turns it into a message
     - Formatting measured against a version the buffer has passed is dropped with only a debug
       line, where the same condition in `apply_workspace_edit` is reported to the user
     - Two servers on one buffer both answer a question, so two pickers open or two jumps happen. The in-flight slot is per (server, feature) and supersedes only that server's own previous question
