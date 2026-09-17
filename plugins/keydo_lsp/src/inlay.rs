@@ -17,6 +17,7 @@ use keydo_core::event::KeydoEvent;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::mark::MarkOptions;
 use keydo_core::plugin::PluginResult;
+use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::tui::widget::document::decoration::DecorationContext;
 use keydo_core::tui::widget::document::decoration::DecorationProvider;
@@ -254,9 +255,10 @@ impl DecorationProvider for InlayDecorationProvider {
             return;
         };
         // `try_get` walks the dots, so `ui.virtual` and `ui` are already the fallbacks.
-        let style = cx.theme.try_get("ui.virtual.inlay-hint").unwrap_or_else(|| {
-            Style::new().fg(keydo_core::plugin::deps::ratatui::style::Color::DarkGray)
-        });
+        let style = cx
+            .theme
+            .try_get("ui.virtual.inlay-hint")
+            .unwrap_or_else(|| Style::new().fg(Color::DarkGray));
         for mark in tree.iter() {
             let Some(hint) = tree.payload(mark.id) else {
                 continue;
