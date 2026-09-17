@@ -169,6 +169,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::wire::position::Position;
+    use crate::wire::position::Range;
 
     fn edit(line: usize, from: usize, to: usize, text: &str) -> Value {
         json!({
@@ -282,9 +284,9 @@ mod tests {
                     path: PathBuf::from("/w/lib.rs"),
                     version: Some(1),
                     edits: vec![TextEdit {
-                        range: crate::wire::position::Range {
-                            start: crate::wire::position::Position { line: 0, character: 8 },
-                            end: crate::wire::position::Position { line: 0, character: 12 },
+                        range: Range {
+                            start: Position { line: 0, character: 8 },
+                            end: Position { line: 0, character: 12 },
                         },
                         new_text: "clock".to_string(),
                     }],

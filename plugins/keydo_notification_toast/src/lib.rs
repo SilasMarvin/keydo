@@ -26,6 +26,7 @@ use keydo_core::tui::widget::CurrentWidgetContext;
 use keydo_core::tui::widget::Floatable;
 use keydo_core::tui::widget::Renderable;
 use keydo_core::tui::widget::ViewContext;
+use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
 
 const TOAST_WIDTH: u16 = 64;
@@ -235,7 +236,7 @@ impl Plugin for NotificationToastPlugin {
 impl NotificationToastPlugin {
     fn on_window_opened(
         &mut self,
-        window_id: &keydo_core::window::WindowId,
+        window_id: &WindowId,
         ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) -> PluginResult {
         let max_visible = self.max_visible;

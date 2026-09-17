@@ -33,6 +33,7 @@ use crate::buffer::store::BufferStore;
 use crate::config::GlobalConfig;
 use crate::context::ExecutionContextFactory;
 use crate::context::RuntimeEnv;
+use crate::context::WindowLookup;
 use crate::dispatch::DispatchBus;
 use crate::dispatch::DispatchSink;
 use crate::event::Event;
@@ -46,6 +47,7 @@ use crate::mode::mode_registry;
 use crate::server::ServerAction;
 use crate::term::TerminalEvent;
 use crate::term::TerminalInput;
+use crate::term::TerminalInputEvent;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::DockedEntry;
 use crate::tui::widget::DockedWidget;
@@ -418,7 +420,7 @@ impl Window {
         env: &RuntimeEnv,
         dispatch: &DispatchBus,
         workspace_snapshot: &WorkspaceSnapshot<'_>,
-        lookup: &dyn crate::context::WindowLookup,
+        lookup: &dyn WindowLookup,
     ) -> (Result<(), WindowEventDispatchError>, Vec<(WindowId, WindowOp)>) {
         let factory = ExecutionContextFactory::new(env, dispatch, lookup);
 
@@ -440,8 +442,7 @@ impl Window {
         if event.event_type != TypeId::of::<TerminalEvent>() {
             return;
         }
-        let Some(input_event) = event.payload.downcast_ref::<crate::term::TerminalInputEvent>()
-        else {
+        let Some(input_event) = event.payload.downcast_ref::<TerminalInputEvent>() else {
             return;
         };
         debug_assert_eq!(input_event.window_id, self.id, "input routed to the wrong window");
@@ -1384,7 +1385,7 @@ mod tests {
     /// No other windows in a unit test.
     struct NoWindows;
 
-    impl crate::context::WindowLookup for NoWindows {
+    impl WindowLookup for NoWindows {
         fn window(&self, _window_id: WindowId) -> Option<&Window> {
             None
         }
@@ -1884,7 +1885,7 @@ mod tests {
     /// A key event, which `input_target` routes to the focused widget without
     /// consulting the widget rects.
     fn key_event(window_id: WindowId) -> Event {
-        Event::new::<TerminalEvent>(crate::term::TerminalInputEvent {
+        Event::new::<TerminalEvent>(TerminalInputEvent {
             window_id,
             input: crossterm::event::Event::Key(KeyEvent::new(
                 KeyCode::Char('a'),

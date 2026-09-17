@@ -897,11 +897,7 @@ mod tests {
             .to_session
             .send(Message::err(
                 RequestId::Number(INITIALIZE_ID),
-                crate::wire::jsonrpc::ResponseError {
-                    code: -32603,
-                    message: "no workspace".into(),
-                    data: None,
-                },
+                ResponseError { code: -32603, message: "no workspace".into(), data: None },
             ))
             .expect("session alive");
 
@@ -1263,7 +1259,7 @@ mod tests {
             .to_session
             .send(Message::Response {
                 id: RequestId::Number(9),
-                result: Err(crate::wire::jsonrpc::ResponseError {
+                result: Err(ResponseError {
                     code: -32601,
                     message: "no hover here".into(),
                     data: None,
@@ -1293,7 +1289,7 @@ mod tests {
             .to_session
             .send(Message::Response {
                 id: RequestId::Number(11),
-                result: Err(crate::wire::jsonrpc::ResponseError {
+                result: Err(ResponseError {
                     code: -32801,
                     message: "content modified".into(),
                     data: None,
@@ -1369,11 +1365,7 @@ mod tests {
             .to_session
             .send(Message::err(
                 RequestId::Number(INITIALIZE_ID),
-                crate::wire::jsonrpc::ResponseError {
-                    code: -32603,
-                    message: "no workspace".into(),
-                    data: None,
-                },
+                ResponseError { code: -32603, message: "no workspace".into(), data: None },
             ))
             .expect("session alive");
 

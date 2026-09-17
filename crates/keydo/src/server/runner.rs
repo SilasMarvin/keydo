@@ -20,6 +20,7 @@ use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::context::ExecutionContextFactory;
 use keydo_core::context::ExecutionContextInner;
 use keydo_core::context::RuntimeEnv;
+use keydo_core::context::WindowLookup;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::dispatch::DispatchMessage;
 use keydo_core::dispatch::DispatchSink;
@@ -30,6 +31,7 @@ use keydo_core::mode::ModeId;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::PluginDispatchError;
+use keydo_core::plugin::PluginRegistry;
 use keydo_core::server::ServerAction;
 use keydo_core::term::TerminalEvent;
 use keydo_core::term::TerminalInputEvent;
@@ -247,8 +249,8 @@ pub enum ServerMsg {
 #[derive(Default)]
 pub struct Windows(AHashMap<WindowId, WindowState>);
 
-impl keydo_core::context::WindowLookup for Windows {
-    fn window(&self, window_id: WindowId) -> Option<&keydo_core::window::Window> {
+impl WindowLookup for Windows {
+    fn window(&self, window_id: WindowId) -> Option<&Window> {
         self.0.get(&window_id).map(|state| &state.window)
     }
 }
@@ -288,7 +290,7 @@ pub struct WindowState {
 
 pub struct ServerRunner {
     env: RuntimeEnv,
-    plugins: keydo_core::plugin::PluginRegistry,
+    plugins: PluginRegistry,
     windows: Windows,
     dispatch_sink: Arc<dyn DispatchSink>,
     splash_factory: Option<crate::SplashFactory>,
@@ -305,7 +307,7 @@ impl ServerRunner {
     /// [`PluginRegistry`] passed in here.
     pub fn new(
         env: RuntimeEnv,
-        plugins: keydo_core::plugin::PluginRegistry,
+        plugins: PluginRegistry,
         dispatch_sink: Arc<dyn DispatchSink>,
         splash_factory: Option<crate::SplashFactory>,
     ) -> Self {
@@ -1335,6 +1337,7 @@ mod tests {
     use keydo_core::extensions::GlobalExtensions;
     use keydo_core::keymap::KeymapRegistry;
     use keydo_core::keymap::KeymapTrie;
+    use keydo_core::keymap::ParamsSource;
     use keydo_core::keymap::default_leader_sequence;
     use keydo_core::multiplexer::CommandTemplate;
     use keydo_core::multiplexer::MultiplexerConfig;
@@ -1388,8 +1391,7 @@ mod tests {
         let (tx, rx) = mpsc::unbounded_channel();
         let sink = Arc::new(RunnerDispatchSink::new(tx));
         let actions = ActionRegistryBuilder::new().finish().expect("action registry");
-        let plugins =
-            keydo_core::plugin::PluginRegistry::new(Vec::new(), &actions).expect("no plugins");
+        let plugins = PluginRegistry::new(Vec::new(), &actions).expect("no plugins");
         let runner = ServerRunner::new(test_env(), plugins, sink, None);
         (runner, rx)
     }
@@ -1422,7 +1424,7 @@ mod tests {
         let (mut runner, mut dispatched) = test_runner();
         let invocation = ActionInvocation {
             action: ActionId::new("test.absent"),
-            params: keydo_core::keymap::ParamsSource::Unit,
+            params: ParamsSource::Unit,
             dispatch: None,
         };
         let bus = runner.bus();
