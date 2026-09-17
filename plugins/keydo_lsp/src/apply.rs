@@ -15,6 +15,7 @@ use keydo_core::buffer::core::BufferSource;
 use keydo_core::buffer::store::BufferStore;
 use keydo_core::context::ExecutionContext;
 use keydo_core::dispatch::DispatchBus;
+use keydo_core::event::KeydoEvent;
 use keydo_core::line_ending::LineEnding;
 use keydo_core::line_ending::NATIVE_LINE_ENDING;
 use keydo_core::line_ending::auto_detect_line_ending;
@@ -179,7 +180,7 @@ pub(crate) struct ResolvedEdit {
 /// to. Handled exactly as an answer is; only where it came from differs.
 pub(crate) struct EditRequested;
 
-impl keydo_core::event::KeydoEvent for EditRequested {
+impl KeydoEvent for EditRequested {
     type Payload = ResolvedEdit;
 }
 

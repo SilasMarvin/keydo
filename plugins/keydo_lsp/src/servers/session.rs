@@ -13,6 +13,8 @@ use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
 
+use crate::apply::EditRequested;
+use crate::apply::ResolvedEdit;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::DiagnosticsStale;
 use crate::diagnostic::PublishDiagnosticsParams;
@@ -41,6 +43,7 @@ use crate::wire::progress::ProgressToken;
 use crate::wire::progress::WorkDone;
 use crate::wire::transport;
 use crate::wire::uri;
+use crate::wire::workspace::WorkspaceEdit;
 
 /// Sleeps until `deadline`, or forever when there is none.
 async fn wait_until(deadline: Option<tokio::time::Instant>) {
@@ -370,14 +373,13 @@ impl Session {
                 // reply says only whether the edit could be read; whether every file it names
                 // took it is reported to the user, since applying happens on the main loop and
                 // the server is waiting here.
-                match params.get("edit").map(crate::wire::workspace::WorkspaceEdit::from_wire) {
+                match params.get("edit").map(WorkspaceEdit::from_wire) {
                     Some(Ok(edit)) => {
                         let _ = self.outgoing.send(Message::ok(id, json!({ "applied": true })));
                         // No origin: nobody asked for this, so there is no cursor it belongs to
                         // and no epoch it was measured against but the buffer's own.
-                        self.dispatch.dispatch_event::<crate::apply::EditRequested>(
-                            crate::apply::ResolvedEdit { edit, origin: None },
-                        );
+                        self.dispatch
+                            .dispatch_event::<EditRequested>(ResolvedEdit { edit, origin: None });
                     }
                     other => {
                         let reason = match other {
