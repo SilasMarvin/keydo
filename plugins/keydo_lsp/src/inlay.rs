@@ -11,6 +11,7 @@
 //! belongs until the next answer replaces it.
 
 use keydo_core::buffer::BufferId;
+use keydo_core::buffer::store::BufferStore;
 use keydo_core::context::ExecutionContext;
 use keydo_core::event::KeydoEvent;
 use keydo_core::mark::MarkNamespace;
@@ -202,11 +203,7 @@ impl LspPlugin {
     }
 
     /// Anchors a server's hints in the buffer, replacing whatever it said last time.
-    fn anchor_hints(
-        &mut self,
-        resolved: &ResolvedHints,
-        buffers: &keydo_core::buffer::store::BufferStore,
-    ) -> PluginResult {
+    fn anchor_hints(&mut self, resolved: &ResolvedHints, buffers: &BufferStore) -> PluginResult {
         let asking = (resolved.server.clone(), resolved.buffer_id);
         if self.in_flight_hints.get(&asking) == Some(&resolved.id) {
             self.in_flight_hints.remove(&asking);
@@ -284,7 +281,6 @@ mod tests {
     #[test]
     fn hints_measured_against_text_the_buffer_has_passed_are_dropped() {
         use keydo_core::buffer::core::Buffer;
-        use keydo_core::buffer::store::BufferStore;
         use ropey::Rope;
 
         let buffers = std::sync::Arc::new(BufferStore::new());
