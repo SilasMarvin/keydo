@@ -20,8 +20,8 @@ pub struct Event {
     pub event_type: TypeId,
     pub event_name: &'static str,
     pub payload: Box<dyn Any + Send + Sync>,
-    /// Read off the event type at construction.
-    pub addressed_to: Option<WindowId>,
+    /// Read off the event type at construction; private so no send site can set it.
+    addressed_to: Option<WindowId>,
 }
 
 impl Event {
@@ -35,6 +35,11 @@ impl Event {
             addressed_to: E::addressed_to(&payload),
             payload: Box::new(payload),
         }
+    }
+
+    /// The window this goes to, or `None` for every window.
+    pub fn addressed_to(&self) -> Option<WindowId> {
+        self.addressed_to
     }
 }
 
@@ -53,12 +58,12 @@ mod tests {
 
     #[test]
     fn an_event_about_no_window_is_addressed_to_none() {
-        assert_eq!(Event::new::<AboutNothing>(()).addressed_to, None);
+        assert_eq!(Event::new::<AboutNothing>(()).addressed_to(), None);
     }
 
     #[test]
     fn a_closed_window_carries_its_id_and_is_still_addressed_to_none() {
-        assert_eq!(Event::new::<WindowClosed>(7).addressed_to, None);
+        assert_eq!(Event::new::<WindowClosed>(7).addressed_to(), None);
     }
 
     #[test]
@@ -68,6 +73,6 @@ mod tests {
             input: crossterm::event::Event::FocusGained,
         });
 
-        assert_eq!(event.addressed_to, Some(3));
+        assert_eq!(event.addressed_to(), Some(3));
     }
 }

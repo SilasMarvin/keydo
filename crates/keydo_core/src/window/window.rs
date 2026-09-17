@@ -449,12 +449,7 @@ impl Window {
         debug_assert_eq!(input_event.window_id, self.id, "input routed to the wrong window");
         let term_event = &input_event.input;
         let Some(input) = map_terminal_input(term_event) else { return };
-        let Some(target) = self.input_target(&input) else { return };
-
-        // Down the focus stack until one of them takes it. An overlay that binds a few keys
-        // -- a completion list taking Up and Enter -- declines the rest, and they reach the
-        // widget it is covering, which is still in the mode it was in.
-        for focus_id in self.focus_from(target) {
+        for focus_id in self.input_targets(&input) {
             let dispatched = factory.with_focus_widget(
                 self,
                 focus_id.widget_id(),
@@ -475,12 +470,6 @@ impl Window {
                 ),
             }
         }
-    }
-
-    /// `target` and then everything under it in the focus stack, skipping any duplicate of
-    /// `target` further down.
-    fn focus_from(&self, target: FocusId) -> Vec<FocusId> {
-        std::iter::once(target).chain(self.focus_iter_rev().filter(|id| *id != target)).collect()
     }
 
     /// Listener phase: run every listener registered for `event`'s type, pushing
@@ -1099,15 +1088,23 @@ impl Window {
 
     /// Resolve which focus target should receive `input`. A mouse-down moves
     /// focus to the widget under the cursor before returning it.
-    fn input_target(&mut self, input: &TerminalInput) -> Option<FocusId> {
+    /// Who is offered this input, in order, until one of them takes it.
+    ///
+    /// Typing goes down the focus stack: an overlay that binds a few keys declines the rest,
+    /// and they reach the widget it covers, which is still in the mode it was in. A mouse
+    /// event goes to whatever is under the pointer and nowhere else: it is aimed somewhere,
+    /// and the widget beside it is not it.
+    fn input_targets(&mut self, input: &TerminalInput) -> Vec<FocusId> {
         match input {
-            TerminalInput::Key(_) | TerminalInput::Paste(_) => Some(self.focus_current()),
+            TerminalInput::Key(_) | TerminalInput::Paste(_) => self.focus_iter_rev().collect(),
             TerminalInput::Mouse(mouse) => {
-                let active = self.widget_at(mouse.column, mouse.row)?;
+                let Some(active) = self.widget_at(mouse.column, mouse.row) else {
+                    return Vec::new();
+                };
                 if matches!(mouse.kind, crossterm::event::MouseEventKind::Down(_)) {
                     let _ = self.set_focus_existing(active.id);
                 }
-                Some(active.id)
+                vec![active.id]
             }
         }
     }
