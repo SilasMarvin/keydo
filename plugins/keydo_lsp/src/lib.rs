@@ -940,11 +940,21 @@ mod tests {
             vec![key("rust-analyzer")],
         );
 
+        let held = Rope::from_str("fn main() {}\n");
+        plugin.sent.insert(canonical_from.clone(), held.clone());
+
         let to = real.join("bar.rs");
         std::fs::rename(&canonical_from, &to).expect("the rename");
         plugin.reopen_renamed(&canonical_from, &to, &buffers, &DispatchBus::new(Arc::new(Silent)));
 
         let canonical_to = to.canonicalize().expect("it exists now");
+        assert_eq!(
+            plugin.sent.get(&canonical_to),
+            Some(&held),
+            "and so did the record of what the servers hold, or the next edit has nothing \
+             to describe itself against and resends the whole file"
+        );
+        assert!(!plugin.sent.contains_key(&canonical_from), "leaving nothing under the old name");
         assert_eq!(
             plugin.tracked.get(&buffer_id).expect("still tracked").path,
             canonical_to,
