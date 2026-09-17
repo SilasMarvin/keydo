@@ -242,9 +242,10 @@ impl Servers {
         self.next_id + SHUTDOWN_ID
     }
 
-    /// Asks a running server something under `id`; `reply` runs when the answer comes back, or
-    /// with [`RequestFailed::Disconnected`] if the session ends first. `false` means no such
-    /// server is running.
+    /// Asks a running server something under `id`. `reply` runs exactly once: with the answer,
+    /// with [`RequestFailed::Disconnected`] if the session ends first, or -- here -- straight
+    /// away if there is no session to ask, because a reply that never runs is a caller that
+    /// waits forever.
     pub fn request(
         &mut self,
         key: &ServerKey,
@@ -252,8 +253,12 @@ impl Servers {
         method: &'static str,
         params: Value,
         reply: OnAnswer,
-    ) -> bool {
-        self.send(key, Outbound::Request { id, method, params, reply })
+    ) {
+        if let Some(Outbound::Request { method, reply, .. }) =
+            self.send_back(key, Outbound::Request { id, method, params, reply })
+        {
+            reply(Err(RequestFailed::Disconnected { method }));
+        }
     }
 
     /// Asks a server to wind down, and forgets it.
@@ -269,17 +274,25 @@ impl Servers {
         self.send(key, Outbound::Cancel { id });
     }
 
-    /// Sends to a running session, dropping the entry when the channel is closed.
-    fn send(&mut self, key: &ServerKey, outbound: Outbound) -> bool {
+    /// Sends to a running session, dropping the entry when the channel is closed. Hands the
+    /// message back when there was nobody to take it, so a caller owing a reply can settle it.
+    fn send_back(&mut self, key: &ServerKey, outbound: Outbound) -> Option<Outbound> {
         let Some(sender) = self.running.get(key) else {
-            return false;
+            return Some(outbound);
         };
-        if sender.send(outbound).is_err() {
-            tracing::warn!(server = key.name, "session ended; dropping the connection");
-            self.running.remove(key);
-            return false;
+        match sender.send(outbound) {
+            Ok(()) => None,
+            Err(returned) => {
+                tracing::warn!(server = key.name, "session ended; dropping the connection");
+                self.running.remove(key);
+                Some(returned.0)
+            }
         }
-        true
+    }
+
+    /// Sends to a running session; `false` means there was nobody to take it.
+    fn send(&mut self, key: &ServerKey, outbound: Outbound) -> bool {
+        self.send_back(key, outbound).is_none()
     }
 
     /// Stands a connection up with no process behind it, for tests.
@@ -325,6 +338,31 @@ mod tests {
 
     fn bus() -> DispatchBus {
         DispatchBus::new(Arc::new(Silent))
+    }
+
+    /// `Outbound::Request` promises the reply runs exactly once. `Session` keeps that promise
+    /// when a connection dies mid-question; this is the other way to have no session at all.
+    #[tokio::test]
+    async fn asking_a_server_that_is_not_running_still_answers() {
+        let mut servers = Servers::default();
+        let answered = Arc::new(std::sync::Mutex::new(None));
+        let into = Arc::clone(&answered);
+
+        servers.request(
+            &ServerKey { name: "never-started".into(), root: PathBuf::from("/work") },
+            1,
+            "textDocument/hover",
+            serde_json::Value::Null,
+            Box::new(move |reply| {
+                *into.lock().expect("not poisoned") = Some(reply);
+            }),
+        );
+
+        let reply = answered.lock().expect("not poisoned").take().expect("the reply ran");
+        assert!(
+            matches!(reply, Err(RequestFailed::Disconnected { method: "textDocument/hover" })),
+            "and said why, rather than leaving the caller waiting"
+        );
     }
 
     #[tokio::test]

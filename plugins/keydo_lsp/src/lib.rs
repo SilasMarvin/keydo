@@ -38,7 +38,6 @@ use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::buffer::store::BufferStore;
 use keydo_core::context::ExecutionContext;
 use keydo_core::dispatch::DispatchBus;
-use keydo_core::event::KeydoEvent;
 use keydo_core::keymap::LayerId;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
@@ -111,20 +110,6 @@ struct Selected {
 /// What one feature does with one server's answer. Built per server.
 type OnResult = Box<dyn FnOnce(Value) + Send>;
 
-/// A server finished with a question, answered or refused.
-struct RequestSettled;
-
-impl KeydoEvent for RequestSettled {
-    type Payload = SettledRequest;
-}
-
-struct SettledRequest {
-    attached: ServerKey,
-    feature: Feature,
-    /// Which request settled; the slot may already hold a newer id, which must not be cleared.
-    id: i64,
-}
-
 #[derive(Default)]
 pub struct LspPlugin {
     config: Config,
@@ -153,6 +138,11 @@ pub struct LspPlugin {
     ready: HashSet<ServerKey>,
     /// Whether the loading animation is already running; one ticker drives every window.
     ticking: Arc<AtomicBool>,
+}
+
+/// Nobody attached here does this.
+pub(crate) fn nobody_offers(feature: Feature) -> anyhow::Error {
+    anyhow::anyhow!("No language server here offers {}", feature.label())
 }
 
 impl LspPlugin {
@@ -421,64 +411,41 @@ impl LspPlugin {
         let servers: Vec<ServerKey> = tracked.servers.clone();
         let bus = ctx.dispatch().clone();
         let mut asked = false;
-        // A server that offers the feature but has no connection left to carry it.
-        let mut unreachable = None;
         for attached in servers {
             if !self.offers(&attached, feature) {
                 continue;
             }
             let key = (attached.clone(), feature);
-            if let Some(previous) = self.in_flight.remove(&key) {
+            // The id stays until this feature is asked of this server again. An answered
+            // request cancelled by its successor is a no-op at the server: ids only go up,
+            // so a late cancel can never name a live question.
+            if let Some(previous) = self.in_flight.insert(key, self.servers.next_request_id()) {
                 self.servers.cancel(&attached, previous);
             }
+            let asked_id = self.in_flight[&(attached.clone(), feature)];
             let take = answer(&attached);
             let dispatch = bus.clone();
-            let settled = attached.clone();
             let server_name = attached.name.clone();
-            let asked_id = self.servers.next_request_id();
-            let sent = self.servers.request(
+            self.servers.request(
                 &attached,
                 asked_id,
                 method,
                 params.clone(),
-                Box::new(move |reply| {
-                    match reply {
-                        Ok(result) => take(result),
-                        // A superseded question is not a failure.
-                        Err(RequestFailed::Cancelled) => return,
-                        Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
-                    }
-                    dispatch.dispatch_event::<RequestSettled>(SettledRequest {
-                        attached: settled,
-                        feature,
-                        id: asked_id,
-                    });
+                Box::new(move |reply| match reply {
+                    Ok(result) => take(result),
+                    // A superseded question is not a failure.
+                    Err(RequestFailed::Cancelled) => (),
+                    // Including a server that is no longer running: `request` settles the
+                    // reply itself rather than leaving the caller waiting.
+                    Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
                 }),
             );
-            // Not sent means the connection was gone: nothing was asked, nothing will answer.
-            if !sent {
-                unreachable = Some(attached.name);
-                continue;
-            }
-            self.in_flight.insert(key, asked_id);
             asked = true;
         }
         if asked {
             return Ok(PluginActionOutcome::Done);
         }
-        match unreachable {
-            Some(server) => Err(anyhow::anyhow!("{server} is not running")),
-            None => Err(anyhow::anyhow!("No language server here offers {}", feature.label())),
-        }
-    }
-
-    /// Lets go of a question that has been answered, if it is still the one in flight.
-    fn on_request_settled(&mut self, settled: &SettledRequest) -> PluginResult {
-        let key = (settled.attached.clone(), settled.feature);
-        if self.in_flight.get(&key) == Some(&settled.id) {
-            self.in_flight.remove(&key);
-        }
-        Ok(())
+        Err(nobody_offers(feature))
     }
 
     /// Where the primary selection is in `buffer_id`, in each shape a request wants it.
@@ -609,7 +576,6 @@ impl Plugin for LspPlugin {
 
         registrar.on::<ServerStatusChanged>().call(Self::on_status_changed);
         registrar.on::<ServerCapabilities>().call(Self::on_server_capabilities);
-        registrar.on::<RequestSettled>().call(Self::on_request_settled);
 
         registrar.on::<HoverResolved>().call(Self::on_hover_resolved);
         registrar.on::<DefinitionResolved>().call(Self::on_definition_resolved);

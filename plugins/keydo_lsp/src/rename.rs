@@ -276,10 +276,7 @@ impl LspPlugin {
         };
         let uri = tracked.uri.clone();
         if !tracked.servers.iter().any(|attached| self.offers(attached, Feature::Rename)) {
-            return Err(anyhow::anyhow!(
-                "No language server here offers {}",
-                Feature::Rename.label()
-            ));
+            return Err(crate::nobody_offers(Feature::Rename));
         }
 
         let current = match ctx.buffers().get(buffer_id) {

@@ -416,7 +416,13 @@ impl LspPlugin {
                         }
                         continue;
                     }
-                    let edits = serde_json::to_string(edits)?;
+                    let edits = match serde_json::to_string(edits) {
+                        Ok(edits) => edits,
+                        Err(err) => {
+                            failed.push(format!("{}: {err}", path.display()));
+                            continue;
+                        }
+                    };
                     for buffer in open {
                         // A named version wins; without one, the epoch the asking buffer was
                         // at, or each other buffer as it stands.
@@ -437,8 +443,21 @@ impl LspPlugin {
                                 buffer_id: buffer.id,
                                 base_epoch,
                                 edits: edits.clone(),
-                            })?;
-                        if let Some(invocation) = request.resolve(ctx.action_registry())? {
+                            });
+                        let resolved = request.and_then(|request| {
+                            request.resolve(ctx.action_registry()).map_err(Into::into)
+                        });
+                        // One file that cannot be turned into an edit does not cancel the
+                        // rest: the loop reports at the end, and a `?` here would throw away
+                        // every failure collected so far along with the notification.
+                        let invocation = match resolved {
+                            Ok(invocation) => invocation,
+                            Err(err) => {
+                                failed.push(format!("{}: {err}", path.display()));
+                                continue;
+                            }
+                        };
+                        if let Some(invocation) = invocation {
                             // Only windows an editor has the keys in. `ApplyEdits` is a widget
                             // action against the focused `Editor`, so one sent to a window
                             // showing a picker fails as "wrong context" -- and that failure is
@@ -468,8 +487,11 @@ impl LspPlugin {
                     }
                 }
                 Change::Delete { path, recursive, ignore_if_not_exists } => {
-                    if let Err(err) = delete(path, *recursive, *ignore_if_not_exists) {
-                        failed.push(err.to_string());
+                    // Resolved before the delete: afterwards there is nothing there to find.
+                    let path = canonical(path);
+                    match delete(&path, *recursive, *ignore_if_not_exists) {
+                        Ok(()) => self.close_deleted(&path),
+                        Err(err) => failed.push(err.to_string()),
                     }
                 }
             }
@@ -481,6 +503,22 @@ impl LspPlugin {
             dispatch.dispatch_event::<UserNotification>(Notification::error(first.clone()));
         }
         Ok(())
+    }
+
+    /// Tells the servers a file that has gone from disk is closed, and drops what was said
+    /// about it.
+    ///
+    /// The buffers stay open -- what the user has on screen is theirs, and a server asked
+    /// about a URI with nothing behind it answers about a file that is not there.
+    pub(crate) fn close_deleted(&mut self, path: &Path) {
+        let path = canonical(path);
+        for buffer_id in self.buffers_for_path(&path) {
+            let Some(tracked) = self.tracked.remove(&buffer_id) else { continue };
+            for attached in tracked.servers {
+                self.servers.notify(&attached, Notice::DidClose { uri: tracked.uri.clone() });
+            }
+        }
+        self.diagnostics.forget_file(&path);
     }
 
     /// Tells the servers a renamed file closed under its old name and opened under its new one.

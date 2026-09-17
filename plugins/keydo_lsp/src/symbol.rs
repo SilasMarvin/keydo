@@ -24,7 +24,6 @@ use keydo_core::event::KeydoEvent;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::PluginResult;
-use keydo_core::plugin::deps::anyhow;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::register_action;
 use keydo_core::register_mode;
@@ -646,10 +645,7 @@ impl LspPlugin {
         ctx: &mut dyn ExecutionContext,
     ) -> PluginActionResult {
         if !self.any_server_offers(Feature::WorkspaceSymbol) {
-            return Err(anyhow::anyhow!(
-                "No language server here offers {}",
-                Feature::WorkspaceSymbol.label()
-            ));
+            return Err(crate::nobody_offers(Feature::WorkspaceSymbol));
         }
         self.next_search += 1;
         spawn_workspace_float(ctx, self.next_search)
@@ -694,7 +690,7 @@ impl LspPlugin {
             let (batch, generation) = (query.batch, query.generation);
             let params = json!({ "query": query.text });
             let asked_id = self.servers.next_request_id();
-            let sent = self.servers.request(
+            self.servers.request(
                 &attached,
                 asked_id,
                 "workspace/symbol",
@@ -716,11 +712,7 @@ impl LspPlugin {
                     }
                 }),
             );
-            if !sent {
-                continue;
-            }
-            let id = asked_id;
-            self.in_flight_workspace_symbols.insert(asking, id);
+            self.in_flight_workspace_symbols.insert(asking, asked_id);
         }
         Ok(())
     }

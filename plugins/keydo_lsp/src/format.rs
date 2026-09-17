@@ -11,7 +11,6 @@ use keydo_core::context::ExecutionContext;
 use keydo_core::event::KeydoEvent;
 use keydo_core::indent::IndentStyle;
 use keydo_core::plugin::PluginResult;
-use keydo_core::plugin::deps::anyhow;
 use keydo_core::register_action;
 use keydo_core::window::WindowId;
 use serde::Deserialize;
@@ -91,10 +90,7 @@ impl LspPlugin {
             .find(|attached| self.offers(attached, Feature::Formatting))
             .cloned()
         else {
-            return Err(anyhow::anyhow!(
-                "No language server here offers {}",
-                Feature::Formatting.label()
-            ));
+            return Err(crate::nobody_offers(Feature::Formatting));
         };
         let params = json!({
             "textDocument": { "uri": uri },
