@@ -1,6 +1,4 @@
 //! When to ask the questions that should wait for the typing to stop.
-//!
-//! Timed here rather than off an editor-wide quiet signal, which any plugin could starve.
 
 use std::time::Duration;
 
@@ -8,7 +6,7 @@ use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
 use tokio::task::JoinHandle;
 
-/// Longer than the gap between keystrokes, short enough that the answers feel immediate.
+// Longer than the gap between keystrokes, short enough that the answers feel immediate.
 const SETTLE_AFTER: Duration = Duration::from_millis(250);
 
 /// The editing has stopped. The payload is the generation this was armed at.
@@ -27,13 +25,9 @@ pub struct Settling {
 
 impl Settling {
     /// Restarts the wait, cancelling the one it supersedes.
-    ///
-    /// Cancelling matters more than the generation does: every global event repaints every
-    /// window, so a timer left to fire and be ignored still costs a render per keystroke.
     pub fn arm(&mut self, dispatch: &DispatchBus) {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            // Unreachable from the editor, which runs its loop on a runtime. Said out loud
-            // because the alternative is a feature that silently stops working.
+            // Unreachable from the editor, which runs its loop on a runtime.
             tracing::error!("no runtime to time the settle on; nothing will be asked");
             return;
         };
@@ -50,8 +44,6 @@ impl Settling {
     }
 
     /// Whether `generation` is the wait still outstanding.
-    ///
-    /// A cancelled timer that had already sent its event is still on its way here.
     pub fn is_current(&self, generation: u64) -> bool {
         self.generation == generation
     }
@@ -101,7 +93,6 @@ mod tests {
         assert!(settling.is_current(1));
     }
 
-    /// The point of arming: a burst of edits is one question, not one per keystroke.
     #[tokio::test(start_paused = true)]
     async fn arming_again_cancels_the_wait_it_supersedes() {
         let (dispatch, collected) = bus();

@@ -34,7 +34,6 @@ fn close_window(
     params: &ParsedActionParams<CloseWindowArgs>,
     ctx: &mut dyn keydo_core::context::ExecutionContext,
 ) -> PluginActionResult {
-    // This window, not the one it was spawned from: `WindowView::id` answers with the origin.
     let Some(window_id) = params.params.window_id.or_else(|| ctx.window_id()) else {
         return Ok(PluginActionOutcome::Done);
     };

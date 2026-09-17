@@ -42,8 +42,7 @@ pub enum TransportError {
     Body { source: serde_json::Error },
 }
 
-/// One server connection. Dropping the sender closes the writer; the receiver ends when the
-/// server closes its output.
+/// One server connection; dropping the sender closes the writer.
 pub struct Transport {
     pub outgoing: mpsc::UnboundedSender<Message>,
     pub incoming: mpsc::UnboundedReceiver<Message>,
@@ -98,8 +97,6 @@ where
 {
     let mut content_length = None;
     let length = loop {
-        // Headers are ASCII and `\r\n` terminated, but a partial line has to be validated
-        // rather than assumed to be UTF-8.
         let mut line = Vec::new();
         let read = reader
             .take(MAX_HEADER_LINE as u64)
@@ -117,13 +114,11 @@ where
         if line.is_empty() {
             match content_length {
                 Some(length) => break length,
-                // A header block that named no length was never a message; the headers start
-                // again on the next line.
+                // A header block that named no length was never a message.
                 None => continue,
             }
         }
         let Some((name, value)) = line.split_once(':') else {
-            // The spec defines only Content-Length and Content-Type; ignore anything else.
             continue;
         };
         if name.trim().eq_ignore_ascii_case("content-length") {
@@ -140,7 +135,6 @@ where
 
     let mut body = vec![0; length];
     reader.read_exact(&mut body).await.context(ReadSnafu)?;
-    // `Ok(None)` means end of stream, so an undecodable body is an error instead.
     serde_json::from_slice(&body).map(Some).context(BodySnafu)
 }
 
@@ -260,7 +254,6 @@ mod tests {
         assert!(decode(b"Content-Length: 12").await.expect("read").is_none());
     }
 
-    /// The limit is a ceiling on what is accepted, not the first size refused.
     #[tokio::test]
     async fn a_content_length_at_the_limit_is_accepted() {
         let bytes = format!("Content-Length: {MAX_CONTENT_LENGTH}\r\n\r\n").into_bytes();

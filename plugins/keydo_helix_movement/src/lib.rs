@@ -319,7 +319,7 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<PasteSystemClipboardBefore>().keys("Leader P");
     layer.bind::<EditorNormal>().action::<ReplaceWithSystemClipboard>().keys("Leader R");
 
-    // Language server: Helix's own bindings, except formatting, which has no Helix default.
+    // Language server.
     layer.bind::<EditorNormal>().action::<GotoDefinition>().keys("g d");
     layer.bind::<EditorNormal>().action::<FindReferences>().keys("g r");
     layer.bind::<EditorNormal>().action::<Hover>().keys("Leader k");
@@ -464,7 +464,6 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorSelect>().action::<PasteSystemClipboardAfter>().keys("Leader p");
     layer.bind::<EditorSelect>().action::<PasteSystemClipboardBefore>().keys("Leader P");
     layer.bind::<EditorSelect>().action::<ReplaceWithSystemClipboard>().keys("Leader R");
-    // With a selection, the server is asked about the selection ("extract into function").
     layer.bind::<EditorSelect>().action::<CodeActions>().keys("Leader a");
     layer.bind::<EditorSelect>().action::<InsertBefore>().keys("i");
     layer.bind::<EditorSelect>().action::<AppendAfter>().keys("a");

@@ -1,7 +1,4 @@
 //! A `WorkspaceEdit`: changes to several files at once, some of which are not open.
-//!
-//! Two wire spellings: a flat `changes` map of text edits, and `documentChanges`, which can
-//! also create, rename and delete files. Order is part of the meaning, so changes stay a list.
 
 use std::path::PathBuf;
 
@@ -70,7 +67,7 @@ struct DocumentChange {
 #[serde(rename_all = "camelCase")]
 struct VersionedDocument {
     uri: String,
-    /// `null` when the server means the file on disk rather than a document it holds.
+    /// `null` when the server means the file on disk.
     #[serde(default)]
     version: Option<i64>,
 }
@@ -163,8 +160,6 @@ impl WorkspaceEdit {
 }
 
 /// The `TextEdit`s among `items`, ignoring anything that does not parse as one.
-///
-/// An `AnnotatedTextEdit` parses as one; a `SnippetTextEdit` does not, and is skipped.
 fn text_edits(items: &[Value]) -> Vec<TextEdit> {
     items.iter().filter_map(|item| TextEdit::deserialize(item).ok()).collect()
 }
@@ -266,7 +261,6 @@ mod tests {
         assert!(!edits_for(&parsed, "/w/new.rs").is_empty());
     }
 
-    /// The shape rust-analyzer sends for a module rename.
     #[test]
     fn a_module_rename_carries_a_file_rename_and_its_edits() {
         let wire = json!({
@@ -352,7 +346,6 @@ mod tests {
         assert_eq!(parsed.changes.len(), 2, "kept apart here, and gathered when they are applied");
     }
 
-    /// A snippet edit carries `$0` placeholders this client does not implement.
     #[test]
     fn a_snippet_edit_is_skipped_rather_than_pasted_literally() {
         let mut snippet = edit(0, 0, 1, "fn $1() {}");

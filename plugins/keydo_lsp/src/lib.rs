@@ -1,7 +1,5 @@
 //! Language server support: diagnostics, hover, goto definition, find references, code
 //! actions, rename, formatting, and symbol search over a file or the project.
-//!
-//! Every feature is an action that asks and a handler that takes the answer off an event.
 
 mod apply;
 pub mod code_action;
@@ -91,7 +89,7 @@ use crate::wire::uri;
 /// A buffer the servers have been told about.
 struct TrackedBuffer {
     uri: String,
-    /// The same file as `uri`, decoded: diagnostics arrive keyed by path.
+    /// The same file as `uri`, decoded.
     path: PathBuf,
     language_id: String,
     servers: Vec<ServerKey>,
@@ -107,7 +105,7 @@ struct Selected {
     range: position::Range,
 }
 
-/// What one feature does with one server's answer. Built per server.
+/// What one feature does with one server's answer.
 type OnResult = Box<dyn FnOnce(Value) + Send>;
 
 #[derive(Default)]
@@ -123,14 +121,14 @@ pub struct LspPlugin {
     /// The same for project searches, keyed by the search too: two can be open at once.
     in_flight_workspace_symbols: HashMap<(u64, ServerKey), i64>,
     references: Parked<ParkedLocations>,
-    /// Peeked rather than claimed: the offers must still be here when a row is chosen.
+    /// The offers must still be here when a row is chosen.
     code_actions: Parked<ParkedActions>,
     document_symbols: Parked<Vec<symbol::Symbol>>,
     /// Where the open project searches put their results.
     workspace_symbol_results: symbol::Results,
     /// Numbers the next project search.
     next_search: u64,
-    /// One entry per open window; read it through [`LspPlugin::windows`] rather than its keys.
+    /// One entry per open window.
     hover_panels: HashMap<WindowId, RenderHandle<HoverPanel>>,
     /// What each running server said it can do.
     capabilities: HashMap<ServerKey, Capabilities>,
@@ -364,7 +362,7 @@ impl LspPlugin {
         Ok(())
     }
 
-    /// Tells the servers the file was saved; rust-analyzer runs `cargo check` on it.
+    /// Tells the servers the file was saved.
     fn on_buffer_saved(
         &mut self,
         buffer_id: &BufferId,
@@ -387,15 +385,12 @@ impl LspPlugin {
     ) -> PluginResult {
         let attached = learned.server.clone();
         self.capabilities.insert(attached.clone(), learned.capabilities.clone());
-        // Nothing this server could answer was asked before now: what it can do was unknown, so
-        // every question was skipped. This is the first moment it can be asked anything.
+        // The first moment this server can be asked anything.
         self.ask_again(&attached, ctx);
         Ok(())
     }
 
     /// Asks every server attached to `buffer_id` that offers `feature` the same question.
-    ///
-    /// At most one question per server per feature is in flight; a second supersedes it.
     fn ask(
         &mut self,
         ctx: &mut dyn ExecutionContext,
@@ -416,9 +411,7 @@ impl LspPlugin {
                 continue;
             }
             let key = (attached.clone(), feature);
-            // The id stays until this feature is asked of this server again. An answered
-            // request cancelled by its successor is a no-op at the server: ids only go up,
-            // so a late cancel can never name a live question.
+            // The id stays until this feature is asked of this server again.
             if let Some(previous) = self.in_flight.insert(key, self.servers.next_request_id()) {
                 self.servers.cancel(&attached, previous);
             }
@@ -435,8 +428,7 @@ impl LspPlugin {
                     Ok(result) => take(result),
                     // A superseded question is not a failure.
                     Err(RequestFailed::Cancelled) => (),
-                    // Including a server that is no longer running: `request` settles the
-                    // reply itself rather than leaving the caller waiting.
+                    // Including a server that is no longer running.
                     Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
                 }),
             );
@@ -469,8 +461,6 @@ impl LspPlugin {
     }
 
     /// Tells the user a request failed, in the words the failure deserves.
-    ///
-    /// `ContentModified` and `ServerCancelled` mean "not now", so they warn rather than error.
     fn report_failure(dispatch: &DispatchBus, server: &str, failure: &RequestFailed) {
         let notification = if failure.worth_asking_again() {
             Notification::warning(format!("{server} is still busy — try again in a moment"))
@@ -527,7 +517,7 @@ impl LspPlugin {
         Ok(())
     }
 
-    /// Puts this window's loading indicator and hover panel in place. One of each per window.
+    /// Puts this window's loading indicator and hover panel in place.
     fn on_window_opened(
         &mut self,
         window_id: &WindowId,
@@ -537,7 +527,6 @@ impl LspPlugin {
             tracing::error!(window_id, "no window to mount the LSP panels into");
             return Ok(());
         };
-        // Render-only: it draws from the shared server states and repaints on a timer.
         window.add_floating_render_only(LoadingWidget::new(), 240);
 
         let hover = window.add_floating_render_only(HoverPanel::new(), 245);
@@ -556,7 +545,7 @@ impl LspPlugin {
     }
 }
 
-/// Diagnostic counts for the focused buffer; zeroed rather than `None` when it is clean.
+/// Diagnostic counts for the focused buffer.
 pub fn diagnostic_counts(ctx: &ViewContext<'_>) -> Counts {
     diagnostic::counts_for(ctx)
 }
@@ -743,9 +732,6 @@ mod tests {
         assert!(matches!(sent(&mut received).last(), Some(Outbound::Shutdown)));
     }
 
-    /// A buffer's path is whatever it was opened with. Reached through a symlinked directory
-    /// that is not the canonical spelling, and comparing the two as strings finds nothing — so
-    /// the file moves on disk and the buffer keeps saving to where it used to be.
     #[test]
     fn a_renamed_file_is_found_through_a_symlink() {
         let dir = tempfile::tempdir().expect("a temp dir");
@@ -797,7 +783,6 @@ mod tests {
         );
     }
 
-    /// Both ends have to be told: the server names the document by URI, the buffer by path.
     #[test]
     fn a_renamed_file_is_repointed_and_reopened() {
         let buffers = Arc::new(BufferStore::new());

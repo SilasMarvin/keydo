@@ -269,8 +269,7 @@ pub struct Window {
     /// Per-window plugin state, keyed by type (the natural scope for window-local
     /// data like the jumplist). See [`Extensions`].
     extensions: Extensions,
-    /// The keys typed here that have not resolved into a binding yet, and the ones
-    /// that fired the binding currently running. Read through [`Window::pending_keys`].
+    /// The keys typed here that have not resolved into a binding, or that fired the running one.
     pending_keys: PendingKeys,
 }
 
@@ -1972,9 +1971,6 @@ mod tests {
         ahash::AHashMap::default()
     }
 
-    /// The shape the bug had: a handler running for the window whose keys fired it,
-    /// asking about a different one. The context carried a single snapshot, so every
-    /// window it was asked about answered with the acting window's keys.
     #[test]
     fn every_window_answers_with_its_own_pending_keys() {
         let mut typing = make_window();
@@ -2084,9 +2080,7 @@ mod tests {
 
     #[test]
     fn a_handler_reaches_its_own_window_while_the_runtime_holds_it_aside() {
-        // A widget is detached from its window for the length of a widget handler, so the
-        // runtime takes that window out of its map and the lookup cannot answer for it. The
-        // context answers from the borrow it already has.
+        // The runtime holds this window aside, so the lookup cannot answer for it.
         let window = make_window();
         let window_id = window.id;
         let env = test_env();

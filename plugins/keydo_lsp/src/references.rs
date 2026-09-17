@@ -1,5 +1,4 @@
-//! A list of places a symbol is, offered as a picker. Goto definition shares it when a
-//! definition turns out to be several.
+//! A list of places a symbol is, offered as a picker.
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -48,7 +47,7 @@ impl KeydoEvent for ReferencesResolved {
 
 pub(crate) struct ResolvedReferences {
     pub window_id: WindowId,
-    /// What the picker is a list of, which is not always references.
+    /// What the picker is a list of.
     pub title: String,
     pub targets: Vec<Target>,
 }
@@ -66,7 +65,6 @@ pub(crate) struct Reference {
 }
 
 impl Reference {
-    /// `path:line:column`.
     fn location(&self) -> String {
         format!("{}:{}:{}", self.rel, self.line, self.column)
     }
@@ -129,7 +127,6 @@ pub(crate) fn mount(ctx: &mut dyn ExecutionContext, title: &str, targets: Vec<Ta
     let config = PickerConfig {
         title: format!("{title} ({})", references.len()),
         placeholder: "Filter…".into(),
-        // Truncated from the start, so a long path loses its root, not its file and line.
         columns: vec![ColumnSpec::new("Location", Constraint::Percentage(100)).truncate_start()],
         preview: Some(Box::new(picker::file_preview::<Reference>(&*ctx))),
         debounce_ms: 0,
@@ -158,7 +155,6 @@ fn ordered(mut targets: Vec<Target>) -> Vec<Target> {
 
 // ── Actions ─────────────────────────────────────────────────────────────────
 
-/// The key the user presses. Asks the server; the picker comes later.
 pub struct FindReferences;
 
 impl KeydoAction for FindReferences {
@@ -172,7 +168,6 @@ impl KeydoAction for FindReferences {
 
 register_action!(FindReferences, crate::LspPlugin::find_references);
 
-/// Internal: dispatched to the window that asked, once an answer is in hand.
 pub(crate) struct OpenReferences;
 
 impl KeydoAction for OpenReferences {
@@ -187,7 +182,6 @@ impl KeydoAction for OpenReferences {
 
 register_action!(OpenReferences, crate::LspPlugin::open_references);
 
-/// Internal: run by the floating client, in the window that will hold the picker.
 pub(crate) struct ShowReferences;
 
 impl KeydoAction for ShowReferences {

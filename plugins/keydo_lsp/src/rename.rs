@@ -1,6 +1,4 @@
 //! Renaming a symbol everywhere it appears.
-//!
-//! The new name is typed into a floating prompt; the answer is a workspace edit.
 
 use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginActionOutcome;
@@ -214,7 +212,6 @@ impl KeydoAction for Rename {
 
 keydo_core::register_action!(Rename, crate::LspPlugin::rename);
 
-/// Puts the prompt in the window, centred, and gives it the focus.
 pub(crate) fn open(
     ctx: &mut dyn ExecutionContext,
     buffer_id: BufferId,

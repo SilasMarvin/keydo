@@ -1,6 +1,4 @@
 //! Server definitions, read from the same `languages.toml` the rest of the editor uses.
-//!
-//! The `[language-server.*]` tables define servers; each `[[language]]` names the ones it uses.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -21,12 +19,9 @@ pub struct ServerConfig {
     #[serde(default)]
     pub args: Vec<String>,
     /// Settings for the server itself, handed over at startup as `initializationOptions`.
-    ///
-    /// Carried as one opaque blob: the TOML is converted to JSON and passed through unread.
     #[serde(default)]
     pub config: Option<toml::Value>,
-    /// Files that mark a project root, searched upward from the file being opened, **in the
-    /// order given**: every ancestor is tried against the first marker before the second.
+    /// Files that mark a project root, searched upward from the file, in the order given.
     #[serde(default)]
     pub roots: Vec<String>,
 }
@@ -37,8 +32,7 @@ impl ServerConfig {
         self.config.as_ref().map(to_json)
     }
 
-    /// The root to start this server in for `file`: the nearest ancestor holding the
-    /// earliest-listed marker that matches anywhere, or `fallback` when none does.
+    /// The root to start this server in for `file`, or `fallback` when no marker matches.
     pub fn root_for(&self, file: &Path, fallback: &Path) -> PathBuf {
         for marker in &self.roots {
             let mut dir = file.parent();
@@ -53,10 +47,7 @@ impl ServerConfig {
     }
 }
 
-/// TOML as JSON.
-///
-/// Not `serde_json::to_value`: toml's `Serialize` spells a datetime
-/// `{"$__toml_private_datetime": "..."}`; deserializing gives the RFC 3339 string instead.
+/// TOML as JSON. Going through `Deserialize` keeps datetimes as RFC 3339 strings.
 fn to_json(value: &toml::Value) -> serde_json::Value {
     serde_json::Value::deserialize(value.clone()).unwrap_or(serde_json::Value::Null)
 }
@@ -74,8 +65,7 @@ impl Config {
         Ok(Self::from_toml(&merged))
     }
 
-    /// Reads the server definitions and which servers each language named. A language with no
-    /// `language-servers` key contributes nothing.
+    /// Reads the server definitions and which servers each language named.
     pub fn from_toml(merged: &toml::Value) -> Self {
         let mut definitions = HashMap::new();
         if let Some(table) = merged.get("language-server").and_then(toml::Value::as_table) {
@@ -115,8 +105,7 @@ impl Config {
         Self { definitions, by_language }
     }
 
-    /// Servers configured for `language`, in the order the language named them. A name with
-    /// no matching definition is skipped with a warning.
+    /// Servers configured for `language`, in the order the language named them.
     pub fn servers_for(&self, language: &str) -> Vec<(&str, &ServerConfig)> {
         let Some(names) = self.by_language.get(language) else {
             return Vec::new();
@@ -188,7 +177,6 @@ mod tests {
         assert_eq!(options["check"]["command"], serde_json::json!("clippy"));
     }
 
-    /// rust-analyzer reports nothing but syntax errors without this.
     #[test]
     fn rust_analyzer_ships_with_name_resolution_turned_on() {
         let config = Config::from_toml(&keydo_loader::config::default_lang_config());
@@ -198,7 +186,6 @@ mod tests {
         assert_eq!(options["diagnostics"]["experimental"]["enable"], serde_json::json!(true));
     }
 
-    /// Some servers read the key only when it is there.
     #[test]
     fn a_server_with_no_settings_has_no_options() {
         let config = parse(
@@ -241,7 +228,6 @@ mod tests {
         assert_eq!(json["when"], serde_json::json!("1979-05-27T07:32:00Z"));
     }
 
-    /// Settings are opaque: an unreadable value must not take the definition down with it.
     #[test]
     fn settings_of_any_shape_are_accepted() {
         let config = parse(

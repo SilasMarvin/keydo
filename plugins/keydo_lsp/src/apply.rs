@@ -1,8 +1,4 @@
 //! Putting a [`WorkspaceEdit`](crate::wire::workspace::WorkspaceEdit) into the files it names.
-//!
-//! Every edit is stated against the document as the server last saw it, and the whole set is
-//! refused if any does not fit. A file some buffer holds is edited through the editor showing
-//! it; a file nothing holds is rewritten on disk.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -47,10 +43,6 @@ use crate::wire::workspace::Change;
 use crate::wire::workspace::WorkspaceEdit;
 
 /// Turns server edits into char-range changes against `text`, in ascending order.
-///
-/// `None` if any edit names a position the text does not have.
-///
-/// Replacement text is rewritten to `line_ending`, which the server was never told about.
 pub(crate) fn changes(
     text: RopeSlice,
     line_ending: LineEnding,
@@ -72,7 +64,7 @@ pub(crate) fn changes(
     Some(changes)
 }
 
-/// The text `edits` produce, or `None` if any of them names a position the text does not have.
+/// The text `edits` produce.
 fn edited_text(text: &str, edits: &[TextEdit]) -> Option<String> {
     let rope = Rope::from_str(text);
     let line_ending = auto_detect_line_ending(&rope).unwrap_or(NATIVE_LINE_ENDING);
@@ -103,9 +95,6 @@ pub(crate) fn apply_to_file(path: &Path, edits: &[TextEdit]) -> anyhow::Result<(
 }
 
 /// One change list with each file's edits gathered into a single set.
-///
-/// Nothing is gathered across a create, rename or delete: that is where a path stops naming
-/// the same file.
 pub(crate) fn merged(changes: &[Change]) -> Vec<Change> {
     let flush = |gathered: &mut Vec<(PathBuf, Option<i64>, Vec<TextEdit>)>,
                  out: &mut Vec<Change>| {
@@ -144,14 +133,11 @@ pub(crate) fn merged(changes: &[Change]) -> Vec<Change> {
 /// An open buffer holding a file a server wants changed.
 pub(crate) struct OpenBuffer {
     pub(crate) id: BufferId,
-    /// The buffer's mutation epoch now: what edits naming no version are measured against.
+    /// The buffer's mutation epoch now.
     pub(crate) epoch: u64,
 }
 
 /// Every open buffer holding `path`.
-///
-/// Paths are compared canonically: a server's path has been through `canonicalize` and a
-/// buffer's has not.
 pub(crate) fn open_buffers(buffers: &BufferStore, path: &Path) -> Vec<OpenBuffer> {
     let wanted = canonical(path);
     buffers
@@ -187,15 +173,13 @@ pub(crate) struct ResolvedEdit {
 }
 
 /// Applies one file's edits to the editor showing it.
-///
-/// Sent to every window; the ones showing another buffer or another epoch ignore it.
 pub(crate) struct ApplyEdits;
 
 #[derive(Debug, Clone, clap::Parser, Serialize, Deserialize)]
 pub(crate) struct ApplyEditsArgs {
-    /// The buffer these edits belong to. An editor showing anything else ignores them.
+    /// The buffer these edits belong to.
     pub(crate) buffer_id: BufferId,
-    /// The mutation epoch the edits describe. Edits at any other epoch are dropped.
+    /// The mutation epoch the edits describe.
     pub(crate) base_epoch: u64,
     /// The edits, as JSON: action params travel as a command line.
     pub(crate) edits: String,
@@ -217,12 +201,10 @@ keydo_core::register_widget_action_in!(ApplyEdits, *, apply_edits);
 /// The buffer a set of edits is being offered to.
 struct Target<'a> {
     id: BufferId,
-    /// The file it holds, so a refusal can name it.
     path: Option<&'a Path>,
     epoch: u64,
     rope: &'a Rope,
     line_ending: LineEnding,
-    /// Where the primary cursor is, so a whole-document rewrite can put it back.
     cursor: usize,
 }
 
@@ -238,7 +220,7 @@ enum Planned {
     Apply(Transaction),
     /// Another buffer's edits, or ones measured against text this buffer has moved past.
     Ignore,
-    /// This buffer's edits, and they cannot be used. The message is for the user.
+    /// This buffer's edits, and they cannot be used.
     Refused(String),
 }
 
@@ -276,8 +258,7 @@ fn plan(target: Target<'_>, args: &ApplyEditsArgs) -> Planned {
     })
 }
 
-/// Where to put the cursor when one edit replaces the whole document, and `None` when the
-/// changeset can carry it.
+/// Where to put the cursor when one edit replaces the whole document.
 fn whole_document_cursor(
     rope: &Rope,
     changes: &[(usize, usize, Option<Tendril>)],
@@ -417,8 +398,7 @@ impl LspPlugin {
                         }
                     };
                     for buffer in open {
-                        // A named version wins; without one, the epoch the asking buffer was
-                        // at, or each other buffer as it stands.
+                        // A named version wins.
                         let base_epoch = match version.and_then(|v| u64::try_from(v).ok()) {
                             Some(version) => version,
                             None if buffer.id == resolved.origin.buffer_id => resolved.origin.epoch,
@@ -440,9 +420,7 @@ impl LspPlugin {
                         let resolved = request.and_then(|request| {
                             request.resolve(ctx.action_registry()).map_err(Into::into)
                         });
-                        // One file that cannot be turned into an edit does not cancel the
-                        // rest: the loop reports at the end, and a `?` here would throw away
-                        // every failure collected so far along with the notification.
+                        // One file that cannot be turned into an edit does not cancel the rest.
                         let invocation = match resolved {
                             Ok(invocation) => invocation,
                             Err(err) => {
@@ -451,10 +429,8 @@ impl LspPlugin {
                             }
                         };
                         if let Some(invocation) = invocation {
-                            // Only windows an editor has the keys in. `ApplyEdits` is a widget
-                            // action against the focused `Editor`, so one sent to a window
-                            // showing a picker fails as "wrong context" -- and that failure is
-                            // reported by a notification, which every window would then show.
+                            // Only windows with an editor focused; anywhere else this fails
+                            // as "wrong context".
                             for window_id in self.windows().collect::<Vec<_>>() {
                                 let takes_edits = ctx.window(window_id).is_some_and(|window| {
                                     window.focused_widget().typed::<Editor>().is_some()
@@ -498,11 +474,7 @@ impl LspPlugin {
         Ok(())
     }
 
-    /// Tells the servers a file that has gone from disk is closed, and drops what was said
-    /// about it.
-    ///
-    /// The buffers stay open -- what the user has on screen is theirs, and a server asked
-    /// about a URI with nothing behind it answers about a file that is not there.
+    /// Tells the servers a file gone from disk is closed, and drops what was said about it.
     pub(crate) fn close_deleted(&mut self, path: &Path) {
         let path = canonical(path);
         for buffer_id in self.buffers_for_path(&path) {
@@ -522,9 +494,7 @@ impl LspPlugin {
         buffers: &BufferStore,
         dispatch: &DispatchBus,
     ) {
-        // Which buffers hold the file is asked of this plugin's own tracking, not of the
-        // store: a buffer's path is whatever it was opened with, and the two spellings only
-        // compare equal through `canonicalize`, which needs a file that is still there.
+        // Asked of this plugin's own tracking: `canonicalize` needs a file still on disk.
         let to = canonical(to);
         let holding = self.buffers_for_path(from);
         for (buffer_id, buffer) in buffers.retarget(&holding, &to) {
@@ -538,7 +508,7 @@ impl LspPlugin {
             let new_uri = tracked.uri.clone();
             let language_id = tracked.language_id.clone();
             let servers = tracked.servers.clone();
-            // Nothing holds the old name any more, so its stored diagnostics would outlive it.
+            // Nothing holds the old name any more.
             if self.buffers_for_path(&was).is_empty() {
                 self.diagnostics.forget_file(&was);
             }
@@ -617,7 +587,6 @@ mod tests {
         assert_eq!(changes(rope.slice(..), LineEnding::LF, &overlapping), None);
     }
 
-    /// The server was never told what this document's lines end with.
     #[test]
     fn replacement_text_takes_the_buffers_line_ending() {
         let rope = Rope::from_str("a\r\nb\r\n");
@@ -635,7 +604,6 @@ mod tests {
         assert_eq!(edited, "let total = 1;\n");
     }
 
-    /// Every offset is against the original text.
     #[test]
     fn several_edits_all_land_where_they_were_measured() {
         let text = "a a a\n";
@@ -839,7 +807,6 @@ mod tests {
         assert_eq!(applied(&rope, planned), "let total = 1;\n");
     }
 
-    /// The action reaches every window, so most editors it lands in show something else.
     #[test]
     fn another_buffers_edits_are_left_alone() {
         let rope = Rope::from_str("let count = 1;\n");
@@ -905,7 +872,6 @@ mod tests {
         assert_eq!(applied(&rope, planned), "use std::collections::HashMap;\r\nfn a() {}\r\n");
     }
 
-    /// Several formatters answer with one edit covering the whole file.
     #[test]
     fn a_whole_document_rewrite_keeps_the_cursor_where_it_was() {
         let rope = Rope::from_str("fn a() {\nlet x = 1;\n}\n");
@@ -932,7 +898,6 @@ mod tests {
         assert_eq!(position, Position { line: 1, character: 4 }, "the same line and column");
     }
 
-    /// A document that came back shorter has nowhere to put the line the cursor was on.
     #[test]
     fn a_cursor_past_the_end_of_a_rewrite_clamps_into_it() {
         let rope = Rope::from_str("a\nb\nc\n");

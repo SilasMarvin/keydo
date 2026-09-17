@@ -16,8 +16,7 @@ pub struct Stateful;
 pub struct StatelessWithContext;
 pub struct StatefulWithContext;
 
-/// Normalizes closures of four shapes into one `call` signature, so a handler can take the
-/// plugin, the context, both or neither.
+/// Normalizes handler closures of four shapes into one `call` signature.
 pub trait EventHandler<P, E: KeydoEvent, M>: Send + Sync {
     fn call(
         &self,

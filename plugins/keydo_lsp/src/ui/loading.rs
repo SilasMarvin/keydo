@@ -1,6 +1,4 @@
 //! A small floating panel that says a language server is still getting ready.
-//!
-//! It shows only the servers that are not ready yet, so it is invisible once they all are.
 
 use std::any::Any;
 use std::ops::Range;
@@ -32,7 +30,7 @@ use crate::servers::status::State;
 use crate::servers::status::server_states;
 
 const WIDTH: u16 = 38;
-/// The floating area is the whole window, statusline included, so leave the bottom row alone.
+/// The bottom row is the statusline.
 const BOTTOM_MARGIN: u16 = 1;
 const TICK: Duration = Duration::from_millis(110);
 const FILLED: char = '█';
@@ -56,7 +54,7 @@ struct Row {
     name: String,
     /// What it is doing, as the server reports it.
     phase: String,
-    /// How far along, when the server reports it. `$/progress` makes it optional.
+    /// How far along, when the server reports it.
     percentage: Option<u32>,
 }
 
@@ -75,8 +73,6 @@ impl LoadingWidget {
 }
 
 /// Runs the spinner while something is loading, and not a frame longer.
-///
-/// `ticking` must be one flag for the whole editor: a second ticker animates at twice the rate.
 pub fn start_ticking(dispatch: &DispatchBus, ticking: &Arc<AtomicBool>) {
     if LoadingWidget::rows().is_empty() {
         return;
@@ -158,9 +154,7 @@ impl Fill {
     }
 }
 
-/// What of a bar `width` cells wide is filled on `frame`.
-///
-/// A percentage fills from the left; without one, a block travels rightwards and wraps.
+/// What of a bar `width` cells wide is filled on `frame`; without a percentage it sweeps.
 fn fill(width: usize, percentage: Option<u32>, frame: usize) -> Fill {
     if width == 0 {
         return Fill::empty();
@@ -195,8 +189,6 @@ fn label(row: &Row, width: usize) -> Line<'static> {
 }
 
 /// Where each server's block goes: stacked from the top of `area`, one [`BLOCK_HEIGHT`] each.
-///
-/// A panel too short for all of them shows as many as fit whole rather than clipping the last.
 fn block_areas(area: Rect, rows: usize) -> Vec<Rect> {
     (0..rows)
         .map(|index| index as u16 * BLOCK_HEIGHT)
@@ -457,7 +449,6 @@ mod tests {
         assert_eq!(fill(0, None, 3), Fill::empty());
     }
 
-    /// Off the clock, so two panels rendered a moment apart are on the same frame.
     #[test]
     fn the_frame_comes_from_elapsed_time() {
         let first = frame();
@@ -472,7 +463,6 @@ mod tests {
         line.spans.iter().map(|span| span.content.as_ref()).collect()
     }
 
-    /// The name is the block's title, so the line inside is the phase and the number.
     #[test]
     fn the_label_puts_the_percentage_on_the_right() {
         let row =

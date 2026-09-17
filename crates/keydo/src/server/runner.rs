@@ -243,7 +243,7 @@ pub enum ServerMsg {
     },
 }
 
-/// The runtime's windows, so a context can read any of them by id.
+/// The runtime's windows, by id.
 #[derive(Default)]
 pub struct Windows(AHashMap<WindowId, WindowState>);
 
@@ -270,8 +270,6 @@ impl Windows {
         self.0.insert(window_id, state);
     }
 
-    /// Takes a window out so it can be lent to a handler as `&mut` while the rest of the
-    /// windows stay readable. Put it back with [`Windows::insert`].
     fn remove(&mut self, window_id: &WindowId) -> Option<WindowState> {
         self.0.remove(window_id)
     }
@@ -363,8 +361,7 @@ impl ServerRunner {
                             .await
                         {
                             Ok(window_id) => {
-                                // Its first frame. Nothing else marks a window that has only
-                                // just opened, and a client blocks until one arrives.
+                                // Its first frame; nothing else marks a newly opened window.
                                 render_windows.insert(window_id);
                                 for request in starting_action_requests {
                                     batch.push_back(ServerMsg::DispatchAction {
@@ -469,8 +466,7 @@ impl ServerRunner {
                 }
             }
 
-            // Settled as well as repainted: a window written into from another window's
-            // handler has had no settle pass of its own, and would be drawn unreconciled.
+            // Settled as well as repainted: written into from elsewhere, it has had no settle pass.
             let written_to: Vec<WindowId> = self.written_to.drain().collect();
             for window_id in written_to {
                 if self.windows.contains_key(&window_id) {
@@ -608,9 +604,6 @@ impl ServerRunner {
         invocation: &ActionInvocation,
         dispatch: &DispatchBus,
     ) -> Result<(), RunnerError> {
-        // The window closed while this was in flight -- a server answer bouncing back into the
-        // window that asked, say. The action was addressed to it and goes with it; there is
-        // nobody left to tell, and `notify_error` would toast every other window.
         if !self.windows.contains_key(&window_id) {
             tracing::debug!(
                 window_id,
@@ -697,13 +690,7 @@ impl ServerRunner {
         Ok(())
     }
 
-    /// Runs `run` with `keys` reported as `window_id`'s pending keys. Resolving a binding
-    /// empties the buffer and consumes the count, so for as long as what those keys fired
-    /// is running, this is the only place they still exist.
-    ///
-    /// Puts back what it displaced rather than clearing, so the bracket holds without
-    /// depending on nothing else being inside it. Looks the window up twice because `run`
-    /// takes it out of the map and puts it back.
+    /// Runs `run` with `keys` reported as `window_id`'s pending keys.
     fn with_keys_in_flight<R>(
         &mut self,
         window_id: WindowId,
@@ -810,8 +797,7 @@ impl ServerRunner {
 
         let widget_workspace_snapshot =
             self.workspace_cache.snapshot(active_buffer_id, &self.env.buffers);
-        // Held aside for the call: a widget is detached from this window while it runs, so the
-        // window cannot also be lent out through the lookup.
+        // Held aside for the call: a widget of it is detached while it runs.
         let mut window_state =
             self.windows.remove(&window_id).context(UnknownWindowSnafu { window_id })?;
         let dispatched = window_state.window.dispatch_widget_event(
@@ -858,8 +844,7 @@ impl ServerRunner {
         invocation: &ActionInvocation,
         dispatch: &DispatchBus,
     ) -> Result<(), RunnerError> {
-        // Held aside for the call: a widget action detaches a widget from this window, so the
-        // window cannot also be lent out through the lookup. Put back on every path.
+        // Held aside for the call: a widget action detaches a widget of this window.
         let mut window_state =
             self.windows.remove(&window_id).context(UnknownWindowSnafu { window_id })?;
         let mut queued = Vec::new();
@@ -869,10 +854,7 @@ impl ServerRunner {
         outcome.and(applied)
     }
 
-    /// Runs `invocation` against a window the caller has taken out of the map, pushing what
-    /// its handlers queued onto `queued`.
-    ///
-    /// Fills `queued` on the error path too: what a failing handler wrote before failing stands.
+    /// Runs `invocation` against a taken-out window, filling `queued` on the error path too.
     fn run_invocation(
         &mut self,
         window_state: &mut WindowState,
@@ -1028,8 +1010,7 @@ impl ServerRunner {
         chord: KeyChord,
         dispatch: &DispatchBus,
     ) -> Result<(), RunnerError> {
-        // Held aside for the call: the claimed widget is detached while it runs, so this
-        // window cannot also be lent out through the lookup.
+        // Held aside for the call: the claimed widget is detached while it runs.
         let mut window_state =
             self.windows.remove(&window_id).context(UnknownWindowSnafu { window_id })?;
         let Some(mut claim) = window_state.active_claim.take() else {
@@ -1066,8 +1047,7 @@ impl ServerRunner {
         Ok(())
     }
 
-    /// Delivers an event that named no window: plugin handlers run once, every window's
-    /// widgets see it.
+    /// Delivers an event that named no window to every window's widgets, and once to plugins.
     fn handle_windowless_event(&mut self, event: &Event) -> Result<(), RunnerError> {
         tracing::info!("Dispatching event: {}", event.event_name);
         self.update_workspace_cache_for_event(event);
@@ -1103,8 +1083,7 @@ impl ServerRunner {
         let window_ids: Vec<WindowId> = self.windows.ids().collect();
         for window_id in window_ids {
             let dispatch = self.bus();
-            // Held aside for the call: the widget being dispatched to is detached from this
-            // window, so the window cannot also be lent out through the lookup.
+            // Held aside for the call: the widget being dispatched to is detached from it.
             let Some(mut window_state) = self.windows.remove(&window_id) else { continue };
             let snapshot = self
                 .workspace_cache
@@ -1128,11 +1107,7 @@ impl ServerRunner {
         failure.map_or(Ok(()), Err)
     }
 
-    /// Applies what a handler queued, grouped by the window each write is for. A window that
-    /// closed while the handler ran takes its writes with it.
-    ///
-    /// Reports the first failure but applies every window's writes regardless: one window
-    /// refusing an op is not a reason to drop another's.
+    /// Applies what a handler queued, grouped by window; writes for a closed window are dropped.
     fn apply_queued_ops(
         &mut self,
         ops: Vec<(WindowId, WindowOp)>,
@@ -1164,8 +1139,7 @@ impl ServerRunner {
         failure.map_or(Ok(()), Err)
     }
 
-    /// A handle for getting messages back onto this loop. Every one is the same bus: a
-    /// [`DispatchBus`] names no window, and an event carries its own audience.
+    /// A handle for getting messages back onto this loop.
     fn bus(&self) -> DispatchBus {
         DispatchBus::new(self.dispatch_sink.clone())
     }
@@ -1179,8 +1153,7 @@ impl ServerRunner {
         self.flush_buffer_events();
     }
 
-    /// Dispatch what the buffers have done since the last drain: one `EditedBuffer` per edit,
-    /// then one `ClosedBuffer` per buffer that has gone.
+    /// Dispatches what the buffers have done since the last drain.
     fn flush_buffer_events(&self) {
         let bus = self.bus();
         for buffer in self.env.buffers.values() {
@@ -1313,11 +1286,7 @@ async fn connect_client(callback_socket: PathBuf) -> Result<KeydoClientClient, R
     Ok(KeydoClientClient::new(client::Config::default(), transport).spawn())
 }
 
-/// Groups queued writes by the window each is for, in the order the windows were first
-/// written to -- so a handler that wrote into two of them gets them applied, and their events
-/// dispatched, in that order.
-///
-/// A scan rather than a map: a handler writes into a window or two.
+/// Groups queued writes by window, in the order the windows were first written to.
 fn group_by_window(ops: Vec<(WindowId, WindowOp)>) -> Vec<(WindowId, Vec<WindowOp>)> {
     let mut by_window: Vec<(WindowId, Vec<WindowOp>)> = Vec::new();
     for (window_id, op) in ops {
@@ -1438,8 +1407,6 @@ mod tests {
         assert_eq!(grouped[1].0, 2);
     }
 
-    /// The order a handler wrote them in, so the events they dispatch arrive in that order
-    /// rather than in whatever order a hash map happened to hold.
     #[test]
     fn a_window_keeps_the_order_its_writes_were_queued_in() {
         let grouped = group_by_window(vec![(1, remove(10)), (2, remove(20)), (1, remove(11))]);
@@ -1450,9 +1417,6 @@ mod tests {
         assert!(matches!(first[1], WindowOp::RemoveWidget { widget_id: 11 }));
     }
 
-    /// A server answer comes back into the window that asked. Close that window while the
-    /// server is still thinking and the action lands on nothing -- which is not a failure
-    /// anyone can act on, and `notify_error` would announce it to every window still open.
     #[test]
     fn an_action_for_a_window_that_has_closed_is_dropped_quietly() {
         let (mut runner, mut dispatched) = test_runner();
@@ -1469,7 +1433,6 @@ mod tests {
         assert!(dispatched.try_recv().is_err(), "and nobody was told");
     }
 
-    /// The window a handler wrote into can close before its writes are drained.
     #[test]
     fn queued_writes_for_a_window_that_has_closed_are_dropped() {
         let (mut runner, _dispatched) = test_runner();
@@ -1480,8 +1443,7 @@ mod tests {
         assert!(runner.written_to.is_empty(), "and nothing is marked for repaint");
     }
 
-    /// A window in the map. `handle_init` needs a socket to answer over; this is the
-    /// same state with an in-memory client, which nothing here renders to.
+    /// A window in the map, with an in-memory client nothing renders to.
     fn open_window(runner: &mut ServerRunner) -> WindowId {
         let (transport, _server) = tarpc::transport::channel::unbounded();
         let client = KeydoClientClient::new(client::Config::default(), transport).spawn();
@@ -1508,10 +1470,6 @@ mod tests {
         window_id
     }
 
-    /// A count typed but not yet resolved is live window state, so an action arriving
-    /// while it is pending -- deferred over the bus, or from `kdc --action` -- reads it.
-    /// Those two paths were handed an empty snapshot before. Neither was fired by those
-    /// keys, but they are genuinely pending in the window, and the window is the answer.
     #[tokio::test]
     async fn an_action_arriving_mid_count_reads_what_is_pending() {
         let (mut runner, _dispatched) = test_runner();
@@ -1531,10 +1489,6 @@ mod tests {
         assert_eq!(window.pending_keys().count, NonZeroUsize::new(3), "and stands until it does");
     }
 
-    /// The keys that fired a keybind are what the window reports for as long as it runs,
-    /// and are put back after. Running it is what takes the window out of the map, so the
-    /// bracket has to survive that -- and has to close on the failing path too, or the
-    /// status line is left showing the keys of something that already finished.
     #[tokio::test]
     async fn keys_that_fired_a_keybind_are_in_effect_until_it_returns() {
         let (mut runner, _dispatched) = test_runner();
@@ -1543,7 +1497,6 @@ mod tests {
 
         let mut observed = None;
         let outcome: Result<(), ()> = runner.with_keys_in_flight(window_id, keys, |runner| {
-            // Held aside for the call, exactly as `dispatch_invocation` does.
             let window_state = runner.windows.remove(&window_id).expect("open");
             observed = Some(window_state.window.pending_keys());
             runner.windows.insert(window_id, window_state);

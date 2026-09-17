@@ -164,12 +164,10 @@ pub fn lang_config_file() -> PathBuf {
 
 /// Merges `right` over `left`.
 ///
-/// Tables union: a key both sides spell recurses, a key only one side spells is kept. An
-/// array is the right side's answer whole, except `[[name]]` entries, which pair up by name
-/// and merge.
+/// Tables union recursively. An array is the right side's answer whole, except `[[name]]`
+/// entries, which pair up by name and merge.
 ///
-/// `merge_depth` caps how far down that reaches; past it the right side replaces outright,
-/// which is how a theme takes a palette from its parent without merging into it.
+/// `merge_depth` caps how far down that reaches; past it the right side replaces outright.
 pub fn merge_toml_values(left: toml::Value, right: toml::Value, merge_depth: usize) -> toml::Value {
     use toml::Value;
 
@@ -179,8 +177,7 @@ pub fn merge_toml_values(left: toml::Value, right: toml::Value, merge_depth: usi
 
     match (left, right) {
         (Value::Array(mut left_items), Value::Array(right_items)) => {
-            // Named tables (`[[language]]`) pair up by name and merge; any other array is
-            // replaced by the right side.
+            // Named tables pair up by name and merge; any other array is replaced outright.
             let named = |items: &[Value]| items.iter().all(|item| get_name(item).is_some());
             if merge_depth == 0 || !named(&left_items) || !named(&right_items) {
                 return Value::Array(right_items);
@@ -308,7 +305,6 @@ mod merge_toml_tests {
         assert_eq!(rust_indent.get("test").unwrap().as_str().unwrap(), "aaa");
     }
 
-    /// `[[language]]` entries pair up by name; a plain list is the right side's answer whole.
     #[test]
     fn a_list_of_names_merges_and_a_list_of_anything_else_replaces() {
         let base: Value = toml::from_str(
@@ -372,8 +368,6 @@ mod merge_toml_tests {
         );
     }
 
-    /// A server's own settings are its schema, not ours, so a user names one key of one and
-    /// keeps the rest.
     #[test]
     fn a_setting_deep_in_a_server_config_merges_rather_than_replacing_the_table() {
         let base: Value = toml::from_str(
@@ -405,7 +399,6 @@ mod merge_toml_tests {
         );
     }
 
-    /// The cap is what lets a theme take its parent's palette whole instead of merging into it.
     #[test]
     fn past_the_depth_the_right_side_replaces() {
         let base: Value =

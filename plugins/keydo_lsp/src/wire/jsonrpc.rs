@@ -1,5 +1,4 @@
-//! JSON-RPC 2.0 envelopes, in the subset the language server protocol uses. The message kind
-//! is told by which fields are present.
+//! JSON-RPC 2.0 envelopes, in the subset the language server protocol uses.
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -48,7 +47,7 @@ pub struct ResponseError {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Message {
-    /// Server asking us something; it expects a [`Message::Response`] with the same id.
+    /// Server asking us something.
     Request {
         id: RequestId,
         method: String,
@@ -179,7 +178,6 @@ mod tests {
         }
     }
 
-    /// A response with nothing to say spells it either way, and neither is an error.
     #[test]
     fn a_null_or_absent_result_is_a_result_not_an_error() {
         for raw in [r#"{"jsonrpc":"2.0","id":7,"result":null}"#, r#"{"jsonrpc":"2.0","id":7}"#] {

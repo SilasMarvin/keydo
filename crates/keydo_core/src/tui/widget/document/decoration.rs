@@ -115,8 +115,7 @@ impl DecorationSink {
         self.line_highlights.push(LineHighlight { doc_line, style, priority });
     }
 
-    /// An inline style over `range` (char coordinates), patched onto the text's own style.
-    /// Use modifiers (underline, italic) or a bg; a fg here erases syntax highlighting.
+    /// An inline style patched onto the text's own; a fg here erases syntax highlighting.
     pub fn range_highlight(&mut self, range: Range<usize>, style: Style, priority: i32) {
         self.range_highlights.push(RangeHighlight { range, style, priority });
     }
@@ -283,9 +282,7 @@ impl LineAnnotation for VirtLineReservation<'_> {
     ) -> Position {
         let mut rows = 0;
         while let Some(block) = self.blocks.get(self.next) {
-            // The line, not just the char: a document ending in a newline has a phantom line
-            // after the last one, and the two share an `anchor_end_char`. Charging both to the
-            // first would reserve rows the draw puts under the second.
+            // A phantom line after a trailing newline shares the last line's `anchor_end_char`.
             if block.anchor_doc_line > doc_line || block.anchor_end_char > line_end_char_idx {
                 break;
             }
@@ -319,16 +316,14 @@ pub fn draw_virtual_lines(renderer: &mut TextRenderer, lowered: &LoweredDecorati
     }
 }
 
-/// Flattens overlapping range highlights into disjoint segments, each patching its covering
-/// styles low→high priority. Equal priorities are settled by sink order, the later on top.
+/// Flattens overlapping range highlights into disjoint segments, merged low→high priority.
 fn flatten_ranges(mut highlights: Vec<RangeHighlight>) -> Vec<(Range<usize>, Style)> {
     highlights.retain(|h| !h.range.is_empty());
     if highlights.is_empty() {
         return Vec::new();
     }
 
-    // (position, +1 open / -1 close, index). Closes sort before opens at the same position
-    // so a range ending where the next begins does not merge the two.
+    // (position, +1 open / -1 close, index); closes sort before opens at the same position.
     let mut events: Vec<(usize, i8, usize)> = Vec::with_capacity(highlights.len() * 2);
     for (i, h) in highlights.iter().enumerate() {
         events.push((h.range.start, 1, i));
@@ -458,9 +453,6 @@ mod tests {
         assert_eq!(with, base + 3, "reserved rows must shift following lines down");
     }
 
-    /// A document ending in a newline has a phantom line after its last, and the two share an
-    /// `anchor_end_char`. Charged to the same line, the second block's rows are reserved above
-    /// where it draws.
     #[test]
     fn a_block_on_the_last_line_and_one_after_it_are_reserved_separately() {
         let rope = Rope::from_str("line0\nline1\n");

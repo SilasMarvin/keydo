@@ -39,8 +39,6 @@ fn plugin_registers_and_builds() {
     // HelixMovementPlugin defines EditorNormal/EditorSelect, which the search
     // keymap binds into, so it must be registered first.
     builder.add_plugin(HelixMovementPlugin).expect("movement plugin registers");
-    // And the helix keymap binds language-server actions, so its `Requires` names that plugin
-    // and leaving it out here would not compile.
     builder.add_plugin(LspPlugin::new()).expect("language server registers");
     builder.add_plugin(BufferSearchPlugin).expect("buffer search registers");
 

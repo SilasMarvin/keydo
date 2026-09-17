@@ -79,10 +79,6 @@ impl ToastWidget {
     }
 
     /// Wakes the screen at each deadline so an expired toast stops being drawn.
-    ///
-    /// A repaint and nothing else: [`render`](Renderable::render) prunes what has expired, so
-    /// there is no handler to run and no event to carry. The timer walks every deadline rather
-    /// than only the next one, because nothing would re-arm it after the first.
     fn schedule_refresh(&mut self, ctx: &mut dyn keydo_core::context::ExecutionContext) {
         let mut deadlines: Vec<Instant> =
             self.notifications.iter().map(|entry| entry.expires_at).collect();
@@ -91,7 +87,7 @@ impl ToastWidget {
         }
         deadlines.sort_unstable();
 
-        // Supersedes any timer already running: a newer one knows about newer toasts.
+        // Supersedes any timer already running.
         let generation = self.refresh_generation.fetch_add(1, Ordering::Relaxed) + 1;
         let generation_guard = Arc::clone(&self.refresh_generation);
         let dispatch = ctx.dispatch().clone();
@@ -244,7 +240,6 @@ impl NotificationToastPlugin {
     ) -> PluginResult {
         let max_visible = self.max_visible;
         let widget = ToastWidget::new(self.duration, max_visible);
-        // The window that just opened, which this event names; the handler ran for none.
         let Some(mut window) = ctx.window(*window_id) else { return Ok(()) };
         let handle = window.add_floating_render_only(widget, 250);
         window.on::<UserNotification>().target_render(handle).call(ToastWidget::on_notification);

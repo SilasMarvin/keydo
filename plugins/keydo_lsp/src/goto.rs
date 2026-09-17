@@ -51,7 +51,6 @@ pub(crate) struct ResolvedDefinition {
     pub target: Target,
 }
 
-/// `LocationLink`: what a server may send instead of a `Location`, even unrequested.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LocationLink {
@@ -60,8 +59,6 @@ struct LocationLink {
 }
 
 /// Every place an answer points at, in the order the server gave them.
-///
-/// The result is `Location | Location[] | LocationLink[] | null`.
 pub(crate) fn all_targets(result: &Value) -> Vec<Target> {
     if let Ok(location) = Location::deserialize(result) {
         return target_of(&location).into_iter().collect();
@@ -94,7 +91,6 @@ fn target_of(location: &Location) -> Option<Target> {
     })
 }
 
-/// The action.
 pub struct GotoDefinition;
 
 impl KeydoAction for GotoDefinition {
@@ -108,7 +104,7 @@ impl KeydoAction for GotoDefinition {
 
 register_action!(GotoDefinition, crate::LspPlugin::goto_definition);
 
-/// A list of places waiting to be chosen from; `title` is what tells them apart.
+/// A list of places waiting to be chosen from.
 pub(crate) struct ParkedLocations {
     pub title: String,
     pub targets: Vec<Target>,
@@ -252,7 +248,6 @@ mod tests {
         );
     }
 
-    /// Nothing stops a server mixing the two shapes in one array.
     #[test]
     fn a_mixed_array_keeps_both_shapes() {
         let mixed = json!([
@@ -296,7 +291,6 @@ mod tests {
         assert_eq!(all_targets(&links).len(), 2);
     }
 
-    /// Servers may answer with links even when link support was not asked for.
     #[test]
     fn a_location_link_is_read_from_its_selection_range() {
         let result = json!([{

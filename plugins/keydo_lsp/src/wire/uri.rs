@@ -3,9 +3,7 @@
 use std::path::Path;
 use std::path::PathBuf;
 
-/// The URI for a path. RFC 3986: anything outside the unreserved set is percent-encoded.
-///
-/// The path always begins with a `/` after the empty authority.
+/// The URI for a path, percent-encoding anything outside the unreserved set.
 pub fn from_path(path: &Path) -> String {
     let text = path.to_string_lossy();
     let mut uri = String::from("file://");
@@ -35,7 +33,6 @@ fn starts_with_drive(text: &str) -> bool {
 /// The path a `file://` URI names, or `None` for any other scheme.
 pub fn to_path(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
-    // `file://host/path` is not something a language server produces; an empty authority is.
     let rest = rest.strip_prefix("localhost").unwrap_or(rest);
     // `/C:/src/a.rs` is a Windows path; everywhere else the leading slash is part of it.
     let rest = match rest.strip_prefix('/') {
@@ -113,7 +110,6 @@ mod tests {
         assert_eq!(to_path(&uri), Some(PathBuf::from("C:/src/a.rs")));
     }
 
-    /// `/c/a.rs` looks drive-like and is not: its leading slash stays.
     #[test]
     fn a_posix_path_keeps_its_root() {
         assert_eq!(to_path("file:///tmp/a.rs"), Some(PathBuf::from("/tmp/a.rs")));

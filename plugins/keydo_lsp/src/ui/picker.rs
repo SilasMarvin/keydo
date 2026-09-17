@@ -1,5 +1,4 @@
-//! What an LSP picker is made of: the plugin parks an answer, launches a floating client for
-//! it, and that client mounts a list over it. Only the rows differ.
+//! The pieces every LSP picker shares: a parked answer, a floating client, and its list.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -32,8 +31,6 @@ use serde::Serialize;
 const UNCLAIMED_LIMIT: usize = 4;
 
 /// Answers waiting for the panes that will show them.
-///
-/// Each store numbers on its own; a number only travels inside one picker's actions.
 pub(crate) struct Parked<T> {
     waiting: BTreeMap<u64, T>,
     next: u64,
@@ -46,8 +43,7 @@ impl<T> Default for Parked<T> {
 }
 
 impl<T> Parked<T> {
-    /// Parks an answer, and returns the number to launch its pane with. The oldest unclaimed
-    /// answers are dropped once there are more than [`UNCLAIMED_LIMIT`] of them.
+    /// Parks an answer, and returns the number to launch its pane with.
     pub(crate) fn park(&mut self, answer: T) -> u64 {
         self.next += 1;
         self.waiting.insert(self.next, answer);
@@ -57,7 +53,7 @@ impl<T> Parked<T> {
         self.next
     }
 
-    /// Takes the answer a pane was launched for; nothing else can.
+    /// Takes the answer a pane was launched for.
     pub(crate) fn claim(&mut self, batch: u64) -> Option<T> {
         self.waiting.remove(&batch)
     }
@@ -105,8 +101,6 @@ pub(crate) fn file_preview<T: Located>(ctx: &dyn ExecutionContext) -> FilePrevie
 }
 
 /// Mounts `widget` as this window's main focus and keeps it refreshing as rows arrive.
-///
-/// `what` names the picker in the failure log line.
 pub(crate) fn focus<D, M, T>(ctx: &mut dyn ExecutionContext, widget: PickerWidget<M, T>, what: &str)
 where
     D: Mode<Widget = PickerWidget<M, T>>,

@@ -51,13 +51,7 @@ impl BufferStore {
         self.buffers.read().values().cloned().collect()
     }
 
-    /// Points each of `ids` at `to`, for a file that moved on disk, and hands back the ones
-    /// that moved with the buffer itself -- a caller that renames wants to read what it
-    /// renamed, and one lookup serves both.
-    ///
-    /// A buffer with no file on disk has no name to change and is skipped. Which buffers hold
-    /// a file is the caller's question: a buffer's path is whatever it was opened with, and
-    /// two spellings of one file do not compare equal.
+    /// Points each of `ids` at `to`, skipping those with no file, and returns the ones that moved.
     pub fn retarget(
         &self,
         ids: &[BufferId],
@@ -216,7 +210,6 @@ mod tests {
         assert_eq!(path_of(&store, elsewhere.id()), Path::new("/work/other.rs"));
     }
 
-    /// The buffer comes back with the id, so a caller that renames need not look it up again.
     #[test]
     fn a_moved_buffer_comes_back_readable() {
         let store = store();

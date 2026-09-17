@@ -1,5 +1,4 @@
-//! One server connection for its lifetime: the handshake, what is outstanding on it, and how
-//! it winds down.
+//! One server connection for its lifetime.
 
 use std::collections::HashMap;
 use std::ops::ControlFlow;
@@ -52,18 +51,15 @@ async fn wait_until(deadline: Option<tokio::time::Instant>) {
 /// Owns one server connection for its lifetime.
 pub(crate) struct Session {
     pub(crate) key: ServerKey,
-    /// Which run of this server this is; only an entry still naming it is this session's to
-    /// clear.
+    /// Which run of this server this is.
     session: SessionId,
     outgoing: mpsc::UnboundedSender<Message>,
     incoming: mpsc::UnboundedReceiver<Message>,
     outgoing_queue: mpsc::UnboundedReceiver<Outbound>,
-    /// Gets results to the editor. Names no window, so it outlives any one window.
+    /// Gets results to the editor.
     pub(crate) dispatch: DispatchBus,
-    /// The handshake is answered; notices can go out instead of waiting.
     handshaken: bool,
-    /// Requests that arrived before the handshake. Notices are not queued here; `documents`
-    /// already holds what each one says.
+    /// Requests that arrived before the handshake.
     queued: Vec<Outbound>,
     /// Requests sent and not yet answered, by id. Each reply runs exactly once.
     pending: HashMap<i64, (&'static str, OnAnswer)>,
@@ -80,7 +76,6 @@ pub(crate) struct Session {
     /// The server has said every queued task is done. Only `experimental/serverStatus` sets it.
     quiescent: bool,
     /// The `$/progress` streams in flight, oldest first, under the token the server gave each.
-    /// Several run at once.
     progress: Vec<(ProgressToken, Activity)>,
     /// What each open document currently holds, as last sent.
     documents: HashMap<String, OpenDocument>,
@@ -99,8 +94,7 @@ struct OpenDocument {
 const INITIALIZE_ID: i64 = 1;
 pub(crate) const SHUTDOWN_ID: i64 = 2;
 
-/// How long a server asked to wind down gets to exit before its process handle drops and
-/// kills it.
+/// How long a server asked to wind down gets to exit before it is killed.
 pub(crate) const WIND_DOWN: Duration = Duration::from_secs(2);
 
 enum Event {
@@ -171,13 +165,10 @@ impl Session {
         }
 
         loop {
-            // Both arms borrow `self`, so the select only picks what happened; handling runs
-            // after.
             let deadline = self.wind_down_by;
             let next = tokio::select! {
                 message = self.incoming.recv() => message.map(Event::Received),
-                // After `shutdown` the closed queue is expected, not a reason to stop waiting
-                // for the answer.
+                // After `shutdown` the closed queue is expected.
                 outbound = self.outgoing_queue.recv(), if !self.shutting_down => {
                     outbound.map(Event::ToSend)
                 }
@@ -250,7 +241,7 @@ impl Session {
         let _ = self.outgoing.send(message);
     }
 
-    /// Fails everything still waiting; a reply that never runs is a caller that waits forever.
+    /// Fails everything still waiting.
     fn abandon_pending(&mut self) {
         let failure = |method| {
             if self.shutting_down {
@@ -275,8 +266,6 @@ impl Session {
     }
 
     /// Whether the server takes document notifications at all.
-    ///
-    /// The `save` options are not read: a bare sync kind says nothing about saves.
     fn wants_documents(&self) -> bool {
         self.capabilities.wants_changes
     }
@@ -308,8 +297,6 @@ impl Session {
     }
 
     /// Closes and reopens every document the server holds.
-    ///
-    /// Nothing else prompts a push-only server to look at an edit it took in while loading.
     fn reannounce_documents(&self) {
         if self.documents.is_empty() {
             return;
@@ -347,7 +334,6 @@ impl Session {
                             root = %self.key.root.display(),
                             "initialized"
                         );
-                        // Answering `initialize` is not being ready; it is being reachable.
                         self.set_state(State::Loading { activity: None });
                         let _ = self.outgoing.send(Message::notification("initialized", json!({})));
                         self.handshaken = true;
@@ -380,7 +366,7 @@ impl Session {
                 let _ = self.outgoing.send(Message::ok(id, Value::Null));
             }
             Message::Request { id, method, .. } => {
-                // An unanswered request blocks the server, so refuse rather than ignore.
+                // An unanswered request blocks the server.
                 tracing::debug!(server = %self.key.name, "unhandled server request: {method}");
                 let _ = self.outgoing.send(Message::err(
                     id,
@@ -450,8 +436,7 @@ impl Session {
         });
     }
 
-    /// Record a lifecycle change in the shared map the statusline reads, tell the main loop so
-    /// it redraws, and tell the user about the ones worth interrupting them for.
+    /// Records a lifecycle change and announces the ones worth interrupting the user for.
     fn set_state(&mut self, state: State) {
         if matches!(state, State::Failed(_)) {
             self.reported_failure = true;
@@ -519,8 +504,6 @@ impl Session {
     }
 
     /// Fold rust-analyzer's own readiness signal into the server's state.
-    ///
-    /// `quiescent` arrives again whenever the server stops being idle.
     fn server_status(&mut self, params: Value) {
         let status_report: ServerStatus = match serde_json::from_value(params) {
             Ok(report) => report,
@@ -696,7 +679,6 @@ mod tests {
         assert_eq!(params["rootUri"], "file:///work");
     }
 
-    /// A server refuses what the client never claimed, so every feature has to be declared.
     #[tokio::test]
     async fn every_feature_the_plugin_implements_is_declared_to_the_server() {
         let mut harness = harness();
@@ -740,7 +722,6 @@ mod tests {
         }
     }
 
-    /// Settings have to reach the server in the handshake; nothing else carries them.
     #[tokio::test]
     async fn a_servers_settings_ride_along_with_the_handshake() {
         let options = json!({ "diagnostics": { "experimental": { "enable": true } } });
@@ -930,7 +911,6 @@ mod tests {
         );
     }
 
-    /// Answering `initialize` means reachable, not ready.
     #[tokio::test]
     async fn the_handshake_leaves_the_server_loading() {
         let mut harness = harness_named("ready-test", "/ready");
@@ -987,7 +967,6 @@ mod tests {
         assert_eq!(await_state(&harness.key, |state| *state == State::Ready).await, State::Ready);
     }
 
-    /// A check's `$/progress` stream ending is not the server becoming un-ready.
     #[tokio::test]
     async fn a_check_after_a_save_does_not_leave_a_ready_server_loading() {
         let mut harness = harness_named("save-test", "/save");
@@ -1218,7 +1197,6 @@ mod tests {
         assert_eq!(method, "textDocument/hover");
     }
 
-    /// gopls sets up the workspace while it loads packages.
     #[tokio::test]
     async fn one_of_two_progress_streams_ending_leaves_the_other_showing() {
         let mut harness = harness_named("streams-test", "/streams");
@@ -1233,8 +1211,7 @@ mod tests {
             progress("a", json!({ "kind": "begin", "title": "Setting up workspace" })),
             progress("b", json!({ "kind": "begin", "title": "Loading packages" })),
             progress("a", json!({ "kind": "end" })),
-            // Answered in order on the same channel, so its response means the rest were
-            // folded in.
+            // Answered in order, so its response means the rest were folded in.
             Message::request(31, "window/workDoneProgress/create", json!({})),
         ] {
             harness.to_session.send(message).expect("session alive");

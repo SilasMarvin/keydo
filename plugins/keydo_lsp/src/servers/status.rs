@@ -1,7 +1,4 @@
 //! What each language server is doing.
-//!
-//! The loading panel is a widget and gets no handle on the plugin, so this lives in a
-//! process-global behind a lock.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -11,14 +8,14 @@ use std::sync::RwLock;
 
 use keydo_core::event::KeydoEvent;
 
-/// A server changed state. The state itself is in [`shared`]; this only prompts a redraw.
+/// A server changed state; this only prompts a redraw.
 pub struct ServerStatusChanged;
 
 impl KeydoEvent for ServerStatusChanged {
     type Payload = ();
 }
 
-/// One `$/progress` stream in flight — indexing, fetching metadata, building.
+/// One `$/progress` stream in flight.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Activity {
     pub title: String,
@@ -31,7 +28,7 @@ pub enum State {
     Failed(String),
     /// Spawned; the handshake has not come back yet.
     Starting,
-    /// Answering, but not yet able to answer well: still indexing, fetching metadata, building.
+    /// Answering, but not yet able to answer well.
     Loading {
         activity: Option<Activity>,
     },
@@ -46,8 +43,6 @@ impl State {
 }
 
 /// Identifies one language server: its name and the root it was started for.
-///
-/// The root is derived from the file, not from the editor's own root.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ServerKey {
     pub name: String,

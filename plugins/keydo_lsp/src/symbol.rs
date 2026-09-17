@@ -1,6 +1,4 @@
 //! Symbols: what is in this file, and what is in the project by that name.
-//!
-//! `documentSymbol` answers a tree for one file; `workspace/symbol` answers a typed query.
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -66,8 +64,7 @@ pub(crate) struct ResolvedSymbols {
     pub symbols: Vec<Symbol>,
 }
 
-/// `SymbolKind`, kept as the number on the wire: a kind this client has never heard of still
-/// renders as a row, with no label.
+/// `SymbolKind`, kept as the number on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Kind(u32);
 
@@ -121,7 +118,6 @@ pub(crate) struct Symbol {
 }
 
 impl Symbol {
-    /// What the right-hand column says: a line, or a path and line across files.
     fn location(&self) -> String {
         if self.shown.is_empty() {
             self.line.to_string()
@@ -132,7 +128,6 @@ impl Symbol {
 }
 
 impl PickerItem for Symbol {
-    /// The name, and the file when that is worth searching too.
     fn filter_text(&self) -> String {
         if self.shown.is_empty() {
             self.name.clone()
@@ -167,7 +162,7 @@ impl Located for Symbol {
     }
 }
 
-/// `DocumentSymbol`, the tree shape: `selectionRange` is the name, `range` the whole item.
+/// `DocumentSymbol`, the tree shape.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WireDocumentSymbol {
@@ -191,9 +186,6 @@ struct WireSymbolInformation {
 }
 
 /// Everything in one file, flattened depth first.
-///
-/// The answer is `DocumentSymbol[] | SymbolInformation[] | null`; only the flat shape has
-/// `location`. `text` must be the file the answer is about, so columns convert exactly.
 pub(crate) fn in_document(result: &Value, path: &Path, text: RopeSlice) -> Vec<Symbol> {
     let Some(items) = result.as_array() else {
         return Vec::new();
@@ -280,8 +272,7 @@ pub(crate) type Results = Arc<Mutex<HashMap<u64, Search>>>;
 
 /// One open project search.
 pub(crate) struct Search {
-    /// Which query the injector belongs to, bumped per query. `$/cancelRequest` is advisory,
-    /// so a stale answer has to be dropped by generation.
+    /// Which query the injector belongs to, bumped per query.
     generation: u64,
     injector: PickerInjector<Symbol>,
 }
@@ -294,8 +285,6 @@ pub(crate) struct Query {
 }
 
 /// Takes a closed search's slot away with it.
-///
-/// Must be held by the query callback, which the picker owns.
 struct Registration {
     results: Results,
     batch: u64,
@@ -307,7 +296,6 @@ impl Drop for Registration {
     }
 }
 
-/// Ignores poisoning: the worst a poisoned slot holds is one search's injector.
 fn lock(results: &Results) -> MutexGuard<'_, HashMap<u64, Search>> {
     results.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -332,12 +320,11 @@ fn columns(name_width: u16) -> Vec<ColumnSpec> {
     vec![
         ColumnSpec::new("Kind", Constraint::Length(11)),
         ColumnSpec::new("Name", Constraint::Percentage(name_width)),
-        // Truncated from the start, so a long path loses its root, not its file and line.
         ColumnSpec::new("Location", Constraint::Percentage(100 - name_width)).truncate_start(),
     ]
 }
 
-/// Mounts the picker over one file's symbols, all of them already in hand.
+/// Mounts the picker over one file's symbols.
 pub(crate) fn mount_document(ctx: &mut dyn ExecutionContext, symbols: Vec<Symbol>) {
     let config = PickerConfig {
         title: format!("Document Symbols ({})", symbols.len()),
@@ -362,7 +349,7 @@ pub(crate) fn mount_workspace(ctx: &mut dyn ExecutionContext, batch: u64, result
         placeholder: "Search the project…".into(),
         columns: columns(45),
         preview: Some(Box::new(picker::file_preview::<Symbol>(&*ctx))),
-        // A keystroke is a question for the server, so they are not sent per keystroke.
+        // Each keystroke is a question for the server.
         debounce_ms: 150,
         recreate_injector_on_query_change: true,
     };
@@ -398,7 +385,6 @@ pub(crate) fn mount_workspace(ctx: &mut dyn ExecutionContext, batch: u64, result
 
 // ── Actions ─────────────────────────────────────────────────────────────────
 
-/// The key the user presses for this file's symbols. Asks the server; the picker comes later.
 pub struct DocumentSymbols;
 
 impl KeydoAction for DocumentSymbols {
@@ -412,7 +398,6 @@ impl KeydoAction for DocumentSymbols {
 
 register_action!(DocumentSymbols, crate::LspPlugin::document_symbols);
 
-/// Internal: dispatched to the window that asked, once an answer is in hand.
 pub(crate) struct OpenDocumentSymbols;
 
 impl KeydoAction for OpenDocumentSymbols {
@@ -427,7 +412,6 @@ impl KeydoAction for OpenDocumentSymbols {
 
 register_action!(OpenDocumentSymbols, crate::LspPlugin::open_document_symbols);
 
-/// Internal: run by the floating client, in the window that will hold the picker.
 pub(crate) struct ShowDocumentSymbols;
 
 impl KeydoAction for ShowDocumentSymbols {
@@ -442,7 +426,6 @@ impl KeydoAction for ShowDocumentSymbols {
 
 register_action!(ShowDocumentSymbols, crate::LspPlugin::show_document_symbols);
 
-/// The key the user presses to search the project. Nothing is asked until something is typed.
 pub struct WorkspaceSymbols;
 
 impl KeydoAction for WorkspaceSymbols {
@@ -456,7 +439,6 @@ impl KeydoAction for WorkspaceSymbols {
 
 register_action!(WorkspaceSymbols, crate::LspPlugin::workspace_symbols);
 
-/// Internal: run by the floating client, in the window that will hold the picker.
 pub(crate) struct ShowWorkspaceSymbols;
 
 impl KeydoAction for ShowWorkspaceSymbols {
@@ -678,7 +660,7 @@ impl LspPlugin {
         let open = open_searches(&self.workspace_symbol_results);
         self.in_flight_workspace_symbols.retain(|(batch, _), _| open.contains(batch));
         for attached in servers {
-            // This search's query moved on; another open search still waits on its own.
+            // This search's query moved on.
             let asking = (query.batch, attached.clone());
             if let Some(previous) = self.in_flight_workspace_symbols.remove(&asking) {
                 self.servers.cancel(&attached, previous);
@@ -791,7 +773,6 @@ mod tests {
         );
     }
 
-    /// The file is open, so there is text to convert the server's UTF-16 column against.
     #[test]
     fn a_document_column_is_converted_against_the_file() {
         let rope = Rope::from_str("let 🦀_count = 1;\n");
@@ -820,7 +801,6 @@ mod tests {
         );
     }
 
-    /// A server that only has the flat shape sends it regardless of what the client asked for.
     #[test]
     fn the_flat_shape_is_read_too() {
         let result = json!([{
@@ -855,7 +835,6 @@ mod tests {
         );
     }
 
-    /// A `WorkspaceSymbol` may name only the file and wait to be asked where in it.
     #[test]
     fn a_symbol_that_will_not_say_where_it_is_is_dropped() {
         let result = json!([

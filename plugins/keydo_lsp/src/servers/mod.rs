@@ -1,7 +1,4 @@
 //! The servers: how one is defined, started, spoken to, and what it is doing.
-//!
-//! [`Servers`] holds the connections — one process per (workspace root, server name), each
-//! owned by a task the editor side reaches over a channel.
 
 pub mod config;
 pub mod session;
@@ -46,8 +43,7 @@ pub enum StartError {
     MissingPipes { command: String },
 }
 
-/// What the editor tells a server about a document. Full text on every change: a rangeless
-/// change event is a whole-document replacement.
+/// What the editor tells a server about a document; changes carry the full text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(
     clippy::enum_variant_names,
@@ -112,7 +108,7 @@ pub enum RequestFailed {
     #[snafu(display("{method} failed: {message}"))]
     Server {
         method: &'static str,
-        /// The JSON-RPC error code; see [`RequestFailed::worth_asking_again`].
+        /// The JSON-RPC error code.
         code: i64,
         message: String,
     },
@@ -129,7 +125,7 @@ const CONTENT_MODIFIED: i64 = -32801;
 const SERVER_CANCELLED: i64 = -32802;
 
 impl RequestFailed {
-    /// Whether the protocol says to re-send this request rather than treat it as an answer.
+    /// Whether the protocol says to re-send this request.
     pub fn worth_asking_again(&self) -> bool {
         matches!(self, Self::Server { code: CONTENT_MODIFIED | SERVER_CANCELLED, .. })
     }
@@ -140,7 +136,7 @@ pub type OnAnswer = Box<dyn FnOnce(Answer) + Send>;
 
 pub enum Outbound {
     Notice(Notice),
-    /// Ask the server to wind down. It answers, and then gets `exit`.
+    /// Ask the server to wind down.
     Shutdown,
     /// `reply` runs exactly once: with the answer, or when the session ends without one.
     Request {
@@ -164,8 +160,7 @@ pub struct Servers {
 }
 
 impl Servers {
-    /// Starts `name` for `root` if it is not already running. Returns whether a process was
-    /// spawned.
+    /// Starts the server for `key` if it is not already running; `true` if one was spawned.
     pub fn ensure_started(
         &mut self,
         key: &ServerKey,
@@ -224,10 +219,8 @@ impl Servers {
                 )));
             }
             server_states().remove(&key, id);
-            // Only a message reaching the main loop redraws the statusline and the panel.
             dispatch.dispatch_event::<ServerStatusChanged>(());
-            // `child` is held across the session so `kill_on_drop` cannot fire while the
-            // connection is live.
+            // `child` is held across the session so `kill_on_drop` cannot fire early.
             let exited = if ended == Ended::AsAsked {
                 tokio::time::timeout(WIND_DOWN, child.wait()).await.ok().and_then(Result::ok)
             } else {
@@ -255,10 +248,7 @@ impl Servers {
         self.next_id + SHUTDOWN_ID
     }
 
-    /// Asks a running server something under `id`. `reply` runs exactly once: with the answer,
-    /// with [`RequestFailed::Disconnected`] if the session ends first, or -- here -- straight
-    /// away if there is no session to ask, because a reply that never runs is a caller that
-    /// waits forever.
+    /// Asks a running server something under `id`; `reply` runs exactly once.
     pub fn request(
         &mut self,
         key: &ServerKey,
@@ -287,8 +277,7 @@ impl Servers {
         self.send(key, Outbound::Cancel { id });
     }
 
-    /// Sends to a running session, dropping the entry when the channel is closed. Hands the
-    /// message back when there was nobody to take it, so a caller owing a reply can settle it.
+    /// Sends to a running session, handing the message back when nobody took it.
     fn send_back(&mut self, key: &ServerKey, outbound: Outbound) -> Option<Outbound> {
         let Some(sender) = self.running.get(key) else {
             return Some(outbound);
@@ -342,7 +331,7 @@ mod tests {
 
     use super::*;
 
-    /// A bus that goes nowhere: these tests assert on the registry, not on what it announces.
+    /// A bus that goes nowhere.
     struct Silent;
 
     impl DispatchSink for Silent {
@@ -353,8 +342,6 @@ mod tests {
         DispatchBus::new(Arc::new(Silent))
     }
 
-    /// `Outbound::Request` promises the reply runs exactly once. `Session` keeps that promise
-    /// when a connection dies mid-question; this is the other way to have no session at all.
     #[tokio::test]
     async fn asking_a_server_that_is_not_running_still_answers() {
         let mut servers = Servers::default();

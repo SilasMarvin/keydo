@@ -52,9 +52,7 @@ fn boxed_reach<W: 'static>(f: impl FnOnce(&mut W) + Send + 'static) -> ReachFn {
     Box::new(move |any| apply_reach(any, f))
 }
 
-/// Read-only view over a window for a render or execution context. Wraps the
-/// live `&Window` — with the in-flight widget detached, so the widget-scan
-/// methods never alias its `&mut`.
+/// Read-only view over a window for a render or execution context.
 pub struct WindowView<'a> {
     window: &'a Window,
 }
@@ -155,8 +153,6 @@ impl<'a> WindowView<'a> {
 /// that the runtime drains after the handler returns.
 pub struct WindowContext<'a> {
     view: WindowView<'a>,
-    /// The window these writes are for. Carried because a handler may hold a context for a
-    /// window other than the one it is running in.
     window_id: WindowId,
     pending: &'a mut Vec<(WindowId, WindowOp)>,
 }
@@ -181,7 +177,6 @@ impl<'a> WindowContext<'a> {
         Self { view, window_id, pending }
     }
 
-    /// Queues a write against the window this context is for.
     fn queue(&mut self, op: WindowOp) {
         self.pending.push((self.window_id, op));
     }

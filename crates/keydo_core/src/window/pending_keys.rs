@@ -34,8 +34,7 @@ use crate::keymap::KeymapMatch;
 use crate::keymap::KeymapTrie;
 use crate::mode::ModeId;
 
-/// A copy of the pending-key state at the moment it was taken, so it can outlive
-/// the machine's next mutation.
+/// A copy of the pending-key state at the moment it was taken.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PendingKeysSnapshot {
     pub keys: Vec<KeyChord>,
@@ -91,17 +90,12 @@ pub struct PendingKeys {
     /// Modes only change between keystrokes, so one slot is enough; it is
     /// the change-detection memory for [`PendingKeys::enter_mode`].
     mode: Option<ModeId>,
-    /// The keys that fired the invocation currently running, if one is. Resolving a
-    /// binding clears the buffer and consumes the count, so without this the window
-    /// would report nothing while the action those keys fired is still running.
+    /// The keys that fired the invocation currently running, if one is.
     in_flight: Option<PendingKeysSnapshot>,
 }
 
 impl PendingKeys {
-    /// The keys in effect: the sequence that fired the invocation now running, else what
-    /// has accumulated towards the next one. A running invocation wins -- a key buffered
-    /// behind it, which the held-prefix path in `on_key` can leave, is for the sequence
-    /// after this one, not for the action that is running.
+    /// The keys in effect: what fired the invocation now running, else what has accumulated since.
     pub fn snapshot(&self) -> PendingKeysSnapshot {
         if let Some(in_flight) = &self.in_flight {
             return in_flight.clone();
@@ -330,8 +324,6 @@ mod test {
         assert!(PendingKeysSnapshot::default().is_empty());
     }
 
-    /// `on_key` takes the count with it, so a snapshot put in flight is the only
-    /// place it still exists. Bracketing that is the runner's job, not this one's.
     #[test]
     fn a_snapshot_in_flight_is_what_the_machine_reports() {
         let trie = trie(&[("d", "delete")]);
@@ -352,9 +344,6 @@ mod test {
         assert!(pending.snapshot().is_empty(), "until the action it fired returns");
     }
 
-    /// The held-prefix path drains what fired and leaves the rest, so a key typed
-    /// behind a fired sequence is buffered while the action it fired is still running.
-    /// It belongs to the sequence after this one, so the running invocation wins.
     #[test]
     fn a_key_buffered_behind_a_fired_sequence_waits_its_turn() {
         let trie = trie(&[("a", "one"), ("abc", "three"), ("qz", "wait")]);

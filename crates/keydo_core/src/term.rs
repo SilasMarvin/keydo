@@ -1,10 +1,9 @@
 use crate::event::KeydoEvent;
 use crate::window::WindowId;
 
-/// Input from a terminal, which happened in one window and is delivered only there.
+/// Input from a terminal, delivered only to the window it happened in.
 pub struct TerminalEvent;
 
-/// The window a keystroke arrived in, carried so the event cannot be addressed anywhere else.
 #[derive(Debug, Clone)]
 pub struct TerminalInputEvent {
     pub window_id: WindowId,

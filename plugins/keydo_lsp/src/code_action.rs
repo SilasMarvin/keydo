@@ -1,6 +1,4 @@
 //! Code actions: what a server can do to the code where the cursor is.
-//!
-//! The list arrives without edits; only the picked one is resolved. `Command`s are dropped.
 
 use std::any::Any;
 
@@ -46,8 +44,7 @@ use crate::ui::picker;
 use crate::wire::capabilities::Feature;
 use crate::wire::workspace::WorkspaceEdit;
 
-/// `MethodNotFound`: what a server that does not resolve answers `codeAction/resolve` with.
-/// Not a failure.
+/// A server that does not resolve answers `codeAction/resolve` with this.
 pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
 
 /// A server answered a code action request.
@@ -61,7 +58,6 @@ pub(crate) struct ResolvedCodeActions {
     pub window_id: WindowId,
     /// Which server offered these; only that one can resolve them.
     pub attached: ServerKey,
-    /// The buffer the question was asked about, and the version it was at.
     pub origin: Origin,
     pub offered: Vec<Offered>,
 }
@@ -79,16 +75,15 @@ pub(crate) struct Offered {
     pub title: String,
     /// Absent when the server is waiting to be asked.
     pub edit: Option<WorkspaceEdit>,
-    /// The action exactly as the server sent it; `codeAction/resolve` takes it back untouched.
+    /// The action exactly as the server sent it.
     pub raw: Value,
 }
 
-/// The edit in a resolved action, if it came back with one.
 pub(crate) fn resolved_edit(result: &Value) -> Option<WorkspaceEdit> {
     WorkspaceEdit::from_wire(result.get("edit")?).ok().filter(|edit| !edit.is_empty())
 }
 
-/// A row in the picker: what it says, and where the edit for it is parked.
+/// A row in the picker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Choice {
     batch: u64,
@@ -111,9 +106,6 @@ impl PickerItem for Choice {
 }
 
 /// Every action the server offered that this client could take.
-///
-/// The result is `(Command | CodeAction)[] | null`; `command` is a string on a `Command` and
-/// an object on a `CodeAction`.
 pub(crate) fn offered_from(result: &Value) -> Vec<Offered> {
     let Some(items) = result.as_array() else {
         return Vec::new();
@@ -128,7 +120,6 @@ pub(crate) fn offered_from(result: &Value) -> Vec<Offered> {
             if wire.command.is_some() && wire.edit.is_none() && wire.data.is_none() {
                 return None;
             }
-            // Disabled: the server saying this one cannot be taken here.
             if wire.disabled.is_some() {
                 return None;
             }
@@ -199,7 +190,7 @@ pub(crate) fn mount(ctx: &mut dyn ExecutionContext, batch: u64, titles: Vec<Stri
     picker::focus::<CodeActionsMode, _, _>(ctx, widget, "code actions");
 }
 
-/// Asks the plugin to perform the selected action by batch and index.
+/// Asks the plugin to perform the selected action.
 fn apply_selected(
     picker: &mut CodeActionsWidget,
     widget_id: WidgetId,
@@ -227,7 +218,6 @@ fn apply_selected(
 
 // ── Actions ─────────────────────────────────────────────────────────────────
 
-/// The key the user presses. Asks the server; the picker comes later.
 pub struct CodeActions;
 
 impl KeydoAction for CodeActions {
@@ -241,7 +231,6 @@ impl KeydoAction for CodeActions {
 
 register_action!(CodeActions, crate::LspPlugin::code_actions);
 
-/// Internal: dispatched to the window that asked, once an answer is in hand.
 pub(crate) struct OpenCodeActions;
 
 impl KeydoAction for OpenCodeActions {
@@ -256,7 +245,6 @@ impl KeydoAction for OpenCodeActions {
 
 register_action!(OpenCodeActions, crate::LspPlugin::open_code_actions);
 
-/// Internal: run by the floating client, in the window that will hold the picker.
 pub(crate) struct ShowCodeActions;
 
 impl KeydoAction for ShowCodeActions {
@@ -277,7 +265,6 @@ pub(crate) struct ChoiceArgs {
     pub index: usize,
 }
 
-/// Internal: performs one parked action.
 pub(crate) struct ApplyCodeAction;
 
 impl KeydoAction for ApplyCodeAction {
@@ -357,7 +344,6 @@ register_widget_action_in!(CancelCodeActions, CodeActionsMode, CodeActionsWidget
 pub(crate) struct ParkedActions {
     /// The server that offered these; only it can resolve them.
     pub attached: ServerKey,
-    /// The buffer they were offered for, and the version it was at when they were asked for.
     pub origin: Origin,
     pub offered: Vec<Offered>,
 }
@@ -449,7 +435,7 @@ impl LspPlugin {
         spawn_float(ctx, payload.params.batch)
     }
 
-    /// Mounts the picker, in the floating client. Only the titles cross; the edits stay here.
+    /// Mounts the picker, in the floating client.
     pub(crate) fn show_code_actions(
         &mut self,
         payload: &ParsedActionParams<picker::BatchArgs>,
@@ -492,8 +478,7 @@ impl LspPlugin {
         Ok(PluginActionOutcome::Done)
     }
 
-    /// Asks the server to fill in the edit for the action that was chosen, and applies it when
-    /// it comes back.
+    /// Asks the server to fill in the edit for the chosen action, and applies it.
     pub(crate) fn resolve_code_action(
         &mut self,
         attached: &ServerKey,
@@ -524,7 +509,6 @@ impl LspPlugin {
                     }
                 },
                 Err(RequestFailed::Cancelled) => {}
-                // A server that cannot resolve answers method-not-found: no edit to fill in.
                 Err(RequestFailed::Server { code: METHOD_NOT_FOUND, .. }) => {
                     dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
                         "{title} cannot be applied here"
@@ -610,7 +594,6 @@ mod tests {
         assert!(resolved_edit(&resolved).is_none());
     }
 
-    /// The server's order is its ranking of what is wanted here, and it is not re-sorted.
     #[test]
     fn the_order_the_server_offered_them_in_is_kept() {
         let result = json!([
@@ -625,7 +608,6 @@ mod tests {
         assert_eq!(titles, ["first", "second", "third"]);
     }
 
-    /// An action that merely *also* runs a command is still an action.
     #[test]
     fn neither_spelling_of_a_command_is_offered_but_an_action_carrying_one_is() {
         let result = json!([

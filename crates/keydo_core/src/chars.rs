@@ -6,8 +6,7 @@ use crate::line_ending::LineEnding;
 
 /// The word `char_idx` is inside, or an empty range when it is not inside one.
 ///
-/// A word is a run of [`char_is_word`], not a UAX #29 word. A newline is not one, so this
-/// never reaches onto another line.
+/// A word is a run of [`char_is_word`], which never spans lines.
 pub fn word_at(text: RopeSlice, char_idx: usize) -> std::ops::Range<usize> {
     let len = text.len_chars();
     if len == 0 {

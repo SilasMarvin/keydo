@@ -1,6 +1,4 @@
-//! Drawing diagnostics: a squiggle under every diagnosed range, the message for the range the
-//! cursor is in, and a sign in the margin for each line that has one. All read the buffer's
-//! `lsp.diagnostics` marks.
+//! Drawing diagnostics: squiggles, the message at the cursor, and signs in the margin.
 
 use keydo_core::chars::word_at;
 use keydo_core::plugin::deps::ratatui::style::Style;
@@ -21,13 +19,12 @@ use crate::diagnostic::Diagnostic;
 use crate::diagnostic::Diagnostics;
 use crate::diagnostic::Severity;
 
-/// Above syntax and above the git overlay's line backgrounds.
+/// Above syntax and above line backgrounds.
 const DIAGNOSTIC_PRIORITY: i32 = 200;
 
 pub struct DiagnosticDecorationProvider;
 
 impl DiagnosticDecorationProvider {
-    /// The theme's style for `severity`, or an underline in its colour without `diagnostic.*`.
     fn style(cx: &DecorationContext, severity: Severity) -> Style {
         cx.theme
             .try_get(severity.theme_key())
@@ -45,7 +42,7 @@ impl DecorationProvider for DiagnosticDecorationProvider {
             return;
         };
 
-        // One past the last visible line, not its start: the mark query is half-open.
+        // The mark query is half-open.
         let last_line = cx.text.len_lines().saturating_sub(1);
         let visible = Range {
             start: cx.text.line_to_char(cx.visible_doc_lines.start.min(last_line)),
@@ -54,7 +51,7 @@ impl DecorationProvider for DiagnosticDecorationProvider {
         };
 
         let cursor = cx.selection.primary().cursor(cx.text);
-        // Marks sharing a start come out in an unspecified order: rank by severity, span, label.
+        // Marks sharing a start come out in an unspecified order.
         let mut at_cursor: Option<((Severity, usize, String), &Diagnostic)> = None;
 
         for (mark, diagnostic) in tree.overlapping_with(visible) {
@@ -89,10 +86,7 @@ impl DecorationProvider for DiagnosticDecorationProvider {
     }
 }
 
-/// The span to draw for a diagnostic.
-///
-/// A range with width is drawn as given; a zero-width point covers the word it sits in or
-/// follows, or one character.
+/// The span to draw for a diagnostic; a zero-width point covers the word it sits in or follows.
 fn displayed_span(text: RopeSlice, range: Range) -> std::ops::Range<usize> {
     let len = text.len_chars();
     if range.start < range.end {
@@ -110,8 +104,7 @@ fn displayed_span(text: RopeSlice, range: Range) -> std::ops::Range<usize> {
         return word;
     }
 
-    // The point is on whitespace or punctuation. The token that broke parsing is behind it,
-    // and `line_start` is the floor because a newline is whitespace too.
+    // The token that broke parsing is behind a point on whitespace or punctuation.
     let before = skip_back_while(text, point, line_start, |c| c.is_whitespace());
     if before > line_start {
         let word = word_at(text, before - 1);
@@ -123,11 +116,10 @@ fn displayed_span(text: RopeSlice, range: Range) -> std::ops::Range<usize> {
     if point < line_end {
         return point..point + 1;
     }
-    // Nothing ahead: at the very end of the document the character behind carries the mark.
+    // At the end of the document the character behind carries the mark.
     point.saturating_sub(1)..point
 }
 
-/// Walks left from `pos` while `keep` holds for the character before it, stopping at `floor`.
 fn skip_back_while(
     text: RopeSlice,
     pos: usize,
@@ -170,7 +162,7 @@ impl GutterRenderer for DiagnosticGutter {
             .then(|| worst_on_line(render_ctx, gutter_ctx, line_ctx.doc_line))
             .flatten();
 
-        // Always one cell, blank or not, so the columns to the right never shift.
+        // Always one cell, blank or not.
         let span = match worst {
             // A `diagnostic.*` style often carries no foreground, so take the severity's own.
             Some(severity) => Span::styled(
@@ -190,7 +182,7 @@ fn worst_on_line(
 ) -> Option<Severity> {
     let line_range = line_chars(gutter_ctx.rope, doc_line)?;
     let buffer = render_ctx.buffers().get(gutter_ctx.buffer_id)?;
-    // Read, never write: the render already holds a read lock, so a write here deadlocks.
+    // A write here deadlocks: the render already holds a read lock.
     let guard = buffer.read();
     let tree = guard.marks.get::<Diagnostics>()?;
     tree.overlapping_with(line_range)
@@ -199,9 +191,7 @@ fn worst_on_line(
         .min()
 }
 
-/// The char range a document line covers, including its newline.
-///
-/// The last line runs one char past the end of the document: the mark query is half-open.
+/// The char range a document line covers, including its newline; the last runs one past the end.
 fn line_chars(rope: RopeSlice<'_>, doc_line: usize) -> Option<Range> {
     if doc_line >= rope.len_lines() {
         return None;
@@ -233,7 +223,6 @@ mod tests {
 
     #[test]
     fn a_point_after_a_word_covers_that_word() {
-        // rust-analyzer's "expected an item" lands on the space after the offending token.
         assert_eq!(span("ZZZpub mod action;", 6, 6), 0..6);
     }
 
@@ -259,7 +248,6 @@ mod tests {
 
     #[test]
     fn a_point_at_the_start_of_a_line_never_reaches_onto_the_line_above() {
-        // The error is a point at the colon, and the word behind it is on the line above.
         let text = "use keydo_loader::config;\n:KeydoServer;\n";
         let point = text.find('\n').expect("the line break") + 1;
         assert_eq!(span(text, point, point), point..point + 1, "the colon itself, nothing above");
@@ -283,7 +271,6 @@ mod tests {
         assert_eq!(span("abc", 1, 99), 1..3);
     }
 
-    /// Drawn forwards, a point at `len_chars` is zero-width and nothing appears.
     #[test]
     fn a_point_at_the_end_of_the_document_is_drawn_on_the_character_behind_it() {
         let text = Rope::from_str("fn main() {\n");
@@ -295,7 +282,6 @@ mod tests {
         assert_eq!(span, (end - 1)..end);
     }
 
-    /// rust-analyzer reports an unclosed brace as a point at `len_chars`, past the last char.
     #[test]
     fn the_last_line_reaches_past_the_end_so_a_point_there_still_counts() {
         let rope = Rope::from_str("fn main() {");

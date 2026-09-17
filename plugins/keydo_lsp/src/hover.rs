@@ -1,6 +1,4 @@
 //! What a server says about the symbol under the cursor.
-//!
-//! The answer is unbounded markdown or text, trimmed to what a floating panel can hold.
 
 use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginActionOutcome;
@@ -21,7 +19,6 @@ use crate::wire::capabilities::Feature;
 
 /// How many lines of a server's prose to keep.
 const MAX_LINES: usize = 12;
-/// Lines are wrapped by the panel; this only caps a single pathological one.
 const MAX_LINE: usize = 200;
 
 /// A server answered a hover request.
@@ -33,21 +30,18 @@ impl KeydoEvent for HoverResolved {
 
 pub(crate) struct ResolvedHover {
     pub window_id: WindowId,
-    /// Where the cursor was when this was asked; the answer is dropped if it has moved.
+    /// Where the cursor was when this was asked.
     pub asked_at: usize,
     pub contents: String,
 }
 
-/// `MarkupContent`, the modern shape: `{ kind, value }`.
+/// The `MarkupContent` wire shape.
 #[derive(Debug, Deserialize)]
 struct Markup {
     value: String,
 }
 
-/// The prose out of a `textDocument/hover` answer, or `None` when the server had nothing.
-///
-/// `contents` is `MarkedString | MarkedString[] | MarkupContent`, and `MarkedString` is itself
-/// a string or `{ language, value }`.
+/// The prose out of a `textDocument/hover` answer.
 pub(crate) fn contents_of(result: &Value) -> Option<String> {
     let contents = result.get("contents")?;
     let text = match contents {
@@ -106,7 +100,6 @@ fn cut(line: &str) -> String {
     }
 }
 
-/// Actions: one to ask, one to show what came back in the window that asked.
 pub struct Hover;
 
 impl KeydoAction for Hover {
@@ -121,7 +114,7 @@ impl KeydoAction for Hover {
 
 register_action!(Hover, crate::LspPlugin::hover);
 
-/// The panel the answer is shown in: a floating widget per window, empty until an answer lands.
+/// The panel the answer is shown in.
 pub(crate) mod panel {
     use std::any::Any;
 
@@ -160,7 +153,6 @@ pub(crate) mod panel {
             self.asked_at = Some(asked_at);
         }
 
-        /// Drops the answer for good, position and all.
         fn dismiss(&mut self) {
             self.contents = None;
             self.asked_at = None;
@@ -235,13 +227,11 @@ pub(crate) mod panel {
         }
     }
 
-    /// Whether an answer asked about `asked_at` still describes where the cursor is.
     fn still_describes(asked_at: Option<usize>, cursor: Option<usize>) -> bool {
         asked_at.is_some() && asked_at == cursor
     }
 
     impl Floatable for HoverPanel {
-        /// Bottom left, opposite the loading panel so the two never cover each other.
         fn floating_area(&self, full: Rect) -> Rect {
             panel::bottom_left(full, WIDTH, self.height(full))
         }
@@ -342,9 +332,6 @@ impl LspPlugin {
     }
 
     /// Puts a hover answer in the panel of the window that asked.
-    ///
-    /// No staleness check here: the panel keeps the offset it was asked at and draws nothing
-    /// once the cursor has left it, which it re-checks every frame rather than once on arrival.
     pub(crate) fn on_hover_resolved(
         &mut self,
         resolved: &ResolvedHover,
@@ -378,7 +365,6 @@ mod tests {
         assert_eq!(contents_of(&json!({ "contents": "i32" })).as_deref(), Some("i32"));
     }
 
-    /// The deprecated shapes are still what some servers send.
     #[test]
     fn an_array_of_marked_strings_is_joined() {
         let result = json!({ "contents": [
@@ -437,7 +423,6 @@ mod tests {
         );
     }
 
-    /// The ellipsis says text was left out, so blank padding at the end must not earn one.
     #[test]
     fn trailing_blank_lines_are_not_text_left_out() {
         let lines = (0..MAX_LINES).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");

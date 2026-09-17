@@ -11,7 +11,6 @@ pub enum ProgressToken {
     String(String),
 }
 
-/// One work-done payload. A stream's `message` is not read.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum WorkDone {

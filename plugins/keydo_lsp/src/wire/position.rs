@@ -1,6 +1,4 @@
-//! Between LSP positions and char offsets.
-//!
-//! The wire counts columns in UTF-16 code units; keydo counts characters.
+//! Between LSP positions, counted in UTF-16 code units, and keydo char offsets.
 
 use keydo_core::line_ending::LineEnding;
 use ropey::RopeSlice;
@@ -20,7 +18,7 @@ pub struct Range {
     pub end: Position,
 }
 
-/// A file and a place in it: how a server names everywhere it points.
+/// A file and a place in it.
 #[derive(Debug, Deserialize)]
 pub struct Location {
     pub uri: String,
@@ -29,15 +27,12 @@ pub struct Location {
     pub range: Option<Range>,
 }
 
-/// A 1-based character column for the open-file action, when the text is not in hand.
-///
-/// Exact only for ASCII; use [`column_in`] wherever the text is available.
+/// A 1-based column, exact only for ASCII; use [`column_in`] when the text is in hand.
 pub fn approximate_column(position: Position) -> usize {
     position.character + 1
 }
 
-/// The same column, converted exactly against the text. Falls back to [`approximate_column`]
-/// for a position the text does not have.
+/// The same column, converted exactly against the text.
 pub fn column_in(text: RopeSlice, position: Position) -> usize {
     match position_to_char(text, position) {
         Some(char_idx) => char_idx - text.line_to_char(position.line) + 1,
@@ -45,20 +40,17 @@ pub fn column_in(text: RopeSlice, position: Position) -> usize {
     }
 }
 
-/// The char offset of `pos`, or `None` if the line does not exist. A column past the end of
-/// its line clamps to the line end.
+/// The char offset of `pos`, clamped to the line end, or `None` if the line does not exist.
 pub fn position_to_char(text: RopeSlice, pos: Position) -> Option<usize> {
     if pos.line >= text.len_lines() {
         return None;
     }
     let line_start = text.line_to_char(pos.line);
-    // Without the line terminator, so an over-long column clamps to this line.
     let column = pos.character.min(line_len_utf16(text, pos.line));
     Some(text.utf16_cu_to_char(text.char_to_utf16_cu(line_start) + column))
 }
 
-/// Where `char_idx` is, in the UTF-16 coordinates a server speaks. The inverse of
-/// [`position_to_char`]. An offset past the end of the text names the end.
+/// Where `char_idx` is in UTF-16 coordinates; an offset past the end names the end.
 pub fn char_to_position(text: RopeSlice, char_idx: usize) -> Position {
     let char_idx = char_idx.min(text.len_chars());
     let line = text.char_to_line(char_idx);
@@ -68,8 +60,6 @@ pub fn char_to_position(text: RopeSlice, char_idx: usize) -> Position {
 }
 
 /// A line's length in UTF-16 code units, not counting the break that ends it.
-///
-/// Every break the rope knows is one character except `\r\n`, which is two.
 fn line_len_utf16(text: RopeSlice, line: usize) -> usize {
     let slice = text.line(line);
     let mut units = slice.len_utf16_cu();
@@ -87,8 +77,7 @@ fn line_len_utf16(text: RopeSlice, line: usize) -> usize {
     units
 }
 
-/// The char range of `range`, clamped to keep `start <= end`. `None` when either endpoint
-/// names a line the document does not have.
+/// The char range of `range`, clamped to keep `start <= end`.
 pub fn range_to_chars(text: RopeSlice, range: Range) -> Option<std::ops::Range<usize>> {
     let start = position_to_char(text, range.start)?;
     let end = position_to_char(text, range.end)?;
@@ -143,7 +132,6 @@ mod tests {
         assert_eq!(rope.char(clamped), '\n', "and the newline is still the next char");
     }
 
-    /// A range that absorbs the newline joins the line to the one after it.
     #[test]
     fn a_range_ending_at_a_line_end_stops_before_the_newline() {
         let rope = Rope::from_str("ab\ncd\n");
@@ -239,7 +227,6 @@ mod tests {
         assert_eq!(position_to_char(text, position), Some(text.len_chars()));
     }
 
-    /// A line ended by a bare `\r` is as long as its text, not its text plus the `\r`.
     #[test]
     fn a_column_past_the_end_clamps_on_a_line_the_rope_ended_with_a_bare_cr() {
         let text = Rope::from_str("ab\rcd\n");

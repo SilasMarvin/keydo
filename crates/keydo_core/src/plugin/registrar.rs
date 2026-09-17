@@ -131,8 +131,7 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         self.register_typed_action::<A, H, M>(handler)
     }
 
-    /// Listens for an event. The handler is given an [`ExecutionContext`]; if the event named
-    /// a window, [`window_id`](ExecutionContext::window_id) says which.
+    /// Listens for an event; [`window_id`](ExecutionContext::window_id) names its window, if any.
     ///
     /// ```ignore
     /// registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);

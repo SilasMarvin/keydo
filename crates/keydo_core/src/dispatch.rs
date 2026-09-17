@@ -7,10 +7,6 @@ use crate::server::ServerAction;
 use crate::window::WindowId;
 
 /// A message on its way to the main loop.
-///
-/// An event carries its own audience -- see [`KeydoEvent::addressed_to`] -- so there is one
-/// variant for all of them. An action and a server action have no audience to carry: both act
-/// on one window, which the sender names.
 #[derive(Debug)]
 pub enum DispatchMessage {
     /// To whichever windows it says it is for.
@@ -19,7 +15,7 @@ pub enum DispatchMessage {
     Action { window_id: WindowId, invocation: ActionInvocation },
     /// Acts on that window, and dropped once it has closed.
     ServerAction { window_id: WindowId, action: ServerAction },
-    /// Paint every window again. Addressed to nobody: no handler runs.
+    /// Paint every window again; no handler runs.
     Redraw,
 }
 
@@ -27,7 +23,7 @@ pub trait DispatchSink: Send + Sync {
     fn dispatch(&self, message: DispatchMessage);
 }
 
-/// Gets messages onto the main loop from anywhere, including off it. Names no window.
+/// Gets messages onto the main loop from anywhere, including off it.
 #[derive(Clone)]
 pub struct DispatchBus {
     sink: Arc<dyn DispatchSink>,
@@ -56,8 +52,7 @@ impl DispatchBus {
         self.sink.dispatch(DispatchMessage::ServerAction { window_id, action });
     }
 
-    /// Repaints every window, for something drawing from state the main loop cannot see
-    /// change. No handler runs.
+    /// Repaints every window; no handler runs.
     pub fn redraw(&self) {
         self.sink.dispatch(DispatchMessage::Redraw);
     }

@@ -1,6 +1,4 @@
 //! Formatting a document with a server's own formatter.
-//!
-//! The answer is a `TextEdit[]`, applied like any other server edit.
 
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
@@ -34,12 +32,11 @@ impl KeydoEvent for FormattingResolved {
 
 pub(crate) struct ResolvedFormatting {
     pub(crate) window_id: WindowId,
-    /// The buffer that asked, and the epoch the edits describe. Dropped if it has moved on.
     pub(crate) origin: Origin,
     pub(crate) edits: Vec<TextEdit>,
 }
 
-/// The edits out of a `textDocument/formatting` answer. `null` means the server declined.
+/// The edits out of a `textDocument/formatting` answer.
 pub(crate) fn edits_of(result: &Value) -> Vec<TextEdit> {
     Vec::deserialize(result).unwrap_or_default()
 }
@@ -59,7 +56,6 @@ impl KeydoAction for Format {
 register_action!(Format, crate::LspPlugin::format);
 
 impl LspPlugin {
-    /// Asks the server to reformat this document.
     pub(crate) fn format(
         &mut self,
         _payload: &(),

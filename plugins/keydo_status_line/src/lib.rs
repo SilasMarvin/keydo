@@ -328,7 +328,6 @@ impl StatusLinePlugin {
         // hand every window a clone of that `Arc`.
         let shared = self.shared.get_or_insert_with(|| Arc::new(std::mem::take(&mut self.layout)));
         let widget = StatusLineWidget { layout: Arc::clone(shared) };
-        // The window that just opened, which this event names; the handler ran for none.
         if let Some(mut window) = ctx.window(*window_id) {
             window.add_docked_render_only(widget, DockPosition::Bottom, 1, 100);
         }

@@ -1,8 +1,4 @@
-//! What each side says it can do. [`Capabilities`] reads the server's `initialize` result;
-//! [`client`] writes ours.
-//!
-//! Most of a server's fields are optional and may be either `true` or an options object, so
-//! "offered" means present and not `false`.
+//! What each side says it can do.
 
 use serde_json::Value;
 use serde_json::json;
@@ -10,9 +6,6 @@ use serde_json::json;
 use crate::wire::uri;
 
 /// Whether the server wants to be told about document changes.
-///
-/// `textDocumentSync` is the sync kind directly or an object with a `change` field; kind `0`
-/// is the only refusal.
 fn wants_changes(value: Option<&Value>) -> bool {
     let kind = match value {
         Some(Value::Number(kind)) => kind.as_i64(),
@@ -33,15 +26,13 @@ pub struct Capabilities {
     pub document_formatting: bool,
     pub rename: bool,
     pub code_action: bool,
-    /// Fills in the edit for one chosen action, so the list can be asked for without them.
+    /// Fills in the edit for one chosen action.
     pub code_action_resolve: bool,
     pub document_symbol: bool,
     pub workspace_symbol: bool,
-    /// Serves `textDocument/diagnostic`, so diagnostics can be asked for rather than waited on.
+    /// Serves `textDocument/diagnostic`.
     pub pull_diagnostics: bool,
     /// The namespace a server files its pulled diagnostics under, if it named one.
-    ///
-    /// A server may answer on both channels, and this keeps the two sets apart.
     pub diagnostic_identifier: Option<String>,
 }
 
@@ -65,7 +56,7 @@ impl Default for Capabilities {
     }
 }
 
-/// True when a capability is present and not literally `false`. Most are `true | {options}`.
+/// True when a capability is present and not literally `false`.
 fn offered(capabilities: &Value, key: &str) -> bool {
     !matches!(capabilities.get(key), None | Some(Value::Null) | Some(Value::Bool(false)))
 }
@@ -84,7 +75,7 @@ impl Capabilities {
             document_formatting: offered(capabilities, "documentFormattingProvider"),
             rename: offered(capabilities, "renameProvider"),
             code_action: offered(capabilities, "codeActionProvider"),
-            // Only stated inside the options object; a bare `true` defaults to no.
+            // Only stated inside the options object.
             code_action_resolve: capabilities
                 .get("codeActionProvider")
                 .and_then(|provider| provider.get("resolveProvider"))
@@ -93,7 +84,6 @@ impl Capabilities {
             document_symbol: offered(capabilities, "documentSymbolProvider"),
             workspace_symbol: offered(capabilities, "workspaceSymbolProvider"),
             pull_diagnostics: offered(capabilities, "diagnosticProvider"),
-            // The same key for options and for registration options.
             diagnostic_identifier: capabilities
                 .get("diagnosticProvider")
                 .and_then(|provider| provider.get("identifier"))
@@ -103,7 +93,7 @@ impl Capabilities {
     }
 }
 
-/// A feature this client asks servers for, named so a refusal can say which was refused.
+/// A feature this client asks servers for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Feature {
     Hover,
@@ -145,38 +135,26 @@ impl Feature {
 }
 
 /// What this client tells a server it can do, in the `initialize` request.
-///
-/// The mirror of [`Capabilities`], which reads what the server answers: a feature declared
-/// here and not read there is one nothing will act on.
 pub fn client(root: &std::path::Path, initialization_options: Option<Value>) -> Value {
     let mut params = json!({
         "processId": std::process::id(),
         "rootUri": uri::from_path(root),
         "capabilities": {
             "workspace": {
-                // Lets a server say "ask me again".
                 "diagnostics": { "refreshSupport": true },
                 "symbol": { "dynamicRegistration": false },
-                // A server refuses the whole rename if the client cannot do file
-                // operations.
                 "workspaceEdit": {
                     "documentChanges": true,
                     "resourceOperations": ["create", "rename", "delete"],
                 },
             },
-            // Without this rust-analyzer says nothing while it loads.
             "window": { "workDoneProgress": true },
             "textDocument": {
                 "synchronization": { "didSave": true },
                 // The panel does not render markdown.
                 "hover": { "contentFormat": ["plaintext"] },
-                // Asking for diagnostics rather than waiting to be told.
                 "diagnostic": { "dynamicRegistration": false },
-                // `prepareSupport` is false: the name under the cursor is read from the
-                // buffer.
                 "rename": { "dynamicRegistration": false, "prepareSupport": false },
-                // Without `codeActionLiteralSupport` a server may answer with `Command`s
-                // instead of edits; `resolveSupport` needs `dataSupport` to name the action.
                 "codeAction": {
                     "dynamicRegistration": false,
                     "codeActionLiteralSupport": {
@@ -196,7 +174,6 @@ pub fn client(root: &std::path::Path, initialization_options: Option<Value>) -> 
                     "dataSupport": true,
                     "resolveSupport": { "properties": ["edit"] },
                 },
-                // The tree rather than the flat list; a server may only have the flat one.
                 "documentSymbol": {
                     "dynamicRegistration": false,
                     "hierarchicalDocumentSymbolSupport": true,
@@ -205,12 +182,11 @@ pub fn client(root: &std::path::Path, initialization_options: Option<Value>) -> 
                 "references": { "dynamicRegistration": false },
                 "formatting": { "dynamicRegistration": false },
             },
-            // rust-analyzer's own "done loading, ask me anything".
+            // rust-analyzer's experimental "done loading" notification.
             "experimental": { "serverStatusNotification": true },
         },
         "clientInfo": { "name": "keydo" },
     });
-    // Absent rather than null when the user configured nothing.
     if let Some(options) = initialization_options {
         params["initializationOptions"] = options;
     }
@@ -248,7 +224,6 @@ mod tests {
         assert_eq!(capabilities.diagnostic_identifier.as_deref(), Some("rust-analyzer"));
     }
 
-    /// An absent identifier means the pulled set shares the namespace of the pushed set.
     #[test]
     fn a_server_that_names_no_namespace_still_serves_diagnostics() {
         let capabilities = Capabilities::from_initialize(&json!({
@@ -318,8 +293,6 @@ mod tests {
         }
     }
 
-    /// Each feature reads the field it is named for, and no other: wired to the wrong one, a
-    /// server offering nothing else would still look able to do it.
     #[test]
     fn every_feature_reads_its_own_capability_and_only_that_one() {
         let wiring = [

@@ -30,12 +30,7 @@ use crate::window::WindowOp;
 use crate::window::WindowView;
 use crate::workspace::WorkspaceSnapshot;
 
-/// Every window the runtime is holding, so a context can reach one by id without naming the
-/// runner's own map type, which lives in a crate `keydo_core` does not depend on.
-///
-/// The window a handler ran for is not always in here: a handler that runs against a detached
-/// widget needs its window as `&mut`, so the runner holds it aside for the call. That is why
-/// [`ExecutionContextInner`] keeps a borrow of it rather than just its id.
+/// Every window the runtime is holding, looked up by id.
 pub trait WindowLookup {
     fn window(&self, window_id: WindowId) -> Option<&Window>;
 }
@@ -54,17 +49,15 @@ pub trait ExecutionContext {
     fn window_id(&self) -> Option<WindowId>;
 
     /// Reads and writes any window the runtime is holding. `None` once it has closed.
-    /// Writes are queued and applied after the handler returns, like every window write.
     fn window(&mut self, window_id: WindowId) -> Option<WindowContext<'_>>;
 
-    /// The window this handler ran for. `None` when it ran for none, or when that window has
-    /// closed since.
+    /// The window this handler ran for, or `None` when it ran for none or has since closed.
     fn current_window(&mut self) -> Option<WindowContext<'_>> {
         let window_id = self.window_id()?;
         self.window(window_id)
     }
 
-    /// Gets events onto the main loop. Names no window, so a plugin can hold onto it.
+    /// Gets events onto the main loop.
     fn dispatch(&self) -> &DispatchBus;
     // TODO: Change to actions
     fn action_registry(&self) -> &ActionRegistry;
@@ -90,10 +83,6 @@ pub struct ExecutionContextInner<'a> {
     dispatch: &'a DispatchBus,
     workspace_snapshot: &'a WorkspaceSnapshot<'a>,
     /// The window this handler ran for, or `None` when it ran for no one window.
-    ///
-    /// A borrow, not an id: on the detached paths this window is out of [`WindowLookup`] and
-    /// nothing could answer for it, and the view here is the one with the handler's own widget
-    /// removed, so reads through it never alias that widget's `&mut`.
     window: Option<&'a Window>,
     lookup: &'a dyn WindowLookup,
     /// Deferred-write queue. Handlers push [`WindowOp`]s here via `window()`;
@@ -102,8 +91,7 @@ pub struct ExecutionContextInner<'a> {
 }
 
 impl<'a> ExecutionContextInner<'a> {
-    /// A context for a handler that ran for no one window. It can still reach any window it
-    /// knows the id of.
+    /// A context for a handler that ran for no one window.
     pub fn windowless(
         env: &'a RuntimeEnv,
         dispatch: &'a DispatchBus,
@@ -113,7 +101,6 @@ impl<'a> ExecutionContextInner<'a> {
         Self { env, dispatch, workspace_snapshot, window: None, lookup, pending: Vec::new() }
     }
 
-    /// Consumes the context and returns its queued ops.
     pub fn into_ops(self) -> Vec<(WindowId, WindowOp)> {
         self.pending
     }
@@ -158,7 +145,6 @@ impl<'a> ExecutionContextFactory<'a> {
     /// Ops are returned rather than applied so a caller running several handlers
     /// can apply once at the end, and so each caller decides whether a failing
     /// handler's ops still apply.
-    /// Takes `&Window`, not `&mut`: the rest of the map is lent to the same context.
     pub fn with_window<R>(
         &self,
         window: &Window,
@@ -205,8 +191,7 @@ impl ExecutionContext for ExecutionContextInner<'_> {
     }
 
     fn window(&mut self, window_id: WindowId) -> Option<WindowContext<'_>> {
-        // This handler's own window is held aside by the runner while a widget of it is
-        // detached, so it is not in the lookup. Answer it from the borrow we already have.
+        // The handler's own window is held aside by the runner, so it is not in the lookup.
         let window = match self.window {
             Some(window) if window.id == window_id => Some(window),
             _ => self.lookup.window(window_id),
@@ -316,7 +301,6 @@ pub fn insert_buffer<C: ExecutionContext + ?Sized>(
     if set_active {
         match ctx.current_window() {
             Some(mut window) => window.set_active_buffer(buffer_handle.clone()),
-            // Opened, but nowhere to show it: this handler ran for no window.
             None => tracing::debug!(buffer_id, "buffer not made active: no window"),
         }
     }
