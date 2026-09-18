@@ -24,6 +24,7 @@ use crate::tui::widget::document::Document;
 use crate::tui::widget::document::builder::DocumentBuilder;
 use crate::tui::widget::document::gutter::GutterContext;
 use crate::tui::widget::document::gutter::split_gutter_area;
+use crate::tui::widget::document::layout::GlobalLayoutRegistry;
 use crate::tui::widget::editor::movement::EditorInputContext;
 use crate::tui::widget::editor::movement::EditorMovement;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
@@ -83,9 +84,10 @@ impl Editor {
     pub fn new(
         buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
         movement: Box<dyn EditorMovement>,
+        layouts: Arc<GlobalLayoutRegistry>,
     ) -> Self {
         Self {
-            document: DocumentBuilder::new(buffer).build(),
+            document: DocumentBuilder::new(buffer, layouts).build(),
             movement,
             selection_history: HashMap::new(),
             coalesce_state: None,
@@ -96,9 +98,12 @@ impl Editor {
         buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
         movement: Box<dyn EditorMovement>,
         selection: Selection,
+        layouts: Arc<GlobalLayoutRegistry>,
     ) -> Self {
-        let document =
-            DocumentBuilder::new(buffer).selection(selection).center_on_selection().build();
+        let document = DocumentBuilder::new(buffer, layouts)
+            .selection(selection)
+            .center_on_selection()
+            .build();
         Self { document, movement, selection_history: HashMap::new(), coalesce_state: None }
     }
 
@@ -445,7 +450,11 @@ mod tests {
             Rope::from_str(text),
             None,
         );
-        Editor::new(Arc::new(RwLock::new(buffer)), NoopEditorMovementFactory.create())
+        Editor::new(
+            Arc::new(RwLock::new(buffer)),
+            NoopEditorMovementFactory.create(),
+            Arc::default(),
+        )
     }
 
     struct BlockCursorMovement;
@@ -483,7 +492,7 @@ mod tests {
             Rope::from_str(text),
             None,
         );
-        Editor::new(Arc::new(RwLock::new(buffer)), Box::new(BlockCursorMovement))
+        Editor::new(Arc::new(RwLock::new(buffer)), Box::new(BlockCursorMovement), Arc::default())
     }
 
     fn editor_pair_with(text: &str) -> (Editor, Editor) {
@@ -492,8 +501,9 @@ mod tests {
             Rope::from_str(text),
             None,
         )));
-        let left = Editor::new(Arc::clone(&buffer), NoopEditorMovementFactory.create());
-        let right = Editor::new(buffer, NoopEditorMovementFactory.create());
+        let left =
+            Editor::new(Arc::clone(&buffer), NoopEditorMovementFactory.create(), Arc::default());
+        let right = Editor::new(buffer, NoopEditorMovementFactory.create(), Arc::default());
         (left, right)
     }
 

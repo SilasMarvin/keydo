@@ -7,7 +7,7 @@ use crate::movement::Direction;
 use crate::movement::Movement;
 use crate::position::Position;
 use crate::position::char_idx_at_visual_block_offset;
-use crate::position::char_idx_at_visual_offset;
+use crate::position::char_idx_at_visual_text_offset;
 use crate::position::visual_offset_from_block;
 use crate::selection::Range;
 use crate::tui::widget::document::formatter::TextFormat;
@@ -96,12 +96,15 @@ fn jump_visual(
         Direction::Forward => visual_pos.row as isize + count as isize,
         Direction::Backward => visual_pos.row as isize - count as isize,
     };
-    let (mut new_pos, virtual_rows) =
-        char_idx_at_visual_offset(slice, block_off, row_off, sticky_col, text_fmt, annotations);
-    if dir == Direction::Forward && virtual_rows != 0 {
-        new_pos += 1;
-    }
-    new_pos
+    char_idx_at_visual_text_offset(
+        slice,
+        block_off,
+        row_off,
+        sticky_col,
+        text_fmt,
+        annotations,
+        dir,
+    )
 }
 
 /// Jump by logical lines at the stored visual position.

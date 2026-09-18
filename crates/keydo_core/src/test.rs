@@ -182,6 +182,64 @@ pub fn plain<R: Into<Rope>>(s: R, selection: &Selection) -> String {
     out
 }
 
+/// A runtime for tests to draw against.
+#[cfg(test)]
+pub(crate) mod runtime {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use crate::action::ActionRegistryBuilder;
+    use crate::config::EditorConfig;
+    use crate::config::GlobalConfig;
+    use crate::config::ThemeConfig;
+    use crate::context::RuntimeEnv;
+    use crate::extensions::GlobalExtensions;
+    use crate::keymap::KeymapRegistry;
+    use crate::keymap::default_leader_sequence;
+    use crate::multiplexer::CommandTemplate;
+    use crate::multiplexer::MultiplexerConfig;
+    use crate::runtime::GlobalRuntime;
+    use crate::server::LoggingInfo;
+    use crate::server::ServerSnapshot;
+    use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
+    use crate::tui::widget::editor::NoopEditorMovementFactory;
+
+    /// A runtime with no plugins registered, drawing with `editor` and painting with
+    /// `decorations`. Loads the theme and language config from disk.
+    pub(crate) fn env(editor: EditorConfig, decorations: GlobalDecorationRegistry) -> RuntimeEnv {
+        let multiplexer = MultiplexerConfig::new(
+            CommandTemplate { program: "true", args: &["{script}"] },
+            CommandTemplate { program: "true", args: &["{script}"] },
+        )
+        .expect("test multiplexer config");
+        let config = Arc::new(GlobalConfig {
+            editor_movement: Arc::new(NoopEditorMovementFactory),
+            editor,
+            leader: default_leader_sequence(),
+            multiplexer,
+            theme: ThemeConfig::default(),
+        });
+        let runtime = Arc::new(GlobalRuntime::new(&config).expect("test runtime"));
+        RuntimeEnv {
+            buffers: Arc::default(),
+            config,
+            runtime,
+            actions: Arc::new(
+                ActionRegistryBuilder::new().finish().expect("empty action registry"),
+            ),
+            keymaps: Arc::new(KeymapRegistry::default()),
+            gutters: Arc::default(),
+            decorations: Arc::new(decorations),
+            layouts: Arc::default(),
+            globals: GlobalExtensions::new(),
+            server_snapshot: ServerSnapshot::new(
+                0,
+                LoggingInfo::new(PathBuf::new(), String::new()),
+            ),
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::module_inception)]
 mod test {

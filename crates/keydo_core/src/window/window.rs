@@ -26,8 +26,6 @@ use crate::buffer::BufferId;
 use crate::buffer::events::FocusedBuffer;
 use crate::buffer::events::UnfocusedBuffer;
 use crate::buffer::store::BufferHandle;
-use crate::buffer::store::BufferStore;
-use crate::config::GlobalConfig;
 use crate::context::ExecutionContextFactory;
 use crate::context::RuntimeEnv;
 use crate::dispatch::DispatchBus;
@@ -310,13 +308,13 @@ impl Window {
         dispatch_sink: Arc<dyn DispatchSink>,
         origin_window_id: Option<WindowId>,
         origin_active_widget: Option<ActiveWidget>,
-        config: &GlobalConfig,
+        env: &RuntimeEnv,
     ) -> Self {
         let id = rand::random();
 
-        let movement = config.editor_movement.create();
-        let editor_mode = config.editor_movement.default_mode();
-        let editor = Editor::new(buffer, movement);
+        let movement = env.config.editor_movement.create();
+        let editor_mode = env.config.editor_movement.default_mode();
+        let editor = Editor::new(buffer, movement, Arc::clone(&env.layouts));
         let entry = FocusEntry::new(Box::new(editor), editor_mode);
 
         let widget_id = rand::random();
@@ -415,9 +413,7 @@ impl Window {
         let dispatched = self.dispatch_listeners(event, &factory, workspace_snapshot, &mut all_ops);
 
         // Queued ops apply even when a listener failed.
-        let applied = self
-            .apply_window_ops(all_ops, &env.buffers, &env.config, dispatch)
-            .context(ApplyCommandsSnafu);
+        let applied = self.apply_window_ops(all_ops, env, dispatch).context(ApplyCommandsSnafu);
 
         dispatched.and(applied)
     }
@@ -502,8 +498,7 @@ impl Window {
     pub fn apply_window_ops(
         &mut self,
         ops: Vec<WindowOp>,
-        buffers: &Arc<BufferStore>,
-        config: &GlobalConfig,
+        env: &RuntimeEnv,
         dispatch: &DispatchBus,
     ) -> Result<(), WindowCommandError> {
         let mut error: Option<WindowCommandError> = None;
@@ -590,8 +585,8 @@ impl Window {
                 }
                 WindowOp::SetActiveBuffer { handle } => {
                     let buffer_id = handle.id();
-                    let buffer = buffers.get_from_handle(&handle);
-                    if let Err(err) = self.set_active_buffer(buffer, handle, dispatch, config) {
+                    let buffer = env.buffers.get_from_handle(&handle);
+                    if let Err(err) = self.set_active_buffer(buffer, handle, dispatch, env) {
                         tracing::error!("Failed to set active buffer: {err:#}");
                         if error.is_none() {
                             error = Some(WindowCommandError::SetActiveBuffer {
@@ -604,10 +599,10 @@ impl Window {
                 }
                 WindowOp::SetActiveBufferWithSelection { handle, selection } => {
                     let buffer_id = handle.id();
-                    let buffer = buffers.get_from_handle(&handle);
-                    if let Err(err) = self.set_active_buffer_with_selection(
-                        buffer, handle, selection, dispatch, config,
-                    ) {
+                    let buffer = env.buffers.get_from_handle(&handle);
+                    if let Err(err) = self
+                        .set_active_buffer_with_selection(buffer, handle, selection, dispatch, env)
+                    {
                         tracing::error!("Failed to set active buffer with selection: {err:#}");
                         if error.is_none() {
                             error = Some(WindowCommandError::SetActiveBuffer {
@@ -861,9 +856,9 @@ impl Window {
         buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
         handle: BufferHandle,
         dispatch: &DispatchBus,
-        config: &GlobalConfig,
+        env: &RuntimeEnv,
     ) -> Result<(), WindowError> {
-        self.set_active_buffer_inner(buffer, handle, None, dispatch, config)
+        self.set_active_buffer_inner(buffer, handle, None, dispatch, env)
     }
 
     pub fn set_active_buffer_with_selection(
@@ -872,9 +867,9 @@ impl Window {
         handle: BufferHandle,
         selection: crate::selection::Selection,
         dispatch: &DispatchBus,
-        config: &GlobalConfig,
+        env: &RuntimeEnv,
     ) -> Result<(), WindowError> {
-        self.set_active_buffer_inner(buffer, handle, Some(selection), dispatch, config)
+        self.set_active_buffer_inner(buffer, handle, Some(selection), dispatch, env)
     }
 
     fn set_active_buffer_inner(
@@ -883,7 +878,7 @@ impl Window {
         handle: BufferHandle,
         selection: Option<crate::selection::Selection>,
         dispatch: &DispatchBus,
-        config: &GlobalConfig,
+        env: &RuntimeEnv,
     ) -> Result<(), WindowError> {
         let buffer_id = buffer.read().id;
         let previous = self.active_buffer_id;
@@ -891,11 +886,12 @@ impl Window {
             return Ok(());
         }
         let widget_id = rand::random();
-        let movement = config.editor_movement.create();
-        let editor_mode = config.editor_movement.default_mode();
+        let movement = env.config.editor_movement.create();
+        let editor_mode = env.config.editor_movement.default_mode();
+        let layouts = Arc::clone(&env.layouts);
         let editor = match selection {
-            Some(sel) => Editor::with_selection(buffer, movement, sel),
-            None => Editor::new(buffer, movement),
+            Some(sel) => Editor::with_selection(buffer, movement, sel, layouts),
+            None => Editor::new(buffer, movement, layouts),
         };
         let entry = FocusEntry::new(Box::new(editor), editor_mode);
         let focus_id = FocusId::new(widget_id);
@@ -1223,23 +1219,11 @@ mod tests {
     use ratatui::layout::Rect;
 
     use super::*;
-    use crate::action::ActionRegistryBuilder;
-    use crate::buffer::store::BufferStore;
     use crate::config::EditorConfig;
-    use crate::config::GlobalConfig;
-    use crate::config::ThemeConfig;
     use crate::context::ExecutionContext;
     use crate::dispatch::DispatchMessage;
     use crate::dispatch::DispatchSink;
-    use crate::extensions::GlobalExtensions;
-    use crate::keymap::KeymapRegistry;
-    use crate::keymap::default_leader_sequence;
     use crate::mode::register_mode;
-    use crate::multiplexer::CommandTemplate;
-    use crate::multiplexer::MultiplexerConfig;
-    use crate::runtime::GlobalRuntime;
-    use crate::server::LoggingInfo;
-    use crate::server::ServerSnapshot;
     use crate::term::InputResult;
     use crate::term::TerminalEvent;
     use crate::tui::widget::CurrentWidgetContext;
@@ -1247,7 +1231,6 @@ mod tests {
     use crate::tui::widget::Renderable;
     use crate::tui::widget::ViewContext;
     use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
-    use crate::tui::widget::document::gutter::GlobalGutterRegistry;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
     use crate::window::listener::EventListenerError;
 
@@ -1424,6 +1407,7 @@ mod tests {
             crate::tui::widget::editor::movement::EditorMovementFactory::create(
                 &NoopEditorMovementFactory,
             ),
+            Arc::default(),
         );
         Window::new(
             100,
@@ -1794,35 +1778,7 @@ mod tests {
     fn test_env() -> &'static RuntimeEnv {
         static ENV: OnceLock<RuntimeEnv> = OnceLock::new();
         ENV.get_or_init(|| {
-            let multiplexer = MultiplexerConfig::new(
-                CommandTemplate { program: "true", args: &["{script}"] },
-                CommandTemplate { program: "true", args: &["{script}"] },
-            )
-            .expect("test multiplexer config");
-            let config = Arc::new(GlobalConfig {
-                editor_movement: Arc::new(NoopEditorMovementFactory),
-                editor: EditorConfig::default(),
-                leader: default_leader_sequence(),
-                multiplexer,
-                theme: ThemeConfig::default(),
-            });
-            let runtime = Arc::new(GlobalRuntime::new(&config).expect("test runtime"));
-            RuntimeEnv {
-                buffers: Arc::new(BufferStore::default()),
-                config,
-                runtime,
-                actions: Arc::new(
-                    ActionRegistryBuilder::new().finish().expect("empty action registry"),
-                ),
-                keymaps: Arc::new(KeymapRegistry::default()),
-                gutters: Arc::new(GlobalGutterRegistry::default()),
-                decorations: Arc::new(GlobalDecorationRegistry::default()),
-                globals: GlobalExtensions::new(),
-                server_snapshot: ServerSnapshot::new(
-                    0,
-                    LoggingInfo::new(PathBuf::new(), String::new()),
-                ),
-            }
+            crate::test::runtime::env(EditorConfig::default(), GlobalDecorationRegistry::default())
         })
     }
 

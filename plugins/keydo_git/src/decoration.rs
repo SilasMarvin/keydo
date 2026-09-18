@@ -9,7 +9,11 @@ use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::tui::widget::document::decoration::DecorationContext;
 use keydo_core::tui::widget::document::decoration::DecorationProvider;
 use keydo_core::tui::widget::document::decoration::DecorationSink;
-use keydo_core::tui::widget::document::decoration::VirtualLine;
+use keydo_core::tui::widget::document::layout::LayoutContext;
+use keydo_core::tui::widget::document::layout::LayoutProvider;
+use keydo_core::tui::widget::document::layout::LayoutSink;
+use keydo_core::tui::widget::document::layout::ThemedStyle;
+use keydo_core::tui::widget::document::layout::VirtualLine;
 
 use crate::diff::HunkKind;
 use crate::state::GitShared;
@@ -17,6 +21,12 @@ use crate::state::GitState;
 
 /// Layer priority for diff decorations.
 const DIFF_PRIORITY: i32 = 100;
+
+/// Removed lines carry no syntax highlighting of their own, so the theme's foreground applies.
+const REMOVED_LINE: ThemedStyle = ThemedStyle::new(
+    "diff.minus",
+    Style::new().fg(Color::Rgb(220, 120, 120)).bg(Color::Rgb(48, 20, 20)),
+);
 
 /// Style a full-line highlight from a `diff.*` theme entry: background only, so the line's
 /// syntax highlighting survives.
@@ -31,13 +41,7 @@ fn line_highlight_style(themed: Option<Style>, fallback: Style) -> Style {
     }
 }
 
-/// Style a virtual (removed) line from a `diff.*` theme entry. This text carries no syntax
-/// highlighting of its own, so the theme's foreground applies here; whatever the theme
-/// leaves unset falls back.
-fn virtual_line_style(themed: Option<Style>, fallback: Style) -> Style {
-    themed.map_or(fallback, |style| fallback.patch(style))
-}
-
+/// Tints added and modified lines.
 pub struct DiffDecorationProvider {
     shared: Arc<GitShared>,
 }
@@ -62,33 +66,49 @@ impl DecorationProvider for DiffDecorationProvider {
             line_highlight_style(theme("diff.plus"), Style::new().bg(Color::Rgb(20, 48, 28)));
         let delta =
             line_highlight_style(theme("diff.delta"), Style::new().bg(Color::Rgb(48, 40, 16)));
-        let minus = virtual_line_style(
-            theme("diff.minus"),
-            Style::new().fg(Color::Rgb(220, 120, 120)).bg(Color::Rgb(48, 20, 20)),
-        );
 
         for hunk in &state.hunks {
-            let highlight = match hunk.kind {
-                HunkKind::Added => Some(plus),
-                HunkKind::Modified => Some(delta),
-                HunkKind::Deleted => None,
+            let style = match hunk.kind {
+                HunkKind::Added => plus,
+                HunkKind::Modified => delta,
+                HunkKind::Deleted => continue,
             };
-            if let Some(style) = highlight {
-                for line in hunk.new_lines.clone() {
-                    sink.line_highlight(line, style, DIFF_PRIORITY);
-                }
+            for line in hunk.new_lines.clone() {
+                sink.line_highlight(line, style, DIFF_PRIORITY);
             }
-            if !hunk.removed.is_empty() {
-                // Anchor removed text at the last unchanged line before the gap; virtual
-                // lines draw *after* their anchor.
-                let anchor = hunk.new_lines.start.saturating_sub(1);
-                let lines = hunk
-                    .removed
-                    .iter()
-                    .map(|line| VirtualLine { spans: vec![(line.clone(), minus)] })
-                    .collect();
-                sink.virtual_lines(anchor, lines, DIFF_PRIORITY);
-            }
+        }
+    }
+}
+
+/// Shows the base text a hunk removed, as rows at the gap it left.
+pub struct RemovedLinesLayout {
+    shared: Arc<GitShared>,
+}
+
+impl RemovedLinesLayout {
+    pub fn new(shared: Arc<GitShared>) -> Self {
+        Self { shared }
+    }
+}
+
+impl LayoutProvider for RemovedLinesLayout {
+    fn enabled(&self, _cx: &LayoutContext) -> bool {
+        self.shared.inline_visible.load(Ordering::Relaxed)
+    }
+
+    fn layout(&self, cx: &LayoutContext, sink: &mut LayoutSink) {
+        let Some(state) = cx.buffer_ext.get::<GitState>() else {
+            return;
+        };
+        for hunk in state.hunks.iter().filter(|hunk| !hunk.removed.is_empty()) {
+            // Virtual lines draw after their anchor: the last unchanged line before the gap.
+            let anchor = hunk.new_lines.start.saturating_sub(1);
+            let lines = hunk
+                .removed
+                .iter()
+                .map(|line| VirtualLine { spans: vec![(line.clone(), REMOVED_LINE)] })
+                .collect();
+            sink.virtual_lines(anchor, lines, DIFF_PRIORITY);
         }
     }
 }
@@ -116,16 +136,5 @@ mod tests {
 
         assert_eq!(style.bg, Some(Color::Rgb(1, 2, 3)));
         assert_eq!(style.fg, None);
-    }
-
-    #[test]
-    fn virtual_lines_take_the_theme_foreground_over_the_fallback() {
-        let fallback = Style::new().fg(Color::Rgb(220, 120, 120)).bg(Color::Rgb(48, 20, 20));
-        let style = virtual_line_style(Some(Style::new().fg(Color::Red)), fallback);
-
-        assert_eq!(style.fg, Some(Color::Red), "no syntax fg to protect here");
-        assert_eq!(style.bg, fallback.bg, "theme left the bg unset");
-
-        assert_eq!(virtual_line_style(None, fallback), fallback, "silent theme ⇒ fallback");
     }
 }

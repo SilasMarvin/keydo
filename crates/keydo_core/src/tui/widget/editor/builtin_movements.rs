@@ -22,6 +22,7 @@ use crate::movement::vertical::VerticalMotion;
 use crate::movement::vertical::move_vertically;
 use crate::movement::vertical::move_vertically_visual;
 use crate::position::char_idx_at_visual_offset;
+use crate::position::char_idx_at_visual_text_offset;
 use crate::position::softwrapped_dimensions;
 use crate::position::visual_offset_from_block;
 use crate::runtime::GlobalRuntime;
@@ -31,8 +32,6 @@ use crate::selection::Selection;
 use crate::transaction::Change;
 use crate::transaction::Transaction;
 use crate::tui::widget::document::ViewAlign;
-use crate::tui::widget::document::formatter::TextFormat;
-use crate::tui::widget::document::text_annotation::TextAnnotations;
 use crate::tui::widget::editor::Editor;
 use crate::tui::widget::editor::movement::PreparedEdit;
 
@@ -70,13 +69,12 @@ impl Editor {
         config: &EditorConfig,
         motion: VerticalMotion,
     ) {
-        let Some(area) = self.document.state.last_area else { return };
         let buffer_guard = self.document.buffer.read();
+        let Some(layout) = self.document.layout(&buffer_guard, config) else { return };
         let slice = buffer_guard.rope.slice(..);
-        let text_fmt = TextFormat::for_buffer(&buffer_guard, config, area.width, None);
-        let mut annotations = TextAnnotations::default();
+        let mut annotations = layout.annotations();
         let selection = self.document.selection().clone().transform(|range| {
-            motion(slice, range, dir, count as usize, behaviour, &text_fmt, &mut annotations)
+            motion(slice, range, dir, count as usize, behaviour, layout.format(), &mut annotations)
         });
         drop(buffer_guard);
         self.set_selection(selection);
@@ -282,17 +280,18 @@ impl Editor {
         let view_pos = self.document.state.view_position;
 
         let buffer_guard = self.document.buffer.read();
+        let Some(layout) = self.document.layout(&buffer_guard, config) else { return };
         let slice = buffer_guard.rope.slice(..);
-        let text_fmt = TextFormat::for_buffer(&buffer_guard, config, area.width, None);
-        let annotations = TextAnnotations::default();
+        let text_fmt = layout.format();
+        let annotations = layout.annotations();
 
         // Like helix, Center and Bottom align against the last viewport row
         // that has content, so a document shorter than the viewport targets
         // the middle/end of the text rather than empty rows.
         let top_row =
-            visual_offset_from_block(slice, 0, view_pos.anchor, &text_fmt, &annotations).0.row
+            visual_offset_from_block(slice, 0, view_pos.anchor, text_fmt, &annotations).0.row
                 + view_pos.vertical_offset;
-        let (total_rows, _) = softwrapped_dimensions(slice, &text_fmt);
+        let (total_rows, _) = softwrapped_dimensions(slice, text_fmt, &annotations);
         let last_visual_line =
             (height - 1).min(total_rows.saturating_sub(1).saturating_sub(top_row));
 
@@ -304,15 +303,19 @@ impl Editor {
         let visual_line =
             visual_line.max(scrolloff).min(last_visual_line.saturating_sub(scrolloff));
 
-        let pos = char_idx_at_visual_offset(
+        let toward = match align {
+            ViewAlign::Top | ViewAlign::Center => Direction::Forward,
+            ViewAlign::Bottom => Direction::Backward,
+        };
+        let pos = char_idx_at_visual_text_offset(
             slice,
             view_pos.anchor,
             (view_pos.vertical_offset + visual_line) as isize,
             0,
-            &text_fmt,
+            text_fmt,
             &annotations,
-        )
-        .0;
+            toward,
+        );
         let selection = self
             .document
             .selection()
@@ -332,15 +335,16 @@ impl Editor {
     pub fn align_view_middle(&mut self, config: &EditorConfig) {
         let Some(area) = self.document.state.last_area else { return };
         let buffer_guard = self.document.buffer.read();
-        let text_fmt = TextFormat::for_buffer(&buffer_guard, config, area.width, None);
-        if text_fmt.soft_wrap {
+        let Some(layout) = self.document.layout(&buffer_guard, config) else { return };
+        if layout.format().soft_wrap {
             return;
         }
-        let annotations = TextAnnotations::default();
+        let annotations = layout.annotations();
         let slice = buffer_guard.rope.slice(..);
         let cursor = self.document.selection().primary().cursor(slice);
         let anchor = self.document.state.view_position.anchor;
-        let col = visual_offset_from_block(slice, anchor, cursor, &text_fmt, &annotations).0.col;
+        let col =
+            visual_offset_from_block(slice, anchor, cursor, layout.format(), &annotations).0.col;
         drop(buffer_guard);
         self.document.state.view_position.horizontal_offset =
             col.saturating_sub(area.width as usize / 2);
@@ -368,9 +372,10 @@ impl Editor {
         let scrolloff_bottom = (self.document.state.scrolloff as usize).min(height / 2);
 
         let buffer_guard = self.document.buffer.read();
+        let Some(layout) = self.document.layout(&buffer_guard, config) else { return };
         let slice = buffer_guard.rope.slice(..);
-        let text_fmt = TextFormat::for_buffer(&buffer_guard, config, area.width, None);
-        let annotations = TextAnnotations::default();
+        let text_fmt = layout.format();
+        let annotations = layout.annotations();
         let view_pos = self.document.state.view_position;
 
         let offset = match direction {
@@ -382,34 +387,34 @@ impl Editor {
             view_pos.anchor,
             view_pos.vertical_offset as isize + offset,
             0,
-            &text_fmt,
+            text_fmt,
             &annotations,
         );
 
         let cursor = self.document.selection().primary().cursor(slice);
         let head = match direction {
             Direction::Forward => {
-                let top = char_idx_at_visual_offset(
+                let top = char_idx_at_visual_text_offset(
                     slice,
                     anchor,
                     (vertical_offset + scrolloff_top) as isize,
                     0,
-                    &text_fmt,
+                    text_fmt,
                     &annotations,
-                )
-                .0;
+                    Direction::Forward,
+                );
                 (cursor < top).then_some(top)
             }
             Direction::Backward => {
-                let bottom = char_idx_at_visual_offset(
+                let bottom = char_idx_at_visual_text_offset(
                     slice,
                     anchor,
                     (vertical_offset + height - scrolloff_bottom - 1) as isize,
                     0,
-                    &text_fmt,
+                    text_fmt,
                     &annotations,
-                )
-                .0;
+                    Direction::Backward,
+                );
                 (cursor > bottom).then_some(bottom)
             }
         };
@@ -866,8 +871,11 @@ mod test {
             Rope::from_str(text),
             None,
         );
-        let mut editor =
-            Editor::new(Arc::new(RwLock::new(buffer)), NoopEditorMovementFactory.create());
+        let mut editor = Editor::new(
+            Arc::new(RwLock::new(buffer)),
+            NoopEditorMovementFactory.create(),
+            Arc::default(),
+        );
         editor.document.state.last_area = Some(Rect::new(0, 0, width, height));
         editor.document.state.scrolloff = 2;
         editor

@@ -272,12 +272,12 @@ impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
                     .and_then(|line| buffer_arc.read().rope.try_line_to_char(line).ok());
 
                 let document = if let Some(center_line_char) = center_line_char {
-                    DocumentBuilder::new(buffer_arc)
+                    DocumentBuilder::new(buffer_arc, Arc::clone(ctx.layouts()))
                         .selection(Selection::point(center_line_char))
                         .center_on_selection()
                         .build()
                 } else {
-                    DocumentBuilder::new(buffer_arc).build()
+                    DocumentBuilder::new(buffer_arc, Arc::clone(ctx.layouts())).build()
                 };
                 self.preview_state = PreviewState::Ready { document, _handle: handle };
             }

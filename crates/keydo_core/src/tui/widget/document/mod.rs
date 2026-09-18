@@ -6,6 +6,8 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ropey::RopeSlice;
 
+use crate::buffer::core::Buffer;
+use crate::config::EditorConfig;
 use crate::dispatch::DispatchBus;
 use crate::extensions::Extensible;
 use crate::extensions::Extensions;
@@ -26,7 +28,6 @@ use crate::tui::widget::ViewContext;
 use crate::tui::widget::cursor::CursorStyle;
 use crate::tui::widget::document::decoration::DecorationContext;
 use crate::tui::widget::document::decoration::LoweredDecorations;
-use crate::tui::widget::document::decoration::draw_virtual_lines;
 use crate::tui::widget::document::formatter::DocumentFormatter;
 use crate::tui::widget::document::formatter::GraphemeSource;
 use crate::tui::widget::document::formatter::TextFormat;
@@ -36,6 +37,9 @@ use crate::tui::widget::document::gutter::GutterItem;
 use crate::tui::widget::document::gutter::GutterLineContext;
 use crate::tui::widget::document::gutter::split_gutter_area;
 use crate::tui::widget::document::highlight::SyntaxHighlighter;
+use crate::tui::widget::document::layout::GlobalLayoutRegistry;
+use crate::tui::widget::document::layout::LayoutContext;
+use crate::tui::widget::document::layout::ViewLayout;
 use crate::tui::widget::document::text_annotation::TextAnnotations;
 use crate::tui::widget::document::text_renderer::GraphemeStyle;
 use crate::tui::widget::document::text_renderer::TextRenderer;
@@ -45,6 +49,7 @@ pub mod decoration;
 pub mod formatter;
 pub mod gutter;
 pub mod highlight;
+pub mod layout;
 pub mod refresh;
 pub mod save;
 pub mod text_annotation;
@@ -77,6 +82,7 @@ pub struct Document {
     pub state: DocumentState,
     selection: Selection,
     extensions: Extensions,
+    layouts: Arc<GlobalLayoutRegistry>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -104,7 +110,10 @@ pub struct DocumentState {
 }
 
 impl Document {
-    pub(super) fn new(buffer: Arc<RwLock<crate::buffer::core::Buffer>>) -> Self {
+    pub(super) fn new(
+        buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
+        layouts: Arc<GlobalLayoutRegistry>,
+    ) -> Self {
         Self {
             buffer,
             state: DocumentState {
@@ -116,6 +125,7 @@ impl Document {
             },
             selection: Selection::point(0),
             extensions: Extensions::new(),
+            layouts,
         }
     }
 
@@ -164,13 +174,38 @@ impl Document {
         }
     }
 
+    /// Where this document's characters sit at the width it was last drawn at: the layout render
+    /// drew, for anything that measures the screen outside render. `None` before the first
+    /// render.
+    ///
+    /// `buffer` is this document's buffer, which callers already hold locked.
+    pub fn layout(&self, buffer: &Buffer, config: &EditorConfig) -> Option<ViewLayout> {
+        let area = self.state.last_area?;
+        Some(self.layout_at(buffer, config, area.width))
+    }
+
+    fn layout_at(&self, buffer: &Buffer, config: &EditorConfig, width: u16) -> ViewLayout {
+        debug_assert!(std::ptr::eq(buffer, self.buffer.data_ptr()), "laid out another buffer");
+        let language = buffer.language.as_ref();
+        let cx = LayoutContext {
+            buffer_id: buffer.id,
+            text: buffer.rope.slice(..),
+            language: language.map(|state| &state.language),
+            syntax: language.and_then(|state| state.syntax.as_ref()),
+            marks: &buffer.marks,
+            buffer_ext: buffer.extensions(),
+            view_ext: self.extensions(),
+        };
+        let format = TextFormat::for_buffer(buffer, config, width, None);
+        ViewLayout::collect(&self.layouts, &cx, format)
+    }
+
     /// Run the decoration providers for this frame and lower them into the frame-owned
-    /// [`LoweredDecorations`]. The returned value must outlive the [`TextAnnotations`]
-    /// built from it (its reservation borrows the owned `virt` Vec).
+    /// [`LoweredDecorations`].
     fn frame_decorations(
         &self,
         render_ctx: &ViewContext,
-        buffer: &crate::buffer::core::Buffer,
+        buffer: &Buffer,
         height: u16,
     ) -> LoweredDecorations {
         let doc = buffer.rope.slice(..);
@@ -192,16 +227,15 @@ impl Document {
         LoweredDecorations::collect(render_ctx.decorations(), &cx)
     }
 
-    /// The document lines spanning the viewport — a pure function of scroll + height so the
-    /// render and cursor passes agree. Exact without soft-wrap (the default), a superset
-    /// under it.
+    /// The document lines the viewport can show — a superset, since soft wrap and virtual lines
+    /// fit fewer.
     fn visible_doc_lines(&self, doc: RopeSlice, height: u16) -> std::ops::Range<usize> {
         let view_pos = self.state.view_position;
         let len_lines = doc.len_lines();
-        let first = (doc.char_to_line(view_pos.anchor.min(doc.len_chars()))
-            + view_pos.vertical_offset)
-            .min(len_lines);
-        let last = (first + height as usize).min(len_lines);
+        let first = doc.char_to_line(view_pos.anchor.min(doc.len_chars()));
+        // The view can start `vertical_offset` rows into the anchor line's rows, all of which
+        // count against the height.
+        let last = (first + view_pos.vertical_offset + height as usize).min(len_lines);
         first..last
     }
 
@@ -219,18 +253,16 @@ impl Document {
         let rope = &buffer_guard.rope;
         let doc = rope.slice(..);
 
-        let text_fmt = TextFormat::for_buffer(&buffer_guard, &config.editor, area.width, None);
+        let layout = self.layout_at(&buffer_guard, &config.editor, area.width);
+        let annotations = layout.annotations();
         let view_pos = self.state.view_position;
-        let lowered = self.frame_decorations(render_ctx, &buffer_guard, area.height);
-        let mut annotations = TextAnnotations::default();
-        annotations.add_line_annotation(lowered.reservation());
         let cursor = self.cursor_char(doc);
 
         let mut visual_pos = visual_offset_from_anchor(
             doc,
             view_pos.anchor,
             cursor,
-            &text_fmt,
+            layout.format(),
             &annotations,
             area.height as usize,
         )
@@ -287,10 +319,9 @@ impl Document {
         let gutter_width =
             if area.width > 0 { gutter_frame.total_width().min(area.width) } else { 0 };
         let (_gutter_area, text_area) = split_gutter_area(area, gutter_width);
-        let text_fmt = TextFormat::for_buffer(&buffer_guard, &config.editor, text_area.width, None);
-        let lowered = self.frame_decorations(render_ctx, &buffer_guard, text_area.height);
-        let mut annotations = TextAnnotations::default();
-        annotations.add_line_annotation(lowered.reservation());
+        let layout = self.layout_at(&buffer_guard, &config.editor, text_area.width);
+        let text_fmt = layout.format();
+        let annotations = layout.annotations();
 
         self.state.last_area = Some(text_area);
         self.state.tab_size = config.editor.indent_width.max(1);
@@ -306,7 +337,7 @@ impl Document {
                     text_area.height,
                     align,
                     scrolloff,
-                    &text_fmt,
+                    text_fmt,
                     &annotations,
                 );
         }
@@ -318,13 +349,14 @@ impl Document {
             cursor,
             doc,
             text_area,
-            &text_fmt,
+            text_fmt,
             &annotations,
             scrolloff,
         );
 
         // Use the freshly-updated view position for everything below
         let view_pos = self.state.view_position;
+        let decorations = self.frame_decorations(render_ctx, &buffer_guard, text_area.height);
 
         let syntax_highlighter =
             buffer_guard.language.as_ref().and_then(|state| state.syntax.as_ref()).map(|syntax| {
@@ -355,9 +387,9 @@ impl Document {
             text_area,
             text_renderer,
             doc,
-            &text_fmt,
+            &layout,
             &annotations,
-            &lowered,
+            &decorations,
             theme,
             syntax_highlighter,
             render_ctx,
@@ -378,9 +410,9 @@ impl Document {
         _area: Rect,
         mut text_renderer: TextRenderer,
         doc: RopeSlice,
-        text_fmt: &TextFormat,
+        layout: &ViewLayout,
         annotations: &TextAnnotations,
-        lowered: &LoweredDecorations,
+        decorations: &LoweredDecorations,
         theme: &Theme,
         syntax_highlighter: Option<Highlighter<'_>>,
         render_ctx: &ViewContext,
@@ -390,6 +422,7 @@ impl Document {
         gutter_frame: &mut GutterFrame<'_>,
     ) {
         let view_pos = self.state.view_position;
+        let text_fmt = layout.format();
         let row_off =
             visual_offset_from_block(doc, view_pos.anchor, view_pos.anchor, text_fmt, annotations)
                 .0
@@ -470,7 +503,7 @@ impl Document {
                     // row) — a soft-wrap continuation keeps the same doc_line, and drawing
                     // there would collide with the line's own wrapped text.
                     if grapheme.line_idx != last_line_pos.doc_line {
-                        draw_virtual_lines(&mut text_renderer, lowered, last_line_pos);
+                        layout.draw_virtual_lines(&mut text_renderer, last_line_pos, theme);
                     }
                 }
                 if last_line_pos.doc_line != usize::MAX {
@@ -503,7 +536,7 @@ impl Document {
                 pending_has_cursor = false;
                 // Lay the line-highlight background before the line's glyphs draw so the
                 // text patches its fg on top. Repeats per visual row for wrapped lines.
-                if let Some(bg) = lowered.line_background(grapheme.line_idx) {
+                if let Some(bg) = decorations.line_background(grapheme.line_idx) {
                     text_renderer.fill_line_background(grapheme.visual_pos.row as u16, bg);
                 }
             }
@@ -517,11 +550,12 @@ impl Document {
                 syntax_highlighter.advance();
             }
 
-            let grapheme_style = if let GraphemeSource::VirtualText { highlight } = grapheme.source
+            let grapheme_style = if let GraphemeSource::VirtualText { style: virtual_style } =
+                grapheme.source
             {
                 let mut style = text_renderer.text_style;
-                if let Some(highlight) = highlight {
-                    style = style.patch(theme.highlight(highlight));
+                if let Some(virtual_style) = virtual_style {
+                    style = style.patch(virtual_style.resolve(theme));
                 }
                 GraphemeStyle { syntax_style: style, overlay_style: Style::default() }
             } else {
@@ -567,7 +601,7 @@ impl Document {
             );
         }
         text_renderer.draw_indent_guides(last_line_indent_level, last_line_pos.visual_line);
-        draw_virtual_lines(&mut text_renderer, lowered, last_line_pos);
+        layout.draw_virtual_lines(&mut text_renderer, last_line_pos, theme);
     }
 }
 
@@ -714,7 +748,7 @@ fn anchor_for_aligned_cursor(
     let aligned_top_row =
         visual_offset_from_block(doc, 0, aligned_anchor, text_fmt, annotations).0.row
             + aligned_voff;
-    let (total_rows, _) = softwrapped_dimensions(doc, text_fmt);
+    let (total_rows, _) = softwrapped_dimensions(doc, text_fmt, annotations);
     let max_top_row = total_rows.saturating_sub(height);
     if aligned_top_row > max_top_row {
         char_idx_at_visual_offset(doc, 0, max_top_row as isize, 0, text_fmt, annotations)
@@ -891,7 +925,7 @@ mod test {
             .build()
             .expect("memory buffer build");
         let buffer = Arc::new(RwLock::new(buffer));
-        let mut doc = Document::new(buffer);
+        let mut doc = Document::new(buffer, Arc::default());
         doc.selection = selection;
         doc
     }

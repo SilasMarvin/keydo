@@ -12,6 +12,7 @@ use crate::chars::char_is_line_ending;
 use crate::graphemes::ensure_grapheme_boundary_prev;
 use crate::graphemes::grapheme_width;
 use crate::line_ending::line_end_char_index;
+use crate::movement::Direction;
 use crate::tui::widget::document::formatter::DocumentFormatter;
 use crate::tui::widget::document::formatter::TextFormat;
 use crate::tui::widget::document::text_annotation::TextAnnotations;
@@ -172,9 +173,12 @@ pub fn visual_offset_from_block(
 }
 
 /// Returns the height of the given text when softwrapping
-pub fn softwrapped_dimensions(text: RopeSlice, text_fmt: &TextFormat) -> (usize, u16) {
-    let last_pos =
-        visual_offset_from_block(text, 0, usize::MAX, text_fmt, &TextAnnotations::default()).0;
+pub fn softwrapped_dimensions(
+    text: RopeSlice,
+    text_fmt: &TextFormat,
+    annotations: &TextAnnotations,
+) -> (usize, u16) {
+    let last_pos = visual_offset_from_block(text, 0, usize::MAX, text_fmt, annotations).0;
     if last_pos.row == 0 {
         (1, last_pos.col as u16)
     } else {
@@ -393,6 +397,31 @@ pub fn char_idx_at_visual_offset(
         text_fmt,
         annotations,
     )
+}
+
+/// [`char_idx_at_visual_offset`] for a row that has text on it. A row made only of virtual
+/// lines has none, so the nearest row that does is taken instead, looking `toward` from it.
+pub fn char_idx_at_visual_text_offset(
+    text: RopeSlice,
+    anchor: usize,
+    mut row_offset: isize,
+    column: usize,
+    text_fmt: &TextFormat,
+    annotations: &TextAnnotations,
+    toward: Direction,
+) -> usize {
+    loop {
+        let (pos, virtual_rows) =
+            char_idx_at_visual_offset(text, anchor, row_offset, column, text_fmt, annotations);
+        if virtual_rows == 0 {
+            return pos;
+        }
+        row_offset = match toward {
+            Direction::Forward => row_offset + 1,
+            // `virtual_rows` counts back to the last row with text.
+            Direction::Backward => row_offset - virtual_rows as isize,
+        };
+    }
 }
 
 /// This function behaves the same as `char_idx_at_visual_offset`, except that
@@ -742,7 +771,7 @@ mod test {
         let text = Rope::from("foo\nbar");
         let slice = text.slice(..);
         let mut text_fmt = TextFormat::default();
-        let annotations = [InlineAnnotation { text: "x".repeat(100).into(), char_idx: 3 }];
+        let annotations = [InlineAnnotation::new(3, "x".repeat(100))];
         text_fmt.soft_wrap = true;
 
         assert_eq!(
@@ -752,7 +781,7 @@ mod test {
                 1,
                 0,
                 &text_fmt,
-                TextAnnotations::default().add_inline_annotations(&annotations, None)
+                TextAnnotations::default().add_inline_annotations(&annotations)
             ),
             (2, 1)
         );

@@ -204,6 +204,7 @@ pub struct Keydo {
     splash_factory: Option<SplashFactory>,
     gutters: Arc<keydo_core::tui::widget::document::gutter::GlobalGutterRegistry>,
     decorations: Arc<keydo_core::tui::widget::document::decoration::GlobalDecorationRegistry>,
+    layouts: Arc<keydo_core::tui::widget::document::layout::GlobalLayoutRegistry>,
 }
 
 impl Keydo {
@@ -230,6 +231,7 @@ impl Keydo {
             keymaps: self.keymaps,
             gutters: self.gutters,
             decorations: self.decorations,
+            layouts: self.layouts,
             globals: GlobalExtensions::new(),
             server_snapshot: ServerSnapshot::new(args.server, self.logging),
         };

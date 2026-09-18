@@ -23,6 +23,7 @@ use crate::tui::widget::Focusable;
 use crate::tui::widget::WidgetId;
 use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
 use crate::tui::widget::document::gutter::GlobalGutterRegistry;
+use crate::tui::widget::document::layout::GlobalLayoutRegistry;
 use crate::window::TakenWidget;
 use crate::window::Window;
 use crate::window::WindowCommandError;
@@ -40,6 +41,7 @@ pub trait ExecutionContext {
     fn server(&self) -> &ServerSnapshot;
     fn workspace(&self) -> &WorkspaceSnapshot<'_>;
     fn globals(&self) -> &GlobalExtensions;
+    fn layouts(&self) -> &Arc<GlobalLayoutRegistry>;
     fn window(&mut self) -> WindowContext<'_>;
     fn dispatch(&self) -> &DispatchBus;
     // TODO: Change to actions
@@ -56,6 +58,7 @@ pub struct RuntimeEnv {
     pub keymaps: Arc<KeymapRegistry>,
     pub gutters: Arc<GlobalGutterRegistry>,
     pub decorations: Arc<GlobalDecorationRegistry>,
+    pub layouts: Arc<GlobalLayoutRegistry>,
     pub globals: GlobalExtensions,
     pub server_snapshot: ServerSnapshot,
 }
@@ -164,7 +167,7 @@ impl<'a> ExecutionContextFactory<'a> {
     }
 
     pub fn apply(&self, window: &mut Window, ops: Vec<WindowOp>) -> Result<(), WindowCommandError> {
-        window.apply_window_ops(ops, &self.env.buffers, &self.env.config, self.dispatch)
+        window.apply_window_ops(ops, self.env, self.dispatch)
     }
 }
 
@@ -195,6 +198,10 @@ impl ExecutionContext for ExecutionContextInner<'_> {
 
     fn globals(&self) -> &GlobalExtensions {
         &self.env.globals
+    }
+
+    fn layouts(&self) -> &Arc<GlobalLayoutRegistry> {
+        &self.env.layouts
     }
 
     fn window(&mut self) -> WindowContext<'_> {
