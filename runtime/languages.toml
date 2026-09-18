@@ -39,20 +39,9 @@ source = { git = "https://github.com/tree-sitter-grammars/tree-sitter-markdown",
 name = "markdown_inline"
 source = { git = "https://github.com/tree-sitter-grammars/tree-sitter-markdown", rev = "f969cd3ae3f9fbd4e43205431d0ae286014c05b5", subpath = "tree-sitter-markdown-inline" }
 
-# Language servers. A language opts in by naming one in its `language-servers` list; the
-# definition lives here because one server often serves several languages.
 [language-server.rust-analyzer]
 command = "rust-analyzer"
 roots = ["Cargo.lock", "Cargo.toml"]
 
-# Settings for the server itself, sent with the handshake: `command` above is how the server is
-# started, this is what it is told once it is running. Every server spells its own settings its
-# own way, so this table is passed through unread.
-#
-# rust-analyzer keeps name resolution behind an experimental flag: an unresolved import, an
-# unresolved macro, a name that is not in scope. Without it the only thing reported before a
-# save is a syntax error, and a mistyped import looks like a clean file until `cargo check`
-# runs. Setting one of these keys in your own languages.toml adds to these rather than
-# replacing them.
 [language-server.rust-analyzer.config]
 diagnostics.experimental.enable = true

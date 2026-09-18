@@ -40,9 +40,7 @@ shift
 
 SERVER_ID=""
 PROFILE="false"
-# macOS ships bash 3.2, where `"${ARGS[@]}"` on an empty array trips `set -u` ("unbound
-# variable") instead of expanding to nothing; bash 4.4 fixed that. Every expansion below uses
-# `${ARGS[@]+...}`, the portable spelling, so running with no `-- <args>` works here too.
+# bash 3.2 on macOS trips `set -u` on an empty `"${ARGS[@]}"`; `${ARGS[@]+...}` is portable.
 ARGS=()
 
 while [[ $# -gt 0 ]]; do
