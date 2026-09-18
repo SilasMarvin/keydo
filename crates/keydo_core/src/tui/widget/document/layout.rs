@@ -1,34 +1,28 @@
 //! What a view puts into a document's text that takes room on screen: inline text between
 //! characters, and virtual lines between document lines.
 //!
-//! [`LayoutProvider`]s are registered once, like decoration providers, but they are called
-//! whenever a view is laid out: by render, by the cursor, and by every movement that measures the
-//! screen. All of them build the same [`ViewLayout`] through [`Document::layout`], which is what
-//! keeps a movement's idea of where a character sits equal to where it is drawn.
+//! Every measurement of where a character sits, render's and every movement's, walks the same
+//! [`ViewLayout`], so a movement lands where the screen says it will.
 //!
-//! A [`LayoutContext`] carries no selection, theme, mode or viewport. A layout is therefore a
-//! function of the text, stored state and width alone: moving the cursor cannot change it, and
-//! every caller gets the same one. Styles are named with [`ThemedStyle`] and resolved only when
-//! drawn.
-//!
-//! [`Document::layout`]: super::Document::layout
-
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
+//! A [`LayoutContext`] carries no selection, theme, mode or viewport, so a layout changes only
+//! when stored state does. Layout that should follow the cursor has to be written to the view's
+//! extensions first. Styles are named with [`ThemedStyle`] and resolved only when drawn.
 
 use parking_lot::RwLock;
-use ratatui::style::Style;
 use ropey::RopeSlice;
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::Tendril;
 use crate::buffer::BufferId;
 use crate::extensions::Extensions;
 use crate::graphemes::Grapheme;
+use crate::graphemes::ensure_grapheme_boundary_prev;
 use crate::mark::store::MarkStore;
 use crate::position::Position;
 use crate::syntax::Language;
 use crate::syntax::Syntax;
 use crate::theme::Theme;
+use crate::theme::ThemedStyle;
 use crate::tui::widget::document::LinePos;
 use crate::tui::widget::document::formatter::TextFormat;
 use crate::tui::widget::document::text_annotation::InlineAnnotation;
@@ -36,29 +30,8 @@ use crate::tui::widget::document::text_annotation::LineAnnotation;
 use crate::tui::widget::document::text_annotation::TextAnnotations;
 use crate::tui::widget::document::text_renderer::TextRenderer;
 
-/// A style named by a theme scope, resolved when it is drawn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ThemedStyle {
-    pub scope: &'static str,
-    /// What the style is when the theme is silent, and what the theme's style patches.
-    pub fallback: Style,
-}
-
-impl ThemedStyle {
-    pub const fn new(scope: &'static str, fallback: Style) -> Self {
-        Self { scope, fallback }
-    }
-
-    /// The theme's style for `scope`, falling back through the scope's dotted parents, patched
-    /// over `fallback`.
-    pub fn resolve(&self, theme: &Theme) -> Style {
-        theme.try_get(self.scope).map_or(self.fallback, |style| self.fallback.patch(style))
-    }
-}
-
 /// A plugin-registered source of inline text and virtual lines.
 pub trait LayoutProvider: Send + Sync {
-    /// Cheap early-out; skip [`layout`](Self::layout) entirely when it returns false.
     fn enabled(&self, _cx: &LayoutContext) -> bool {
         true
     }
@@ -66,8 +39,7 @@ pub trait LayoutProvider: Send + Sync {
     fn layout(&self, cx: &LayoutContext, sink: &mut LayoutSink);
 }
 
-/// What a layout may depend on. Everything here is stored state: nothing that changes when the
-/// cursor moves or the view scrolls.
+/// What a layout may depend on.
 pub struct LayoutContext<'a> {
     pub buffer_id: BufferId,
     pub text: RopeSlice<'a>,
@@ -79,51 +51,29 @@ pub struct LayoutContext<'a> {
     pub view_ext: &'a Extensions,
 }
 
-/// Text drawn inside a line, before the character at `char_idx`, pushing the rest of the line
-/// along.
-pub struct InlineText {
-    pub char_idx: usize,
-    pub text: String,
-    pub style: ThemedStyle,
-}
-
 /// One virtual (non-document) display line.
 pub struct VirtualLine {
     pub spans: Vec<(String, ThemedStyle)>,
 }
 
-struct VirtualLines {
-    anchor_doc_line: usize,
-    lines: Vec<VirtualLine>,
-    priority: i32,
-}
-
 #[derive(Default)]
 pub struct LayoutSink {
-    inline: Vec<InlineText>,
-    virtual_lines: Vec<VirtualLines>,
+    inline: Vec<InlineAnnotation>,
+    virtual_lines: Vec<(usize, Vec<VirtualLine>)>,
 }
 
 impl LayoutSink {
-    /// Text drawn before the character at `char_idx`.
-    pub fn inline_text(&mut self, char_idx: usize, text: impl Into<String>, style: ThemedStyle) {
-        self.inline.push(InlineText { char_idx, text: text.into(), style });
+    /// Text drawn before the character at `char_idx`, pushing the rest of the line along.
+    pub fn inline_text(&mut self, char_idx: usize, text: impl Into<Tendril>, style: ThemedStyle) {
+        self.inline.push(InlineAnnotation { char_idx, text: text.into(), style: Some(style) });
     }
 
-    /// Rows drawn after `anchor_doc_line`. Where several providers anchor at one line, the
-    /// highest `priority` is drawn and the rest are dropped.
-    pub fn virtual_lines(
-        &mut self,
-        anchor_doc_line: usize,
-        lines: Vec<VirtualLine>,
-        priority: i32,
-    ) {
-        self.virtual_lines.push(VirtualLines { anchor_doc_line, lines, priority });
+    /// Rows drawn after `anchor_doc_line`, below any emitted there before them.
+    pub fn virtual_lines(&mut self, anchor_doc_line: usize, lines: Vec<VirtualLine>) {
+        self.virtual_lines.push((anchor_doc_line, lines));
     }
 }
 
-/// Append-only registry of layout providers, threaded as an `Arc` like
-/// [`GlobalDecorationRegistry`](super::decoration::GlobalDecorationRegistry).
 #[derive(Default)]
 pub struct GlobalLayoutRegistry {
     providers: RwLock<Vec<Box<dyn LayoutProvider>>>,
@@ -148,14 +98,12 @@ impl GlobalLayoutRegistry {
 }
 
 /// Where every character of a buffer sits in one view: the text format, plus everything the
-/// layout providers put into the text. Built by [`Document::layout`] and nowhere else.
-///
-/// [`Document::layout`]: super::Document::layout
+/// layout providers put into the text.
 pub struct ViewLayout {
     format: TextFormat,
     /// Sorted by `char_idx`; annotations sharing one keep the order they were emitted in.
     inline: Vec<InlineAnnotation>,
-    /// Sorted by anchor line, at most one block per line.
+    /// Sorted by anchor line, one block per line.
     virt: Vec<VirtBlock>,
 }
 
@@ -180,38 +128,29 @@ impl ViewLayout {
     }
 
     fn lower(sink: LayoutSink, doc: RopeSlice, format: TextFormat) -> Self {
-        let mut inline: Vec<InlineAnnotation> = sink
-            .inline
-            .into_iter()
-            .map(|text| InlineAnnotation::new(text.char_idx, text.text).with_style(text.style))
-            .collect();
+        let mut inline = sink.inline;
+        // The formatter only stops at grapheme boundaries, and a position it never stops at
+        // would hold back every annotation after it.
+        inline.retain(|annotation| annotation.char_idx <= doc.len_chars());
+        for annotation in &mut inline {
+            annotation.char_idx = ensure_grapheme_boundary_prev(doc, annotation.char_idx);
+        }
         inline.sort_by_key(|annotation| annotation.char_idx);
 
-        let len_lines = doc.len_lines();
-        let mut best: HashMap<usize, (i32, Vec<VirtualLine>)> = HashMap::new();
-        for block in sink.virtual_lines {
-            if block.anchor_doc_line >= len_lines {
-                continue;
-            }
-            match best.entry(block.anchor_doc_line) {
-                Entry::Occupied(mut held) if block.priority > held.get().0 => {
-                    held.insert((block.priority, block.lines));
-                }
-                Entry::Occupied(_) => {}
-                Entry::Vacant(slot) => {
-                    slot.insert((block.priority, block.lines));
-                }
+        let mut blocks = sink.virtual_lines;
+        blocks.retain(|(anchor, _)| *anchor < doc.len_lines());
+        blocks.sort_by_key(|(anchor, _)| *anchor);
+        let mut virt: Vec<VirtBlock> = Vec::with_capacity(blocks.len());
+        for (anchor, lines) in blocks {
+            match virt.last_mut() {
+                Some(block) if block.anchor_doc_line == anchor => block.lines.extend(lines),
+                _ => virt.push(VirtBlock {
+                    anchor_doc_line: anchor,
+                    anchor_end_char: doc.line_to_char(anchor + 1),
+                    lines,
+                }),
             }
         }
-        let mut virt: Vec<VirtBlock> = best
-            .into_iter()
-            .map(|(anchor, (_, lines))| VirtBlock {
-                anchor_doc_line: anchor,
-                anchor_end_char: doc.line_to_char((anchor + 1).min(len_lines)),
-                lines,
-            })
-            .collect();
-        virt.sort_by_key(|block| block.anchor_doc_line);
 
         Self { format, inline, virt }
     }
@@ -231,7 +170,7 @@ impl ViewLayout {
     }
 
     /// Draws the virtual lines anchored at `pos`'s document line into the rows below its final
-    /// visual row: the rows [`VirtLineReservation`] reserved for them.
+    /// visual row.
     pub(super) fn draw_virtual_lines(
         &self,
         renderer: &mut TextRenderer,
@@ -295,7 +234,7 @@ impl LineAnnotation for VirtLineReservation<'_> {
 
 #[cfg(test)]
 mod tests {
-    use ratatui::style::Color;
+    use ratatui::style::Style;
     use ropey::Rope;
 
     use super::*;
@@ -308,7 +247,6 @@ mod tests {
             max_wrap: 3,
             max_indent_retain: 4,
             wrap_indicator: ".".into(),
-            wrap_indicator_style: None,
             viewport_width: 17,
             soft_wrap_at_text_width: false,
         }
@@ -321,7 +259,7 @@ mod tests {
         let mut sink = LayoutSink::default();
         for &(anchor, rows) in blocks {
             let lines = (0..rows).map(|_| VirtualLine { spans: vec![] }).collect();
-            sink.virtual_lines(anchor, lines, 0);
+            sink.virtual_lines(anchor, lines);
         }
         ViewLayout::lower(sink, doc, text_format(soft_wrap))
     }
@@ -381,16 +319,20 @@ mod tests {
     }
 
     #[test]
-    fn the_highest_priority_block_at_an_anchor_wins() {
+    fn blocks_at_one_anchor_stack_in_the_order_they_were_emitted() {
         let rope = Rope::from_str("a\nb\n");
         let doc = rope.slice(..);
+        let line = |text: &str| VirtualLine { spans: vec![(text.into(), PLAIN)] };
         let mut sink = LayoutSink::default();
-        sink.virtual_lines(0, vec![VirtualLine { spans: vec![] }], 5);
-        sink.virtual_lines(0, (0..3).map(|_| VirtualLine { spans: vec![] }).collect(), 1);
+        sink.virtual_lines(0, vec![line("first")]);
+        sink.virtual_lines(0, vec![line("second"), line("third")]);
 
         let layout = ViewLayout::lower(sink, doc, text_format(false));
 
-        assert_eq!(row_from(doc, 0, doc.line_to_char(1), &layout), 1 + 1);
+        assert_eq!(row_from(doc, 0, doc.line_to_char(1), &layout), 1 + 3);
+        let drawn: Vec<&str> =
+            layout.virt[0].lines.iter().map(|line| line.spans[0].0.as_str()).collect();
+        assert_eq!(drawn, ["first", "second", "third"]);
     }
 
     #[test]
@@ -422,15 +364,32 @@ mod tests {
     }
 
     #[test]
-    fn a_themed_style_patches_the_theme_over_its_fallback() {
-        let mut theme = Theme::default();
-        theme.set("diff.minus".into(), Style::new().fg(Color::Red));
-        let fallback = Style::new().fg(Color::Gray).bg(Color::Black);
+    fn inline_text_inside_a_grapheme_is_drawn_before_it() {
+        // Char 3 sits between the `\r` and the `\n`.
+        let rope = Rope::from_str("ab\r\ncdef\n");
+        let doc = rope.slice(..);
+        let mut sink = LayoutSink::default();
+        sink.inline_text(3, "X", PLAIN);
+        sink.inline_text(6, "YY", PLAIN);
 
-        let themed = ThemedStyle::new("diff.minus", fallback).resolve(&theme);
-        let silent = ThemedStyle::new("diff.plus", fallback).resolve(&theme);
+        let layout = ViewLayout::lower(sink, doc, text_format(false));
 
-        assert_eq!(themed, Style::new().fg(Color::Red).bg(Color::Black));
-        assert_eq!(silent, fallback);
+        let col = |pos| {
+            visual_offset_from_block(doc, 0, pos, layout.format(), &layout.annotations()).0.col
+        };
+        assert_eq!(col(2), 1 + 2, "`X` is drawn before the line ending");
+        assert_eq!(col(7), 2 + 3, "and the text after it is still laid out");
+    }
+
+    #[test]
+    fn inline_text_past_the_end_is_dropped() {
+        let rope = Rope::from_str("ab\n");
+        let doc = rope.slice(..);
+        let mut sink = LayoutSink::default();
+        sink.inline_text(100, "X", PLAIN);
+
+        let layout = ViewLayout::lower(sink, doc, text_format(false));
+
+        assert!(layout.inline.is_empty());
     }
 }

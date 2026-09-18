@@ -23,6 +23,7 @@ use crate::movement::vertical::move_vertically;
 use crate::movement::vertical::move_vertically_visual;
 use crate::position::char_idx_at_visual_offset;
 use crate::position::char_idx_at_visual_text_offset;
+use crate::position::char_idx_on_text_row;
 use crate::position::softwrapped_dimensions;
 use crate::position::visual_offset_from_block;
 use crate::runtime::GlobalRuntime;
@@ -69,14 +70,23 @@ impl Editor {
         config: &EditorConfig,
         motion: VerticalMotion,
     ) {
-        let buffer_guard = self.document.buffer.read();
-        let Some(layout) = self.document.layout(&buffer_guard, config) else { return };
-        let slice = buffer_guard.rope.slice(..);
-        let mut annotations = layout.annotations();
-        let selection = self.document.selection().clone().transform(|range| {
-            motion(slice, range, dir, count as usize, behaviour, layout.format(), &mut annotations)
-        });
-        drop(buffer_guard);
+        let document = &self.document;
+        let Some(selection) = document.with_layout(config, |slice, layout| {
+            let mut annotations = layout.annotations();
+            document.selection().clone().transform(|range| {
+                motion(
+                    slice,
+                    range,
+                    dir,
+                    count as usize,
+                    behaviour,
+                    layout.format(),
+                    &mut annotations,
+                )
+            })
+        }) else {
+            return;
+        };
         self.set_selection(selection);
     }
 
@@ -279,50 +289,70 @@ impl Editor {
         let scrolloff = (self.document.state.scrolloff as usize).min(height.saturating_sub(1) / 2);
         let view_pos = self.document.state.view_position;
 
-        let buffer_guard = self.document.buffer.read();
-        let Some(layout) = self.document.layout(&buffer_guard, config) else { return };
-        let slice = buffer_guard.rope.slice(..);
-        let text_fmt = layout.format();
-        let annotations = layout.annotations();
+        let document = &self.document;
+        let selection = document.with_layout(config, |slice, layout| {
+            let text_fmt = layout.format();
+            let annotations = layout.annotations();
 
-        // Like helix, Center and Bottom align against the last viewport row
-        // that has content, so a document shorter than the viewport targets
-        // the middle/end of the text rather than empty rows.
-        let top_row =
-            visual_offset_from_block(slice, 0, view_pos.anchor, text_fmt, &annotations).0.row
-                + view_pos.vertical_offset;
-        let (total_rows, _) = softwrapped_dimensions(slice, text_fmt, &annotations);
-        let last_visual_line =
-            (height - 1).min(total_rows.saturating_sub(1).saturating_sub(top_row));
+            // Like helix, Center and Bottom align against the last viewport row
+            // that has content, so a document shorter than the viewport targets
+            // the middle/end of the text rather than empty rows.
+            let top_row =
+                visual_offset_from_block(slice, 0, view_pos.anchor, text_fmt, &annotations).0.row
+                    + view_pos.vertical_offset;
+            let (total_rows, _) = softwrapped_dimensions(slice, text_fmt, &annotations);
+            let last_visual_line =
+                (height - 1).min(total_rows.saturating_sub(1).saturating_sub(top_row));
 
-        let visual_line = match align {
-            ViewAlign::Top => scrolloff,
-            ViewAlign::Center => last_visual_line / 2,
-            ViewAlign::Bottom => last_visual_line.saturating_sub(scrolloff),
-        };
-        let visual_line =
-            visual_line.max(scrolloff).min(last_visual_line.saturating_sub(scrolloff));
+            let visual_line = match align {
+                ViewAlign::Top => scrolloff,
+                ViewAlign::Center => last_visual_line / 2,
+                ViewAlign::Bottom => last_visual_line.saturating_sub(scrolloff),
+            };
+            let visual_line =
+                visual_line.max(scrolloff).min(last_visual_line.saturating_sub(scrolloff));
+            let in_view = |row: usize| (view_pos.vertical_offset + row) as isize;
+            let target = in_view(visual_line);
+            let allowed = in_view(scrolloff.min(visual_line))
+                ..=in_view(last_visual_line.saturating_sub(scrolloff).max(visual_line));
 
-        let toward = match align {
-            ViewAlign::Top | ViewAlign::Center => Direction::Forward,
-            ViewAlign::Bottom => Direction::Backward,
-        };
-        let pos = char_idx_at_visual_text_offset(
-            slice,
-            view_pos.anchor,
-            (view_pos.vertical_offset + visual_line) as isize,
-            0,
-            text_fmt,
-            &annotations,
-            toward,
-        );
-        let selection = self
-            .document
-            .selection()
-            .clone()
-            .transform(|range| range.put_cursor(slice, pos, behaviour == Movement::Extend));
-        drop(buffer_guard);
-        self.set_selection(selection);
+            let pos = match char_idx_on_text_row(
+                slice,
+                view_pos.anchor,
+                target,
+                0,
+                text_fmt,
+                &annotations,
+            ) {
+                Ok(pos) => pos,
+                // Rows of virtual lines hold no text. The nearest row that does and that the view
+                // can show without scrolling takes their place; with none, there is nowhere to go.
+                Err(rows) => {
+                    let row = [rows.above, rows.below]
+                        .into_iter()
+                        .filter(|row| allowed.contains(row))
+                        .min_by_key(|row| row.abs_diff(target))?;
+                    char_idx_at_visual_offset(
+                        slice,
+                        view_pos.anchor,
+                        row,
+                        0,
+                        text_fmt,
+                        &annotations,
+                    )
+                    .0
+                }
+            };
+            Some(
+                document
+                    .selection()
+                    .clone()
+                    .transform(|range| range.put_cursor(slice, pos, behaviour == Movement::Extend)),
+            )
+        });
+        if let Some(selection) = selection.flatten() {
+            self.set_selection(selection);
+        }
     }
 
     /// Realign the viewport around the cursor on the next render.
@@ -334,18 +364,21 @@ impl Editor {
     /// is enabled (there is no horizontal scrolling to align).
     pub fn align_view_middle(&mut self, config: &EditorConfig) {
         let Some(area) = self.document.state.last_area else { return };
-        let buffer_guard = self.document.buffer.read();
-        let Some(layout) = self.document.layout(&buffer_guard, config) else { return };
-        if layout.format().soft_wrap {
-            return;
-        }
-        let annotations = layout.annotations();
-        let slice = buffer_guard.rope.slice(..);
-        let cursor = self.document.selection().primary().cursor(slice);
-        let anchor = self.document.state.view_position.anchor;
-        let col =
-            visual_offset_from_block(slice, anchor, cursor, layout.format(), &annotations).0.col;
-        drop(buffer_guard);
+        let document = &self.document;
+        let col = document.with_layout(config, |slice, layout| {
+            if layout.format().soft_wrap {
+                return None;
+            }
+            let cursor = document.selection().primary().cursor(slice);
+            let anchor = document.state.view_position.anchor;
+            let annotations = layout.annotations();
+            Some(
+                visual_offset_from_block(slice, anchor, cursor, layout.format(), &annotations)
+                    .0
+                    .col,
+            )
+        });
+        let Some(col) = col.flatten() else { return };
         self.document.state.view_position.horizontal_offset =
             col.saturating_sub(area.width as usize / 2);
     }
@@ -371,63 +404,63 @@ impl Editor {
             (self.document.state.scrolloff as usize).min(height.saturating_sub(1) / 2);
         let scrolloff_bottom = (self.document.state.scrolloff as usize).min(height / 2);
 
-        let buffer_guard = self.document.buffer.read();
-        let Some(layout) = self.document.layout(&buffer_guard, config) else { return };
-        let slice = buffer_guard.rope.slice(..);
-        let text_fmt = layout.format();
-        let annotations = layout.annotations();
         let view_pos = self.document.state.view_position;
-
-        let offset = match direction {
-            Direction::Forward => lines as isize,
-            Direction::Backward => -(lines as isize),
-        };
-        let (anchor, vertical_offset) = char_idx_at_visual_offset(
-            slice,
-            view_pos.anchor,
-            view_pos.vertical_offset as isize + offset,
-            0,
-            text_fmt,
-            &annotations,
-        );
-
-        let cursor = self.document.selection().primary().cursor(slice);
-        let head = match direction {
-            Direction::Forward => {
-                let top = char_idx_at_visual_text_offset(
-                    slice,
-                    anchor,
-                    (vertical_offset + scrolloff_top) as isize,
-                    0,
-                    text_fmt,
-                    &annotations,
-                    Direction::Forward,
-                );
-                (cursor < top).then_some(top)
-            }
-            Direction::Backward => {
-                let bottom = char_idx_at_visual_text_offset(
-                    slice,
-                    anchor,
-                    (vertical_offset + height - scrolloff_bottom - 1) as isize,
-                    0,
-                    text_fmt,
-                    &annotations,
-                    Direction::Backward,
-                );
-                (cursor > bottom).then_some(bottom)
-            }
-        };
-        let selection = head.map(|head| {
-            let index = self.document.selection().primary_index();
-            let primary = self.document.selection().primary().put_cursor(
+        let document = &self.document;
+        let scrolled = document.with_layout(config, |slice, layout| {
+            let text_fmt = layout.format();
+            let annotations = layout.annotations();
+            let offset = match direction {
+                Direction::Forward => lines as isize,
+                Direction::Backward => -(lines as isize),
+            };
+            let (anchor, vertical_offset) = char_idx_at_visual_offset(
                 slice,
-                head,
-                behaviour == Movement::Extend,
+                view_pos.anchor,
+                view_pos.vertical_offset as isize + offset,
+                0,
+                text_fmt,
+                &annotations,
             );
-            self.document.selection().clone().replace(index, primary)
+
+            let cursor = document.selection().primary().cursor(slice);
+            let head = match direction {
+                Direction::Forward => {
+                    let top = char_idx_at_visual_text_offset(
+                        slice,
+                        anchor,
+                        (vertical_offset + scrolloff_top) as isize,
+                        0,
+                        text_fmt,
+                        &annotations,
+                        Direction::Forward,
+                    );
+                    (cursor < top).then_some(top)
+                }
+                Direction::Backward => {
+                    let bottom = char_idx_at_visual_text_offset(
+                        slice,
+                        anchor,
+                        (vertical_offset + height - scrolloff_bottom - 1) as isize,
+                        0,
+                        text_fmt,
+                        &annotations,
+                        Direction::Backward,
+                    );
+                    (cursor > bottom).then_some(bottom)
+                }
+            };
+            let selection = head.map(|head| {
+                let index = document.selection().primary_index();
+                let primary = document.selection().primary().put_cursor(
+                    slice,
+                    head,
+                    behaviour == Movement::Extend,
+                );
+                document.selection().clone().replace(index, primary)
+            });
+            (anchor, vertical_offset, selection)
         });
-        drop(buffer_guard);
+        let Some((anchor, vertical_offset, selection)) = scrolled else { return };
 
         self.document.state.view_position.anchor = anchor;
         self.document.state.view_position.vertical_offset = vertical_offset;

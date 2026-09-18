@@ -29,7 +29,7 @@ use crate::graphemes::GraphemeStr;
 use crate::position::Position;
 use crate::syntax::EditorConfigOverride;
 use crate::syntax::SoftWrapConfigOverride;
-use crate::tui::widget::document::layout::ThemedStyle;
+use crate::theme::ThemedStyle;
 use crate::tui::widget::document::text_annotation::TextAnnotations;
 
 #[derive(Debug, Clone, Copy)]
@@ -150,7 +150,6 @@ pub struct TextFormat {
     pub max_wrap: u16,
     pub max_indent_retain: u16,
     pub wrap_indicator: Box<str>,
-    pub wrap_indicator_style: Option<ThemedStyle>,
     pub viewport_width: u16,
     pub soft_wrap_at_text_width: bool,
 }
@@ -165,7 +164,6 @@ impl Default for TextFormat {
             max_indent_retain: 4,
             wrap_indicator: Box::from(" "),
             viewport_width: 17,
-            wrap_indicator_style: None,
             soft_wrap_at_text_width: false,
         }
     }
@@ -176,21 +174,15 @@ impl TextFormat {
     /// language's editor-config overrides on top of the global config.
     /// All viewport layout for a buffer must go through here so every
     /// call site agrees on the override.
-    pub fn for_buffer(
-        buffer: &Buffer,
-        config: &EditorConfig,
-        viewport_width: u16,
-        wrap_indicator_style: Option<ThemedStyle>,
-    ) -> Self {
+    pub fn for_buffer(buffer: &Buffer, config: &EditorConfig, viewport_width: u16) -> Self {
         let language_config = buffer.language.as_ref().map(|state| &state.config.editor);
-        Self::from_config(config, language_config, viewport_width, wrap_indicator_style)
+        Self::from_config(config, language_config, viewport_width)
     }
 
     pub fn from_config(
         config: &EditorConfig,
         language_config: Option<&EditorConfigOverride>,
         viewport_width: u16,
-        wrap_indicator_style: Option<ThemedStyle>,
     ) -> Self {
         let mut viewport_width = viewport_width.max(1);
         let text_width = language_config
@@ -232,7 +224,6 @@ impl TextFormat {
             max_wrap: max_wrap.min(viewport_width / 4),
             max_indent_retain: max_indent_retain.min(((viewport_width as u32 * 2) / 5) as u16),
             wrap_indicator: wrap_indicator.into(),
-            wrap_indicator_style,
             viewport_width,
             soft_wrap_at_text_width,
         }
@@ -388,7 +379,7 @@ impl<'t> DocumentFormatter<'t> {
                     g.into(),
                     self.visual_pos.col + word_width,
                     self.text_fmt.tab_width,
-                    GraphemeSource::VirtualText { style: self.text_fmt.wrap_indicator_style },
+                    GraphemeSource::VirtualText { style: None },
                 );
                 word_width += grapheme.width();
                 grapheme
@@ -557,7 +548,6 @@ mod tests {
                 max_wrap: 3,
                 max_indent_retain: 4,
                 wrap_indicator: ".".into(),
-                wrap_indicator_style: None,
                 // use a prime number to allow lining up too often with repeat
                 viewport_width: 17,
                 soft_wrap_at_text_width: false,
@@ -735,7 +725,7 @@ mod tests {
     #[test]
     fn from_config_applies_language_overrides() {
         let config = EditorConfig::default();
-        let fmt = TextFormat::from_config(&config, None, 80, None);
+        let fmt = TextFormat::from_config(&config, None, 80);
         assert!(!fmt.soft_wrap);
         assert_eq!(fmt.tab_width, config.indent_width);
 
@@ -744,7 +734,7 @@ mod tests {
             soft_wrap: Some(SoftWrapConfigOverride { enable: Some(true), ..Default::default() }),
             ..Default::default()
         };
-        let fmt = TextFormat::from_config(&config, Some(&language_config), 80, None);
+        let fmt = TextFormat::from_config(&config, Some(&language_config), 80);
         assert!(fmt.soft_wrap);
         assert_eq!(fmt.tab_width, 2);
     }

@@ -6,13 +6,13 @@ use std::sync::atomic::Ordering;
 
 use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
+use keydo_core::theme::ThemedStyle;
 use keydo_core::tui::widget::document::decoration::DecorationContext;
 use keydo_core::tui::widget::document::decoration::DecorationProvider;
 use keydo_core::tui::widget::document::decoration::DecorationSink;
 use keydo_core::tui::widget::document::layout::LayoutContext;
 use keydo_core::tui::widget::document::layout::LayoutProvider;
 use keydo_core::tui::widget::document::layout::LayoutSink;
-use keydo_core::tui::widget::document::layout::ThemedStyle;
 use keydo_core::tui::widget::document::layout::VirtualLine;
 
 use crate::diff::HunkKind;
@@ -108,7 +108,7 @@ impl LayoutProvider for RemovedLinesLayout {
                 .iter()
                 .map(|line| VirtualLine { spans: vec![(line.clone(), REMOVED_LINE)] })
                 .collect();
-            sink.virtual_lines(anchor, lines, DIFF_PRIORITY);
+            sink.virtual_lines(anchor, lines);
         }
     }
 }

@@ -28,7 +28,7 @@ use crate::syntax::Language;
 use crate::syntax::Syntax;
 use crate::theme::Theme;
 
-/// A plugin-registered painter over the text render. Called synchronously each frame.
+/// A plugin-registered painter over the text render.
 pub trait DecorationProvider: Send + Sync {
     /// Cheap early-out; skip [`decorate`](Self::decorate) entirely when it returns false.
     fn enabled(&self, _cx: &DecorationContext) -> bool {
@@ -121,7 +121,6 @@ impl Default for GlobalDecorationRegistry {
 // render primitives. Plugins never touch anything below this line.
 // ---------------------------------------------------------------------------
 
-/// Frame-owned, lowered decorations.
 #[derive(Default)]
 pub struct LoweredDecorations {
     /// Doc line → priority-merged background style. Painted full-width under the line's

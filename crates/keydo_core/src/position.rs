@@ -360,9 +360,22 @@ pub fn pos_at_visual_coords(text: RopeSlice, coords: Position, tab_width: usize)
 /// (`virtual_lines`)
 pub fn char_idx_at_visual_offset(
     text: RopeSlice,
+    anchor: usize,
+    row_offset: isize,
+    column: usize,
+    text_fmt: &TextFormat,
+    annotations: &TextAnnotations,
+) -> (usize, usize) {
+    let (block, row) = block_row_at_visual_offset(text, anchor, row_offset, text_fmt, annotations);
+    char_idx_at_visual_block_offset(text, block, row, column, text_fmt, annotations)
+}
+
+/// The block holding visual row `row_offset` below the visual line of `anchor`, and the row's
+/// offset from the start of that block.
+fn block_row_at_visual_offset(
+    text: RopeSlice,
     mut anchor: usize,
     mut row_offset: isize,
-    column: usize,
     text_fmt: &TextFormat,
     annotations: &TextAnnotations,
 ) -> (usize, usize) {
@@ -388,40 +401,57 @@ pub fn char_idx_at_visual_offset(
         pos = anchor;
         anchor -= 1;
     }
-
-    char_idx_at_visual_block_offset(
-        text,
-        anchor,
-        row_offset as usize,
-        column,
-        text_fmt,
-        annotations,
-    )
+    (anchor, row_offset as usize)
 }
 
-/// [`char_idx_at_visual_offset`] for a row that has text on it. A row made only of virtual
-/// lines has none, so the nearest row that does is taken instead, looking `toward` from it.
+/// The nearest rows with text above and below a row that has none, counted from the same visual
+/// line as the row asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextRowsAround {
+    pub above: isize,
+    pub below: isize,
+}
+
+/// [`char_idx_at_visual_offset`] on a row with text, or the rows either side that have text when
+/// the row is made only of virtual lines.
+pub fn char_idx_on_text_row(
+    text: RopeSlice,
+    anchor: usize,
+    row_offset: isize,
+    column: usize,
+    text_fmt: &TextFormat,
+    annotations: &TextAnnotations,
+) -> Result<usize, TextRowsAround> {
+    let (block, row) = block_row_at_visual_offset(text, anchor, row_offset, text_fmt, annotations);
+    match row_in_block(text, block, row, column, text_fmt, annotations) {
+        RowInBlock::Text(pos) => Ok(pos),
+        RowInBlock::Virtual { above, below, .. } => {
+            let shift = row_offset - row as isize;
+            Err(TextRowsAround { above: above as isize + shift, below: below as isize + shift })
+        }
+    }
+}
+
+/// [`char_idx_at_visual_offset`] on a row with text: the row asked for, or else the nearest one
+/// `toward` from it.
 pub fn char_idx_at_visual_text_offset(
     text: RopeSlice,
     anchor: usize,
-    mut row_offset: isize,
+    row_offset: isize,
     column: usize,
     text_fmt: &TextFormat,
     annotations: &TextAnnotations,
     toward: Direction,
 ) -> usize {
-    loop {
-        let (pos, virtual_rows) =
-            char_idx_at_visual_offset(text, anchor, row_offset, column, text_fmt, annotations);
-        if virtual_rows == 0 {
-            return pos;
-        }
-        row_offset = match toward {
-            Direction::Forward => row_offset + 1,
-            // `virtual_rows` counts back to the last row with text.
-            Direction::Backward => row_offset - virtual_rows as isize,
-        };
-    }
+    char_idx_on_text_row(text, anchor, row_offset, column, text_fmt, annotations).unwrap_or_else(
+        |rows| {
+            let row = match toward {
+                Direction::Forward => rows.below,
+                Direction::Backward => rows.above,
+            };
+            char_idx_at_visual_offset(text, anchor, row, column, text_fmt, annotations).0
+        },
+    )
 }
 
 /// This function behaves the same as `char_idx_at_visual_offset`, except that
@@ -443,6 +473,31 @@ pub fn char_idx_at_visual_block_offset(
     text_fmt: &TextFormat,
     annotations: &TextAnnotations,
 ) -> (usize, usize) {
+    match row_in_block(text, anchor, row, column, text_fmt, annotations) {
+        RowInBlock::Text(pos) => (pos, 0),
+        RowInBlock::Virtual { last_char, above, .. } => (last_char, row - above),
+    }
+}
+
+enum RowInBlock {
+    Text(usize),
+    /// No document grapheme on the row. `last_char` is the last one before it, on row `above`;
+    /// the next one is on row `below`.
+    Virtual {
+        last_char: usize,
+        above: usize,
+        below: usize,
+    },
+}
+
+fn row_in_block(
+    text: RopeSlice,
+    anchor: usize,
+    row: usize,
+    column: usize,
+    text_fmt: &TextFormat,
+    annotations: &TextAnnotations,
+) -> RowInBlock {
     let mut formatter =
         DocumentFormatter::new_at_prev_checkpoint(text, text_fmt, annotations, anchor);
     let mut last_char_idx = formatter.next_char_pos();
@@ -453,17 +508,25 @@ pub fn char_idx_at_visual_block_offset(
             Ordering::Equal => {
                 if grapheme.visual_pos.col + grapheme.width() > column {
                     if !grapheme.is_virtual() {
-                        return (grapheme.char_idx, 0);
+                        return RowInBlock::Text(grapheme.char_idx);
                     } else if found_non_virtual_on_row {
-                        return (last_char_idx, 0);
+                        return RowInBlock::Text(last_char_idx);
                     }
                 } else if !grapheme.is_virtual() {
                     found_non_virtual_on_row = true;
                     last_char_idx = grapheme.char_idx;
                 }
             }
-            Ordering::Greater if found_non_virtual_on_row => return (last_char_idx, 0),
-            Ordering::Greater => return (last_char_idx, row - last_row),
+            Ordering::Greater if found_non_virtual_on_row => {
+                return RowInBlock::Text(last_char_idx);
+            }
+            Ordering::Greater => {
+                return RowInBlock::Virtual {
+                    last_char: last_char_idx,
+                    above: last_row,
+                    below: grapheme.visual_pos.row,
+                };
+            }
             Ordering::Less => {
                 if !grapheme.is_virtual() {
                     last_row = grapheme.visual_pos.row;
@@ -473,7 +536,7 @@ pub fn char_idx_at_visual_block_offset(
         }
     }
 
-    (formatter.next_char_pos(), 0)
+    RowInBlock::Text(formatter.next_char_pos())
 }
 
 #[cfg(test)]

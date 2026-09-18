@@ -17,29 +17,25 @@ use crate::config::EditorConfig;
 use crate::config::GlobalConfig;
 use crate::config::SoftWrapConfig;
 use crate::context::RuntimeEnv;
-use crate::dispatch::DispatchMessage;
-use crate::dispatch::DispatchSink;
 use crate::movement::Direction;
 use crate::movement::Movement;
 use crate::selection::Selection;
+use crate::test::runtime::NoopDispatchSink;
+use crate::theme::ThemedStyle;
 use crate::tui::widget::FocusEntry;
 use crate::tui::widget::ViewEnv;
 use crate::tui::widget::document::ViewAlign;
 use crate::tui::widget::document::decoration::DecorationContext;
 use crate::tui::widget::document::decoration::DecorationProvider;
 use crate::tui::widget::document::decoration::DecorationSink;
-use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
-use crate::tui::widget::document::layout::GlobalLayoutRegistry;
 use crate::tui::widget::document::layout::LayoutContext;
 use crate::tui::widget::document::layout::LayoutProvider;
 use crate::tui::widget::document::layout::LayoutSink;
-use crate::tui::widget::document::layout::ThemedStyle;
 use crate::tui::widget::document::layout::VirtualLine;
 use crate::tui::widget::editor::Editor;
 use crate::tui::widget::editor::NoopEditorMovementFactory;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
 use crate::window::Window;
-use crate::window::WindowId;
 use crate::workspace::WorkspaceSnapshot;
 
 const VIRTUAL: ThemedStyle = ThemedStyle::new("ui.virtual", Style::new());
@@ -55,7 +51,7 @@ impl LayoutProvider for Fixed {
     fn layout(&self, _cx: &LayoutContext, sink: &mut LayoutSink) {
         for &(line, rows) in &self.rows_after {
             let lines = (0..rows).map(|_| VirtualLine { spans: vec![("~".into(), VIRTUAL)] });
-            sink.virtual_lines(line, lines.collect(), 0);
+            sink.virtual_lines(line, lines.collect());
         }
         for &(char_idx, text) in &self.text_before {
             sink.inline_text(char_idx, text, VIRTUAL);
@@ -76,12 +72,6 @@ impl DecorationProvider for PaintVisible {
     }
 }
 
-struct NoopSink;
-
-impl DispatchSink for NoopSink {
-    fn dispatch(&self, _window_id: WindowId, _message: DispatchMessage) {}
-}
-
 /// An editor filling a window, drawn the way the runtime draws it.
 struct Screen {
     env: RuntimeEnv,
@@ -97,26 +87,8 @@ struct Frame {
 }
 
 impl Screen {
-    fn new(text: &str, fixed: Fixed, width: u16, height: u16) -> Self {
-        Self::with(
-            text,
-            fixed,
-            EditorConfig::default(),
-            GlobalDecorationRegistry::new(),
-            (width, height),
-        )
-    }
-
-    fn with(
-        text: &str,
-        fixed: Fixed,
-        config: EditorConfig,
-        decorations: GlobalDecorationRegistry,
-        (width, height): (u16, u16),
-    ) -> Self {
-        let env = crate::test::runtime::env(config, decorations);
-        let layouts = GlobalLayoutRegistry::new();
-        layouts.register(Box::new(fixed));
+    fn new(text: &str, config: EditorConfig, (width, height): (u16, u16)) -> Self {
+        let env = crate::test::runtime::env(config);
         let buffer = Buffer::from_rope_with_source(
             BufferSource::Memory { name: "screen".into() },
             Rope::from_str(text),
@@ -125,17 +97,22 @@ impl Screen {
         let editor = Editor::new(
             Arc::new(RwLock::new(buffer)),
             NoopEditorMovementFactory.create(),
-            Arc::new(layouts),
+            Arc::clone(&env.layouts),
         );
         let window = Window::new(
             width,
             height,
             FocusEntry::new(Box::new(editor), NoopEditorMovementFactory.default_mode()),
-            Arc::new(NoopSink),
+            Arc::new(NoopDispatchSink),
             None,
             None,
         );
         Self { env, window, area: Rect::new(0, 0, width, height) }
+    }
+
+    fn laid_out(self, fixed: Fixed) -> Self {
+        self.env.layouts.register(Box::new(fixed));
+        self
     }
 
     fn draw(&mut self) -> Frame {
@@ -181,10 +158,19 @@ fn numbered_lines(count: usize) -> String {
     (0..count).map(|i| format!("line {i}\n")).collect()
 }
 
+fn rows_after(line: usize, rows: usize) -> Fixed {
+    Fixed { rows_after: vec![(line, rows)], ..Fixed::default() }
+}
+
+fn text_before(char_idx: usize, text: &'static str) -> Fixed {
+    Fixed { text_before: vec![(char_idx, text)], ..Fixed::default() }
+}
+
 #[test]
 fn j_and_k_keep_the_drawn_column_across_inline_text() {
-    let fixed = Fixed { text_before: vec![(5, ": u32")], ..Fixed::default() };
-    let mut screen = Screen::new("let a = run();\nprintln!(\"{a}\");\n", fixed, 40, 10);
+    let text = "let a = run();\nprintln!(\"{a}\");\n";
+    let mut screen =
+        Screen::new(text, EditorConfig::default(), (40, 10)).laid_out(text_before(5, ": u32"));
     let config = screen.config();
     screen.editor().set_selection(Selection::point(8));
     let before = screen.draw();
@@ -206,10 +192,8 @@ fn visual_moves_step_over_virtual_rows_keeping_the_column() {
         soft_wrap: SoftWrapConfig { enable: true, ..SoftWrapConfig::default() },
         ..EditorConfig::default()
     };
-    let fixed = Fixed { rows_after: vec![(0, 2)], ..Fixed::default() };
     let text = "0123456789\nabcdefghij\n";
-    let mut screen =
-        Screen::with(text, fixed, soft_wrap, GlobalDecorationRegistry::new(), (40, 10));
+    let mut screen = Screen::new(text, soft_wrap, (40, 10)).laid_out(rows_after(0, 2));
     let config = screen.config();
     screen.editor().set_selection(Selection::point(6));
     screen.draw();
@@ -227,8 +211,8 @@ fn visual_moves_step_over_virtual_rows_keeping_the_column() {
 #[test]
 fn centring_horizontally_counts_inline_text() {
     let line = format!("{}x{}\n", "a".repeat(30), "b".repeat(30));
-    let fixed = Fixed { text_before: vec![(10, "123456")], ..Fixed::default() };
-    let mut screen = Screen::new(&line, fixed, 20, 5);
+    let mut screen =
+        Screen::new(&line, EditorConfig::default(), (20, 5)).laid_out(text_before(10, "123456"));
     let config = screen.config();
     screen.editor().set_selection(Selection::point(30));
     screen.draw();
@@ -241,8 +225,8 @@ fn centring_horizontally_counts_inline_text() {
 
 #[test]
 fn a_line_drawn_at_the_top_is_followed_by_its_own_next_line() {
-    let fixed = Fixed { rows_after: vec![(0, 2)], ..Fixed::default() };
-    let mut screen = Screen::new(&numbered_lines(10), fixed, 20, 5);
+    let mut screen = Screen::new(&numbered_lines(10), EditorConfig::default(), (20, 5))
+        .laid_out(rows_after(0, 2));
     let config = screen.config();
     screen.draw();
 
@@ -255,8 +239,8 @@ fn a_line_drawn_at_the_top_is_followed_by_its_own_next_line() {
 
 #[test]
 fn goto_window_bottom_stays_in_view_with_virtual_rows_above() {
-    let fixed = Fixed { rows_after: vec![(1, 3)], ..Fixed::default() };
-    let mut screen = Screen::new(&numbered_lines(30), fixed, 20, 10);
+    let mut screen = Screen::new(&numbered_lines(30), EditorConfig::default(), (20, 10))
+        .laid_out(rows_after(1, 3));
     let config = screen.config();
     screen.draw();
 
@@ -271,8 +255,8 @@ fn goto_window_bottom_stays_in_view_with_virtual_rows_above() {
 
 #[test]
 fn scrolling_one_row_moves_the_picture_up_one_row() {
-    let fixed = Fixed { rows_after: vec![(2, 3)], ..Fixed::default() };
-    let mut screen = Screen::new(&numbered_lines(30), fixed, 20, 10);
+    let mut screen = Screen::new(&numbered_lines(30), EditorConfig::default(), (20, 10))
+        .laid_out(rows_after(2, 3));
     let config = screen.config();
     let mut previous = screen.draw();
 
@@ -286,8 +270,8 @@ fn scrolling_one_row_moves_the_picture_up_one_row() {
 
 #[test]
 fn aligning_near_the_end_counts_the_virtual_rows_below() {
-    let fixed = Fixed { rows_after: vec![(25, 5)], ..Fixed::default() };
-    let mut screen = Screen::new(&numbered_lines(30), fixed, 20, 10);
+    let mut screen = Screen::new(&numbered_lines(30), EditorConfig::default(), (20, 10))
+        .laid_out(rows_after(25, 5));
     screen.draw();
 
     screen.editor().goto_line(26, Movement::Move);
@@ -303,15 +287,8 @@ fn aligning_near_the_end_counts_the_virtual_rows_below() {
 
 #[test]
 fn a_jump_paints_the_lines_it_lands_on_in_the_same_frame() {
-    let decorations = GlobalDecorationRegistry::new();
-    decorations.register(Box::new(PaintVisible));
-    let mut screen = Screen::with(
-        &numbered_lines(100),
-        Fixed::default(),
-        EditorConfig::default(),
-        decorations,
-        (20, 10),
-    );
+    let mut screen = Screen::new(&numbered_lines(100), EditorConfig::default(), (20, 10));
+    screen.env.decorations.register(Box::new(PaintVisible));
     screen.draw();
 
     screen.editor().goto_line(81, Movement::Move);
@@ -324,11 +301,9 @@ fn a_jump_paints_the_lines_it_lands_on_in_the_same_frame() {
 
 #[test]
 fn lines_below_a_view_that_starts_inside_virtual_rows_are_painted() {
-    let decorations = GlobalDecorationRegistry::new();
-    decorations.register(Box::new(PaintVisible));
-    let fixed = Fixed { rows_after: vec![(0, 4)], ..Fixed::default() };
-    let mut screen =
-        Screen::with(&numbered_lines(30), fixed, EditorConfig::default(), decorations, (20, 10));
+    let mut screen = Screen::new(&numbered_lines(30), EditorConfig::default(), (20, 10))
+        .laid_out(rows_after(0, 4));
+    screen.env.decorations.register(Box::new(PaintVisible));
     let config = screen.config();
     screen.draw();
 
@@ -339,4 +314,69 @@ fn lines_below_a_view_that_starts_inside_virtual_rows_are_painted() {
     assert_eq!(frame.rows[..3], ["~", "line 1", "line 2"]);
     assert_eq!(frame.backgrounds[1], PAINTED);
     assert_eq!(frame.backgrounds[2], PAINTED);
+}
+
+#[test]
+fn the_cursor_is_drawn_when_the_view_starts_inside_virtual_rows() {
+    let mut screen = Screen::new(&numbered_lines(30), EditorConfig::default(), (20, 10))
+        .laid_out(rows_after(0, 4));
+    let config = screen.config();
+    screen.draw();
+
+    // The last of the four rows after line 0 at the top.
+    screen.editor().scroll_view(4, Direction::Forward, Movement::Move, &config.editor);
+    let line6 = numbered_lines(6).len();
+    screen.editor().set_selection(Selection::point(line6 + 2));
+    let frame = screen.draw();
+
+    assert_eq!(frame.rows[6], "line 6");
+    assert_eq!(frame.cursor, Some((2, 6)));
+}
+
+#[test]
+fn goto_window_takes_the_nearest_text_row_to_a_row_of_virtual_lines() {
+    let mut screen = Screen::new(&numbered_lines(30), EditorConfig::default(), (20, 10))
+        .laid_out(rows_after(3, 2));
+    let config = screen.config();
+    screen.draw();
+
+    // The middle row is the first of the two after line 3.
+    screen.editor().goto_window(ViewAlign::Center, Movement::Move, &config.editor);
+    let frame = screen.draw();
+
+    assert_eq!(frame.rows[3..7], ["line 3", "~", "~", "line 4"]);
+    assert_eq!(frame.cursor, Some((0, 3)));
+}
+
+#[test]
+fn goto_window_stays_put_when_no_text_row_is_in_reach() {
+    // Line 0 on the top row and line 1 just past the bottom, with nothing but rows of `~`
+    // between them.
+    let mut screen = Screen::new(&numbered_lines(30), EditorConfig::default(), (20, 10))
+        .laid_out(rows_after(0, 9));
+    let config = screen.config();
+    screen.draw();
+
+    for align in [ViewAlign::Center, ViewAlign::Bottom] {
+        screen.editor().goto_window(align, Movement::Move, &config.editor);
+        let frame = screen.draw();
+
+        assert_eq!(frame.rows[0], "line 0", "{align:?} scrolled the view");
+        assert_eq!(frame.cursor, Some((0, 0)), "{align:?}");
+    }
+}
+
+#[test]
+fn scrolling_into_rows_taller_than_the_view_goes_only_as_far_as_the_cursor_needs() {
+    let mut screen = Screen::new(&numbered_lines(30), EditorConfig::default(), (20, 10))
+        .laid_out(rows_after(0, 20));
+    let config = screen.config();
+    screen.draw();
+
+    screen.editor().scroll_view(1, Direction::Forward, Movement::Move, &config.editor);
+    let frame = screen.draw();
+
+    // No view short of this one holds a line of text a scrolloff of 3 from both edges.
+    assert_eq!(frame.rows[..7], ["~", "~", "~", "~", "~", "~", "line 1"]);
+    assert_eq!(frame.cursor, Some((0, 6)));
 }

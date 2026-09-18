@@ -248,6 +248,24 @@ pub struct Theme {
     highlights: Vec<Style>,
 }
 
+/// A style named by a theme scope, resolved when it is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemedStyle {
+    pub scope: &'static str,
+    /// What the style is when the theme is silent, and what the theme's style patches.
+    pub fallback: Style,
+}
+
+impl ThemedStyle {
+    pub const fn new(scope: &'static str, fallback: Style) -> Self {
+        Self { scope, fallback }
+    }
+
+    pub fn resolve(&self, theme: &Theme) -> Style {
+        theme.try_get(self.scope).map_or(self.fallback, |style| self.fallback.patch(style))
+    }
+}
+
 pub struct ThemeManager {
     theme: Arc<Theme>,
 }
@@ -630,6 +648,19 @@ impl TryFrom<Value> for ThemePalette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_themed_style_patches_the_theme_over_its_fallback() {
+        let mut theme = Theme::default();
+        theme.set("diff.minus".into(), Style::new().fg(Color::Red));
+        let fallback = Style::new().fg(Color::Gray).bg(Color::Black);
+
+        let themed = ThemedStyle::new("diff.minus", fallback).resolve(&theme);
+        let silent = ThemedStyle::new("diff.plus", fallback).resolve(&theme);
+
+        assert_eq!(themed, Style::new().fg(Color::Red).bg(Color::Black));
+        assert_eq!(silent, fallback);
+    }
 
     #[test]
     fn test_parse_style_string() {

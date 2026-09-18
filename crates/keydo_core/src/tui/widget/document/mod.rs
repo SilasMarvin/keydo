@@ -22,6 +22,7 @@ use crate::selection::Range;
 use crate::selection::Selection;
 use crate::syntax::Highlighter;
 use crate::theme::Theme;
+use crate::theme::ThemedStyle;
 use crate::tui::widget::CurrentWidgetContext;
 use crate::tui::widget::Renderable;
 use crate::tui::widget::ViewContext;
@@ -104,6 +105,8 @@ pub enum ViewAlign {
 pub struct DocumentState {
     pub view_position: ViewPosition,
     pub last_area: Option<Rect>,
+    /// Where the last render drew the primary cursor, if it was on screen.
+    pub cursor_cell: Option<ratatui::layout::Position>,
     pub tab_size: u16,
     pub scrolloff: u16,
     pub align_on_next_render: Option<ViewAlign>,
@@ -119,6 +122,7 @@ impl Document {
             state: DocumentState {
                 view_position: ViewPosition::default(),
                 last_area: None,
+                cursor_cell: None,
                 tab_size: 4,
                 scrolloff: 3,
                 align_on_next_render: None,
@@ -174,18 +178,20 @@ impl Document {
         }
     }
 
-    /// Where this document's characters sit at the width it was last drawn at: the layout render
-    /// drew, for anything that measures the screen outside render. `None` before the first
-    /// render.
-    ///
-    /// `buffer` is this document's buffer, which callers already hold locked.
-    pub fn layout(&self, buffer: &Buffer, config: &EditorConfig) -> Option<ViewLayout> {
+    /// Runs `f` over this document's text and the layout it was last drawn with. `None` before
+    /// the first render.
+    pub fn with_layout<R>(
+        &self,
+        config: &EditorConfig,
+        f: impl FnOnce(RopeSlice, &ViewLayout) -> R,
+    ) -> Option<R> {
         let area = self.state.last_area?;
-        Some(self.layout_at(buffer, config, area.width))
+        let buffer = self.buffer.read();
+        let layout = self.layout_at(&buffer, config, area.width);
+        Some(f(buffer.rope.slice(..), &layout))
     }
 
     fn layout_at(&self, buffer: &Buffer, config: &EditorConfig, width: u16) -> ViewLayout {
-        debug_assert!(std::ptr::eq(buffer, self.buffer.data_ptr()), "laid out another buffer");
         let language = buffer.language.as_ref();
         let cx = LayoutContext {
             buffer_id: buffer.id,
@@ -196,12 +202,10 @@ impl Document {
             buffer_ext: buffer.extensions(),
             view_ext: self.extensions(),
         };
-        let format = TextFormat::for_buffer(buffer, config, width, None);
+        let format = TextFormat::for_buffer(buffer, config, width);
         ViewLayout::collect(&self.layouts, &cx, format)
     }
 
-    /// Run the decoration providers for this frame and lower them into the frame-owned
-    /// [`LoweredDecorations`].
     fn frame_decorations(
         &self,
         render_ctx: &ViewContext,
@@ -237,54 +241,6 @@ impl Document {
         // count against the height.
         let last = (first + view_pos.vertical_offset + height as usize).min(len_lines);
         first..last
-    }
-
-    pub fn cursor_position(
-        &self,
-        area: Rect,
-        render_ctx: &ViewContext,
-    ) -> Option<ratatui::layout::Position> {
-        if area.width == 0 || area.height == 0 {
-            return None;
-        }
-
-        let config = render_ctx.config();
-        let buffer_guard = self.buffer.read();
-        let rope = &buffer_guard.rope;
-        let doc = rope.slice(..);
-
-        let layout = self.layout_at(&buffer_guard, &config.editor, area.width);
-        let annotations = layout.annotations();
-        let view_pos = self.state.view_position;
-        let cursor = self.cursor_char(doc);
-
-        let mut visual_pos = visual_offset_from_anchor(
-            doc,
-            view_pos.anchor,
-            cursor,
-            layout.format(),
-            &annotations,
-            area.height as usize,
-        )
-        .ok()?
-        .0;
-
-        if visual_pos.row < view_pos.vertical_offset {
-            return None;
-        }
-        if visual_pos.row >= view_pos.vertical_offset + area.height as usize {
-            return None;
-        }
-        visual_pos.row -= view_pos.vertical_offset;
-        visual_pos.col = visual_pos.col.saturating_sub(view_pos.horizontal_offset);
-        if visual_pos.col >= area.width as usize {
-            return None;
-        }
-
-        Some(ratatui::layout::Position {
-            x: area.x + visual_pos.col as u16,
-            y: area.y + visual_pos.row as u16,
-        })
     }
 
     pub fn render_with_context(
@@ -383,7 +339,7 @@ impl Document {
             line_number_offset,
             mode: render_ctx.window().focused_widget().mode,
         };
-        self.render_text(
+        self.state.cursor_cell = self.render_text(
             text_area,
             text_renderer,
             doc,
@@ -420,7 +376,7 @@ impl Document {
         gutter_width: u16,
         cursor_style: Option<CursorStyle>,
         gutter_frame: &mut GutterFrame<'_>,
-    ) {
+    ) -> Option<ratatui::layout::Position> {
         let view_pos = self.state.view_position;
         let text_fmt = layout.format();
         let row_off =
@@ -459,6 +415,9 @@ impl Document {
         let mut last_line_indent_level = 0;
         let mut cursor_found = false;
         let mut pending_has_cursor = false;
+        let mut cursor_cell = None;
+        // Inline text is drawn a grapheme at a time, each run in one style.
+        let mut resolved: Option<(ThemedStyle, Style)> = None;
 
         while let Some(mut grapheme) = formatter.next() {
             // skip any graphemes on visual lines before the block start
@@ -555,7 +514,12 @@ impl Document {
             {
                 let mut style = text_renderer.text_style;
                 if let Some(virtual_style) = virtual_style {
-                    style = style.patch(virtual_style.resolve(theme));
+                    let patch = match resolved {
+                        Some((named, patch)) if named == virtual_style => patch,
+                        _ => virtual_style.resolve(theme),
+                    };
+                    resolved = Some((virtual_style, patch));
+                    style = style.patch(patch);
                 }
                 GraphemeStyle { syntax_style: style, overlay_style: Style::default() }
             } else {
@@ -574,6 +538,9 @@ impl Document {
             };
 
             let is_virtual = grapheme.is_virtual();
+            if !is_virtual && grapheme.char_idx == cursor_char && cursor_cell.is_none() {
+                cursor_cell = text_renderer.cell_at(grapheme.visual_pos);
+            }
             text_renderer.draw_grapheme(
                 grapheme.raw,
                 grapheme_style,
@@ -602,6 +569,7 @@ impl Document {
         }
         text_renderer.draw_indent_guides(last_line_indent_level, last_line_pos.visual_line);
         layout.draw_virtual_lines(&mut text_renderer, last_line_pos, theme);
+        cursor_cell
     }
 }
 

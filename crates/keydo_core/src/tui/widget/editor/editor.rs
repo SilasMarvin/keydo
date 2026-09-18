@@ -22,8 +22,6 @@ use crate::tui::widget::ViewContext;
 use crate::tui::widget::cursor::Cursor;
 use crate::tui::widget::document::Document;
 use crate::tui::widget::document::builder::DocumentBuilder;
-use crate::tui::widget::document::gutter::GutterContext;
-use crate::tui::widget::document::gutter::split_gutter_area;
 use crate::tui::widget::document::layout::GlobalLayoutRegistry;
 use crate::tui::widget::editor::movement::EditorInputContext;
 use crate::tui::widget::editor::movement::EditorMovement;
@@ -346,25 +344,9 @@ impl Renderable for Editor {
 }
 
 impl Focusable for Editor {
-    fn cursor(&self, area: Rect, ctx: &ViewContext) -> Option<Cursor> {
-        let buffer_guard = self.document.buffer.read();
-        let rope = buffer_guard.rope.slice(..);
-        let width_ctx = GutterContext {
-            buffer_id: buffer_guard.id,
-            rope,
-            area,
-            text_area: area,
-            view_position: self.document.state.view_position,
-            doc_line_count: rope.len_lines(),
-            line_number_offset: buffer_guard.line_number_offset(),
-            mode: ctx.window().focused_widget().mode,
-        };
-        let gutter_width = ctx.gutters().begin_frame(ctx, &width_ctx).total_width().min(area.width);
-        let (_gutter_area, text_area) = split_gutter_area(area, gutter_width);
-        let position = self.document.cursor_position(text_area, ctx)?;
-        let active = ctx.window().focused_widget();
-        let style = self.movement.cursor_style(&active.mode);
-
+    fn cursor(&self, _area: Rect, ctx: &ViewContext) -> Option<Cursor> {
+        let position = self.document.state.cursor_cell?;
+        let style = self.movement.cursor_style(&ctx.window().focused_widget().mode);
         Some(Cursor::new(position).style(style))
     }
 

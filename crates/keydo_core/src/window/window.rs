@@ -1221,16 +1221,14 @@ mod tests {
     use super::*;
     use crate::config::EditorConfig;
     use crate::context::ExecutionContext;
-    use crate::dispatch::DispatchMessage;
-    use crate::dispatch::DispatchSink;
     use crate::mode::register_mode;
     use crate::term::InputResult;
     use crate::term::TerminalEvent;
+    use crate::test::runtime::NoopDispatchSink;
     use crate::tui::widget::CurrentWidgetContext;
     use crate::tui::widget::RenderOnlyEntry;
     use crate::tui::widget::Renderable;
     use crate::tui::widget::ViewContext;
-    use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
     use crate::window::listener::EventListenerError;
 
@@ -1315,12 +1313,6 @@ mod tests {
             const DESCRIPTION: &'static str = "Filler.";
             type Widget = Widget2;
         }
-    }
-
-    struct NoopDispatchSink;
-
-    impl DispatchSink for NoopDispatchSink {
-        fn dispatch(&self, _window_id: WindowId, _message: DispatchMessage) {}
     }
 
     fn make_window() -> Window {
@@ -1777,9 +1769,7 @@ mod tests {
     /// loads the theme and language config from disk.
     fn test_env() -> &'static RuntimeEnv {
         static ENV: OnceLock<RuntimeEnv> = OnceLock::new();
-        ENV.get_or_init(|| {
-            crate::test::runtime::env(EditorConfig::default(), GlobalDecorationRegistry::default())
-        })
+        ENV.get_or_init(|| crate::test::runtime::env(EditorConfig::default()))
     }
 
     /// A key event, which `input_target` routes to the focused widget without

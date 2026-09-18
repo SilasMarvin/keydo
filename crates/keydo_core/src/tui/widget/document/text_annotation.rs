@@ -9,8 +9,8 @@ use std::ptr::NonNull;
 use crate::Tendril;
 use crate::position::Position;
 use crate::syntax::Highlight;
+use crate::theme::ThemedStyle;
 use crate::tui::widget::document::formatter::FormattedGrapheme;
-use crate::tui::widget::document::layout::ThemedStyle;
 
 /// An inline annotation is continuous text shown
 /// on the screen before the grapheme that starts at
@@ -26,11 +26,6 @@ pub struct InlineAnnotation {
 impl InlineAnnotation {
     pub fn new(char_idx: usize, text: impl Into<Tendril>) -> Self {
         Self { char_idx, text: text.into(), style: None }
-    }
-
-    pub fn with_style(mut self, style: ThemedStyle) -> Self {
-        self.style = Some(style);
-        self
     }
 }
 
@@ -304,9 +299,6 @@ impl<T: ?Sized> Drop for RawBox<T> {
 
 /// Annotations that change what is displayed when the document is rendered.
 /// Also commonly called virtual text.
-///
-/// Built only by [`ViewLayout`](super::layout::ViewLayout) outside tests, so no measurement of
-/// a document can leave out what its view draws.
 pub struct TextAnnotations<'a> {
     inline_annotations: Vec<Layer<'a, InlineAnnotation, ()>>,
     overlays: Vec<Layer<'a, Overlay, Option<Highlight>>>,

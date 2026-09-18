@@ -156,6 +156,16 @@ impl<'a> TextRenderer<'a> {
         self.surface.set_style(area, style);
     }
 
+    /// The cell a grapheme at `position` is drawn in, if it is drawn at all.
+    pub fn cell_at(&self, position: Position) -> Option<ratatui::layout::Position> {
+        let row = position.row.checked_sub(self.offset.row)?;
+        let col = position.col.checked_sub(self.offset.col)?;
+        let (row, col) = (u16::try_from(row).ok()?, u16::try_from(col).ok()?);
+        (row < self.viewport.height && col < self.viewport.width).then(|| {
+            ratatui::layout::Position { x: self.viewport.x + col, y: self.viewport.y + row }
+        })
+    }
+
     /// Draws a single `grapheme` at the current render position with a specified `style`.
     pub fn draw_grapheme(
         &mut self,

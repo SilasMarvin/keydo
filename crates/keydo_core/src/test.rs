@@ -193,6 +193,8 @@ pub(crate) mod runtime {
     use crate::config::GlobalConfig;
     use crate::config::ThemeConfig;
     use crate::context::RuntimeEnv;
+    use crate::dispatch::DispatchMessage;
+    use crate::dispatch::DispatchSink;
     use crate::extensions::GlobalExtensions;
     use crate::keymap::KeymapRegistry;
     use crate::keymap::default_leader_sequence;
@@ -201,12 +203,11 @@ pub(crate) mod runtime {
     use crate::runtime::GlobalRuntime;
     use crate::server::LoggingInfo;
     use crate::server::ServerSnapshot;
-    use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
+    use crate::window::WindowId;
 
-    /// A runtime with no plugins registered, drawing with `editor` and painting with
-    /// `decorations`. Loads the theme and language config from disk.
-    pub(crate) fn env(editor: EditorConfig, decorations: GlobalDecorationRegistry) -> RuntimeEnv {
+    /// A runtime with no plugins registered. Loads the theme and language config from disk.
+    pub(crate) fn env(editor: EditorConfig) -> RuntimeEnv {
         let multiplexer = MultiplexerConfig::new(
             CommandTemplate { program: "true", args: &["{script}"] },
             CommandTemplate { program: "true", args: &["{script}"] },
@@ -229,7 +230,7 @@ pub(crate) mod runtime {
             ),
             keymaps: Arc::new(KeymapRegistry::default()),
             gutters: Arc::default(),
-            decorations: Arc::new(decorations),
+            decorations: Arc::default(),
             layouts: Arc::default(),
             globals: GlobalExtensions::new(),
             server_snapshot: ServerSnapshot::new(
@@ -237,6 +238,12 @@ pub(crate) mod runtime {
                 LoggingInfo::new(PathBuf::new(), String::new()),
             ),
         }
+    }
+
+    pub(crate) struct NoopDispatchSink;
+
+    impl DispatchSink for NoopDispatchSink {
+        fn dispatch(&self, _window_id: WindowId, _message: DispatchMessage) {}
     }
 }
 
