@@ -9,6 +9,7 @@ use ratatui::buffer::Buffer as TuiBuffer;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 use ratatui::style::Style;
+use ratatui::text::Span;
 use ropey::Rope;
 
 use crate::buffer::core::Buffer;
@@ -23,11 +24,16 @@ use crate::selection::Selection;
 use crate::test::runtime::NoopDispatchSink;
 use crate::theme::ThemedStyle;
 use crate::tui::widget::FocusEntry;
+use crate::tui::widget::ViewContext;
 use crate::tui::widget::ViewEnv;
 use crate::tui::widget::document::ViewAlign;
 use crate::tui::widget::document::decoration::DecorationContext;
 use crate::tui::widget::document::decoration::DecorationProvider;
 use crate::tui::widget::document::decoration::DecorationSink;
+use crate::tui::widget::document::gutter::GutterContext;
+use crate::tui::widget::document::gutter::GutterItem;
+use crate::tui::widget::document::gutter::GutterLineContext;
+use crate::tui::widget::document::gutter::GutterRenderer;
 use crate::tui::widget::document::layout::LayoutContext;
 use crate::tui::widget::document::layout::LayoutProvider;
 use crate::tui::widget::document::layout::LayoutSink;
@@ -40,10 +46,11 @@ use crate::workspace::WorkspaceSnapshot;
 
 const VIRTUAL: ThemedStyle = ThemedStyle::new("ui.virtual", Style::new());
 
-/// Rows of `~` after lines, and text before chars, fixed for the test.
+/// Rows of `~` or of given text after lines, and text before chars, fixed for the test.
 #[derive(Default)]
 struct Fixed {
     rows_after: Vec<(usize, usize)>,
+    line_after: Vec<(usize, &'static str)>,
     text_before: Vec<(usize, &'static str)>,
 }
 
@@ -53,9 +60,42 @@ impl LayoutProvider for Fixed {
             let lines = (0..rows).map(|_| VirtualLine { spans: vec![("~".into(), VIRTUAL)] });
             sink.virtual_lines(line, lines.collect());
         }
+        for &(line, text) in &self.line_after {
+            sink.virtual_lines(line, vec![VirtualLine { spans: vec![(text.into(), VIRTUAL)] }]);
+        }
         for &(char_idx, text) in &self.text_before {
             sink.inline_text(char_idx, text, VIRTUAL);
         }
+    }
+}
+
+/// A `^` row under the line the cursor is on.
+struct UnderCursor;
+
+impl LayoutProvider for UnderCursor {
+    fn layout(&self, cx: &LayoutContext, sink: &mut LayoutSink) {
+        let line = cx.text.char_to_line(cx.cursor);
+        sink.virtual_lines(line, vec![VirtualLine { spans: vec![("^".into(), VIRTUAL)] }]);
+    }
+}
+
+/// `v` beside virtual rows and `|` beside the rest.
+struct MarkVirtualRows;
+
+impl GutterRenderer for MarkVirtualRows {
+    fn width(&self, _ctx: &GutterContext<'_>) -> u16 {
+        1
+    }
+
+    fn on_line(
+        &mut self,
+        _render_ctx: &ViewContext,
+        _gutter_ctx: &GutterContext<'_>,
+        line_ctx: &GutterLineContext,
+        items: &mut Vec<GutterItem>,
+    ) {
+        let mark = if line_ctx.is_virtual { "v" } else { "|" };
+        items.push(GutterItem { order: 0, span: Span::raw(mark) });
     }
 }
 
@@ -110,8 +150,8 @@ impl Screen {
         Self { env, window, area: Rect::new(0, 0, width, height) }
     }
 
-    fn laid_out(self, fixed: Fixed) -> Self {
-        self.env.layouts.register(Box::new(fixed));
+    fn laid_out(self, provider: impl LayoutProvider + 'static) -> Self {
+        self.env.layouts.register(Box::new(provider));
         self
     }
 
@@ -164,6 +204,13 @@ fn rows_after(line: usize, rows: usize) -> Fixed {
 
 fn text_before(char_idx: usize, text: &'static str) -> Fixed {
     Fixed { text_before: vec![(char_idx, text)], ..Fixed::default() }
+}
+
+fn soft_wrap() -> EditorConfig {
+    EditorConfig {
+        soft_wrap: SoftWrapConfig { enable: true, ..SoftWrapConfig::default() },
+        ..EditorConfig::default()
+    }
 }
 
 #[test]
@@ -379,4 +426,147 @@ fn scrolling_into_rows_taller_than_the_view_goes_only_as_far_as_the_cursor_needs
     // No view short of this one holds a line of text a scrolloff of 3 from both edges.
     assert_eq!(frame.rows[..7], ["~", "~", "~", "~", "~", "~", "line 1"]);
     assert_eq!(frame.cursor, Some((0, 6)));
+}
+
+/// 18 columns of inline text, most of a 20-wide row.
+const WIDE: &str = "@@@@@@@@@@@@@@@@@@";
+
+#[test]
+fn visual_moves_count_a_row_of_inline_text_that_opens_a_line_once() {
+    let text = "L0\nabcdefgh ijklmnop qrstuvwx\nL2\n";
+    let mut screen = Screen::new(text, soft_wrap(), (20, 8)).laid_out(text_before(3, WIDE));
+    let config = screen.config();
+    screen.editor().set_selection(Selection::point(3));
+    let frame = screen.draw();
+    assert_eq!(frame.rows[..5], ["L0", WIDE, "-> abcdefgh ijklmnop", "->  qrstuvwx", "L2"]);
+    assert_eq!(frame.cursor, Some((3, 2)), "on `a`");
+
+    screen.editor().move_visual_line_down(1, Movement::Move, &config.editor);
+    let down = screen.draw();
+    screen.editor().move_visual_line_up(1, Movement::Move, &config.editor);
+    let up = screen.draw();
+
+    assert_eq!(down.cursor, Some((3, 3)), "one row down, on the space that wrapped");
+    assert_eq!(up.cursor, Some((3, 2)), "and one back up, on `a`");
+}
+
+#[test]
+fn a_visual_move_steps_over_every_row_of_inline_text_alone() {
+    let text = "ab cd\nef\n";
+    let mut screen = Screen::new(text, soft_wrap(), (12, 8))
+        .laid_out(text_before(4, "@@@@@@@@@@@@@@@@@@@@@@@@@@@"));
+    let config = screen.config();
+    screen.editor().set_selection(Selection::point(3));
+    let frame = screen.draw();
+    assert_eq!(frame.rows[..5], ["ab c@@@@@@@@", "-> @@@@@@@@@", "-> @@@@@@@@@", "-> @d", "ef"]);
+
+    screen.editor().move_visual_line_down(1, Movement::Move, &config.editor);
+    let frame = screen.draw();
+
+    assert_eq!(frame.cursor, Some((4, 3)), "on `d`, past both rows with no text");
+}
+
+#[test]
+fn scrolling_back_up_shows_a_row_of_inline_text_that_opens_a_line() {
+    let mut screen =
+        Screen::new(&numbered_lines(30), soft_wrap(), (20, 8)).laid_out(text_before(14, WIDE));
+    let config = screen.config();
+    let frame = screen.draw();
+    assert_eq!(frame.rows[1..4], ["line 1", WIDE, "-> line 2"]);
+
+    let mut tops = Vec::new();
+    for direction in [Direction::Forward, Direction::Forward, Direction::Forward]
+        .into_iter()
+        .chain([Direction::Backward, Direction::Backward, Direction::Backward])
+    {
+        screen.editor().scroll_view(1, direction, Movement::Move, &config.editor);
+        tops.push(screen.draw().rows[0].clone());
+    }
+
+    assert_eq!(tops, ["line 1", WIDE, "-> line 2", WIDE, "line 1", "line 0"]);
+}
+
+#[test]
+fn gk_steps_over_a_row_of_inline_text_that_opens_a_line() {
+    let mut screen =
+        Screen::new(&numbered_lines(30), soft_wrap(), (20, 8)).laid_out(text_before(14, WIDE));
+    let config = screen.config();
+    screen.editor().set_selection(Selection::point(14));
+    screen.draw();
+
+    screen.editor().move_visual_line_up(1, Movement::Move, &config.editor);
+    let frame = screen.draw();
+
+    assert_eq!(frame.cursor, Some((3, 1)), "straight up onto `line 1`, over the inline text");
+}
+
+#[test]
+fn virtual_rows_past_what_a_u16_counts_are_drawn_where_they_belong() {
+    let mut screen =
+        Screen::new("a\nb\n", EditorConfig::default(), (20, 5)).laid_out(rows_after(0, 70_000));
+
+    let frame = screen.draw();
+
+    assert_eq!(frame.rows, ["a", "~", "~", "~", "~"]);
+}
+
+#[test]
+fn a_last_line_filling_the_row_draws_its_virtual_lines_under_the_end() {
+    let mut screen = Screen::new("0123456789ab", soft_wrap(), (12, 6)).laid_out(rows_after(0, 2));
+
+    let frame = screen.draw();
+
+    assert_eq!(frame.rows[..4], ["0123456789ab", "->", "~", "~"]);
+}
+
+#[test]
+fn virtual_lines_scroll_sideways_with_the_text() {
+    let line = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01234567";
+    let fixed = Fixed { line_after: vec![(0, line)], ..Fixed::default() };
+    let mut screen =
+        Screen::new(&format!("{line}\nnext\n"), EditorConfig::default(), (20, 6)).laid_out(fixed);
+    screen.editor().set_selection(Selection::point(55));
+
+    let frame = screen.draw();
+
+    assert!(!frame.rows[0].starts_with('a'), "the view has to scroll for this to test anything");
+    assert_eq!(frame.rows[1], frame.rows[0], "the virtual copy lines up with the text");
+}
+
+#[test]
+fn the_gutter_marks_virtual_rows_down_to_the_bottom_of_the_view() {
+    let mut screen = Screen::new(&numbered_lines(3), EditorConfig::default(), (20, 6))
+        .laid_out(rows_after(0, 20));
+    screen.env.gutters.register(Box::new(MarkVirtualRows));
+
+    let frame = screen.draw();
+
+    let gutter: String = frame.rows.iter().map(|row| &row[..1]).collect();
+    assert_eq!(gutter, "|vvvvv");
+}
+
+#[test]
+fn the_gutter_marks_virtual_rows_after_the_last_line() {
+    let mut screen = Screen::new("a", EditorConfig::default(), (20, 6)).laid_out(rows_after(0, 3));
+    screen.env.gutters.register(Box::new(MarkVirtualRows));
+
+    let frame = screen.draw();
+
+    let gutter: String = frame.rows.iter().map(|row| row.get(..1).unwrap_or(" ")).collect();
+    assert_eq!(gutter, "|vvv  ");
+}
+
+#[test]
+fn a_layout_can_follow_the_cursor() {
+    let mut screen =
+        Screen::new(&numbered_lines(5), EditorConfig::default(), (20, 8)).laid_out(UnderCursor);
+    let config = screen.config();
+    let frame = screen.draw();
+    assert_eq!(frame.rows[..3], ["line 0", "^", "line 1"]);
+
+    screen.editor().move_line_down(1, Movement::Move, &config.editor);
+    let frame = screen.draw();
+
+    assert_eq!(frame.rows[..4], ["line 0", "line 1", "^", "line 2"]);
+    assert_eq!(frame.cursor, Some((0, 1)));
 }

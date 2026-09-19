@@ -198,8 +198,7 @@ mod tests {
         renderer.draw_decoration_grapheme(
             Grapheme::new("x".into(), 0, cfg.indent_width),
             Style::new().fg(Color::Red),
-            0,
-            0,
+            Position::new(0, 0),
         );
 
         assert_eq!(surface[(0, 0)].fg, Color::Red, "text fg wins");

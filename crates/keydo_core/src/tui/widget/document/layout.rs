@@ -4,9 +4,11 @@
 //! Every measurement of where a character sits, render's and every movement's, walks the same
 //! [`ViewLayout`], so a movement lands where the screen says it will.
 //!
-//! A [`LayoutContext`] carries no selection, theme, mode or viewport, so a layout changes only
-//! when stored state does. Layout that should follow the cursor has to be written to the view's
-//! extensions first. Styles are named with [`ThemedStyle`] and resolved only when drawn.
+//! A [`LayoutContext`] carries the primary cursor, but not the rest of the selection, the theme,
+//! the mode or the viewport, so a layout changes only when stored state or the cursor does. A
+//! movement is measured against the layout from before it moves; a line that follows the cursor
+//! moves under its new line on the next frame. Styles are named with [`ThemedStyle`] and resolved
+//! only when drawn.
 
 use parking_lot::RwLock;
 use ropey::RopeSlice;
@@ -17,6 +19,7 @@ use crate::buffer::BufferId;
 use crate::extensions::Extensions;
 use crate::graphemes::Grapheme;
 use crate::graphemes::ensure_grapheme_boundary_prev;
+use crate::line_ending::LineEnding;
 use crate::mark::store::MarkStore;
 use crate::position::Position;
 use crate::syntax::Language;
@@ -49,6 +52,8 @@ pub struct LayoutContext<'a> {
     pub marks: &'a MarkStore,
     pub buffer_ext: &'a Extensions,
     pub view_ext: &'a Extensions,
+    /// The primary cursor's char index.
+    pub cursor: usize,
 }
 
 /// One virtual (non-document) display line.
@@ -109,7 +114,8 @@ pub struct ViewLayout {
 
 /// Virtual lines drawn after `anchor_doc_line`, reserved at `anchor_end_char`: the char just past
 /// that line's line ending, which is where the formatter ends the line's final visual row. A
-/// soft-wrap point inside the line comes before it and so never reserves the rows.
+/// soft-wrap point inside the line comes before it and so never reserves the rows. The last line
+/// has no line ending, so its block is never reserved, only drawn after the last row.
 struct VirtBlock {
     anchor_doc_line: usize,
     anchor_end_char: usize,
@@ -128,14 +134,29 @@ impl ViewLayout {
     }
 
     fn lower(sink: LayoutSink, doc: RopeSlice, format: TextFormat) -> Self {
-        let mut inline = sink.inline;
-        // The formatter only stops at grapheme boundaries, and a position it never stops at
-        // would hold back every annotation after it.
-        inline.retain(|annotation| annotation.char_idx <= doc.len_chars());
-        for annotation in &mut inline {
-            annotation.char_idx = ensure_grapheme_boundary_prev(doc, annotation.char_idx);
-        }
-        inline.sort_by_key(|annotation| annotation.char_idx);
+        let mut inline: Vec<(usize, InlineAnnotation)> = sink
+            .inline
+            .into_iter()
+            .filter(|annotation| annotation.char_idx <= doc.len_chars())
+            .map(|mut annotation| {
+                let emitted_at = annotation.char_idx;
+                // The formatter only stops at grapheme boundaries, and a position it never stops
+                // at would hold back every annotation after it.
+                annotation.char_idx = ensure_grapheme_boundary_prev(doc, emitted_at);
+                // A line ending would end the row without ending the document line.
+                if annotation.text.graphemes(true).any(is_line_ending) {
+                    annotation.text = annotation
+                        .text
+                        .graphemes(true)
+                        .map(|g| if is_line_ending(g) { " " } else { g })
+                        .collect::<String>()
+                        .into();
+                }
+                (emitted_at, annotation)
+            })
+            .collect();
+        inline.sort_by_key(|(emitted_at, annotation)| (annotation.char_idx, *emitted_at));
+        let inline = inline.into_iter().map(|(_, annotation)| annotation).collect();
 
         let mut blocks = sink.virtual_lines;
         blocks.retain(|(anchor, _)| *anchor < doc.len_lines());
@@ -146,7 +167,11 @@ impl ViewLayout {
                 Some(block) if block.anchor_doc_line == anchor => block.lines.extend(lines),
                 _ => virt.push(VirtBlock {
                     anchor_doc_line: anchor,
-                    anchor_end_char: doc.line_to_char(anchor + 1),
+                    anchor_end_char: if anchor + 1 < doc.len_lines() {
+                        doc.line_to_char(anchor + 1)
+                    } else {
+                        usize::MAX
+                    },
                     lines,
                 }),
             }
@@ -169,34 +194,50 @@ impl ViewLayout {
         annotations
     }
 
+    /// How many virtual lines are drawn after `doc_line`.
+    pub(super) fn virtual_rows_after(&self, doc_line: usize) -> usize {
+        self.block_at(doc_line).map_or(0, |block| block.lines.len())
+    }
+
+    fn block_at(&self, doc_line: usize) -> Option<&VirtBlock> {
+        let idx = self.virt.binary_search_by_key(&doc_line, |block| block.anchor_doc_line).ok()?;
+        Some(&self.virt[idx])
+    }
+
     /// Draws the virtual lines anchored at `pos`'s document line into the rows below its final
-    /// visual row.
+    /// visual row, skipping the ones outside the viewport.
     pub(super) fn draw_virtual_lines(
         &self,
         renderer: &mut TextRenderer,
         pos: LinePos,
         theme: &Theme,
     ) {
-        let Ok(idx) = self.virt.binary_search_by_key(&pos.doc_line, |block| block.anchor_doc_line)
-        else {
+        let Some(block) = self.block_at(pos.doc_line) else {
             return;
         };
         let tab_width = renderer.indent_width;
-        let base_row = pos.visual_line as usize + 1;
-        for (i, line) in self.virt[idx].lines.iter().enumerate() {
-            let row = (base_row + i) as u16;
-            let mut col = 0u16;
+        let base_row = pos.visual_line + 1;
+        let first = renderer.offset.row.saturating_sub(base_row);
+        let end =
+            (renderer.offset.row + renderer.viewport.height as usize).saturating_sub(base_row);
+        for (i, line) in block.lines.iter().enumerate().take(end).skip(first) {
+            let row = base_row + i;
+            let mut col = 0;
             for (text, style) in &line.spans {
                 let style = style.resolve(theme);
                 for g in text.graphemes(true) {
-                    let grapheme = Grapheme::new(g.into(), col as usize, tab_width);
-                    let width = grapheme.width() as u16;
-                    renderer.draw_decoration_grapheme(grapheme, style, row, col);
-                    col = col.saturating_add(width);
+                    let grapheme = Grapheme::new(g.into(), col, tab_width);
+                    let width = grapheme.width();
+                    renderer.draw_decoration_grapheme(grapheme, style, Position::new(row, col));
+                    col += width;
                 }
             }
         }
     }
+}
+
+fn is_line_ending(grapheme: &str) -> bool {
+    LineEnding::from_str(grapheme).is_some()
 }
 
 /// Reserves each block's rows once, at the end of its anchor line's final visual row.
@@ -217,12 +258,11 @@ impl LineAnnotation for VirtLineReservation<'_> {
         &mut self,
         line_end_char_idx: usize,
         _line_end_visual_pos: Position,
-        doc_line: usize,
+        _doc_line: usize,
     ) -> Position {
         let mut rows = 0;
         while let Some(block) = self.blocks.get(self.next) {
-            // The last line and the empty line after a trailing newline share an end char.
-            if block.anchor_doc_line > doc_line || block.anchor_end_char > line_end_char_idx {
+            if block.anchor_end_char > line_end_char_idx {
                 break;
             }
             rows += block.lines.len();
@@ -319,6 +359,17 @@ mod tests {
     }
 
     #[test]
+    fn a_last_line_without_a_line_ending_never_reserves_its_block() {
+        // Exactly the view's width, so the end-of-text position wraps onto a row of its own.
+        let rope = Rope::from_str(&"a".repeat(17));
+        let doc = rope.slice(..);
+
+        let layout = with_blocks(doc, &[(0, 2)], true);
+
+        assert_eq!(row_from(doc, 0, doc.len_chars(), &layout), 1, "drawn after, never reserved");
+    }
+
+    #[test]
     fn blocks_at_one_anchor_stack_in_the_order_they_were_emitted() {
         let rope = Rope::from_str("a\nb\n");
         let doc = rope.slice(..);
@@ -361,6 +412,34 @@ mod tests {
 
         let texts: Vec<&str> = layout.inline.iter().map(|a| a.text.as_str()).collect();
         assert_eq!(texts, ["y", "x", "z"]);
+    }
+
+    #[test]
+    fn inline_text_moved_to_a_grapheme_start_follows_what_was_already_there() {
+        // Char 3 sits between the `\r` and the `\n`, and moves back to char 2.
+        let rope = Rope::from_str("ab\r\ncd\n");
+        let doc = rope.slice(..);
+        let mut sink = LayoutSink::default();
+        sink.inline_text(3, "x", PLAIN);
+        sink.inline_text(2, "y", PLAIN);
+
+        let layout = ViewLayout::lower(sink, doc, text_format(false));
+
+        let texts: Vec<&str> = layout.inline.iter().map(|a| a.text.as_str()).collect();
+        assert_eq!(texts, ["y", "x"]);
+    }
+
+    #[test]
+    fn line_endings_in_inline_text_are_drawn_as_spaces() {
+        let rope = Rope::from_str("abc\ndef\n");
+        let doc = rope.slice(..);
+        let mut sink = LayoutSink::default();
+        sink.inline_text(3, "x\ny\r\nz", PLAIN);
+
+        let layout = ViewLayout::lower(sink, doc, text_format(false));
+
+        assert_eq!(layout.inline[0].text.as_str(), "x y z");
+        assert_eq!(row_from(doc, 0, doc.line_to_char(1), &layout), 1, "the line stays one row");
     }
 
     #[test]

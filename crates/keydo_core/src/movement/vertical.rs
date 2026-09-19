@@ -75,17 +75,14 @@ pub fn move_vertically_visual(
     let visual_pos = visual_offset_from_block(slice, line_start, pos, text_fmt, annotations).0;
 
     let sticky_col = range.old_visual_position.map_or(visual_pos.col, |p| p.col);
-    let new_pos =
-        jump_visual(slice, line_start, visual_pos, dir, count, sticky_col, text_fmt, annotations);
+    let new_pos = jump_visual(slice, pos, dir, count, sticky_col, text_fmt, annotations);
     finish(slice, range, behaviour, new_pos, Position::new(0, sticky_col))
 }
 
-/// Jump by visual rows.
-#[allow(clippy::too_many_arguments)]
+/// Jump `count` visual rows from the row `pos` is drawn on.
 fn jump_visual(
     slice: RopeSlice,
-    block_off: usize,
-    visual_pos: Position,
+    pos: usize,
     dir: Direction,
     count: usize,
     sticky_col: usize,
@@ -93,18 +90,10 @@ fn jump_visual(
     annotations: &mut TextAnnotations,
 ) -> usize {
     let row_off = match dir {
-        Direction::Forward => visual_pos.row as isize + count as isize,
-        Direction::Backward => visual_pos.row as isize - count as isize,
+        Direction::Forward => count as isize,
+        Direction::Backward => -(count as isize),
     };
-    char_idx_at_visual_text_offset(
-        slice,
-        block_off,
-        row_off,
-        sticky_col,
-        text_fmt,
-        annotations,
-        dir,
-    )
+    char_idx_at_visual_text_offset(slice, pos, row_off, sticky_col, text_fmt, annotations, dir)
 }
 
 /// Jump by logical lines at the stored visual position.

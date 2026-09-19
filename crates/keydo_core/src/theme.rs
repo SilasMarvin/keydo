@@ -248,23 +248,58 @@ pub struct Theme {
     highlights: Vec<Style>,
 }
 
-/// A style named by a theme scope, resolved when it is drawn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ThemedStyle {
-    pub scope: &'static str,
-    /// What the style is when the theme is silent, and what the theme's style patches.
-    pub fallback: Style,
+/// A style named against the theme, resolved when it is drawn.
+#[derive(Debug, Clone, Copy)]
+pub struct ThemedStyle(Resolve);
+
+#[derive(Debug, Clone, Copy)]
+enum Resolve {
+    /// The scope's style patched over a fallback, which is the whole style when the theme is
+    /// silent.
+    Scope {
+        scope: &'static str,
+        fallback: Style,
+    },
+    Fn(fn(&Theme) -> Style),
 }
 
 impl ThemedStyle {
     pub const fn new(scope: &'static str, fallback: Style) -> Self {
-        Self { scope, fallback }
+        Self(Resolve::Scope { scope, fallback })
+    }
+
+    /// For a style one scope and a fallback can't say, such as a colour read from whichever of a
+    /// scope's fg or underline the theme sets.
+    pub const fn from_fn(resolve: fn(&Theme) -> Style) -> Self {
+        Self(Resolve::Fn(resolve))
     }
 
     pub fn resolve(&self, theme: &Theme) -> Style {
-        theme.try_get(self.scope).map_or(self.fallback, |style| self.fallback.patch(style))
+        match self.0 {
+            Resolve::Scope { scope, fallback } => {
+                theme.try_get(scope).map_or(fallback, |style| fallback.patch(style))
+            }
+            Resolve::Fn(resolve) => resolve(theme),
+        }
     }
 }
+
+/// Two functions compare equal only by address, which the compiler may or may not share between
+/// identical ones; either way equal styles resolve alike.
+impl PartialEq for ThemedStyle {
+    fn eq(&self, other: &Self) -> bool {
+        match (self.0, other.0) {
+            (
+                Resolve::Scope { scope, fallback },
+                Resolve::Scope { scope: other_scope, fallback: other_fallback },
+            ) => scope == other_scope && fallback == other_fallback,
+            (Resolve::Fn(resolve), Resolve::Fn(other)) => std::ptr::fn_addr_eq(resolve, other),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for ThemedStyle {}
 
 pub struct ThemeManager {
     theme: Arc<Theme>,
@@ -660,6 +695,18 @@ mod tests {
 
         assert_eq!(themed, Style::new().fg(Color::Red).bg(Color::Black));
         assert_eq!(silent, fallback);
+    }
+
+    #[test]
+    fn a_themed_style_can_be_resolved_by_a_function() {
+        let mut theme = Theme::default();
+        theme.set("diagnostic.error".into(), Style::new().underline_color(Color::Red));
+        let underline_as_fg = ThemedStyle::from_fn(|theme| {
+            let style = theme.try_get("diagnostic.error").unwrap_or_default();
+            Style::new().fg(style.fg.or(style.underline_color).unwrap_or(Color::Gray))
+        });
+
+        assert_eq!(underline_as_fg.resolve(&theme), Style::new().fg(Color::Red));
     }
 
     #[test]

@@ -372,40 +372,36 @@ pub fn char_idx_at_visual_offset(
 
 /// The block holding visual row `row_offset` below the visual line of `anchor`, and the row's
 /// offset from the start of that block.
+///
+/// Rows of inline text alone can open a line. Nothing of the line is above them, so they are
+/// counted from the line before, whose last row is the nearest text above. Line 0 has none: there
+/// such a row cannot be the top of the view, and a move up stops below it.
 fn block_row_at_visual_offset(
     text: RopeSlice,
-    mut anchor: usize,
-    mut row_offset: isize,
+    anchor: usize,
+    row_offset: isize,
     text_fmt: &TextFormat,
     annotations: &TextAnnotations,
 ) -> (usize, usize) {
-    let mut pos = anchor;
-    // convert row relative to visual line containing anchor to row relative to a block containing
-    // anchor (anchor may change)
-    loop {
-        let (visual_pos_in_block, block_char_offset) =
-            visual_offset_from_block(text, anchor, pos, text_fmt, annotations);
-        row_offset += visual_pos_in_block.row as isize;
-        anchor = block_char_offset;
-        if row_offset >= 0 {
+    let (in_block, mut block) =
+        visual_offset_from_block(text, anchor, anchor, text_fmt, annotations);
+    let mut row = row_offset + in_block.row as isize;
+    while block > 0 {
+        let first_text_row =
+            visual_offset_from_block(text, block, block, text_fmt, annotations).0.row as isize;
+        if row >= first_text_row {
             break;
         }
-
-        if block_char_offset == 0 {
-            row_offset = 0;
-            break;
-        }
-        // the row_offset is negative so we need to look at the previous block
-        // set the anchor to the last char before the current block so that we can compute
-        // the distance of this block from the start of the previous block
-        pos = anchor;
-        anchor -= 1;
+        let (in_prev, prev) =
+            visual_offset_from_block(text, block - 1, block, text_fmt, annotations);
+        row += in_prev.row as isize - first_text_row;
+        block = prev;
     }
-    (anchor, row_offset as usize)
+    (block, row.max(0) as usize)
 }
 
 /// The nearest rows with text above and below a row that has none, counted from the same visual
-/// line as the row asked for.
+/// line as the row asked for. With no text row above, `above` is `below`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextRowsAround {
     pub above: isize,
@@ -427,6 +423,7 @@ pub fn char_idx_on_text_row(
         RowInBlock::Text(pos) => Ok(pos),
         RowInBlock::Virtual { above, below, .. } => {
             let shift = row_offset - row as isize;
+            let above = above.unwrap_or(below);
             Err(TextRowsAround { above: above as isize + shift, below: below as isize + shift })
         }
     }
@@ -475,17 +472,18 @@ pub fn char_idx_at_visual_block_offset(
 ) -> (usize, usize) {
     match row_in_block(text, anchor, row, column, text_fmt, annotations) {
         RowInBlock::Text(pos) => (pos, 0),
-        RowInBlock::Virtual { last_char, above, .. } => (last_char, row - above),
+        RowInBlock::Virtual { last_char, above: Some(above), .. } => (last_char, row - above),
+        RowInBlock::Virtual { last_char, above: None, .. } => (last_char, 0),
     }
 }
 
 enum RowInBlock {
     Text(usize),
-    /// No document grapheme on the row. `last_char` is the last one before it, on row `above`;
-    /// the next one is on row `below`.
+    /// No document grapheme on the row. `last_char` is the last one before it, on row `above`,
+    /// or the block's first char when none comes before it; the next one is on row `below`.
     Virtual {
         last_char: usize,
-        above: usize,
+        above: Option<usize>,
         below: usize,
     },
 }
@@ -502,7 +500,7 @@ fn row_in_block(
         DocumentFormatter::new_at_prev_checkpoint(text, text_fmt, annotations, anchor);
     let mut last_char_idx = formatter.next_char_pos();
     let mut found_non_virtual_on_row = false;
-    let mut last_row = 0;
+    let mut last_row = None;
     for grapheme in &mut formatter {
         match grapheme.visual_pos.row.cmp(&row) {
             Ordering::Equal => {
@@ -520,6 +518,8 @@ fn row_in_block(
             Ordering::Greater if found_non_virtual_on_row => {
                 return RowInBlock::Text(last_char_idx);
             }
+            // Rows of inline text alone are no nearer to text.
+            Ordering::Greater if grapheme.is_virtual() => {}
             Ordering::Greater => {
                 return RowInBlock::Virtual {
                     last_char: last_char_idx,
@@ -529,7 +529,7 @@ fn row_in_block(
             }
             Ordering::Less => {
                 if !grapheme.is_virtual() {
-                    last_row = grapheme.visual_pos.row;
+                    last_row = Some(grapheme.visual_pos.row);
                     last_char_idx = grapheme.char_idx;
                 }
             }

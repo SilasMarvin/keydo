@@ -64,7 +64,7 @@ pub struct LinePos {
     /// The line index of the document line that contains the given visual line
     pub doc_line: usize,
     /// Vertical offset from the top of the inner view area
-    pub visual_line: u16,
+    pub visual_line: usize,
 }
 
 /// A consistent snapshot of the cursor's place in the document: both fields are
@@ -178,8 +178,11 @@ impl Document {
         }
     }
 
-    /// Runs `f` over this document's text and the layout it was last drawn with. `None` before
-    /// the first render.
+    /// Runs `f` over this document's text laid out as it stands, at the text width it was last
+    /// drawn at. `None` before the first render.
+    ///
+    /// An edit handled in the same batch of input as the move, with no frame between, can change
+    /// the gutter's width; the move then measures at the old width.
     pub fn with_layout<R>(
         &self,
         config: &EditorConfig,
@@ -201,6 +204,7 @@ impl Document {
             marks: &buffer.marks,
             buffer_ext: buffer.extensions(),
             view_ext: self.extensions(),
+            cursor: self.cursor_char(buffer.rope.slice(..)),
         };
         let format = TextFormat::for_buffer(buffer, config, width);
         ViewLayout::collect(&self.layouts, &cx, format)
@@ -410,7 +414,7 @@ impl Document {
             SyntaxHighlighter::new(syntax_highlighter, doc, theme, text_renderer.text_style);
 
         let mut last_line_pos =
-            LinePos { first_visual_line: false, doc_line: usize::MAX, visual_line: u16::MAX };
+            LinePos { first_visual_line: false, doc_line: usize::MAX, visual_line: usize::MAX };
         let mut is_in_indent_area = true;
         let mut last_line_indent_level = 0;
         let mut cursor_found = false;
@@ -418,6 +422,9 @@ impl Document {
         let mut cursor_cell = None;
         // Inline text is drawn a grapheme at a time, each run in one style.
         let mut resolved: Option<(ThemedStyle, Style)> = None;
+        let viewport_end = text_renderer.offset.row + text_renderer.viewport.height as usize;
+        // The row of the first grapheme past the viewport, when there is one.
+        let mut rows_end = None;
 
         while let Some(mut grapheme) = formatter.next() {
             // skip any graphemes on visual lines before the block start
@@ -427,14 +434,13 @@ impl Document {
             grapheme.visual_pos.row -= row_off;
 
             // if the end of the viewport is reached stop rendering
-            if grapheme.visual_pos.row as u16
-                >= text_renderer.viewport.height + text_renderer.offset.row as u16
-            {
+            if grapheme.visual_pos.row >= viewport_end {
+                rows_end = Some(grapheme.visual_pos.row);
                 break;
             }
 
             // apply decorations before rendering a new line
-            if grapheme.visual_pos.row as u16 != last_line_pos.visual_line {
+            if grapheme.visual_pos.row != last_line_pos.visual_line {
                 // we initiate doc_line with usize::MAX because no file
                 // can reach that size (memory allocations are limited to isize::MAX)
                 // initially there is no "previous" line (so doc_line is set to usize::MAX)
@@ -448,7 +454,7 @@ impl Document {
                         pending_has_cursor,
                         gutter_area,
                         last_line_pos.doc_line,
-                        last_line_pos.visual_line as usize,
+                        last_line_pos.visual_line,
                         false,
                         last_line_pos.first_visual_line,
                         cursor_doc_line,
@@ -466,37 +472,28 @@ impl Document {
                     }
                 }
                 if last_line_pos.doc_line != usize::MAX {
-                    let prev_visual = last_line_pos.visual_line as usize;
-                    let next_visual = grapheme.visual_pos.row;
-                    if next_visual > prev_visual + 1 {
-                        for virtual_row in (prev_visual + 1)..next_visual {
-                            render_gutter_line(
-                                &mut text_renderer,
-                                render_ctx,
-                                &gutter_ctx,
-                                &mut selection_cursor,
-                                false,
-                                gutter_area,
-                                last_line_pos.doc_line,
-                                virtual_row,
-                                true,
-                                false,
-                                cursor_doc_line,
-                                gutter_frame,
-                            );
-                        }
-                    }
+                    render_virtual_gutter_rows(
+                        &mut text_renderer,
+                        render_ctx,
+                        &gutter_ctx,
+                        &mut selection_cursor,
+                        gutter_area,
+                        last_line_pos.doc_line,
+                        last_line_pos.visual_line + 1..grapheme.visual_pos.row,
+                        cursor_doc_line,
+                        gutter_frame,
+                    );
                 }
                 last_line_pos = LinePos {
                     first_visual_line: grapheme.line_idx != last_line_pos.doc_line,
                     doc_line: grapheme.line_idx,
-                    visual_line: grapheme.visual_pos.row as u16,
+                    visual_line: grapheme.visual_pos.row,
                 };
                 pending_has_cursor = false;
                 // Lay the line-highlight background before the line's glyphs draw so the
                 // text patches its fg on top. Repeats per visual row for wrapped lines.
                 if let Some(bg) = decorations.line_background(grapheme.line_idx) {
-                    text_renderer.fill_line_background(grapheme.visual_pos.row as u16, bg);
+                    text_renderer.fill_line_background(grapheme.visual_pos.row, bg);
                 }
             }
 
@@ -560,9 +557,25 @@ impl Document {
                 pending_has_cursor,
                 gutter_area,
                 last_line_pos.doc_line,
-                last_line_pos.visual_line as usize,
+                last_line_pos.visual_line,
                 false,
                 last_line_pos.first_visual_line,
+                cursor_doc_line,
+                gutter_frame,
+            );
+            // The rows between the last line drawn and the viewport's end, or the last line's
+            // own virtual lines when the text ends first.
+            let virtual_end = rows_end.unwrap_or_else(|| {
+                last_line_pos.visual_line + 1 + layout.virtual_rows_after(last_line_pos.doc_line)
+            });
+            render_virtual_gutter_rows(
+                &mut text_renderer,
+                render_ctx,
+                &gutter_ctx,
+                &mut selection_cursor,
+                gutter_area,
+                last_line_pos.doc_line,
+                last_line_pos.visual_line + 1..virtual_end,
                 cursor_doc_line,
                 gutter_frame,
             );
@@ -633,6 +646,39 @@ fn render_gutter_line(
         let used = pos.0.saturating_sub(x);
         remaining = remaining.saturating_sub(used);
         x = pos.0;
+    }
+}
+
+/// The gutter beside a run of virtual rows after `doc_line`, clipped to the viewport.
+#[allow(clippy::too_many_arguments)]
+fn render_virtual_gutter_rows(
+    text_renderer: &mut TextRenderer<'_>,
+    render_ctx: &ViewContext,
+    gutter_ctx: &GutterContext<'_>,
+    selection_cursor: &mut SelectionCursor,
+    gutter_area: Rect,
+    doc_line: usize,
+    rows: std::ops::Range<usize>,
+    cursor_doc_line: usize,
+    gutter_frame: &mut GutterFrame<'_>,
+) {
+    let first_in_view = gutter_ctx.view_position.vertical_offset;
+    let end_in_view = first_in_view + gutter_area.height as usize;
+    for row in rows.start.max(first_in_view)..rows.end.min(end_in_view) {
+        render_gutter_line(
+            text_renderer,
+            render_ctx,
+            gutter_ctx,
+            selection_cursor,
+            false,
+            gutter_area,
+            doc_line,
+            row,
+            true,
+            false,
+            cursor_doc_line,
+            gutter_frame,
+        );
     }
 }
 
