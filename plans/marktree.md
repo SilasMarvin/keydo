@@ -740,7 +740,8 @@ this use, no new dependency.
    any LSP work — rather than shipping a public plugin surface with no consumer.
 4. `ChangeLog` + `changes_since` (the sibling workstream above) — needed before any async
    language-server result can land correctly.
-5. `DecorationSink` gains inline range highlights and inline virtual text. It offers only
-   `line_highlight` and `virtual_lines` today, which cannot draw a squiggle or an inlay hint.
-   Dependent work, not marktree work, but language-server integration is blocked on it too.
+5. A sink gains inline range highlights and inline virtual text, since `line_highlight` alone
+   cannot draw a squiggle or an inlay hint. Inline virtual text has since landed as
+   `LayoutSink::inline_text`; range highlights have not. Dependent work, not marktree work, but
+   language-server integration is blocked on it too.
 6. Language-server client consuming 1–5.

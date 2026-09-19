@@ -34,7 +34,11 @@ use crate::tui::widget::document::text_annotation::TextAnnotations;
 use crate::tui::widget::document::text_renderer::TextRenderer;
 
 /// A plugin-registered source of inline text and virtual lines.
+///
+/// It runs on every frame and again for every movement that has to know where a character sits,
+/// so it has to be cheap and to answer the same way for the same state.
 pub trait LayoutProvider: Send + Sync {
+    /// A cheap early-out, so a provider with nothing to add costs one call.
     fn enabled(&self, _cx: &LayoutContext) -> bool {
         true
     }
@@ -73,7 +77,8 @@ impl LayoutSink {
         self.inline.push(InlineAnnotation { char_idx, text: text.into(), style: Some(style) });
     }
 
-    /// Rows drawn after `anchor_doc_line`, below any emitted there before them.
+    /// Rows drawn after `anchor_doc_line`, below any emitted there before them. Across providers
+    /// that is the order their plugins registered in.
     pub fn virtual_lines(&mut self, anchor_doc_line: usize, lines: Vec<VirtualLine>) {
         self.virtual_lines.push((anchor_doc_line, lines));
     }
@@ -106,7 +111,7 @@ impl GlobalLayoutRegistry {
 /// layout providers put into the text.
 pub struct ViewLayout {
     format: TextFormat,
-    /// Sorted by `char_idx`; annotations sharing one keep the order they were emitted in.
+    /// Sorted by `char_idx`, then by where they were anchored, then by emission order.
     inline: Vec<InlineAnnotation>,
     /// Sorted by anchor line, one block per line.
     virt: Vec<VirtBlock>,

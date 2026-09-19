@@ -309,12 +309,15 @@ impl Editor {
                 ViewAlign::Center => last_visual_line / 2,
                 ViewAlign::Bottom => last_visual_line.saturating_sub(scrolloff),
             };
-            let visual_line =
-                visual_line.max(scrolloff).min(last_visual_line.saturating_sub(scrolloff));
+            // Both margins together can be taller than what the view shows of the document, at
+            // its end or in a window of a few rows. The top margin wins then, so the cursor stays
+            // where the view already is rather than moving and scrolling it back.
+            let lowest = scrolloff.min(last_visual_line);
+            let highest = last_visual_line.saturating_sub(scrolloff).max(lowest);
+            let visual_line = visual_line.clamp(lowest, highest);
             let in_view = |row: usize| (view_pos.vertical_offset + row) as isize;
             let target = in_view(visual_line);
-            let allowed = in_view(scrolloff.min(visual_line))
-                ..=in_view(last_visual_line.saturating_sub(scrolloff).max(visual_line));
+            let allowed = in_view(lowest)..=in_view(highest);
 
             let pos = match char_idx_on_text_row(
                 slice,
@@ -437,16 +440,27 @@ impl Editor {
                     (cursor < top).then_some(top)
                 }
                 Direction::Backward => {
+                    let row = (vertical_offset + height - scrolloff_bottom - 1) as isize;
                     let bottom = char_idx_at_visual_text_offset(
                         slice,
                         anchor,
-                        (vertical_offset + height - scrolloff_bottom - 1) as isize,
+                        row,
                         0,
                         text_fmt,
                         &annotations,
                         Direction::Backward,
                     );
-                    (cursor > bottom).then_some(bottom)
+                    // The cursor is out of view only past the end of that row, not past its start.
+                    let bottom_end = char_idx_at_visual_text_offset(
+                        slice,
+                        anchor,
+                        row,
+                        usize::MAX,
+                        text_fmt,
+                        &annotations,
+                        Direction::Backward,
+                    );
+                    (cursor > bottom_end).then_some(bottom)
                 }
             };
             let selection = head.map(|head| {

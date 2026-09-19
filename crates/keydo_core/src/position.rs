@@ -220,7 +220,8 @@ pub fn visual_offset_from_anchor(
             if let Some(anchor_line) = anchor_line {
                 last_pos.row -= anchor_line;
                 return Ok((last_pos, block_start));
-            } else {
+            } else if found_pos.is_none() {
+                // `pos` comes before the anchor. Keep where it sits, not where the walk is now.
                 found_pos = Some(last_pos);
             }
         }
@@ -244,7 +245,16 @@ pub fn visual_offset_from_anchor(
         }
     }
 
+    // An anchor at the end of the text is never walked past, so its row is the last one.
     let anchor_line = anchor_line.unwrap_or(last_pos.row);
+    if let Some(mut found_pos) = found_pos {
+        return if found_pos.row == anchor_line {
+            found_pos.row = 0;
+            Ok((found_pos, block_start))
+        } else {
+            Err(VisualOffsetError::PosBeforeAnchorRow)
+        };
+    }
     last_pos.row -= anchor_line;
 
     Ok((last_pos, block_start))

@@ -10,6 +10,10 @@ earns a public surface only when a real consumer proves the surface is right. Bu
 seams that have a consumer now; leave the rest internal until one shows up. No speculative
 plumbing.
 
+> Superseded in part: what takes room on screen (inline text, virtual lines) now comes from
+> `LayoutProvider` (`document/layout.rs`), so render and every movement measure the same text.
+> `DecorationProvider` keeps only what paints. See RENDERING.md sections 5 and 5.1.
+
 ---
 
 ## The three extension points (and why we expose two)

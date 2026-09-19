@@ -235,12 +235,8 @@ fn j_and_k_keep_the_drawn_column_across_inline_text() {
 
 #[test]
 fn visual_moves_step_over_virtual_rows_keeping_the_column() {
-    let soft_wrap = EditorConfig {
-        soft_wrap: SoftWrapConfig { enable: true, ..SoftWrapConfig::default() },
-        ..EditorConfig::default()
-    };
     let text = "0123456789\nabcdefghij\n";
-    let mut screen = Screen::new(text, soft_wrap, (40, 10)).laid_out(rows_after(0, 2));
+    let mut screen = Screen::new(text, soft_wrap(), (40, 10)).laid_out(rows_after(0, 2));
     let config = screen.config();
     screen.editor().set_selection(Selection::point(6));
     screen.draw();
@@ -569,4 +565,126 @@ fn a_layout_can_follow_the_cursor() {
 
     assert_eq!(frame.rows[..4], ["line 0", "line 1", "^", "line 2"]);
     assert_eq!(frame.cursor, Some((0, 1)));
+}
+
+#[test]
+fn j_and_k_step_over_a_row_of_inline_text_that_opens_a_line() {
+    let text = "L0 long line\nabcdefgh\nxyzuvwrst\n";
+    let mut screen = Screen::new(text, soft_wrap(), (20, 8)).laid_out(text_before(13, WIDE));
+    let config = screen.config();
+    screen.editor().set_selection(Selection::point(14));
+    let frame = screen.draw();
+    assert_eq!(frame.rows[..4], ["L0 long line", WIDE, "-> abcdefgh", "xyzuvwrst"]);
+    assert_eq!(frame.cursor, Some((4, 2)), "on `b`");
+
+    screen.editor().move_line_down(1, Movement::Move, &config.editor);
+    let down = screen.draw();
+    screen.editor().move_line_up(1, Movement::Move, &config.editor);
+    screen.draw();
+    screen.editor().move_line_up(1, Movement::Move, &config.editor);
+    let up = screen.draw();
+
+    assert_eq!(down.cursor, Some((4, 3)), "straight down, not to the end of the line");
+    assert_eq!(up.cursor, Some((4, 0)), "and up to the same column two lines above");
+}
+
+#[test]
+fn j_onto_a_line_that_opens_with_inline_text_keeps_the_row_within_the_line() {
+    let text = "aaaa bbbb cccc\nxxxx yyyy zzzz\n";
+    let mut screen = Screen::new(text, soft_wrap(), (12, 8)).laid_out(text_before(15, WIDE));
+    let config = screen.config();
+    screen.editor().set_selection(Selection::point(11));
+    let frame = screen.draw();
+    // The 18 columns of inline text fill the 12-wide row and wrap onto the next.
+    assert_eq!(
+        frame.rows[..6],
+        ["aaaa bbbb", "-> cccc", "@@@@@@@@@@@@", "-> @@@@@@", "-> xxxx yyyy", "->  zzzz"]
+    );
+    assert_eq!(frame.cursor, Some((4, 1)), "on the second row of line 0");
+
+    screen.editor().move_line_down(1, Movement::Move, &config.editor);
+    screen.draw();
+
+    // The second row of line 1's own text, not its second row counting the inline text.
+    assert_eq!(screen.cursor_char(), 25);
+}
+
+#[test]
+fn the_cursor_is_drawn_when_it_sits_before_the_view_anchor() {
+    let config = EditorConfig { scrolloff: 0, ..soft_wrap() };
+    let text = "aaaa bbbb cccc dddd eeee ffff\nnext\n";
+    let mut screen = Screen::new(text, config, (12, 3));
+    let config = screen.config();
+    screen.draw();
+    screen.editor().set_selection(Selection::point(20));
+    screen.editor().scroll_view(1, Direction::Forward, Movement::Move, &config.editor);
+    screen.draw();
+
+    // Back onto the first row of the line, which is above the anchor the scroll left mid-line.
+    screen.editor().set_selection(Selection::point(1));
+    let frame = screen.draw();
+
+    assert_eq!(frame.rows[0], "aaaa bbbb");
+    assert_eq!(frame.cursor, Some((1, 0)));
+}
+
+#[test]
+fn the_cursor_is_drawn_when_the_view_is_anchored_at_the_end_of_the_text() {
+    let config = EditorConfig { scrolloff: 0, ..soft_wrap() };
+    let mut screen = Screen::new("xxxxxxxxxxx x xx  xxxxxxxxxx\t", config, (37, 3))
+        .laid_out(text_before(14, "@@@@@@@@"));
+    let config = screen.config();
+    screen.draw();
+
+    // The scroll leaves the anchor at the end of the text; the move puts the cursor above it.
+    screen.editor().scroll_view(1, Direction::Forward, Movement::Move, &config.editor);
+    screen.draw();
+    screen.editor().move_visual_line_up(1, Movement::Move, &config.editor);
+    let frame = screen.draw();
+
+    assert_eq!(screen.cursor_char(), 3);
+    assert_eq!(frame.cursor, Some((3, 0)), "drawn, not lost above the anchor");
+}
+
+#[test]
+fn goto_window_does_not_scroll_when_both_margins_do_not_fit() {
+    let mut screen = Screen::new(&numbered_lines(5), EditorConfig::default(), (8, 3));
+    let config = screen.config();
+    screen.editor().set_selection(Selection::point(35));
+    let before = screen.draw();
+    assert_eq!(before.rows, ["line 4", "", ""], "the last line, then the end of the document");
+
+    screen.editor().goto_window(ViewAlign::Top, Movement::Move, &config.editor);
+    let after = screen.draw();
+
+    assert_eq!(after.rows, before.rows, "the view stays where it is");
+    assert_eq!(screen.cursor_char(), 35, "and so does the cursor");
+}
+
+#[test]
+fn scrolling_up_leaves_a_cursor_that_is_already_in_view_alone() {
+    let config = EditorConfig { scrolloff: 1, ..EditorConfig::default() };
+    let mut screen = Screen::new("abc\ndef\nghi\n", config, (8, 4));
+    let config = screen.config();
+    screen.editor().set_selection(Selection::point(10));
+    screen.draw();
+
+    // The view is already at the top, so this cannot scroll.
+    screen.editor().scroll_view(1, Direction::Backward, Movement::Move, &config.editor);
+    screen.draw();
+
+    assert_eq!(screen.cursor_char(), 10, "still on `i`");
+}
+
+#[test]
+fn aligning_counts_rows_of_inline_text_before_the_first_character() {
+    let mut screen = Screen::new(&numbered_lines(8), soft_wrap(), (11, 8))
+        .laid_out(text_before(0, "@@@@@@@@@@@@"));
+    screen.editor().set_selection(Selection::point(8));
+    screen.draw();
+
+    screen.editor().align_view(ViewAlign::Top);
+    let frame = screen.draw();
+
+    assert_eq!(frame.rows[7], "line 7", "the view stops at the last row, with none left blank");
 }

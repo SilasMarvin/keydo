@@ -23,6 +23,7 @@ pub struct InlineAnnotation {
     pub style: Option<ThemedStyle>,
 }
 
+#[cfg(test)]
 impl InlineAnnotation {
     pub fn new(char_idx: usize, text: impl Into<Tendril>) -> Self {
         Self { char_idx, text: text.into(), style: None }

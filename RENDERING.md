@@ -75,8 +75,8 @@ A docked widget therefore renders **before** the main widget. That matters when 
 reads the editor:
 
 - **Cursor and selection state is current**, having been updated by the action that ran before this
-  frame. The one exception is `Document::render_with_context`, which opens with `clamp_selection()` —
-  so on a frame where the buffer shrank, a docked widget reads the pre-clamp selection.
+  frame. A selection past the end of a shrunken buffer is clamped by `Document::settle`, which runs
+  before the frame, not by render.
 - **Viewport state is one frame stale.** `DocumentState::view_position` and `last_area` are computed
   inside `Document::render_with_context` (section 2), which has not run yet when a docked widget
   renders.
@@ -95,18 +95,25 @@ docked widgets, or by hoisting view-position computation out of render.
 
 **Core flow**
 1. Read buffer + config + theme + syntax loader.
-2. Build a `TextFormat` from config (`TextFormat::from_config`).
-3. Build default `TextAnnotations` (no virtual text unless the caller adds any).
+2. Compute the gutter width, which fixes the text width.
+3. `Document::layout_at` runs the layout providers and lowers them into a `ViewLayout`: the
+   `TextFormat` plus every piece of inline text and every block of virtual lines (section 5).
+   `ViewLayout::annotations` turns it into the `TextAnnotations` the formatter walks.
 4. Compute view state (scrolloff, anchor, offsets) with `updated_view_position`.
-5. Create a `TextRenderer` bound to the ratatui buffer and viewport.
-6. `Document::render_text` iterates formatted graphemes and draws them.
+5. Collect decorations for the visible lines, which the new view position fixes (section 5.1).
+6. Create a `TextRenderer` bound to the ratatui buffer and viewport.
+7. `Document::render_text` iterates formatted graphemes, draws them, and returns the cell it drew
+   the cursor's grapheme in, which render stores as `DocumentState::cursor_cell`. `Editor::cursor`
+   reads that cell, so the terminal cursor is never a second calculation.
 
 Key structs involved:
 - `Document` (editor state + view position)
 - `DocumentFormatter` (stream of `FormattedGrapheme`)
 - `TextRenderer` (draws graphemes into the TUI buffer)
 - `TextAnnotations` (virtual text: overlays, inline annotations, line annotations)
-- `GlobalDecorationRegistry` (plugin-registered decorations anchored to buffer positions)
+- `ViewLayout` (the text format plus everything layout providers put into the text)
+- `GlobalLayoutRegistry` (plugin-registered inline text and virtual lines)
+- `GlobalDecorationRegistry` (plugin-registered painting anchored to buffer positions)
 - `SyntaxHighlighter` (maps highlight events to a current style)
 
 ## 2) Document view position and scrolling
@@ -141,11 +148,12 @@ Key structs:
 
 - `GraphemeSource`
   - `Document { codepoints }`: backing text in the rope (codepoints count).
-  - `VirtualText { highlight }`: inline virtual text not present in the rope.
+  - `VirtualText { style }`: inline virtual text not present in the rope, carrying an optional
+    `ThemedStyle` resolved when it is drawn.
 
 Virtual graphemes are those with `GraphemeSource::VirtualText`. They have:
 - `doc_chars() == 0` so they do not advance document character positions.
-- Optional `Highlight` applied directly by the formatter (since syntax highlight is
+- An optional `ThemedStyle` carried by the formatter (since syntax highlight is
   computed from document text and cannot color non-document text).
 
 ### 3.1 Grapheme processing and EOF behavior
@@ -181,14 +189,15 @@ grapheme. They are created by `InlineAnnotation` and returned by
 Inline annotation graphemes:
 - Have `GraphemeSource::VirtualText`.
 - Do not advance `char_idx`.
-- Can have a highlight value baked in (used later to style them).
+- Can carry a `ThemedStyle`, resolved against the theme when drawn.
 
 ### 3.4 Soft wrap integration
 
 Soft wrapping is implemented inside `DocumentFormatter` using a word buffer.
 The key behaviors are:
 - Wrapping happens on word boundaries (`Grapheme::is_word_boundary`).
-- Wrapping can inject a wrap indicator string, which is itself virtual text.
+- Wrapping can inject a wrap indicator string, which is itself virtual text and takes the plain
+  virtual-text style.
 - Indentation carry-over is limited by `max_indent_retain`.
 - The formatter injects wrap indicator graphemes with `GraphemeSource::VirtualText`.
 
@@ -211,14 +220,54 @@ Key behavior:
   the number of lines reserved. These rows are added to the visual cursor row.
 
 In other words: line annotations affect layout by reserving vertical space,
-but do not produce graphemes themselves. The content of those virtual lines is
-rendered separately by decorations (next section).
+but do not produce graphemes themselves. The content of those rows is drawn by
+`ViewLayout::draw_virtual_lines` (next section), which reads the same blocks the reservation
+counts, so reserving N rows and drawing N rows is one owner's decision rather than two that have
+to agree.
 
-## 5) Decorations: drawing on top of text and filling virtual lines
+## 5) Layout: inline text and virtual lines
 
-Decorations are the primary extension point for drawing additional content anchored to
-text. Plugins register a provider once and it is called synchronously every frame — the
-same pull-registry shape as gutters (section 6).
+Anything that takes room on the screen comes from a layout provider. Plugins register one once and
+it is called synchronously — every frame, and again for every movement that has to know where a
+character sits (`Document::with_layout`), so a provider has to be cheap and to answer the same way
+for the same state.
+
+`crates/keydo_core/src/tui/widget/document/layout.rs`
+
+- Trait: `LayoutProvider`, with `enabled` as a cheap early-out and `layout` doing the work.
+- Registry: `GlobalLayoutRegistry`, held as an `Arc` by every `Document` (handed over through
+  `DocumentBuilder`) and by `RuntimeEnv`. Plugins register with `PluginRegistrar::register_layout`.
+
+A provider reads a `LayoutContext` — rope, primary cursor, marks, resolved language and syntax
+tree, and the per-view and per-buffer `Extensions` bags — and pushes into a `LayoutSink`:
+
+- `inline_text(char_idx, text, style)` — text drawn before a character, pushing the rest of the
+  line along.
+- `virtual_lines(anchor_doc_line, lines)` — rows drawn after a document line.
+
+Important details:
+- **No theme, mode or viewport.** A layout changes only when stored state or the cursor does, so
+  the same layout serves render and every movement. A line that follows the cursor therefore moves
+  under its new line on the next frame, as in Helix.
+- **Positions are buffer coordinates** (doc line / char index), never visual ones. Plugins never
+  see `TextAnnotations` or `LineAnnotation`; outside `document/`, `TextAnnotations` cannot even be
+  built, so nothing can lay text out without the providers.
+- **Providers only add, and they stack.** Blocks anchored at one line follow each other in the
+  order the providers ran, which is the order plugins registered. Inline text at one character is
+  ordered by where it was anchored, then by emission.
+- **Lowering is the host's half.** `ViewLayout::lower` drops what cannot be drawn (positions past
+  the end), moves inline text back to a grapheme boundary, replaces line endings inside it with
+  spaces, and merges blocks that share an anchor. The last line has no line ending, so its block is
+  never reserved by the walk, only drawn after the final row.
+- **Styles are `ThemedStyle`s**, resolved when drawn: a theme scope patched over a fallback, or a
+  function of the theme.
+
+`keydo_git` registers `RemovedLinesLayout` for the removed lines of a diff hunk.
+
+## 5.1) Decorations: painting over what layout produced
+
+Decorations paint; they never move text. Plugins register a provider once and it is called
+synchronously every frame — the same pull-registry shape as gutters (section 6).
 
 `crates/keydo_core/src/tui/widget/document/decoration.rs`
 
@@ -234,28 +283,19 @@ per-buffer `Extensions` bags — and pushes declarative items into a `Decoration
 
 - `line_highlight(doc_line, style, priority)` — a full-width background over one
   document line.
-- `virtual_lines(anchor_doc_line, lines, priority)` — a block of non-document lines
-  drawn after a document line.
 
 Important details:
-- **Positions are buffer coordinates** (doc line / char index), never visual ones.
-  Plugins never see `TextAnnotations` or `LineAnnotation`; that indirection is what lets
-  the layout engine change underneath them.
-- **Providers only add.** None reads another's output. Overlaps resolve by `priority` at
-  lowering, differently per kind: virtual lines are winner-take-all per anchor doc line
-  (a virtual cell holds one glyph), while line highlights *patch* low→high, so a diff
+- **Positions are buffer coordinates** (doc line), never visual ones.
+- **Providers only add.** None reads another's output. Line highlights *patch* low→high, so a diff
   background composes under syntax foreground instead of erasing it.
-- **Lowering is the host's half.** `LoweredDecorations::collect` runs the providers and
-  turns the sink into render primitives, owning the `virt` Vec that both the reservation
-  and the draw read — which is what makes "reserve N rows == draw N rows" a single-owner
-  property rather than two sides that must agree.
-- Lowered decorations are built in `Document::frame_decorations`, called from **both**
-  `render_with_context` and `cursor_position`, so the layout the cursor is measured
-  against is the one that gets drawn.
+- **Decorations are collected after the view position is final** (`Document::frame_decorations`,
+  called from `render_with_context` once `updated_view_position` has run), so the lines a provider
+  is told are visible are the lines being drawn. Collecting them earlier painted the previous
+  viewport's lines on the first frame after a jump.
 
 Indentation guides are not decorations; they are drawn directly in
 `Document::render_text` via `TextRenderer::draw_indent_guides`. The `keydo_git` plugin
-registers a real provider (`DiffDecorationProvider`) for inline diff rendering.
+registers `DiffDecorationProvider` for the added and modified line tints of its inline diff.
 
 ## 6) Gutters: plugin-rendered margins
 
@@ -287,16 +327,16 @@ Key flow:
 - The current style is computed by patching `Theme::highlight` values on top of
   `ui.text` (the base text style).
 
-### 6.2 Virtual text highlight
+### 6.2 Virtual text style
 
 Virtual graphemes (`GraphemeSource::VirtualText`) are not part of the document,
 so they cannot be highlighted by the syntax highlighter.
 
 Instead:
-- Inline annotations carry an optional `Highlight`.
-- Wrap indicators can carry a `Highlight` from `TextFormat`.
-- When a grapheme is virtual, `Document::render_text` applies that highlight directly
-  on top of `ui.text` to create a `GraphemeStyle` for rendering.
+- Inline annotations carry an optional `ThemedStyle`.
+- Wrap indicators carry none and take `ui.text`.
+- When a grapheme is virtual, `Document::render_text` resolves that style against the theme and
+  patches it on top of `ui.text`. A run of graphemes in one style is resolved once.
 
 ### 6.3 Overlay highlights (currently unused)
 
@@ -314,7 +354,7 @@ buffer (`ratatui::buffer::Buffer`).
 
 Key methods:
 - `draw_grapheme`: draws document and virtual graphemes.
-- `draw_decoration_grapheme`: drawing helpers for decorations.
+- `draw_decoration_grapheme`: draws one grapheme of a virtual line at a position in the text.
 - `draw_indent_guides`: overlay indentation guides after a line is rendered.
 
 Whitespace and virtual text behavior:
@@ -326,7 +366,11 @@ Whitespace and virtual text behavior:
 
 Clipping behavior:
 - `TextRenderer` enforces viewport row/col bounds and handles partial clipping
-  when a grapheme begins off-screen but extends into view.
+  when a document grapheme begins off-screen but extends into view.
+- `cell_at` answers where a position in the text is drawn, or `None` when it is out of view. It is
+  how render records the cursor's cell.
+- A grapheme of a virtual line is drawn only when all of it is in view, so a wide glyph never
+  crosses the viewport's right edge into a neighbouring widget.
 
 ## 9) Positioning and visual offsets
 
@@ -338,11 +382,17 @@ Key APIs:
   using the formatter and honoring soft wrap + annotations.
 - `char_idx_at_visual_offset`: convert visual row/col back into a document char index,
   while respecting virtual lines and virtual graphemes.
+- `char_idx_on_text_row`: the same, but `Err(TextRowsAround)` when the row holds no document text,
+  naming the nearest rows above and below that do, from one walk.
+- `char_idx_at_visual_text_offset`: `char_idx_on_text_row` with a direction to settle those rows,
+  which is what a movement over virtual rows uses.
 
 Virtual lines are accounted for explicitly:
 - If a target visual row falls inside a virtual line, `char_idx_at_visual_offset`
   returns the last real char index before that virtual line and a remaining
   `virtual_lines` offset.
+- A line can open with rows of inline text alone. Those rows belong to the walk of the line before
+  them, which is where the nearest text above them is.
 
 ## 9) Grapheme model
 
@@ -364,36 +414,41 @@ positions computed from `DocumentFormatter`.
 
 ## 10) Rendering sequence summary (step-by-step)
 
-1. `Editor::render` -> `Document::render_with_context`, which opens with
-   `clamp_selection()`.
-2. `TextFormat` is prepared; `Document::frame_decorations` runs the decoration providers
-   and lowers them, and the resulting reservation is added to `TextAnnotations` as a line
-   annotation.
+1. `Editor::render` -> `Document::render_with_context`.
+2. The gutter width is computed, then `Document::layout_at` runs the layout providers and lowers
+   them into a `ViewLayout`; its reservation is added to `TextAnnotations` as a line annotation.
 3. View position is updated using `visual_offset_from_anchor` and scrolloff.
-4. A `TextRenderer` is constructed for the viewport.
+4. `Document::frame_decorations` runs the decoration providers for the lines now visible, and a
+   `TextRenderer` is constructed for the viewport.
 5. `Document::render_text` creates:
    - `DocumentFormatter` starting at the previous block checkpoint.
    - `SyntaxHighlighter` for the visible range.
 6. For each `FormattedGrapheme`:
    - Skip rows above the block offset; stop at the end of the viewport.
-   - On a new visual line: render the previous line's gutter, draw its indent guides, and
-     — only once its doc line has actually ended, so soft-wrap continuations don't
-     collide — draw its virtual lines.
+   - On a new visual line: render the previous line's gutter, draw its indent guides, then a
+     gutter row for each virtual row between the two lines, and — only once its doc line has
+     actually ended, so soft-wrap continuations don't collide — draw its virtual lines.
    - On a new doc line: fill the line background from `LoweredDecorations::line_background`
      first, so the glyphs patch their foreground on top.
    - Advance syntax highlight state.
    - Choose styles (syntax style or virtual highlight).
    - Draw the grapheme via `TextRenderer::draw_grapheme`.
-7. After the loop, render the final line's gutter, draw its indent guides, and draw its
-   virtual lines.
+   - Record the cell the cursor's grapheme is drawn in.
+7. After the loop, render the final line's gutter, draw its indent guides, fill in gutter rows for
+   the virtual rows below it, and draw its virtual lines. Only the rows of a block that are in view
+   are drawn.
 
 ## 11) Notes and constraints to keep in mind
 
-- `TextAnnotations` requires layers to be sorted by `char_idx`.
+- `TextAnnotations` requires layers to be sorted by `char_idx`, and can only be built inside
+  `document/` (and in tests).
 - Overlays must be single grapheme and aligned to grapheme boundaries.
 - Inline annotations are inserted before the document grapheme at the same `char_idx`.
-- Virtual text lines are layout-only; their content is drawn by decorations.
+- Virtual text lines are layout-only; their content is drawn by `ViewLayout::draw_virtual_lines`.
 - Overlay highlighting is currently not wired into rendering.
+- The cursor has to stay on screen, on a row with text. A block of virtual lines taller than the
+  view less both scrolloff margins therefore has rows that cannot be brought into view; `TODO.md`
+  14 records it.
 
 ## 12) Where to look next
 
@@ -403,6 +458,7 @@ If you need to modify or extend rendering behavior, the most relevant files are:
 - `crates/keydo_core/src/tui/widget/document/mod.rs`
 - `crates/keydo_core/src/tui/widget/document/formatter.rs`
 - `crates/keydo_core/src/tui/widget/document/text_annotation.rs`
+- `crates/keydo_core/src/tui/widget/document/layout.rs`
 - `crates/keydo_core/src/tui/widget/document/decoration.rs`
 - `crates/keydo_core/src/tui/widget/document/text_renderer.rs`
 - `crates/keydo_core/src/position.rs`

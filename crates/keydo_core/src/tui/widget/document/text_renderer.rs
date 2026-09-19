@@ -325,9 +325,31 @@ impl<'a> TextRenderer<'a> {
 mod tests {
     use ratatui::buffer::Buffer as RBuffer;
     use ratatui::layout::Rect;
+    use ratatui::style::Color;
     use ratatui::style::Style;
 
     use super::*;
+
+    #[test]
+    fn fill_line_background_survives_text_and_fills_trailing_cells() {
+        let cfg = EditorConfig::default();
+        let theme = Theme::default();
+        let area = Rect::new(0, 0, 5, 2);
+        let mut surface = RBuffer::empty(area);
+        let mut renderer = TextRenderer::new(&mut surface, &theme, &cfg, Position::new(0, 0), area);
+
+        renderer.fill_line_background(0, Style::new().bg(Color::Blue));
+        // A syntax glyph carries only fg; the background must show through.
+        renderer.draw_decoration_grapheme(
+            Grapheme::new("x".into(), 0, cfg.indent_width),
+            Style::new().fg(Color::Red),
+            Position::new(0, 0),
+        );
+
+        assert_eq!(surface[(0, 0)].fg, Color::Red, "text fg wins");
+        assert_eq!(surface[(0, 0)].bg, Color::Blue, "bg shows under text");
+        assert_eq!(surface[(4, 0)].bg, Color::Blue, "trailing empty cell filled");
+    }
 
     #[test]
     fn a_decoration_grapheme_that_would_cross_the_viewport_edge_is_not_drawn() {

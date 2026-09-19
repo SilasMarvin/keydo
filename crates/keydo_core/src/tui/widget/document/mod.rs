@@ -63,7 +63,8 @@ pub struct LinePos {
     pub first_visual_line: bool,
     /// The line index of the document line that contains the given visual line
     pub doc_line: usize,
-    /// Vertical offset from the top of the inner view area
+    /// The row it is drawn on, counted from the view anchor's visual line. The top of the view
+    /// is `ViewPosition::vertical_offset` rows below that.
     pub visual_line: usize,
 }
 
@@ -344,7 +345,6 @@ impl Document {
             mode: render_ctx.window().focused_widget().mode,
         };
         self.state.cursor_cell = self.render_text(
-            text_area,
             text_renderer,
             doc,
             &layout,
@@ -367,7 +367,6 @@ impl Document {
     #[allow(clippy::too_many_arguments)]
     fn render_text(
         &self,
-        _area: Rect,
         mut text_renderer: TextRenderer,
         doc: RopeSlice,
         layout: &ViewLayout,
@@ -765,7 +764,10 @@ fn anchor_for_aligned_cursor(
     let (total_rows, _) = softwrapped_dimensions(doc, text_fmt, annotations);
     let max_top_row = total_rows.saturating_sub(height);
     if aligned_top_row > max_top_row {
-        char_idx_at_visual_offset(doc, 0, max_top_row as isize, 0, text_fmt, annotations)
+        // Rows counted from char 0 start at its own row, which inline text before it pushes down.
+        let first_text_row = visual_offset_from_block(doc, 0, 0, text_fmt, annotations).0.row;
+        let row = max_top_row as isize - first_text_row as isize;
+        char_idx_at_visual_offset(doc, 0, row, 0, text_fmt, annotations)
     } else {
         (aligned_anchor, aligned_voff)
     }
@@ -890,6 +892,7 @@ mod test {
 
     use super::*;
     use crate::buffer::core::Buffer;
+    use crate::tui::widget::document::text_annotation::InlineAnnotation;
 
     /// Anchor + vertical offset for a height-10 viewport, scrolloff 2,
     /// no soft wrap.
@@ -923,6 +926,34 @@ mod test {
         // Near the end the anchor clamps so the view never scrolls past the
         // last line: max top row = 31 rows - 10 = 21.
         assert_eq!(aligned(&doc, 29, ViewAlign::Top), (line(21), 0));
+    }
+
+    #[test]
+    fn aligning_clamps_below_rows_of_inline_text_before_the_first_character() {
+        // 12 columns of inline text before char 0, in an 11-wide view: line 0's own row is row 1,
+        // so the document is one row taller than its lines.
+        let doc: Rope = (0..30).map(|i| format!("line {i}\n")).collect::<String>().into();
+        let slice = doc.slice(..);
+        let inline = [InlineAnnotation { char_idx: 0, text: "@".repeat(12).into(), style: None }];
+        let mut annotations = TextAnnotations::default();
+        annotations.add_inline_annotations(&inline);
+        let format = TextFormat { soft_wrap: true, viewport_width: 11, ..TextFormat::default() };
+
+        let (anchor, offset) = anchor_for_aligned_cursor(
+            slice,
+            slice.line_to_char(29),
+            10,
+            ViewAlign::Top,
+            2,
+            &format,
+            &annotations,
+        );
+
+        // 32 rows in all, so the last view starts on row 22, one below line 21's own row.
+        let top_row =
+            visual_offset_from_block(slice, 0, anchor, &format, &annotations).0.row + offset;
+        assert_eq!(top_row, 22);
+        assert_eq!(anchor, slice.line_to_char(21));
     }
 
     #[test]

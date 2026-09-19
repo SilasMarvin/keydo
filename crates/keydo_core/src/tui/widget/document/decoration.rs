@@ -160,15 +160,9 @@ impl LoweredDecorations {
 
 #[cfg(test)]
 mod tests {
-    use ratatui::buffer::Buffer as RBuffer;
-    use ratatui::layout::Rect;
     use ratatui::style::Color;
 
     use super::*;
-    use crate::config::EditorConfig;
-    use crate::graphemes::Grapheme;
-    use crate::position::Position;
-    use crate::tui::widget::document::text_renderer::TextRenderer;
 
     #[test]
     fn line_highlight_patches_low_to_high_priority() {
@@ -183,26 +177,5 @@ mod tests {
         assert_eq!(bg.bg, Some(Color::Green), "higher priority bg wins");
         assert_eq!(bg.fg, Some(Color::Red), "lower priority fg preserved — patch, not replace");
         assert!(lowered.line_background(1).is_none(), "unhighlighted line has no bg");
-    }
-
-    #[test]
-    fn fill_line_background_survives_text_and_fills_trailing_cells() {
-        let cfg = EditorConfig::default();
-        let theme = Theme::default();
-        let area = Rect::new(0, 0, 5, 2);
-        let mut surface = RBuffer::empty(area);
-        let mut renderer = TextRenderer::new(&mut surface, &theme, &cfg, Position::new(0, 0), area);
-
-        renderer.fill_line_background(0, Style::new().bg(Color::Blue));
-        // A syntax glyph carries only fg; the background must show through.
-        renderer.draw_decoration_grapheme(
-            Grapheme::new("x".into(), 0, cfg.indent_width),
-            Style::new().fg(Color::Red),
-            Position::new(0, 0),
-        );
-
-        assert_eq!(surface[(0, 0)].fg, Color::Red, "text fg wins");
-        assert_eq!(surface[(0, 0)].bg, Color::Blue, "bg shows under text");
-        assert_eq!(surface[(4, 0)].bg, Color::Blue, "trailing empty cell filled");
     }
 }
