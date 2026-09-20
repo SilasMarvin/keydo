@@ -464,12 +464,14 @@ mod layout_tests {
     }
 
     #[test]
-    fn a_squiggle_of_worse_severity_is_drawn_over_a_lesser_one() {
+    fn squiggles_stack_in_the_order_the_protocol_numbers_the_severities() {
         let rope = Rope::from_str("let x = 1;\n");
         let mut marks = MarkStore::default();
         let tree = marks.get_mut::<Diagnostics>();
         tree.insert(Range { start: 0, end: 9 }, diagnostic(Severity::Error, "the error"));
-        tree.insert(Range { start: 4, end: 7 }, diagnostic(Severity::Hint, "the hint"));
+        tree.insert(Range { start: 1, end: 8 }, diagnostic(Severity::Warning, "the warning"));
+        tree.insert(Range { start: 2, end: 7 }, diagnostic(Severity::Information, "the info"));
+        tree.insert(Range { start: 3, end: 6 }, diagnostic(Severity::Hint, "the hint"));
         let mut sink = DecorationSink::default();
         let theme = keydo_core::theme::Theme::default();
         let config = keydo_core::config::EditorConfig::default();
@@ -493,16 +495,16 @@ mod layout_tests {
 
         DiagnosticDecorationProvider.decorate(&cx, &mut sink);
 
-        let error = sink
-            .range_highlights
-            .iter()
-            .find(|highlight| highlight.range == (0..9))
-            .expect("the error is drawn");
-        let hint = sink
-            .range_highlights
-            .iter()
-            .find(|highlight| highlight.range == (4..7))
-            .expect("the hint is drawn");
-        assert!(error.priority > hint.priority, "the error sits on top of the hint inside it");
+        let priority_of = |range: std::ops::Range<usize>| {
+            sink.range_highlights
+                .iter()
+                .find(|highlight| highlight.range == range)
+                .unwrap_or_else(|| panic!("{range:?} is drawn"))
+                .priority
+        };
+        // Severity 1 is the worst on the wire, so the lower number draws on top.
+        assert!(priority_of(0..9) > priority_of(1..8), "an error sits over a warning");
+        assert!(priority_of(1..8) > priority_of(2..7), "a warning sits over information");
+        assert!(priority_of(2..7) > priority_of(3..6), "information sits over a hint");
     }
 }
