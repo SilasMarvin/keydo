@@ -8,8 +8,7 @@ pub trait KeydoEvent: Send + Sync + 'static {
     type Payload: Send + Sync + 'static;
 
     /// The window this is delivered to, or `None` for every window.
-    fn addressed_to(payload: &Self::Payload) -> Option<WindowId> {
-        let _ = payload;
+    fn addressed_to(_payload: &Self::Payload) -> Option<WindowId> {
         None
     }
 }

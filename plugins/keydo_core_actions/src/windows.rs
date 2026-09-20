@@ -34,7 +34,7 @@ fn close_window(
     params: &ParsedActionParams<CloseWindowArgs>,
     ctx: &mut dyn keydo_core::context::ExecutionContext,
 ) -> PluginActionResult {
-    let Some(window_id) = params.params.window_id.or_else(|| ctx.window_id()) else {
+    let Some(window_id) = params.params.window_id.or_else(|| ctx.current_window_id()) else {
         return Ok(PluginActionOutcome::Done);
     };
     ctx.dispatch()

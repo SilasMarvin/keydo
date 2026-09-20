@@ -63,7 +63,7 @@ impl DecorationProvider for DiagnosticDecorationProvider {
                 Self::style(cx, diagnostic.severity),
                 // Worse severities sit on top, so an error's squiggle survives a hint drawn
                 // inside it. Equal severities fall back to emission order.
-                DIAGNOSTIC_PRIORITY - diagnostic.severity as i32,
+                DIAGNOSTIC_PRIORITY - i32::from(u8::from(diagnostic.severity)),
             );
         }
     }
@@ -105,7 +105,9 @@ impl LayoutProvider for DiagnosticLineLayout {
             if !(span.start..=span.end).contains(&cursor) {
                 continue;
             }
-            let rank = (diagnostic.severity, span.end - span.start, diagnostic.label());
+            // `displayed_span` clamps only the end, so a stale mark can come back inverted.
+            let rank =
+                (diagnostic.severity, span.end.saturating_sub(span.start), diagnostic.label());
             if at_cursor.as_ref().is_none_or(|(worst, _)| rank < *worst) {
                 at_cursor = Some((rank, diagnostic));
             }
@@ -133,7 +135,8 @@ fn wrapped(message: &str, width: usize) -> Vec<String> {
     let mut rows = Vec::new();
     let mut row = String::new();
     for word in message.split_whitespace() {
-        let room = width - row.chars().count();
+        // Server-controlled text, laid out every frame; the trim below is not leant on.
+        let room = width.saturating_sub(row.chars().count());
         if row.is_empty() {
             row.push_str(word);
         } else if word.chars().count() < room {

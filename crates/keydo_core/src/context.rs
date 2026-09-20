@@ -48,14 +48,14 @@ pub trait ExecutionContext {
     fn layouts(&self) -> &Arc<GlobalLayoutRegistry>;
 
     /// The window this handler ran for, or `None` when it ran for no one window.
-    fn window_id(&self) -> Option<WindowId>;
+    fn current_window_id(&self) -> Option<WindowId>;
 
     /// Reads and writes any window the runtime is holding. `None` once it has closed.
     fn window(&mut self, window_id: WindowId) -> Option<WindowContext<'_>>;
 
     /// The window this handler ran for, or `None` when it ran for none or has since closed.
     fn current_window(&mut self) -> Option<WindowContext<'_>> {
-        let window_id = self.window_id()?;
+        let window_id = self.current_window_id()?;
         self.window(window_id)
     }
 
@@ -95,7 +95,7 @@ pub struct ExecutionContextInner<'a> {
 
 impl<'a> ExecutionContextInner<'a> {
     /// A context for a handler that ran for no one window.
-    pub fn windowless(
+    pub fn new_windowless(
         env: &'a RuntimeEnv,
         dispatch: &'a DispatchBus,
         workspace_snapshot: &'a WorkspaceSnapshot<'a>,
@@ -104,6 +104,8 @@ impl<'a> ExecutionContextInner<'a> {
         Self { env, dispatch, workspace_snapshot, window: None, lookup, pending: Vec::new() }
     }
 
+    /// Consumes the context and hands back its queued ops, releasing the `&Window` borrow so
+    /// the caller can re-borrow `&mut Window` to apply them.
     pub fn into_ops(self) -> Vec<(WindowId, WindowOp)> {
         self.pending
     }
@@ -189,7 +191,7 @@ impl<'a> ExecutionContextFactory<'a> {
 }
 
 impl ExecutionContext for ExecutionContextInner<'_> {
-    fn window_id(&self) -> Option<WindowId> {
+    fn current_window_id(&self) -> Option<WindowId> {
         self.window.map(|window| window.id)
     }
 

@@ -272,7 +272,7 @@ impl LspPlugin {
             return Ok(PluginActionOutcome::Done);
         };
         let uri = tracked.uri.clone();
-        if !tracked.servers.iter().any(|attached| self.offers(attached, Feature::Rename)) {
+        if !tracked.servers.iter().any(|attached| self.server_offers(attached, Feature::Rename)) {
             return Err(crate::nobody_offers(Feature::Rename));
         }
 
@@ -305,15 +305,18 @@ impl LspPlugin {
         let Some(tracked) = self.tracked.get(&request.buffer_id) else {
             return Ok(());
         };
-        let Some(attached) =
-            tracked.servers.iter().find(|attached| self.offers(attached, Feature::Rename)).cloned()
+        let Some(attached) = tracked
+            .servers
+            .iter()
+            .find(|attached| self.server_offers(attached, Feature::Rename))
+            .cloned()
         else {
             return Ok(());
         };
         let dispatch = ctx.dispatch().clone();
         let params = json!({
             "textDocument": { "uri": request.uri },
-            "position": { "line": request.position.line, "character": request.position.character },
+            "position": request.position,
             "newName": request.new_name,
         });
         let server_name = attached.name.clone();
@@ -321,7 +324,7 @@ impl LspPlugin {
         self.servers.request(
             &attached,
             id,
-            "textDocument/rename",
+            Feature::Rename.method(),
             params,
             Box::new(move |answer| match answer {
                 Ok(result) => match workspace::WorkspaceEdit::from_wire(&result) {

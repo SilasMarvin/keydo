@@ -67,6 +67,7 @@ pub struct LayoutContext<'a> {
 }
 
 /// One virtual (non-document) display line.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VirtualLine {
     pub spans: Vec<(Tendril, ThemedStyle)>,
     pub align: RowAlign,

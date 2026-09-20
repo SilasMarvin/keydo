@@ -26,6 +26,7 @@ use serde_json::Value;
 use crate::LspPlugin;
 use crate::servers::RequestFailed;
 use crate::servers::status::ServerKey;
+use crate::wire::document_version;
 use crate::wire::position;
 use crate::wire::position::Range;
 
@@ -261,8 +262,7 @@ impl KeydoEvent for DiagnosticsStale {
 }
 
 pub struct StaleDiagnostics {
-    pub server: String,
-    pub root: PathBuf,
+    pub server: ServerKey,
 }
 
 /// A server answered a `textDocument/diagnostic` request.
@@ -276,8 +276,8 @@ pub struct ReportedDiagnostics {
     pub reporter: Reporter,
     pub path: PathBuf,
     pub buffer_id: BufferId,
-    /// The mutation epoch that buffer was at when the question went out.
-    pub asked_at: i64,
+    /// The buffer's mutation epoch when the request went out.
+    pub asked_at_epoch: i64,
     pub report: Report,
 }
 
@@ -312,7 +312,7 @@ impl Report {
 }
 
 /// What the client holds about diagnostics between a server and a buffer.
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct Tracker {
     /// The last thing each stream said about a file.
     published: HashMap<PathBuf, HashMap<Reporter, Vec<WireDiagnostic>>>,
@@ -470,7 +470,7 @@ impl LspPlugin {
         let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
             return;
         };
-        let asked_at = buffer_arc.read().history.mutation_epoch() as i64;
+        let asked_at_epoch = document_version(buffer_arc.read().history.mutation_epoch());
         let dispatch = ctx.dispatch().clone();
         for attached in servers {
             let Some(caps) = self.capabilities.get(&attached).filter(|caps| caps.pull_diagnostics)
@@ -512,7 +512,7 @@ impl LspPlugin {
                         reporter,
                         path,
                         buffer_id,
-                        asked_at,
+                        asked_at_epoch,
                         report,
                     });
                 }),
@@ -526,35 +526,16 @@ impl LspPlugin {
         reported: &ReportedDiagnostics,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
-        if self.buffers_for_path(&reported.path).is_empty() {
-            // The buffer closed while the server worked.
-            return Ok(());
-        }
-        {
-            // A report with no id of its own supersedes the stored one.
-            self.diagnostics.compared_against(
-                &reported.reporter.server,
-                &reported.path,
-                reported.report.result_id(),
-            );
-        }
-
-        let Report::Full { diagnostics, .. } = &reported.report else {
-            // "Unchanged": what is on screen is still right.
-            return Ok(());
-        };
-        self.diagnostics.record(&reported.path, &reported.reporter, diagnostics);
         let Some(buffer_arc) = ctx.buffers().get(reported.buffer_id) else {
+            // The buffer that asked is gone, so nothing will draw this report.
+            self.fold_report(reported, None);
             return Ok(());
         };
-        if is_stale(&buffer_arc.read(), Some(reported.asked_at)) {
-            tracing::debug!(
-                server = %reported.reporter.server.name,
-                "dropping diagnostics asked for at version {}; the buffer has moved on",
-                reported.asked_at
-            );
+        // The read is let go of at the end of this statement, before the write below.
+        let to_draw = self.fold_report(reported, Some(&buffer_arc.read()));
+        let Some(diagnostics) = to_draw else {
             return Ok(());
-        }
+        };
         let resolved = apply(&mut buffer_arc.write(), &reported.reporter, diagnostics);
         tracing::debug!(
             server = %reported.reporter.server.name,
@@ -565,13 +546,53 @@ impl LspPlugin {
         Ok(())
     }
 
+    /// Stores what a report changes and answers with the diagnostics to draw, if any.
+    ///
+    /// A report the buffer has moved past is never drawn, so it is not compared against either:
+    /// its `resultId` would let the server answer `Unchanged` over older marks. The diagnostics
+    /// are recorded whether or not they are drawn, as the server's latest word about the file.
+    fn fold_report<'a>(
+        &mut self,
+        reported: &'a ReportedDiagnostics,
+        buffer: Option<&Buffer>,
+    ) -> Option<&'a [WireDiagnostic]> {
+        if self.buffers_for_path(&reported.path).is_empty() {
+            // The file closed while the server worked.
+            return None;
+        }
+        let drawable =
+            buffer.is_some_and(|buffer| !is_stale(buffer, Some(reported.asked_at_epoch)));
+        if drawable {
+            // A report with no id of its own supersedes the stored one.
+            self.diagnostics.compared_against(
+                &reported.reporter.server,
+                &reported.path,
+                reported.report.result_id(),
+            );
+        } else {
+            tracing::debug!(
+                server = %reported.reporter.server.name,
+                "not comparing against diagnostics asked for at version {}; \
+                 the buffer has moved on",
+                reported.asked_at_epoch
+            );
+        }
+
+        let Report::Full { diagnostics, .. } = &reported.report else {
+            // "Unchanged": what is on screen is still right.
+            return None;
+        };
+        self.diagnostics.record(&reported.path, &reported.reporter, diagnostics);
+        drawable.then_some(diagnostics.as_slice())
+    }
+
     /// Re-asks a server that said its answers may have gone stale.
     pub(crate) fn on_diagnostics_stale(
         &mut self,
         stale: &StaleDiagnostics,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
-        let attached = ServerKey { name: stale.server.clone(), root: stale.root.clone() };
+        let attached = stale.server.clone();
         // What the server compared against is gone, so ask for everything afresh.
         self.diagnostics.forget_comparisons(&attached);
         self.ask_again(&attached, ctx);
@@ -596,7 +617,7 @@ pub fn is_stale(buffer: &Buffer, published: Option<i64>) -> bool {
     let Some(published) = published else {
         return false;
     };
-    published < buffer.history.mutation_epoch() as i64
+    published < document_version(buffer.history.mutation_epoch())
 }
 
 /// Resolves `diagnostics` against the buffer's current text and replaces `reporter`'s marks
@@ -817,7 +838,7 @@ mod apply_tests {
     #[test]
     fn diagnostics_for_a_version_the_buffer_has_passed_are_dropped() {
         let buffer = buffer("one\n");
-        let epoch = buffer.history.mutation_epoch() as i64;
+        let epoch = document_version(buffer.history.mutation_epoch());
 
         assert!(is_stale(&buffer, Some(epoch - 1)), "older than the buffer");
         assert!(!is_stale(&buffer, Some(epoch)), "exactly what the buffer has");
@@ -1012,6 +1033,175 @@ mod report_tests {
     fn something_that_is_not_a_report_is_not_read_as_one() {
         assert_eq!(Report::from_wire(&Value::Null), None);
         assert_eq!(Report::from_wire(&json!({ "kind": "unchanged" })), None);
+    }
+}
+
+#[cfg(test)]
+mod report_folding_tests {
+    use keydo_core::buffer::core::Buffer;
+    use ropey::Rope;
+
+    use super::*;
+    use crate::tests::key;
+    use crate::tests::track;
+    use crate::wire::position::Position;
+
+    const PATH: &str = "/work/a.rs";
+    const BUFFER: BufferId = 1;
+
+    fn buffer(text: &str) -> Buffer {
+        Buffer::builder().from_rope("test", Rope::from_str(text)).build().expect("buffer")
+    }
+
+    fn wire(message: &str) -> WireDiagnostic {
+        WireDiagnostic {
+            range: Range {
+                start: Position { line: 0, character: 0 },
+                end: Position { line: 0, character: 3 },
+            },
+            severity: Some(Severity::Error),
+            message: message.to_string(),
+            source: None,
+            code: None,
+        }
+    }
+
+    /// A plugin holding `/work/a.rs` in one buffer, having already been told `r1` is what
+    /// rust-analyzer's next answer about that file is compared against.
+    fn plugin() -> LspPlugin {
+        let mut plugin = LspPlugin::default();
+        track(&mut plugin, BUFFER, PATH, vec![key("rust-analyzer")]);
+        plugin.diagnostics.compared_against(&key("rust-analyzer"), Path::new(PATH), Some("r1"));
+        plugin.diagnostics.record(
+            Path::new(PATH),
+            &Reporter::pulled_from(key("rust-analyzer"), None),
+            &[wire("what r1 said")],
+        );
+        plugin
+    }
+
+    fn reported(asked_at: i64, report: Report) -> ReportedDiagnostics {
+        ReportedDiagnostics {
+            reporter: Reporter::pulled_from(key("rust-analyzer"), None),
+            path: PathBuf::from(PATH),
+            buffer_id: BUFFER,
+            asked_at_epoch: asked_at,
+            report,
+        }
+    }
+
+    fn full(result_id: &str, message: &str) -> Report {
+        Report::Full { result_id: Some(result_id.into()), diagnostics: vec![wire(message)] }
+    }
+
+    /// What this server's next answer about the file will be compared against.
+    fn compared_against(plugin: &LspPlugin) -> Option<String> {
+        plugin
+            .diagnostics
+            .result_id(&key("rust-analyzer"), Path::new(PATH))
+            .map(ToString::to_string)
+    }
+
+    /// The messages a buffer opening this path later would be decorated with.
+    fn replayed(plugin: &LspPlugin) -> Vec<String> {
+        let mut messages: Vec<String> = plugin
+            .diagnostics
+            .stored(Path::new(PATH))
+            .flat_map(|(_, held)| held.iter().map(|diagnostic| diagnostic.message.clone()))
+            .collect();
+        messages.sort();
+        messages
+    }
+
+    fn drawn(diagnostics: Option<&[WireDiagnostic]>) -> Vec<&str> {
+        diagnostics
+            .unwrap_or_default()
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_stale_report_leaves_the_stored_result_id_as_it_was() {
+        let mut plugin = plugin();
+        let buffer = buffer("one\n");
+        let asked_at = document_version(buffer.history.mutation_epoch()) - 1;
+
+        plugin.fold_report(&reported(asked_at, full("r2", "stale")), Some(&buffer));
+
+        assert_eq!(
+            compared_against(&plugin).as_deref(),
+            Some("r1"),
+            "r2 was never drawn, so the server must not be allowed to answer `Unchanged` about it"
+        );
+    }
+
+    #[test]
+    fn an_unchanged_report_the_buffer_has_moved_past_is_not_compared_against_either() {
+        let mut plugin = plugin();
+        let buffer = buffer("one\n");
+        let asked_at = document_version(buffer.history.mutation_epoch()) - 1;
+        let report = Report::Unchanged { result_id: "r2".into() };
+
+        assert_eq!(plugin.fold_report(&reported(asked_at, report), Some(&buffer)), None);
+
+        assert_eq!(compared_against(&plugin).as_deref(), Some("r1"));
+    }
+
+    #[test]
+    fn a_report_for_a_buffer_that_has_gone_leaves_the_stored_result_id_as_it_was() {
+        let mut plugin = plugin();
+
+        // Another buffer still holds the path, so the report is not dropped outright.
+        track(&mut plugin, 2, PATH, vec![key("rust-analyzer")]);
+        assert_eq!(
+            drawn(plugin.fold_report(&reported(0, full("r2", "orphaned")), None)),
+            [] as [&str; 0]
+        );
+
+        assert_eq!(compared_against(&plugin).as_deref(), Some("r1"), "nothing drew r2");
+    }
+
+    #[test]
+    fn a_stale_report_is_not_drawn_on_the_buffer_that_asked() {
+        let mut plugin = plugin();
+        let buffer = buffer("one\n");
+        let asked_at = document_version(buffer.history.mutation_epoch()) - 1;
+
+        let report = reported(asked_at, full("r2", "stale"));
+        let to_draw = plugin.fold_report(&report, Some(&buffer));
+
+        assert_eq!(to_draw, None, "the buffer has text this report never saw");
+    }
+
+    #[test]
+    fn a_stale_report_is_still_the_servers_latest_word_about_the_file() {
+        let mut plugin = plugin();
+        let buffer = buffer("one\n");
+        let asked_at = document_version(buffer.history.mutation_epoch()) - 1;
+
+        plugin.fold_report(&reported(asked_at, full("r2", "stale")), Some(&buffer));
+
+        assert_eq!(
+            replayed(&plugin),
+            ["stale"],
+            "nearer the truth than what it replaces, and another buffer on this path may be at \
+             the older text"
+        );
+    }
+
+    #[test]
+    fn a_fresh_report_is_drawn_and_recorded_both_ways() {
+        let mut plugin = plugin();
+        let buffer = buffer("one\n");
+        let asked_at = document_version(buffer.history.mutation_epoch());
+
+        let report = reported(asked_at, full("r2", "fresh"));
+        let to_draw = plugin.fold_report(&report, Some(&buffer));
+
+        assert_eq!(drawn(to_draw), ["fresh"]);
+        assert_eq!(compared_against(&plugin).as_deref(), Some("r2"));
+        assert_eq!(replayed(&plugin), ["fresh"]);
     }
 }
 

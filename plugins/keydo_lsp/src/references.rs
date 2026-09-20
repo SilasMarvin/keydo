@@ -264,7 +264,7 @@ impl LspPlugin {
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
     ) -> PluginActionResult {
-        let Some(window_id) = ctx.window_id() else { return Ok(PluginActionOutcome::Done) };
+        let Some(window_id) = ctx.current_window_id() else { return Ok(PluginActionOutcome::Done) };
         let Some(buffer_id) = ctx.current_window().and_then(|window| window.active_buffer_id())
         else {
             return Ok(PluginActionOutcome::Done);
@@ -282,7 +282,7 @@ impl LspPlugin {
             "context": { "includeDeclaration": true },
         });
         let dispatch = ctx.dispatch().clone();
-        self.ask(ctx, buffer_id, Feature::References, "textDocument/references", params, |_| {
+        self.ask(&dispatch, window_id, buffer_id, Feature::References, params, |_| {
             let dispatch = dispatch.clone();
             Box::new(move |result| {
                 let targets = goto::all_targets(&result);

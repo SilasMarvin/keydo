@@ -17,7 +17,7 @@ impl KeydoEvent for Settled {
 }
 
 /// Times [`Settled`], once per burst of editing.
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct Settling {
     generation: u64,
     waiting: Option<JoinHandle<()>>,

@@ -17,12 +17,12 @@ use crate::diagnostic::DiagnosticsStale;
 use crate::diagnostic::PublishDiagnosticsParams;
 use crate::diagnostic::PublishedDiagnostics;
 use crate::diagnostic::StaleDiagnostics;
+use crate::servers::CapabilitiesLearned;
 use crate::servers::LearnedCapabilities;
 use crate::servers::Notice;
 use crate::servers::OnAnswer;
 use crate::servers::Outbound;
 use crate::servers::RequestFailed;
-use crate::servers::ServerCapabilities;
 use crate::servers::status::Activity;
 use crate::servers::status::ServerKey;
 use crate::servers::status::ServerStatusChanged;
@@ -354,7 +354,7 @@ impl Session {
                 match result {
                     Ok(result) => {
                         self.capabilities = Capabilities::from_initialize(&result);
-                        self.dispatch.dispatch_event::<ServerCapabilities>(LearnedCapabilities {
+                        self.dispatch.dispatch_event::<CapabilitiesLearned>(LearnedCapabilities {
                             server: self.key.clone(),
                             capabilities: self.capabilities.clone(),
                         });
@@ -387,8 +387,7 @@ impl Session {
                 // "Ask me again": what the server has may have changed unseen.
                 let _ = self.outgoing.send(Message::ok(id, Value::Null));
                 self.dispatch.dispatch_event::<DiagnosticsStale>(StaleDiagnostics {
-                    server: self.key.name.clone(),
-                    root: self.key.root.clone(),
+                    server: self.key.clone(),
                 });
             }
             Message::Request { id, method, .. } if method == "window/workDoneProgress/create" => {

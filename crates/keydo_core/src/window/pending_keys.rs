@@ -37,6 +37,7 @@ use crate::mode::ModeId;
 /// A copy of the pending-key state at the moment it was taken.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PendingKeysSnapshot {
+    /// The chord sequence that resolved; for a fired keybind, the keys that matched it.
     pub keys: Vec<KeyChord>,
     /// The count prefix typed before the sequence (`3w`).
     pub count: Option<NonZeroUsize>,
@@ -62,6 +63,7 @@ impl std::fmt::Display for PendingKeysSnapshot {
 }
 
 /// What the runner should do with a resolved key, in order.
+#[derive(Debug)]
 pub enum KeyOutcome {
     /// The key is not part of any binding: dispatch the original terminal
     /// event so widgets see exactly what was typed.

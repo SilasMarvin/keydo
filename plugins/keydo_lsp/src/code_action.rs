@@ -355,7 +355,7 @@ impl LspPlugin {
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
     ) -> PluginActionResult {
-        let Some(window_id) = ctx.window_id() else { return Ok(PluginActionOutcome::Done) };
+        let Some(window_id) = ctx.current_window_id() else { return Ok(PluginActionOutcome::Done) };
         let Some(buffer_id) = ctx.current_window().and_then(|window| window.active_buffer_id())
         else {
             return Ok(PluginActionOutcome::Done);
@@ -379,32 +379,25 @@ impl LspPlugin {
             "context": { "diagnostics": self.diagnostics.over(&path, at.range) },
         });
         let dispatch = ctx.dispatch().clone();
-        self.ask(
-            ctx,
-            buffer_id,
-            Feature::CodeAction,
-            "textDocument/codeAction",
-            params,
-            |attached| {
-                let dispatch = dispatch.clone();
-                let offered_by = attached.clone();
-                Box::new(move |result| {
-                    let offered = offered_from(&result);
-                    if offered.is_empty() {
-                        dispatch.dispatch_event::<UserNotification>(Notification::error(
-                            "No code actions here",
-                        ));
-                    } else {
-                        dispatch.dispatch_event::<CodeActionsResolved>(ResolvedCodeActions {
-                            window_id,
-                            attached: offered_by,
-                            origin,
-                            offered,
-                        });
-                    }
-                })
-            },
-        )
+        self.ask(&dispatch, window_id, buffer_id, Feature::CodeAction, params, |attached| {
+            let dispatch = dispatch.clone();
+            let offered_by = attached.clone();
+            Box::new(move |result| {
+                let offered = offered_from(&result);
+                if offered.is_empty() {
+                    dispatch.dispatch_event::<UserNotification>(Notification::error(
+                        "No code actions here",
+                    ));
+                } else {
+                    dispatch.dispatch_event::<CodeActionsResolved>(ResolvedCodeActions {
+                        window_id,
+                        attached: offered_by,
+                        origin,
+                        offered,
+                    });
+                }
+            })
+        })
     }
 
     /// Parks the offers and asks the window that wanted them to open the picker.

@@ -1,5 +1,7 @@
 //! Categorizing a `char`, and finding the run of them that makes a word.
 
+use std::ops::Range;
+
 use ropey::RopeSlice;
 
 use crate::line_ending::LineEnding;
@@ -7,7 +9,7 @@ use crate::line_ending::LineEnding;
 /// The word `char_idx` is inside, or an empty range when it is not inside one.
 ///
 /// A word is a run of [`char_is_word`], which never spans lines.
-pub fn word_at(text: RopeSlice, char_idx: usize) -> std::ops::Range<usize> {
+pub fn word_at(text: RopeSlice, char_idx: usize) -> Range<usize> {
     let len = text.len_chars();
     if len == 0 {
         return 0..0;

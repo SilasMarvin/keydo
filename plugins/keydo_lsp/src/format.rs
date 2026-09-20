@@ -61,7 +61,7 @@ impl LspPlugin {
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
     ) -> PluginActionResult {
-        let Some(window_id) = ctx.window_id() else { return Ok(PluginActionOutcome::Done) };
+        let Some(window_id) = ctx.current_window_id() else { return Ok(PluginActionOutcome::Done) };
         let Some(buffer_id) = ctx.current_window().and_then(|window| window.active_buffer_id())
         else {
             return Ok(PluginActionOutcome::Done);
@@ -83,7 +83,7 @@ impl LspPlugin {
         let Some(attached) = tracked
             .servers
             .iter()
-            .find(|attached| self.offers(attached, Feature::Formatting))
+            .find(|attached| self.server_offers(attached, Feature::Formatting))
             .cloned()
         else {
             return Err(crate::nobody_offers(Feature::Formatting));
@@ -97,7 +97,7 @@ impl LspPlugin {
         self.servers.request(
             &attached,
             id,
-            "textDocument/formatting",
+            Feature::Formatting.method(),
             params,
             Box::new(move |answer| match answer {
                 Ok(result) => {

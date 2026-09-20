@@ -7,6 +7,7 @@ use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Position {
+    /// 0-based.
     pub line: usize,
     /// Offset within the line in UTF-16 code units.
     pub character: usize,
@@ -19,7 +20,7 @@ pub struct Range {
 }
 
 /// A file and a place in it.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
 pub struct Location {
     pub uri: String,
     /// Absent on a `WorkspaceSymbol` the server wants resolved before it will say where it is.
@@ -86,10 +87,10 @@ pub fn range_to_chars(text: RopeSlice, range: Range) -> Option<std::ops::Range<u
 
 /// One replacement, in the server's coordinates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct TextEdit {
-    pub(crate) range: Range,
+pub struct TextEdit {
+    pub range: Range,
     #[serde(rename = "newText")]
-    pub(crate) new_text: String,
+    pub new_text: String,
 }
 
 #[cfg(test)]

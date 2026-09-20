@@ -51,10 +51,10 @@ pub struct ServerKey {
 }
 
 /// Which session an entry belongs to; two sessions can overlap under one key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SessionId(pub u64);
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct ServerStates {
     servers: RwLock<HashMap<ServerKey, (SessionId, State)>>,
 }
@@ -65,7 +65,7 @@ impl ServerStates {
         let mut servers = self.servers.write().expect("not poisoned");
         // A session that has been replaced must not report over the one that replaced it:
         // `remove` is already guarded this way, and a late report here would outlive it.
-        if servers.get(&key).is_some_and(|(held, _)| held.0 > session.0) {
+        if servers.get(&key).is_some_and(|(held, _)| *held > session) {
             return;
         }
         servers.insert(key, (session, state));

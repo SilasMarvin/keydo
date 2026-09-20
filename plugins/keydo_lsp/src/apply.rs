@@ -37,6 +37,7 @@ use serde::Serialize;
 
 use crate::LspPlugin;
 use crate::servers::Notice;
+use crate::wire::document_version;
 use crate::wire::position;
 use crate::wire::position::TextEdit;
 use crate::wire::uri;
@@ -551,7 +552,7 @@ impl LspPlugin {
         for (buffer_id, buffer) in buffers.retarget(&holding, &to) {
             let (version, text) = {
                 let buffer = buffer.read();
-                (buffer.history.mutation_epoch() as i64, buffer.rope.to_string())
+                (document_version(buffer.history.mutation_epoch()), buffer.rope.to_string())
             };
             let Some(tracked) = self.tracked.get_mut(&buffer_id) else { continue };
             let was = std::mem::replace(&mut tracked.path, to.clone());

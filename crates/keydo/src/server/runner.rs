@@ -1056,7 +1056,8 @@ impl ServerRunner {
 
         let bus = self.bus();
         let workspace = self.workspace_cache.snapshot(None, &self.env.buffers);
-        let mut ctx = ExecutionContextInner::windowless(&self.env, &bus, &workspace, &self.windows);
+        let mut ctx =
+            ExecutionContextInner::new_windowless(&self.env, &bus, &workspace, &self.windows);
         let mut failure = None;
         for plugin in self.plugins.plugins_mut().iter_mut() {
             if let Err(err) = plugin.handle_event(event.event_type, &*event.payload, &mut ctx) {

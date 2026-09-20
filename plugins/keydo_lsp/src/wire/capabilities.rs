@@ -141,6 +141,20 @@ impl Feature {
         }
     }
 
+    /// The one request that asks for this feature.
+    pub fn method(self) -> &'static str {
+        match self {
+            Self::Hover => "textDocument/hover",
+            Self::Definition => "textDocument/definition",
+            Self::References => "textDocument/references",
+            Self::Formatting => "textDocument/formatting",
+            Self::Rename => "textDocument/rename",
+            Self::CodeAction => "textDocument/codeAction",
+            Self::DocumentSymbol => "textDocument/documentSymbol",
+            Self::WorkspaceSymbol => "workspace/symbol",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Hover => "hover",
@@ -339,6 +353,32 @@ mod tests {
                     other.label()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn every_feature_asks_for_itself() {
+        let wiring = [
+            (Feature::Hover, "textDocument/hover"),
+            (Feature::Definition, "textDocument/definition"),
+            (Feature::References, "textDocument/references"),
+            (Feature::Formatting, "textDocument/formatting"),
+            (Feature::Rename, "textDocument/rename"),
+            (Feature::CodeAction, "textDocument/codeAction"),
+            (Feature::DocumentSymbol, "textDocument/documentSymbol"),
+            (Feature::WorkspaceSymbol, "workspace/symbol"),
+        ];
+
+        for (feature, method) in wiring {
+            assert_eq!(feature.method(), method, "{} asks the wrong thing", feature.label());
+            // Two features sharing a method is the copy-paste this guards against: the answer
+            // would come back under a request the other one is waiting on.
+            let sharing: Vec<&str> = wiring
+                .iter()
+                .filter(|(other, _)| *other != feature && other.method() == feature.method())
+                .map(|(other, _)| other.label())
+                .collect();
+            assert!(sharing.is_empty(), "{} shares {method} with {sharing:?}", feature.label());
         }
     }
 }

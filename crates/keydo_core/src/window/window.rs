@@ -829,6 +829,7 @@ impl Window {
         self.pending_keys.snapshot()
     }
 
+    /// Feeds one chord to this window's keymap; `counts` is whether the mode takes count prefixes.
     pub fn on_key(
         &mut self,
         chord: KeyChord,
@@ -1960,7 +1961,7 @@ mod tests {
 
         let ops = {
             let lookup = Lookup(vec![&window]);
-            let mut ctx = ExecutionContextInner::windowless(env, &bus, &workspace, &lookup);
+            let mut ctx = ExecutionContextInner::new_windowless(env, &bus, &workspace, &lookup);
             let mut target = ctx.window(window_id).expect("the window is open");
             target.add_docked_render_only(Counter::default(), DockPosition::Bottom, 1, 1);
             ctx.into_ops()
@@ -1984,7 +1985,7 @@ mod tests {
 
         // The lookup is what the runtime still holds; this window is not in it.
         let lookup = Lookup(Vec::new());
-        let mut ctx = ExecutionContextInner::windowless(env, &bus, &workspace, &lookup);
+        let mut ctx = ExecutionContextInner::new_windowless(env, &bus, &workspace, &lookup);
 
         assert!(ctx.window(window.id).is_none(), "nothing to write into");
         assert!(ctx.into_ops().is_empty(), "and nothing queued");
@@ -2002,7 +2003,7 @@ mod tests {
 
         let lookup = Lookup(vec![&first, &second]);
 
-        let mut ctx = ExecutionContextInner::windowless(env, &bus, &workspace, &lookup);
+        let mut ctx = ExecutionContextInner::new_windowless(env, &bus, &workspace, &lookup);
         ctx.window(first.id).expect("open").add_docked_render_only(
             Counter::default(),
             DockPosition::Bottom,

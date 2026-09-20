@@ -68,10 +68,10 @@ use crate::hover::panel::HoverPanel;
 use crate::references::ReferencesResolved;
 use crate::rename::RenameRequested;
 use crate::rename::RenameResolved;
+use crate::servers::CapabilitiesLearned;
 use crate::servers::LearnedCapabilities;
 use crate::servers::Notice;
 use crate::servers::RequestFailed;
-use crate::servers::ServerCapabilities;
 use crate::servers::Servers;
 use crate::servers::config::Config;
 use crate::servers::config::ServerConfig;
@@ -85,6 +85,7 @@ use crate::ui::loading::LoadingWidget;
 use crate::ui::picker::Parked;
 use crate::wire::capabilities::Capabilities;
 use crate::wire::capabilities::Feature;
+use crate::wire::document_version;
 use crate::wire::position;
 use crate::wire::uri;
 
@@ -119,7 +120,7 @@ pub struct LspPlugin {
     /// Times the moment the editing stops.
     settling: settle::Settling,
     /// The request id each server is still working on, per feature; a second supersedes it.
-    in_flight: HashMap<(ServerKey, Feature), i64>,
+    in_flight: HashMap<(ServerKey, Feature, WindowId), i64>,
     /// The same for project searches, keyed by the search too: two can be open at once.
     in_flight_workspace_symbols: HashMap<(u64, ServerKey), i64>,
     references: Parked<ParkedLocations>,
@@ -191,7 +192,7 @@ impl LspPlugin {
             (
                 path.clone(),
                 language.config.name.clone(),
-                buffer.history.mutation_epoch() as i64,
+                document_version(buffer.history.mutation_epoch()),
                 buffer.rope.to_string(),
             )
         };
@@ -295,7 +296,7 @@ impl LspPlugin {
         self.capabilities.remove(attached);
         self.ready.remove(attached);
         self.diagnostics.forget_comparisons(attached);
-        self.in_flight.retain(|(server, _), _| server != attached);
+        self.in_flight.retain(|(server, _, _), _| server != attached);
         self.in_flight_workspace_symbols.retain(|(_, server), _| server != attached);
     }
 
@@ -318,7 +319,7 @@ impl LspPlugin {
                 Notice::DidOpen {
                     uri,
                     language_id,
-                    version: buffer.history.mutation_epoch() as i64,
+                    version: document_version(buffer.history.mutation_epoch()),
                     text: buffer.rope.to_string(),
                 }
             };
@@ -338,8 +339,11 @@ impl LspPlugin {
             return Ok(());
         };
         let text = buffer_arc.read().rope.to_string();
-        let notice =
-            Notice::DidChange { uri: tracked.uri.clone(), version: edit.version as i64, text };
+        let notice = Notice::DidChange {
+            uri: tracked.uri.clone(),
+            version: document_version(edit.version),
+            text,
+        };
         for attached in tracked.servers.clone() {
             self.servers.notify(&attached, notice.clone());
         }
@@ -362,7 +366,7 @@ impl LspPlugin {
         let path = tracked.path.clone();
         let (version, text) = {
             let buffer = buffer_arc.read();
-            (buffer.history.mutation_epoch() as i64, buffer.rope.to_string())
+            (document_version(buffer.history.mutation_epoch()), buffer.rope.to_string())
         };
         let notice = Notice::DidChange { uri: tracked.uri.clone(), version, text };
         for attached in tracked.servers.clone() {
@@ -406,14 +410,13 @@ impl LspPlugin {
 
     /// Asks the first server attached to `buffer_id` that offers `feature`.
     ///
-    /// One server answers, not all of them: two attached to a language -- pyright and ruff, say
-    /// -- would each send a full answer, and two answers is two jumps, or two pickers.
+    /// Only one answers, so a second server's code actions are never offered: TODO 19.
     fn ask(
         &mut self,
-        ctx: &mut dyn ExecutionContext,
+        dispatch: &DispatchBus,
+        window_id: WindowId,
         buffer_id: BufferId,
         feature: Feature,
-        method: &'static str,
         params: Value,
         mut answer: impl FnMut(&ServerKey) -> OnResult,
     ) -> PluginActionResult {
@@ -421,23 +424,25 @@ impl LspPlugin {
             return Err(anyhow::anyhow!("No language server is watching this file"));
         };
         let servers: Vec<ServerKey> = tracked.servers.clone();
-        let Some(attached) = servers.iter().find(|a| self.offers(a, feature)).cloned() else {
+        let Some(attached) = servers.iter().find(|a| self.server_offers(a, feature)).cloned()
+        else {
             return Err(self.why_not(&servers, feature));
         };
 
-        let key = (attached.clone(), feature);
-        // The id stays until this feature is asked of this server again.
-        if let Some(previous) = self.in_flight.insert(key, self.servers.next_request_id()) {
+        // Keyed by window: a second pane must not take back the first pane's question.
+        let key = (attached.clone(), feature, window_id);
+        let asked_id = self.servers.next_request_id();
+        // The id stays until this window asks this feature of this server again.
+        if let Some(previous) = self.in_flight.insert(key, asked_id) {
             self.servers.cancel(&attached, previous);
         }
-        let asked_id = self.in_flight[&(attached.clone(), feature)];
         let take = answer(&attached);
-        let dispatch = ctx.dispatch().clone();
+        let dispatch = dispatch.clone();
         let server_name = attached.name.clone();
         self.servers.request(
             &attached,
             asked_id,
-            method,
+            feature.method(),
             params,
             Box::new(move |reply| match reply {
                 Ok(result) => take(result),
@@ -499,13 +504,24 @@ impl LspPlugin {
     }
 
     /// Whether `attached` said it does `feature`. A server still starting has said nothing.
-    fn offers(&self, attached: &ServerKey, feature: Feature) -> bool {
+    fn server_offers(&self, attached: &ServerKey, feature: Feature) -> bool {
         self.capabilities.get(attached).is_some_and(|caps| feature.offered_by(caps))
     }
 
     /// Lets go of a closed window's panel.
     fn on_window_closed(&mut self, window_id: &WindowId) -> PluginResult {
         self.hover_panels.remove(window_id);
+        // Nobody is left to take the answers this window was waiting on.
+        let abandoned: Vec<(ServerKey, i64)> = self
+            .in_flight
+            .iter()
+            .filter(|((_, _, asked_by), _)| asked_by == window_id)
+            .map(|((server, _, _), id)| (server.clone(), *id))
+            .collect();
+        for (server, id) in abandoned {
+            self.servers.cancel(&server, id);
+        }
+        self.in_flight.retain(|(_, _, asked_by), _| asked_by != window_id);
         Ok(())
     }
 
@@ -587,7 +603,7 @@ impl Plugin for LspPlugin {
         registrar.on::<RefreshedBuffer>().call(Self::on_buffer_refreshed);
 
         registrar.on::<ServerStatusChanged>().call(Self::on_status_changed);
-        registrar.on::<ServerCapabilities>().call(Self::on_server_capabilities);
+        registrar.on::<CapabilitiesLearned>().call(Self::on_server_capabilities);
 
         registrar.on::<HoverResolved>().call(Self::on_hover_resolved);
         registrar.on::<DefinitionResolved>().call(Self::on_definition_resolved);
@@ -674,12 +690,17 @@ mod tests {
         fn dispatch(&self, _message: DispatchMessage) {}
     }
 
-    fn key(name: &str) -> ServerKey {
+    pub(super) fn key(name: &str) -> ServerKey {
         ServerKey { name: name.into(), root: PathBuf::from("/work") }
     }
 
     /// Tracks `path` in `buffer_id` against `servers`, the way a `didOpen` would have.
-    fn track(plugin: &mut LspPlugin, buffer_id: BufferId, path: &str, servers: Vec<ServerKey>) {
+    pub(super) fn track(
+        plugin: &mut LspPlugin,
+        buffer_id: BufferId,
+        path: &str,
+        servers: Vec<ServerKey>,
+    ) {
         let path = PathBuf::from(path);
         plugin.tracked.insert(
             buffer_id,
@@ -688,7 +709,7 @@ mod tests {
     }
 
     /// Everything the editor has sent a server so far.
-    fn sent(received: &mut UnboundedReceiver<Outbound>) -> Vec<Outbound> {
+    pub(super) fn sent(received: &mut UnboundedReceiver<Outbound>) -> Vec<Outbound> {
         let mut out = Vec::new();
         while let Ok(outbound) = received.try_recv() {
             out.push(outbound);
@@ -741,7 +762,7 @@ mod tests {
         let mut plugin = LspPlugin::default();
         let mut received = plugin.servers.connect(key("rust-analyzer"));
         plugin.capabilities.insert(key("rust-analyzer"), Capabilities::default());
-        plugin.in_flight.insert((key("rust-analyzer"), Feature::Hover), 7);
+        plugin.in_flight.insert((key("rust-analyzer"), Feature::Hover, 1), 7);
         track(&mut plugin, 1, "/work/a.rs", vec![key("rust-analyzer")]);
         track(&mut plugin, 2, "/work/b.rs", vec![key("rust-analyzer")]);
 
@@ -849,5 +870,200 @@ mod tests {
                 },
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod ask_tests {
+    use keydo_core::dispatch::DispatchMessage;
+    use keydo_core::dispatch::DispatchSink;
+    use tokio::sync::mpsc::UnboundedReceiver;
+
+    use super::tests::key;
+    use super::tests::sent;
+    use super::tests::track;
+    use super::*;
+    use crate::servers::Outbound;
+
+    struct Silent;
+
+    impl DispatchSink for Silent {
+        fn dispatch(&self, _message: DispatchMessage) {}
+    }
+
+    fn silent() -> DispatchBus {
+        DispatchBus::new(Arc::new(Silent))
+    }
+
+    /// Says whether `server` can hover, which is all these tests ask of it.
+    fn hovering(plugin: &mut LspPlugin, server: &ServerKey, hover: bool) {
+        plugin
+            .capabilities
+            .insert(server.clone(), Capabilities { hover, ..Capabilities::default() });
+    }
+
+    /// What one server was sent; reading the channel empties it, so both come out of one drain.
+    fn traffic(received: &mut UnboundedReceiver<Outbound>) -> Traffic {
+        let mut traffic = Traffic::default();
+        for outbound in sent(received) {
+            match outbound {
+                Outbound::Request { id, .. } => traffic.asked.push(id),
+                Outbound::Cancel { id } => traffic.cancelled.push(id),
+                _ => {}
+            }
+        }
+        traffic
+    }
+
+    #[derive(Default)]
+    struct Traffic {
+        /// The ids this server was asked under, in order.
+        asked: Vec<i64>,
+        /// The ids this server was told to forget, in order.
+        cancelled: Vec<i64>,
+    }
+
+    fn ask_hover(plugin: &mut LspPlugin, buffer_id: BufferId) -> PluginActionResult {
+        ask_hover_from(plugin, 1, buffer_id)
+    }
+
+    /// Asks on behalf of one window, which is what decides whose answer is superseded.
+    fn ask_hover_from(
+        plugin: &mut LspPlugin,
+        window_id: WindowId,
+        buffer_id: BufferId,
+    ) -> PluginActionResult {
+        plugin
+            .ask(&silent(), window_id, buffer_id, Feature::Hover, Value::Null, |_| Box::new(|_| ()))
+    }
+
+    #[test]
+    fn one_server_answers_a_feature_two_of_them_offer() {
+        let (first, second) = (key("pyright"), key("ruff"));
+        let mut plugin = LspPlugin::default();
+        let mut to_first = plugin.servers.connect(first.clone());
+        let mut to_second = plugin.servers.connect(second.clone());
+        hovering(&mut plugin, &first, true);
+        hovering(&mut plugin, &second, true);
+        track(&mut plugin, 1, "/work/a.py", vec![first, second]);
+
+        ask_hover(&mut plugin, 1).expect("one of them can hover");
+
+        assert_eq!(traffic(&mut to_first).asked.len(), 1, "the first server listed answers");
+        assert!(traffic(&mut to_second).asked.is_empty(), "two answers would be two panels");
+    }
+
+    #[test]
+    fn a_server_that_cannot_do_it_is_passed_over() {
+        let (first, second) = (key("ruff"), key("pyright"));
+        let mut plugin = LspPlugin::default();
+        let mut to_first = plugin.servers.connect(first.clone());
+        let mut to_second = plugin.servers.connect(second.clone());
+        hovering(&mut plugin, &first, false);
+        hovering(&mut plugin, &second, true);
+        track(&mut plugin, 1, "/work/a.py", vec![first, second]);
+
+        ask_hover(&mut plugin, 1).expect("the second one can hover");
+
+        assert!(traffic(&mut to_first).asked.is_empty(), "it said it cannot hover");
+        assert_eq!(traffic(&mut to_second).asked.len(), 1);
+    }
+
+    #[test]
+    fn asking_again_takes_back_the_question_it_replaces() {
+        let attached = key("rust-analyzer");
+        let mut plugin = LspPlugin::default();
+        let mut received = plugin.servers.connect(attached.clone());
+        hovering(&mut plugin, &attached, true);
+        track(&mut plugin, 1, "/work/a.rs", vec![attached]);
+
+        ask_hover(&mut plugin, 1).expect("asked");
+        let first = traffic(&mut received).asked;
+        assert_eq!(first.len(), 1);
+
+        ask_hover(&mut plugin, 1).expect("asked again");
+        assert_eq!(
+            traffic(&mut received).cancelled,
+            first,
+            "the answer to the first is no longer wanted"
+        );
+    }
+
+    #[test]
+    fn the_first_question_is_not_taken_back() {
+        let attached = key("rust-analyzer");
+        let mut plugin = LspPlugin::default();
+        let mut received = plugin.servers.connect(attached.clone());
+        hovering(&mut plugin, &attached, true);
+        track(&mut plugin, 1, "/work/a.rs", vec![attached]);
+
+        ask_hover(&mut plugin, 1).expect("asked");
+
+        assert!(traffic(&mut received).cancelled.is_empty(), "nothing was in flight to take back");
+    }
+
+    #[test]
+    fn one_pane_asking_does_not_take_back_another_pane_s_question() {
+        let attached = key("rust-analyzer");
+        let mut plugin = LspPlugin::default();
+        let mut received = plugin.servers.connect(attached.clone());
+        hovering(&mut plugin, &attached, true);
+        track(&mut plugin, 1, "/work/a.rs", vec![attached.clone()]);
+        track(&mut plugin, 2, "/work/b.rs", vec![attached]);
+
+        ask_hover_from(&mut plugin, 10, 1).expect("the first pane asks");
+        ask_hover_from(&mut plugin, 11, 2).expect("the second pane asks");
+
+        let traffic = traffic(&mut received);
+        assert_eq!(traffic.asked.len(), 2, "both panes are waiting on an answer");
+        assert!(
+            traffic.cancelled.is_empty(),
+            "the second pane's question is not the first pane's question"
+        );
+    }
+
+    #[test]
+    fn a_closing_window_takes_back_what_it_was_waiting_on() {
+        let attached = key("rust-analyzer");
+        let mut plugin = LspPlugin::default();
+        let mut received = plugin.servers.connect(attached.clone());
+        hovering(&mut plugin, &attached, true);
+        track(&mut plugin, 1, "/work/a.rs", vec![attached.clone()]);
+        track(&mut plugin, 2, "/work/b.rs", vec![attached]);
+
+        ask_hover_from(&mut plugin, 10, 1).expect("the first pane asks");
+        ask_hover_from(&mut plugin, 11, 2).expect("the second pane asks");
+        let ids = traffic(&mut received).asked;
+
+        plugin.on_window_closed(&10).expect("closes");
+
+        assert_eq!(traffic(&mut received).cancelled, ids[..1], "only the closed pane's question");
+        assert_eq!(plugin.in_flight.len(), 1, "the open pane is still waiting");
+    }
+
+    #[test]
+    fn nothing_is_asked_about_a_file_no_server_watches() {
+        let mut plugin = LspPlugin::default();
+
+        let Err(refused) = ask_hover(&mut plugin, 1) else { panic!("nobody is watching it") };
+
+        assert!(
+            refused.to_string().contains("No language server is watching this file"),
+            "said instead: {refused}"
+        );
+    }
+
+    #[test]
+    fn a_feature_nobody_offers_names_the_feature() {
+        let attached = key("rust-analyzer");
+        let mut plugin = LspPlugin::default();
+        let mut received = plugin.servers.connect(attached.clone());
+        hovering(&mut plugin, &attached, false);
+        track(&mut plugin, 1, "/work/a.rs", vec![attached]);
+
+        let Err(refused) = ask_hover(&mut plugin, 1) else { panic!("it cannot hover") };
+
+        assert!(refused.to_string().contains("hover"), "said instead: {refused}");
+        assert!(traffic(&mut received).asked.is_empty(), "and it was not asked anyway");
     }
 }

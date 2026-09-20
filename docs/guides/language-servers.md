@@ -46,8 +46,15 @@ check = { command = "clippy" }
 ## When more than one server is listed
 
 A language may list several, and each gets the file: two servers both publish diagnostics, and you
-see both sets. For everything else — goto definition, hover, references, rename, symbols — the
-first server in the list that offers the feature answers, so put the one you want answering first.
+see both sets. For everything else — goto definition, hover, references, rename, symbols, code
+actions — only one server answers: the first in the list that offers the feature. List the one you
+want answering first.
+
+Rename and formatting are one-server operations by nature. The rest are not, and answering from one
+server is a current limitation rather than a design: a linter listed after a type checker still
+publishes its diagnostics, but its code actions — the quickfixes it was installed for — are never
+offered, and nothing reports it. Until that changes, a server whose code actions you want has to
+come first in the list.
 
 ## Merging with the built-in configuration
 

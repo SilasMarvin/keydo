@@ -124,7 +124,7 @@ pub fn write_to_system_clipboard<T: ToString>(
     // even when the system clipboard is unreachable or write-only.
     ctx.globals().write().get_or_default::<ClipboardCache>().set(target, content.clone());
 
-    let Some(window_id) = ctx.window_id() else { return };
+    let Some(window_id) = ctx.current_window_id() else { return };
     let dispatch = ctx.dispatch().clone();
     spawn("keydo.clipboard-write", move || match provider().write(&content, target) {
         Ok(WriteOutcome::Written) => {}

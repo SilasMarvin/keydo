@@ -537,7 +537,7 @@ impl LspPlugin {
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
     ) -> PluginActionResult {
-        let Some(window_id) = ctx.window_id() else { return Ok(PluginActionOutcome::Done) };
+        let Some(window_id) = ctx.current_window_id() else { return Ok(PluginActionOutcome::Done) };
         let Some(buffer_id) = ctx.current_window().and_then(|window| window.active_buffer_id())
         else {
             return Ok(PluginActionOutcome::Done);
@@ -550,37 +550,30 @@ impl LspPlugin {
         let dispatch = ctx.dispatch().clone();
         // Converting the answer's UTF-16 columns needs the text.
         let buffers = Arc::clone(ctx.buffers());
-        self.ask(
-            ctx,
-            buffer_id,
-            Feature::DocumentSymbol,
-            "textDocument/documentSymbol",
-            params,
-            |_| {
-                let dispatch = dispatch.clone();
-                let buffers = Arc::clone(&buffers);
-                let path = path.clone();
-                Box::new(move |result| {
-                    let Some(buffer) = buffers.get(buffer_id) else {
-                        return;
-                    };
-                    let symbols = {
-                        let buffer = buffer.read();
-                        in_document(&result, &path, buffer.rope.slice(..))
-                    };
-                    if symbols.is_empty() {
-                        dispatch.dispatch_event::<UserNotification>(Notification::error(
-                            "Nothing in this file the server can name",
-                        ));
-                    } else {
-                        dispatch.dispatch_event::<DocumentSymbolsResolved>(ResolvedSymbols {
-                            window_id,
-                            symbols,
-                        });
-                    }
-                })
-            },
-        )
+        self.ask(&dispatch, window_id, buffer_id, Feature::DocumentSymbol, params, |_| {
+            let dispatch = dispatch.clone();
+            let buffers = Arc::clone(&buffers);
+            let path = path.clone();
+            Box::new(move |result| {
+                let Some(buffer) = buffers.get(buffer_id) else {
+                    return;
+                };
+                let symbols = {
+                    let buffer = buffer.read();
+                    in_document(&result, &path, buffer.rope.slice(..))
+                };
+                if symbols.is_empty() {
+                    dispatch.dispatch_event::<UserNotification>(Notification::error(
+                        "Nothing in this file the server can name",
+                    ));
+                } else {
+                    dispatch.dispatch_event::<DocumentSymbolsResolved>(ResolvedSymbols {
+                        window_id,
+                        symbols,
+                    });
+                }
+            })
+        })
     }
 
     /// Parks an answer and asks the window that wanted it to open the picker.
@@ -675,7 +668,7 @@ impl LspPlugin {
             self.servers.request(
                 &attached,
                 asked_id,
-                "workspace/symbol",
+                Feature::WorkspaceSymbol.method(),
                 params,
                 Box::new(move |answer| {
                     let result = match answer {

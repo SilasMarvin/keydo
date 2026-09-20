@@ -92,12 +92,13 @@ impl Notice {
 pub type Answer = Result<Value, RequestFailed>;
 
 /// A server finished its handshake and said what it can do.
-pub struct ServerCapabilities;
+pub struct CapabilitiesLearned;
 
-impl KeydoEvent for ServerCapabilities {
+impl KeydoEvent for CapabilitiesLearned {
     type Payload = LearnedCapabilities;
 }
 
+#[derive(Debug)]
 pub struct LearnedCapabilities {
     pub server: ServerKey,
     pub capabilities: Capabilities,
@@ -164,7 +165,7 @@ impl Drop for ForgetOnDrop {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct Servers {
     running: HashMap<ServerKey, mpsc::UnboundedSender<Outbound>>,
     /// Request ids, unique across every connection.
