@@ -6,52 +6,54 @@ use crate::event::KeydoEvent;
 use crate::server::ServerAction;
 use crate::window::WindowId;
 
+/// A message on its way to the main loop.
 #[derive(Debug)]
 pub enum DispatchMessage {
+    /// To whichever windows it says it is for.
     Event(Event),
-    Action(ActionInvocation),
-    ServerAction(ServerAction),
+    /// Runs in that window, and dropped once it has closed.
+    Action { window_id: WindowId, invocation: ActionInvocation },
+    /// Acts on that window, and dropped once it has closed.
+    ServerAction { window_id: WindowId, action: ServerAction },
+    /// Paint every window again; no handler runs.
+    Redraw,
 }
 
 pub trait DispatchSink: Send + Sync {
-    fn dispatch(&self, window_id: WindowId, message: DispatchMessage);
+    fn dispatch(&self, message: DispatchMessage);
 }
 
+/// Gets messages onto the main loop from anywhere, including off it.
 #[derive(Clone)]
 pub struct DispatchBus {
-    window_id: WindowId,
     sink: Arc<dyn DispatchSink>,
 }
 
 impl DispatchBus {
-    pub fn new(window_id: WindowId, sink: Arc<dyn DispatchSink>) -> Self {
-        Self { window_id, sink }
+    pub fn new(sink: Arc<dyn DispatchSink>) -> Self {
+        Self { sink }
     }
 
-    pub fn window_id(&self) -> WindowId {
-        self.window_id
-    }
-
+    /// Dispatches an event, to whichever windows it says it is for.
     pub fn dispatch_event<E: KeydoEvent>(&self, payload: E::Payload)
     where
         E::Payload: Send + Sync + 'static,
     {
-        self.dispatch(DispatchMessage::Event(Event::new::<E>(payload)));
+        self.sink.dispatch(DispatchMessage::Event(Event::new::<E>(payload)));
     }
 
-    pub fn dispatch_action(&self, invocation: ActionInvocation) {
-        self.dispatch(DispatchMessage::Action(invocation));
-    }
-
+    /// Runs an action in a named window, dropping it if that window has closed.
     pub fn dispatch_action_to(&self, window_id: WindowId, invocation: ActionInvocation) {
-        self.sink.dispatch(window_id, DispatchMessage::Action(invocation));
+        self.sink.dispatch(DispatchMessage::Action { window_id, invocation });
     }
 
-    pub fn dispatch_server_action(&self, action: ServerAction) {
-        self.dispatch(DispatchMessage::ServerAction(action));
+    /// Acts on a named window, dropping it if that window has closed.
+    pub fn dispatch_server_action_to(&self, window_id: WindowId, action: ServerAction) {
+        self.sink.dispatch(DispatchMessage::ServerAction { window_id, action });
     }
 
-    fn dispatch(&self, message: DispatchMessage) {
-        self.sink.dispatch(self.window_id, message);
+    /// Repaints every window; no handler runs.
+    pub fn redraw(&self) {
+        self.sink.dispatch(DispatchMessage::Redraw);
     }
 }

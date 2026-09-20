@@ -27,12 +27,39 @@ use std::num::NonZeroUsize;
 
 use crossterm::event::Event as CrosstermEvent;
 use crossterm::event::KeyCode;
-use keydo_core::keymap::BindingInvocation;
-use keydo_core::keymap::KeyChord;
-use keydo_core::keymap::KeymapMatch;
-use keydo_core::keymap::KeymapTrie;
-use keydo_core::keymap::PendingKeysSnapshot;
-use keydo_core::mode::ModeId;
+
+use crate::keymap::BindingInvocation;
+use crate::keymap::KeyChord;
+use crate::keymap::KeymapMatch;
+use crate::keymap::KeymapTrie;
+use crate::mode::ModeId;
+
+/// A copy of the pending-key state at the moment it was taken.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PendingKeysSnapshot {
+    pub keys: Vec<KeyChord>,
+    /// The count prefix typed before the sequence (`3w`).
+    pub count: Option<NonZeroUsize>,
+}
+
+impl PendingKeysSnapshot {
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty() && self.count.is_none()
+    }
+}
+
+/// vim's `showcmd` shape: the count then the chords, `3g`.
+impl std::fmt::Display for PendingKeysSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(count) = self.count {
+            write!(f, "{count}")?;
+        }
+        for key in &self.keys {
+            write!(f, "{key}")?;
+        }
+        Ok(())
+    }
+}
 
 /// What the runner should do with a resolved key, in order.
 pub enum KeyOutcome {
@@ -63,17 +90,28 @@ pub struct PendingKeys {
     /// Modes only change between keystrokes, so one slot is enough; it is
     /// the change-detection memory for [`PendingKeys::enter_mode`].
     mode: Option<ModeId>,
+    /// The keys that fired the invocation currently running, if one is.
+    in_flight: Option<PendingKeysSnapshot>,
 }
 
 impl PendingKeys {
-    /// Snapshot the live pending state, for display (e.g. the status
-    /// bar's `showcmd` segment). Taken at render time, so it shows what
-    /// the user is mid-typing, not what fired any in-flight keybind.
+    /// The keys in effect: what fired the invocation now running, else what has accumulated since.
     pub fn snapshot(&self) -> PendingKeysSnapshot {
+        if let Some(in_flight) = &self.in_flight {
+            return in_flight.clone();
+        }
         PendingKeysSnapshot {
             keys: self.buffer.iter().map(|key| key.chord.clone()).collect(),
             count: NonZeroUsize::new(self.count as usize),
         }
+    }
+
+    /// Returns what was in effect before, for the caller to put back.
+    pub fn set_in_flight(
+        &mut self,
+        keys: Option<PendingKeysSnapshot>,
+    ) -> Option<PendingKeysSnapshot> {
+        std::mem::replace(&mut self.in_flight, keys)
     }
 
     /// Snapshot the state resolving into a binding: the `matched` chords
@@ -203,11 +241,11 @@ impl PendingKeys {
 mod test {
     use crossterm::event::KeyEvent;
     use crossterm::event::KeyModifiers;
-    use keydo_core::action::ActionId;
-    use keydo_core::action::ActionInvocation;
-    use keydo_core::keymap::ParamsSource;
 
     use super::*;
+    use crate::action::ActionId;
+    use crate::action::ActionInvocation;
+    use crate::keymap::ParamsSource;
 
     fn chord(c: char) -> KeyChord {
         KeyChord { code: KeyCode::Char(c), modifiers: KeyModifiers::empty() }
@@ -276,6 +314,56 @@ mod test {
 
     fn press(pending: &mut PendingKeys, trie: &KeymapTrie, c: char) -> Vec<String> {
         press_counted(pending, trie, c, false)
+    }
+
+    #[test]
+    fn a_snapshot_displays_count_then_keys() {
+        let snapshot = PendingKeysSnapshot { keys: vec![chord('g')], count: NonZeroUsize::new(3) };
+        assert_eq!(snapshot.to_string(), "3g");
+        assert!(!snapshot.is_empty());
+        assert!(PendingKeysSnapshot::default().is_empty());
+    }
+
+    #[test]
+    fn a_snapshot_in_flight_is_what_the_machine_reports() {
+        let trie = trie(&[("d", "delete")]);
+        let mut pending = PendingKeys::default();
+
+        assert_eq!(press_counted(&mut pending, &trie, '3', true), Vec::<String>::new());
+        let event = CrosstermEvent::Key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::empty()));
+        let outcomes = pending.on_key(chord('d'), event, &trie, MODE, true);
+        let [KeyOutcome::Invoke { pending_keys, .. }] = outcomes.as_slice() else {
+            panic!("the binding fired");
+        };
+        assert!(pending.snapshot().is_empty(), "resolving emptied the buffer and took the count");
+
+        pending.set_in_flight(Some(pending_keys.clone()));
+        assert_eq!(pending.snapshot().to_string(), "3d", "so this is where the count lives");
+
+        pending.set_in_flight(None);
+        assert!(pending.snapshot().is_empty(), "until the action it fired returns");
+    }
+
+    #[test]
+    fn a_key_buffered_behind_a_fired_sequence_waits_its_turn() {
+        let trie = trie(&[("a", "one"), ("abc", "three"), ("qz", "wait")]);
+        let mut pending = PendingKeys::default();
+
+        for key in ['3', 'a', 'b'] {
+            assert_eq!(press_counted(&mut pending, &trie, key, true), Vec::<String>::new());
+        }
+        assert_eq!(
+            press_counted(&mut pending, &trie, 'q', true),
+            ["invoke:one:3", "replay:b"],
+            "`abq` disproved `abc`, so the `a` in it fires and `b` replays"
+        );
+        assert_eq!(pending.snapshot().to_string(), "q", "and `q` is left towards `qz`");
+
+        pending.set_in_flight(Some(PendingKeysSnapshot {
+            keys: vec![chord('a')],
+            count: NonZeroUsize::new(3),
+        }));
+        assert_eq!(pending.snapshot().to_string(), "3a", "which `q` does not show through");
     }
 
     #[test]

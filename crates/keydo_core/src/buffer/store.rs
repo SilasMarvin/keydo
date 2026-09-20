@@ -7,10 +7,12 @@ use parking_lot::RwLock;
 use super::Buffer;
 use super::BufferId;
 use super::BufferMap;
+use super::core::BufferSource;
 
 pub struct BufferStore {
     buffers: RwLock<BufferMap>,
     leases: RwLock<LeaseRegistry>,
+    closed: RwLock<Vec<BufferId>>,
 }
 
 impl BufferStore {
@@ -18,6 +20,7 @@ impl BufferStore {
         Self {
             buffers: RwLock::new(BufferMap::default()),
             leases: RwLock::new(LeaseRegistry::new()),
+            closed: RwLock::new(Vec::new()),
         }
     }
 
@@ -48,13 +51,40 @@ impl BufferStore {
         self.buffers.read().values().cloned().collect()
     }
 
+    /// Points each of `ids` at `to`, skipping those with no file, and returns the ones that moved.
+    pub fn retarget(
+        &self,
+        ids: &[BufferId],
+        to: &std::path::Path,
+    ) -> Vec<(BufferId, Arc<RwLock<Buffer>>)> {
+        let buffers = self.buffers.read();
+        ids.iter()
+            .filter_map(|id| {
+                let buffer = buffers.get(id)?;
+                let mut guard = buffer.write();
+                let BufferSource::File { load, .. } = &guard.source else { return None };
+                guard.source = BufferSource::File { path: to.to_path_buf(), load: load.clone() };
+                drop(guard);
+                Some((*id, Arc::clone(buffer)))
+            })
+            .collect()
+    }
+
     pub fn contains(&self, id: BufferId) -> bool {
         self.buffers.read().contains_key(&id)
     }
 
     pub fn remove(&self, id: BufferId) {
-        self.buffers.write().remove(&id);
+        let existed = self.buffers.write().remove(&id).is_some();
         self.leases.write().remove_all(id);
+        if existed {
+            self.closed.write().push(id);
+        }
+    }
+
+    /// Takes the buffers closed since the last call.
+    pub fn take_closed(&self) -> Vec<BufferId> {
+        std::mem::take(&mut *self.closed.write())
     }
 }
 
@@ -124,8 +154,117 @@ impl Drop for BufferHandle {
             let mut leases = self.owner.leases.write();
             leases.release(self.id, self.lease_id)
         };
-        if should_remove {
-            self.owner.buffers.write().remove(&self.id);
+        if should_remove && self.owner.buffers.write().remove(&self.id).is_some() {
+            self.owner.closed.write().push(self.id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::path::PathBuf;
+
+    use ropey::Rope;
+
+    use super::*;
+    use crate::buffer::core::FileLoad;
+
+    fn store() -> Arc<BufferStore> {
+        Arc::new(BufferStore::new())
+    }
+
+    fn buffer() -> Buffer {
+        Buffer::builder().from_rope("test", Rope::new()).build().expect("buffer")
+    }
+
+    fn file(path: &str) -> Buffer {
+        Buffer::from_rope_with_source(
+            BufferSource::File { path: PathBuf::from(path), load: FileLoad::Complete },
+            Rope::new(),
+            None,
+        )
+    }
+
+    fn path_of(store: &BufferStore, id: BufferId) -> PathBuf {
+        let buffer = store.get(id).expect("still open");
+        let buffer = buffer.read();
+        match &buffer.source {
+            BufferSource::File { path, .. } => path.clone(),
+            BufferSource::Memory { .. } => panic!("a file buffer"),
+        }
+    }
+
+    #[test]
+    fn a_moved_file_takes_the_named_buffers_along_and_leaves_the_rest() {
+        let store = store();
+        let one = store.insert(file("/work/foo.rs"));
+        let two = store.insert(file("/work/foo.rs"));
+        let elsewhere = store.insert(file("/work/other.rs"));
+
+        let moved = store.retarget(&[one.id(), two.id()], Path::new("/work/bar.rs"));
+
+        assert_eq!(moved.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [one.id(), two.id()]);
+        assert_eq!(path_of(&store, one.id()), Path::new("/work/bar.rs"));
+        assert_eq!(path_of(&store, two.id()), Path::new("/work/bar.rs"));
+        assert_eq!(path_of(&store, elsewhere.id()), Path::new("/work/other.rs"));
+    }
+
+    #[test]
+    fn a_moved_buffer_comes_back_readable() {
+        let store = store();
+        let handle = store.insert(file("/work/foo.rs"));
+
+        let moved = store.retarget(&[handle.id()], Path::new("/work/bar.rs"));
+
+        let (_, buffer) = moved.first().expect("it moved");
+        assert!(!buffer.is_locked(), "handed back unlocked");
+    }
+
+    #[test]
+    fn a_scratch_buffer_and_a_closed_one_have_no_file_to_move() {
+        let store = store();
+        let scratch = store.insert(buffer());
+        let gone = store.insert(file("/work/foo.rs")).id();
+        store.remove(gone);
+
+        assert!(store.retarget(&[scratch.id(), gone], Path::new("/work/bar.rs")).is_empty());
+    }
+
+    #[test]
+    fn a_buffer_closes_when_its_last_handle_drops() {
+        let store = store();
+        let handle = store.insert(buffer());
+        let id = handle.id();
+        let second = handle.clone();
+
+        drop(handle);
+        assert!(store.take_closed().is_empty(), "one of two holders let go");
+
+        drop(second);
+        assert_eq!(store.take_closed(), [id]);
+    }
+
+    #[test]
+    fn draining_twice_reports_a_close_once() {
+        let store = store();
+        let id = store.insert(buffer()).id();
+
+        assert_eq!(store.take_closed(), [id]);
+        assert!(store.take_closed().is_empty());
+    }
+
+    #[test]
+    fn removing_a_buffer_closes_it_exactly_once() {
+        let store = store();
+        let handle = store.insert(buffer());
+        let id = handle.id();
+
+        store.remove(id);
+        store.remove(id);
+
+        assert_eq!(store.take_closed(), [id]);
+        drop(handle);
+        assert!(store.take_closed().is_empty());
     }
 }

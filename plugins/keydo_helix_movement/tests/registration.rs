@@ -14,25 +14,29 @@ use keydo_core::multiplexer::CommandTemplate;
 use keydo_core::multiplexer::MultiplexerConfig;
 use keydo_helix_movement::HelixMovementFactory;
 use keydo_helix_movement::HelixMovementPlugin;
+use keydo_lsp::LspPlugin;
 
-#[test]
-fn plugin_registers_and_builds() {
+fn config() -> GlobalConfig {
     let multiplexer = MultiplexerConfig::new(
         CommandTemplate { program: "bash", args: &["-c", "{script}"] },
         CommandTemplate { program: "bash", args: &["-c", "{script}"] },
     )
     .expect("multiplexer config");
 
-    let config = GlobalConfig {
+    GlobalConfig {
         editor_movement: Arc::new(HelixMovementFactory),
         editor: EditorConfig::default(),
         leader: default_leader_sequence(),
         multiplexer,
         theme: ThemeConfig::default(),
-    };
+    }
+}
 
-    let mut builder = Keydo::builder(config, LoggingConfig::from_env());
+#[test]
+fn plugin_registers_and_builds() {
+    let mut builder = Keydo::builder(config(), LoggingConfig::from_env());
     builder.add_plugin(HelixMovementPlugin).expect("movement plugin registers");
+    builder.add_plugin(LspPlugin::new()).expect("language server registers");
 
     let _ = builder.build().expect("builder finalizes successfully");
 }

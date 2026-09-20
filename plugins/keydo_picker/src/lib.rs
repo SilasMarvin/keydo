@@ -304,7 +304,9 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
             cb(widget_id, ctx)?;
         }
         self.alive.store(false, Ordering::Release);
-        ctx.window().remove_widget(widget_id);
+        if let Some(mut window) = ctx.current_window() {
+            window.remove_widget(widget_id);
+        }
         Ok(WidgetActionOutcome::Done)
     }
 

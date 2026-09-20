@@ -27,7 +27,8 @@ impl WorkspaceCache {
         }
     }
 
-    pub fn snapshot_for_window(
+    /// The workspace as seen from `active_buffer_id`; `None` roots at the cwd.
+    pub fn snapshot(
         &mut self,
         active_buffer_id: Option<BufferId>,
         buffers: &Arc<BufferStore>,

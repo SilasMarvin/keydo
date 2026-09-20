@@ -40,6 +40,7 @@ shift
 
 SERVER_ID=""
 PROFILE="false"
+# bash 3.2 on macOS trips `set -u` on an empty `"${ARGS[@]}"`; `${ARGS[@]+...}` is portable.
 ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -72,7 +73,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-for arg in "${ARGS[@]}"; do
+for arg in ${ARGS[@]+"${ARGS[@]}"}; do
   if [[ "$arg" == "--server" || "$arg" == "-s" ]]; then
     echo "error: pass --server before --" >&2
     exit 1
@@ -139,15 +140,15 @@ PY
 
   if [[ "${PROFILE}" == "true" ]]; then
     samply record --save-only -o "${REPO_ROOT}/kdc.json" -- \
-      kdc --server "${SERVER_ID}" "${ARGS[@]}"
+      kdc --server "${SERVER_ID}" ${ARGS[@]+"${ARGS[@]}"}
   else
-    kdc --server "${SERVER_ID}" "${ARGS[@]}"
+    kdc --server "${SERVER_ID}" ${ARGS[@]+"${ARGS[@]}"}
   fi
 else
   if [[ "${PROFILE}" == "true" ]]; then
     samply record --save-only -o "${REPO_ROOT}/kdc.json" -- \
-      kdc "${ARGS[@]}"
+      kdc ${ARGS[@]+"${ARGS[@]}"}
   else
-    kdc "${ARGS[@]}"
+    kdc ${ARGS[@]+"${ARGS[@]}"}
   fi
 fi

@@ -234,7 +234,9 @@ impl SearchPrompt {
         self.status = status;
         match selection {
             Some(selection) => {
-                ctx.window().with_focus(self.editor, move |e| e.set_selection(selection));
+                if let Some(mut window) = ctx.current_window() {
+                    window.with_focus(self.editor, move |e| e.set_selection(selection));
+                }
             }
             None => self.restore_origin(ctx),
         }
@@ -242,7 +244,9 @@ impl SearchPrompt {
 
     fn restore_origin(&self, ctx: &mut dyn keydo_core::context::ExecutionContext) {
         let selection = self.origin_selection.clone();
-        ctx.window().with_focus(self.editor, move |e| e.set_selection(selection));
+        if let Some(mut window) = ctx.current_window() {
+            window.with_focus(self.editor, move |e| e.set_selection(selection));
+        }
     }
 
     fn status_text(&self) -> Option<String> {
@@ -270,7 +274,9 @@ impl SearchPrompt {
                 buffer.write().extensions_mut().insert(LastSearch { pattern, direction });
             }
         }
-        ctx.window().remove_widget(widget_id);
+        if let Some(mut window) = ctx.current_window() {
+            window.remove_widget(widget_id);
+        }
         Ok(WidgetActionOutcome::Done)
     }
 
@@ -282,11 +288,13 @@ impl SearchPrompt {
     ) -> WidgetActionResult<Self> {
         let selection = self.origin_selection.clone();
         let view = self.origin_view;
-        ctx.window().with_focus(self.editor, move |e| {
-            e.set_selection(selection);
-            e.document.state.view_position = view;
-        });
-        ctx.window().remove_widget(widget_id);
+        if let Some(mut window) = ctx.current_window() {
+            window.with_focus(self.editor, move |e| {
+                e.set_selection(selection);
+                e.document.state.view_position = view;
+            });
+            window.remove_widget(widget_id);
+        }
         Ok(WidgetActionOutcome::Done)
     }
 }
@@ -353,7 +361,9 @@ fn open(
     ctx: &mut dyn keydo_core::context::ExecutionContext,
     mode: PromptMode,
 ) -> WidgetActionResult<Editor> {
-    let Some(active) = ctx.window().focused_widget().typed::<Editor>() else {
+    let Some(active) =
+        ctx.current_window().and_then(|window| window.focused_widget().typed::<Editor>())
+    else {
         return Ok(WidgetActionOutcome::Done);
     };
     let editor_handle = active.handle;
@@ -362,13 +372,14 @@ fn open(
     let buffer_id = editor.document.buffer.read().id;
 
     let widget = SearchPrompt::new(editor_handle, buffer_id, origin_selection, origin_view, mode);
-    let handle = ctx.window().add_docked_focus::<SearchMode>(
+    let Some(mut window) = ctx.current_window() else { return Ok(WidgetActionOutcome::Done) };
+    let handle = window.add_docked_focus::<SearchMode>(
         widget,
         DockPosition::Bottom,
         1,
         SEARCH_DOCK_PRIORITY,
     );
-    ctx.window().set_focus(handle)?;
+    window.set_focus(handle)?;
     Ok(WidgetActionOutcome::Done)
 }
 

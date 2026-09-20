@@ -41,6 +41,7 @@ pub type EventListenerFn<P> = Box<
         + Send
         + Sync,
 >;
+
 pub type ActionHandlerFn<P> = Box<
     dyn Fn(
             &mut P,

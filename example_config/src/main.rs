@@ -21,6 +21,7 @@ use keydo_core::multiplexer::CommandTemplate;
 use keydo_core::multiplexer::MultiplexerConfig;
 use keydo_core::multiplexer::MultiplexerResult;
 use keydo_core::plugin::deps::anyhow::Context;
+use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::text::Span;
@@ -41,6 +42,7 @@ use keydo_line_numbers::LineNumberPlugin;
 use keydo_line_numbers::RelativeConfig;
 use keydo_line_numbers::RelativeCurrentLine;
 use keydo_live_grep::LiveGrepPlugin;
+use keydo_lsp::LspPlugin;
 use keydo_notification_toast::NotificationToastPlugin;
 use keydo_splash::Splash;
 use keydo_splash::build_splash_factory;
@@ -82,6 +84,7 @@ fn build_editor() -> Result<Keydo, Error> {
     builder.add_plugin(BufferSearchPlugin)?;
 
     builder.add_plugin(GitPlugin::new())?;
+    builder.add_plugin(LspPlugin::new())?;
 
     let toast = NotificationToastPlugin::new(Duration::from_secs(3), 3);
     builder.add_plugin(toast)?;
@@ -190,7 +193,10 @@ fn build_editor() -> Result<Keydo, Error> {
     layer
         .bind::<EditorNormal>()
         .func(|ctx| {
-            let buffer_id = ctx.window().active_buffer_id().context("Getting active buffer id")?;
+            let buffer_id = ctx
+                .current_window()
+                .and_then(|window| window.active_buffer_id())
+                .context("Getting active buffer id")?;
             let buffer_arc = ctx.buffers().get(buffer_id).context("Getting active buffer")?;
             let buffer = buffer_arc.read();
             let name = match &buffer.source {
@@ -273,6 +279,10 @@ fn detect_multiplexer() -> MultiplexerResult<MultiplexerConfig> {
 const SEP_RIGHT: &str = "";
 const SEP_LEFT: &str = "";
 const GIT_ICON: &str = "";
+const ERROR_ICON: &str = "";
+const WARNING_ICON: &str = "";
+const INFO_ICON: &str = "";
+const HINT_ICON: &str = "";
 
 /// Minimum width reserved for the `row:col` readout so its powerline wedge stays
 /// put as the digit count changes, rather than jittering on every cursor move.
@@ -339,6 +349,37 @@ fn fancy_status_line() -> StatusLinePlugin {
         Some(Line::from(Span::styled(format!(" {GIT_ICON} {branch} "), style)))
     });
 
+    // One count per severity, each in its own `diagnostic.*` color; nothing on a clean buffer.
+    let diagnostics_block = Segment::new(|ctx| {
+        let counts = keydo_lsp::diagnostic_counts(ctx);
+        if counts.is_empty() {
+            return None;
+        }
+        let theme = ctx.runtime().theme();
+        let severity = |key: &str, fallback: Color| {
+            // A theme may give `diagnostic.*` only an underline color; fall back to it for fg.
+            let color = theme
+                .try_get(key)
+                .and_then(|style| style.fg.or(style.underline_color))
+                .unwrap_or(fallback);
+            Style::default().fg(color)
+        };
+        let mut spans: Vec<Span<'_>> = [
+            (counts.errors, ERROR_ICON, "diagnostic.error", Color::Red),
+            (counts.warnings, WARNING_ICON, "diagnostic.warning", Color::Yellow),
+            (counts.infos, INFO_ICON, "diagnostic.info", Color::Blue),
+            (counts.hints, HINT_ICON, "diagnostic.hint", Color::Cyan),
+        ]
+        .into_iter()
+        .filter(|&(count, ..)| count > 0)
+        .map(|(count, icon, key, fallback)| {
+            Span::styled(format!(" {icon} {count}"), severity(key, fallback))
+        })
+        .collect();
+        spans.push(Span::raw(" "));
+        Some(Line::from(spans))
+    });
+
     let keys = Segment::new(|ctx| {
         let keys = pending_keys_text(ctx);
         (!keys.is_empty())
@@ -373,6 +414,7 @@ fn fancy_status_line() -> StatusLinePlugin {
         .left(mode_block)
         .left(file_block)
         .center(keys)
+        .right(diagnostics_block)
         .right(git_block)
         .right(position_block)
         .right(percent_block)

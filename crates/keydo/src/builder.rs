@@ -65,8 +65,11 @@ impl KeydoBuilder {
     ///
     /// - [`Error::ActionRegistry`] if the action search index fails to build.
     /// - [`Error::MissingPluginForAction`] if any registered plugin action has no loaded owner.
+    /// - [`Error::KeymapValidation`] if a binding names an action that was never registered.
     pub fn build(self) -> Result<Keydo, Error> {
         let actions = self.actions.finish()?;
+
+        actions.validate_keymaps(&self.keymaps)?;
 
         let plugins = PluginRegistry::new(self.plugins, &actions).map_err(
             |missing: Vec<MissingPluginOwner>| MissingPluginForActionSnafu { missing }.build(),
@@ -212,13 +215,8 @@ mod tests {
         let Err(Error::DuplicatePluginType { type_id, .. }) = builder.add_plugin(NoopPlugin) else {
             panic!("expected Error::DuplicatePluginType for a second add_plugin of the same type");
         };
-        let _ = type_id;
 
-        assert_eq!(
-            builder.plugins.len(),
-            1,
-            "first plugin should remain after a rejected duplicate",
-        );
+        assert_eq!(type_id, TypeId::of::<NoopPlugin>());
     }
 
     #[test]

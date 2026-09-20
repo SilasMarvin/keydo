@@ -19,10 +19,14 @@ fn set_editor_mode(
     ctx: &mut dyn keydo_core::context::ExecutionContext,
     mode: ModeId,
 ) -> PluginResult {
-    let Some(active) = ctx.window().focused_widget().typed::<Editor>() else {
+    let Some(active) =
+        ctx.current_window().and_then(|window| window.focused_widget().typed::<Editor>())
+    else {
         return Ok(());
     };
-    ctx.window().set_mode(active.handle, mode)?;
+    if let Some(mut window) = ctx.current_window() {
+        window.set_mode(active.handle, mode)?;
+    }
     Ok(())
 }
 
@@ -31,11 +35,15 @@ fn set_editor_mode(
 pub(crate) fn exit_select_mode_if_active(
     ctx: &mut dyn keydo_core::context::ExecutionContext,
 ) -> PluginResult {
-    let Some(active) = ctx.window().focused_widget().typed::<Editor>() else {
+    let Some(active) =
+        ctx.current_window().and_then(|window| window.focused_widget().typed::<Editor>())
+    else {
         return Ok(());
     };
-    if active.mode == EditorSelect::ID.into() {
-        ctx.window().set_mode(active.handle, EditorNormal::ID.into())?;
+    if active.mode == EditorSelect::ID.into()
+        && let Some(mut window) = ctx.current_window()
+    {
+        window.set_mode(active.handle, EditorNormal::ID.into())?;
     }
     Ok(())
 }

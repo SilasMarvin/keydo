@@ -25,6 +25,12 @@ pub enum GlobalRuntimeError {
         #[snafu(source(from(SyntaxLoaderError, Box::new)))]
         source: Box<SyntaxLoaderError>,
     },
+
+    #[snafu(display("languages.toml does not match the language schema"))]
+    LanguageConfig {
+        #[snafu(source(from(toml::de::Error, Box::new)))]
+        source: Box<toml::de::Error>,
+    },
 }
 
 pub type GlobalRuntimeResult<T> = std::result::Result<T, GlobalRuntimeError>;
@@ -39,8 +45,7 @@ impl GlobalRuntime {
         let theme_manager = ThemeManager::new(config)?;
         let config_value =
             keydo_loader::config::user_lang_config().context(syntax::UserLangConfigSnafu)?;
-        // TODO: Add an error variant for this
-        let config: Configuration = config_value.try_into().unwrap();
+        let config: Configuration = config_value.try_into().context(LanguageConfigSnafu)?;
         let mut syntax_loader = syntax::Loader::new(config).context(syntax::GlobsetSnafu)?;
         syntax_loader.set_scopes(theme_manager.theme().scopes().to_vec());
         Ok(Self { theme_manager, syntax_loader })

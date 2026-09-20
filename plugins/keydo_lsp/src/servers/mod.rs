@@ -1,0 +1,419 @@
+//! The servers: how one is defined, started, spoken to, and what it is doing.
+
+pub mod config;
+pub mod session;
+pub mod status;
+
+use std::collections::HashMap;
+use std::process::Stdio;
+
+use keydo_core::dispatch::DispatchBus;
+use keydo_core::event::KeydoEvent;
+use keydo_core::notification::Notification;
+use keydo_core::notification::UserNotification;
+use serde_json::Value;
+use serde_json::json;
+use snafu::Snafu;
+use tokio::process::Command;
+use tokio::sync::mpsc;
+
+use crate::servers::config::ServerConfig;
+use crate::servers::session::Ended;
+use crate::servers::session::SHUTDOWN_ID;
+use crate::servers::session::Session;
+use crate::servers::session::WIND_DOWN;
+use crate::servers::status::ServerKey;
+use crate::servers::status::ServerStatusChanged;
+use crate::servers::status::SessionId;
+use crate::servers::status::State;
+use crate::servers::status::server_states;
+use crate::wire::capabilities::Capabilities;
+use crate::wire::jsonrpc::Message;
+use crate::wire::transport;
+
+#[derive(Debug, Snafu)]
+pub enum StartError {
+    #[snafu(display("No tokio runtime to drive the server connection"))]
+    NoRuntime,
+
+    #[snafu(display("Spawning {command}: {source}"))]
+    Spawn { command: String, source: std::io::Error },
+
+    #[snafu(display("{command} started without the pipes we asked for"))]
+    MissingPipes { command: String },
+}
+
+/// What the editor tells a server about a document; changes carry the full text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::enum_variant_names,
+    reason = "the shared prefix is the protocol's: these are `textDocument/did*` notifications"
+)]
+pub enum Notice {
+    DidOpen { uri: String, language_id: String, version: i64, text: String },
+    DidChange { uri: String, version: i64, text: String },
+    DidSave { uri: String },
+    DidClose { uri: String },
+}
+
+impl Notice {
+    pub(crate) fn into_message(self) -> Message {
+        match self {
+            Self::DidOpen { uri, language_id, version, text } => Message::notification(
+                "textDocument/didOpen",
+                json!({
+                    "textDocument": {
+                        "uri": uri,
+                        "languageId": language_id,
+                        "version": version,
+                        "text": text,
+                    }
+                }),
+            ),
+            Self::DidChange { uri, version, text } => Message::notification(
+                "textDocument/didChange",
+                json!({
+                    "textDocument": { "uri": uri, "version": version },
+                    "contentChanges": [{ "text": text }],
+                }),
+            ),
+            Self::DidSave { uri } => Message::notification(
+                "textDocument/didSave",
+                json!({ "textDocument": { "uri": uri } }),
+            ),
+            Self::DidClose { uri } => Message::notification(
+                "textDocument/didClose",
+                json!({ "textDocument": { "uri": uri } }),
+            ),
+        }
+    }
+}
+
+pub type Answer = Result<Value, RequestFailed>;
+
+/// A server finished its handshake and said what it can do.
+pub struct ServerCapabilities;
+
+impl KeydoEvent for ServerCapabilities {
+    type Payload = LearnedCapabilities;
+}
+
+pub struct LearnedCapabilities {
+    pub server: ServerKey,
+    pub capabilities: Capabilities,
+}
+
+#[derive(Debug, Snafu)]
+pub enum RequestFailed {
+    #[snafu(display("{method} failed: {message}"))]
+    Server {
+        method: &'static str,
+        /// The JSON-RPC error code.
+        code: i64,
+        message: String,
+    },
+    #[snafu(display("{method} was dropped: the server connection ended"))]
+    Disconnected { method: &'static str },
+    /// Superseded by a newer question.
+    #[snafu(display("superseded"))]
+    Cancelled,
+}
+
+/// `ContentModified`: the document changed under the request.
+const CONTENT_MODIFIED: i64 = -32801;
+/// `ServerCancelled`: the server gave up, and expects to be asked again.
+const SERVER_CANCELLED: i64 = -32802;
+
+impl RequestFailed {
+    /// Whether the protocol says to re-send this request.
+    pub fn worth_asking_again(&self) -> bool {
+        matches!(self, Self::Server { code: CONTENT_MODIFIED | SERVER_CANCELLED, .. })
+    }
+}
+
+/// Runs when a request is answered, on the task that owns the connection.
+pub type OnAnswer = Box<dyn FnOnce(Answer) + Send>;
+
+pub enum Outbound {
+    Notice(Notice),
+    /// Ask the server to wind down.
+    Shutdown,
+    /// `reply` runs exactly once: with the answer, or when the session ends without one.
+    Request {
+        id: i64,
+        method: &'static str,
+        params: Value,
+        reply: OnAnswer,
+    },
+    Cancel {
+        id: i64,
+    },
+}
+
+#[derive(Default)]
+pub struct Servers {
+    running: HashMap<ServerKey, mpsc::UnboundedSender<Outbound>>,
+    /// Request ids, unique across every connection.
+    next_id: i64,
+    /// Numbers the sessions, so one that has been replaced can tell it is no longer current.
+    next_session: u64,
+}
+
+impl Servers {
+    /// Starts the server for `key` if it is not already running; `true` if one was spawned.
+    pub fn ensure_started(
+        &mut self,
+        key: &ServerKey,
+        config: &ServerConfig,
+        dispatch: &DispatchBus,
+    ) -> Result<bool, StartError> {
+        // A closed channel is a session that has ended.
+        if self.running.get(key).is_some_and(|sender| !sender.is_closed()) {
+            return Ok(false);
+        }
+        self.running.remove(key);
+
+        // `tokio::spawn` panics without a runtime; fail here instead.
+        let handle = tokio::runtime::Handle::try_current().map_err(|_| StartError::NoRuntime)?;
+
+        let mut child = Command::new(&config.command)
+            .args(&config.args)
+            .current_dir(&key.root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|source| StartError::Spawn { command: config.command.clone(), source })?;
+
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            return Err(StartError::MissingPipes { command: config.command.clone() });
+        };
+
+        let connection = transport::spawn(stdout, stdin);
+        transport::drain_stderr(key.name.clone(), stderr);
+
+        self.next_session += 1;
+        let id = SessionId(self.next_session);
+        let (outbound_tx, outbound_rx) = mpsc::unbounded_channel();
+        let session = Session::new(
+            key.clone(),
+            id,
+            connection,
+            outbound_rx,
+            dispatch.clone(),
+            config.initialization_options(),
+        );
+        server_states().set(key.clone(), id, State::Starting);
+        dispatch.dispatch_event::<ServerStatusChanged>(());
+        handle.spawn(async move {
+            let key = session.key.clone();
+            let dispatch = session.dispatch.clone();
+            let ended = session.run().await;
+            if ended == Ended::Unexpectedly {
+                dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
+                    "{}: connection closed",
+                    key.name
+                )));
+            }
+            server_states().remove(&key, id);
+            dispatch.dispatch_event::<ServerStatusChanged>(());
+            // `child` is held across the session so `kill_on_drop` cannot fire early.
+            let exited = if ended == Ended::AsAsked {
+                tokio::time::timeout(WIND_DOWN, child.wait()).await.ok().and_then(Result::ok)
+            } else {
+                // Non-blocking: a crashed server may still have children holding the pipe.
+                child.try_wait().ok().flatten()
+            };
+            match exited {
+                Some(code) => tracing::warn!(server = %key.name, "exited: {code}"),
+                None => tracing::warn!(server = %key.name, "connection closed"),
+            }
+        });
+
+        self.running.insert(key.clone(), outbound_tx);
+        Ok(true)
+    }
+
+    pub fn notify(&mut self, key: &ServerKey, notice: Notice) {
+        self.send(key, Outbound::Notice(notice));
+    }
+
+    /// The id the next request will go out under.
+    pub fn next_request_id(&mut self) -> i64 {
+        // Past the ids each session reserves for the handshake and the wind-down.
+        self.next_id += 1;
+        self.next_id + SHUTDOWN_ID
+    }
+
+    /// Asks a running server something under `id`; `reply` runs exactly once.
+    pub fn request(
+        &mut self,
+        key: &ServerKey,
+        id: i64,
+        method: &'static str,
+        params: Value,
+        reply: OnAnswer,
+    ) {
+        if let Some(Outbound::Request { method, reply, .. }) =
+            self.send_back(key, Outbound::Request { id, method, params, reply })
+        {
+            reply(Err(RequestFailed::Disconnected { method }));
+        }
+    }
+
+    /// Asks a server to wind down, and forgets it.
+    pub fn shutdown(&mut self, key: &ServerKey) {
+        if let Some(sender) = self.running.remove(key)
+            && sender.send(Outbound::Shutdown).is_err()
+        {
+            tracing::debug!(server = key.name, "already gone at shutdown");
+        }
+    }
+
+    pub fn cancel(&mut self, key: &ServerKey, id: i64) {
+        self.send(key, Outbound::Cancel { id });
+    }
+
+    /// Sends to a running session, handing the message back when nobody took it.
+    fn send_back(&mut self, key: &ServerKey, outbound: Outbound) -> Option<Outbound> {
+        let Some(sender) = self.running.get(key) else {
+            return Some(outbound);
+        };
+        match sender.send(outbound) {
+            Ok(()) => None,
+            Err(returned) => {
+                tracing::warn!(server = key.name, "session ended; dropping the connection");
+                self.running.remove(key);
+                Some(returned.0)
+            }
+        }
+    }
+
+    /// Sends to a running session; `false` means there was nobody to take it.
+    fn send(&mut self, key: &ServerKey, outbound: Outbound) -> bool {
+        self.send_back(key, outbound).is_none()
+    }
+
+    /// Stands a connection up with no process behind it, for tests.
+    #[cfg(test)]
+    pub(crate) fn connect(&mut self, key: ServerKey) -> mpsc::UnboundedReceiver<Outbound> {
+        let (sender, received) = mpsc::unbounded_channel();
+        self.running.insert(key, sender);
+        received
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_running(&self, key: &ServerKey) -> bool {
+        self.running.contains_key(key)
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.running.len()
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.running.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use keydo_core::dispatch::DispatchMessage;
+    use keydo_core::dispatch::DispatchSink;
+
+    use super::*;
+
+    /// A bus that goes nowhere.
+    struct Silent;
+
+    impl DispatchSink for Silent {
+        fn dispatch(&self, _message: DispatchMessage) {}
+    }
+
+    fn bus() -> DispatchBus {
+        DispatchBus::new(Arc::new(Silent))
+    }
+
+    #[tokio::test]
+    async fn asking_a_server_that_is_not_running_still_answers() {
+        let mut servers = Servers::default();
+        let answered = Arc::new(std::sync::Mutex::new(None));
+        let into = Arc::clone(&answered);
+
+        servers.request(
+            &ServerKey { name: "never-started".into(), root: PathBuf::from("/work") },
+            1,
+            "textDocument/hover",
+            serde_json::Value::Null,
+            Box::new(move |reply| {
+                *into.lock().expect("not poisoned") = Some(reply);
+            }),
+        );
+
+        let reply = answered.lock().expect("not poisoned").take().expect("the reply ran");
+        assert!(
+            matches!(reply, Err(RequestFailed::Disconnected { method: "textDocument/hover" })),
+            "and said why, rather than leaving the caller waiting"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_binary_reports_rather_than_panicking() {
+        let mut servers = Servers::default();
+        let config = ServerConfig {
+            command: "keydo-no-such-language-server".into(),
+            args: Vec::new(),
+            config: None,
+            roots: Vec::new(),
+        };
+        let key = ServerKey { name: "missing".into(), root: PathBuf::from(".") };
+        let result = servers.ensure_started(&key, &config, &bus());
+        assert!(matches!(result, Err(StartError::Spawn { .. })));
+        assert!(servers.is_empty(), "a server that failed to spawn is not recorded as running");
+    }
+
+    #[tokio::test]
+    async fn a_second_buffer_reuses_the_running_server() {
+        // `cat` never answers initialize, which is fine: this is about the start bookkeeping.
+        let mut servers = Servers::default();
+        let config = ServerConfig {
+            command: "cat".into(),
+            args: Vec::new(),
+            config: None,
+            roots: Vec::new(),
+        };
+        let key = ServerKey { name: "cat".into(), root: PathBuf::from(".") };
+
+        assert!(servers.ensure_started(&key, &config, &bus()).expect("first start"));
+        assert!(!servers.ensure_started(&key, &config, &bus()).expect("second start"));
+        assert_eq!(servers.len(), 1);
+        assert!(servers.is_running(&key));
+    }
+
+    #[test]
+    fn did_change_carries_the_whole_document_as_one_rangeless_edit() {
+        let notice = Notice::DidChange {
+            uri: "file:///a.rs".into(),
+            version: 7,
+            text: "fn main() {}".into(),
+        };
+        let Message::Notification { method, params } = notice.into_message() else {
+            panic!("didChange is a notification");
+        };
+        assert_eq!(method, "textDocument/didChange");
+        assert_eq!(params["textDocument"]["version"], 7);
+        assert_eq!(params["contentChanges"][0]["text"], "fn main() {}");
+        assert!(
+            params["contentChanges"][0].get("range").is_none(),
+            "no range means whole-document replacement"
+        );
+    }
+}
