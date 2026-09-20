@@ -53,7 +53,7 @@ pub trait ExecutionContext {
     /// Reads and writes any window the runtime is holding. `None` once it has closed.
     fn window(&mut self, window_id: WindowId) -> Option<WindowContext<'_>>;
 
-    /// The window this handler ran for, or `None` when it ran for none or has since closed.
+    /// The window of [`Self::current_window_id`], ready to read and write.
     fn current_window(&mut self) -> Option<WindowContext<'_>> {
         let window_id = self.current_window_id()?;
         self.window(window_id)
