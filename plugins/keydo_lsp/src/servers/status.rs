@@ -1,5 +1,6 @@
 //! What each language server is doing.
 
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -91,17 +92,15 @@ impl ServerStates {
     /// Every server's state, worst-first, deduplicated by name.
     pub fn worst_by_name(&self) -> Vec<(String, State)> {
         let servers = self.servers.read().expect("not poisoned");
-        let mut worst: HashMap<&str, &State> = HashMap::new();
+        // Ordered by name as it is built, so there is no sort to leave out.
+        let mut worst: BTreeMap<&str, &State> = BTreeMap::new();
         for (key, (_, state)) in servers.iter() {
             let held = worst.entry(key.name.as_str()).or_insert(state);
             if state < *held {
                 *held = state;
             }
         }
-        let mut folded: Vec<(String, State)> =
-            worst.into_iter().map(|(name, state)| (name.to_string(), state.clone())).collect();
-        folded.sort();
-        folded
+        worst.into_iter().map(|(name, state)| (name.to_string(), state.clone())).collect()
     }
 }
 
