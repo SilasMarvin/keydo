@@ -250,10 +250,6 @@ pub struct Theme {
 
 /// A theme scope, named where a style is needed but the theme is not in hand, and resolved when
 /// it is drawn.
-///
-/// The theme has the whole say. A scope it does not define falls back to the broader scopes
-/// around it (`ui.virtual.inlay-hint` to `ui.virtual`), and then to plain text; nothing puts a
-/// colour on screen that the theme did not choose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThemedStyle {
     scope: &'static str,
