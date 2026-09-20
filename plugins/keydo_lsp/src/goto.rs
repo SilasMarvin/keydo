@@ -161,6 +161,15 @@ impl LspPlugin {
         resolved: &ResolvedDefinition,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
+        // Opening a path that is not there makes an empty buffer and takes the one it replaces
+        // with it, unsaved edits included.
+        if !resolved.target.path.is_file() {
+            let path = resolved.target.path.display();
+            ctx.dispatch().dispatch_event::<UserNotification>(Notification::error(format!(
+                "{path} is not a file on disk"
+            )));
+            return Ok(());
+        }
         let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
             path: resolved.target.path.clone(),
             position: Some(FilePosition {

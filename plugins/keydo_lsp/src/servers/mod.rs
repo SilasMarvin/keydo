@@ -150,6 +150,20 @@ pub enum Outbound {
     },
 }
 
+/// Takes a server off the list however its session ends, panic included.
+struct ForgetOnDrop {
+    key: ServerKey,
+    id: SessionId,
+    dispatch: DispatchBus,
+}
+
+impl Drop for ForgetOnDrop {
+    fn drop(&mut self) {
+        server_states().remove(&self.key, self.id);
+        self.dispatch.dispatch_event::<ServerStatusChanged>(());
+    }
+}
+
 #[derive(Default)]
 pub struct Servers {
     running: HashMap<ServerKey, mpsc::UnboundedSender<Outbound>>,
@@ -211,6 +225,9 @@ impl Servers {
         handle.spawn(async move {
             let key = session.key.clone();
             let dispatch = session.dispatch.clone();
+            // A panic anywhere in the session -- a reply closure runs plugin code -- would
+            // otherwise leave this server listed forever, with every request waiting on it.
+            let _forget = ForgetOnDrop { key: key.clone(), id, dispatch: dispatch.clone() };
             let ended = session.run().await;
             if ended == Ended::Unexpectedly {
                 dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
@@ -218,8 +235,6 @@ impl Servers {
                     key.name
                 )));
             }
-            server_states().remove(&key, id);
-            dispatch.dispatch_event::<ServerStatusChanged>(());
             // `child` is held across the session so `kill_on_drop` cannot fire early.
             let exited = if ended == Ended::AsAsked {
                 tokio::time::timeout(WIND_DOWN, child.wait()).await.ok().and_then(Result::ok)

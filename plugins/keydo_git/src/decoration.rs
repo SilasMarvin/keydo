@@ -103,7 +103,7 @@ impl LayoutProvider for RemovedLinesLayout {
             let lines = hunk
                 .removed
                 .iter()
-                .map(|line| VirtualLine { spans: vec![(line.as_str().into(), REMOVED_LINE)] })
+                .map(|line| VirtualLine::text_aligned(vec![(line.as_str().into(), REMOVED_LINE)]))
                 .collect();
             sink.virtual_lines(anchor, lines, DIFF_PRIORITY);
         }

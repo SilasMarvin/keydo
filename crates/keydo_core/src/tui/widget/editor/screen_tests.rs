@@ -51,17 +51,30 @@ const VIRTUAL: ThemedStyle = ThemedStyle::new("ui.virtual");
 struct Fixed {
     rows_after: Vec<(usize, usize)>,
     line_after: Vec<(usize, &'static str)>,
+    /// Rows that stay at the view's left edge however far the text is scrolled.
+    pinned_after: Vec<(usize, &'static str)>,
     text_before: Vec<(usize, &'static str)>,
 }
 
 impl LayoutProvider for Fixed {
     fn layout(&self, _cx: &LayoutContext, sink: &mut LayoutSink) {
         for &(line, rows) in &self.rows_after {
-            let lines = (0..rows).map(|_| VirtualLine { spans: vec![("~".into(), VIRTUAL)] });
+            let lines = (0..rows).map(|_| VirtualLine::text_aligned(vec![("~".into(), VIRTUAL)]));
             sink.virtual_lines(line, lines.collect(), 0);
         }
         for &(line, text) in &self.line_after {
-            sink.virtual_lines(line, vec![VirtualLine { spans: vec![(text.into(), VIRTUAL)] }], 0);
+            sink.virtual_lines(
+                line,
+                vec![VirtualLine::text_aligned(vec![(text.into(), VIRTUAL)])],
+                0,
+            );
+        }
+        for &(line, text) in &self.pinned_after {
+            sink.virtual_lines(
+                line,
+                vec![VirtualLine::view_aligned(vec![(text.into(), VIRTUAL)])],
+                0,
+            );
         }
         for &(char_idx, text) in &self.text_before {
             sink.inline_text(char_idx, text, VIRTUAL);
@@ -75,7 +88,7 @@ struct UnderCursor;
 impl LayoutProvider for UnderCursor {
     fn layout(&self, cx: &LayoutContext, sink: &mut LayoutSink) {
         let line = cx.text.char_to_line(cx.cursor);
-        sink.virtual_lines(line, vec![VirtualLine { spans: vec![("^".into(), VIRTUAL)] }], 0);
+        sink.virtual_lines(line, vec![VirtualLine::text_aligned(vec![("^".into(), VIRTUAL)])], 0);
     }
 }
 
@@ -684,4 +697,18 @@ fn aligning_counts_rows_of_inline_text_before_the_first_character() {
     let frame = screen.draw();
 
     assert_eq!(frame.rows[7], "line 7", "the view stops at the last row, with none left blank");
+}
+
+#[test]
+fn a_view_aligned_row_stays_at_the_left_edge_when_the_text_scrolls() {
+    let line = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01234567";
+    let fixed = Fixed { pinned_after: vec![(0, "a message")], ..Fixed::default() };
+    let mut screen =
+        Screen::new(&format!("{line}\nnext\n"), EditorConfig::default(), (20, 6)).laid_out(fixed);
+    screen.editor().set_selection(Selection::point(55));
+
+    let frame = screen.draw();
+
+    assert!(!frame.rows[0].starts_with('a'), "the view has to scroll for this to test anything");
+    assert_eq!(frame.rows[1], "a message", "the row is where the reader is looking");
 }

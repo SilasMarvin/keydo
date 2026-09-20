@@ -7,7 +7,6 @@ use keydo_core::action::PluginTarget;
 use keydo_core::context::ExecutionContext;
 use keydo_core::event::KeydoEvent;
 use keydo_core::plugin::PluginResult;
-// The derive expands to `clap::` paths, so the crate has to be nameable here.
 use keydo_core::register_action;
 use keydo_core::window::WindowId;
 use serde::Deserialize;

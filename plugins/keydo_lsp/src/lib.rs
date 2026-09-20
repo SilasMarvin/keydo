@@ -78,6 +78,7 @@ use crate::servers::config::ServerConfig;
 use crate::servers::status;
 use crate::servers::status::ServerKey;
 use crate::servers::status::ServerStatusChanged;
+use crate::servers::status::State;
 use crate::symbol::DocumentSymbolsResolved;
 use crate::ui::loading;
 use crate::ui::loading::LoadingWidget;
@@ -133,6 +134,8 @@ pub struct LspPlugin {
     hover_panels: HashMap<WindowId, RenderHandle<HoverPanel>>,
     /// What each running server said it can do.
     capabilities: HashMap<ServerKey, Capabilities>,
+    /// Servers already reported as unable to start, so one missing binary is said once.
+    reported_start_failures: HashSet<ServerKey>,
     /// The servers that have reported themselves ready, so becoming ready is noticed once.
     ready: HashSet<ServerKey>,
     /// Whether the loading animation is already running; one ticker drives every window.
@@ -208,7 +211,10 @@ impl LspPlugin {
         // A file the servers already hold must not be announced twice.
         let already_open = !self.buffers_for_path(&path).is_empty();
 
+        // Document URIs are canonical, so the root they sit under has to be too, or the
+        // server is handed files that fall outside the workspace it was given.
         let editor_root = ctx.workspace().active_root().clone();
+        let editor_root = editor_root.canonicalize().unwrap_or(editor_root);
         let uri = uri::from_path(&path);
         let mut started = Vec::new();
         for (name, server) in configured {
@@ -225,6 +231,13 @@ impl LspPlugin {
                 Ok(false) => {}
                 Err(err) => {
                     tracing::error!(server = %attached.name, "could not start: {err}");
+                    // Most often the binary is not installed, which otherwise looks like a
+                    // language server that silently does nothing.
+                    if self.reported_start_failures.insert(attached.clone()) {
+                        ctx.dispatch().dispatch_event::<UserNotification>(Notification::error(
+                            format!("{} could not start: {err}", attached.name),
+                        ));
+                    }
                     continue;
                 }
             }
@@ -391,7 +404,10 @@ impl LspPlugin {
         Ok(())
     }
 
-    /// Asks every server attached to `buffer_id` that offers `feature` the same question.
+    /// Asks the first server attached to `buffer_id` that offers `feature`.
+    ///
+    /// One server answers, not all of them: two attached to a language -- pyright and ruff, say
+    /// -- would each send a full answer, and two answers is two jumps, or two pickers.
     fn ask(
         &mut self,
         ctx: &mut dyn ExecutionContext,
@@ -402,43 +418,49 @@ impl LspPlugin {
         mut answer: impl FnMut(&ServerKey) -> OnResult,
     ) -> PluginActionResult {
         let Some(tracked) = self.tracked.get(&buffer_id) else {
-            return Ok(PluginActionOutcome::Done);
+            return Err(anyhow::anyhow!("No language server is watching this file"));
         };
         let servers: Vec<ServerKey> = tracked.servers.clone();
-        let bus = ctx.dispatch().clone();
-        let mut asked = false;
-        for attached in servers {
-            if !self.offers(&attached, feature) {
-                continue;
-            }
-            let key = (attached.clone(), feature);
-            // The id stays until this feature is asked of this server again.
-            if let Some(previous) = self.in_flight.insert(key, self.servers.next_request_id()) {
-                self.servers.cancel(&attached, previous);
-            }
-            let asked_id = self.in_flight[&(attached.clone(), feature)];
-            let take = answer(&attached);
-            let dispatch = bus.clone();
-            let server_name = attached.name.clone();
-            self.servers.request(
-                &attached,
-                asked_id,
-                method,
-                params.clone(),
-                Box::new(move |reply| match reply {
-                    Ok(result) => take(result),
-                    // A superseded question is not a failure.
-                    Err(RequestFailed::Cancelled) => (),
-                    // Including a server that is no longer running.
-                    Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
-                }),
-            );
-            asked = true;
+        let Some(attached) = servers.iter().find(|a| self.offers(a, feature)).cloned() else {
+            return Err(self.why_not(&servers, feature));
+        };
+
+        let key = (attached.clone(), feature);
+        // The id stays until this feature is asked of this server again.
+        if let Some(previous) = self.in_flight.insert(key, self.servers.next_request_id()) {
+            self.servers.cancel(&attached, previous);
         }
-        if asked {
-            return Ok(PluginActionOutcome::Done);
+        let asked_id = self.in_flight[&(attached.clone(), feature)];
+        let take = answer(&attached);
+        let dispatch = ctx.dispatch().clone();
+        let server_name = attached.name.clone();
+        self.servers.request(
+            &attached,
+            asked_id,
+            method,
+            params,
+            Box::new(move |reply| match reply {
+                Ok(result) => take(result),
+                // A superseded question is not a failure.
+                Err(RequestFailed::Cancelled) => (),
+                // Including a server that is no longer running.
+                Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
+            }),
+        );
+        Ok(PluginActionOutcome::Done)
+    }
+
+    /// Why nothing was asked: a server that has not finished starting has not said what it does,
+    /// which is a different answer from one that has said it cannot.
+    fn why_not(&self, attached: &[ServerKey], feature: Feature) -> anyhow::Error {
+        let states = status::server_states();
+        let starting = attached
+            .iter()
+            .find(|key| states.state_of(key).is_some_and(|state| !matches!(state, State::Ready)));
+        match starting {
+            Some(key) => anyhow::anyhow!("{} is still starting", key.name),
+            None => nobody_offers(feature),
         }
-        Err(nobody_offers(feature))
     }
 
     /// Where the primary selection is in `buffer_id`, in each shape a request wants it.

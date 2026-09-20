@@ -11,7 +11,6 @@ use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::context::ExecutionContext;
-use keydo_core::extensions::Extensible;
 use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Span;
@@ -102,11 +101,7 @@ impl GutterRenderer for BlameGutter {
         // body + separator always sum to the reserved width so the column stays fixed and
         // the `│` runs unbroken down the whole gutter.
         let info = (!line_ctx.is_virtual && !line_ctx.is_soft_wrapped)
-            .then(|| {
-                let buffer = render_ctx.buffers().get(gutter_ctx.buffer_id)?;
-                let guard = buffer.read();
-                guard.extensions().get::<GitState>()?.blame.get(line_ctx.doc_line)?.clone()
-            })
+            .then(|| gutter_ctx.buffer_ext.get::<GitState>()?.blame.get(line_ctx.doc_line)?.clone())
             .flatten();
 
         let theme = render_ctx.runtime().theme();

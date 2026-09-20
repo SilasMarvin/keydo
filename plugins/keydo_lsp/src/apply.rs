@@ -1,5 +1,6 @@
 //! Putting a [`WorkspaceEdit`](crate::wire::workspace::WorkspaceEdit) into the files it names.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -80,18 +81,24 @@ fn edited_text(text: &str, edits: &[TextEdit]) -> Option<String> {
     Some(edited.to_string())
 }
 
-/// Rewrites a file nothing has open.
-pub(crate) fn apply_to_file(path: &Path, edits: &[TextEdit]) -> anyhow::Result<()> {
+/// What a file nothing has open would become, without writing it. `None` when the edits leave it
+/// as it is.
+///
+/// Reading and fitting every file first is what makes a rename all-or-nothing: one file that
+/// cannot be read or edited stops the others being written, rather than leaving the project half
+/// renamed with nothing to undo.
+pub(crate) fn edited_file(path: &Path, edits: &[TextEdit]) -> anyhow::Result<Option<String>> {
     let text = std::fs::read_to_string(path)
         .map_err(|err| anyhow::anyhow!("could not read {}: {err}", path.display()))?;
     let edited = edited_text(&text, edits)
         .ok_or_else(|| anyhow::anyhow!("the server's edits do not fit {}", path.display()))?;
-    if edited == text {
-        return Ok(());
-    }
-    std::fs::write(path, edited)
-        .map_err(|err| anyhow::anyhow!("could not write {}: {err}", path.display()))?;
-    Ok(())
+    Ok((edited != text).then_some(edited))
+}
+
+/// Writes what [`edited_file`] worked out.
+pub(crate) fn write_edited(path: &Path, text: &str) -> anyhow::Result<()> {
+    std::fs::write(path, text)
+        .map_err(|err| anyhow::anyhow!("could not write {}: {err}", path.display()))
 }
 
 /// One change list with each file's edits gathered into a single set.
@@ -380,12 +387,43 @@ impl LspPlugin {
         let dispatch = ctx.dispatch().clone();
         let mut failed = Vec::new();
         let changes = merged(&resolved.edit.changes);
+
+        // Work out every closed file's new text before writing any of it.
+        let mut pending_writes: Vec<(PathBuf, String)> = Vec::new();
+        let mut blocked = Vec::new();
+        for change in &changes {
+            let Change::Edits { path, edits, .. } = change else { continue };
+            if !open_buffers(ctx.buffers(), path).is_empty() {
+                continue;
+            }
+            match edited_file(path, edits) {
+                Ok(Some(text)) => pending_writes.push((path.clone(), text)),
+                Ok(None) => {}
+                Err(err) => blocked.push(err.to_string()),
+            }
+        }
+        if !blocked.is_empty() {
+            for failure in &blocked {
+                tracing::error!("workspace edit: {failure}");
+            }
+            let first = blocked.first().cloned().unwrap_or_default();
+            let message = match blocked.len() {
+                1 => format!("Nothing was changed: {first}"),
+                n => format!("Nothing was changed: {first} (and {} more)", n - 1),
+            };
+            dispatch.dispatch_event::<UserNotification>(Notification::error(message));
+            return Ok(());
+        }
+        let mut pending_writes: HashMap<PathBuf, String> = pending_writes.into_iter().collect();
+
         for change in &changes {
             match change {
                 Change::Edits { path, version, edits } => {
                     let open = open_buffers(ctx.buffers(), path);
                     if open.is_empty() {
-                        if let Err(err) = apply_to_file(path, edits) {
+                        if let Some(text) = pending_writes.remove(path.as_path())
+                            && let Err(err) = write_edited(path, &text)
+                        {
                             failed.push(err.to_string());
                         }
                         continue;
@@ -431,13 +469,22 @@ impl LspPlugin {
                         if let Some(invocation) = invocation {
                             // Only windows with an editor focused; anywhere else this fails
                             // as "wrong context".
+                            let mut taken = false;
                             for window_id in self.windows().collect::<Vec<_>>() {
                                 let takes_edits = ctx.window(window_id).is_some_and(|window| {
                                     window.focused_widget().typed::<Editor>().is_some()
                                 });
                                 if takes_edits {
                                     dispatch.dispatch_action_to(window_id, invocation.clone());
+                                    taken = true;
                                 }
+                            }
+                            if !taken {
+                                failed.push(format!(
+                                    "{} is open where no editor has focus, so its edits were \
+                                     dropped",
+                                    path.display()
+                                ));
                             }
                         }
                     }
@@ -469,7 +516,11 @@ impl LspPlugin {
             tracing::error!("workspace edit: {failure}");
         }
         if let Some(first) = failed.first() {
-            dispatch.dispatch_event::<UserNotification>(Notification::error(first.clone()));
+            let message = match failed.len() {
+                1 => first.clone(),
+                n => format!("{first} (and {} more)", n - 1),
+            };
+            dispatch.dispatch_event::<UserNotification>(Notification::error(message));
         }
         Ok(())
     }
@@ -654,7 +705,8 @@ mod tests {
         let path = dir.join("closed.rs");
         std::fs::write(&path, "let count = 1;\n").expect("write");
 
-        apply_to_file(&path, &[edit(0, 4, 9, "total")]).expect("applied");
+        let edited = edited_file(&path, &[edit(0, 4, 9, "total")]).expect("fits").expect("changed");
+        write_edited(&path, &edited).expect("written");
 
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "let total = 1;\n");
         std::fs::remove_dir_all(&dir).ok();
@@ -756,7 +808,7 @@ mod tests {
         let path = dir.join("closed.rs");
         std::fs::write(&path, "short\n").expect("write");
 
-        let refused = apply_to_file(&path, &[edit(99, 0, 1, "?")]);
+        let refused = edited_file(&path, &[edit(99, 0, 1, "?")]);
 
         assert!(refused.is_err(), "the edits do not fit");
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "short\n");

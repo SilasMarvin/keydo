@@ -349,7 +349,7 @@ pub(crate) fn mount_workspace(ctx: &mut dyn ExecutionContext, batch: u64, result
         placeholder: "Search the project…".into(),
         columns: columns(45),
         preview: Some(Box::new(picker::file_preview::<Symbol>(&*ctx))),
-        // Each keystroke is a question for the server.
+        // Every keystroke would otherwise be a question for the server.
         debounce_ms: 150,
         recreate_injector_on_query_change: true,
     };

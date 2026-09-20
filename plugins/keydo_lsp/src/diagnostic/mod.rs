@@ -316,7 +316,8 @@ impl Report {
 pub struct Tracker {
     /// The last thing each stream said about a file.
     published: HashMap<PathBuf, HashMap<Reporter, Vec<WireDiagnostic>>>,
-    /// Buffers edited since the last quiet moment, waiting to be asked about.
+    /// Buffers waiting to be asked about: edited since the last quiet moment, opened before
+    /// their server was ready, or holding an answer a later publish made stale.
     pulls_due: HashSet<BufferId>,
     /// The last `resultId` each server gave for a file, handed back on the next request.
     result_ids: HashMap<ServerKey, HashMap<PathBuf, String>>,

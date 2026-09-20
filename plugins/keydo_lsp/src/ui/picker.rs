@@ -13,6 +13,8 @@ use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::context::ExecutionContext;
 use keydo_core::mode::Mode;
+use keydo_core::notification::Notification;
+use keydo_core::notification::UserNotification;
 use keydo_core::plugin::deps::clap;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core_actions::FilePosition;
@@ -131,6 +133,19 @@ where
         return Ok(WidgetActionOutcome::Done);
     };
     if let Some(item) = picker.selected_item() {
+        // Opening a path that is not there makes an empty buffer and takes the one it replaces
+        // with it, unsaved edits included.
+        if !item.path().is_file() {
+            let path = item.path().display().to_string();
+            ctx.dispatch().dispatch_event::<UserNotification>(Notification::error(format!(
+                "{path} is not a file on disk"
+            )));
+            picker.close();
+            if let Some(mut window) = ctx.current_window() {
+                window.remove_widget(widget_id);
+            }
+            return Ok(WidgetActionOutcome::Done);
+        }
         let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
             path: item.path().to_path_buf(),
             position: Some(FilePosition { line: item.line(), column: Some(item.column()) }),

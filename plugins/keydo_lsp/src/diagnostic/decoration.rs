@@ -61,7 +61,9 @@ impl DecorationProvider for DiagnosticDecorationProvider {
             sink.range_highlight(
                 displayed_span(cx.text, mark.range),
                 Self::style(cx, diagnostic.severity),
-                DIAGNOSTIC_PRIORITY,
+                // Worse severities sit on top, so an error's squiggle survives a hint drawn
+                // inside it. Equal severities fall back to emission order.
+                DIAGNOSTIC_PRIORITY - diagnostic.severity as i32,
             );
         }
     }
@@ -89,11 +91,12 @@ impl LayoutProvider for DiagnosticLineLayout {
             return;
         };
 
-        // Marks sharing a start come out in an unspecified order.
+        // Marks sharing a start come out in an unspecified order. The query starts one char
+        // early so a span that ends exactly where the line starts still counts: the cursor sits
+        // on that closing edge.
         let mut at_cursor: Option<((Severity, usize, String), &Diagnostic)> = None;
-        for (mark, diagnostic) in
-            tree.overlapping_with(Range { start: line_span.start, end: line_span.end + 1 })
-        {
+        let around = Range { start: line_span.start.saturating_sub(1), end: line_span.end };
+        for (mark, diagnostic) in tree.overlapping_with(around) {
             if !mark.is_valid() {
                 continue;
             }
@@ -110,10 +113,48 @@ impl LayoutProvider for DiagnosticLineLayout {
 
         if let Some(((severity, ..), diagnostic)) = at_cursor {
             let style = ThemedStyle::new(severity.message_scope());
-            let spans = vec![(diagnostic.label().into(), style)];
-            sink.virtual_lines(line, vec![VirtualLine { spans }], DIAGNOSTIC_PRIORITY);
+            let rows = wrapped(&diagnostic.label(), cx.format.viewport_width as usize)
+                .into_iter()
+                .map(|row| VirtualLine::view_aligned(vec![(row.into(), style)]))
+                .collect();
+            sink.virtual_lines(line, rows, DIAGNOSTIC_PRIORITY);
         }
     }
+}
+
+/// The message split into rows that fit the view, on word boundaries where it can.
+///
+/// A row is about the text rather than part of it, so it stays at the view's left edge and is
+/// wrapped here; the host would draw one long row and cut it off at the edge.
+fn wrapped(message: &str, width: usize) -> Vec<String> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let mut rows = Vec::new();
+    let mut row = String::new();
+    for word in message.split_whitespace() {
+        let room = width - row.chars().count();
+        if row.is_empty() {
+            row.push_str(word);
+        } else if word.chars().count() < room {
+            row.push(' ');
+            row.push_str(word);
+            continue;
+        } else {
+            rows.push(std::mem::take(&mut row));
+            row.push_str(word);
+        }
+        // A word of its own longer than the view is cut into rows rather than lost off the edge.
+        while row.chars().count() > width {
+            let head: String = row.chars().take(width).collect();
+            row = row.chars().skip(width).collect();
+            rows.push(head);
+        }
+    }
+    if !row.is_empty() {
+        rows.push(row);
+    }
+    rows
 }
 
 /// The span to draw for a diagnostic; a zero-width point covers the word it sits in or follows.
@@ -189,7 +230,7 @@ impl GutterRenderer for DiagnosticGutter {
         items: &mut Vec<GutterItem>,
     ) {
         let worst = (!line_ctx.is_virtual && !line_ctx.is_soft_wrapped)
-            .then(|| worst_on_line(render_ctx, gutter_ctx, line_ctx.doc_line))
+            .then(|| worst_on_line(gutter_ctx, line_ctx.doc_line))
             .flatten();
 
         // Always one cell, blank or not.
@@ -205,16 +246,9 @@ impl GutterRenderer for DiagnosticGutter {
     }
 }
 
-fn worst_on_line(
-    render_ctx: &ViewContext,
-    gutter_ctx: &GutterContext<'_>,
-    doc_line: usize,
-) -> Option<Severity> {
+fn worst_on_line(gutter_ctx: &GutterContext<'_>, doc_line: usize) -> Option<Severity> {
     let line_range = line_chars(gutter_ctx.rope, doc_line)?;
-    let buffer = render_ctx.buffers().get(gutter_ctx.buffer_id)?;
-    // A write here deadlocks: the render already holds a read lock.
-    let guard = buffer.read();
-    let tree = guard.marks.get::<Diagnostics>()?;
+    let tree = gutter_ctx.marks.get::<Diagnostics>()?;
     tree.overlapping_with(line_range)
         .filter(|(mark, _)| mark.is_valid())
         .map(|(_, diagnostic)| diagnostic.severity)
@@ -319,5 +353,153 @@ mod tests {
         let line = line_chars(rope.slice(..), 0).expect("the only line");
 
         assert!(line.end > rope.len_chars(), "a point at {} is on this line", rope.len_chars());
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use keydo_core::extensions::Extensions;
+    use keydo_core::mark::store::MarkStore;
+    use keydo_core::tui::widget::document::formatter::TextFormat;
+    use keydo_core::tui::widget::document::layout::RowAlign;
+    use ropey::Rope;
+
+    use super::*;
+    use crate::diagnostic::Reporter;
+    use crate::servers::status::ServerKey;
+
+    fn diagnostic(severity: Severity, message: &str) -> Diagnostic {
+        Diagnostic {
+            severity,
+            message: message.to_string(),
+            reporter: Reporter::pushed_by(ServerKey {
+                name: "test-server".into(),
+                root: std::path::PathBuf::from("/project"),
+            }),
+            origin: None,
+        }
+    }
+
+    /// The rows a cursor at `cursor` is given, in a view `width` columns wide.
+    fn rows_at(
+        text: &str,
+        marked: &[(Range, Diagnostic)],
+        cursor: usize,
+        width: u16,
+    ) -> Vec<String> {
+        let rope = Rope::from_str(text);
+        let mut marks = MarkStore::default();
+        let tree = marks.get_mut::<Diagnostics>();
+        for (range, diagnostic) in marked {
+            tree.insert(*range, diagnostic.clone());
+        }
+        let buffer_ext = Extensions::default();
+        let view_ext = Extensions::default();
+        let format = TextFormat { viewport_width: width, ..TextFormat::default() };
+        let config = keydo_core::config::EditorConfig::default();
+        let cx = LayoutContext {
+            buffer_id: 1,
+            text: rope.slice(..),
+            language: None,
+            syntax: None,
+            marks: &marks,
+            buffer_ext: &buffer_ext,
+            view_ext: &view_ext,
+            cursor,
+            format: &format,
+            config: &config,
+        };
+        let mut sink = LayoutSink::default();
+        DiagnosticLineLayout.layout(&cx, &mut sink);
+        sink.emitted_virtual_lines()
+            .flat_map(|(_, _, lines)| lines.iter())
+            .map(|line| {
+                assert_eq!(
+                    line.align,
+                    RowAlign::View,
+                    "a message is about the text, not part of it"
+                );
+                line.spans.iter().map(|(text, _)| text.as_str()).collect::<String>()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_message_for_the_diagnostic_under_the_cursor_is_shown() {
+        let marked = [(Range { start: 4, end: 5 }, diagnostic(Severity::Error, "unknown name"))];
+
+        assert_eq!(rows_at("let x = 1;\n", &marked, 4, 40), ["unknown name"]);
+    }
+
+    #[test]
+    fn a_message_too_long_for_the_view_is_wrapped_onto_more_rows() {
+        let message = "expected struct Duration, found struct Instant";
+        let marked = [(Range { start: 4, end: 5 }, diagnostic(Severity::Error, message))];
+
+        let rows = rows_at("let x = 1;\n", &marked, 4, 20);
+
+        assert_eq!(rows, ["expected struct", "Duration, found", "struct Instant"]);
+        assert!(rows.iter().all(|row| row.chars().count() <= 20), "every row fits the view");
+    }
+
+    #[test]
+    fn a_word_longer_than_the_view_is_cut_rather_than_lost() {
+        let message = "aaaaaaaaaaaaaaaaaaaaaaaa!";
+        let marked = [(Range { start: 4, end: 5 }, diagnostic(Severity::Error, message))];
+
+        assert_eq!(rows_at("let x = 1;\n", &marked, 4, 10), ["aaaaaaaaaa", "aaaaaaaaaa", "aaaa!"]);
+    }
+
+    #[test]
+    fn the_worst_diagnostic_at_the_cursor_wins_the_row() {
+        let marked = [
+            (Range { start: 0, end: 9 }, diagnostic(Severity::Error, "the error")),
+            (Range { start: 4, end: 7 }, diagnostic(Severity::Hint, "the hint")),
+        ];
+
+        assert_eq!(rows_at("let x = 1;\n", &marked, 5, 40), ["the error"]);
+    }
+
+    #[test]
+    fn a_squiggle_of_worse_severity_is_drawn_over_a_lesser_one() {
+        let rope = Rope::from_str("let x = 1;\n");
+        let mut marks = MarkStore::default();
+        let tree = marks.get_mut::<Diagnostics>();
+        tree.insert(Range { start: 0, end: 9 }, diagnostic(Severity::Error, "the error"));
+        tree.insert(Range { start: 4, end: 7 }, diagnostic(Severity::Hint, "the hint"));
+        let mut sink = DecorationSink::default();
+        let theme = keydo_core::theme::Theme::default();
+        let config = keydo_core::config::EditorConfig::default();
+        let selection = keydo_core::selection::Selection::point(0);
+        let buffer_ext = Extensions::default();
+        let view_ext = Extensions::default();
+        let cx = DecorationContext {
+            buffer_id: 1,
+            text: rope.slice(..),
+            language: None,
+            syntax: None,
+            selection: &selection,
+            visible_doc_lines: 0..1,
+            mode: keydo_core::mode::ModeId::new("normal"),
+            view_ext: &view_ext,
+            buffer_ext: &buffer_ext,
+            marks: &marks,
+            theme: &theme,
+            config: &config,
+        };
+
+        DiagnosticDecorationProvider.decorate(&cx, &mut sink);
+
+        let error = sink
+            .range_highlights
+            .iter()
+            .find(|highlight| highlight.range == (0..9))
+            .expect("the error is drawn");
+        let hint = sink
+            .range_highlights
+            .iter()
+            .find(|highlight| highlight.range == (4..7))
+            .expect("the hint is drawn");
+        assert!(error.priority > hint.priority, "the error sits on top of the hint inside it");
     }
 }

@@ -8,7 +8,8 @@ use std::sync::RwLock;
 
 use keydo_core::event::KeydoEvent;
 
-/// A server changed state; this only prompts a redraw.
+/// A server changed state: started, finished loading, failed, or ended. Handlers forget servers
+/// that have gone, announce the buffers a newly ready one should hear about, and redraw.
 pub struct ServerStatusChanged;
 
 impl KeydoEvent for ServerStatusChanged {
@@ -59,8 +60,15 @@ pub struct ServerStates {
 }
 
 impl ServerStates {
+    /// Records `state`, unless a later session already speaks for `key`.
     pub fn set(&self, key: ServerKey, session: SessionId, state: State) {
-        self.servers.write().expect("not poisoned").insert(key, (session, state));
+        let mut servers = self.servers.write().expect("not poisoned");
+        // A session that has been replaced must not report over the one that replaced it:
+        // `remove` is already guarded this way, and a late report here would outlive it.
+        if servers.get(&key).is_some_and(|(held, _)| held.0 > session.0) {
+            return;
+        }
+        servers.insert(key, (session, state));
     }
 
     pub fn state_of(&self, key: &ServerKey) -> Option<State> {

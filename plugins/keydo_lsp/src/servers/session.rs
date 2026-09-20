@@ -62,7 +62,7 @@ pub(crate) struct Session {
     /// Requests that arrived before the handshake.
     queued: Vec<Outbound>,
     /// Requests sent and not yet answered, by id. Each reply runs exactly once.
-    pending: HashMap<i64, (&'static str, OnAnswer)>,
+    pending: HashMap<RequestId, (&'static str, OnAnswer)>,
     /// What the server said it can do, read from the handshake.
     capabilities: Capabilities,
     /// A `shutdown` has gone out, so the answer to it means "now send `exit`".
@@ -71,6 +71,8 @@ pub(crate) struct Session {
     reported_failure: bool,
     /// When to stop waiting for that answer.
     wind_down_by: Option<tokio::time::Instant>,
+    /// When to stop waiting for the answer to `initialize`; cleared once it arrives.
+    handshake_by: Option<tokio::time::Instant>,
     /// This server sends `experimental/serverStatus`, which says when loading is over.
     reports_status: bool,
     /// The server has said every queued task is done. Only `experimental/serverStatus` sets it.
@@ -96,6 +98,10 @@ pub(crate) const SHUTDOWN_ID: i64 = 2;
 
 /// How long a server asked to wind down gets to exit before it is killed.
 pub(crate) const WIND_DOWN: Duration = Duration::from_secs(2);
+
+/// How long a server gets to answer `initialize`. A server that never does holds every request
+/// for it and keeps the loading panel up, so it is given up on rather than waited for.
+pub(crate) const HANDSHAKE: Duration = Duration::from_secs(30);
 
 enum Event {
     Received(Message),
@@ -146,6 +152,7 @@ impl Session {
             shutting_down: false,
             reported_failure: false,
             wind_down_by: None,
+            handshake_by: None,
             reports_status: false,
             quiescent: false,
             progress: Vec::new(),
@@ -163,9 +170,10 @@ impl Session {
             tracing::error!(server = %self.key.name, "connection closed before initialize was sent");
             return Ended::Unexpectedly;
         }
+        self.handshake_by = Some(tokio::time::Instant::now() + HANDSHAKE);
 
         loop {
-            let deadline = self.wind_down_by;
+            let deadline = self.wind_down_by.or(self.handshake_by);
             let next = tokio::select! {
                 message = self.incoming.recv() => message.map(Event::Received),
                 // After `shutdown` the closed queue is expected.
@@ -173,7 +181,15 @@ impl Session {
                     outbound.map(Event::ToSend)
                 }
                 () = wait_until(deadline) => {
-                    tracing::warn!(server = %self.key.name, "no answer to shutdown; giving up");
+                    if self.shutting_down {
+                        tracing::warn!(server = %self.key.name, "no answer to shutdown; giving up");
+                    } else {
+                        tracing::error!(
+                            server = %self.key.name,
+                            "no answer to initialize in {}s; giving up",
+                            HANDSHAKE.as_secs()
+                        );
+                    }
                     None
                 }
             };
@@ -207,7 +223,7 @@ impl Session {
                 }
                 self.remember(&notice);
                 // Before the handshake `remember` is the whole of it.
-                if self.handshaken {
+                if self.handshaken && self.wants(&notice) {
                     self.write(Outbound::Notice(notice));
                 }
             }
@@ -221,7 +237,7 @@ impl Session {
         let message = match outbound {
             Outbound::Notice(notice) => notice.into_message(),
             Outbound::Request { id, method, params, reply } => {
-                self.pending.insert(id, (method, reply));
+                self.pending.insert(RequestId::Number(id), (method, reply));
                 Message::request(id, method, params)
             }
             Outbound::Shutdown => {
@@ -232,7 +248,7 @@ impl Session {
             }
             Outbound::Cancel { id } => {
                 // Stop matching the answer: the server may already have sent one.
-                if let Some((_, reply)) = self.pending.remove(&id) {
+                if let Some((_, reply)) = self.pending.remove(&RequestId::Number(id)) {
                     reply(Err(RequestFailed::Cancelled));
                 }
                 Message::notification("$/cancelRequest", json!({ "id": id }))
@@ -267,7 +283,16 @@ impl Session {
 
     /// Whether the server takes document notifications at all.
     fn wants_documents(&self) -> bool {
-        self.capabilities.wants_changes
+        self.capabilities.wants_open_close
+    }
+
+    /// Whether this particular notice goes on the wire. A server can hold documents and
+    /// still refuse every change; it is told what it opened and nothing more.
+    fn wants(&self, notice: &Notice) -> bool {
+        match notice {
+            Notice::DidChange { .. } => self.capabilities.wants_changes,
+            Notice::DidOpen { .. } | Notice::DidClose { .. } | Notice::DidSave { .. } => true,
+        }
     }
 
     /// Tracks what the server has been told each document holds.
@@ -321,7 +346,11 @@ impl Session {
 
     fn handle(&mut self, message: Message) -> ControlFlow<()> {
         match message {
-            Message::Response { id, result } if id == RequestId::Number(INITIALIZE_ID) => {
+            // Only the first answer counts: a second would re-announce every document the
+            // server already holds.
+            Message::Response { id, result }
+                if id == RequestId::Number(INITIALIZE_ID) && !self.handshaken =>
+            {
                 match result {
                     Ok(result) => {
                         self.capabilities = Capabilities::from_initialize(&result);
@@ -337,6 +366,7 @@ impl Session {
                         self.set_state(State::Loading { activity: None });
                         let _ = self.outgoing.send(Message::notification("initialized", json!({})));
                         self.handshaken = true;
+                        self.handshake_by = None;
                         self.announce_documents();
                         for outbound in std::mem::take(&mut self.queued) {
                             self.write(outbound);
@@ -392,12 +422,9 @@ impl Session {
                 tracing::trace!(server = %self.key.name, "notification: {method}");
             }
             Message::Response { id, result } => {
-                // A server may echo a numeric id back as a string.
-                let Some(id) = id.as_number() else {
-                    tracing::debug!(server = %self.key.name, "response to unknown request {id}");
-                    return ControlFlow::Continue(());
-                };
-                if id == SHUTDOWN_ID && self.shutting_down {
+                // An answer names the id it was asked with. A server that renames it -- a string
+                // for the number we sent, say -- is answering a question nobody asked.
+                if id == RequestId::Number(SHUTDOWN_ID) && self.shutting_down {
                     let _ = self.outgoing.send(Message::notification("exit", Value::Null));
                     return ControlFlow::Break(());
                 }
@@ -561,6 +588,7 @@ mod tests {
 
     use super::*;
     use crate::servers::Answer;
+    use crate::wire::jsonrpc::RequestId;
 
     /// Collects dispatched events so a test can assert on what reached the main loop.
     #[derive(Default)]
@@ -1425,5 +1453,137 @@ mod tests {
         };
         assert_eq!(id, RequestId::Number(7));
         assert_eq!(result.expect("granted"), Value::Null);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_that_renames_the_id_is_not_the_answer_to_initialize() {
+        let mut harness = harness_named("stringid-test", "/stringid");
+        let _initialize = next(&mut harness).await;
+
+        // The spec says an answer carries the id it was asked with. A server that sends a string
+        // where we sent a number is answering a question nobody asked.
+        harness
+            .to_session
+            .send(Message::Response {
+                id: RequestId::String(INITIALIZE_ID.to_string()),
+                result: Ok(json!({ "capabilities": { "hoverProvider": true } })),
+            })
+            .expect("session alive");
+
+        // No `initialized` follows, and the handshake deadline ends the session rather than
+        // leaving every request queued behind a server that never answered.
+        tokio::time::advance(HANDSHAKE + Duration::from_secs(1)).await;
+        assert!(harness.from_session.recv().await.is_none(), "the session gives up and closes");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_refuses_changes_is_still_told_what_it_holds() {
+        let mut harness = harness_named("openclose-test", "/openclose");
+        let _initialize = next(&mut harness).await;
+        harness
+            .to_session
+            .send(Message::Response {
+                id: RequestId::Number(INITIALIZE_ID),
+                result: Ok(json!({
+                    "capabilities": { "textDocumentSync": { "openClose": true, "change": 0 } }
+                })),
+            })
+            .expect("session alive");
+        let _initialized = next(&mut harness).await;
+
+        harness
+            .outbound
+            .send(Outbound::Notice(Notice::DidOpen {
+                uri: "file:///openclose/a.rs".into(),
+                language_id: "rust".into(),
+                version: 1,
+                text: "fn a() {}".into(),
+            }))
+            .expect("session alive");
+        let Message::Notification { method, .. } = next(&mut harness).await else {
+            panic!("didOpen is a notification");
+        };
+        assert_eq!(method, "textDocument/didOpen", "open/close is its own capability");
+
+        // The change it did refuse stays off the wire; the save after it still goes.
+        harness
+            .outbound
+            .send(Outbound::Notice(Notice::DidChange {
+                uri: "file:///openclose/a.rs".into(),
+                version: 2,
+                text: "fn ab() {}".into(),
+            }))
+            .expect("session alive");
+        harness
+            .outbound
+            .send(Outbound::Notice(Notice::DidSave { uri: "file:///openclose/a.rs".into() }))
+            .expect("session alive");
+
+        let Message::Notification { method, .. } = next(&mut harness).await else {
+            panic!("didSave is a notification");
+        };
+        assert_eq!(method, "textDocument/didSave", "the change was dropped, the save was not");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_refuses_documents_outright_is_told_nothing() {
+        let mut harness = harness_named("nosync-test", "/nosync");
+        let _initialize = next(&mut harness).await;
+        harness
+            .to_session
+            .send(Message::Response {
+                id: RequestId::Number(INITIALIZE_ID),
+                result: Ok(json!({ "capabilities": { "textDocumentSync": 0 } })),
+            })
+            .expect("session alive");
+        let _initialized = next(&mut harness).await;
+
+        harness
+            .outbound
+            .send(Outbound::Notice(Notice::DidOpen {
+                uri: "file:///nosync/a.rs".into(),
+                language_id: "rust".into(),
+                version: 1,
+                text: "fn a() {}".into(),
+            }))
+            .expect("session alive");
+
+        let seen = tokio::time::timeout(
+            std::time::Duration::from_millis(250),
+            harness.from_session.recv(),
+        )
+        .await;
+        assert!(seen.is_err(), "a sync kind of 0 refuses everything: {seen:?}");
+    }
+
+    #[tokio::test]
+    async fn a_repeated_initialize_answer_does_not_reopen_every_document() {
+        let mut harness = harness_named("dupinit-test", "/dupinit");
+        let _initialize = next(&mut harness).await;
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+        let _initialized = next(&mut harness).await;
+
+        harness
+            .outbound
+            .send(Outbound::Notice(Notice::DidOpen {
+                uri: "file:///dupinit/a.rs".into(),
+                language_id: "rust".into(),
+                version: 1,
+                text: "fn a() {}".into(),
+            }))
+            .expect("session alive");
+        let _did_open = next(&mut harness).await;
+
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+
+        let seen = tokio::time::timeout(
+            std::time::Duration::from_millis(250),
+            harness.from_session.recv(),
+        )
+        .await;
+        assert!(
+            seen.is_err(),
+            "the handshake ran a second time and re-announced the document: {seen:?}"
+        );
     }
 }

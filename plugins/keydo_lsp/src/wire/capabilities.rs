@@ -15,11 +15,30 @@ fn wants_changes(value: Option<&Value>) -> bool {
     kind != Some(0)
 }
 
+/// Whether the server wants to be told a document was opened or closed.
+///
+/// This is its own capability: a server can refuse every `didChange` and still need the
+/// `didOpen` that gives it the document in the first place.
+fn wants_open_close(value: Option<&Value>) -> bool {
+    match value {
+        // A bare sync kind implies open and close; only `None` refuses outright.
+        Some(Value::Number(kind)) => kind.as_i64() != Some(0),
+        // Servers that send the options object routinely leave `openClose` out and still
+        // expect the notifications, so an absent key is a yes.
+        Some(Value::Object(options)) => {
+            options.get("openClose").and_then(Value::as_bool).unwrap_or(true)
+        }
+        _ => true,
+    }
+}
+
 /// The subset of `ServerCapabilities` this client acts on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capabilities {
-    /// The server takes `textDocument/did*` notifications.
+    /// The server takes `textDocument/didChange`.
     pub wants_changes: bool,
+    /// The server takes `textDocument/didOpen` and `didClose`.
+    pub wants_open_close: bool,
     pub hover: bool,
     pub definition: bool,
     pub references: bool,
@@ -41,6 +60,7 @@ impl Default for Capabilities {
     fn default() -> Self {
         Self {
             wants_changes: true,
+            wants_open_close: true,
             hover: false,
             definition: false,
             references: false,
@@ -69,6 +89,7 @@ impl Capabilities {
         };
         Self {
             wants_changes: wants_changes(capabilities.get("textDocumentSync")),
+            wants_open_close: wants_open_close(capabilities.get("textDocumentSync")),
             hover: offered(capabilities, "hoverProvider"),
             definition: offered(capabilities, "definitionProvider"),
             references: offered(capabilities, "referencesProvider"),

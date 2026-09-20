@@ -271,6 +271,9 @@ impl Document {
         let width_ctx = GutterContext {
             buffer_id,
             rope: doc,
+            marks: &buffer_guard.marks,
+            buffer_ext: buffer_guard.extensions(),
+            view_ext: self.extensions(),
             area,
             text_area: area,
             view_position: self.state.view_position,
@@ -339,6 +342,9 @@ impl Document {
         let gutter_ctx = GutterContext {
             buffer_id,
             rope: doc,
+            marks: &buffer_guard.marks,
+            buffer_ext: buffer_guard.extensions(),
+            view_ext: self.extensions(),
             area,
             text_area,
             view_position: self.state.view_position,

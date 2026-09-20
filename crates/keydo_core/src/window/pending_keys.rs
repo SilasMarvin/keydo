@@ -394,7 +394,7 @@ mod test {
 
     #[test]
     fn broken_prefix_replays_head_and_keeps_matching_tail() {
-        // The TODO.md #5 bug: "jj" must insert two j's, not one.
+        // "jj" must insert two j's, not one.
         let trie = trie(&[("jk", "escape")]);
         let mut pending = PendingKeys::default();
         assert_eq!(press(&mut pending, &trie, 'j'), Vec::<String>::new());
