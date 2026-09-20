@@ -68,5 +68,7 @@ pub(crate) use editor_action;
 
 /// The keybind's count prefix as the editor wrappers' `u16`, defaulting to 1.
 pub(crate) fn count(ctx: &mut dyn keydo_core::context::ExecutionContext) -> u16 {
-    ctx.window().pending_keys().count.map_or(1, |count| count.get().min(u16::MAX as usize) as u16)
+    ctx.current_window()
+        .and_then(|window| window.pending_keys().count)
+        .map_or(1, |count| count.get().min(u16::MAX as usize) as u16)
 }

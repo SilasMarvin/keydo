@@ -67,8 +67,33 @@ pub struct LayoutContext<'a> {
 }
 
 /// One virtual (non-document) display line.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VirtualLine {
     pub spans: Vec<(Tendril, ThemedStyle)>,
+    pub align: RowAlign,
+}
+
+/// Where a virtual line's columns start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowAlign {
+    /// With the document's columns, so the row scrolls sideways with the text. What a row
+    /// standing in for text wants: a deleted line lines up with the line above it.
+    Text,
+    /// With the view's left edge, wherever the text is scrolled to. What a row about the text
+    /// wants, such as a message under the line it belongs to.
+    View,
+}
+
+impl VirtualLine {
+    /// A row whose columns are the document's.
+    pub fn text_aligned(spans: Vec<(Tendril, ThemedStyle)>) -> Self {
+        Self { spans, align: RowAlign::Text }
+    }
+
+    /// A row that stays at the view's left edge however far the text is scrolled.
+    pub fn view_aligned(spans: Vec<(Tendril, ThemedStyle)>) -> Self {
+        Self { spans, align: RowAlign::View }
+    }
 }
 
 #[derive(Default)]
@@ -81,6 +106,17 @@ impl LayoutSink {
     /// Text drawn before the character at `char_idx`, pushing the rest of the line along.
     pub fn inline_text(&mut self, char_idx: usize, text: impl Into<Tendril>, style: ThemedStyle) {
         self.inline.push(InlineAnnotation { char_idx, text: text.into(), style: Some(style) });
+    }
+
+    /// What a provider has put in so far: the rows anchored at each line, with the priority they
+    /// were given. For a provider's own tests.
+    pub fn emitted_virtual_lines(&self) -> impl Iterator<Item = (usize, i32, &[VirtualLine])> {
+        self.virtual_lines.iter().map(|(anchor, priority, lines)| (*anchor, *priority, &lines[..]))
+    }
+
+    /// The inline text put in so far, in the order it was emitted. For a provider's own tests.
+    pub fn emitted_inline_text(&self) -> impl Iterator<Item = (usize, &str)> {
+        self.inline.iter().map(|annotation| (annotation.char_idx, annotation.text.as_str()))
     }
 
     /// Rows drawn after `anchor_doc_line`. Blocks at one line stack by `priority`, lowest nearest
@@ -239,7 +275,10 @@ impl ViewLayout {
             (renderer.offset.row + renderer.viewport.height as usize).saturating_sub(base_row);
         for (i, line) in block.lines.iter().enumerate().take(end).skip(first) {
             let row = base_row + i;
-            let mut col = 0;
+            let mut col = match line.align {
+                RowAlign::Text => 0,
+                RowAlign::View => renderer.offset.col,
+            };
             for (text, style) in &line.spans {
                 let style = style.resolve(theme);
                 for g in text.graphemes(true) {
@@ -314,7 +353,7 @@ mod tests {
     fn with_blocks(doc: RopeSlice, blocks: &[(usize, usize)], soft_wrap: bool) -> ViewLayout {
         let mut sink = LayoutSink::default();
         for &(anchor, rows) in blocks {
-            let lines = (0..rows).map(|_| VirtualLine { spans: vec![] }).collect();
+            let lines = (0..rows).map(|_| VirtualLine::text_aligned(vec![])).collect();
             sink.virtual_lines(anchor, lines, 0);
         }
         ViewLayout::lower(sink, doc, text_format(soft_wrap))
@@ -389,7 +428,7 @@ mod tests {
     fn blocks_at_one_anchor_stack_in_the_order_they_were_emitted() {
         let rope = Rope::from_str("a\nb\n");
         let doc = rope.slice(..);
-        let line = |text: &str| VirtualLine { spans: vec![(text.into(), PLAIN)] };
+        let line = |text: &str| VirtualLine::text_aligned(vec![(text.into(), PLAIN)]);
         let mut sink = LayoutSink::default();
         sink.virtual_lines(0, vec![line("first")], 0);
         sink.virtual_lines(0, vec![line("second"), line("third")], 0);
@@ -406,7 +445,7 @@ mod tests {
     fn blocks_at_one_anchor_stack_by_priority_before_emission_order() {
         let rope = Rope::from_str("a\nb\n");
         let doc = rope.slice(..);
-        let line = |text: &str| VirtualLine { spans: vec![(text.into(), PLAIN)] };
+        let line = |text: &str| VirtualLine::text_aligned(vec![(text.into(), PLAIN)]);
         let mut sink = LayoutSink::default();
         sink.virtual_lines(0, vec![line("late")], 10);
         sink.virtual_lines(0, vec![line("early")], -1);

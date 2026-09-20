@@ -36,8 +36,7 @@ use crate::tui::widget::document::gutter::GutterRenderer;
 use crate::tui::widget::document::layout::GlobalLayoutRegistry;
 use crate::tui::widget::document::layout::LayoutProvider;
 
-/// Helper struct used to chain event registration via
-/// `registrar.on::<Event>().call(handler)`.
+/// Chains registration for an event via `registrar.on::<E>().call(handler)`.
 pub struct EventBinder<'r, 's, P, E> {
     pub registrar: &'r mut PluginRegistrar<'s, P>,
     _marker: PhantomData<E>,
@@ -144,9 +143,9 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         self.register_typed_action::<A, H, M>(handler)
     }
 
-    /// Selects an event type to listen for.
+    /// Listens for an event; [`ExecutionContext::current_window_id`] names its window, if any.
     ///
-    /// # Example
+    /// ```ignore
     /// registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
     /// ```
     pub fn on<'r, E: KeydoEvent>(&'r mut self) -> EventBinder<'r, 'a, P, E> {
@@ -161,30 +160,23 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         H: EventHandler<P, E, M> + 'static,
     {
         let event_type = TypeId::of::<E>();
-
-        // The "Trampoline":
-        // 1. Accepts generic `dyn Any` from the engine.
-        // 2. Downcasts it to the concrete `E::Payload`.
-        // 3. Passes it along with `&mut dyn ExecutionContext` to the user's strongly-typed handler.
-        let trampoline = Box::new(
+        let trampoline: EventListenerFn<P> = Box::new(
             move |plugin: &mut P,
                   any_payload: &(dyn Any + Send + Sync),
                   ctx: &mut dyn ExecutionContext| {
-                if let Some(payload) = any_payload.downcast_ref::<E::Payload>() {
-                    handler.call(plugin, payload, ctx).map_err(|source| {
-                        PluginDispatchError::EventHandlerFailed {
-                            event_type,
-                            source,
-                            location: location!(),
-                        }
-                    })
-                } else {
+                let Some(payload) = any_payload.downcast_ref::<E::Payload>() else {
                     tracing::error!("Payload type mismatch for event {:?}", event_type);
-                    Ok(())
-                }
+                    return Ok(());
+                };
+                handler.call(plugin, payload, ctx).map_err(|source| {
+                    PluginDispatchError::EventHandlerFailed {
+                        event_type,
+                        source,
+                        location: location!(),
+                    }
+                })
             },
         );
-
         self.listeners.entry(event_type).or_default().push(trampoline);
     }
 

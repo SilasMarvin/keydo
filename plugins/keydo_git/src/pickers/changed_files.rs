@@ -114,7 +114,9 @@ fn open_selected(
     _payload: &(),
     ctx: &mut dyn ExecutionContext,
 ) -> WidgetActionResult<ChangedFilesWidget> {
-    let origin = ctx.window().origin().window_id;
+    let Some(origin) = ctx.current_window().map(|window| window.origin().window_id) else {
+        return Ok(WidgetActionOutcome::Done);
+    };
     if let Some(item) = picker.selected_item() {
         let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
             path: item.path,
@@ -125,7 +127,9 @@ fn open_selected(
         }
     }
     picker.close();
-    ctx.window().remove_widget(widget_id);
+    if let Some(mut window) = ctx.current_window() {
+        window.remove_widget(widget_id);
+    }
     Ok(WidgetActionOutcome::Done)
 }
 

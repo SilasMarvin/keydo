@@ -13,7 +13,6 @@ use crate::context::ExecutionContext;
 use crate::context::ExecutionContextInner;
 use crate::context::RuntimeEnv;
 use crate::keymap::KeymapRegistry;
-use crate::keymap::PendingKeysSnapshot;
 use crate::mode::ModeId;
 use crate::mode::ModeStack;
 use crate::runtime::GlobalRuntime;
@@ -117,10 +116,6 @@ impl CurrentWidget {
 pub struct ViewEnv<'a> {
     pub env: &'a RuntimeEnv,
     pub workspace: WorkspaceSnapshot<'a>,
-    /// The frame's pending-key snapshot — runtime input, surfaced to widgets via
-    /// the window view. Not window state, so it rides on the env rather than
-    /// being read off the live window.
-    pub pending_keys: PendingKeysSnapshot,
 }
 
 /// The read-only context a widget is handed; [`crate::context::ExecutionContext`]
@@ -169,7 +164,7 @@ impl<'a> ViewContext<'a> {
     }
 
     pub fn window(&self) -> WindowView<'_> {
-        WindowView::new(self.window, &self.frame.pending_keys)
+        WindowView::new(self.window)
     }
 }
 

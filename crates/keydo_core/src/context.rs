@@ -13,7 +13,6 @@ use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
 use crate::extensions::GlobalExtensions;
 use crate::keymap::KeymapRegistry;
-use crate::keymap::PendingKeysSnapshot;
 use crate::position::Position;
 use crate::position::pos_at_coords;
 use crate::runtime::GlobalRuntime;
@@ -26,13 +25,18 @@ use crate::tui::widget::document::gutter::GlobalGutterRegistry;
 use crate::tui::widget::document::layout::GlobalLayoutRegistry;
 use crate::window::TakenWidget;
 use crate::window::Window;
-use crate::window::WindowCommandError;
 use crate::window::WindowContext;
+use crate::window::WindowId;
 use crate::window::WindowOp;
 use crate::window::WindowView;
 use crate::workspace::WorkspaceSnapshot;
 
-/// Common runtime surface for all execution contexts (plugin, widget input, keybind).
+/// Every window the runtime is holding, looked up by id.
+pub trait WindowLookup {
+    fn window(&self, window_id: WindowId) -> Option<&Window>;
+}
+
+/// What every handler gets: the runtime's global surface, and any window by id.
 pub trait ExecutionContext {
     fn buffers(&self) -> &Arc<BufferStore>;
     fn config(&self) -> &Arc<GlobalConfig>;
@@ -42,7 +46,20 @@ pub trait ExecutionContext {
     fn workspace(&self) -> &WorkspaceSnapshot<'_>;
     fn globals(&self) -> &GlobalExtensions;
     fn layouts(&self) -> &Arc<GlobalLayoutRegistry>;
-    fn window(&mut self) -> WindowContext<'_>;
+
+    /// The window this handler ran for, or `None` when it ran for no one window.
+    fn current_window_id(&self) -> Option<WindowId>;
+
+    /// Reads and writes any window the runtime is holding. `None` once it has closed.
+    fn window(&mut self, window_id: WindowId) -> Option<WindowContext<'_>>;
+
+    /// The window of [`Self::current_window_id`], ready to read and write.
+    fn current_window(&mut self) -> Option<WindowContext<'_>> {
+        let window_id = self.current_window_id()?;
+        self.window(window_id)
+    }
+
+    /// Gets events onto the main loop.
     fn dispatch(&self) -> &DispatchBus;
     // TODO: Change to actions
     fn action_registry(&self) -> &ActionRegistry;
@@ -68,22 +85,28 @@ pub struct ExecutionContextInner<'a> {
     env: &'a RuntimeEnv,
     dispatch: &'a DispatchBus,
     workspace_snapshot: &'a WorkspaceSnapshot<'a>,
-    /// The frame's pending-key snapshot — runtime input, not window state, so it
-    /// is carried alongside rather than read off `window`.
-    pending_keys: &'a PendingKeysSnapshot,
-    /// Live window borrow powering the `window()` reads. Contexts built for a
-    /// widget have that widget detached, so those reads never alias its `&mut`.
-    window: &'a Window,
+    /// The window this handler ran for, or `None` when it ran for no one window.
+    window: Option<&'a Window>,
+    lookup: &'a dyn WindowLookup,
     /// Deferred-write queue. Handlers push [`WindowOp`]s here via `window()`;
     /// [`Self::into_ops`] hands them back to the caller to apply.
-    pending: Vec<WindowOp>,
+    pending: Vec<(WindowId, WindowOp)>,
 }
 
-impl ExecutionContextInner<'_> {
-    /// Consume the context and return its queued ops, releasing the `&Window`
-    /// borrow so the caller can re-borrow `&mut Window` to apply them via
-    /// [`Window::apply_window_ops`].
-    fn into_ops(self) -> Vec<WindowOp> {
+impl<'a> ExecutionContextInner<'a> {
+    /// A context for a handler that ran for no one window.
+    pub fn new_windowless(
+        env: &'a RuntimeEnv,
+        dispatch: &'a DispatchBus,
+        workspace_snapshot: &'a WorkspaceSnapshot<'a>,
+        lookup: &'a dyn WindowLookup,
+    ) -> Self {
+        Self { env, dispatch, workspace_snapshot, window: None, lookup, pending: Vec::new() }
+    }
+
+    /// Consumes the context and hands back its queued ops, releasing the `&Window` borrow so
+    /// the caller can re-borrow `&mut Window` to apply them.
+    pub fn into_ops(self) -> Vec<(WindowId, WindowOp)> {
         self.pending
     }
 }
@@ -91,16 +114,16 @@ impl ExecutionContextInner<'_> {
 pub struct ExecutionContextFactory<'a> {
     env: &'a RuntimeEnv,
     dispatch: &'a DispatchBus,
-    pending_keys: PendingKeysSnapshot,
+    lookup: &'a dyn WindowLookup,
 }
 
 impl<'a> ExecutionContextFactory<'a> {
     pub fn new(
         env: &'a RuntimeEnv,
         dispatch: &'a DispatchBus,
-        pending_keys: PendingKeysSnapshot,
+        lookup: &'a dyn WindowLookup,
     ) -> Self {
-        Self { env, dispatch, pending_keys }
+        Self { env, dispatch, lookup }
     }
 
     fn build<'w>(
@@ -115,8 +138,8 @@ impl<'a> ExecutionContextFactory<'a> {
             env: self.env,
             dispatch: self.dispatch,
             workspace_snapshot: workspace,
-            pending_keys: &self.pending_keys,
-            window,
+            window: Some(window),
+            lookup: self.lookup,
             pending: Vec::new(),
         }
     }
@@ -129,10 +152,10 @@ impl<'a> ExecutionContextFactory<'a> {
     /// handler's ops still apply.
     pub fn with_window<R>(
         &self,
-        window: &mut Window,
+        window: &Window,
         workspace: &WorkspaceSnapshot<'_>,
         run: impl FnOnce(&mut ExecutionContextInner<'_>) -> R,
-    ) -> (R, Vec<WindowOp>) {
+    ) -> (R, Vec<(WindowId, WindowOp)>) {
         let mut ctx = self.build(window, workspace);
         let result = run(&mut ctx);
         (result, ctx.into_ops())
@@ -144,7 +167,7 @@ impl<'a> ExecutionContextFactory<'a> {
         widget_id: WidgetId,
         workspace: &WorkspaceSnapshot<'_>,
         run: impl FnOnce(&mut TakenWidget, &mut ExecutionContextInner<'_>) -> R,
-    ) -> Option<(R, Vec<WindowOp>)> {
+    ) -> Option<(R, Vec<(WindowId, WindowOp)>)> {
         window.with_detached(widget_id, |taken, window| {
             let mut ctx = self.build(window, workspace);
             let result = run(taken, &mut ctx);
@@ -158,20 +181,30 @@ impl<'a> ExecutionContextFactory<'a> {
         widget_id: WidgetId,
         workspace: &WorkspaceSnapshot<'_>,
         run: impl FnOnce(&mut dyn Focusable, &mut ExecutionContextInner<'_>) -> R,
-    ) -> Option<(R, Vec<WindowOp>)> {
+    ) -> Option<(R, Vec<(WindowId, WindowOp)>)> {
         let (result, ops) = self.with_widget(window, widget_id, workspace, |taken, ctx| {
             taken.as_focus_mut().map(|widget| run(widget, ctx))
         })?;
         // `ops` is empty on the render-only path: `run` never ran.
         Some((result?, ops))
     }
-
-    pub fn apply(&self, window: &mut Window, ops: Vec<WindowOp>) -> Result<(), WindowCommandError> {
-        window.apply_window_ops(ops, self.env, self.dispatch)
-    }
 }
 
 impl ExecutionContext for ExecutionContextInner<'_> {
+    fn current_window_id(&self) -> Option<WindowId> {
+        self.window.map(|window| window.id)
+    }
+
+    fn window(&mut self, window_id: WindowId) -> Option<WindowContext<'_>> {
+        // The handler's own window is held aside by the runner, so it is not in the lookup.
+        let window = match self.window {
+            Some(window) if window.id == window_id => Some(window),
+            _ => self.lookup.window(window_id),
+        };
+        let view = WindowView::new(window?);
+        Some(WindowContext::new(view, window_id, &mut self.pending))
+    }
+
     fn buffers(&self) -> &Arc<BufferStore> {
         &self.env.buffers
     }
@@ -202,11 +235,6 @@ impl ExecutionContext for ExecutionContextInner<'_> {
 
     fn layouts(&self) -> &Arc<GlobalLayoutRegistry> {
         &self.env.layouts
-    }
-
-    fn window(&mut self) -> WindowContext<'_> {
-        let view = WindowView::new(self.window, self.pending_keys);
-        WindowContext::new(view, &mut self.pending)
     }
 
     fn dispatch(&self) -> &DispatchBus {
@@ -252,7 +280,9 @@ pub fn open_buffer_from_url_at<C: ExecutionContext + ?Sized>(
         pos_at_coords(guard.rope.slice(..), Position::new(row, col), true)
     };
 
-    ctx.window().set_active_buffer_with_selection(handle.clone(), Selection::point(char_idx));
+    if let Some(mut window) = ctx.current_window() {
+        window.set_active_buffer_with_selection(handle.clone(), Selection::point(char_idx));
+    }
     Ok(handle)
 }
 
@@ -278,7 +308,10 @@ pub fn insert_buffer<C: ExecutionContext + ?Sized>(
     let buffer_id = buffer_handle.id();
     ctx.dispatch().dispatch_event::<OpenedBuffer>(buffer_id);
     if set_active {
-        ctx.window().set_active_buffer(buffer_handle.clone());
+        match ctx.current_window() {
+            Some(mut window) => window.set_active_buffer(buffer_handle.clone()),
+            None => tracing::debug!(buffer_id, "buffer not made active: no window"),
+        }
     }
     Ok(buffer_handle)
 }

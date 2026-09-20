@@ -204,7 +204,6 @@ pub(crate) mod runtime {
     use crate::server::LoggingInfo;
     use crate::server::ServerSnapshot;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
-    use crate::window::WindowId;
 
     /// A runtime with no plugins registered. Loads the theme and language config from disk.
     pub(crate) fn env(editor: EditorConfig) -> RuntimeEnv {
@@ -243,7 +242,7 @@ pub(crate) mod runtime {
     pub(crate) struct NoopDispatchSink;
 
     impl DispatchSink for NoopDispatchSink {
-        fn dispatch(&self, _window_id: WindowId, _message: DispatchMessage) {}
+        fn dispatch(&self, _message: DispatchMessage) {}
     }
 }
 

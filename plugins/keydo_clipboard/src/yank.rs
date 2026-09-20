@@ -124,12 +124,16 @@ pub fn write_to_system_clipboard<T: ToString>(
     // even when the system clipboard is unreachable or write-only.
     ctx.globals().write().get_or_default::<ClipboardCache>().set(target, content.clone());
 
+    let Some(window_id) = ctx.current_window_id() else { return };
     let dispatch = ctx.dispatch().clone();
     spawn("keydo.clipboard-write", move || match provider().write(&content, target) {
         Ok(WriteOutcome::Written) => {}
         Ok(WriteOutcome::DelegateToTerminal) => {
             let sequence = osc52_sequence(&content, target);
-            dispatch.dispatch_server_action(ServerAction::WriteTerminal(sequence.into_bytes()));
+            dispatch.dispatch_server_action_to(
+                window_id,
+                ServerAction::WriteTerminal(sequence.into_bytes()),
+            );
         }
         Err(err) => {
             tracing::error!(provider = %provider().name(), "Failed to set the clipboard: {err}");

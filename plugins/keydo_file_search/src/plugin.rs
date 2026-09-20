@@ -84,11 +84,12 @@ impl FileSearchPlugin {
             PickerWidget::new(config, None, None, dispatch.clone());
         spawn_file_walker(root, injector);
 
-        let widget_handle = ctx.window().set_main_focus::<FileSearchPickerMode>(widget);
-        ctx.window().set_focus(widget_handle)?;
+        let Some(mut window) = ctx.current_window() else { return Ok(PluginActionOutcome::Done) };
+        let widget_handle = window.set_main_focus::<FileSearchPickerMode>(widget);
+        window.set_focus(widget_handle)?;
 
         // TODO: Remove the need to add this here -- the picker should handle this kind of thing
-        ctx.window()
+        window
             .on::<PickerRefresh>()
             .target_focus(widget_handle)
             .call(FileSearchPickerWidget::on_refresh);

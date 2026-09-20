@@ -72,16 +72,30 @@ pub struct LineHighlight {
     pub priority: i32,
 }
 
+/// An inline style patched over one char range (e.g. a diagnostic squiggle).
+pub struct RangeHighlight {
+    /// Half-open char range in the document.
+    pub range: Range<usize>,
+    pub style: Style,
+    pub priority: i32,
+}
+
 /// Declarative, owned items emitted by a provider. One Vec per kind; the host lowers.
 #[derive(Default)]
 pub struct DecorationSink {
     pub line_highlights: Vec<LineHighlight>,
+    pub range_highlights: Vec<RangeHighlight>,
 }
 
 impl DecorationSink {
     /// A full-width background highlight over `doc_line`.
     pub fn line_highlight(&mut self, doc_line: usize, style: Style, priority: i32) {
         self.line_highlights.push(LineHighlight { doc_line, style, priority });
+    }
+
+    /// An inline style patched onto the text's own; a fg here erases syntax highlighting.
+    pub fn range_highlight(&mut self, range: Range<usize>, style: Style, priority: i32) {
+        self.range_highlights.push(RangeHighlight { range, style, priority });
     }
 }
 
@@ -126,6 +140,8 @@ pub struct LoweredDecorations {
     /// Doc line → priority-merged background style. Painted full-width under the line's
     /// glyphs; the text draw patches its own fg (and any bg) on top.
     line_bg: HashMap<usize, Style>,
+    /// Disjoint char ranges, sorted by start, each with its covering styles merged low→high.
+    ranges: Vec<(Range<usize>, Style)>,
 }
 
 impl LoweredDecorations {
@@ -149,7 +165,12 @@ impl LoweredDecorations {
                 .or_insert(h.style);
         }
 
-        Self { line_bg }
+        Self { line_bg, ranges: flatten_ranges(sink.range_highlights) }
+    }
+
+    /// Walks this frame's inline range styles in render order.
+    pub fn range_styles(&self) -> RangeStyleCursor<'_> {
+        RangeStyleCursor { segments: &self.ranges, idx: 0 }
     }
 
     /// The priority-merged background style for `doc_line`, if any provider highlighted it.
@@ -158,11 +179,158 @@ impl LoweredDecorations {
     }
 }
 
+fn flatten_ranges(mut highlights: Vec<RangeHighlight>) -> Vec<(Range<usize>, Style)> {
+    highlights.retain(|h| !h.range.is_empty());
+    if highlights.is_empty() {
+        return Vec::new();
+    }
+
+    // (position, +1 open / -1 close, index); closes sort before opens at the same position.
+    let mut events: Vec<(usize, i8, usize)> = Vec::with_capacity(highlights.len() * 2);
+    for (i, h) in highlights.iter().enumerate() {
+        events.push((h.range.start, 1, i));
+        events.push((h.range.end, -1, i));
+    }
+    // The index is part of the key: an unstable sort promises nothing about equal ones.
+    events.sort_unstable_by_key(|&(pos, delta, at)| (pos, delta, at));
+
+    let mut segments: Vec<(Range<usize>, Style)> = Vec::new();
+    let mut active: Vec<usize> = Vec::new();
+    let mut prev = events[0].0;
+    let mut i = 0;
+    while i < events.len() {
+        let pos = events[i].0;
+        if pos > prev && !active.is_empty() {
+            // Sink index breaks a priority tie: the later of two equal claims lands on top.
+            active.sort_by_key(|&idx| (highlights[idx].priority, idx));
+            let style = active
+                .iter()
+                .fold(Style::default(), |merged, &idx| merged.patch(highlights[idx].style));
+            match segments.last_mut() {
+                Some((range, last)) if range.end == prev && *last == style => range.end = pos,
+                _ => segments.push((prev..pos, style)),
+            }
+        }
+        while i < events.len() && events[i].0 == pos {
+            let (_, delta, idx) = events[i];
+            if delta > 0 {
+                active.push(idx);
+            } else {
+                active.retain(|&a| a != idx);
+            }
+            i += 1;
+        }
+        prev = pos;
+    }
+    segments
+}
+
+/// Styles graphemes as they draw; `char_idx` must be non-decreasing across calls.
+pub struct RangeStyleCursor<'a> {
+    segments: &'a [(Range<usize>, Style)],
+    idx: usize,
+}
+
+impl RangeStyleCursor<'_> {
+    pub fn style_for(&mut self, char_idx: usize) -> Option<Style> {
+        while let Some((range, _)) = self.segments.get(self.idx) {
+            if char_idx < range.end {
+                break;
+            }
+            self.idx += 1;
+        }
+        self.segments
+            .get(self.idx)
+            .and_then(|(range, style)| range.contains(&char_idx).then_some(*style))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use ratatui::style::Color;
+    use ratatui::style::Modifier;
 
     use super::*;
+
+    fn styles_at(lowered: &LoweredDecorations, positions: &[usize]) -> Vec<Option<Style>> {
+        let mut cursor = lowered.range_styles();
+        positions.iter().map(|&pos| cursor.style_for(pos)).collect()
+    }
+
+    #[test]
+    fn a_range_highlight_covers_exactly_its_half_open_range() {
+        let mut sink = DecorationSink::default();
+        sink.range_highlight(2..4, Style::new().bg(Color::Red), 0);
+
+        let lowered = LoweredDecorations::lower(sink);
+        let red = Some(Style::new().bg(Color::Red));
+        assert_eq!(styles_at(&lowered, &[0, 1, 2, 3, 4, 5]), [None, None, red, red, None, None]);
+    }
+
+    #[test]
+    fn overlapping_ranges_patch_low_to_high_priority() {
+        let mut sink = DecorationSink::default();
+        sink.range_highlight(0..6, Style::new().add_modifier(Modifier::UNDERLINED), 1);
+        sink.range_highlight(2..4, Style::new().bg(Color::Red), 5);
+
+        let lowered = LoweredDecorations::lower(sink);
+        let styles = styles_at(&lowered, &[0, 2, 5]);
+
+        assert_eq!(styles[0].expect("outside the error").bg, None);
+        let inner = styles[1].expect("inside both");
+        assert_eq!(inner.bg, Some(Color::Red), "higher priority bg applies");
+        assert!(inner.add_modifier.contains(Modifier::UNDERLINED), "lower priority modifier kept");
+        assert_eq!(styles[2].expect("past the error").bg, None, "bg ends with its range");
+    }
+
+    #[test]
+    fn equal_priority_ranges_resolve_in_sink_order() {
+        let mut sink = DecorationSink::default();
+        // The first closes early, so retiring it must not reorder the two that outlive it.
+        sink.range_highlight(0..2, Style::new().bg(Color::Green), 0);
+        sink.range_highlight(0..6, Style::new().bg(Color::Red), 0);
+        sink.range_highlight(1..6, Style::new().bg(Color::Blue), 0);
+
+        let lowered = LoweredDecorations::lower(sink);
+        let styles = styles_at(&lowered, &[0, 1, 3]);
+        assert_eq!(styles[0].expect("covered").bg, Some(Color::Red), "under the first two");
+        assert_eq!(styles[1].expect("covered").bg, Some(Color::Blue), "under all three");
+        assert_eq!(styles[2].expect("covered").bg, Some(Color::Blue), "once the first has gone");
+    }
+
+    #[test]
+    fn a_later_equal_priority_range_wins_even_though_it_opens_first() {
+        let mut sink = DecorationSink::default();
+        sink.range_highlight(3..6, Style::new().bg(Color::Green), 0);
+        sink.range_highlight(0..6, Style::new().bg(Color::Red), 0);
+
+        let lowered = LoweredDecorations::lower(sink);
+
+        let styles = styles_at(&lowered, &[1, 4]);
+        assert_eq!(styles[0].expect("covered").bg, Some(Color::Red), "only the second covers it");
+        assert_eq!(styles[1].expect("covered").bg, Some(Color::Red), "the later of the two");
+    }
+
+    #[test]
+    fn abutting_ranges_do_not_bleed_into_each_other() {
+        let mut sink = DecorationSink::default();
+        sink.range_highlight(0..3, Style::new().bg(Color::Red), 0);
+        sink.range_highlight(3..6, Style::new().bg(Color::Blue), 0);
+
+        let lowered = LoweredDecorations::lower(sink);
+        let styles = styles_at(&lowered, &[2, 3]);
+        assert_eq!(styles[0].expect("first range").bg, Some(Color::Red));
+        assert_eq!(styles[1].expect("second range").bg, Some(Color::Blue));
+    }
+
+    #[test]
+    fn an_empty_range_highlights_nothing() {
+        let mut sink = DecorationSink::default();
+        sink.range_highlight(3..3, Style::new().bg(Color::Red), 0);
+
+        let lowered = LoweredDecorations::lower(sink);
+        assert_eq!(styles_at(&lowered, &[2, 3, 4]), [None, None, None]);
+    }
 
     #[test]
     fn line_highlight_patches_low_to_high_priority() {

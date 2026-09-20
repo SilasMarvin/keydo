@@ -8,6 +8,13 @@ impl KeydoEvent for OpenedBuffer {
     type Payload = BufferId;
 }
 
+/// A buffer's last handle has dropped; the store no longer has it.
+pub struct ClosedBuffer;
+
+impl KeydoEvent for ClosedBuffer {
+    type Payload = BufferId;
+}
+
 pub struct FocusedBuffer;
 
 impl KeydoEvent for FocusedBuffer {

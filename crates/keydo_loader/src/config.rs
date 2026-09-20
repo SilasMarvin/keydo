@@ -44,7 +44,7 @@ pub fn user_lang_config() -> Result<toml::Value, ConfigError> {
             .context(ReadConfigSnafu { path: user_config.clone() })?;
         let user: toml::Value =
             toml::from_str(&contents).context(ParseConfigSnafu { path: user_config.clone() })?;
-        crate::merge_toml_values(default_lang_config(), user, 3)
+        crate::merge_toml_values(default_lang_config(), user, usize::MAX)
     } else {
         info!("Falling back to default language configuration");
         default_lang_config()

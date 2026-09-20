@@ -76,12 +76,13 @@ pub(crate) fn mount_picker<M, Item>(
         PickerWidget::new(config, None, None, dispatch);
     walker(root, injector);
 
-    let handle = ctx.window().set_main_focus::<M>(widget);
-    if let Err(err) = ctx.window().set_focus(handle) {
+    let Some(mut window) = ctx.current_window() else { return };
+    let handle = window.set_main_focus::<M>(widget);
+    if let Err(err) = window.set_focus(handle) {
         tracing::error!("failed to focus {} picker: {err}", M::TITLE);
         return;
     }
-    ctx.window()
+    window
         .on::<PickerRefresh>()
         .target_focus(handle)
         .call(PickerWidget::<NucleoMatcher<Item>, Item>::on_refresh);

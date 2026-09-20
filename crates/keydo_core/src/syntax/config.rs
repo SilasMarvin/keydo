@@ -42,3 +42,28 @@ pub enum FileType {
     Extension(String),
     Glob { glob: String },
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_built_in_languages_file_deserializes() {
+        // Plugins add their own keys here; serde must keep ignoring them.
+        let config: Configuration = keydo_loader::config::default_lang_config()
+            .try_into()
+            .expect("runtime/languages.toml matches Configuration");
+        assert!(
+            config.language.iter().any(|language| language.name == "rust"),
+            "rust should be among the built-in languages"
+        );
+    }
+
+    #[test]
+    fn a_language_missing_a_required_key_is_an_error() {
+        let value: toml::Value =
+            toml::from_str("[[language]]\nname = \"zig\"\n").expect("valid toml");
+        let config: Result<Configuration, _> = value.try_into();
+        assert!(config.is_err(), "a language with no scope should not deserialize");
+    }
+}

@@ -260,14 +260,20 @@ impl CommandPaletteWidget {
 
         let command_line = self.command_line_for_action(&action_id);
         let request = ActionRequest::command_line(command_line);
+        let origin = ctx.current_window().map(|window| window.origin().window_id);
         match request.resolve(ctx.action_registry()) {
             Ok(Some(invocation)) => {
-                let window_id = ctx.window().origin().window_id;
-                ctx.dispatch().dispatch_action_to(window_id, invocation);
-                ctx.window().remove_widget(widget_id);
+                if let Some(window_id) = origin {
+                    ctx.dispatch().dispatch_action_to(window_id, invocation);
+                }
+                if let Some(mut window) = ctx.current_window() {
+                    window.remove_widget(widget_id);
+                }
             }
             Ok(None) => {
-                ctx.window().remove_widget(widget_id);
+                if let Some(mut window) = ctx.current_window() {
+                    window.remove_widget(widget_id);
+                }
             }
             Err(err) => {
                 ctx.dispatch()
@@ -722,11 +728,12 @@ impl CommandPalettePlugin {
         _payload: &(),
         ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) -> PluginActionResult {
-        let origin_active =
-            ctx.window().origin().active_widget.or(Some(ctx.window().focused_widget()));
+        let Some(window) = ctx.current_window() else { return Ok(PluginActionOutcome::Done) };
+        let origin_active = window.origin().active_widget.or(Some(window.focused_widget()));
         let widget = CommandPaletteWidget::new(ctx.action_registry(), ctx.keymaps(), origin_active);
-        let widget_handle = ctx.window().set_main_focus::<CommandPaletteMode>(widget);
-        ctx.window().set_focus(widget_handle)?;
+        let Some(mut window) = ctx.current_window() else { return Ok(PluginActionOutcome::Done) };
+        let widget_handle = window.set_main_focus::<CommandPaletteMode>(widget);
+        window.set_focus(widget_handle)?;
         Ok(PluginActionOutcome::Done)
     }
 }

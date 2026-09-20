@@ -1,7 +1,6 @@
 //! Gutter change bars: a thin colored sign in the margin for each added/modified/deleted
 //! line, always on. Reads the per-buffer [`GitState`] hunks through the render context.
 
-use keydo_core::extensions::Extensible;
 use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Span;
@@ -64,9 +63,7 @@ impl GutterRenderer for GitSignsGutter {
         // unchanged lines get a blank.
         let kind = (!line_ctx.is_virtual && !line_ctx.is_soft_wrapped)
             .then(|| {
-                let buffer = render_ctx.buffers().get(gutter_ctx.buffer_id)?;
-                let guard = buffer.read();
-                let state = guard.extensions().get::<GitState>()?;
+                let state = gutter_ctx.buffer_ext.get::<GitState>()?;
                 sign_for_line(&state.hunks, line_ctx.doc_line)
             })
             .flatten();

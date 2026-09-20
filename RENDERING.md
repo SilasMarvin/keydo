@@ -262,7 +262,10 @@ Important details:
 - **Styles are `ThemedStyle`s**, resolved when drawn: a theme scope patched over a fallback, or a
   function of the theme.
 
-`keydo_git` registers `RemovedLinesLayout` for the removed lines of a diff hunk.
+A row can line up with the document's columns (`RowAlign::Text`, what a row standing in for text
+wants) or stay at the view's left edge however far the text is scrolled (`RowAlign::View`, what a
+row *about* the text wants). `keydo_git` registers `RemovedLinesLayout` for the removed lines of a
+diff hunk, and `keydo_lsp` registers `DiagnosticLineLayout` for the message under the cursor.
 
 ## 5.1) Decorations: painting over what layout produced
 
@@ -283,6 +286,9 @@ per-buffer `Extensions` bags — and pushes declarative items into a `Decoration
 
 - `line_highlight(doc_line, style, priority)` — a full-width background over one
   document line.
+- `range_highlight(range, style, priority)` — a style patched onto the text's own over a char
+  range, such as a diagnostic's squiggle. Overlapping ranges merge low→high, so a foreground here
+  replaces the syntax colour beneath it.
 
 Important details:
 - **Positions are buffer coordinates** (doc line), never visual ones.
@@ -295,7 +301,8 @@ Important details:
 
 Indentation guides are not decorations; they are drawn directly in
 `Document::render_text` via `TextRenderer::draw_indent_guides`. The `keydo_git` plugin
-registers `DiffDecorationProvider` for the added and modified line tints of its inline diff.
+registers `DiffDecorationProvider` for the added and modified line tints of its inline diff, and
+`keydo_lsp` registers `DiagnosticDecorationProvider` for diagnostic squiggles.
 
 ## 6) Gutters: plugin-rendered margins
 
@@ -341,11 +348,9 @@ Instead:
 ### 6.3 Overlay highlights (currently unused)
 
 `TextAnnotations::collect_overlay_highlights` produces an `OverlayHighlights` value,
-but the current rendering path does not use it. `GraphemeStyle::overlay_style` is
-always `Style::default()` in `Document::render_text`.
-
-If overlay-specific highlighting is added in the future, it should be applied by
-setting `overlay_style` before `TextRenderer::draw_grapheme`.
+but the current rendering path does not use it. `GraphemeStyle::overlay_style` carries the
+selection's style instead, with any decoration range style patched under it
+(`Document::render_text`).
 
 ## 8) TextRenderer: final drawing into the TUI buffer
 

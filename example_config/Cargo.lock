@@ -2714,6 +2714,7 @@ dependencies = [
  "keydo_clipboard",
  "keydo_core",
  "keydo_core_actions",
+ "keydo_lsp",
  "ropey",
  "serde",
 ]
@@ -2755,6 +2756,24 @@ dependencies = [
  "toml",
  "tracing",
  "tree-house",
+]
+
+[[package]]
+name = "keydo_lsp"
+version = "0.0.1"
+dependencies = [
+ "keydo_core",
+ "keydo_core_actions",
+ "keydo_loader",
+ "keydo_picker",
+ "keydo_stdx",
+ "ropey",
+ "serde",
+ "serde_json",
+ "snafu",
+ "tokio",
+ "toml",
+ "tracing",
 ]
 
 [[package]]
@@ -2833,6 +2852,7 @@ dependencies = [
  "keydo_helix_movement",
  "keydo_line_numbers",
  "keydo_live_grep",
+ "keydo_lsp",
  "keydo_notification_toast",
  "keydo_splash",
  "keydo_status_line",

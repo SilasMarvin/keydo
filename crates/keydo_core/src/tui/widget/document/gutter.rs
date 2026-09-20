@@ -4,6 +4,8 @@ use ratatui::text::Span;
 use ropey::RopeSlice;
 
 use crate::buffer::BufferId;
+use crate::extensions::Extensions;
+use crate::mark::store::MarkStore;
 use crate::mode::ModeId;
 use crate::tui::widget::ViewContext;
 use crate::tui::widget::document::ViewPosition;
@@ -109,10 +111,17 @@ pub struct GutterLineContext {
     pub cursor_doc_line: usize,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct GutterContext<'a> {
     pub buffer_id: BufferId,
     pub rope: RopeSlice<'a>,
+    /// Marks for this buffer. Render holds the buffer's read lock for the whole frame, so a
+    /// renderer that locked it again would deadlock behind any queued writer.
+    pub marks: &'a MarkStore,
+    /// Per-buffer state bag, for the same reason.
+    pub buffer_ext: &'a Extensions,
+    /// Per-view state bag.
+    pub view_ext: &'a Extensions,
     pub area: Rect,
     pub text_area: Rect,
     pub view_position: ViewPosition,

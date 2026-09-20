@@ -13,6 +13,7 @@ keydo_command_palette = { path = "../plugins/keydo_command_palette" }
 keydo_file_search = { path = "../plugins/keydo_file_search" }
 keydo_git = { path = "../plugins/keydo_git" }
 keydo_live_grep = { path = "../plugins/keydo_live_grep" }
+keydo_lsp = { path = "../plugins/keydo_lsp" }
 keydo_line_numbers = { path = "../plugins/keydo_line_numbers" }
 keydo_helix_movement = { path = "../plugins/keydo_helix_movement" }
 keydo_buffer_search = { path = "../plugins/keydo_buffer_search" }

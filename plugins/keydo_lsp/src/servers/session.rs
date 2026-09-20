@@ -1,0 +1,1606 @@
+//! One server connection for its lifetime.
+
+use std::collections::HashMap;
+use std::ops::ControlFlow;
+use std::time::Duration;
+
+use keydo_core::dispatch::DispatchBus;
+use keydo_core::notification::Notification;
+use keydo_core::notification::UserNotification;
+use serde::Deserialize;
+use serde_json::Value;
+use serde_json::json;
+use tokio::sync::mpsc;
+
+use crate::diagnostic::DiagnosticsPublished;
+use crate::diagnostic::DiagnosticsStale;
+use crate::diagnostic::PublishDiagnosticsParams;
+use crate::diagnostic::PublishedDiagnostics;
+use crate::diagnostic::StaleDiagnostics;
+use crate::servers::CapabilitiesLearned;
+use crate::servers::LearnedCapabilities;
+use crate::servers::Notice;
+use crate::servers::OnAnswer;
+use crate::servers::Outbound;
+use crate::servers::RequestFailed;
+use crate::servers::status::Activity;
+use crate::servers::status::ServerKey;
+use crate::servers::status::ServerStatusChanged;
+use crate::servers::status::SessionId;
+use crate::servers::status::State;
+use crate::servers::status::server_states;
+use crate::wire::capabilities;
+use crate::wire::capabilities::Capabilities;
+use crate::wire::jsonrpc::Message;
+use crate::wire::jsonrpc::RequestId;
+use crate::wire::jsonrpc::ResponseError;
+use crate::wire::progress::ProgressParams;
+use crate::wire::progress::ProgressToken;
+use crate::wire::progress::WorkDone;
+use crate::wire::transport;
+use crate::wire::uri;
+
+/// Sleeps until `deadline`, or forever when there is none.
+async fn wait_until(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Owns one server connection for its lifetime.
+pub(crate) struct Session {
+    pub(crate) key: ServerKey,
+    /// Which run of this server this is.
+    session: SessionId,
+    outgoing: mpsc::UnboundedSender<Message>,
+    incoming: mpsc::UnboundedReceiver<Message>,
+    outgoing_queue: mpsc::UnboundedReceiver<Outbound>,
+    /// Gets results to the editor.
+    pub(crate) dispatch: DispatchBus,
+    handshaken: bool,
+    /// Requests that arrived before the handshake.
+    queued: Vec<Outbound>,
+    /// Requests sent and not yet answered, by id. Each reply runs exactly once.
+    pending: HashMap<RequestId, (&'static str, OnAnswer)>,
+    /// What the server said it can do, read from the handshake.
+    capabilities: Capabilities,
+    /// A `shutdown` has gone out, so the answer to it means "now send `exit`".
+    shutting_down: bool,
+    /// This session already told the user why it failed.
+    reported_failure: bool,
+    /// When to stop waiting for that answer.
+    wind_down_by: Option<tokio::time::Instant>,
+    /// When to stop waiting for the answer to `initialize`; cleared once it arrives.
+    handshake_by: Option<tokio::time::Instant>,
+    /// This server sends `experimental/serverStatus`, which says when loading is over.
+    reports_status: bool,
+    /// The server has said every queued task is done. Only `experimental/serverStatus` sets it.
+    quiescent: bool,
+    /// The `$/progress` streams in flight, oldest first, under the token the server gave each.
+    progress: Vec<(ProgressToken, Activity)>,
+    /// What each open document currently holds, as last sent.
+    documents: HashMap<String, OpenDocument>,
+    /// The server's own settings, sent once with the handshake.
+    initialization_options: Option<Value>,
+}
+
+/// One document the server has been told about.
+#[derive(Clone)]
+struct OpenDocument {
+    language_id: String,
+    version: i64,
+    text: String,
+}
+
+const INITIALIZE_ID: i64 = 1;
+pub(crate) const SHUTDOWN_ID: i64 = 2;
+
+/// How long a server asked to wind down gets to exit before it is killed.
+pub(crate) const WIND_DOWN: Duration = Duration::from_secs(2);
+
+/// How long a server gets to answer `initialize`. A server that never does holds every request
+/// for it and keeps the loading panel up, so it is given up on rather than waited for.
+pub(crate) const HANDSHAKE: Duration = Duration::from_secs(30);
+
+enum Event {
+    Received(Message),
+    ToSend(Outbound),
+}
+
+/// rust-analyzer's `experimental/serverStatus` payload.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerStatus {
+    /// `"ok"`, `"warning"` or `"error"`.
+    health: String,
+    /// Every queued task is done: an answer now is a real answer.
+    quiescent: bool,
+    message: Option<String>,
+}
+
+/// Why a session stopped, which decides whether the user hears about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ended {
+    /// The session reported why it failed, so its ending needs no second announcement.
+    Failed,
+    AsAsked,
+    Unexpectedly,
+}
+
+impl Session {
+    pub(crate) fn new(
+        key: ServerKey,
+        session: SessionId,
+        connection: transport::Transport,
+        outgoing_queue: mpsc::UnboundedReceiver<Outbound>,
+        dispatch: DispatchBus,
+        initialization_options: Option<Value>,
+    ) -> Self {
+        Self {
+            key,
+            session,
+            outgoing: connection.outgoing,
+            incoming: connection.incoming,
+            outgoing_queue,
+            dispatch,
+            initialization_options,
+            handshaken: false,
+            queued: Vec::new(),
+            pending: HashMap::new(),
+            capabilities: Capabilities::default(),
+            shutting_down: false,
+            reported_failure: false,
+            wind_down_by: None,
+            handshake_by: None,
+            reports_status: false,
+            quiescent: false,
+            progress: Vec::new(),
+            documents: HashMap::new(),
+        }
+    }
+
+    pub(crate) async fn run(mut self) -> Ended {
+        let request = Message::request(
+            INITIALIZE_ID,
+            "initialize",
+            capabilities::client(&self.key.root, self.initialization_options.clone()),
+        );
+        if self.outgoing.send(request).is_err() {
+            tracing::error!(server = %self.key.name, "connection closed before initialize was sent");
+            return Ended::Unexpectedly;
+        }
+        self.handshake_by = Some(tokio::time::Instant::now() + HANDSHAKE);
+
+        loop {
+            let deadline = self.wind_down_by.or(self.handshake_by);
+            let next = tokio::select! {
+                message = self.incoming.recv() => message.map(Event::Received),
+                // After `shutdown` the closed queue is expected.
+                outbound = self.outgoing_queue.recv(), if !self.shutting_down => {
+                    outbound.map(Event::ToSend)
+                }
+                () = wait_until(deadline) => {
+                    if self.shutting_down {
+                        tracing::warn!(server = %self.key.name, "no answer to shutdown; giving up");
+                    } else {
+                        tracing::error!(
+                            server = %self.key.name,
+                            "no answer to initialize in {}s; giving up",
+                            HANDSHAKE.as_secs()
+                        );
+                    }
+                    None
+                }
+            };
+            // `None` from either side means that end is gone: the connection is done.
+            let Some(next) = next else { break };
+            match next {
+                Event::Received(message) => {
+                    if self.handle(message).is_break() {
+                        break;
+                    }
+                }
+                Event::ToSend(outbound) => self.send(outbound),
+            }
+        }
+        self.abandon_pending();
+        match (self.shutting_down, self.reported_failure) {
+            (true, _) => Ended::AsAsked,
+            (false, true) => Ended::Failed,
+            (false, false) => Ended::Unexpectedly,
+        }
+    }
+
+    /// Sends something, or holds it until the handshake comes back.
+    fn send(&mut self, outbound: Outbound) {
+        match outbound {
+            // Never held: a wind-down asked for before the handshake still has to go out.
+            Outbound::Shutdown => self.write(Outbound::Shutdown),
+            Outbound::Notice(notice) => {
+                if !self.wants_documents() {
+                    return;
+                }
+                self.remember(&notice);
+                // Before the handshake `remember` is the whole of it.
+                if self.handshaken && self.wants(&notice) {
+                    self.write(Outbound::Notice(notice));
+                }
+            }
+            outbound if self.handshaken => self.write(outbound),
+            outbound => self.queued.push(outbound),
+        }
+    }
+
+    /// Puts one thing on the wire, registering a request so its answer can be matched back.
+    fn write(&mut self, outbound: Outbound) {
+        let message = match outbound {
+            Outbound::Notice(notice) => notice.into_message(),
+            Outbound::Request { id, method, params, reply } => {
+                self.pending.insert(RequestId::Number(id), (method, reply));
+                Message::request(id, method, params)
+            }
+            Outbound::Shutdown => {
+                // The protocol asks for `shutdown`, an answer, then `exit`.
+                self.shutting_down = true;
+                self.wind_down_by = Some(tokio::time::Instant::now() + WIND_DOWN);
+                Message::request(SHUTDOWN_ID, "shutdown", Value::Null)
+            }
+            Outbound::Cancel { id } => {
+                // Stop matching the answer: the server may already have sent one.
+                if let Some((_, reply)) = self.pending.remove(&RequestId::Number(id)) {
+                    reply(Err(RequestFailed::Cancelled));
+                }
+                Message::notification("$/cancelRequest", json!({ "id": id }))
+            }
+        };
+        let _ = self.outgoing.send(message);
+    }
+
+    /// Fails everything still waiting.
+    fn abandon_pending(&mut self) {
+        let failure = |method| {
+            if self.shutting_down {
+                RequestFailed::Cancelled
+            } else {
+                RequestFailed::Disconnected { method }
+            }
+        };
+        for (method, reply) in std::mem::take(&mut self.pending).into_values() {
+            reply(Err(failure(method)));
+        }
+        // A request that never went out is owed the same answer.
+        let mut unsent = std::mem::take(&mut self.queued);
+        while let Ok(outbound) = self.outgoing_queue.try_recv() {
+            unsent.push(outbound);
+        }
+        for outbound in unsent {
+            if let Outbound::Request { method, reply, .. } = outbound {
+                reply(Err(failure(method)));
+            }
+        }
+    }
+
+    /// Whether the server takes document notifications at all.
+    fn wants_documents(&self) -> bool {
+        self.capabilities.wants_open_close
+    }
+
+    /// Whether this particular notice goes on the wire. A server can hold documents and
+    /// still refuse every change; it is told what it opened and nothing more.
+    fn wants(&self, notice: &Notice) -> bool {
+        match notice {
+            Notice::DidChange { .. } => self.capabilities.wants_changes,
+            Notice::DidOpen { .. } | Notice::DidClose { .. } | Notice::DidSave { .. } => true,
+        }
+    }
+
+    /// Tracks what the server has been told each document holds.
+    fn remember(&mut self, notice: &Notice) {
+        match notice {
+            Notice::DidOpen { uri, language_id, version, text } => {
+                self.documents.insert(
+                    uri.clone(),
+                    OpenDocument {
+                        language_id: language_id.clone(),
+                        version: *version,
+                        text: text.clone(),
+                    },
+                );
+            }
+            Notice::DidChange { uri, version, text } => {
+                if let Some(document) = self.documents.get_mut(uri) {
+                    document.version = *version;
+                    document.text = text.clone();
+                }
+            }
+            Notice::DidClose { uri } => {
+                self.documents.remove(uri);
+            }
+            Notice::DidSave { .. } => {}
+        }
+    }
+
+    /// Closes and reopens every document the server holds.
+    fn reannounce_documents(&self) {
+        if self.documents.is_empty() {
+            return;
+        }
+        tracing::debug!(
+            server = %self.key.name,
+            "re-announcing {} document(s) now the server is ready",
+            self.documents.len()
+        );
+        for (uri, document) in &self.documents {
+            let _ = self.outgoing.send(Notice::DidClose { uri: uri.clone() }.into_message());
+            let _ = self.outgoing.send(did_open(uri, document));
+        }
+    }
+
+    /// Announces every document opened before the handshake, at its latest text.
+    fn announce_documents(&self) {
+        for (uri, document) in &self.documents {
+            let _ = self.outgoing.send(did_open(uri, document));
+        }
+    }
+
+    fn handle(&mut self, message: Message) -> ControlFlow<()> {
+        match message {
+            // Only the first answer counts: a second would re-announce every document the
+            // server already holds.
+            Message::Response { id, result }
+                if id == RequestId::Number(INITIALIZE_ID) && !self.handshaken =>
+            {
+                match result {
+                    Ok(result) => {
+                        self.capabilities = Capabilities::from_initialize(&result);
+                        self.dispatch.dispatch_event::<CapabilitiesLearned>(LearnedCapabilities {
+                            server: self.key.clone(),
+                            capabilities: self.capabilities.clone(),
+                        });
+                        tracing::info!(
+                            server = %self.key.name,
+                            root = %self.key.root.display(),
+                            "initialized"
+                        );
+                        self.set_state(State::Loading { activity: None });
+                        let _ = self.outgoing.send(Message::notification("initialized", json!({})));
+                        self.handshaken = true;
+                        self.handshake_by = None;
+                        self.announce_documents();
+                        for outbound in std::mem::take(&mut self.queued) {
+                            self.write(outbound);
+                        }
+                    }
+                    Err(error) => {
+                        tracing::error!(
+                            server = %self.key.name,
+                            "initialize failed: {}",
+                            error.message
+                        );
+                        self.set_state(State::Failed(error.message.clone()));
+                        return ControlFlow::Break(());
+                    }
+                }
+            }
+            Message::Request { id, method, .. } if method == "workspace/diagnostic/refresh" => {
+                // "Ask me again": what the server has may have changed unseen.
+                let _ = self.outgoing.send(Message::ok(id, Value::Null));
+                self.dispatch.dispatch_event::<DiagnosticsStale>(StaleDiagnostics {
+                    server: self.key.clone(),
+                });
+            }
+            Message::Request { id, method, .. } if method == "window/workDoneProgress/create" => {
+                // Consent to the server opening a progress stream.
+                let _ = self.outgoing.send(Message::ok(id, Value::Null));
+            }
+            Message::Request { id, method, .. } => {
+                // An unanswered request blocks the server.
+                tracing::debug!(server = %self.key.name, "unhandled server request: {method}");
+                let _ = self.outgoing.send(Message::err(
+                    id,
+                    ResponseError {
+                        code: -32601,
+                        message: format!("{method} is not handled"),
+                        data: None,
+                    },
+                ));
+            }
+            Message::Notification { method, params }
+                if method == "textDocument/publishDiagnostics" =>
+            {
+                self.publish_diagnostics(params);
+            }
+            Message::Notification { method, params } if method == "$/progress" => {
+                self.progress(params);
+            }
+            Message::Notification { method, params } if method == "experimental/serverStatus" => {
+                self.server_status(params);
+            }
+            Message::Notification { method, .. } => {
+                tracing::trace!(server = %self.key.name, "notification: {method}");
+            }
+            Message::Response { id, result } => {
+                // An answer names the id it was asked with. A server that renames it -- a string
+                // for the number we sent, say -- is answering a question nobody asked.
+                if id == RequestId::Number(SHUTDOWN_ID) && self.shutting_down {
+                    let _ = self.outgoing.send(Message::notification("exit", Value::Null));
+                    return ControlFlow::Break(());
+                }
+                let Some((method, reply)) = self.pending.remove(&id) else {
+                    tracing::debug!(server = %self.key.name, "response to unknown request {id}");
+                    return ControlFlow::Continue(());
+                };
+                reply(result.map_err(|error| RequestFailed::Server {
+                    method,
+                    code: error.code,
+                    message: error.message,
+                }));
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// Hands one publish over to the main loop. Positions stay in LSP coordinates.
+    fn publish_diagnostics(&self, params: Value) {
+        let params: PublishDiagnosticsParams = match serde_json::from_value(params) {
+            Ok(params) => params,
+            Err(source) => {
+                tracing::error!(server = %self.key.name, "malformed publishDiagnostics: {source}");
+                return;
+            }
+        };
+        let Some(path) = uri::to_path(&params.uri) else {
+            tracing::debug!(server = %self.key.name, "diagnostics for a non-file uri: {}", params.uri);
+            return;
+        };
+        self.dispatch.dispatch_event::<DiagnosticsPublished>(PublishedDiagnostics {
+            server: self.key.clone(),
+            path,
+            diagnostics: params.diagnostics,
+            version: params.version,
+        });
+    }
+
+    /// Records a lifecycle change and announces the ones worth interrupting the user for.
+    fn set_state(&mut self, state: State) {
+        if matches!(state, State::Failed(_)) {
+            self.reported_failure = true;
+        }
+        let announce = match &state {
+            State::Failed(reason) => {
+                Some(Notification::error(format!("{} failed: {reason}", self.key.name)))
+            }
+            // The loading panel reports these by disappearing; only a failure needs a toast.
+            State::Ready | State::Starting | State::Loading { .. } => None,
+        };
+        server_states().set(self.key.clone(), self.session, state);
+        self.dispatch.dispatch_event::<ServerStatusChanged>(());
+        if let Some(notification) = announce {
+            self.dispatch.dispatch_event::<UserNotification>(notification);
+        }
+    }
+
+    /// Fold one progress report into the server's state.
+    fn progress(&mut self, params: Value) {
+        let params: ProgressParams = match serde_json::from_value(params) {
+            Ok(params) => params,
+            Err(source) => {
+                tracing::debug!(server = %self.key.name, "malformed $/progress: {source}");
+                return;
+            }
+        };
+        let Some(work) = params.work_done() else {
+            return;
+        };
+        let live = self.progress.iter().position(|(token, _)| *token == params.token);
+        match work {
+            WorkDone::Begin { title, percentage } => {
+                let activity = Activity { title, percentage };
+                match live {
+                    Some(index) => self.progress[index].1 = activity,
+                    None => self.progress.push((params.token, activity)),
+                }
+            }
+            // A report names no title; keep the one its own `begin` set.
+            WorkDone::Report { percentage } => {
+                let Some(index) = live else { return };
+                self.progress[index].1.percentage = percentage;
+            }
+            WorkDone::End {} => {
+                let Some(index) = live else { return };
+                self.progress.remove(index);
+            }
+        }
+        // A server that reported an error stays failed until it says otherwise.
+        if matches!(server_states().state_of(&self.key), Some(State::Failed(_))) {
+            return;
+        }
+        let state = match self.current_activity() {
+            Some(activity) => State::Loading { activity: Some(activity) },
+            // A status-reporting server is ready only once it has said it is quiescent.
+            None if self.reports_status && !self.quiescent => State::Loading { activity: None },
+            None => State::Ready,
+        };
+        // Each dispatch costs a full redraw, so only spend one on a real change.
+        if server_states().state_of(&self.key).as_ref() == Some(&state) {
+            return;
+        }
+        self.set_state(state);
+    }
+
+    /// Fold rust-analyzer's own readiness signal into the server's state.
+    fn server_status(&mut self, params: Value) {
+        let status_report: ServerStatus = match serde_json::from_value(params) {
+            Ok(report) => report,
+            Err(source) => {
+                tracing::debug!(server = %self.key.name, "malformed serverStatus: {source}");
+                return;
+            }
+        };
+        self.reports_status = true;
+        self.quiescent = status_report.quiescent;
+
+        let state = match (status_report.health.as_str(), status_report.quiescent) {
+            ("error", _) => State::Failed(
+                status_report.message.unwrap_or_else(|| "server reported an error".to_string()),
+            ),
+            (_, true) => State::Ready,
+            (_, false) => State::Loading { activity: self.current_activity() },
+        };
+        if server_states().state_of(&self.key).as_ref() == Some(&state) {
+            return;
+        }
+        let became_ready = state == State::Ready;
+        self.set_state(state);
+        // A pull server gets asked; a push-only one gets the documents handed back.
+        if became_ready && !self.capabilities.pull_diagnostics {
+            self.reannounce_documents();
+        }
+    }
+
+    fn current_activity(&self) -> Option<Activity> {
+        self.progress.last().map(|(_, activity)| activity.clone())
+    }
+}
+
+fn did_open(uri: &str, document: &OpenDocument) -> Message {
+    Notice::DidOpen {
+        uri: uri.to_string(),
+        language_id: document.language_id.clone(),
+        version: document.version,
+        text: document.text.clone(),
+    }
+    .into_message()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::Mutex;
+
+    use keydo_core::dispatch::DispatchBus;
+    use keydo_core::dispatch::DispatchMessage;
+    use keydo_core::dispatch::DispatchSink;
+    use keydo_core::event::Event;
+
+    use super::*;
+    use crate::servers::Answer;
+    use crate::wire::jsonrpc::RequestId;
+
+    /// Collects dispatched events so a test can assert on what reached the main loop.
+    #[derive(Default)]
+    struct Collector {
+        events: Mutex<Vec<Event>>,
+    }
+
+    impl DispatchSink for Collector {
+        fn dispatch(&self, message: DispatchMessage) {
+            let DispatchMessage::Event(event) = message else { return };
+            self.events.lock().expect("not poisoned").push(event);
+        }
+    }
+
+    impl Collector {
+        /// Reads the first event carrying a `T`.
+        fn find<T: 'static, R>(&self, read: impl Fn(&T) -> R) -> Option<R> {
+            self.events
+                .lock()
+                .expect("not poisoned")
+                .iter()
+                .find_map(|event| event.payload.downcast_ref::<T>().map(&read))
+        }
+    }
+
+    /// A session wired to channels instead of a process, plus the ends a fake server needs.
+    struct Harness {
+        outbound: mpsc::UnboundedSender<Outbound>,
+        to_session: mpsc::UnboundedSender<Message>,
+        from_session: mpsc::UnboundedReceiver<Message>,
+        events: Arc<Collector>,
+        key: ServerKey,
+    }
+
+    /// A harness whose session has completed the handshake, so requests go straight out.
+    async fn handshaken(name: &str, root: &str) -> Harness {
+        let mut harness = harness_named(name, root);
+        let _initialize = next(&mut harness).await;
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+        let _initialized = next(&mut harness).await;
+        harness
+    }
+
+    fn harness() -> Harness {
+        harness_named("fake", "/work")
+    }
+
+    /// Tests share the process-global status map, so each takes its own (name, root).
+    fn harness_named(name: &str, root: &str) -> Harness {
+        harness_configured(name, root, None)
+    }
+
+    /// A session started with server settings.
+    fn harness_configured(name: &str, root: &str, options: Option<Value>) -> Harness {
+        let (session, harness) = session_for(name, root, options);
+        tokio::spawn(session.run());
+        harness
+    }
+
+    /// A session and the ends a fake server holds, with nothing driving it.
+    fn session_for(name: &str, root: &str, options: Option<Value>) -> (Session, Harness) {
+        let (outgoing, from_session) = mpsc::unbounded_channel();
+        let (to_session, incoming) = mpsc::unbounded_channel();
+        let (notices_tx, notices) = mpsc::unbounded_channel();
+        // Each session gets its own bus, so a test reads only its own events.
+        let events = Arc::new(Collector::default());
+        let dispatch = DispatchBus::new(events.clone());
+
+        let key = ServerKey { name: name.to_string(), root: PathBuf::from(root) };
+        let connection = transport::Transport { outgoing, incoming };
+        let session =
+            Session::new(key.clone(), SessionId(1), connection, notices, dispatch, options);
+        (session, Harness { outbound: notices_tx, to_session, from_session, events, key })
+    }
+
+    /// Waits for the session to reach `predicate`, so a test never races the task.
+    async fn await_state(key: &ServerKey, predicate: impl Fn(&State) -> bool) -> State {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(state) = server_states().state_of(key)
+                    && predicate(&state)
+                {
+                    return state;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the session should reach the expected state within 5s")
+    }
+
+    /// The next message the session sends, or a panic if it stalls.
+    async fn next(harness: &mut Harness) -> Message {
+        tokio::time::timeout(std::time::Duration::from_secs(5), harness.from_session.recv())
+            .await
+            .expect("the session should answer within 5s")
+            .expect("the session should not close its outgoing channel")
+    }
+
+    fn loading(title: &str, percentage: Option<u32>) -> State {
+        State::Loading { activity: Some(Activity { title: title.into(), percentage }) }
+    }
+
+    fn ok_response(id: i64) -> Message {
+        Message::Response { id: RequestId::Number(id), result: Ok(json!({ "capabilities": {} })) }
+    }
+
+    #[tokio::test]
+    async fn the_session_opens_with_initialize() {
+        let mut harness = harness();
+        let Message::Request { id, method, params } = next(&mut harness).await else {
+            panic!("initialize is a request");
+        };
+        assert_eq!(method, "initialize");
+        assert_eq!(id, RequestId::Number(INITIALIZE_ID));
+        assert_eq!(params["rootUri"], "file:///work");
+    }
+
+    #[tokio::test]
+    async fn every_feature_the_plugin_implements_is_declared_to_the_server() {
+        let mut harness = harness();
+        let Message::Request { params, .. } = next(&mut harness).await else {
+            panic!("initialize is a request");
+        };
+
+        let text_document = &params["capabilities"]["textDocument"];
+        for feature in [
+            "rename",
+            "definition",
+            "references",
+            "formatting",
+            "hover",
+            "diagnostic",
+            "codeAction",
+            "documentSymbol",
+        ] {
+            assert!(
+                text_document[feature].is_object(),
+                "{feature} is implemented but not declared: {text_document}"
+            );
+        }
+        assert!(
+            params["capabilities"]["workspace"]["symbol"].is_object(),
+            "searching the project for a symbol is a workspace capability, not a document one"
+        );
+        assert_eq!(
+            params["capabilities"]["workspace"]["workspaceEdit"]["documentChanges"], true,
+            "a rename answers with an edit across files"
+        );
+        let operations =
+            &params["capabilities"]["workspace"]["workspaceEdit"]["resourceOperations"];
+        for operation in ["create", "rename", "delete"] {
+            assert!(
+                operations
+                    .as_array()
+                    .is_some_and(|claimed| claimed.iter().any(|value| value == operation)),
+                "{operation} is implemented but not declared: {operations}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_servers_settings_ride_along_with_the_handshake() {
+        let options = json!({ "diagnostics": { "experimental": { "enable": true } } });
+        let mut harness = harness_configured("rust-analyzer", "/w", Some(options.clone()));
+
+        let Message::Request { params, .. } = next(&mut harness).await else {
+            panic!("initialize is a request");
+        };
+
+        assert_eq!(params["initializationOptions"], options);
+    }
+
+    #[tokio::test]
+    async fn a_server_with_no_settings_is_sent_no_options_at_all() {
+        let mut harness = harness();
+
+        let Message::Request { params, .. } = next(&mut harness).await else {
+            panic!("initialize is a request");
+        };
+
+        assert!(
+            params.get("initializationOptions").is_none(),
+            "an absent key, not a null: {params}"
+        );
+    }
+
+    #[tokio::test]
+    async fn notices_before_the_handshake_arrive_once_at_their_latest_text() {
+        let (mut session, mut harness) = session_for("early-test", "/early", None);
+
+        session.send(Outbound::Notice(Notice::DidOpen {
+            uri: "file:///early/a.rs".into(),
+            language_id: "rust".into(),
+            version: 1,
+            text: "fn a() {}".into(),
+        }));
+        session.send(Outbound::Notice(Notice::DidChange {
+            uri: "file:///early/a.rs".into(),
+            version: 2,
+            text: "fn ab() {}".into(),
+        }));
+        assert!(harness.from_session.try_recv().is_err(), "nothing precedes the handshake");
+
+        let _ = session.handle(ok_response(INITIALIZE_ID));
+
+        let Some(Message::Notification { method, .. }) = harness.from_session.recv().await else {
+            panic!("initialized is a notification");
+        };
+        assert_eq!(method, "initialized", "nothing may precede the initialized notification");
+
+        let Some(Message::Notification { method, params }) = harness.from_session.recv().await
+        else {
+            panic!("didOpen is a notification");
+        };
+        assert_eq!(method, "textDocument/didOpen");
+        assert_eq!(params["textDocument"]["version"], 2, "the text it ended up holding");
+        assert_eq!(params["textDocument"]["text"], "fn ab() {}");
+        assert!(harness.from_session.try_recv().is_err(), "announced once, and that is all");
+    }
+
+    #[tokio::test]
+    async fn a_document_closed_before_the_handshake_is_never_announced() {
+        let (mut session, mut harness) = session_for("closed-early-test", "/closed-early", None);
+
+        session.send(Outbound::Notice(Notice::DidOpen {
+            uri: "file:///closed-early/a.rs".into(),
+            language_id: "rust".into(),
+            version: 1,
+            text: "fn a() {}".into(),
+        }));
+        session
+            .send(Outbound::Notice(Notice::DidClose { uri: "file:///closed-early/a.rs".into() }));
+
+        let _ = session.handle(ok_response(INITIALIZE_ID));
+
+        let Some(Message::Notification { method, .. }) = harness.from_session.recv().await else {
+            panic!("initialized is a notification");
+        };
+        assert_eq!(method, "initialized");
+        assert!(harness.from_session.try_recv().is_err(), "nothing was announced");
+    }
+
+    #[tokio::test]
+    async fn published_diagnostics_reach_the_main_loop() {
+        let mut harness = harness();
+        let _initialize = next(&mut harness).await;
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+        let _initialized = next(&mut harness).await;
+
+        harness
+            .to_session
+            .send(Message::notification(
+                "textDocument/publishDiagnostics",
+                json!({
+                    "uri": "file:///work/a.rs",
+                    "diagnostics": [{
+                        "range": { "start": { "line": 0, "character": 3 },
+                                   "end": { "line": 0, "character": 4 } },
+                        "severity": 1,
+                        "message": "cannot find value `a`",
+                    }],
+                }),
+            ))
+            .expect("session alive");
+
+        // Nothing comes back over the wire, so poll the collector instead.
+        let published = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let found = harness.events.find(|published: &PublishedDiagnostics| {
+                    (
+                        published.server.clone(),
+                        published.path.clone(),
+                        published.diagnostics.len(),
+                        published.diagnostics[0].message.clone(),
+                    )
+                });
+                if let Some(published) = found {
+                    return published;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a DiagnosticsPublished event within 5s");
+
+        assert_eq!(published.0.name, "fake");
+        assert_eq!(published.1, PathBuf::from("/work/a.rs"));
+        assert_eq!(published.2, 1);
+        assert_eq!(published.3, "cannot find value `a`");
+    }
+
+    #[tokio::test]
+    async fn a_server_request_is_refused_rather_than_left_hanging() {
+        let mut harness = harness();
+        let _initialize = next(&mut harness).await;
+
+        harness
+            .to_session
+            .send(Message::request(99, "window/showMessageRequest", json!({})))
+            .expect("session alive");
+
+        let Message::Response { id, result } = next(&mut harness).await else {
+            panic!("a request gets a response");
+        };
+        assert_eq!(id, RequestId::Number(99));
+        assert_eq!(result.expect_err("unhandled methods are refused").code, -32601);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_initialize_ends_the_session() {
+        let mut harness = harness();
+        let _initialize = next(&mut harness).await;
+
+        harness
+            .to_session
+            .send(Message::err(
+                RequestId::Number(INITIALIZE_ID),
+                ResponseError { code: -32603, message: "no workspace".into(), data: None },
+            ))
+            .expect("session alive");
+
+        // Well inside the handshake deadline: the failure ends the session, not the clock.
+        let closed = tokio::time::timeout(Duration::from_millis(50), harness.from_session.recv())
+            .await
+            .expect("the session ends on the failure rather than waiting out the handshake");
+        assert!(closed.is_none(), "the session drops its sender rather than sending initialized");
+    }
+
+    #[tokio::test]
+    async fn quiescence_makes_the_server_ready_and_reopens_what_is_open() {
+        let mut harness = harness_named("quiescent-test", "/quiescent");
+        let _initialize = next(&mut harness).await;
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+        let _initialized = next(&mut harness).await;
+
+        harness
+            .outbound
+            .send(Outbound::Notice(Notice::DidOpen {
+                uri: "file:///quiescent/a.rs".into(),
+                language_id: "rust".into(),
+                version: 1,
+                text: "fn a() {".into(),
+            }))
+            .expect("session alive");
+        let _did_open = next(&mut harness).await;
+
+        harness
+            .to_session
+            .send(Message::notification(
+                "experimental/serverStatus",
+                json!({ "health": "ok", "quiescent": false }),
+            ))
+            .expect("session alive");
+        harness
+            .to_session
+            .send(Message::notification(
+                "experimental/serverStatus",
+                json!({ "health": "ok", "quiescent": true }),
+            ))
+            .expect("session alive");
+
+        let Message::Notification { method, .. } = next(&mut harness).await else {
+            panic!("expected a notification");
+        };
+        assert_eq!(method, "textDocument/didClose");
+        let Message::Notification { method, params } = next(&mut harness).await else {
+            panic!("expected a notification");
+        };
+        assert_eq!(method, "textDocument/didOpen");
+        assert_eq!(params["textDocument"]["text"], "fn a() {");
+
+        assert_eq!(await_state(&harness.key, |state| *state == State::Ready).await, State::Ready);
+    }
+
+    #[tokio::test]
+    async fn a_check_after_a_save_does_not_leave_a_ready_server_loading() {
+        let mut harness = harness_named("save-test", "/save");
+        let _initialize = next(&mut harness).await;
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+        let _initialized = next(&mut harness).await;
+
+        harness
+            .to_session
+            .send(Message::notification(
+                "experimental/serverStatus",
+                json!({ "health": "ok", "quiescent": true }),
+            ))
+            .expect("session alive");
+        await_state(&harness.key, |state| *state == State::Ready).await;
+
+        // The save, and the check it sets off.
+        harness
+            .to_session
+            .send(Message::notification(
+                "$/progress",
+                json!({
+                    "token": "rustAnalyzer/Flycheck",
+                    "value": { "kind": "begin", "title": "cargo check" },
+                }),
+            ))
+            .expect("session alive");
+        await_state(&harness.key, |state| state.is_loading()).await;
+
+        harness
+            .to_session
+            .send(Message::notification(
+                "$/progress",
+                json!({
+                    "token": "rustAnalyzer/Flycheck",
+                    "value": { "kind": "end" },
+                }),
+            ))
+            .expect("session alive");
+
+        assert_eq!(
+            await_state(&harness.key, |state| *state == State::Ready).await,
+            State::Ready,
+            "the check finished, so the server is as ready as it was before it started"
+        );
+    }
+
+    /// Sends a request through the harness and hands back where its answer will land.
+    fn ask(harness: &Harness, id: i64, method: &'static str) -> Arc<Mutex<Option<Answer>>> {
+        let landed = Arc::new(Mutex::new(None));
+        let sink = Arc::clone(&landed);
+        harness
+            .outbound
+            .send(Outbound::Request {
+                id,
+                method,
+                params: json!({}),
+                reply: Box::new(move |answer| {
+                    *sink.lock().expect("not poisoned") = Some(answer);
+                }),
+            })
+            .expect("session alive");
+        landed
+    }
+
+    async fn settled(landed: &Arc<Mutex<Option<Answer>>>) -> Answer {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(answer) = landed.lock().expect("not poisoned").take() {
+                    return answer;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the reply never ran")
+    }
+
+    #[tokio::test]
+    async fn a_refresh_request_is_answered_and_passed_on() {
+        let mut harness = handshaken("refresh-test", "/refresh").await;
+
+        harness
+            .to_session
+            .send(Message::Request {
+                id: RequestId::Number(77),
+                method: "workspace/diagnostic/refresh".into(),
+                params: Value::Null,
+            })
+            .expect("session alive");
+
+        let Message::Response { id, result } = next(&mut harness).await else {
+            panic!("expected a response");
+        };
+        assert_eq!(id, RequestId::Number(77));
+        assert!(result.is_ok(), "refusing this leaves the server waiting");
+
+        let told = harness.events.find(|_: &StaleDiagnostics| ()).is_some();
+        assert!(told, "the editor has to hear about it to do the asking");
+    }
+
+    #[tokio::test]
+    async fn a_pull_server_is_not_handed_its_documents_back() {
+        let mut harness = harness_named("pull-test", "/pull");
+        let _initialize = next(&mut harness).await;
+        harness
+            .to_session
+            .send(Message::Response {
+                id: RequestId::Number(INITIALIZE_ID),
+                result: Ok(json!({ "capabilities": { "diagnosticProvider": {} } })),
+            })
+            .expect("session alive");
+        let _initialized = next(&mut harness).await;
+
+        harness
+            .outbound
+            .send(Outbound::Notice(Notice::DidOpen {
+                uri: "file:///pull/a.rs".into(),
+                language_id: "rust".into(),
+                version: 1,
+                text: "fn a() {".into(),
+            }))
+            .expect("session alive");
+        let _did_open = next(&mut harness).await;
+
+        harness
+            .to_session
+            .send(Message::notification(
+                "experimental/serverStatus",
+                json!({ "health": "ok", "quiescent": true }),
+            ))
+            .expect("session alive");
+        await_state(&harness.key, |state| *state == State::Ready).await;
+
+        // Nothing further should go out: no didClose, no second didOpen.
+        harness.outbound.send(Outbound::Cancel { id: 999 }).expect("session alive");
+        let Message::Notification { method, .. } = next(&mut harness).await else {
+            panic!("expected a notification");
+        };
+        assert_eq!(method, "$/cancelRequest", "the documents were not re-announced");
+    }
+
+    #[tokio::test]
+    async fn the_handshake_records_what_the_server_can_do() {
+        let mut harness = harness_named("caps-test", "/caps");
+        let _initialize = next(&mut harness).await;
+        harness
+            .to_session
+            .send(Message::Response {
+                id: RequestId::Number(INITIALIZE_ID),
+                result: Ok(json!({
+                    "capabilities": {
+                        "workspace": { "diagnostics": { "refreshSupport": true } },
+                        "textDocument": { "diagnostic": { "dynamicRegistration": false } },
+                        "hoverProvider": true,
+                        "definitionProvider": false,
+                    }
+                })),
+            })
+            .expect("session alive");
+        let _initialized = next(&mut harness).await;
+
+        let learned = harness
+            .events
+            .find(|learned: &LearnedCapabilities| {
+                (learned.server.name.clone(), learned.capabilities.clone())
+            })
+            .expect("capabilities reached the editor");
+        assert_eq!(learned.0, "caps-test");
+        assert!(learned.1.hover);
+        assert!(!learned.1.definition);
+    }
+
+    #[tokio::test]
+    async fn winding_down_asks_before_it_exits() {
+        let mut harness = handshaken("shutdown-test", "/shutdown").await;
+
+        harness.outbound.send(Outbound::Shutdown).expect("session alive");
+
+        let Message::Request { id, method, .. } = next(&mut harness).await else {
+            panic!("expected a request");
+        };
+        assert_eq!(method, "shutdown");
+        harness
+            .to_session
+            .send(Message::Response { id, result: Ok(Value::Null) })
+            .expect("session alive");
+
+        let Message::Notification { method, .. } = next(&mut harness).await else {
+            panic!("expected a notification");
+        };
+        assert_eq!(method, "exit");
+    }
+
+    #[tokio::test]
+    async fn a_shutdown_before_the_handshake_still_goes_out() {
+        let mut harness = harness_named("early-shutdown-test", "/early-shutdown");
+        let _initialize = next(&mut harness).await;
+
+        harness.outbound.send(Outbound::Shutdown).expect("session alive");
+
+        let Message::Request { id, method, .. } = next(&mut harness).await else {
+            panic!("shutdown is a request");
+        };
+        assert_eq!(method, "shutdown");
+        harness
+            .to_session
+            .send(Message::Response { id, result: Ok(Value::Null) })
+            .expect("session alive");
+
+        let Message::Notification { method, .. } = next(&mut harness).await else {
+            panic!("exit is a notification");
+        };
+        assert_eq!(method, "exit");
+    }
+
+    #[tokio::test]
+    async fn a_request_still_waiting_for_the_handshake_is_failed_when_the_session_ends() {
+        let mut harness = harness_named("unsent-test", "/unsent");
+        let _initialize = next(&mut harness).await;
+
+        let landed = ask(&harness, 21, "textDocument/hover");
+        drop(harness);
+
+        let Err(RequestFailed::Disconnected { method }) = settled(&landed).await else {
+            panic!("expected a disconnect");
+        };
+        assert_eq!(method, "textDocument/hover");
+    }
+
+    #[tokio::test]
+    async fn one_of_two_progress_streams_ending_leaves_the_other_showing() {
+        let mut harness = harness_named("streams-test", "/streams");
+        let _initialize = next(&mut harness).await;
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+        let _initialized = next(&mut harness).await;
+
+        let progress = |token: &str, value: serde_json::Value| {
+            Message::notification("$/progress", json!({ "token": token, "value": value }))
+        };
+        for message in [
+            progress("a", json!({ "kind": "begin", "title": "Setting up workspace" })),
+            progress("b", json!({ "kind": "begin", "title": "Loading packages" })),
+            // Answered in order, so its response means the rest were folded in.
+            Message::request(30, "window/workDoneProgress/create", json!({})),
+        ] {
+            harness.to_session.send(message).expect("session alive");
+        }
+        let _granted = next(&mut harness).await;
+
+        assert_eq!(
+            server_states().state_of(&harness.key),
+            Some(loading("Loading packages", None)),
+            "with both running, the newest is what the panel shows"
+        );
+
+        for message in [
+            progress("a", json!({ "kind": "end" })),
+            Message::request(31, "window/workDoneProgress/create", json!({})),
+        ] {
+            harness.to_session.send(message).expect("session alive");
+        }
+        let _granted = next(&mut harness).await;
+
+        assert_eq!(
+            server_states().state_of(&harness.key),
+            Some(loading("Loading packages", None)),
+            "the stream still running is what the panel shows"
+        );
+
+        harness.to_session.send(progress("b", json!({ "kind": "end" }))).expect("session alive");
+        assert_eq!(await_state(&harness.key, |state| *state == State::Ready).await, State::Ready);
+    }
+
+    #[tokio::test]
+    async fn a_request_is_answered_by_the_response_that_matches_its_id() {
+        let mut harness = handshaken("request-test", "/request").await;
+
+        let first = ask(&harness, 7, "textDocument/hover");
+        let second = ask(&harness, 8, "textDocument/definition");
+        let _ = next(&mut harness).await;
+        let _ = next(&mut harness).await;
+
+        // Answered out of order, which the protocol allows and the id is there to survive.
+        harness
+            .to_session
+            .send(Message::Response {
+                id: RequestId::Number(8),
+                result: Ok(json!({ "which": "second" })),
+            })
+            .expect("session alive");
+
+        assert_eq!(settled(&second).await.expect("answered")["which"], "second");
+        assert!(
+            first.lock().expect("not poisoned").is_none(),
+            "the unanswered request is still waiting"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_error_response_reaches_the_caller_as_a_failure() {
+        let mut harness = handshaken("error-test", "/error").await;
+
+        let landed = ask(&harness, 9, "textDocument/hover");
+        let _ = next(&mut harness).await;
+        harness
+            .to_session
+            .send(Message::Response {
+                id: RequestId::Number(9),
+                result: Err(ResponseError {
+                    code: -32601,
+                    message: "no hover here".into(),
+                    data: None,
+                }),
+            })
+            .expect("session alive");
+
+        let Err(failure) = settled(&landed).await else {
+            panic!("expected the server's error");
+        };
+        let RequestFailed::Server { method, code, message } = &failure else {
+            panic!("expected a server error, got {failure:?}");
+        };
+        assert_eq!(*method, "textDocument/hover");
+        assert_eq!(*code, -32601);
+        assert_eq!(message, "no hover here");
+        assert!(!failure.worth_asking_again(), "a method the server lacks will not appear later");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_says_not_now_is_worth_asking_again() {
+        let mut harness = handshaken("not-now-test", "/not-now").await;
+
+        let landed = ask(&harness, 11, "textDocument/diagnostic");
+        let _ = next(&mut harness).await;
+        harness
+            .to_session
+            .send(Message::Response {
+                id: RequestId::Number(11),
+                result: Err(ResponseError {
+                    code: -32801,
+                    message: "content modified".into(),
+                    data: None,
+                }),
+            })
+            .expect("session alive");
+
+        let failure = settled(&landed).await.expect_err("the server refused for now");
+
+        assert!(failure.worth_asking_again(), "content modified means ask again: {failure:?}");
+    }
+
+    #[tokio::test]
+    async fn a_request_outstanding_when_the_session_ends_is_failed_not_forgotten() {
+        let mut harness = handshaken("dropped-test", "/dropped").await;
+
+        let landed = ask(&harness, 11, "textDocument/definition");
+        let _ = next(&mut harness).await;
+        drop(harness);
+
+        let Err(RequestFailed::Disconnected { method }) = settled(&landed).await else {
+            panic!("expected a disconnect");
+        };
+        assert_eq!(method, "textDocument/definition");
+    }
+
+    #[tokio::test]
+    async fn cancelling_tells_the_server_and_stops_waiting_for_an_answer() {
+        let mut harness = handshaken("cancel-test", "/cancel").await;
+
+        let landed = ask(&harness, 13, "textDocument/hover");
+        let _ = next(&mut harness).await;
+        harness.outbound.send(Outbound::Cancel { id: 13 }).expect("session alive");
+
+        let Message::Notification { method, params } = next(&mut harness).await else {
+            panic!("expected a notification");
+        };
+        assert_eq!(method, "$/cancelRequest");
+        assert_eq!(params["id"], 13);
+        assert!(settled(&landed).await.is_err(), "the caller is told rather than left waiting");
+
+        // A late answer to a cancelled request is not matched to anything.
+        harness
+            .to_session
+            .send(Message::Response { id: RequestId::Number(13), result: Ok(json!({})) })
+            .expect("session alive");
+    }
+
+    #[tokio::test]
+    async fn a_server_without_the_status_extension_is_ready_when_progress_ends() {
+        let mut harness = harness_named("no-status-test", "/no-status");
+        let _initialize = next(&mut harness).await;
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+        let _initialized = next(&mut harness).await;
+
+        let progress = |value: serde_json::Value| {
+            Message::notification("$/progress", json!({ "token": "t", "value": value }))
+        };
+        harness
+            .to_session
+            .send(progress(json!({ "kind": "begin", "title": "Indexing" })))
+            .expect("session alive");
+        harness.to_session.send(progress(json!({ "kind": "end" }))).expect("session alive");
+
+        assert_eq!(await_state(&harness.key, |state| *state == State::Ready).await, State::Ready);
+    }
+
+    #[tokio::test]
+    async fn a_status_reporting_server_is_ready_only_once_it_says_it_is_quiescent() {
+        let mut harness = harness_named("mid-index-test", "/mid-index");
+        let _initialize = next(&mut harness).await;
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+        let _initialized = next(&mut harness).await;
+
+        let progress = |value: serde_json::Value| {
+            Message::notification("$/progress", json!({ "token": "t", "value": value }))
+        };
+        for message in [
+            Message::notification(
+                "experimental/serverStatus",
+                json!({ "health": "ok", "quiescent": false }),
+            ),
+            progress(json!({ "kind": "begin", "title": "Indexing" })),
+            progress(json!({ "kind": "end" })),
+            // Answered in order, so its response means the rest were folded in.
+            Message::request(41, "window/workDoneProgress/create", json!({})),
+        ] {
+            harness.to_session.send(message).expect("session alive");
+        }
+        let _granted = next(&mut harness).await;
+
+        assert_eq!(
+            server_states().state_of(&harness.key),
+            Some(State::Loading { activity: None }),
+            "the progress it showed is over, but it has not said its queue is empty"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_handshake_is_reported_with_its_reason() {
+        let mut harness = harness_named("failed-test", "/failed");
+        let _initialize = next(&mut harness).await;
+        harness
+            .to_session
+            .send(Message::err(
+                RequestId::Number(INITIALIZE_ID),
+                ResponseError { code: -32603, message: "no workspace".into(), data: None },
+            ))
+            .expect("session alive");
+
+        let state = await_state(&harness.key, |state| matches!(state, State::Failed(_))).await;
+        assert_eq!(state, State::Failed("no workspace".into()));
+    }
+
+    #[tokio::test]
+    async fn progress_moves_the_server_through_busy_and_back_to_ready() {
+        let mut harness = harness_named("progress-test", "/progress");
+        let _initialize = next(&mut harness).await;
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+        let _initialized = next(&mut harness).await;
+        let state = await_state(&harness.key, |state| *state != State::Starting).await;
+        assert_eq!(state, State::Loading { activity: None }, "the handshake leaves it loading");
+
+        let progress = |value: serde_json::Value| {
+            Message::notification("$/progress", json!({ "token": "t", "value": value }))
+        };
+
+        harness
+            .to_session
+            .send(progress(json!({ "kind": "begin", "title": "Indexing", "percentage": 0 })))
+            .expect("session alive");
+        let state = await_state(&harness.key, |state| {
+            matches!(state, State::Loading { activity: Some(_) })
+        })
+        .await;
+        assert_eq!(state, loading("Indexing", Some(0)));
+
+        // A report names no title; the one `begin` set has to survive it.
+        harness
+            .to_session
+            .send(progress(json!({ "kind": "report", "percentage": 60 })))
+            .expect("session alive");
+        let state = await_state(&harness.key, |state| {
+            matches!(state, State::Loading { activity: Some(activity) } if activity.percentage == Some(60))
+        })
+        .await;
+        assert_eq!(state, loading("Indexing", Some(60)));
+
+        harness.to_session.send(progress(json!({ "kind": "end" }))).expect("session alive");
+        assert_eq!(await_state(&harness.key, |state| *state == State::Ready).await, State::Ready);
+    }
+
+    #[tokio::test]
+    async fn a_progress_create_request_is_granted_not_refused() {
+        let mut harness = harness_named("create-test", "/create");
+        let _initialize = next(&mut harness).await;
+
+        harness
+            .to_session
+            .send(Message::request(7, "window/workDoneProgress/create", json!({ "token": "t" })))
+            .expect("session alive");
+
+        let Message::Response { id, result } = next(&mut harness).await else {
+            panic!("a request gets a response");
+        };
+        assert_eq!(id, RequestId::Number(7));
+        assert_eq!(result.expect("granted"), Value::Null);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_that_renames_the_id_is_not_the_answer_to_initialize() {
+        let mut harness = harness_named("stringid-test", "/stringid");
+        let _initialize = next(&mut harness).await;
+
+        // The spec says an answer carries the id it was asked with. A server that sends a string
+        // where we sent a number is answering a question nobody asked.
+        harness
+            .to_session
+            .send(Message::Response {
+                id: RequestId::String(INITIALIZE_ID.to_string()),
+                result: Ok(json!({ "capabilities": { "hoverProvider": true } })),
+            })
+            .expect("session alive");
+
+        // No `initialized` follows, and the handshake deadline ends the session rather than
+        // leaving every request queued behind a server that never answered.
+        tokio::time::advance(HANDSHAKE + Duration::from_secs(1)).await;
+        assert!(harness.from_session.recv().await.is_none(), "the session gives up and closes");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_refuses_changes_is_still_told_what_it_holds() {
+        let mut harness = harness_named("openclose-test", "/openclose");
+        let _initialize = next(&mut harness).await;
+        harness
+            .to_session
+            .send(Message::Response {
+                id: RequestId::Number(INITIALIZE_ID),
+                result: Ok(json!({
+                    "capabilities": { "textDocumentSync": { "openClose": true, "change": 0 } }
+                })),
+            })
+            .expect("session alive");
+        let _initialized = next(&mut harness).await;
+
+        harness
+            .outbound
+            .send(Outbound::Notice(Notice::DidOpen {
+                uri: "file:///openclose/a.rs".into(),
+                language_id: "rust".into(),
+                version: 1,
+                text: "fn a() {}".into(),
+            }))
+            .expect("session alive");
+        let Message::Notification { method, .. } = next(&mut harness).await else {
+            panic!("didOpen is a notification");
+        };
+        assert_eq!(method, "textDocument/didOpen", "open/close is its own capability");
+
+        // The change it did refuse stays off the wire; the save after it still goes.
+        harness
+            .outbound
+            .send(Outbound::Notice(Notice::DidChange {
+                uri: "file:///openclose/a.rs".into(),
+                version: 2,
+                text: "fn ab() {}".into(),
+            }))
+            .expect("session alive");
+        harness
+            .outbound
+            .send(Outbound::Notice(Notice::DidSave { uri: "file:///openclose/a.rs".into() }))
+            .expect("session alive");
+
+        let Message::Notification { method, .. } = next(&mut harness).await else {
+            panic!("didSave is a notification");
+        };
+        assert_eq!(method, "textDocument/didSave", "the change was dropped, the save was not");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_refuses_documents_outright_is_told_nothing() {
+        let mut harness = harness_named("nosync-test", "/nosync");
+        let _initialize = next(&mut harness).await;
+        harness
+            .to_session
+            .send(Message::Response {
+                id: RequestId::Number(INITIALIZE_ID),
+                result: Ok(json!({ "capabilities": { "textDocumentSync": 0 } })),
+            })
+            .expect("session alive");
+        let _initialized = next(&mut harness).await;
+
+        harness
+            .outbound
+            .send(Outbound::Notice(Notice::DidOpen {
+                uri: "file:///nosync/a.rs".into(),
+                language_id: "rust".into(),
+                version: 1,
+                text: "fn a() {}".into(),
+            }))
+            .expect("session alive");
+
+        let seen = tokio::time::timeout(
+            std::time::Duration::from_millis(250),
+            harness.from_session.recv(),
+        )
+        .await;
+        assert!(seen.is_err(), "a sync kind of 0 refuses everything: {seen:?}");
+    }
+
+    #[tokio::test]
+    async fn a_repeated_initialize_answer_does_not_reopen_every_document() {
+        let mut harness = harness_named("dupinit-test", "/dupinit");
+        let _initialize = next(&mut harness).await;
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+        let _initialized = next(&mut harness).await;
+
+        harness
+            .outbound
+            .send(Outbound::Notice(Notice::DidOpen {
+                uri: "file:///dupinit/a.rs".into(),
+                language_id: "rust".into(),
+                version: 1,
+                text: "fn a() {}".into(),
+            }))
+            .expect("session alive");
+        let _did_open = next(&mut harness).await;
+
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+
+        let seen = tokio::time::timeout(
+            std::time::Duration::from_millis(250),
+            harness.from_session.recv(),
+        )
+        .await;
+        assert!(
+            seen.is_err(),
+            "the handshake ran a second time and re-announced the document: {seen:?}"
+        );
+    }
+}

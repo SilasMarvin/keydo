@@ -10,8 +10,13 @@ use crate::plugin::PluginResult;
 
 // --- Event handlers ---
 
-/// Normalizes event-handler closures of four shapes (stateless / stateful,
-/// with or without context) into a single `call` signature.
+// Marker types to disambiguate trait implementations.
+pub struct Stateless;
+pub struct Stateful;
+pub struct StatelessWithContext;
+pub struct StatefulWithContext;
+
+/// Normalizes handler closures of four shapes into one `call` signature.
 pub trait EventHandler<P, E: KeydoEvent, M>: Send + Sync {
     fn call(
         &self,
@@ -20,12 +25,6 @@ pub trait EventHandler<P, E: KeydoEvent, M>: Send + Sync {
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult;
 }
-
-// Marker types to disambiguate trait implementations.
-pub struct Stateless;
-pub struct Stateful;
-pub struct StatelessWithContext;
-pub struct StatefulWithContext;
 
 impl<P, E, F> EventHandler<P, E, Stateless> for F
 where

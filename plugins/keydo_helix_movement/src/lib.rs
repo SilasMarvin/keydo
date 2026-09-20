@@ -132,6 +132,7 @@ impl EditorMovement for HelixMovement {
     }
 }
 
+/// Helix-style modal movement.
 pub struct HelixMovementPlugin;
 
 impl Plugin for HelixMovementPlugin {
@@ -165,6 +166,14 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     use keydo_clipboard::ReplaceWithYanked;
     use keydo_clipboard::Yank;
     use keydo_clipboard::YankToSystemClipboard;
+    use keydo_lsp::code_action::CodeActions;
+    use keydo_lsp::format::Format;
+    use keydo_lsp::goto::GotoDefinition;
+    use keydo_lsp::hover::Hover;
+    use keydo_lsp::references::FindReferences;
+    use keydo_lsp::rename::Rename;
+    use keydo_lsp::symbol::DocumentSymbols;
+    use keydo_lsp::symbol::WorkspaceSymbols;
 
     let layer =
         keymaps.push_layer(LayerId::new("keydo_helix_movement.defaults"), DEFAULT_LAYER_PRIORITY);
@@ -310,6 +319,16 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<PasteSystemClipboardBefore>().keys("Leader P");
     layer.bind::<EditorNormal>().action::<ReplaceWithSystemClipboard>().keys("Leader R");
 
+    // Language server.
+    layer.bind::<EditorNormal>().action::<GotoDefinition>().keys("g d");
+    layer.bind::<EditorNormal>().action::<FindReferences>().keys("g r");
+    layer.bind::<EditorNormal>().action::<Hover>().keys("Leader k");
+    layer.bind::<EditorNormal>().action::<Format>().keys("Leader c f");
+    layer.bind::<EditorNormal>().action::<Rename>().keys("Leader r");
+    layer.bind::<EditorNormal>().action::<CodeActions>().keys("Leader a");
+    layer.bind::<EditorNormal>().action::<DocumentSymbols>().keys("Leader s");
+    layer.bind::<EditorNormal>().action::<WorkspaceSymbols>().keys("Leader S");
+
     // Mode changes.
     layer.bind::<EditorNormal>().action::<InsertBefore>().keys("i");
     layer.bind::<EditorNormal>().action::<ChangeSelection>().keys("c");
@@ -445,6 +464,7 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorSelect>().action::<PasteSystemClipboardAfter>().keys("Leader p");
     layer.bind::<EditorSelect>().action::<PasteSystemClipboardBefore>().keys("Leader P");
     layer.bind::<EditorSelect>().action::<ReplaceWithSystemClipboard>().keys("Leader R");
+    layer.bind::<EditorSelect>().action::<CodeActions>().keys("Leader a");
     layer.bind::<EditorSelect>().action::<InsertBefore>().keys("i");
     layer.bind::<EditorSelect>().action::<AppendAfter>().keys("a");
     layer.bind::<EditorSelect>().action::<InsertAtLineStart>().keys("I");

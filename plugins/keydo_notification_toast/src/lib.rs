@@ -5,7 +5,6 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
-use keydo_core::event::KeydoEvent;
 use keydo_core::notification::Notification;
 use keydo_core::notification::NotificationLevel;
 use keydo_core::notification::UserNotification;
@@ -27,15 +26,10 @@ use keydo_core::tui::widget::CurrentWidgetContext;
 use keydo_core::tui::widget::Floatable;
 use keydo_core::tui::widget::Renderable;
 use keydo_core::tui::widget::ViewContext;
+use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
 
 const TOAST_WIDTH: u16 = 64;
-
-pub struct ToastRefresh;
-
-impl KeydoEvent for ToastRefresh {
-    type Payload = ();
-}
 
 #[derive(Debug, Clone)]
 struct ToastEntry {
@@ -80,36 +74,33 @@ impl ToastWidget {
         Ok(())
     }
 
-    fn on_refresh(
-        &mut self,
-        _payload: &(),
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) -> PluginResult {
-        self.prune_expired();
-        self.schedule_refresh(ctx);
-        Ok(())
-    }
-
     fn prune_expired(&mut self) {
         let now = Instant::now();
         self.notifications.retain(|entry| entry.expires_at > now);
     }
 
+    /// Wakes the screen at each deadline so an expired toast stops being drawn.
     fn schedule_refresh(&mut self, ctx: &mut dyn keydo_core::context::ExecutionContext) {
-        let next_deadline = self.notifications.iter().map(|entry| entry.expires_at).min();
-        let Some(next_deadline) = next_deadline else {
+        let mut deadlines: Vec<Instant> =
+            self.notifications.iter().map(|entry| entry.expires_at).collect();
+        if deadlines.is_empty() {
             return;
-        };
+        }
+        deadlines.sort_unstable();
 
+        // Supersedes any timer already running.
         let generation = self.refresh_generation.fetch_add(1, Ordering::Relaxed) + 1;
         let generation_guard = Arc::clone(&self.refresh_generation);
         let dispatch = ctx.dispatch().clone();
-        let delay = next_deadline.saturating_duration_since(Instant::now());
 
         std::thread::spawn(move || {
-            std::thread::sleep(delay);
-            if generation_guard.load(Ordering::Relaxed) == generation {
-                dispatch.dispatch_event::<ToastRefresh>(());
+            for deadline in deadlines {
+                let delay = deadline.saturating_duration_since(Instant::now());
+                std::thread::sleep(delay);
+                if generation_guard.load(Ordering::Relaxed) != generation {
+                    return;
+                }
+                dispatch.redraw();
             }
         });
     }
@@ -245,18 +236,14 @@ impl Plugin for NotificationToastPlugin {
 impl NotificationToastPlugin {
     fn on_window_opened(
         &mut self,
-        _window_id: &keydo_core::window::WindowId,
+        window_id: &WindowId,
         ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) -> PluginResult {
         let max_visible = self.max_visible;
         let widget = ToastWidget::new(self.duration, max_visible);
-        let handle = ctx.window().add_floating_render_only(widget, 250);
-
-        ctx.window()
-            .on::<UserNotification>()
-            .target_render(handle)
-            .call(ToastWidget::on_notification);
-        ctx.window().on::<ToastRefresh>().target_render(handle).call(ToastWidget::on_refresh);
+        let Some(mut window) = ctx.window(*window_id) else { return Ok(()) };
+        let handle = window.add_floating_render_only(widget, 250);
+        window.on::<UserNotification>().target_render(handle).call(ToastWidget::on_notification);
 
         Ok(())
     }

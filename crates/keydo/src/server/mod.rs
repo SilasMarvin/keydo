@@ -12,7 +12,6 @@ use tokio::sync::oneshot;
 
 use crate::server::runner::ServerMsg;
 
-pub mod pending_keys;
 pub mod runner;
 pub mod workspace_cache;
 
@@ -27,7 +26,7 @@ impl KeydoServerHandle {
         Self { tx, window_id }
     }
 
-    fn window_id(&self) -> Result<WindowId, ServerResponse<()>> {
+    fn current_window_id(&self) -> Result<WindowId, ServerResponse<()>> {
         self.window_id.get().copied().ok_or_else(|| {
             ServerResponse::Err("Not initialized. Call init before requests.".into())
         })
@@ -65,7 +64,7 @@ impl KeydoServer for KeydoServerHandle {
         _: tarpc::context::Context,
         event: ClientEvent,
     ) -> ServerResponse<()> {
-        let window_id = match self.window_id() {
+        let window_id = match self.current_window_id() {
             Ok(id) => id,
             Err(err) => return err,
         };
