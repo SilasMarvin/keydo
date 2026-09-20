@@ -12,6 +12,7 @@ use crate::chars::char_is_line_ending;
 use crate::graphemes::ensure_grapheme_boundary_prev;
 use crate::graphemes::grapheme_width;
 use crate::line_ending::line_end_char_index;
+use crate::movement::Direction;
 use crate::tui::widget::document::formatter::DocumentFormatter;
 use crate::tui::widget::document::formatter::TextFormat;
 use crate::tui::widget::document::text_annotation::TextAnnotations;
@@ -172,9 +173,12 @@ pub fn visual_offset_from_block(
 }
 
 /// Returns the height of the given text when softwrapping
-pub fn softwrapped_dimensions(text: RopeSlice, text_fmt: &TextFormat) -> (usize, u16) {
-    let last_pos =
-        visual_offset_from_block(text, 0, usize::MAX, text_fmt, &TextAnnotations::default()).0;
+pub fn softwrapped_dimensions(
+    text: RopeSlice,
+    text_fmt: &TextFormat,
+    annotations: &TextAnnotations,
+) -> (usize, u16) {
+    let last_pos = visual_offset_from_block(text, 0, usize::MAX, text_fmt, annotations).0;
     if last_pos.row == 0 {
         (1, last_pos.col as u16)
     } else {
@@ -216,7 +220,8 @@ pub fn visual_offset_from_anchor(
             if let Some(anchor_line) = anchor_line {
                 last_pos.row -= anchor_line;
                 return Ok((last_pos, block_start));
-            } else {
+            } else if found_pos.is_none() {
+                // `pos` comes before the anchor. Keep where it sits, not where the walk is now.
                 found_pos = Some(last_pos);
             }
         }
@@ -240,7 +245,16 @@ pub fn visual_offset_from_anchor(
         }
     }
 
+    // An anchor at the end of the text is never walked past, so its row is the last one.
     let anchor_line = anchor_line.unwrap_or(last_pos.row);
+    if let Some(mut found_pos) = found_pos {
+        return if found_pos.row == anchor_line {
+            found_pos.row = 0;
+            Ok((found_pos, block_start))
+        } else {
+            Err(VisualOffsetError::PosBeforeAnchorRow)
+        };
+    }
     last_pos.row -= anchor_line;
 
     Ok((last_pos, block_start))
@@ -356,42 +370,94 @@ pub fn pos_at_visual_coords(text: RopeSlice, coords: Position, tab_width: usize)
 /// (`virtual_lines`)
 pub fn char_idx_at_visual_offset(
     text: RopeSlice,
-    mut anchor: usize,
-    mut row_offset: isize,
+    anchor: usize,
+    row_offset: isize,
     column: usize,
     text_fmt: &TextFormat,
     annotations: &TextAnnotations,
 ) -> (usize, usize) {
-    let mut pos = anchor;
-    // convert row relative to visual line containing anchor to row relative to a block containing
-    // anchor (anchor may change)
-    loop {
-        let (visual_pos_in_block, block_char_offset) =
-            visual_offset_from_block(text, anchor, pos, text_fmt, annotations);
-        row_offset += visual_pos_in_block.row as isize;
-        anchor = block_char_offset;
-        if row_offset >= 0 {
-            break;
-        }
+    let (block, row) = block_row_at_visual_offset(text, anchor, row_offset, text_fmt, annotations);
+    char_idx_at_visual_block_offset(text, block, row, column, text_fmt, annotations)
+}
 
-        if block_char_offset == 0 {
-            row_offset = 0;
+/// The block holding visual row `row_offset` below the visual line of `anchor`, and the row's
+/// offset from the start of that block.
+///
+/// Rows of inline text alone can open a line. Nothing of the line is above them, so they are
+/// counted from the line before, whose last row is the nearest text above. Line 0 has none: there
+/// such a row cannot be the top of the view, and a move up stops below it.
+fn block_row_at_visual_offset(
+    text: RopeSlice,
+    anchor: usize,
+    row_offset: isize,
+    text_fmt: &TextFormat,
+    annotations: &TextAnnotations,
+) -> (usize, usize) {
+    let (in_block, mut block) =
+        visual_offset_from_block(text, anchor, anchor, text_fmt, annotations);
+    let mut row = row_offset + in_block.row as isize;
+    while block > 0 {
+        let first_text_row =
+            visual_offset_from_block(text, block, block, text_fmt, annotations).0.row as isize;
+        if row >= first_text_row {
             break;
         }
-        // the row_offset is negative so we need to look at the previous block
-        // set the anchor to the last char before the current block so that we can compute
-        // the distance of this block from the start of the previous block
-        pos = anchor;
-        anchor -= 1;
+        let (in_prev, prev) =
+            visual_offset_from_block(text, block - 1, block, text_fmt, annotations);
+        row += in_prev.row as isize - first_text_row;
+        block = prev;
     }
+    (block, row.max(0) as usize)
+}
 
-    char_idx_at_visual_block_offset(
-        text,
-        anchor,
-        row_offset as usize,
-        column,
-        text_fmt,
-        annotations,
+/// The nearest rows with text above and below a row that has none, counted from the same visual
+/// line as the row asked for. With no text row above, `above` is `below`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextRowsAround {
+    pub above: isize,
+    pub below: isize,
+}
+
+/// [`char_idx_at_visual_offset`] on a row with text, or the rows either side that have text when
+/// the row is made only of virtual lines.
+pub fn char_idx_on_text_row(
+    text: RopeSlice,
+    anchor: usize,
+    row_offset: isize,
+    column: usize,
+    text_fmt: &TextFormat,
+    annotations: &TextAnnotations,
+) -> Result<usize, TextRowsAround> {
+    let (block, row) = block_row_at_visual_offset(text, anchor, row_offset, text_fmt, annotations);
+    match row_in_block(text, block, row, column, text_fmt, annotations) {
+        RowInBlock::Text(pos) => Ok(pos),
+        RowInBlock::Virtual { above, below, .. } => {
+            let shift = row_offset - row as isize;
+            let above = above.unwrap_or(below);
+            Err(TextRowsAround { above: above as isize + shift, below: below as isize + shift })
+        }
+    }
+}
+
+/// [`char_idx_at_visual_offset`] on a row with text: the row asked for, or else the nearest one
+/// `toward` from it.
+pub fn char_idx_at_visual_text_offset(
+    text: RopeSlice,
+    anchor: usize,
+    row_offset: isize,
+    column: usize,
+    text_fmt: &TextFormat,
+    annotations: &TextAnnotations,
+    toward: Direction,
+) -> usize {
+    char_idx_on_text_row(text, anchor, row_offset, column, text_fmt, annotations).unwrap_or_else(
+        |rows| {
+            let row = match toward {
+                Direction::Forward => rows.below,
+                Direction::Backward => rows.above,
+            };
+            char_idx_at_visual_offset(text, anchor, row, column, text_fmt, annotations).0
+        },
     )
 }
 
@@ -414,37 +480,73 @@ pub fn char_idx_at_visual_block_offset(
     text_fmt: &TextFormat,
     annotations: &TextAnnotations,
 ) -> (usize, usize) {
+    match row_in_block(text, anchor, row, column, text_fmt, annotations) {
+        RowInBlock::Text(pos) => (pos, 0),
+        RowInBlock::Virtual { last_char, above: Some(above), .. } => (last_char, row - above),
+        RowInBlock::Virtual { last_char, above: None, .. } => (last_char, 0),
+    }
+}
+
+enum RowInBlock {
+    Text(usize),
+    /// No document grapheme on the row. `last_char` is the last one before it, on row `above`,
+    /// or the block's first char when none comes before it; the next one is on row `below`.
+    Virtual {
+        last_char: usize,
+        above: Option<usize>,
+        below: usize,
+    },
+}
+
+fn row_in_block(
+    text: RopeSlice,
+    anchor: usize,
+    row: usize,
+    column: usize,
+    text_fmt: &TextFormat,
+    annotations: &TextAnnotations,
+) -> RowInBlock {
     let mut formatter =
         DocumentFormatter::new_at_prev_checkpoint(text, text_fmt, annotations, anchor);
     let mut last_char_idx = formatter.next_char_pos();
     let mut found_non_virtual_on_row = false;
-    let mut last_row = 0;
+    let mut last_row = None;
     for grapheme in &mut formatter {
         match grapheme.visual_pos.row.cmp(&row) {
             Ordering::Equal => {
                 if grapheme.visual_pos.col + grapheme.width() > column {
                     if !grapheme.is_virtual() {
-                        return (grapheme.char_idx, 0);
+                        return RowInBlock::Text(grapheme.char_idx);
                     } else if found_non_virtual_on_row {
-                        return (last_char_idx, 0);
+                        return RowInBlock::Text(last_char_idx);
                     }
                 } else if !grapheme.is_virtual() {
                     found_non_virtual_on_row = true;
                     last_char_idx = grapheme.char_idx;
                 }
             }
-            Ordering::Greater if found_non_virtual_on_row => return (last_char_idx, 0),
-            Ordering::Greater => return (last_char_idx, row - last_row),
+            Ordering::Greater if found_non_virtual_on_row => {
+                return RowInBlock::Text(last_char_idx);
+            }
+            // Rows of inline text alone are no nearer to text.
+            Ordering::Greater if grapheme.is_virtual() => {}
+            Ordering::Greater => {
+                return RowInBlock::Virtual {
+                    last_char: last_char_idx,
+                    above: last_row,
+                    below: grapheme.visual_pos.row,
+                };
+            }
             Ordering::Less => {
                 if !grapheme.is_virtual() {
-                    last_row = grapheme.visual_pos.row;
+                    last_row = Some(grapheme.visual_pos.row);
                     last_char_idx = grapheme.char_idx;
                 }
             }
         }
     }
 
-    (formatter.next_char_pos(), 0)
+    RowInBlock::Text(formatter.next_char_pos())
 }
 
 #[cfg(test)]
@@ -742,7 +844,7 @@ mod test {
         let text = Rope::from("foo\nbar");
         let slice = text.slice(..);
         let mut text_fmt = TextFormat::default();
-        let annotations = [InlineAnnotation { text: "x".repeat(100).into(), char_idx: 3 }];
+        let annotations = [InlineAnnotation::new(3, "x".repeat(100))];
         text_fmt.soft_wrap = true;
 
         assert_eq!(
@@ -752,7 +854,7 @@ mod test {
                 1,
                 0,
                 &text_fmt,
-                TextAnnotations::default().add_inline_annotations(&annotations, None)
+                TextAnnotations::default().add_inline_annotations(&annotations)
             ),
             (2, 1)
         );

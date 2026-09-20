@@ -248,6 +248,27 @@ pub struct Theme {
     highlights: Vec<Style>,
 }
 
+/// A theme scope, named where a style is needed but the theme is not in hand, and resolved when
+/// it is drawn.
+///
+/// The theme has the whole say. A scope it does not define falls back to the broader scopes
+/// around it (`ui.virtual.inlay-hint` to `ui.virtual`), and then to plain text; nothing puts a
+/// colour on screen that the theme did not choose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemedStyle {
+    scope: &'static str,
+}
+
+impl ThemedStyle {
+    pub const fn new(scope: &'static str) -> Self {
+        Self { scope }
+    }
+
+    pub fn resolve(&self, theme: &Theme) -> Style {
+        theme.get(self.scope)
+    }
+}
+
 pub struct ThemeManager {
     theme: Arc<Theme>,
 }
@@ -630,6 +651,28 @@ impl TryFrom<Value> for ThemePalette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_themed_style_is_the_theme_s_style_for_its_scope() {
+        let mut theme = Theme::default();
+        theme.set("diff.minus".into(), Style::new().fg(Color::Red));
+
+        let themed = ThemedStyle::new("diff.minus").resolve(&theme);
+        let silent = ThemedStyle::new("diff.plus").resolve(&theme);
+
+        assert_eq!(themed, Style::new().fg(Color::Red));
+        assert_eq!(silent, Style::default(), "a theme that says nothing draws plain text");
+    }
+
+    #[test]
+    fn a_themed_style_falls_back_to_the_scope_around_it() {
+        let mut theme = Theme::default();
+        theme.set("ui.virtual".into(), Style::new().fg(Color::Gray));
+
+        let hint = ThemedStyle::new("ui.virtual.inlay-hint").resolve(&theme);
+
+        assert_eq!(hint, Style::new().fg(Color::Gray));
+    }
 
     #[test]
     fn test_parse_style_string() {

@@ -36,6 +36,7 @@ use keydo_helix_movement::EditorNormal;
 use crate::blame::BlameGutter;
 pub use crate::blame::ToggleBlame;
 use crate::decoration::DiffDecorationProvider;
+use crate::decoration::RemovedLinesLayout;
 pub use crate::diff::DiffBase;
 use crate::diff::DiffHunk;
 use crate::diff::diff_for_path;
@@ -328,6 +329,7 @@ impl Plugin for GitPlugin {
         registrar.on::<DiffResolved>().call(Self::on_diff_resolved);
         registrar.on::<BlameResolved>().call(Self::on_blame_resolved);
         registrar.register_decoration(DiffDecorationProvider::new(shared()));
+        registrar.register_layout(RemovedLinesLayout::new(shared()));
         registrar.register_gutter(GitSignsGutter::new());
         registrar.register_gutter(BlameGutter::new());
 

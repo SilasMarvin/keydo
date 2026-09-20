@@ -22,8 +22,7 @@ use crate::tui::widget::ViewContext;
 use crate::tui::widget::cursor::Cursor;
 use crate::tui::widget::document::Document;
 use crate::tui::widget::document::builder::DocumentBuilder;
-use crate::tui::widget::document::gutter::GutterContext;
-use crate::tui::widget::document::gutter::split_gutter_area;
+use crate::tui::widget::document::layout::GlobalLayoutRegistry;
 use crate::tui::widget::editor::movement::EditorInputContext;
 use crate::tui::widget::editor::movement::EditorMovement;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
@@ -83,9 +82,10 @@ impl Editor {
     pub fn new(
         buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
         movement: Box<dyn EditorMovement>,
+        layouts: Arc<GlobalLayoutRegistry>,
     ) -> Self {
         Self {
-            document: DocumentBuilder::new(buffer).build(),
+            document: DocumentBuilder::new(buffer, layouts).build(),
             movement,
             selection_history: HashMap::new(),
             coalesce_state: None,
@@ -96,9 +96,12 @@ impl Editor {
         buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
         movement: Box<dyn EditorMovement>,
         selection: Selection,
+        layouts: Arc<GlobalLayoutRegistry>,
     ) -> Self {
-        let document =
-            DocumentBuilder::new(buffer).selection(selection).center_on_selection().build();
+        let document = DocumentBuilder::new(buffer, layouts)
+            .selection(selection)
+            .center_on_selection()
+            .build();
         Self { document, movement, selection_history: HashMap::new(), coalesce_state: None }
     }
 
@@ -341,25 +344,9 @@ impl Renderable for Editor {
 }
 
 impl Focusable for Editor {
-    fn cursor(&self, area: Rect, ctx: &ViewContext) -> Option<Cursor> {
-        let buffer_guard = self.document.buffer.read();
-        let rope = buffer_guard.rope.slice(..);
-        let width_ctx = GutterContext {
-            buffer_id: buffer_guard.id,
-            rope,
-            area,
-            text_area: area,
-            view_position: self.document.state.view_position,
-            doc_line_count: rope.len_lines(),
-            line_number_offset: buffer_guard.line_number_offset(),
-            mode: ctx.window().focused_widget().mode,
-        };
-        let gutter_width = ctx.gutters().begin_frame(ctx, &width_ctx).total_width().min(area.width);
-        let (_gutter_area, text_area) = split_gutter_area(area, gutter_width);
-        let position = self.document.cursor_position(text_area, ctx)?;
-        let active = ctx.window().focused_widget();
-        let style = self.movement.cursor_style(&active.mode);
-
+    fn cursor(&self, _area: Rect, ctx: &ViewContext) -> Option<Cursor> {
+        let position = self.document.state.cursor_cell?;
+        let style = self.movement.cursor_style(&ctx.window().focused_widget().mode);
         Some(Cursor::new(position).style(style))
     }
 
@@ -445,7 +432,11 @@ mod tests {
             Rope::from_str(text),
             None,
         );
-        Editor::new(Arc::new(RwLock::new(buffer)), NoopEditorMovementFactory.create())
+        Editor::new(
+            Arc::new(RwLock::new(buffer)),
+            NoopEditorMovementFactory.create(),
+            Arc::default(),
+        )
     }
 
     struct BlockCursorMovement;
@@ -483,7 +474,7 @@ mod tests {
             Rope::from_str(text),
             None,
         );
-        Editor::new(Arc::new(RwLock::new(buffer)), Box::new(BlockCursorMovement))
+        Editor::new(Arc::new(RwLock::new(buffer)), Box::new(BlockCursorMovement), Arc::default())
     }
 
     fn editor_pair_with(text: &str) -> (Editor, Editor) {
@@ -492,8 +483,9 @@ mod tests {
             Rope::from_str(text),
             None,
         )));
-        let left = Editor::new(Arc::clone(&buffer), NoopEditorMovementFactory.create());
-        let right = Editor::new(buffer, NoopEditorMovementFactory.create());
+        let left =
+            Editor::new(Arc::clone(&buffer), NoopEditorMovementFactory.create(), Arc::default());
+        let right = Editor::new(buffer, NoopEditorMovementFactory.create(), Arc::default());
         (left, right)
     }
 

@@ -13,6 +13,7 @@ use keydo_core::plugin::PluginWrapper;
 use keydo_core::plugin::RunnablePlugin;
 use keydo_core::tui::widget::document::decoration::GlobalDecorationRegistry;
 use keydo_core::tui::widget::document::gutter::GlobalGutterRegistry;
+use keydo_core::tui::widget::document::layout::GlobalLayoutRegistry;
 use snafu::ResultExt;
 
 use crate::Error;
@@ -38,6 +39,7 @@ pub struct KeydoBuilder {
     splash_factory: Option<crate::SplashFactory>,
     gutters: Arc<GlobalGutterRegistry>,
     decorations: Arc<GlobalDecorationRegistry>,
+    layouts: Arc<GlobalLayoutRegistry>,
 }
 
 impl KeydoBuilder {
@@ -55,6 +57,7 @@ impl KeydoBuilder {
             splash_factory: None,
             gutters: Arc::new(GlobalGutterRegistry::new()),
             decorations: Arc::new(GlobalDecorationRegistry::new()),
+            layouts: Arc::new(GlobalLayoutRegistry::new()),
         }
     }
 
@@ -78,6 +81,7 @@ impl KeydoBuilder {
             splash_factory: self.splash_factory,
             gutters: self.gutters,
             decorations: self.decorations,
+            layouts: self.layouts,
         })
     }
 
@@ -114,6 +118,7 @@ impl KeydoBuilder {
             &mut self.keymaps,
             Arc::clone(&self.gutters),
             Arc::clone(&self.decorations),
+            Arc::clone(&self.layouts),
         );
 
         // 1a. Register plugin actions collected via inventory before plugin setup so keymaps can

@@ -28,21 +28,19 @@ use crate::graphemes::Grapheme;
 use crate::graphemes::GraphemeStr;
 use crate::position::Position;
 use crate::syntax::EditorConfigOverride;
-use crate::syntax::Highlight;
 use crate::syntax::SoftWrapConfigOverride;
+use crate::theme::ThemedStyle;
 use crate::tui::widget::document::text_annotation::TextAnnotations;
 
-/// TODO make Highlight a u32 to reduce the size of this enum to a single word.
 #[derive(Debug, Clone, Copy)]
 pub enum GraphemeSource {
     Document {
         codepoints: u32,
     },
-    /// Inline virtual text can not be highlighted with a `Highlight` iterator
-    /// because it's not part of the document. Instead the `Highlight`
-    /// is emitted right by the document formatter
+    /// Inline virtual text is not part of the document, so syntax highlighting never reaches it.
+    /// It carries its own style instead.
     VirtualText {
-        highlight: Option<Highlight>,
+        style: Option<ThemedStyle>,
     },
 }
 
@@ -152,7 +150,6 @@ pub struct TextFormat {
     pub max_wrap: u16,
     pub max_indent_retain: u16,
     pub wrap_indicator: Box<str>,
-    pub wrap_indicator_highlight: Option<Highlight>,
     pub viewport_width: u16,
     pub soft_wrap_at_text_width: bool,
 }
@@ -167,7 +164,6 @@ impl Default for TextFormat {
             max_indent_retain: 4,
             wrap_indicator: Box::from(" "),
             viewport_width: 17,
-            wrap_indicator_highlight: None,
             soft_wrap_at_text_width: false,
         }
     }
@@ -178,21 +174,15 @@ impl TextFormat {
     /// language's editor-config overrides on top of the global config.
     /// All viewport layout for a buffer must go through here so every
     /// call site agrees on the override.
-    pub fn for_buffer(
-        buffer: &Buffer,
-        config: &EditorConfig,
-        viewport_width: u16,
-        wrap_indicator_highlight: Option<Highlight>,
-    ) -> Self {
+    pub fn for_buffer(buffer: &Buffer, config: &EditorConfig, viewport_width: u16) -> Self {
         let language_config = buffer.language.as_ref().map(|state| &state.config.editor);
-        Self::from_config(config, language_config, viewport_width, wrap_indicator_highlight)
+        Self::from_config(config, language_config, viewport_width)
     }
 
     pub fn from_config(
         config: &EditorConfig,
         language_config: Option<&EditorConfigOverride>,
         viewport_width: u16,
-        wrap_indicator_highlight: Option<Highlight>,
     ) -> Self {
         let mut viewport_width = viewport_width.max(1);
         let text_width = language_config
@@ -234,7 +224,6 @@ impl TextFormat {
             max_wrap: max_wrap.min(viewport_width / 4),
             max_indent_retain: max_indent_retain.min(((viewport_width as u32 * 2) / 5) as u16),
             wrap_indicator: wrap_indicator.into(),
-            wrap_indicator_highlight,
             viewport_width,
             soft_wrap_at_text_width,
         }
@@ -262,7 +251,7 @@ pub struct DocumentFormatter<'t> {
     line_pos: usize,
     exhausted: bool,
 
-    inline_annotation_graphemes: Option<(Graphemes<'t>, Option<Highlight>)>,
+    inline_annotation_graphemes: Option<(Graphemes<'t>, Option<ThemedStyle>)>,
 
     // softwrap specific
     /// The indentation of the current line
@@ -314,20 +303,20 @@ impl<'t> DocumentFormatter<'t> {
     fn next_inline_annotation_grapheme(
         &mut self,
         char_pos: usize,
-    ) -> Option<(&'t str, Option<Highlight>)> {
+    ) -> Option<(&'t str, Option<ThemedStyle>)> {
         loop {
-            if let Some(&mut (ref mut annotation, highlight)) =
+            if let Some(&mut (ref mut annotation, style)) =
                 self.inline_annotation_graphemes.as_mut()
                 && let Some(grapheme) = annotation.next()
             {
-                return Some((grapheme, highlight));
+                return Some((grapheme, style));
             }
 
-            if let Some((annotation, highlight)) =
-                self.annotations.next_inline_annotation_at(char_pos)
-            {
-                self.inline_annotation_graphemes =
-                    Some((UnicodeSegmentation::graphemes(&*annotation.text, true), highlight))
+            if let Some(annotation) = self.annotations.next_inline_annotation_at(char_pos) {
+                self.inline_annotation_graphemes = Some((
+                    UnicodeSegmentation::graphemes(&*annotation.text, true),
+                    annotation.style,
+                ))
             } else {
                 return None;
             }
@@ -336,8 +325,8 @@ impl<'t> DocumentFormatter<'t> {
 
     fn advance_grapheme(&mut self, col: usize, char_pos: usize) -> Option<GraphemeWithSource<'t>> {
         let (grapheme, source) =
-            if let Some((grapheme, highlight)) = self.next_inline_annotation_grapheme(char_pos) {
-                (grapheme.into(), GraphemeSource::VirtualText { highlight })
+            if let Some((grapheme, style)) = self.next_inline_annotation_grapheme(char_pos) {
+                (grapheme.into(), GraphemeSource::VirtualText { style })
             } else if let Some(grapheme) = self.graphemes.next() {
                 let codepoints = grapheme.len_chars() as u32;
 
@@ -390,9 +379,7 @@ impl<'t> DocumentFormatter<'t> {
                     g.into(),
                     self.visual_pos.col + word_width,
                     self.text_fmt.tab_width,
-                    GraphemeSource::VirtualText {
-                        highlight: self.text_fmt.wrap_indicator_highlight,
-                    },
+                    GraphemeSource::VirtualText { style: None },
                 );
                 word_width += grapheme.width();
                 grapheme
@@ -561,7 +548,6 @@ mod tests {
                 max_wrap: 3,
                 max_indent_retain: 4,
                 wrap_indicator: ".".into(),
-                wrap_indicator_highlight: None,
                 // use a prime number to allow lining up too often with repeat
                 viewport_width: 17,
                 soft_wrap_at_text_width: false,
@@ -703,7 +689,7 @@ mod tests {
         DocumentFormatter::new_at_prev_checkpoint(
             text.into(),
             &TextFormat::new_test(softwrap),
-            TextAnnotations::default().add_inline_annotations(annotations, None),
+            TextAnnotations::default().add_inline_annotations(annotations),
             0,
         )
         .collect_to_str()
@@ -720,14 +706,14 @@ mod tests {
 
     #[test]
     fn annotation_and_overlay() {
-        let annotations = [InlineAnnotation { char_idx: 0, text: "fooo".into() }];
+        let annotations = [InlineAnnotation::new(0, "fooo")];
         let overlay = [Overlay { char_idx: 0, grapheme: "\t".into() }];
         assert_eq!(
             DocumentFormatter::new_at_prev_checkpoint(
                 "bbar".into(),
                 &TextFormat::new_test(false),
                 TextAnnotations::default()
-                    .add_inline_annotations(annotations.as_slice(), None)
+                    .add_inline_annotations(annotations.as_slice())
                     .add_overlay(overlay.as_slice(), None),
                 0,
             )
@@ -739,7 +725,7 @@ mod tests {
     #[test]
     fn from_config_applies_language_overrides() {
         let config = EditorConfig::default();
-        let fmt = TextFormat::from_config(&config, None, 80, None);
+        let fmt = TextFormat::from_config(&config, None, 80);
         assert!(!fmt.soft_wrap);
         assert_eq!(fmt.tab_width, config.indent_width);
 
@@ -748,7 +734,7 @@ mod tests {
             soft_wrap: Some(SoftWrapConfigOverride { enable: Some(true), ..Default::default() }),
             ..Default::default()
         };
-        let fmt = TextFormat::from_config(&config, Some(&language_config), 80, None);
+        let fmt = TextFormat::from_config(&config, Some(&language_config), 80);
         assert!(fmt.soft_wrap);
         assert_eq!(fmt.tab_width, 2);
     }

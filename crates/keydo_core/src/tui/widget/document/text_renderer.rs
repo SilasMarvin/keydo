@@ -108,19 +108,17 @@ impl<'a> TextRenderer<'a> {
         }
     }
 
-    /// Draws a single `grapheme` at the current render position with a specified `style`.
+    /// Draws a single `grapheme` at `position` in the text, if all of it is in view.
     pub fn draw_decoration_grapheme(
         &mut self,
         grapheme: Grapheme,
         mut style: Style,
-        mut row: u16,
-        col: u16,
+        position: Position,
     ) -> bool {
-        if (row as usize) < self.offset.row || col >= self.viewport.width {
+        let Some(cell) = self.cell_at(position) else {
             return false;
-        }
-        row -= self.offset.row as u16;
-        if row >= self.viewport.height {
+        };
+        if !self.column_in_bounds(position.col, grapheme.width()) {
             return false;
         }
         // TODO is it correct to apply the whitspace style to all unicode white spaces?
@@ -138,22 +136,28 @@ impl<'a> TextRenderer<'a> {
             Grapheme::Newline => " ",
         };
 
-        self.surface.set_string(self.viewport.x + col, self.viewport.y + row, grapheme, style);
+        self.surface.set_string(cell.x, cell.y, grapheme, style);
         true
     }
 
     /// Paints `style` across the full width of a visual `row` (block-relative). `set_style`
     /// patches each cell, so glyphs drawn after keep their own fg over this background.
-    pub fn fill_line_background(&mut self, mut row: u16, style: Style) {
-        if (row as usize) < self.offset.row {
+    pub fn fill_line_background(&mut self, row: usize, style: Style) {
+        let Some(cell) = self.cell_at(Position::new(row, self.offset.col)) else {
             return;
-        }
-        row -= self.offset.row as u16;
-        if row >= self.viewport.height {
-            return;
-        }
-        let area = Rect::new(self.viewport.x, self.viewport.y + row, self.viewport.width, 1);
+        };
+        let area = Rect::new(self.viewport.x, cell.y, self.viewport.width, 1);
         self.surface.set_style(area, style);
+    }
+
+    /// The cell a grapheme at `position` is drawn in, if it is drawn at all.
+    pub fn cell_at(&self, position: Position) -> Option<ratatui::layout::Position> {
+        let row = position.row.checked_sub(self.offset.row)?;
+        let col = position.col.checked_sub(self.offset.col)?;
+        let (row, col) = (u16::try_from(row).ok()?, u16::try_from(col).ok()?);
+        (row < self.viewport.height && col < self.viewport.width).then(|| {
+            ratatui::layout::Position { x: self.viewport.x + col, y: self.viewport.y + row }
+        })
     }
 
     /// Draws a single `grapheme` at the current render position with a specified `style`.
@@ -232,11 +236,14 @@ impl<'a> TextRenderer<'a> {
     /// Overlay indentation guides ontop of a rendered line
     /// The indentation level is computed in `draw_lines`.
     /// Therefore this function must always be called afterwards.
-    pub fn draw_indent_guides(&mut self, indent_level: usize, mut row: u16) {
-        if !self.draw_indent_guides || self.offset.row > row as usize {
+    pub fn draw_indent_guides(&mut self, indent_level: usize, row: usize) {
+        if !self.draw_indent_guides {
             return;
         }
-        row -= self.offset.row as u16;
+        let Some(row) = row.checked_sub(self.offset.row).and_then(|row| u16::try_from(row).ok())
+        else {
+            return;
+        };
 
         // Don't draw indent guides outside of view
         let end_indent = min(
@@ -311,5 +318,57 @@ impl<'a> TextRenderer<'a> {
             ellipsis,
             truncate_start,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::buffer::Buffer as RBuffer;
+    use ratatui::layout::Rect;
+    use ratatui::style::Color;
+    use ratatui::style::Style;
+
+    use super::*;
+
+    #[test]
+    fn fill_line_background_survives_text_and_fills_trailing_cells() {
+        let cfg = EditorConfig::default();
+        let theme = Theme::default();
+        let area = Rect::new(0, 0, 5, 2);
+        let mut surface = RBuffer::empty(area);
+        let mut renderer = TextRenderer::new(&mut surface, &theme, &cfg, Position::new(0, 0), area);
+
+        renderer.fill_line_background(0, Style::new().bg(Color::Blue));
+        // A syntax glyph carries only fg; the background must show through.
+        renderer.draw_decoration_grapheme(
+            Grapheme::new("x".into(), 0, cfg.indent_width),
+            Style::new().fg(Color::Red),
+            Position::new(0, 0),
+        );
+
+        assert_eq!(surface[(0, 0)].fg, Color::Red, "text fg wins");
+        assert_eq!(surface[(0, 0)].bg, Color::Blue, "bg shows under text");
+        assert_eq!(surface[(4, 0)].bg, Color::Blue, "trailing empty cell filled");
+    }
+
+    #[test]
+    fn a_decoration_grapheme_that_would_cross_the_viewport_edge_is_not_drawn() {
+        let config = EditorConfig::default();
+        let theme = Theme::default();
+        let mut surface = RBuffer::empty(Rect::new(0, 0, 10, 1));
+        surface.set_string(0, 0, "##########", Style::new());
+        let viewport = Rect::new(0, 0, 5, 1);
+        let mut renderer =
+            TextRenderer::new(&mut surface, &theme, &config, Position::new(0, 0), viewport);
+
+        let drawn = renderer.draw_decoration_grapheme(
+            Grapheme::new("中".into(), 4, config.indent_width),
+            Style::new(),
+            Position::new(0, 4),
+        );
+
+        assert!(!drawn);
+        let row: String = (0..10).map(|x| surface[(x, 0)].symbol()).collect();
+        assert_eq!(row, "##########");
     }
 }

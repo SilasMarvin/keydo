@@ -33,6 +33,8 @@ use crate::tui::widget::document::decoration::DecorationProvider;
 use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
 use crate::tui::widget::document::gutter::GlobalGutterRegistry;
 use crate::tui::widget::document::gutter::GutterRenderer;
+use crate::tui::widget::document::layout::GlobalLayoutRegistry;
+use crate::tui::widget::document::layout::LayoutProvider;
 
 /// Helper struct used to chain event registration via
 /// `registrar.on::<Event>().call(handler)`.
@@ -65,6 +67,7 @@ pub struct PluginRegistrar<'a, P> {
     keymaps: &'a mut KeymapRegistry,
     gutters: Arc<GlobalGutterRegistry>,
     decorations: Arc<GlobalDecorationRegistry>,
+    layouts: Arc<GlobalLayoutRegistry>,
     pub listeners: HashMap<TypeId, Vec<EventListenerFn<P>>>,
     pub action_handlers: HashMap<ActionId, (std::any::TypeId, ActionHandlerFn<P>)>,
 }
@@ -76,6 +79,7 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         keymaps: &'a mut KeymapRegistry,
         gutters: Arc<GlobalGutterRegistry>,
         decorations: Arc<GlobalDecorationRegistry>,
+        layouts: Arc<GlobalLayoutRegistry>,
     ) -> Self {
         Self {
             config,
@@ -83,6 +87,7 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
             keymaps,
             gutters,
             decorations,
+            layouts,
             listeners: HashMap::default(),
             action_handlers: HashMap::default(),
         }
@@ -108,6 +113,13 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         D: DecorationProvider + 'static,
     {
         self.decorations.register(Box::new(provider));
+    }
+
+    pub fn register_layout<L>(&mut self, provider: L)
+    where
+        L: LayoutProvider + 'static,
+    {
+        self.layouts.register(Box::new(provider));
     }
 
     pub fn register_inventory_actions(&mut self) -> PluginResult
@@ -292,6 +304,7 @@ mod tests {
             &mut keymaps,
             gutters,
             decorations,
+            Arc::default(),
         );
         registrar
             .register_typed_action::<CountingAction, _, _>(

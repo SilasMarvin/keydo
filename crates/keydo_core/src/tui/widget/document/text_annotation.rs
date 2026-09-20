@@ -9,6 +9,7 @@ use std::ptr::NonNull;
 use crate::Tendril;
 use crate::position::Position;
 use crate::syntax::Highlight;
+use crate::theme::ThemedStyle;
 use crate::tui::widget::document::formatter::FormattedGrapheme;
 
 /// An inline annotation is continuous text shown
@@ -18,11 +19,14 @@ use crate::tui::widget::document::formatter::FormattedGrapheme;
 pub struct InlineAnnotation {
     pub text: Tendril,
     pub char_idx: usize,
+    /// Patched over the text style; `None` draws it as plain text.
+    pub style: Option<ThemedStyle>,
 }
 
+#[cfg(test)]
 impl InlineAnnotation {
     pub fn new(char_idx: usize, text: impl Into<Tendril>) -> Self {
-        Self { char_idx, text: text.into() }
+        Self { char_idx, text: text.into(), style: None }
     }
 }
 
@@ -296,9 +300,8 @@ impl<T: ?Sized> Drop for RawBox<T> {
 
 /// Annotations that change what is displayed when the document is rendered.
 /// Also commonly called virtual text.
-#[derive(Default)]
 pub struct TextAnnotations<'a> {
-    inline_annotations: Vec<Layer<'a, InlineAnnotation, Option<Highlight>>>,
+    inline_annotations: Vec<Layer<'a, InlineAnnotation, ()>>,
     overlays: Vec<Layer<'a, Overlay, Option<Highlight>>>,
     line_annotations: Vec<(Cell<usize>, RawBox<dyn LineAnnotation + 'a>)>,
 }
@@ -312,7 +315,18 @@ impl Debug for TextAnnotations<'_> {
     }
 }
 
+#[cfg(test)]
+impl Default for TextAnnotations<'_> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<'a> TextAnnotations<'a> {
+    pub(super) fn new() -> Self {
+        Self { inline_annotations: Vec::new(), overlays: Vec::new(), line_annotations: Vec::new() }
+    }
+
     /// Prepare the TextAnnotations for iteration starting at char_idx
     pub fn reset_pos(&self, char_idx: usize) {
         reset_pos(&self.inline_annotations, char_idx, |annot| annot.char_idx);
@@ -339,22 +353,15 @@ impl<'a> TextAnnotations<'a> {
 
     /// Add new inline annotations.
     ///
-    /// The annotations grapheme will be rendered with `highlight`
-    /// patched on top of `ui.text`.
-    ///
     /// The annotations **must be sorted** by their `char_idx`.
     /// Multiple annotations with the same `char_idx` are allowed,
     /// they will be display in the order that they are present in the layer.
     ///
     /// If multiple layers contain annotations at the same position
     /// the annotations that belong to the layers added first will be shown first.
-    pub fn add_inline_annotations(
-        &mut self,
-        layer: &'a [InlineAnnotation],
-        highlight: Option<Highlight>,
-    ) -> &mut Self {
+    pub fn add_inline_annotations(&mut self, layer: &'a [InlineAnnotation]) -> &mut Self {
         if !layer.is_empty() {
-            self.inline_annotations.push((layer, highlight).into());
+            self.inline_annotations.push((layer, ()).into());
         }
         self
     }
@@ -385,14 +392,10 @@ impl<'a> TextAnnotations<'a> {
         self
     }
 
-    pub(crate) fn next_inline_annotation_at(
-        &self,
-        char_idx: usize,
-    ) -> Option<(&InlineAnnotation, Option<Highlight>)> {
-        self.inline_annotations.iter().find_map(|layer| {
-            let annotation = layer.consume(char_idx, |annot| annot.char_idx)?;
-            Some((annotation, layer.metadata))
-        })
+    pub(crate) fn next_inline_annotation_at(&self, char_idx: usize) -> Option<&InlineAnnotation> {
+        self.inline_annotations
+            .iter()
+            .find_map(|layer| layer.consume(char_idx, |annot| annot.char_idx))
     }
 
     pub(crate) fn overlay_at(&self, char_idx: usize) -> Option<(&Overlay, Option<Highlight>)> {

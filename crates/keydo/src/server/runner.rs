@@ -435,7 +435,7 @@ impl ServerRunner {
                 Arc::clone(&self.dispatch_sink),
                 origin_window_id,
                 origin_active_widget,
-                &self.env.config,
+                &self.env,
             )
         };
 
