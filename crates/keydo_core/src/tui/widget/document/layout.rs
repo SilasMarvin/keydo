@@ -291,7 +291,6 @@ impl LineAnnotation for VirtLineReservation<'_> {
 
 #[cfg(test)]
 mod tests {
-    use ratatui::style::Style;
     use ropey::Rope;
 
     use super::*;
@@ -309,7 +308,7 @@ mod tests {
         }
     }
 
-    const PLAIN: ThemedStyle = ThemedStyle::new("ui.virtual", Style::new());
+    const PLAIN: ThemedStyle = ThemedStyle::new("ui.virtual");
 
     /// A layout of `(anchor_doc_line, row_count)` blocks.
     fn with_blocks(doc: RopeSlice, blocks: &[(usize, usize)], soft_wrap: bool) -> ViewLayout {

@@ -44,7 +44,7 @@ use crate::tui::widget::editor::movement::EditorMovementFactory;
 use crate::window::Window;
 use crate::workspace::WorkspaceSnapshot;
 
-const VIRTUAL: ThemedStyle = ThemedStyle::new("ui.virtual", Style::new());
+const VIRTUAL: ThemedStyle = ThemedStyle::new("ui.virtual");
 
 /// Rows of `~` or of given text after lines, and text before chars, fixed for the test.
 #[derive(Default)]

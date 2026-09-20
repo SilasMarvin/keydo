@@ -248,58 +248,26 @@ pub struct Theme {
     highlights: Vec<Style>,
 }
 
-/// A style named against the theme, resolved when it is drawn.
-#[derive(Debug, Clone, Copy)]
-pub struct ThemedStyle(Resolve);
-
-#[derive(Debug, Clone, Copy)]
-enum Resolve {
-    /// The scope's style patched over a fallback, which is the whole style when the theme is
-    /// silent.
-    Scope {
-        scope: &'static str,
-        fallback: Style,
-    },
-    Fn(fn(&Theme) -> Style),
+/// A theme scope, named where a style is needed but the theme is not in hand, and resolved when
+/// it is drawn.
+///
+/// The theme has the whole say. A scope it does not define falls back to the broader scopes
+/// around it (`ui.virtual.inlay-hint` to `ui.virtual`), and then to plain text; nothing puts a
+/// colour on screen that the theme did not choose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemedStyle {
+    scope: &'static str,
 }
 
 impl ThemedStyle {
-    pub const fn new(scope: &'static str, fallback: Style) -> Self {
-        Self(Resolve::Scope { scope, fallback })
-    }
-
-    /// For a style one scope and a fallback can't say, such as a colour read from whichever of a
-    /// scope's fg or underline the theme sets.
-    pub const fn from_fn(resolve: fn(&Theme) -> Style) -> Self {
-        Self(Resolve::Fn(resolve))
+    pub const fn new(scope: &'static str) -> Self {
+        Self { scope }
     }
 
     pub fn resolve(&self, theme: &Theme) -> Style {
-        match self.0 {
-            Resolve::Scope { scope, fallback } => {
-                theme.try_get(scope).map_or(fallback, |style| fallback.patch(style))
-            }
-            Resolve::Fn(resolve) => resolve(theme),
-        }
+        theme.try_get(self.scope).unwrap_or_default()
     }
 }
-
-/// Two functions compare equal only by address, which the compiler may or may not share between
-/// identical ones; either way equal styles resolve alike.
-impl PartialEq for ThemedStyle {
-    fn eq(&self, other: &Self) -> bool {
-        match (self.0, other.0) {
-            (
-                Resolve::Scope { scope, fallback },
-                Resolve::Scope { scope: other_scope, fallback: other_fallback },
-            ) => scope == other_scope && fallback == other_fallback,
-            (Resolve::Fn(resolve), Resolve::Fn(other)) => std::ptr::fn_addr_eq(resolve, other),
-            _ => false,
-        }
-    }
-}
-
-impl Eq for ThemedStyle {}
 
 pub struct ThemeManager {
     theme: Arc<Theme>,
@@ -685,28 +653,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_themed_style_patches_the_theme_over_its_fallback() {
+    fn a_themed_style_is_the_theme_s_style_for_its_scope() {
         let mut theme = Theme::default();
         theme.set("diff.minus".into(), Style::new().fg(Color::Red));
-        let fallback = Style::new().fg(Color::Gray).bg(Color::Black);
 
-        let themed = ThemedStyle::new("diff.minus", fallback).resolve(&theme);
-        let silent = ThemedStyle::new("diff.plus", fallback).resolve(&theme);
+        let themed = ThemedStyle::new("diff.minus").resolve(&theme);
+        let silent = ThemedStyle::new("diff.plus").resolve(&theme);
 
-        assert_eq!(themed, Style::new().fg(Color::Red).bg(Color::Black));
-        assert_eq!(silent, fallback);
+        assert_eq!(themed, Style::new().fg(Color::Red));
+        assert_eq!(silent, Style::default(), "a theme that says nothing draws plain text");
     }
 
     #[test]
-    fn a_themed_style_can_be_resolved_by_a_function() {
+    fn a_themed_style_falls_back_to_the_scope_around_it() {
         let mut theme = Theme::default();
-        theme.set("diagnostic.error".into(), Style::new().underline_color(Color::Red));
-        let underline_as_fg = ThemedStyle::from_fn(|theme| {
-            let style = theme.try_get("diagnostic.error").unwrap_or_default();
-            Style::new().fg(style.fg.or(style.underline_color).unwrap_or(Color::Gray))
-        });
+        theme.set("ui.virtual".into(), Style::new().fg(Color::Gray));
 
-        assert_eq!(underline_as_fg.resolve(&theme), Style::new().fg(Color::Red));
+        let hint = ThemedStyle::new("ui.virtual.inlay-hint").resolve(&theme);
+
+        assert_eq!(hint, Style::new().fg(Color::Gray));
     }
 
     #[test]

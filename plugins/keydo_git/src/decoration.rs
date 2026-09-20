@@ -23,10 +23,7 @@ use crate::state::GitState;
 const DIFF_PRIORITY: i32 = 100;
 
 /// Removed lines carry no syntax highlighting of their own, so the theme's foreground applies.
-const REMOVED_LINE: ThemedStyle = ThemedStyle::new(
-    "diff.minus",
-    Style::new().fg(Color::Rgb(220, 120, 120)).bg(Color::Rgb(48, 20, 20)),
-);
+const REMOVED_LINE: ThemedStyle = ThemedStyle::new("diff.minus");
 
 /// Style a full-line highlight from a `diff.*` theme entry: background only, so the line's
 /// syntax highlighting survives.
