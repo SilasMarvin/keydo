@@ -652,6 +652,19 @@ mod tests {
     }
 
     #[test]
+    fn an_action_whose_edit_would_change_nothing_is_not_offered() {
+        let result = json!([
+            { "title": "Does nothing", "edit": {} },
+            { "title": "Import `HashMap`", "edit": wire_edit("file:///w/a.rs") },
+        ]);
+
+        let titles: Vec<String> =
+            offered_from(&result).into_iter().map(|offered| offered.title).collect();
+
+        assert_eq!(titles, ["Import `HashMap`"], "an empty edit is not something to offer");
+    }
+
+    #[test]
     fn an_action_naming_something_that_is_not_a_file_is_dropped() {
         let result = json!([
             { "title": "Somewhere else", "edit": wire_edit("untitled:scratch") },
