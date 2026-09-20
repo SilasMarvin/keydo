@@ -58,10 +58,10 @@ impl LayoutProvider for Fixed {
     fn layout(&self, _cx: &LayoutContext, sink: &mut LayoutSink) {
         for &(line, rows) in &self.rows_after {
             let lines = (0..rows).map(|_| VirtualLine { spans: vec![("~".into(), VIRTUAL)] });
-            sink.virtual_lines(line, lines.collect());
+            sink.virtual_lines(line, lines.collect(), 0);
         }
         for &(line, text) in &self.line_after {
-            sink.virtual_lines(line, vec![VirtualLine { spans: vec![(text.into(), VIRTUAL)] }]);
+            sink.virtual_lines(line, vec![VirtualLine { spans: vec![(text.into(), VIRTUAL)] }], 0);
         }
         for &(char_idx, text) in &self.text_before {
             sink.inline_text(char_idx, text, VIRTUAL);
@@ -75,7 +75,7 @@ struct UnderCursor;
 impl LayoutProvider for UnderCursor {
     fn layout(&self, cx: &LayoutContext, sink: &mut LayoutSink) {
         let line = cx.text.char_to_line(cx.cursor);
-        sink.virtual_lines(line, vec![VirtualLine { spans: vec![("^".into(), VIRTUAL)] }]);
+        sink.virtual_lines(line, vec![VirtualLine { spans: vec![("^".into(), VIRTUAL)] }], 0);
     }
 }
 

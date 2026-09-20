@@ -16,6 +16,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::Tendril;
 use crate::buffer::BufferId;
+use crate::config::EditorConfig;
 use crate::extensions::Extensions;
 use crate::graphemes::Grapheme;
 use crate::graphemes::ensure_grapheme_boundary_prev;
@@ -58,17 +59,22 @@ pub struct LayoutContext<'a> {
     pub view_ext: &'a Extensions,
     /// The primary cursor's char index.
     pub cursor: usize,
+    /// How the host lays the text out: the width it has (the view's less its gutter, as the last
+    /// frame drew it), the tab width, and the soft-wrap settings. What a provider that lays out
+    /// text of its own has to match.
+    pub format: &'a TextFormat,
+    pub config: &'a EditorConfig,
 }
 
 /// One virtual (non-document) display line.
 pub struct VirtualLine {
-    pub spans: Vec<(String, ThemedStyle)>,
+    pub spans: Vec<(Tendril, ThemedStyle)>,
 }
 
 #[derive(Default)]
 pub struct LayoutSink {
     inline: Vec<InlineAnnotation>,
-    virtual_lines: Vec<(usize, Vec<VirtualLine>)>,
+    virtual_lines: Vec<(usize, i32, Vec<VirtualLine>)>,
 }
 
 impl LayoutSink {
@@ -77,10 +83,15 @@ impl LayoutSink {
         self.inline.push(InlineAnnotation { char_idx, text: text.into(), style: Some(style) });
     }
 
-    /// Rows drawn after `anchor_doc_line`, below any emitted there before them. Across providers
-    /// that is the order their plugins registered in.
-    pub fn virtual_lines(&mut self, anchor_doc_line: usize, lines: Vec<VirtualLine>) {
-        self.virtual_lines.push((anchor_doc_line, lines));
+    /// Rows drawn after `anchor_doc_line`. Blocks at one line stack by `priority`, lowest nearest
+    /// the line, and blocks of one priority in the order they were emitted.
+    pub fn virtual_lines(
+        &mut self,
+        anchor_doc_line: usize,
+        lines: Vec<VirtualLine>,
+        priority: i32,
+    ) {
+        self.virtual_lines.push((anchor_doc_line, priority, lines));
     }
 }
 
@@ -164,10 +175,11 @@ impl ViewLayout {
         let inline = inline.into_iter().map(|(_, annotation)| annotation).collect();
 
         let mut blocks = sink.virtual_lines;
-        blocks.retain(|(anchor, _)| *anchor < doc.len_lines());
-        blocks.sort_by_key(|(anchor, _)| *anchor);
+        blocks.retain(|(anchor, ..)| *anchor < doc.len_lines());
+        // A stable sort leaves blocks of one priority in the order they were emitted.
+        blocks.sort_by_key(|(anchor, priority, _)| (*anchor, *priority));
         let mut virt: Vec<VirtBlock> = Vec::with_capacity(blocks.len());
-        for (anchor, lines) in blocks {
+        for (anchor, _, lines) in blocks {
             match virt.last_mut() {
                 Some(block) if block.anchor_doc_line == anchor => block.lines.extend(lines),
                 _ => virt.push(VirtBlock {
@@ -304,7 +316,7 @@ mod tests {
         let mut sink = LayoutSink::default();
         for &(anchor, rows) in blocks {
             let lines = (0..rows).map(|_| VirtualLine { spans: vec![] }).collect();
-            sink.virtual_lines(anchor, lines);
+            sink.virtual_lines(anchor, lines, 0);
         }
         ViewLayout::lower(sink, doc, text_format(soft_wrap))
     }
@@ -380,8 +392,8 @@ mod tests {
         let doc = rope.slice(..);
         let line = |text: &str| VirtualLine { spans: vec![(text.into(), PLAIN)] };
         let mut sink = LayoutSink::default();
-        sink.virtual_lines(0, vec![line("first")]);
-        sink.virtual_lines(0, vec![line("second"), line("third")]);
+        sink.virtual_lines(0, vec![line("first")], 0);
+        sink.virtual_lines(0, vec![line("second"), line("third")], 0);
 
         let layout = ViewLayout::lower(sink, doc, text_format(false));
 
@@ -389,6 +401,23 @@ mod tests {
         let drawn: Vec<&str> =
             layout.virt[0].lines.iter().map(|line| line.spans[0].0.as_str()).collect();
         assert_eq!(drawn, ["first", "second", "third"]);
+    }
+
+    #[test]
+    fn blocks_at_one_anchor_stack_by_priority_before_emission_order() {
+        let rope = Rope::from_str("a\nb\n");
+        let doc = rope.slice(..);
+        let line = |text: &str| VirtualLine { spans: vec![(text.into(), PLAIN)] };
+        let mut sink = LayoutSink::default();
+        sink.virtual_lines(0, vec![line("late")], 10);
+        sink.virtual_lines(0, vec![line("early")], -1);
+        sink.virtual_lines(0, vec![line("also late")], 10);
+
+        let layout = ViewLayout::lower(sink, doc, text_format(false));
+
+        let drawn: Vec<&str> =
+            layout.virt[0].lines.iter().map(|line| line.spans[0].0.as_str()).collect();
+        assert_eq!(drawn, ["early", "late", "also late"]);
     }
 
     #[test]

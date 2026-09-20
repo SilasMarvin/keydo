@@ -197,6 +197,7 @@ impl Document {
 
     fn layout_at(&self, buffer: &Buffer, config: &EditorConfig, width: u16) -> ViewLayout {
         let language = buffer.language.as_ref();
+        let format = TextFormat::for_buffer(buffer, config, width);
         let cx = LayoutContext {
             buffer_id: buffer.id,
             text: buffer.rope.slice(..),
@@ -206,9 +207,10 @@ impl Document {
             buffer_ext: buffer.extensions(),
             view_ext: self.extensions(),
             cursor: self.cursor_char(buffer.rope.slice(..)),
+            format: &format,
+            config,
         };
-        let format = TextFormat::for_buffer(buffer, config, width);
-        ViewLayout::collect(&self.layouts, &cx, format)
+        ViewLayout::collect(&self.layouts, &cx, format.clone())
     }
 
     fn frame_decorations(
