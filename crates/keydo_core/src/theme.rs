@@ -265,7 +265,7 @@ impl ThemedStyle {
     }
 
     pub fn resolve(&self, theme: &Theme) -> Style {
-        theme.try_get(self.scope).unwrap_or_default()
+        theme.get(self.scope)
     }
 }
 
