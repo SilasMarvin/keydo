@@ -199,6 +199,12 @@ mod tests {
     }
 
     #[test]
+    fn a_message_that_names_no_protocol_version_is_rejected() {
+        let decoded: Result<Message, _> = serde_json::from_str(r#"{"id":1,"result":1}"#);
+        assert!(decoded.is_err(), "jsonrpc is required, not defaulted");
+    }
+
+    #[test]
     fn a_message_with_neither_id_nor_method_is_rejected() {
         let decoded: Result<Message, _> = serde_json::from_str(r#"{"jsonrpc":"2.0"}"#);
         assert!(decoded.is_err());

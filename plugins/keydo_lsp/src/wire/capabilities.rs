@@ -114,9 +114,24 @@ impl Capabilities {
     }
 }
 
-/// A feature this client asks servers for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Feature {
+/// Spells `Feature` and `Feature::ALL` from one list, so the roster cannot fall behind.
+macro_rules! features {
+    ($($variant:ident),+ $(,)?) => {
+        /// A feature this client asks servers for.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum Feature {
+            $($variant),+
+        }
+
+        impl Feature {
+            /// Every feature, so whatever walks them all sees a newly added one.
+            #[allow(dead_code, reason = "the roster the tests walk, so no feature goes unchecked")]
+            pub const ALL: &[Self] = &[$(Self::$variant),+];
+        }
+    };
+}
+
+features![
     Hover,
     Definition,
     References,
@@ -125,7 +140,7 @@ pub enum Feature {
     CodeAction,
     DocumentSymbol,
     WorkspaceSymbol,
-}
+];
 
 impl Feature {
     pub fn offered_by(self, capabilities: &Capabilities) -> bool {
@@ -234,6 +249,19 @@ mod tests {
 
     use super::*;
 
+    /// What a wiring table says about `feature`, or a failure naming the feature it left out.
+    fn keyed(wiring: &[(Feature, &'static str)], feature: Feature) -> &'static str {
+        wiring
+            .iter()
+            .find_map(|(listed, key)| (*listed == feature).then_some(*key))
+            .unwrap_or_else(|| panic!("{} is missing from this table", feature.label()))
+    }
+
+    /// The capabilities a server sent under `textDocumentSync`.
+    fn sync(value: Value) -> Capabilities {
+        Capabilities::from_initialize(&json!({ "capabilities": { "textDocumentSync": value } }))
+    }
+
     #[test]
     fn a_server_that_says_nothing_offers_nothing_but_still_takes_documents() {
         let capabilities = Capabilities::from_initialize(&json!({}));
@@ -320,12 +348,23 @@ mod tests {
 
     #[test]
     fn a_server_can_refuse_document_sync_outright() {
-        for capabilities in [json!(0), json!({ "change": 0 })] {
-            let read = Capabilities::from_initialize(&json!({
-                "capabilities": { "textDocumentSync": capabilities }
-            }));
-            assert!(!read.wants_changes, "{capabilities} is a refusal");
-        }
+        let refused = sync(json!(0));
+
+        assert!(!refused.wants_changes);
+        assert!(!refused.wants_open_close, "a bare 0 refuses the open and close too");
+    }
+
+    #[test]
+    fn each_half_of_document_sync_can_be_refused_without_the_other() {
+        let no_changes = sync(json!({ "change": 0 }));
+        assert!(!no_changes.wants_changes);
+        assert!(no_changes.wants_open_close, "refusing changes still leaves it wanting didOpen");
+
+        let no_open_close = sync(json!({ "openClose": false, "change": 2 }));
+        assert!(!no_open_close.wants_open_close);
+        assert!(no_open_close.wants_changes, "refusing didOpen still leaves it wanting didChange");
+
+        assert!(!sync(json!({ "openClose": false })).wants_open_close, "with no change kind too");
     }
 
     #[test]
@@ -341,15 +380,18 @@ mod tests {
             (Feature::WorkspaceSymbol, "workspaceSymbolProvider"),
         ];
 
-        for (feature, key) in wiring {
+        assert_eq!(wiring.len(), Feature::ALL.len(), "every feature belongs in this table");
+
+        for &feature in Feature::ALL {
+            let key = keyed(&wiring, feature);
             let only = Capabilities::from_initialize(&json!({
                 "capabilities": { key: true }
             }));
-            for (other, other_key) in wiring {
+            for &other in Feature::ALL {
                 assert_eq!(
                     other.offered_by(&only),
                     other == feature,
-                    "{other_key} offered, {} asked",
+                    "{key} offered, {} asked",
                     other.label()
                 );
             }
@@ -369,14 +411,16 @@ mod tests {
             (Feature::WorkspaceSymbol, "workspace/symbol"),
         ];
 
-        for (feature, method) in wiring {
+        assert_eq!(wiring.len(), Feature::ALL.len(), "every feature belongs in this table");
+
+        for &feature in Feature::ALL {
+            let method = keyed(&wiring, feature);
             assert_eq!(feature.method(), method, "{} asks the wrong thing", feature.label());
-            // Two features sharing a method is the copy-paste this guards against: the answer
-            // would come back under a request the other one is waiting on.
-            let sharing: Vec<&str> = wiring
+            // Two features sharing a method would land one's answer under the other's request.
+            let sharing: Vec<&str> = Feature::ALL
                 .iter()
-                .filter(|(other, _)| *other != feature && other.method() == feature.method())
-                .map(|(other, _)| other.label())
+                .filter(|other| **other != feature && other.method() == feature.method())
+                .map(|other| other.label())
                 .collect();
             assert!(sharing.is_empty(), "{} shares {method} with {sharing:?}", feature.label());
         }

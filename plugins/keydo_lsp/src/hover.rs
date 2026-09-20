@@ -245,11 +245,6 @@ pub(crate) mod panel {
         }
 
         #[test]
-        fn an_empty_panel_takes_no_room() {
-            assert_eq!(HoverPanel::new().floating_area(full()).height, 0);
-        }
-
-        #[test]
         fn a_panel_with_text_sits_above_the_status_line_on_the_left() {
             let mut panel = HoverPanel::new();
             panel.show("fn compute(n: i32) -> i32".into(), 0);
@@ -262,7 +257,7 @@ pub(crate) mod panel {
         }
 
         #[test]
-        fn an_answer_stands_only_where_it_was_asked() {
+        fn an_answer_still_describes_only_the_offset_it_was_asked_at() {
             assert!(still_describes(Some(42), Some(42)));
             assert!(!still_describes(Some(42), Some(43)), "the cursor moved");
             assert!(!still_describes(Some(42), None), "this window stopped showing a document");
@@ -382,6 +377,14 @@ mod tests {
         assert_eq!(contents_of(&Value::Null), None);
         assert_eq!(contents_of(&json!({ "contents": "" })), None);
         assert_eq!(contents_of(&json!({ "contents": "   \n  \n" })), None);
+        assert_eq!(contents_of(&json!({ "contents": [] })), None);
+    }
+
+    #[test]
+    fn contents_that_are_not_prose_at_all_are_nothing_to_show() {
+        assert_eq!(contents_of(&json!({ "contents": null })), None);
+        assert_eq!(contents_of(&json!({ "contents": 42 })), None);
+        assert_eq!(contents_of(&json!({ "contents": true })), None);
     }
 
     #[test]

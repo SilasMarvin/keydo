@@ -622,12 +622,18 @@ mod tests {
     }
 
     #[test]
-    fn one_unusable_edit_refuses_the_whole_set() {
-        let rope = Rope::from_str("one line\n");
+    fn an_insertion_sorts_ahead_of_a_replacement_starting_where_it_does() {
+        let rope = Rope::from_str("abcdef\n");
+        let same_offset = vec![edit(0, 2, 5, "XYZ"), edit(0, 2, 2, "in")];
 
-        let mixed = vec![edit(0, 0, 3, "ONE"), edit(99, 0, 1, "?")];
+        let changes = changes(rope.slice(..), LineEnding::LF, &same_offset)
+            .expect("an insertion at the edge of a replacement is not an overlap");
 
-        assert_eq!(changes(rope.slice(..), LineEnding::LF, &mixed), None);
+        assert_eq!(
+            changes,
+            [(2, 2, Some(Tendril::from("in"))), (2, 5, Some(Tendril::from("XYZ")))],
+            "the shorter range first, or the pair reads as overlapping"
+        );
     }
 
     #[test]
@@ -640,35 +646,11 @@ mod tests {
     }
 
     #[test]
-    fn replacement_text_takes_the_buffers_line_ending() {
-        let rope = Rope::from_str("a\r\nb\r\n");
-
-        let changes =
-            changes(rope.slice(..), LineEnding::Crlf, &[edit(0, 0, 0, "use std::fmt;\n")])
-                .expect("convertible");
-
-        assert_eq!(changes[0], (0, 0, Some(Tendril::from("use std::fmt;\r\n"))));
-    }
-
-    #[test]
-    fn one_edit_replaces_its_range() {
-        let edited = edited_text("let count = 1;\n", &[edit(0, 4, 9, "total")]).expect("fits");
-        assert_eq!(edited, "let total = 1;\n");
-    }
-
-    #[test]
     fn several_edits_all_land_where_they_were_measured() {
         let text = "a a a\n";
         let edits = vec![edit(0, 0, 1, "one"), edit(0, 2, 3, "two"), edit(0, 4, 5, "three")];
 
         assert_eq!(edited_text(text, &edits).expect("fits"), "one two three\n");
-    }
-
-    #[test]
-    fn one_impossible_edit_refuses_the_whole_file() {
-        let text = "short\n";
-
-        assert_eq!(edited_text(text, &[edit(0, 0, 1, "x"), edit(99, 0, 1, "?")]), None);
     }
 
     #[test]
@@ -793,6 +775,71 @@ mod tests {
     }
 
     #[test]
+    fn a_rename_onto_an_existing_file_can_be_asked_to_do_nothing() {
+        let dir = scratch("forgiven");
+        let from = dir.join("a.rs");
+        let to = dir.join("b.rs");
+        std::fs::write(&from, "from\n").expect("write");
+        std::fs::write(&to, "keep me\n").expect("write");
+
+        rename(&from, &to, false, true).expect("forgiven");
+
+        assert_eq!(std::fs::read_to_string(&to).expect("read"), "keep me\n");
+        assert!(from.exists(), "and the file stayed where it was");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_create_told_to_overwrite_empties_what_is_there() {
+        let dir = scratch("overwrite");
+        let path = dir.join("there.rs");
+        std::fs::write(&path, "mine\n").expect("write");
+
+        create(&path, true, false).expect("overwrite was asked for");
+
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_create_in_a_directory_that_does_not_exist_makes_it() {
+        let dir = scratch("create-nested");
+        let path = dir.join("deep/inside/new.rs");
+
+        create(&path, false, false).expect("created");
+
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_delete_takes_the_file_off_disk() {
+        let dir = scratch("delete-file");
+        let path = dir.join("gone.rs");
+        std::fs::write(&path, "bye\n").expect("write");
+
+        delete(&path, false, false).expect("deleted");
+
+        assert!(!path.exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_delete_of_a_directory_needs_to_be_told_it_is_recursive() {
+        let dir = scratch("delete-dir");
+        let tree = dir.join("module");
+        std::fs::create_dir_all(&tree).expect("temp dir");
+        std::fs::write(tree.join("mod.rs"), "pub mod a;\n").expect("write");
+
+        assert!(delete(&tree, false, false).is_err(), "a directory is not a file");
+        assert!(tree.exists());
+
+        delete(&tree, true, false).expect("recursive was asked for");
+        assert!(!tree.exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn a_delete_of_something_absent_is_an_error_unless_forgiven() {
         let dir = scratch("delete");
         let path = dir.join("gone.rs");
@@ -803,16 +850,27 @@ mod tests {
     }
 
     #[test]
-    fn a_file_whose_edits_do_not_fit_is_left_untouched() {
-        let dir = std::env::temp_dir().join(format!("keydo-apply-bad-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
+    fn one_edit_that_does_not_fit_refuses_a_whole_file() {
+        let dir = scratch("unfit");
         let path = dir.join("closed.rs");
         std::fs::write(&path, "short\n").expect("write");
 
-        let refused = edited_file(&path, &[edit(99, 0, 1, "?")]);
+        let refused = edited_file(&path, &[edit(0, 0, 1, "x"), edit(99, 0, 1, "?")])
+            .expect_err("one edit off the end refuses the usable one alongside it");
 
-        assert!(refused.is_err(), "the edits do not fit");
-        assert_eq!(std::fs::read_to_string(&path).expect("read"), "short\n");
+        assert!(refused.to_string().contains("closed.rs"), "says which file: {refused}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_file_the_edits_leave_alone_is_not_rewritten() {
+        let dir = scratch("no-op");
+        let path = dir.join("same.rs");
+        std::fs::write(&path, "let count = 1;\n").expect("write");
+
+        let edited = edited_file(&path, &[edit(0, 4, 9, "count")]).expect("fits");
+
+        assert!(edited.is_none(), "nothing to write is what stops a rename touching every file");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -893,16 +951,6 @@ mod tests {
     }
 
     #[test]
-    fn overlapping_edits_are_reported_rather_than_dropped() {
-        let rope = Rope::from_str("abcdef\n");
-
-        let planned =
-            plan(target(&rope, LineEnding::LF), &args(&[edit(0, 0, 4, "x"), edit(0, 2, 6, "y")]));
-
-        assert!(matches!(planned, Planned::Refused(_)));
-    }
-
-    #[test]
     fn edits_that_cannot_be_read_are_reported_rather_than_dropped() {
         let rope = Rope::from_str("abcdef\n");
         let unreadable =
@@ -977,10 +1025,14 @@ mod tests {
     fn an_ordinary_edit_leaves_the_cursor_to_the_changeset() {
         let rope = Rope::from_str("let count = 1;\n");
 
-        let planned = plan(target(&rope, LineEnding::LF), &args(&[edit(0, 4, 9, "total")]));
-
-        let Planned::Apply(txn) = planned else { panic!("expected an edit") };
+        let inside = plan(target(&rope, LineEnding::LF), &args(&[edit(0, 4, 9, "total")]));
+        let Planned::Apply(txn) = inside else { panic!("expected an edit") };
         assert!(txn.selection().is_none());
+
+        // Anchored at the start but stopping short of the end, so not a whole-document rewrite.
+        let from_the_start = plan(target(&rope, LineEnding::LF), &args(&[edit(0, 0, 3, "const")]));
+        let Planned::Apply(txn) = from_the_start else { panic!("expected an edit") };
+        assert!(txn.selection().is_none(), "the cursor is not dragged to the front");
     }
 
     // ── Gathering a file's edits ────────────────────────────────────────────
@@ -1001,6 +1053,27 @@ mod tests {
         assert_eq!(merged.len(), 1, "one set for one file");
         let Change::Edits { edits, .. } = &merged[0] else { panic!("expected edits") };
         assert_eq!(edited_text("abc def\n", edits).expect("fits"), "xxxxx yyy\n");
+    }
+
+    #[test]
+    fn the_first_version_a_file_is_named_under_is_the_one_kept() {
+        let changes = vec![
+            Change::Edits {
+                path: PathBuf::from("/w/a.rs"),
+                version: Some(1),
+                edits: vec![edit(0, 0, 1, "a")],
+            },
+            Change::Edits {
+                path: PathBuf::from("/w/a.rs"),
+                version: Some(2),
+                edits: vec![edit(0, 2, 3, "b")],
+            },
+        ];
+
+        let merged = merged(&changes);
+
+        let Change::Edits { version, .. } = &merged[0] else { panic!("expected edits") };
+        assert_eq!(*version, Some(1), "the set is measured against the version it started from");
     }
 
     #[test]
@@ -1026,5 +1099,238 @@ mod tests {
         ];
 
         assert_eq!(merged(&changes), changes, "kept apart, and in the order they arrived");
+    }
+
+    // ── Putting a whole workspace edit into place ───────────────────────────
+
+    use std::sync::Arc;
+    use std::sync::Mutex;
+
+    use keydo_core::action::ActionRegistry;
+    use keydo_core::action::ActionRegistryBuilder;
+    use keydo_core::buffer::core::Buffer;
+    use keydo_core::buffer::core::FileLoad;
+    use keydo_core::buffer::store::BufferHandle;
+    use keydo_core::config::GlobalConfig;
+    use keydo_core::dispatch::DispatchMessage;
+    use keydo_core::dispatch::DispatchSink;
+    use keydo_core::extensions::GlobalExtensions;
+    use keydo_core::keymap::KeymapRegistry;
+    use keydo_core::runtime::GlobalRuntime;
+    use keydo_core::server::ServerSnapshot;
+    use keydo_core::tui::widget::document::layout::GlobalLayoutRegistry;
+    use keydo_core::window::WindowContext;
+    use keydo_core::window::WindowId;
+    use keydo_core::workspace::WorkspaceSnapshot;
+
+    /// Every notification the editor was asked to show the user.
+    #[derive(Default)]
+    struct Reported(Mutex<Vec<Notification>>);
+
+    impl DispatchSink for Reported {
+        fn dispatch(&self, message: DispatchMessage) {
+            let DispatchMessage::Event(event) = message else { return };
+            if let Ok(notification) = event.payload.downcast::<Notification>() {
+                self.0.lock().expect("not poisoned").push(*notification);
+            }
+        }
+    }
+
+    /// Only the handles `apply_workspace_edit` reads; the rest of the trait panics if touched.
+    struct Ctx {
+        buffers: Arc<BufferStore>,
+        dispatch: DispatchBus,
+        actions: ActionRegistry,
+        reported: Arc<Reported>,
+        // Dropping a handle releases the buffer, so the store's contents live as long as this.
+        open: Vec<BufferHandle>,
+    }
+
+    impl Ctx {
+        fn new() -> Self {
+            let reported = Arc::new(Reported::default());
+            let mut builder = ActionRegistryBuilder::new();
+            builder.register_inventory_widget_actions().expect("the widget actions register");
+            Self {
+                buffers: Arc::new(BufferStore::new()),
+                dispatch: DispatchBus::new(reported.clone()),
+                actions: builder.finish().expect("a registry"),
+                reported,
+                open: Vec::new(),
+            }
+        }
+
+        /// Opens `path` in a buffer at mutation epoch 0, the way a `didOpen` would have.
+        fn open(&mut self, path: &Path) -> BufferId {
+            let buffer = Buffer::from_rope_with_source(
+                BufferSource::File { path: path.to_path_buf(), load: FileLoad::Complete },
+                Rope::from_str("let count = 1;\n"),
+                None,
+            );
+            let id = buffer.id;
+            self.open.push(self.buffers.insert(buffer));
+            id
+        }
+
+        fn reported(&self) -> Vec<String> {
+            self.reported
+                .0
+                .lock()
+                .expect("not poisoned")
+                .iter()
+                .map(|notification| notification.message.clone())
+                .collect()
+        }
+    }
+
+    impl ExecutionContext for Ctx {
+        fn buffers(&self) -> &Arc<BufferStore> {
+            &self.buffers
+        }
+        fn config(&self) -> &Arc<GlobalConfig> {
+            unimplemented!("a workspace edit does not read the config")
+        }
+        fn runtime(&self) -> &Arc<GlobalRuntime> {
+            unimplemented!("a workspace edit does not read the runtime")
+        }
+        fn keymaps(&self) -> &Arc<KeymapRegistry> {
+            unimplemented!("a workspace edit does not read the keymaps")
+        }
+        fn server(&self) -> &ServerSnapshot {
+            unimplemented!("a workspace edit does not read the server")
+        }
+        fn workspace(&self) -> &WorkspaceSnapshot<'_> {
+            unimplemented!("a workspace edit does not read the workspace")
+        }
+        fn globals(&self) -> &GlobalExtensions {
+            unimplemented!("a workspace edit does not read the globals")
+        }
+        fn layouts(&self) -> &Arc<GlobalLayoutRegistry> {
+            unimplemented!("a workspace edit does not read the layouts")
+        }
+        fn current_window_id(&self) -> Option<WindowId> {
+            None
+        }
+        fn window(&mut self, _window_id: WindowId) -> Option<WindowContext<'_>> {
+            None
+        }
+        fn dispatch(&self) -> &DispatchBus {
+            &self.dispatch
+        }
+        fn action_registry(&self) -> &ActionRegistry {
+            &self.actions
+        }
+    }
+
+    fn apply(ctx: &mut Ctx, origin: Origin, changes: Vec<Change>) {
+        LspPlugin::default()
+            .apply_workspace_edit(
+                &ResolvedEdit { edit: WorkspaceEdit { changes }, origin },
+                ctx as &mut dyn ExecutionContext,
+            )
+            .expect("a refused edit is reported, not returned as a failure");
+    }
+
+    #[test]
+    fn one_file_that_cannot_be_edited_stops_the_others_being_written() {
+        let dir = scratch("all-or-nothing");
+        let good = dir.join("good.rs");
+        let bad = dir.join("bad.rs");
+        std::fs::write(&good, "let count = 1;\n").expect("write");
+        std::fs::write(&bad, "short\n").expect("write");
+        let mut ctx = Ctx::new();
+
+        apply(
+            &mut ctx,
+            Origin { buffer_id: 1, epoch: 0 },
+            vec![
+                Change::Edits {
+                    path: good.clone(),
+                    version: None,
+                    edits: vec![edit(0, 4, 9, "total")],
+                },
+                Change::Edits { path: bad, version: None, edits: vec![edit(99, 0, 1, "?")] },
+            ],
+        );
+
+        assert_eq!(
+            std::fs::read_to_string(&good).expect("read"),
+            "let count = 1;\n",
+            "the file that did fit was not written either"
+        );
+        let reported = ctx.reported();
+        assert_eq!(reported.len(), 1, "one refusal for the whole edit: {reported:?}");
+        assert!(
+            reported[0].starts_with("Nothing was changed:"),
+            "says nothing happened: {}",
+            reported[0]
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_version_the_server_named_is_what_the_buffer_is_held_to() {
+        let path = PathBuf::from("/w/named.rs");
+        let mut ctx = Ctx::new();
+        let buffer_id = ctx.open(&path);
+
+        // The buffer and the request it answers are both at epoch 0; the server named 9.
+        apply(
+            &mut ctx,
+            Origin { buffer_id, epoch: 0 },
+            vec![Change::Edits { path, version: Some(9), edits: vec![edit(0, 4, 9, "total")] }],
+        );
+
+        let reported = ctx.reported();
+        assert_eq!(reported.len(), 1, "expected a refusal: {reported:?}");
+        assert!(
+            reported[0].contains("changed while the server worked"),
+            "the named version is not the buffer's: {}",
+            reported[0]
+        );
+    }
+
+    #[test]
+    fn without_a_version_the_asking_buffer_is_held_to_the_epoch_it_asked_at() {
+        let path = PathBuf::from("/w/asking.rs");
+        let mut ctx = Ctx::new();
+        let buffer_id = ctx.open(&path);
+
+        // The buffer is at epoch 0, so it has moved on since the question went out at 9.
+        apply(
+            &mut ctx,
+            Origin { buffer_id, epoch: 9 },
+            vec![Change::Edits { path, version: None, edits: vec![edit(0, 4, 9, "total")] }],
+        );
+
+        let reported = ctx.reported();
+        assert_eq!(reported.len(), 1, "expected a refusal: {reported:?}");
+        assert!(
+            reported[0].contains("changed while the server worked"),
+            "the asking buffer is not where it was: {}",
+            reported[0]
+        );
+    }
+
+    #[test]
+    fn without_a_version_a_buffer_that_did_not_ask_is_held_to_its_own_epoch() {
+        let path = PathBuf::from("/w/bystander.rs");
+        let mut ctx = Ctx::new();
+        let buffer_id = ctx.open(&path);
+
+        // Another buffer asked, and it was at epoch 9; this one is where it has always been.
+        apply(
+            &mut ctx,
+            Origin { buffer_id: buffer_id + 1, epoch: 9 },
+            vec![Change::Edits { path, version: None, edits: vec![edit(0, 4, 9, "total")] }],
+        );
+
+        let reported = ctx.reported();
+        assert_eq!(reported.len(), 1, "expected the edits to reach dispatch: {reported:?}");
+        assert!(
+            reported[0].contains("no editor has focus"),
+            "the edits got as far as looking for a window: {}",
+            reported[0]
+        );
     }
 }

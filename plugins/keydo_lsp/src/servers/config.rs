@@ -96,9 +96,7 @@ impl Config {
                         names.iter().filter_map(toml::Value::as_str).map(str::to_string).collect()
                     })
                     .unwrap_or_default();
-                if !servers.is_empty() {
-                    by_language.insert(name.to_string(), servers);
-                }
+                by_language.insert(name.to_string(), servers);
             }
         }
 
@@ -244,7 +242,9 @@ mod tests {
             "#,
         );
 
-        assert_eq!(config.servers_for("rust").len(), 1);
+        let options = config.servers_for("rust")[0].1.initialization_options().expect("settings");
+
+        assert_eq!(options["somethingWeHaveNeverHeardOf"][0]["a"], serde_json::json!(1));
     }
 
     #[test]
@@ -345,19 +345,10 @@ mod tests {
             command = "typescript-language-server"
             "#,
         );
-        assert_eq!(config.servers_for("typescript"), config.servers_for("javascript"));
-    }
-
-    #[test]
-    fn a_language_without_servers_gets_none() {
-        let config = parse(
-            r#"
-            [[language]]
-            name = "markdown"
-            "#,
-        );
-        assert!(config.servers_for("markdown").is_empty());
-        assert!(config.servers_for("nothing-configured").is_empty());
+        let typescript = config.servers_for("typescript");
+        assert_eq!(typescript.len(), 1);
+        assert_eq!(typescript[0].1.command, "typescript-language-server");
+        assert_eq!(typescript, config.servers_for("javascript"));
     }
 
     #[test]

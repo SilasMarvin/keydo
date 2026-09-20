@@ -379,12 +379,4 @@ mod tests {
             "files keep the order they came in, and within a file the order they are read in"
         );
     }
-
-    #[test]
-    fn a_path_outside_the_workspace_keeps_its_whole_name() {
-        let root = Path::new("/w");
-
-        assert_eq!(picker::under_root(root, Path::new("/w/src/a.rs")), "src/a.rs");
-        assert_eq!(picker::under_root(root, Path::new("/elsewhere/b.rs")), "/elsewhere/b.rs");
-    }
 }

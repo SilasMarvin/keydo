@@ -45,7 +45,12 @@ static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 /// Which animation frame it is right now.
 fn frame() -> usize {
-    (EPOCH.elapsed().as_millis() / TICK.as_millis()) as usize
+    frame_at(EPOCH.elapsed())
+}
+
+/// Which animation frame `elapsed` since the epoch lands on.
+fn frame_at(elapsed: Duration) -> usize {
+    (elapsed.as_millis() / TICK.as_millis()) as usize
 }
 
 /// One server's entry in the panel.
@@ -290,7 +295,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_window_showing_code_reports_an_analyzer() {
+    fn a_panel_is_shown_only_when_a_server_is_loading_and_the_window_is_an_editor() {
         assert!(shows(true, 1), "an editor with a server loading");
         assert!(!shows(false, 1), "a picker, with the same server loading");
         assert!(!shows(true, 0), "an editor with nothing loading");
@@ -450,13 +455,11 @@ mod tests {
     }
 
     #[test]
-    fn the_frame_comes_from_elapsed_time() {
-        let first = frame();
-        thread::sleep(TICK * 2);
-
-        let later = frame();
-
-        assert!(later > first, "{first} then {later} after two ticks");
+    fn a_frame_lasts_one_tick() {
+        assert_eq!(frame_at(Duration::ZERO), 0);
+        assert_eq!(frame_at(TICK), 1);
+        assert_eq!(frame_at(TICK * 3), 3);
+        assert_eq!(frame_at(TICK * 3 + TICK / 2), 3, "part of a tick is not another frame");
     }
 
     fn rendered(line: &Line<'_>) -> String {

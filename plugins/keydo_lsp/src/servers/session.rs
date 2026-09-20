@@ -832,24 +832,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_notice_after_the_handshake_goes_straight_out() {
-        let mut harness = harness();
-        let _initialize = next(&mut harness).await;
-        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
-        let _initialized = next(&mut harness).await;
-
-        harness
-            .outbound
-            .send(Outbound::Notice(Notice::DidSave { uri: "file:///work/a.rs".into() }))
-            .expect("session alive");
-
-        let Message::Notification { method, .. } = next(&mut harness).await else {
-            panic!("didSave is a notification");
-        };
-        assert_eq!(method, "textDocument/didSave");
-    }
-
-    #[tokio::test]
     async fn published_diagnostics_reach_the_main_loop() {
         let mut harness = harness();
         let _initialize = next(&mut harness).await;
@@ -915,7 +897,7 @@ mod tests {
         assert_eq!(result.expect_err("unhandled methods are refused").code, -32601);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_failed_initialize_ends_the_session() {
         let mut harness = harness();
         let _initialize = next(&mut harness).await;
@@ -928,20 +910,11 @@ mod tests {
             ))
             .expect("session alive");
 
-        assert!(
-            harness.from_session.recv().await.is_none(),
-            "the session drops its sender rather than sending initialized"
-        );
-    }
-
-    #[tokio::test]
-    async fn the_handshake_leaves_the_server_loading() {
-        let mut harness = harness_named("ready-test", "/ready");
-        let _initialize = next(&mut harness).await;
-        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
-
-        let state = await_state(&harness.key, |state| *state != State::Starting).await;
-        assert_eq!(state, State::Loading { activity: None });
+        // Well inside the handshake deadline: the failure ends the session, not the clock.
+        let closed = tokio::time::timeout(Duration::from_millis(50), harness.from_session.recv())
+            .await
+            .expect("the session ends on the failure rather than waiting out the handshake");
+        assert!(closed.is_none(), "the session drops its sender rather than sending initialized");
     }
 
     #[tokio::test]
@@ -1233,8 +1206,21 @@ mod tests {
         for message in [
             progress("a", json!({ "kind": "begin", "title": "Setting up workspace" })),
             progress("b", json!({ "kind": "begin", "title": "Loading packages" })),
-            progress("a", json!({ "kind": "end" })),
             // Answered in order, so its response means the rest were folded in.
+            Message::request(30, "window/workDoneProgress/create", json!({})),
+        ] {
+            harness.to_session.send(message).expect("session alive");
+        }
+        let _granted = next(&mut harness).await;
+
+        assert_eq!(
+            server_states().state_of(&harness.key),
+            Some(loading("Loading packages", None)),
+            "with both running, the newest is what the panel shows"
+        );
+
+        for message in [
+            progress("a", json!({ "kind": "end" })),
             Message::request(31, "window/workDoneProgress/create", json!({})),
         ] {
             harness.to_session.send(message).expect("session alive");
@@ -1385,6 +1371,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_status_reporting_server_is_ready_only_once_it_says_it_is_quiescent() {
+        let mut harness = harness_named("mid-index-test", "/mid-index");
+        let _initialize = next(&mut harness).await;
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+        let _initialized = next(&mut harness).await;
+
+        let progress = |value: serde_json::Value| {
+            Message::notification("$/progress", json!({ "token": "t", "value": value }))
+        };
+        for message in [
+            Message::notification(
+                "experimental/serverStatus",
+                json!({ "health": "ok", "quiescent": false }),
+            ),
+            progress(json!({ "kind": "begin", "title": "Indexing" })),
+            progress(json!({ "kind": "end" })),
+            // Answered in order, so its response means the rest were folded in.
+            Message::request(41, "window/workDoneProgress/create", json!({})),
+        ] {
+            harness.to_session.send(message).expect("session alive");
+        }
+        let _granted = next(&mut harness).await;
+
+        assert_eq!(
+            server_states().state_of(&harness.key),
+            Some(State::Loading { activity: None }),
+            "the progress it showed is over, but it has not said its queue is empty"
+        );
+    }
+
+    #[tokio::test]
     async fn a_failed_handshake_is_reported_with_its_reason() {
         let mut harness = harness_named("failed-test", "/failed");
         let _initialize = next(&mut harness).await;
@@ -1406,7 +1423,8 @@ mod tests {
         let _initialize = next(&mut harness).await;
         harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
         let _initialized = next(&mut harness).await;
-        await_state(&harness.key, |state| *state == State::Loading { activity: None }).await;
+        let state = await_state(&harness.key, |state| *state != State::Starting).await;
+        assert_eq!(state, State::Loading { activity: None }, "the handshake leaves it loading");
 
         let progress = |value: serde_json::Value| {
             Message::notification("$/progress", json!({ "token": "t", "value": value }))

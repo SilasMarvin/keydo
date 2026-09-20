@@ -5,6 +5,7 @@ use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
+use keydo_core::config::EditorConfig;
 use keydo_core::context::ExecutionContext;
 use keydo_core::event::KeydoEvent;
 use keydo_core::indent::IndentStyle;
@@ -41,6 +42,14 @@ pub(crate) fn edits_of(result: &Value) -> Vec<TextEdit> {
     Vec::deserialize(result).unwrap_or_default()
 }
 
+/// The `FormattingOptions` to ask with, out of the editor's own indent settings.
+fn options_of(editor: &EditorConfig) -> Value {
+    json!({
+        "tabSize": editor.indent_width as u64,
+        "insertSpaces": !matches!(editor.indent_style, IndentStyle::Tabs),
+    })
+}
+
 /// Asks the server to format, and applies what comes back.
 pub struct Format;
 
@@ -69,9 +78,7 @@ impl LspPlugin {
         let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
             return Ok(PluginActionOutcome::Done);
         };
-        let editor_config = &ctx.config().editor;
-        let indent_width = editor_config.indent_width as u64;
-        let insert_spaces = !matches!(editor_config.indent_style, IndentStyle::Tabs);
+        let options = options_of(&ctx.config().editor);
         let origin = Origin { buffer_id, epoch: buffer_arc.read().history.mutation_epoch() };
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return Ok(PluginActionOutcome::Done);
@@ -88,10 +95,7 @@ impl LspPlugin {
         else {
             return Err(crate::nobody_offers(Feature::Formatting));
         };
-        let params = json!({
-            "textDocument": { "uri": uri },
-            "options": { "tabSize": indent_width, "insertSpaces": insert_spaces },
-        });
+        let params = json!({ "textDocument": { "uri": uri }, "options": options });
         let server_name = attached.name.clone();
         let id = self.servers.next_request_id();
         self.servers.request(
@@ -153,7 +157,7 @@ mod tests {
     }
 
     #[test]
-    fn a_server_that_declines_sends_nothing_to_apply() {
+    fn a_server_that_declines_parses_to_no_edits() {
         assert!(edits_of(&Value::Null).is_empty());
         assert!(edits_of(&json!([])).is_empty());
     }
@@ -169,5 +173,24 @@ mod tests {
         }]);
 
         assert_eq!(edits_of(&result), vec![edit(0, 2, 4, " ")]);
+    }
+
+    #[test]
+    fn a_tab_indented_editor_asks_the_server_for_tabs() {
+        let editor =
+            EditorConfig { indent_style: IndentStyle::Tabs, indent_width: 8, ..Default::default() };
+
+        assert_eq!(options_of(&editor), json!({ "tabSize": 8, "insertSpaces": false }));
+    }
+
+    #[test]
+    fn a_space_indented_editor_asks_the_server_for_spaces() {
+        let editor = EditorConfig {
+            indent_style: IndentStyle::Spaces(2),
+            indent_width: 2,
+            ..Default::default()
+        };
+
+        assert_eq!(options_of(&editor), json!({ "tabSize": 2, "insertSpaces": true }));
     }
 }

@@ -352,8 +352,166 @@ impl LspPlugin {
 
 #[cfg(test)]
 mod tests {
+    use std::any::TypeId;
+    use std::sync::Arc;
+    use std::sync::Mutex;
+
+    use keydo_core::action::ActionRegistry;
+    use keydo_core::buffer::store::BufferStore;
+    use keydo_core::config::GlobalConfig;
+    use keydo_core::dispatch::DispatchBus;
+    use keydo_core::dispatch::DispatchMessage;
+    use keydo_core::dispatch::DispatchSink;
+    use keydo_core::extensions::GlobalExtensions;
+    use keydo_core::keymap::KeymapRegistry;
+    use keydo_core::runtime::GlobalRuntime;
+    use keydo_core::server::ServerSnapshot;
+    use keydo_core::tui::widget::document::layout::GlobalLayoutRegistry;
+    use keydo_core::window::WindowContext;
+    use keydo_core::window::WindowId;
+    use keydo_core::workspace::WorkspaceSnapshot;
 
     use super::*;
+
+    const WIDGET: WidgetId = 1;
+
+    /// Keeps every message a handler put on the bus.
+    #[derive(Default)]
+    struct Recorder {
+        messages: Mutex<Vec<DispatchMessage>>,
+    }
+
+    impl DispatchSink for Recorder {
+        fn dispatch(&self, message: DispatchMessage) {
+            self.messages.lock().expect("an unpoisoned recorder").push(message);
+        }
+    }
+
+    /// A context with a bus and no window: everything the prompt does not reach panics.
+    struct Bus {
+        dispatch: DispatchBus,
+        recorder: Arc<Recorder>,
+    }
+
+    impl Bus {
+        fn new() -> Self {
+            let recorder = Arc::new(Recorder::default());
+            Self {
+                dispatch: DispatchBus::new(Arc::clone(&recorder) as Arc<dyn DispatchSink>),
+                recorder,
+            }
+        }
+
+        /// The new name of every rename asked for, in order.
+        fn renames(&self) -> Vec<String> {
+            self.recorder
+                .messages
+                .lock()
+                .expect("an unpoisoned recorder")
+                .iter()
+                .filter_map(|message| match message {
+                    DispatchMessage::Event(event)
+                        if event.event_type == TypeId::of::<RenameRequested>() =>
+                    {
+                        event.payload.downcast_ref::<RenameRequest>()
+                    }
+                    _ => None,
+                })
+                .map(|request| request.new_name.clone())
+                .collect()
+        }
+    }
+
+    impl ExecutionContext for Bus {
+        fn buffers(&self) -> &Arc<BufferStore> {
+            unimplemented!("the prompt reads no buffers")
+        }
+
+        fn config(&self) -> &Arc<GlobalConfig> {
+            unimplemented!("the prompt reads no config")
+        }
+
+        fn runtime(&self) -> &Arc<GlobalRuntime> {
+            unimplemented!("the prompt reads no runtime")
+        }
+
+        fn keymaps(&self) -> &Arc<KeymapRegistry> {
+            unimplemented!("the prompt reads no keymaps")
+        }
+
+        fn server(&self) -> &ServerSnapshot {
+            unimplemented!("the prompt reads no server")
+        }
+
+        fn workspace(&self) -> &WorkspaceSnapshot<'_> {
+            unimplemented!("the prompt reads no workspace")
+        }
+
+        fn globals(&self) -> &GlobalExtensions {
+            unimplemented!("the prompt reads no globals")
+        }
+
+        fn layouts(&self) -> &Arc<GlobalLayoutRegistry> {
+            unimplemented!("the prompt reads no layouts")
+        }
+
+        fn current_window_id(&self) -> Option<WindowId> {
+            None
+        }
+
+        fn window(&mut self, _window_id: WindowId) -> Option<WindowContext<'_>> {
+            None
+        }
+
+        fn dispatch(&self) -> &DispatchBus {
+            &self.dispatch
+        }
+
+        fn action_registry(&self) -> &ActionRegistry {
+            unimplemented!("the prompt resolves no actions")
+        }
+    }
+
+    fn prompt(current: &str) -> RenamePrompt {
+        RenamePrompt::new(
+            7,
+            "file:///w/a.rs".to_string(),
+            Position { line: 3, character: 5 },
+            current.to_string(),
+        )
+    }
+
+    #[test]
+    fn a_typed_name_is_sent_to_the_server() {
+        let mut prompt = prompt("compute");
+        prompt.input.set_text("calculate");
+        let mut ctx = Bus::new();
+
+        prompt.commit(WIDGET, &(), &mut ctx).expect("the prompt closed");
+
+        assert_eq!(ctx.renames(), ["calculate"]);
+    }
+
+    #[test]
+    fn the_name_the_symbol_already_has_is_not_a_rename() {
+        let mut prompt = prompt("compute");
+        let mut ctx = Bus::new();
+
+        prompt.commit(WIDGET, &(), &mut ctx).expect("the prompt closed");
+
+        assert!(ctx.renames().is_empty(), "the prompt opens on the current name");
+    }
+
+    #[test]
+    fn an_empty_name_is_not_a_rename() {
+        let mut prompt = prompt("compute");
+        prompt.input.set_text("");
+        let mut ctx = Bus::new();
+
+        prompt.commit(WIDGET, &(), &mut ctx).expect("the prompt closed");
+
+        assert!(ctx.renames().is_empty(), "nothing typed is nothing to rename to");
+    }
 
     #[test]
     fn the_prompt_sits_in_the_middle_of_the_window() {

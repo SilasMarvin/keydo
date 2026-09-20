@@ -415,6 +415,18 @@ mod tests {
     }
 
     #[test]
+    fn a_request_id_never_collides_with_the_ones_a_session_reserves() {
+        let mut servers = Servers::default();
+
+        let first = servers.next_request_id();
+        assert!(
+            first > SHUTDOWN_ID,
+            "id {first} is one of the handshake ids, so a hover answer would match one"
+        );
+        assert_eq!(servers.next_request_id(), first + 1, "and no two requests share an id");
+    }
+
+    #[test]
     fn did_change_carries_the_whole_document_as_one_rangeless_edit() {
         let notice = Notice::DidChange {
             uri: "file:///a.rs".into(),

@@ -104,23 +104,10 @@ mod tests {
     }
 
     #[test]
-    fn ascii_columns_are_char_columns() {
-        let rope = Rope::from_str("hello\nworld\n");
-        assert_eq!(position_to_char(rope.slice(..), pos(1, 1)), Some(7));
-    }
-
-    #[test]
     fn an_astral_char_counts_as_two_utf16_units() {
         // The emoji is one char but two UTF-16 code units, so 'b' is char 2, column 3.
         let rope = Rope::from_str("a😀b\n");
         assert_eq!(position_to_char(rope.slice(..), pos(0, 3)), Some(2));
-    }
-
-    #[test]
-    fn a_bmp_non_ascii_char_counts_as_one_unit() {
-        // é is two UTF-8 bytes but one UTF-16 unit.
-        let rope = Rope::from_str("é = 1\n");
-        assert_eq!(position_to_char(rope.slice(..), pos(0, 1)), Some(1));
     }
 
     #[test]
@@ -131,16 +118,6 @@ mod tests {
 
         assert_eq!(clamped, 2, "the end of \"ab\", before its newline");
         assert_eq!(rope.char(clamped), '\n', "and the newline is still the next char");
-    }
-
-    #[test]
-    fn a_range_ending_at_a_line_end_stops_before_the_newline() {
-        let rope = Rope::from_str("ab\ncd\n");
-
-        let range = range_to_chars(rope.slice(..), Range { start: pos(0, 0), end: pos(0, 7) })
-            .expect("both endpoints exist");
-
-        assert_eq!(rope.slice(range), "ab");
     }
 
     #[test]

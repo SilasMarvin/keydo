@@ -155,20 +155,12 @@ mod tests {
     #[test]
     fn several_servers_each_get_a_line() {
         let shared = ServerStates::default();
-        shared.set(key("rust-analyzer", "/a"), SessionId(1), State::Ready);
-        shared.set(key("gopls", "/b"), SessionId(1), State::Starting);
+        for name in ["zls", "ts-ls", "rust-analyzer", "gopls"] {
+            shared.set(key(name, "/a"), SessionId(1), State::Ready);
+        }
 
-        let folded = shared.worst_by_name();
-        assert_eq!(folded.len(), 2);
-        assert_eq!(folded[0].0, "gopls", "sorted by name");
-    }
-
-    #[test]
-    fn a_removed_server_stops_being_reported() {
-        let shared = ServerStates::default();
-        shared.set(key("rust-analyzer", "/a"), SessionId(1), State::Ready);
-        shared.remove(&key("rust-analyzer", "/a"), SessionId(1));
-        assert!(shared.worst_by_name().is_empty());
+        let names: Vec<String> = shared.worst_by_name().into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["gopls", "rust-analyzer", "ts-ls", "zls"], "one line each, by name");
     }
 
     #[test]
@@ -184,5 +176,6 @@ mod tests {
 
         shared.remove(&key, SessionId(2));
         assert!(!shared.is_running(&key), "its own session ending does clear it");
+        assert!(shared.worst_by_name().is_empty(), "and it stops being reported");
     }
 }

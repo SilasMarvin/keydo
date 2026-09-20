@@ -868,11 +868,20 @@ mod apply_tests {
 
     #[test]
     fn a_stored_publish_decorates_a_buffer_that_opens_later() {
-        let mut buffer = buffer("one\ntwo\n");
-        let stored = vec![wire(0, "first"), wire(1, "second")];
+        let path = Path::new("/w/a.rs");
+        let server = named("rust-analyzer");
+        let mut tracker = Tracker::default();
+        tracker.record(path, &Reporter::pushed_by(server.clone()), &[wire(0, "pushed")]);
+        tracker.record(path, &Reporter::pulled_from(server, None), &[wire(1, "pulled")]);
 
-        assert_eq!(apply(&mut buffer, &Reporter::pushed_by(named("rust-analyzer")), &stored), 2);
-        assert_eq!(messages(&mut buffer), ["first", "second"]);
+        let mut buffer = buffer("one\ntwo\n");
+        for (reporter, held) in tracker.stored(path) {
+            apply(&mut buffer, reporter, held);
+        }
+
+        let mut found = messages(&mut buffer);
+        found.sort();
+        assert_eq!(found, ["pulled", "pushed"], "one server's two streams are held apart");
     }
 
     #[test]
@@ -1160,6 +1169,22 @@ mod report_folding_tests {
         );
 
         assert_eq!(compared_against(&plugin).as_deref(), Some("r1"), "nothing drew r2");
+    }
+
+    #[test]
+    fn a_report_for_a_file_no_buffer_holds_any_more_is_dropped_whole() {
+        let mut plugin = plugin();
+        let buffer = buffer("one\n");
+        let asked_at = document_version(buffer.history.mutation_epoch());
+        // The last buffer on this path closed while the server worked.
+        plugin.tracked.remove(&BUFFER);
+
+        let report = reported(asked_at, full("r2", "too late"));
+        let to_draw = plugin.fold_report(&report, Some(&buffer));
+
+        assert_eq!(to_draw, None);
+        assert_eq!(compared_against(&plugin).as_deref(), Some("r1"), "nothing drew r2");
+        assert_eq!(replayed(&plugin), ["what r1 said"], "and nothing stored it");
     }
 
     #[test]

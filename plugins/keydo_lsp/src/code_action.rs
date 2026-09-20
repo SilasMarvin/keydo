@@ -584,7 +584,11 @@ mod tests {
         let resolved =
             json!({ "title": "Run test", "command": { "command": "rust-analyzer.run" } });
 
-        assert!(resolved_edit(&resolved).is_none());
+        assert!(resolved_edit(&resolved).is_none(), "no edit at all");
+        assert!(
+            resolved_edit(&json!({ "title": "Run test", "edit": {} })).is_none(),
+            "an edit that changes nothing"
+        );
     }
 
     #[test]
@@ -605,6 +609,12 @@ mod tests {
     fn neither_spelling_of_a_command_is_offered_but_an_action_carrying_one_is() {
         let result = json!([
             { "title": "Run test", "command": "rust-analyzer.runSingle" },
+            // A bare `Command`, which the union allows, that also carries something to resolve.
+            {
+                "title": "Run test",
+                "command": "rust-analyzer.runSingle",
+                "data": { "id": "runnable:0" },
+            },
             { "title": "Run test", "command": { "command": "rust-analyzer.run" } },
             {
                 "title": "Import `HashMap`",

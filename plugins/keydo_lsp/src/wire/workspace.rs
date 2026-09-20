@@ -237,14 +237,33 @@ mod tests {
                 },
                 {
                     "textDocument": { "uri": "file:///w/b.rs", "version": null },
-                    "edits": [edit(1, 0, 4, "renamed")],
+                    "edits": [edit(1, 0, 4, "on disk")],
                 },
             ]
         });
 
         let parsed = WorkspaceEdit::from_wire(&wire).expect("usable");
 
-        assert_eq!(parsed.changes.len(), 2, "both files");
+        let read: Vec<_> = parsed
+            .changes
+            .iter()
+            .map(|change| match change {
+                Change::Edits { path, version, edits } => {
+                    let texts: Vec<_> = edits.iter().map(|edit| edit.new_text.as_str()).collect();
+                    (path.clone(), *version, texts)
+                }
+                other => panic!("expected edits, got {other:?}"),
+            })
+            .collect();
+
+        assert_eq!(
+            read,
+            vec![
+                (PathBuf::from("/w/a.rs"), Some(3), vec!["renamed"]),
+                // A null version means the file on disk, not version zero.
+                (PathBuf::from("/w/b.rs"), None, vec!["on disk"]),
+            ]
+        );
     }
 
     #[test]
@@ -349,11 +368,10 @@ mod tests {
     }
 
     #[test]
-    fn a_snippet_edit_is_skipped_rather_than_pasted_literally() {
-        let mut snippet = edit(0, 0, 1, "fn $1() {}");
-        snippet["insertTextFormat"] = json!(2);
-        snippet["newText"] = Value::Null;
-        let wire = json!({ "changes": { "file:///w/a.rs": [snippet, edit(1, 0, 1, "fine")] } });
+    fn an_edit_this_client_cannot_read_is_skipped_rather_than_failing_the_whole_edit() {
+        let mut unreadable = edit(0, 0, 1, "fn a() {}");
+        unreadable["newText"] = Value::Null;
+        let wire = json!({ "changes": { "file:///w/a.rs": [unreadable, edit(1, 0, 1, "fine")] } });
 
         let parsed = WorkspaceEdit::from_wire(&wire).expect("usable");
 

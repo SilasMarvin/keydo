@@ -175,8 +175,14 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+    use std::pin::Pin;
+    use std::task::Context;
+    use std::task::Poll;
+
     use serde_json::json;
     use tokio::io::AsyncWriteExt;
+    use tokio::io::ReadBuf;
 
     use super::*;
     use crate::wire::jsonrpc::RequestId;
@@ -187,6 +193,32 @@ mod tests {
 
     async fn decode(bytes: &[u8]) -> Result<Option<Message>, TransportError> {
         let mut reader = BufReader::new(bytes);
+        read_message(&mut reader).await
+    }
+
+    /// Hands back one chunk per read, the way a pipe delivers a message in pieces.
+    struct Chunks(VecDeque<Vec<u8>>);
+
+    impl AsyncRead for Chunks {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            if let Some(chunk) = self.0.pop_front() {
+                let taken = chunk.len().min(buf.remaining());
+                buf.put_slice(&chunk[..taken]);
+                if taken < chunk.len() {
+                    self.0.push_front(chunk[taken..].to_vec());
+                }
+            }
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    async fn decode_chunks(chunks: &[&[u8]]) -> Result<Option<Message>, TransportError> {
+        let chunks = chunks.iter().map(|chunk| chunk.to_vec()).collect();
+        let mut reader = BufReader::new(Chunks(chunks));
         read_message(&mut reader).await
     }
 
@@ -238,8 +270,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stray_blank_lines_before_the_headers_are_skipped() {
-        let mut bytes = b"\r\n\r\n".to_vec();
+    async fn a_stray_non_blank_line_before_the_headers_does_not_end_the_session() {
+        let mut bytes = b"Debugger listening on ws://127.0.0.1:9229/abc\r\n\r\n".to_vec();
         bytes.extend(framed(r#"{"jsonrpc":"2.0","method":"late","params":{}}"#));
 
         let Ok(Some(Message::Notification { method, .. })) = decode(&bytes).await else {
@@ -249,14 +281,56 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_stray_non_blank_line_before_the_headers_does_not_end_the_session() {
-        let mut bytes = b"Debugger listening on ws://127.0.0.1:9229/abc\r\n\r\n".to_vec();
-        bytes.extend(framed(r#"{"jsonrpc":"2.0","method":"late","params":{}}"#));
+    async fn a_body_arriving_after_its_header_is_still_read() {
+        let body = r#"{"jsonrpc":"2.0","method":"piecemeal","params":{}}"#;
+        let header = format!("Content-Length: {}\r\n\r\n", body.len());
+        let (first, second) = body.as_bytes().split_at(10);
 
-        let Ok(Some(Message::Notification { method, .. })) = decode(&bytes).await else {
-            panic!("expected the message after the noise");
-        };
-        assert_eq!(method, "late");
+        let message = decode_chunks(&[header.as_bytes(), first, second])
+            .await
+            .expect("read")
+            .expect("a message");
+
+        assert_eq!(message, Message::notification("piecemeal", json!({})));
+    }
+
+    #[tokio::test]
+    async fn a_header_line_split_between_two_reads_is_rejoined() {
+        let body = r#"{"jsonrpc":"2.0","method":"halved","params":{}}"#;
+        let header = format!("Content-Length: {}\r\n\r\n", body.len());
+        let (first, second) = header.as_bytes().split_at("Content-L".len());
+
+        let message = decode_chunks(&[first, second, body.as_bytes()])
+            .await
+            .expect("read")
+            .expect("a message");
+
+        assert_eq!(message, Message::notification("halved", json!({})));
+    }
+
+    #[tokio::test]
+    async fn a_header_line_past_the_limit_is_refused_rather_than_buffered() {
+        let mut bytes = vec![b'X'; MAX_HEADER_LINE + 1];
+        bytes.extend(b"\r\n\r\n");
+
+        assert!(matches!(decode(&bytes).await, Err(TransportError::HeaderTooLong)));
+    }
+
+    #[tokio::test]
+    async fn a_written_message_is_framed_with_carriage_returns() {
+        let mut written = Vec::new();
+
+        write_message(&mut written, &Message::notification("exit", json!(null)))
+            .await
+            .expect("write");
+
+        assert_eq!(
+            String::from_utf8(written).expect("the frame is text"),
+            concat!(
+                "Content-Length: 47\r\n\r\n",
+                r#"{"jsonrpc":"2.0","method":"exit","params":null}"#
+            )
+        );
     }
 
     #[tokio::test]

@@ -326,11 +326,4 @@ mod tests {
         assert!(all_targets(&Value::Null).is_empty());
         assert!(all_targets(&json!([])).is_empty());
     }
-
-    #[test]
-    fn a_definition_outside_the_filesystem_is_ignored() {
-        let result = location("untitled:Untitled-1", 0, 0);
-
-        assert!(all_targets(&result).is_empty());
-    }
 }

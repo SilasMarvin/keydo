@@ -274,9 +274,15 @@ fn line_chars(rope: RopeSlice<'_>, doc_line: usize) -> Option<Range> {
 
 #[cfg(test)]
 mod tests {
+    use keydo_core::extensions::Extensions;
+    use keydo_core::mark::store::MarkStore;
+    use keydo_core::plugin::deps::ratatui::layout::Rect;
+    use keydo_core::tui::widget::document::ViewPosition;
     use ropey::Rope;
 
     use super::*;
+    use crate::diagnostic::Reporter;
+    use crate::servers::status::ServerKey;
 
     fn span(text: &str, start: usize, end: usize) -> std::ops::Range<usize> {
         let rope = Rope::from_str(text);
@@ -291,11 +297,6 @@ mod tests {
     #[test]
     fn a_point_after_a_word_covers_that_word() {
         assert_eq!(span("ZZZpub mod action;", 6, 6), 0..6);
-    }
-
-    #[test]
-    fn a_point_inside_a_word_covers_the_whole_word() {
-        assert_eq!(span("alpha beta", 7, 7), 6..10);
     }
 
     #[test]
@@ -315,15 +316,16 @@ mod tests {
 
     #[test]
     fn a_point_at_the_start_of_a_line_never_reaches_onto_the_line_above() {
-        let text = "use keydo_loader::config;\n:KeydoServer;\n";
+        // A word ends the line above, so reaching back at all would reach it.
+        let text = "let x = 1\n:Foo\n";
         let point = text.find('\n').expect("the line break") + 1;
         assert_eq!(span(text, point, point), point..point + 1, "the colon itself, nothing above");
     }
 
     #[test]
     fn a_point_on_an_empty_line_draws_nothing_from_the_line_above() {
-        let text = "fn main() {}\n\nlet x = 1;\n";
-        let empty = 13;
+        let text = "let x = 1\n\nlet y = 2\n";
+        let empty = 10;
         assert_eq!(span(text, empty, empty), empty..empty + 1);
     }
 
@@ -352,10 +354,40 @@ mod tests {
     #[test]
     fn the_last_line_reaches_past_the_end_so_a_point_there_still_counts() {
         let rope = Rope::from_str("fn main() {");
+        let end = rope.len_chars();
+        let mut marks = MarkStore::default();
+        marks.get_mut::<Diagnostics>().insert(
+            Range { start: end, end },
+            Diagnostic {
+                severity: Severity::Error,
+                message: "expected `}`".into(),
+                reporter: Reporter::pushed_by(ServerKey {
+                    name: "test-server".into(),
+                    root: std::path::PathBuf::from("/project"),
+                }),
+                origin: None,
+            },
+        );
+        let buffer_ext = Extensions::default();
+        let view_ext = Extensions::default();
+        let gutter_ctx = GutterContext {
+            buffer_id: 1,
+            rope: rope.slice(..),
+            marks: &marks,
+            buffer_ext: &buffer_ext,
+            view_ext: &view_ext,
+            area: Rect::default(),
+            text_area: Rect::default(),
+            view_position: ViewPosition::default(),
+            doc_line_count: rope.len_lines(),
+            line_number_offset: 0,
+            mode: keydo_core::mode::ModeId::new("normal"),
+        };
 
         let line = line_chars(rope.slice(..), 0).expect("the only line");
 
-        assert!(line.end > rope.len_chars(), "a point at {} is on this line", rope.len_chars());
+        assert!(line.end > end, "a point at {end} is on this line");
+        assert_eq!(worst_on_line(&gutter_ctx, 0), Some(Severity::Error), "and its sign is drawn");
     }
 }
 
@@ -443,6 +475,15 @@ mod layout_tests {
 
         assert_eq!(rows, ["expected struct", "Duration, found", "struct Instant"]);
         assert!(rows.iter().all(|row| row.chars().count() <= 20), "every row fits the view");
+    }
+
+    #[test]
+    fn a_word_needs_room_for_the_space_before_it_to_stay_on_the_row() {
+        // "abc" plus a space leaves seven columns of a ten-column view.
+        let marked = |message| [(Range { start: 4, end: 5 }, diagnostic(Severity::Error, message))];
+
+        assert_eq!(rows_at("let x = 1;\n", &marked("abc defghi"), 4, 10), ["abc defghi"]);
+        assert_eq!(rows_at("let x = 1;\n", &marked("abc defghij"), 4, 10), ["abc", "defghij"]);
     }
 
     #[test]

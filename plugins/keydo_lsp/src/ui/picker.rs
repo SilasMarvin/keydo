@@ -192,4 +192,12 @@ mod tests {
         assert_eq!(parked.claim(numbers[1]), None);
         assert_eq!(parked.claim(numbers[2]), Some(2), "the newest are still here");
     }
+
+    #[test]
+    fn a_path_outside_the_workspace_keeps_its_whole_name() {
+        let root = Path::new("/w");
+
+        assert_eq!(under_root(root, Path::new("/w/src/a.rs")), "src/a.rs");
+        assert_eq!(under_root(root, Path::new("/elsewhere/b.rs")), "/elsewhere/b.rs");
+    }
 }
