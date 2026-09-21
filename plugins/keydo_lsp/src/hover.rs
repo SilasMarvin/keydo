@@ -60,12 +60,12 @@ pub(crate) fn contents_of(result: &Value) -> Option<String> {
             .join("\n"),
         _ => return None,
     };
-    let text = trim(&text);
+    let text = trim(&text, MAX_LINES);
     (!text.is_empty()).then_some(text)
 }
 
-/// Cuts server-controlled prose down to something a panel can show.
-fn trim(text: &str) -> String {
+/// Cuts server-controlled prose down to something a panel can show, to at most `max_lines`.
+pub(crate) fn trim(text: &str, max_lines: usize) -> String {
     let mut kept: Vec<String> = Vec::new();
     let mut blanks = 0;
     let mut cut_short = false;
@@ -76,7 +76,7 @@ fn trim(text: &str) -> String {
             blanks += usize::from(!kept.is_empty());
             continue;
         }
-        if kept.len() + blanks >= MAX_LINES {
+        if kept.len() + blanks >= max_lines {
             cut_short = true;
             break;
         }

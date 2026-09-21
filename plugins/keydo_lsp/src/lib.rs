@@ -152,7 +152,6 @@ pub struct LspPlugin {
     /// Windows currently showing a signature. An open panel keeps asking as the arguments
     /// are typed, which moves the highlight along and closes it at the end of a call.
     showing_signature: HashSet<WindowId>,
-    /// An answer waiting for the window it belongs to to come and collect it.
     /// What each running server said it can do.
     capabilities: HashMap<ServerKey, Capabilities>,
     /// Servers already reported as unable to start, so one missing binary is said once.
@@ -439,6 +438,7 @@ impl LspPlugin {
             Box::new(move |result| {
                 dispatch.dispatch_event::<SignatureResolved>(ResolvedSignature {
                     window_id,
+                    buffer_id,
                     signature: signature::from_wire(&result),
                 });
             })
