@@ -9,7 +9,7 @@ keydo_core = { path = "../../crates/keydo_core" }
 keydo_stdx = { path = "../../crates/keydo_stdx" }
 keydo_helix_movement = { path = "../keydo_helix_movement" }
 
-ropey = "1.6.1"
+ropey = { version = "1.6.1", default-features = false, features = ["simd", "cr_lines"] }
 regex = "1.12.2"
 
 [dev-dependencies]

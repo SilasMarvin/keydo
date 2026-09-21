@@ -357,7 +357,6 @@ mod tests {
         assert_eq!(doc.len_lines(), 3);
 
         // A bare CR is what a terminal sends for a line break inside a bracketed paste.
-        #[cfg(feature = "unicode-lines")]
         {
             let paste = TextIntent::Paste(Tendril::from("a\rb\rc"));
             let mut doc = rope.clone();

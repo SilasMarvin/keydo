@@ -190,21 +190,26 @@ mod tests {
 
     #[test]
     fn splits_on_every_line_ending_ropey_recognizes() {
-        // CRLF plus the non-LF breaks ropey counts under `unicode_lines`.
+        // LF, CR and CRLF break; VT, FF, NEL, LS and PS are ordinary characters and stay
+        // inside their line.
         let rope = Rope::from_str("crlf\r\nff\u{000C}cr\rls\u{2028}lf\n");
-        assert_eq!(rope.len_lines(), 6);
+        assert_eq!(rope.len_lines(), 4);
         let lines = highlight_lines(
             rope.slice(..),
             None,
             &Loader::default(),
             &Theme::default(),
-            0..5,
+            0..3,
             Style::default(),
         );
 
         let content: Vec<String> =
             lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
-        assert_eq!(content, ["crlf", "ff", "cr", "ls", "lf"], "one line each, no stray CR");
+        assert_eq!(
+            content,
+            ["crlf", "ff\u{000C}cr", "ls\u{2028}lf"],
+            "one line per break, no stray CR"
+        );
     }
 
     #[test]

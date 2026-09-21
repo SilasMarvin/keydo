@@ -20,7 +20,7 @@ use crate::config::EditorConfig;
 use crate::extensions::Extensions;
 use crate::graphemes::Grapheme;
 use crate::graphemes::ensure_grapheme_boundary_prev;
-use crate::line_ending::LineEnding;
+use crate::line_ending;
 use crate::mark::store::MarkStore;
 use crate::position::Position;
 use crate::syntax::Language;
@@ -196,11 +196,11 @@ impl ViewLayout {
                 // at would hold back every annotation after it.
                 annotation.char_idx = ensure_grapheme_boundary_prev(doc, emitted_at);
                 // A line ending would end the row without ending the document line.
-                if annotation.text.graphemes(true).any(is_line_ending) {
+                if annotation.text.graphemes(true).any(line_ending::str_is_line_ending) {
                     annotation.text = annotation
                         .text
                         .graphemes(true)
-                        .map(|g| if is_line_ending(g) { " " } else { g })
+                        .map(|g| if line_ending::str_is_line_ending(g) { " " } else { g })
                         .collect::<String>()
                         .into();
                 }
@@ -290,10 +290,6 @@ impl ViewLayout {
             }
         }
     }
-}
-
-fn is_line_ending(grapheme: &str) -> bool {
-    LineEnding::from_str(grapheme).is_some()
 }
 
 /// Reserves each block's rows once, at the end of its anchor line's final visual row.

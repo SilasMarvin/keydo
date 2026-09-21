@@ -59,7 +59,7 @@ impl DiffBase {
 
 /// Rewrite every line break ropey recognizes to a bare `\n`.
 ///
-/// imara-diff splits on `\n` alone; a rope also splits on CR, VT, FF, NEL, LS and PS. Every
+/// imara-diff splits on `\n` alone; a rope also splits on CR and CRLF. Every
 /// line number this module emits ends up indexing a rope, so the two have to break in the
 /// same places. Swapping break for break keeps the indices aligned, though byte offsets do
 /// shift for the multi-byte ones.
@@ -73,7 +73,6 @@ pub fn normalize_lines(text: &str) -> String {
                 chars.next_if_eq(&'\u{000A}');
                 out.push('\n');
             }
-            '\u{000B}' | '\u{000C}' | '\u{0085}' | '\u{2028}' | '\u{2029}' => out.push('\n'),
             _ => out.push(ch),
         }
     }
@@ -425,15 +424,16 @@ mod tests {
         assert_eq!(normalize_lines("a\r\nb\r\n"), "a\nb\n", "CRLF is one break, not two");
         assert_eq!(
             normalize_lines("a\rb\u{000B}c\u{000C}d\u{0085}e\u{2028}f\u{2029}g"),
-            "a\nb\nc\nd\ne\nf\ng"
+            "a\nb\u{000B}c\u{000C}d\u{0085}e\u{2028}f\u{2029}g",
+            "only CR and CRLF are breaks the rope agrees with"
         );
         assert_eq!(normalize_lines("plain\ntext\n"), "plain\ntext\n");
     }
 
     #[test]
     fn hunk_lines_index_the_buffers_rope_lines() {
-        // A form feed is a break to ropey but not to imara-diff. After normalizing, the
-        // hunk's `new_lines` still indexes the unmodified buffer's rope lines.
+        // A form feed is a break to neither ropey nor imara-diff, so the whole `a\u{000C}B`
+        // is one line to both and the hunk's `new_lines` indexes the buffer's rope lines.
         let old = "a\u{000C}b\nc\n";
         let new = "a\u{000C}B\nc\n";
         let hunks = compute_hunks(Some(old), new);
@@ -442,8 +442,12 @@ mod tests {
 
         let rope = ropey::Rope::from_str(new);
         let changed = hunks[0].new_lines.clone();
-        assert_eq!(changed, 1..2);
-        assert_eq!(rope.line(changed.start).to_string(), "B\n", "hunk points at the changed line");
+        assert_eq!(changed, 0..1);
+        assert_eq!(
+            rope.line(changed.start).to_string(),
+            "a\u{000C}B\n",
+            "hunk points at the changed line"
+        );
     }
 
     #[test]

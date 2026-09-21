@@ -354,3 +354,73 @@ async fn to_writer<W: tokio::io::AsyncWriteExt + Unpin + ?Sized>(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod line_break_roundtrip_tests {
+    use std::io::Write as _;
+
+    use super::*;
+    use crate::buffer::core::Buffer;
+
+    /// Every Unicode line break, plus CR and CRLF, with content around them.
+    const EXOTIC: &[u8] =
+        b"lf\nvt\x0Bff\x0Ccr\rcrlf\r\nnel\xC2\x85ls\xE2\x80\xA8ps\xE2\x80\xA9end\n";
+
+    fn load(bytes: &[u8]) -> (Buffer, std::path::PathBuf, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("exotic.txt");
+        let mut f = std::fs::File::create(&path).expect("create");
+        f.write_all(bytes).expect("write");
+        f.sync_all().expect("sync");
+        let buffer =
+            Buffer::builder().from_file(path.clone()).build().expect("load buffer from file");
+        (buffer, path, dir)
+    }
+
+    #[test]
+    fn loading_preserves_bytes_exactly() {
+        let (buffer, _path, _dir) = load(EXOTIC);
+        assert_eq!(
+            buffer.rope.to_string().as_bytes(),
+            EXOTIC,
+            "rope contents must equal the file byte-for-byte"
+        );
+    }
+
+    #[test]
+    fn save_round_trips_every_line_break_byte_for_byte() {
+        let rt =
+            tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let (buffer, path, _dir) = load(EXOTIC);
+        let encoding = buffer.encoding;
+        let has_bom = buffer.has_bom;
+        let rope = buffer.rope.clone();
+
+        rt.block_on(async {
+            save_buffer_impl(path.clone(), rope, None, encoding, has_bom, false)
+                .await
+                .expect("save");
+        });
+
+        let after = std::fs::read(&path).expect("read back");
+        assert_eq!(
+            after,
+            EXOTIC,
+            "saved bytes must be identical to the loaded bytes\n  before: {:?}\n  after:  {:?}",
+            String::from_utf8_lossy(EXOTIC),
+            String::from_utf8_lossy(&after)
+        );
+    }
+
+    /// What the rest of the editor believes about this text, recorded so the ropey feature
+    /// change shows up here as a diff rather than as a surprise somewhere else.
+    #[test]
+    fn records_what_the_rope_thinks_the_lines_are() {
+        let (buffer, _path, _dir) = load(EXOTIC);
+        let lines: Vec<String> = buffer.rope.lines().map(|l| l.to_string()).collect();
+        eprintln!("len_lines = {}", buffer.rope.len_lines());
+        eprintln!("lines = {lines:?}");
+        eprintln!("detected line_ending = {:?}", buffer.line_ending);
+        // Recorded for the report; both feature states are printed, neither is asserted here.
+    }
+}

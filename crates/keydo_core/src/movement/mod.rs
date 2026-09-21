@@ -101,11 +101,6 @@ pub fn move_prev_long_word_end(slice: RopeSlice, range: Range, count: usize) -> 
     word_move(slice, range, count, WordMotionTarget::PrevLongWordEnd)
 }
 
-/// Whether the line is blank (contains only line-ending characters).
-fn rope_is_line_ending(line: RopeSlice) -> bool {
-    line.chars().all(char_is_line_ending)
-}
-
 /// Move to the start of the previous paragraph (ported from helix-core).
 /// Paragraphs are separated by blank lines.
 pub fn move_prev_paragraph(
@@ -116,8 +111,8 @@ pub fn move_prev_paragraph(
 ) -> Range {
     let mut line = range.cursor_line(slice);
     let first_char = slice.line_to_char(line) == range.cursor(slice);
-    let prev_line_empty = rope_is_line_ending(slice.line(line.saturating_sub(1)));
-    let curr_line_empty = rope_is_line_ending(slice.line(line));
+    let prev_line_empty = line_ending::rope_is_line_ending(slice.line(line.saturating_sub(1)));
+    let curr_line_empty = line_ending::rope_is_line_ending(slice.line(line));
     let prev_empty_to_line = prev_line_empty && !curr_line_empty;
 
     // Skip the character before the paragraph boundary.
@@ -126,7 +121,7 @@ pub fn move_prev_paragraph(
     }
     let mut lines = slice.lines_at(line);
     lines.reverse();
-    let mut lines = lines.map(rope_is_line_ending).peekable();
+    let mut lines = lines.map(line_ending::rope_is_line_ending).peekable();
     let mut last_line = line;
     for _ in 0..count {
         while lines.next_if(|&e| e).is_some() {
@@ -162,16 +157,17 @@ pub fn move_next_paragraph(
     let mut line = range.cursor_line(slice);
     let last_char =
         prev_grapheme_boundary(slice, slice.line_to_char(line + 1)) == range.cursor(slice);
-    let curr_line_empty = rope_is_line_ending(slice.line(line));
-    let next_line_empty =
-        rope_is_line_ending(slice.line(slice.len_lines().saturating_sub(1).min(line + 1)));
+    let curr_line_empty = line_ending::rope_is_line_ending(slice.line(line));
+    let next_line_empty = line_ending::rope_is_line_ending(
+        slice.line(slice.len_lines().saturating_sub(1).min(line + 1)),
+    );
     let curr_empty_to_line = curr_line_empty && !next_line_empty;
 
     // Skip the character after the paragraph boundary.
     if curr_empty_to_line && last_char {
         line += 1;
     }
-    let mut lines = slice.lines_at(line).map(rope_is_line_ending).peekable();
+    let mut lines = slice.lines_at(line).map(line_ending::rope_is_line_ending).peekable();
     let mut last_line = line;
     for _ in 0..count {
         while lines.next_if(|&e| !e).is_some() {

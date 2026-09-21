@@ -16,7 +16,7 @@ keydo_status_line = { path = "../keydo_status_line" }
 gix = { version = "0.71", default-features = false, features = ["blob-diff", "revision", "status", "blame"] }
 clap = { version = "4.5.53", features = ["derive"] }
 parking_lot = "0.12"
-ropey = "1.6.1"
+ropey = { version = "1.6.1", default-features = false, features = ["simd", "cr_lines"] }
 serde = { version = "1.0.228", features = ["derive"] }
 tracing = "0.1"
 

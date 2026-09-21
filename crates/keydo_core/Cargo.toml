@@ -52,6 +52,3 @@ libc.workspace = true
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }
 
-[features]
-default = ["unicode-lines"]
-unicode-lines = []
