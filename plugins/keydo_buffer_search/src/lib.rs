@@ -41,7 +41,6 @@ use keydo_core::selection::Selection;
 use keydo_core::selection::keep_or_remove_matches;
 use keydo_core::selection::select_on_matches;
 use keydo_core::selection::split_on_matches;
-use keydo_core::term::InputResult;
 use keydo_core::term::TerminalInput;
 use keydo_core::tui::widget::CurrentWidgetContext;
 use keydo_core::tui::widget::DockPosition;
@@ -343,12 +342,10 @@ impl Focusable for SearchPrompt {
         &mut self,
         input: &TerminalInput,
         ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) -> InputResult {
-        let res = self.input.handle_input(input, ctx);
-        if res == InputResult::Handled {
+    ) {
+        if self.input.edit(input, ctx) {
             self.run(ctx);
         }
-        res
     }
 }
 

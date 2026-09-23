@@ -24,10 +24,3 @@ pub enum TerminalInput {
     Mouse(crossterm::event::MouseEvent),
     Paste(String),
 }
-
-// Currently this is a yes / no but in the future we may extend it
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InputResult {
-    Handled,
-    NotHandled,
-}

@@ -10,7 +10,6 @@ use unicode_width::UnicodeWidthStr;
 use crate::context::ExecutionContext;
 use crate::input::TextInputMapper;
 use crate::input::TextState;
-use crate::term::InputResult;
 use crate::term::TerminalInput;
 use crate::tui::widget::CurrentWidgetContext;
 use crate::tui::widget::Focusable;
@@ -48,6 +47,13 @@ impl Default for InputLine {
 impl InputLine {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Applies `input` to the line; true if the text or cursor changed.
+    pub fn edit(&mut self, input: &TerminalInput, ctx: &mut dyn ExecutionContext) -> bool {
+        self.mapper
+            .map(input)
+            .is_some_and(|intent| self.text.apply_intent(&intent, (&ctx.config().editor).into()))
     }
 
     pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
@@ -206,17 +212,8 @@ impl Focusable for InputLine {
         self.cursor_position(inner)
     }
 
-    fn handle_input(
-        &mut self,
-        input: &TerminalInput,
-        ctx: &mut dyn ExecutionContext,
-    ) -> InputResult {
-        if let Some(intent) = self.mapper.map(input)
-            && self.text.apply_intent(&intent, (&ctx.config().editor).into())
-        {
-            return InputResult::Handled;
-        }
-        InputResult::NotHandled
+    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut dyn ExecutionContext) {
+        self.edit(input, ctx);
     }
 }
 

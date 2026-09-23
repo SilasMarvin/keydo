@@ -450,7 +450,7 @@ impl Window {
 
         let dispatched =
             factory.with_focus_widget(self, target.widget_id(), workspace, |widget, ctx| {
-                let _ = widget.handle_input(&input, ctx);
+                widget.handle_input(&input, ctx);
             });
         match dispatched {
             Some(((), ops)) => all_ops.extend(ops),
@@ -1261,7 +1261,6 @@ mod tests {
     use crate::context::WindowLookup;
     use crate::dispatch::DispatchBus;
     use crate::mode::register_mode;
-    use crate::term::InputResult;
     use crate::term::TerminalEvent;
     use crate::test::runtime::NoopDispatchSink;
     use crate::tui::widget::CurrentWidgetContext;
@@ -1779,15 +1778,10 @@ mod tests {
     }
 
     impl Focusable for QueueingWidget {
-        fn handle_input(
-            &mut self,
-            _input: &TerminalInput,
-            ctx: &mut dyn ExecutionContext,
-        ) -> InputResult {
+        fn handle_input(&mut self, _input: &TerminalInput, ctx: &mut dyn ExecutionContext) {
             if let Some(mut window) = ctx.current_window() {
                 window.add_docked_render_only(Counter::default(), DockPosition::Bottom, 1, 50);
             }
-            InputResult::Handled
         }
     }
 

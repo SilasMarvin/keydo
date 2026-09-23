@@ -16,7 +16,6 @@ use crate::keymap::KeymapRegistry;
 use crate::mode::ModeId;
 use crate::mode::ModeStack;
 use crate::runtime::GlobalRuntime;
-use crate::term::InputResult;
 use crate::term::TerminalInput;
 use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
 use crate::tui::widget::document::gutter::GlobalGutterRegistry;
@@ -548,11 +547,7 @@ pub trait Focusable: Renderable {
         None
     }
 
-    fn handle_input(
-        &mut self,
-        _input: &TerminalInput,
-        _ctx: &mut dyn ExecutionContext,
-    ) -> InputResult {
-        InputResult::NotHandled
-    }
+    /// Receives input no binding took: keys and pastes while focused, mouse events over this
+    /// widget.
+    fn handle_input(&mut self, _input: &TerminalInput, _ctx: &mut dyn ExecutionContext) {}
 }

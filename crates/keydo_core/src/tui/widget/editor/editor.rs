@@ -12,7 +12,6 @@ use crate::history::RevisionId;
 use crate::mode::ModeId;
 use crate::runtime::GlobalRuntime;
 use crate::selection::Selection;
-use crate::term::InputResult;
 use crate::term::TerminalInput;
 use crate::transaction::Transaction;
 use crate::tui::widget::CurrentWidgetContext;
@@ -350,14 +349,10 @@ impl Focusable for Editor {
         Some(Cursor::new(position).style(style))
     }
 
-    fn handle_input(
-        &mut self,
-        input: &TerminalInput,
-        ctx: &mut dyn ExecutionContext,
-    ) -> InputResult {
+    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut dyn ExecutionContext) {
         // An editor is only ever driven by input inside a window.
         let Some(mode) = ctx.current_window().map(|window| window.focused_widget().mode) else {
-            return InputResult::NotHandled;
+            return;
         };
         let outcome = {
             let buffer_guard = self.document.buffer.read();
@@ -371,7 +366,7 @@ impl Focusable for Editor {
             let input_ctx = EditorInputContext::new(ctx.config().as_ref(), mode);
             self.movement.handle_input(input, view, &input_ctx)
         };
-        let Some(outcome) = outcome else { return InputResult::Handled };
+        let Some(outcome) = outcome else { return };
 
         match outcome {
             MovementOutcome::Edit(edit) => {
@@ -381,8 +376,6 @@ impl Focusable for Editor {
                 self.set_selection(selection);
             }
         }
-
-        InputResult::Handled
     }
 }
 

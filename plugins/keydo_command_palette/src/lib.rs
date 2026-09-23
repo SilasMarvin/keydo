@@ -46,7 +46,6 @@ use keydo_core::plugin::deps::tracing;
 use keydo_core::register_action;
 use keydo_core::register_mode;
 use keydo_core::register_widget_action_in;
-use keydo_core::term::InputResult;
 use keydo_core::term::TerminalInput;
 use keydo_core::tui::widget::CurrentWidgetContext;
 use keydo_core::tui::widget::Focusable;
@@ -686,13 +685,11 @@ impl Focusable for CommandPaletteWidget {
         &mut self,
         input: &TerminalInput,
         ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) -> InputResult {
-        let res = self.input.handle_input(input, ctx);
-        if res == InputResult::Handled {
+    ) {
+        if self.input.edit(input, ctx) {
             self.update_matches(ctx.action_registry());
             self.selected = 0;
         }
-        res
     }
 }
 

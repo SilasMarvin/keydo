@@ -23,7 +23,6 @@ use keydo_core::plugin::deps::ratatui::widgets::ListItem;
 use keydo_core::plugin::deps::ratatui::widgets::ListState;
 use keydo_core::plugin::deps::ratatui::widgets::StatefulWidget;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
-use keydo_core::term::InputResult;
 use keydo_core::term::TerminalInput;
 use keydo_core::tui::widget::CurrentWidgetContext;
 use keydo_core::tui::widget::Focusable;
@@ -571,8 +570,8 @@ impl<T: PickerItem, M: PickerMatcher<T>> Focusable for PickerWidget<M, T> {
         &mut self,
         input: &TerminalInput,
         ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) -> InputResult {
-        if let InputResult::Handled = self.input.handle_input(input, ctx) {
+    ) {
+        if self.input.edit(input, ctx) {
             self.update_query();
             self.selected_index = 0;
 
@@ -602,9 +601,6 @@ impl<T: PickerItem, M: PickerMatcher<T>> Focusable for PickerWidget<M, T> {
                     });
                 }
             }
-
-            return InputResult::Handled;
         }
-        InputResult::NotHandled
     }
 }

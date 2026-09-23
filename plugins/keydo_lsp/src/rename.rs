@@ -26,7 +26,6 @@ use keydo_core::plugin::deps::ratatui::widgets::BorderType;
 use keydo_core::plugin::deps::ratatui::widgets::Borders;
 use keydo_core::register_mode;
 use keydo_core::register_widget_action_in;
-use keydo_core::term::InputResult;
 use keydo_core::term::TerminalInput;
 use keydo_core::tui::widget::CurrentWidgetContext;
 use keydo_core::tui::widget::Floatable;
@@ -150,12 +149,8 @@ impl Focusable for RenamePrompt {
         self.input.cursor(area, ctx)
     }
 
-    fn handle_input(
-        &mut self,
-        input: &TerminalInput,
-        ctx: &mut dyn ExecutionContext,
-    ) -> InputResult {
-        self.input.handle_input(input, ctx)
+    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut dyn ExecutionContext) {
+        self.input.edit(input, ctx);
     }
 }
 
