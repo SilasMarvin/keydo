@@ -18,6 +18,7 @@ use crate::tui::widget::Focusable;
 use crate::tui::widget::RenderOnlyEntry;
 use crate::tui::widget::Renderable;
 use crate::tui::widget::WidgetId;
+use crate::window::ActiveHandle;
 use crate::window::ActiveWidget;
 use crate::window::FocusHandle;
 use crate::window::FocusId;
@@ -105,7 +106,7 @@ impl<'a> WindowView<'a> {
 
     /// The main widget as `&W`, or `None` if the main widget isn't a `W` (a
     /// splash screen, say) or is the one in flight. This is the window's primary
-    /// surface — distinct from [`Self::focused_widget`], which follows overlays.
+    /// surface — distinct from [`Self::focused_widget`].
     ///
     /// Unlike [`Self::read_focus`], a type mismatch here is an ordinary answer
     /// rather than a bug, so it is not logged.
@@ -132,14 +133,12 @@ impl<'a> WindowView<'a> {
         (self.window.width, self.window.height)
     }
 
-    /// The window's focused widget — follows overlays (a floating picker, say).
-    /// Correct even when the focused widget is the one currently detached; see
-    /// [`Window::focused_widget`].
+    /// The window's focused widget, never an overlay. Correct even while it is detached.
     pub fn focused_widget(&self) -> ActiveWidget {
         self.window.focused_widget()
     }
 
-    /// The window's main widget, which does *not* follow overlays. Use this when
+    /// The window's main widget, which does *not* follow focus. Use this when
     /// describing the window itself (a status line) rather than what currently
     /// has keyboard focus. Pair with [`ActiveWidget::typed`] for a handle, or use
     /// [`Self::main_ref`] to go straight to the widget.
@@ -246,6 +245,31 @@ impl<'a> WindowContext<'a> {
         let mode = ModeId::new(M::ID);
         let entry = FloatingFocusEntry::new(Box::new(widget), mode);
         self.queue(WindowOp::AddFloatingFocus { focus_id, widget: entry, z_index });
+        FocusHandle::new(focus_id)
+    }
+
+    /// Mounts a floating widget whose `M` bindings lie over `anchor`'s until `anchor` loses focus
+    /// or leaves its mode, which closes it.
+    pub fn add_floating_overlay<M: crate::mode::Mode, A: Focusable>(
+        &mut self,
+        anchor: ActiveHandle<A>,
+        widget: M::Widget,
+        z_index: u8,
+    ) -> FocusHandle<M::Widget>
+    where
+        M::Widget: Focusable + Floatable,
+    {
+        let widget_id = rand::random();
+        let focus_id = FocusId::new(widget_id);
+        let mode = ModeId::new(M::ID);
+        let entry = FloatingFocusEntry::new(Box::new(widget), mode);
+        self.queue(WindowOp::AddFloatingOverlay {
+            focus_id,
+            anchor: anchor.handle.id(),
+            anchor_mode: anchor.mode,
+            widget: entry,
+            z_index,
+        });
         FocusHandle::new(focus_id)
     }
 

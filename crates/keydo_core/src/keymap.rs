@@ -15,10 +15,12 @@ use crate::action::ActionId;
 use crate::action::ActionInvocation;
 use crate::action::PluginTarget;
 use crate::action::WidgetActionIn;
+use crate::action::WidgetDispatch;
 use crate::context::ExecutionContextInner;
 use crate::mode::Mode;
 use crate::mode::ModeId;
 use crate::tui::widget::Renderable;
+use crate::window::FocusId;
 
 type DynamicActionHandler = Arc<
     dyn for<'a> Fn(&mut ExecutionContextInner<'a>) -> Arc<dyn std::any::Any + Send + Sync>
@@ -710,8 +712,8 @@ where
             invocation: BindingInvocation::Action(ActionInvocation {
                 action: ActionId::new(A::ID),
                 params,
-                dispatch: Some(crate::action::WidgetDispatch::Focused), /* keybindings always
-                                                                         * target focus */
+                dispatch: Some(WidgetDispatch::Focused), /* keybindings always
+                                                          * target focus */
             }),
         });
     }
@@ -742,8 +744,8 @@ where
             invocation: BindingInvocation::Action(ActionInvocation {
                 action: ActionId::new(A::ID),
                 params,
-                dispatch: Some(crate::action::WidgetDispatch::Focused), /* keybindings always
-                                                                         * target focus */
+                dispatch: Some(WidgetDispatch::Focused), /* keybindings always
+                                                          * target focus */
             }),
         });
     }
@@ -779,6 +781,37 @@ impl KeymapTrie {
             node = node.children.entry(chord.clone()).or_default();
         }
         node.invocation = Some(invocation);
+    }
+
+    /// Lays `top` over this trie: its bindings win, and its leaves cut off longer sequences
+    /// through them.
+    pub fn merge_over(&mut self, top: KeymapTrie) {
+        fn merge(base: &mut TrieNode, top: TrieNode) {
+            if let Some(invocation) = top.invocation {
+                base.invocation = Some(invocation);
+                if top.children.is_empty() {
+                    base.children.clear();
+                }
+            }
+            for (chord, child) in top.children {
+                merge(base.children.entry(chord).or_default(), child);
+            }
+        }
+        merge(&mut self.root, top.root);
+    }
+
+    /// Retargets every focused-widget action bound here at `widget`. Inline bindings are
+    /// left alone.
+    pub fn pin_to(&mut self, widget: FocusId) {
+        let mut stack = vec![&mut self.root];
+        while let Some(node) = stack.pop() {
+            if let Some(BindingInvocation::Action(invocation)) = &mut node.invocation
+                && matches!(invocation.dispatch, Some(WidgetDispatch::Focused))
+            {
+                invocation.dispatch = Some(WidgetDispatch::Widget(widget));
+            }
+            stack.extend(node.children.values_mut());
+        }
     }
 
     pub fn flatten(&self) -> Vec<(Vec<KeyChord>, BindingInvocation)> {
@@ -819,6 +852,82 @@ impl KeymapTrie {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn chords(keys: &str) -> Vec<KeyChord> {
+        keys.chars()
+            .map(|c| KeyChord { code: KeyCode::Char(c), modifiers: KeyModifiers::empty() })
+            .collect()
+    }
+
+    fn action(id: &'static str) -> BindingInvocation {
+        BindingInvocation::Action(ActionInvocation {
+            action: ActionId::new(id),
+            params: ParamsSource::Unit,
+            dispatch: Some(WidgetDispatch::Focused),
+        })
+    }
+
+    fn trie_of(bindings: &[(&str, &'static str)]) -> KeymapTrie {
+        let mut trie = KeymapTrie::default();
+        for (keys, id) in bindings {
+            trie.insert(&chords(keys), action(id));
+        }
+        trie
+    }
+
+    /// The action `keys` fires in `trie`, and whether it waits to see if a longer one follows.
+    fn fires(trie: &KeymapTrie, keys: &str) -> Option<(&'static str, bool)> {
+        let (invocation, waits) = match trie.r#match(&chords(keys)) {
+            KeymapMatch::Exact { invocation } => (invocation, false),
+            KeymapMatch::ExactAndPrefix { invocation } => (invocation, true),
+            _ => return None,
+        };
+        let BindingInvocation::Action(invocation) = invocation else { return None };
+        Some((invocation.action.as_str(), waits))
+    }
+
+    #[test]
+    fn a_binding_laid_over_takes_the_keys() {
+        let mut trie = trie_of(&[("j", "below.j"), ("x", "below.x")]);
+        trie.merge_over(trie_of(&[("j", "top.j")]));
+
+        assert_eq!(fires(&trie, "j"), Some(("top.j", false)));
+        assert_eq!(fires(&trie, "x"), Some(("below.x", false)), "the rest are untouched");
+    }
+
+    #[test]
+    fn a_binding_laid_over_cuts_off_longer_sequences_through_it() {
+        let mut trie = trie_of(&[("gg", "below.gg"), ("ge", "below.ge")]);
+        trie.merge_over(trie_of(&[("g", "top.g")]));
+
+        assert_eq!(fires(&trie, "g"), Some(("top.g", false)), "g fires without waiting");
+        assert!(fires(&trie, "gg").is_none());
+    }
+
+    #[test]
+    fn a_sequence_laid_over_a_binding_makes_it_wait() {
+        let mut trie = trie_of(&[("g", "below.g")]);
+        trie.merge_over(trie_of(&[("gg", "top.gg")]));
+
+        assert_eq!(fires(&trie, "g"), Some(("below.g", true)));
+        assert_eq!(fires(&trie, "gg"), Some(("top.gg", false)));
+    }
+
+    #[test]
+    fn pinning_aims_every_widget_action_at_one_widget() {
+        let mut trie = trie_of(&[("j", "a"), ("gg", "b")]);
+        trie.pin_to(FocusId::new(42));
+
+        for (_, invocation) in trie.flatten() {
+            let BindingInvocation::Action(invocation) = invocation else { panic!("an action") };
+            assert!(
+                matches!(invocation.dispatch, Some(WidgetDispatch::Widget(id)) if id == FocusId::new(42)),
+                "{:?} still targets {:?}",
+                invocation.action,
+                invocation.dispatch
+            );
+        }
+    }
 
     #[test]
     fn parse_key_chord_with_modifiers() {

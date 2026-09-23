@@ -39,6 +39,7 @@ use crate::event::KeydoEvent;
 use crate::extensions::Extensible;
 use crate::extensions::Extensions;
 use crate::keymap::KeyChord;
+use crate::keymap::KeymapRegistry;
 use crate::keymap::KeymapTrie;
 use crate::mode::ModeId;
 use crate::mode::mode_registry;
@@ -50,6 +51,7 @@ use crate::tui::widget::DockPosition;
 use crate::tui::widget::DockedEntry;
 use crate::tui::widget::DockedWidget;
 use crate::tui::widget::FloatingEntry;
+use crate::tui::widget::FloatingFocusEntry;
 use crate::tui::widget::FloatingWidget;
 use crate::tui::widget::FocusEntry;
 use crate::tui::widget::FocusEntryMut;
@@ -133,6 +135,13 @@ pub enum WindowError {
         mode: ModeId,
         expected_widget: TypeId,
         actual_widget: TypeId,
+    },
+
+    #[snafu(display("Widget {widget_id:?} is an overlay, and overlays never take focus"))]
+    OverlayFocus {
+        #[snafu(implicit)]
+        location: Location,
+        widget_id: WidgetId,
     },
 
     #[snafu(display("Widget {widget_id:?} not found for pushing mode {mode}"))]
@@ -243,6 +252,16 @@ impl<T: Focusable> Eq for ActiveHandle<T> {}
 /// drops every listener a widget registered for the event type.
 type EventListeners = AHashMap<TypeId, Vec<(WidgetId, TypeId, Box<dyn RunnableEventListener>)>>;
 
+/// A floating widget whose bindings lie over its anchor's keymap without taking focus.
+struct Overlay {
+    id: FocusId,
+    /// The overlay lives while this widget is focused in `anchor_mode`.
+    anchor: FocusId,
+    anchor_mode: ModeId,
+    /// False while a sequence typed before the overlay mounted is still pending.
+    joined: bool,
+}
+
 pub struct Window {
     pub id: WindowId,
     pub origin: OriginContext,
@@ -271,6 +290,8 @@ pub struct Window {
     extensions: Extensions,
     /// The keys typed here that have not resolved into a binding, or that fired the running one.
     pending_keys: PendingKeys,
+    /// Mounted overlays, oldest first.
+    overlays: Vec<Overlay>,
 }
 
 impl Extensible for Window {
@@ -312,6 +333,7 @@ impl Window {
             dispatch_sink,
             extensions: Extensions::new(),
             pending_keys: PendingKeys::default(),
+            overlays: Vec::new(),
         }
     }
 
@@ -353,6 +375,7 @@ impl Window {
             dispatch_sink,
             extensions: Extensions::new(),
             pending_keys: PendingKeys::default(),
+            overlays: Vec::new(),
         }
     }
 
@@ -542,6 +565,9 @@ impl Window {
                 WindowOp::AddFloatingFocus { focus_id, widget, z_index } => {
                     self.add_floating_widget_with_id(focus_id.widget_id(), widget.into(), z_index);
                 }
+                WindowOp::AddFloatingOverlay { focus_id, anchor, anchor_mode, widget, z_index } => {
+                    self.add_overlay_with_id(focus_id, anchor, anchor_mode, widget, z_index);
+                }
                 WindowOp::SetMain { focus_id, widget } => {
                     self.set_main_widget(focus_id, widget);
                 }
@@ -549,7 +575,9 @@ impl Window {
                     self.remove_widget(widget_id);
                 }
                 WindowOp::SetFocus { focus_id } => {
-                    let _ = self.set_focus_existing(focus_id);
+                    if let Err(err) = self.set_focus_existing(focus_id) {
+                        tracing::error!("Failed to set focus: {err:#}");
+                    }
                 }
                 WindowOp::PushMode { focus_id, mode, .. } => {
                     if let Err(err) = self.push_mode_for(focus_id, mode) {
@@ -630,6 +658,7 @@ impl Window {
             }
         }
 
+        self.prune_overlays();
         if let Some(error) = error { Err(error) } else { Ok(()) }
     }
 
@@ -663,7 +692,67 @@ impl Window {
         widget_id
     }
 
+    /// Mounts `widget` as an overlay on `anchor`, unless `anchor` is no longer focused in
+    /// `anchor_mode`. Returns whether it mounted.
+    pub fn add_overlay_with_id(
+        &mut self,
+        focus_id: FocusId,
+        anchor: FocusId,
+        anchor_mode: ModeId,
+        widget: FloatingFocusEntry,
+        z_index: u8,
+    ) -> bool {
+        let focused = self.focused_widget();
+        if focused.id != anchor || focused.mode != anchor_mode {
+            tracing::debug!("overlay {focus_id:?} dropped: {anchor:?} left {anchor_mode}");
+            return false;
+        }
+        let joined = !self.pending_keys.is_mid_sequence();
+        self.overlays.push(Overlay { id: focus_id, anchor, anchor_mode, joined });
+        self.add_floating_widget_with_id(focus_id.widget_id(), widget.into(), z_index);
+        true
+    }
+
+    fn is_overlay(&self, focus_id: FocusId) -> bool {
+        self.overlays.iter().any(|overlay| overlay.id == focus_id)
+    }
+
+    /// Overlays that have joined the keymap, oldest first.
+    pub fn live_overlays(&self) -> impl Iterator<Item = ActiveWidget> + '_ {
+        self.overlays
+            .iter()
+            .filter(|overlay| overlay.joined)
+            .filter_map(|overlay| self.active_widget_optional(overlay.id))
+    }
+
+    /// The focused widget's keymap with each live overlay's pinned and laid over it.
+    pub fn keymap(&self, keymaps: &KeymapRegistry) -> KeymapTrie {
+        let focused = self.focused_widget();
+        let mut trie = keymaps.build_trie_for_mode(focused.widget_type, &focused.mode);
+        for overlay in self.live_overlays() {
+            let mut top = keymaps.build_trie_for_mode(overlay.widget_type, &overlay.mode);
+            top.pin_to(overlay.id);
+            trie.merge_over(top);
+        }
+        trie
+    }
+
+    /// Removes every overlay whose anchor is no longer focused in the mode it was mounted in.
+    fn prune_overlays(&mut self) {
+        let focused = self.focused_widget();
+        let stale: Vec<WidgetId> = self
+            .overlays
+            .iter()
+            .filter(|overlay| overlay.anchor != focused.id || overlay.anchor_mode != focused.mode)
+            .map(|overlay| overlay.id.widget_id())
+            .collect();
+        for widget_id in stale {
+            self.remove_widget(widget_id);
+        }
+    }
+
     pub fn remove_widget(&mut self, widget_id: WidgetId) -> bool {
+        self.overlays.retain(|overlay| overlay.id.widget_id() != widget_id);
         let focused_id = self.focus_current();
         let was_focused = focused_id.widget_id() == widget_id;
         let focus_id =
@@ -838,7 +927,13 @@ impl Window {
         mode: ModeId,
         counts: bool,
     ) -> Vec<KeyOutcome> {
-        self.pending_keys.on_key(chord, event, trie, mode, counts)
+        let outcomes = self.pending_keys.on_key(chord, event, trie, mode, counts);
+        if !self.pending_keys.is_mid_sequence() {
+            for overlay in &mut self.overlays {
+                overlay.joined = true;
+            }
+        }
+        outcomes
     }
 
     /// Returns what was in effect before, for the caller to put back.
@@ -861,7 +956,7 @@ impl Window {
 
     /// The identity of the focusable widget `focus_id` names, or `None` if there
     /// isn't one.
-    fn active_widget_optional(&self, focus_id: FocusId) -> Option<ActiveWidget> {
+    pub fn active_widget_optional(&self, focus_id: FocusId) -> Option<ActiveWidget> {
         if let Some(detached) = &self.detached
             && let Some(active) = detached.active
             && active.id == focus_id
@@ -979,6 +1074,7 @@ impl Window {
         if self.focus_current() == focus_id {
             return Ok(());
         }
+        ensure!(!self.is_overlay(focus_id), OverlayFocusSnafu { widget_id: focus_id.widget_id() });
 
         let prev_id = self.focus_current();
         if let Some(mut prev_entry) = self.get_focus_entry_mut(prev_id) {
@@ -1085,8 +1181,11 @@ impl Window {
             TerminalInput::Key(_) | TerminalInput::Paste(_) => Some(self.focus_current()),
             TerminalInput::Mouse(mouse) => {
                 let active = self.widget_at(mouse.column, mouse.row)?;
-                if matches!(mouse.kind, crossterm::event::MouseEventKind::Down(_)) {
+                if matches!(mouse.kind, crossterm::event::MouseEventKind::Down(_))
+                    && !self.is_overlay(active.id)
+                {
                     let _ = self.set_focus_existing(active.id);
+                    self.prune_overlays();
                 }
                 Some(active.id)
             }
@@ -1250,6 +1349,9 @@ mod tests {
     use crossterm::event::KeyCode;
     use crossterm::event::KeyEvent;
     use crossterm::event::KeyModifiers;
+    use crossterm::event::MouseButton;
+    use crossterm::event::MouseEvent;
+    use crossterm::event::MouseEventKind;
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
 
@@ -1264,6 +1366,7 @@ mod tests {
     use crate::term::TerminalEvent;
     use crate::test::runtime::NoopDispatchSink;
     use crate::tui::widget::CurrentWidgetContext;
+    use crate::tui::widget::Floatable;
     use crate::tui::widget::RenderOnlyEntry;
     use crate::tui::widget::Renderable;
     use crate::tui::widget::ViewContext;
@@ -1340,6 +1443,12 @@ mod tests {
     }
 
     impl Focusable for Widget2 {}
+
+    impl Floatable for Widget2 {
+        fn floating_area(&self, _full: Rect) -> Rect {
+            Rect::new(0, 0, 4, 1)
+        }
+    }
 
     const WIDGET2_MODE: &str = "test.widget2.mode";
 
@@ -1717,6 +1826,174 @@ mod tests {
             })
             .expect("docked widget detaches");
         assert_eq!(window.focused_widget(), expected);
+    }
+
+    /// Mounts a `Widget2` overlay over whatever `window` has focused.
+    fn mount_overlay(window: &mut Window) -> FocusId {
+        let overlay = FocusId::new(rand::random());
+        let anchor = window.focused_widget();
+        let mounted = window.add_overlay_with_id(
+            overlay,
+            anchor.id,
+            anchor.mode,
+            FloatingFocusEntry::new(Box::new(Widget2), WIDGET2_MODE.into()),
+            10,
+        );
+        assert!(mounted, "the anchor is focused in its mode");
+        overlay
+    }
+
+    fn live_overlay_ids(window: &Window) -> Vec<FocusId> {
+        window.live_overlays().map(|overlay| overlay.id).collect()
+    }
+
+    fn apply(window: &mut Window, op: WindowOp) {
+        let dispatch = DispatchBus::new(Arc::new(NoopDispatchSink));
+        window.apply_window_ops(vec![op], test_env(), &dispatch).expect("op applies");
+    }
+
+    fn click_at(column: u16, row: u16) -> TerminalInput {
+        TerminalInput::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::empty(),
+        })
+    }
+
+    fn is_mounted(window: &Window, overlay: FocusId) -> bool {
+        window.floating_widgets.contains_key(&overlay.widget_id())
+    }
+
+    #[test]
+    fn an_overlay_leaves_focus_where_it_was_and_its_keys_are_live_over_it() {
+        let mut window = make_window();
+        let main = window.focused_widget();
+
+        let overlay = mount_overlay(&mut window);
+
+        assert_eq!(window.focused_widget(), main, "focus stays on the widget underneath");
+        let live: Vec<ActiveWidget> = window.live_overlays().collect();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].id, overlay);
+        assert_eq!(live[0].mode, ModeId::new(WIDGET2_MODE), "in the overlay's own mode");
+    }
+
+    #[test]
+    fn an_overlay_closes_when_its_anchor_leaves_its_mode() {
+        let mut window = make_window();
+        let overlay = mount_overlay(&mut window);
+
+        let focus_id = window.main_focus_id();
+        apply(&mut window, WindowOp::PushMode { focus_id, mode: OTHER_WIDGET_ALT_MODE_ID.into() });
+
+        assert!(!is_mounted(&window, overlay));
+        assert!(!window.is_overlay(overlay));
+    }
+
+    #[test]
+    fn an_overlay_closes_when_another_widget_takes_focus() {
+        let mut window = make_window();
+        let docked: WidgetId = 4545;
+        dock_other_widget(&mut window, docked);
+        let overlay = mount_overlay(&mut window);
+
+        apply(&mut window, WindowOp::SetFocus { focus_id: FocusId::new(docked) });
+
+        assert!(!is_mounted(&window, overlay), "a picker over the editor closes its list");
+    }
+
+    #[test]
+    fn an_overlay_for_an_anchor_that_has_moved_on_is_not_mounted() {
+        let mut window = make_window();
+        let anchor = window.focused_widget();
+        let handle = FocusHandle::<OtherWidget>::new(anchor.id);
+        window.push_mode(handle, ModeId::new(OTHER_WIDGET_ALT_MODE_ID)).unwrap();
+
+        let overlay = FocusId::new(rand::random());
+        let mounted = window.add_overlay_with_id(
+            overlay,
+            anchor.id,
+            anchor.mode,
+            FloatingFocusEntry::new(Box::new(Widget2), WIDGET2_MODE.into()),
+            10,
+        );
+
+        assert!(!mounted);
+        assert!(!is_mounted(&window, overlay));
+        assert!(!window.is_overlay(overlay));
+    }
+
+    #[test]
+    fn an_overlay_cannot_take_focus() {
+        let mut window = make_window();
+        let main = window.focused_widget();
+        let overlay = mount_overlay(&mut window);
+
+        let focused = window.set_focus_existing(overlay);
+
+        assert!(matches!(focused, Err(WindowError::OverlayFocus { .. })), "got {focused:?}");
+        assert_eq!(window.focused_widget(), main);
+    }
+
+    #[test]
+    fn a_click_on_an_overlay_reaches_it_without_focusing_it() {
+        let mut window = make_window();
+        let main = window.focused_widget();
+        let overlay = mount_overlay(&mut window);
+        window.widget_rects.insert(overlay.widget_id(), Rect::new(0, 0, 4, 1));
+
+        assert_eq!(window.input_target(&click_at(1, 0)), Some(overlay));
+        assert_eq!(window.focused_widget(), main);
+    }
+
+    #[test]
+    fn a_click_that_moves_focus_closes_the_overlay() {
+        let mut window = make_window();
+        let docked: WidgetId = 4545;
+        dock_other_widget(&mut window, docked);
+        let overlay = mount_overlay(&mut window);
+        window.widget_rects.insert(docked, Rect::new(0, 10, 10, 1));
+
+        window.input_target(&click_at(1, 10));
+
+        assert!(!is_mounted(&window, overlay));
+    }
+
+    #[test]
+    fn a_removed_overlay_takes_its_keys_with_it() {
+        let mut window = make_window();
+        let overlay = mount_overlay(&mut window);
+
+        assert!(window.remove_widget(overlay.widget_id()));
+
+        assert!(live_overlay_ids(&window).is_empty());
+        assert!(!window.is_overlay(overlay));
+    }
+
+    #[test]
+    fn an_overlay_closes_with_its_anchor() {
+        let mut window = make_window();
+        let docked: WidgetId = 4545;
+        dock_other_widget(&mut window, docked);
+        window.set_focus_existing(FocusId::new(docked)).expect("docked widget is focusable");
+        let overlay = mount_overlay(&mut window);
+
+        apply(&mut window, WindowOp::RemoveWidget { widget_id: docked });
+
+        assert!(!is_mounted(&window, overlay));
+    }
+
+    #[test]
+    fn an_overlay_closes_when_its_anchor_is_replaced() {
+        let mut window = make_window();
+        let overlay = mount_overlay(&mut window);
+
+        let focus_id = FocusId::new(rand::random());
+        let widget = FocusEntry::new(Box::new(OtherWidget), OTHER_WIDGET_MODE_ID.into());
+        apply(&mut window, WindowOp::SetMain { focus_id, widget });
+
+        assert!(!is_mounted(&window, overlay), "a new buffer does not inherit the old one's list");
     }
 
     #[test]

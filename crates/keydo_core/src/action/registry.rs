@@ -3,8 +3,6 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use ahash::AHashMap;
-use serde::Deserialize;
-use serde::Serialize;
 use shlex;
 use snafu::Location;
 use snafu::OptionExt;
@@ -43,6 +41,7 @@ use crate::keymap::KeySequenceToken;
 use crate::keymap::KeymapRegistry;
 use crate::keymap::dangerous_chord_reason;
 use crate::mode::ModeId;
+use crate::window::FocusId;
 
 #[derive(Snafu, Debug)]
 #[snafu(visibility(pub))]
@@ -218,7 +217,7 @@ mod debug_tests {
 }
 
 /// How a widget action selects its target widget.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy)]
 pub enum WidgetDispatch {
     /// Use the currently focused widget (default). Errors if none or context mismatch.
     Focused,
@@ -227,6 +226,8 @@ pub enum WidgetDispatch {
     /// Walk the focus stack from most-recent to oldest; pick the first that matches
     /// the registered widget type/mode. Errors if none match.
     FocusStackMostRecent,
+    /// Use this widget. Errors if it is gone.
+    Widget(FocusId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

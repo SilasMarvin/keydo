@@ -57,10 +57,10 @@ pub type KeyClaim = Box<
         + Send,
 >;
 
-/// Build a [`KeyClaim`] that operates on a concrete focused widget type `W`,
+/// Build a [`KeyClaim`] that operates on the claiming widget as a `W`,
 /// mirroring a widget action handler: the closure receives `&mut W` and may
-/// mutate it directly. If the focused widget is no longer a `W` when the next
-/// key arrives (focus changed), the claim releases with [`Flow::Done`].
+/// mutate it directly. The claim releases with [`Flow::Done`] if the widget is
+/// not a `W`.
 pub fn widget_claim<W: Focusable>(
     mut f: impl for<'a> FnMut(&mut W, &mut ExecutionContextInner<'a>, crate::keymap::KeyChord) -> Flow
     + Send
@@ -72,7 +72,7 @@ pub fn widget_claim<W: Focusable>(
             tracing::debug!(
                 widget_id = id,
                 expected = std::any::type_name::<W>(),
-                "key claim released: focus moved to a different widget type before the next key"
+                "key claim released: the claiming widget is not the expected type"
             );
             Flow::Done
         }

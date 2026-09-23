@@ -108,6 +108,11 @@ impl PendingKeys {
         }
     }
 
+    /// Whether keys typed so far wait on the next one to resolve.
+    pub fn is_mid_sequence(&self) -> bool {
+        !self.buffer.is_empty()
+    }
+
     /// Returns what was in effect before, for the caller to put back.
     pub fn set_in_flight(
         &mut self,

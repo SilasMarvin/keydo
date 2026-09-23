@@ -42,6 +42,13 @@ pub enum WindowOp {
         widget: FloatingFocusEntry,
         z_index: u8,
     },
+    AddFloatingOverlay {
+        focus_id: FocusId,
+        anchor: FocusId,
+        anchor_mode: ModeId,
+        widget: FloatingFocusEntry,
+        z_index: u8,
+    },
     SetMain {
         focus_id: FocusId,
         widget: FocusEntry,

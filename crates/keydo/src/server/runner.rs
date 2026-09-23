@@ -285,7 +285,8 @@ pub struct WindowState {
     pub window: Window,
     pub client: KeydoClientClient,
     pub last_buffer: Option<ratatui::buffer::Buffer>,
-    pub active_claim: Option<KeyClaim>,
+    /// The widget taking the keystream, and the claim feeding it.
+    pub active_claim: Option<(WidgetId, KeyClaim)>,
 }
 
 pub struct ServerRunner {
@@ -667,7 +668,7 @@ impl ServerRunner {
             let active = window_state.window.focused_widget();
             let mode = active.mode;
             let counts = mode.counts();
-            let trie = self.env.keymaps.build_trie_for_mode(active.widget_type, &mode);
+            let trie = window_state.window.keymap(&self.env.keymaps);
             window_state.window.on_key(chord, term_event, &trie, mode, counts)
         };
 
@@ -829,15 +830,22 @@ impl ServerRunner {
         self.workspace_cache.update_for_buffer_id(&self.env.buffers, *buffer_id);
     }
 
-    fn resolve_dispatch_target(window: &Window, dispatch: WidgetDispatch) -> ActiveWidget {
-        match dispatch {
+    fn resolve_dispatch_target(
+        window: &Window,
+        dispatch: WidgetDispatch,
+        action: ActionId,
+    ) -> Result<ActiveWidget, RunnerError> {
+        Ok(match dispatch {
             WidgetDispatch::Focused => window.focused_widget(),
             WidgetDispatch::Main => {
                 let id = window.main_focus_id();
                 window.active_widget(id)
             }
             WidgetDispatch::FocusStackMostRecent => window.focus_stack_most_recent(),
-        }
+            WidgetDispatch::Widget(id) => window
+                .active_widget_optional(id)
+                .context(MissingWidgetForActionSnafu { action, widget_id: id.widget_id() })?,
+        })
     }
 
     fn dispatch_invocation(
@@ -942,7 +950,11 @@ impl ServerRunner {
                 let widget_dispatch = invocation
                     .dispatch
                     .context(MissingDispatchSnafu { action: invocation.action })?;
-                let target = Self::resolve_dispatch_target(&window_state.window, widget_dispatch);
+                let target = Self::resolve_dispatch_target(
+                    &window_state.window,
+                    widget_dispatch,
+                    invocation.action,
+                )?;
 
                 ensure!(
                     bindings.iter().any(|ctx| {
@@ -976,7 +988,7 @@ impl ServerRunner {
                 queued.extend(ops);
                 let outcome = result.context(WidgetActionSnafu { action: invocation.action })?;
 
-                Self::apply_action_outcome(window_state, outcome);
+                Self::apply_action_outcome(window_state, target.id.widget_id(), outcome);
 
                 Ok(())
             }
@@ -985,12 +997,13 @@ impl ServerRunner {
 
     fn apply_action_outcome(
         window_state: &mut WindowState,
+        widget_id: WidgetId,
         outcome: keydo_core::action::ErasedWidgetActionOutcome,
     ) {
         match outcome {
             keydo_core::action::ErasedWidgetActionOutcome::Done => {}
             keydo_core::action::ErasedWidgetActionOutcome::ClaimKeys(claim) => {
-                window_state.active_claim = Some(claim);
+                window_state.active_claim = Some((widget_id, claim));
             }
         }
     }
@@ -1015,33 +1028,32 @@ impl ServerRunner {
         // Held aside for the call: the claimed widget is detached while it runs.
         let mut window_state =
             self.windows.remove(&window_id).context(UnknownWindowSnafu { window_id })?;
-        let Some(mut claim) = window_state.active_claim.take() else {
+        let Some((widget_id, mut claim)) = window_state.active_claim.take() else {
             self.windows.insert(window_id, window_state);
             return Ok(());
         };
 
-        let target = window_state.window.focused_widget();
         let workspace_snapshot =
             self.workspace_cache.snapshot(window_state.window.active_buffer_id, &self.env.buffers);
         let factory = ExecutionContextFactory::new(&self.env, dispatch, &self.windows);
         let dispatched = factory.with_focus_widget(
             &mut window_state.window,
-            target.id.widget_id(),
+            widget_id,
             &workspace_snapshot,
-            |widget, ctx| claim(widget, target.id.widget_id(), ctx, chord),
+            |widget, ctx| claim(widget, widget_id, ctx, chord),
         );
         let Some((flow, ops)) = dispatched else {
             tracing::warn!(
                 window_id,
-                widget_id = target.id.widget_id(),
-                "active claim dropped: focused widget vanished before the next key"
+                widget_id,
+                "active claim dropped: claiming widget vanished before the next key"
             );
             self.windows.insert(window_id, window_state);
             return Ok(());
         };
 
         if flow == Flow::Continue {
-            window_state.active_claim = Some(claim);
+            window_state.active_claim = Some((widget_id, claim));
         }
         self.windows.insert(window_id, window_state);
         self.apply_queued_ops(ops).context(WindowCommandsSnafu)?;
@@ -1316,34 +1328,59 @@ impl DispatchSink for RunnerDispatchSink {
 
 #[cfg(test)]
 mod tests {
+    use std::any::Any;
     use std::num::NonZeroUsize;
     use std::path::PathBuf;
     use std::sync::Arc;
+    use std::sync::Mutex;
     use std::sync::OnceLock;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
 
     use crossterm::event::KeyCode;
     use crossterm::event::KeyEvent;
     use crossterm::event::KeyModifiers;
     use keydo_core::action::ActionRegistryBuilder;
+    use keydo_core::action::ErasedWidgetActionOutcome;
+    use keydo_core::action::KeydoAction;
+    use keydo_core::action::WidgetActionBinding;
+    use keydo_core::action::WidgetActionHandler;
+    use keydo_core::action::WidgetActionIn;
+    use keydo_core::action::WidgetTarget;
     use keydo_core::buffer::core::BufferBuilder;
     use keydo_core::buffer::store::BufferStore;
     use keydo_core::config::EditorConfig;
     use keydo_core::config::GlobalConfig;
     use keydo_core::config::ThemeConfig;
+    use keydo_core::context::ExecutionContext;
     use keydo_core::extensions::GlobalExtensions;
+    use keydo_core::keymap::Binding;
+    use keydo_core::keymap::KeySequence;
     use keydo_core::keymap::KeymapRegistry;
     use keydo_core::keymap::KeymapTrie;
+    use keydo_core::keymap::LayerId;
     use keydo_core::keymap::ParamsSource;
     use keydo_core::keymap::default_leader_sequence;
     use keydo_core::multiplexer::CommandTemplate;
     use keydo_core::multiplexer::MultiplexerConfig;
+    use keydo_core::register_mode;
     use keydo_core::runtime::GlobalRuntime;
     use keydo_core::server::LoggingInfo;
     use keydo_core::server::ServerSnapshot;
+    use keydo_core::term::TerminalInput;
+    use keydo_core::tui::widget::CurrentWidgetContext;
+    use keydo_core::tui::widget::Floatable;
+    use keydo_core::tui::widget::Focusable;
+    use keydo_core::tui::widget::Renderable;
+    use keydo_core::tui::widget::ViewContext;
     use keydo_core::tui::widget::document::decoration::GlobalDecorationRegistry;
     use keydo_core::tui::widget::document::gutter::GlobalGutterRegistry;
+    use keydo_core::tui::widget::editor::Editor;
     use keydo_core::tui::widget::editor::NoopEditorMovementFactory;
+    use keydo_core::tui::widget::widget_claim;
     use keydo_core::window::WindowOp;
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
 
     use super::*;
 
@@ -1508,6 +1545,227 @@ mod tests {
             runner.windows.get(&window_id).expect("open").window.pending_keys().is_empty(),
             "which went with it even so"
         );
+    }
+
+    const OVERLAY_MODE: &str = "test.runner.overlay";
+
+    /// What has reached an [`OverlayProbe`].
+    #[derive(Default)]
+    struct ProbeHits {
+        raw: AtomicUsize,
+        poked: AtomicUsize,
+        claimed: AtomicUsize,
+    }
+
+    struct OverlayProbe {
+        hits: Arc<ProbeHits>,
+    }
+
+    impl Renderable for OverlayProbe {
+        fn render(
+            &mut self,
+            _area: Rect,
+            _buf: &mut Buffer,
+            _ctx: &ViewContext,
+            _current: CurrentWidgetContext,
+        ) {
+        }
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn Any {
+            self
+        }
+    }
+
+    impl Floatable for OverlayProbe {
+        fn floating_area(&self, _full: Rect) -> Rect {
+            Rect::new(0, 0, 4, 1)
+        }
+    }
+
+    impl Focusable for OverlayProbe {
+        fn handle_input(&mut self, _input: &TerminalInput, _ctx: &mut dyn ExecutionContext) {
+            self.hits.raw.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    struct OverlayMode;
+    register_mode! {
+        OverlayMode {
+            const ID: &'static str = OVERLAY_MODE;
+            const TITLE: &'static str = "Overlay";
+            const DESCRIPTION: &'static str = "Mode for the overlay probe.";
+            type Widget = OverlayProbe;
+        }
+    }
+
+    /// Counts a hit on the probe.
+    struct Poke;
+
+    impl KeydoAction for Poke {
+        const ID: &'static str = "test.runner.poke";
+        const TITLE: &'static str = "Poke";
+        const DESCRIPTION: &'static str = "Counts a hit on the overlay probe.";
+        const CATEGORY: &'static str = "test";
+        type Params = ();
+        type Target = WidgetTarget<OverlayProbe>;
+    }
+
+    impl WidgetActionIn<OverlayMode> for Poke {}
+
+    /// Claims the next key for the probe.
+    struct Grab;
+
+    impl KeydoAction for Grab {
+        const ID: &'static str = "test.runner.grab";
+        const TITLE: &'static str = "Grab";
+        const DESCRIPTION: &'static str = "Claims the next key for the overlay probe.";
+        const CATEGORY: &'static str = "test";
+        type Params = ();
+        type Target = WidgetTarget<OverlayProbe>;
+    }
+
+    impl WidgetActionIn<OverlayMode> for Grab {}
+
+    fn chord(c: char) -> KeyChord {
+        KeyChord { code: KeyCode::Char(c), modifiers: KeyModifiers::empty() }
+    }
+
+    fn counting(counter: &Arc<AtomicUsize>) -> BindingInvocation {
+        let counter = Arc::clone(counter);
+        BindingInvocation::Inline(Arc::new(move |_ctx| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }))
+    }
+
+    fn press(runner: &mut ServerRunner, window_id: WindowId, c: char) {
+        let key = KeyEvent::new(KeyCode::Char(c), KeyModifiers::empty());
+        runner.handle_term(window_id, CrosstermEvent::Key(key)).expect("routed");
+    }
+
+    /// A window whose editor counts each of `editor_keys` into its counter, and where an overlay
+    /// probe's `g` pokes it and its `c` claims the next key.
+    fn overlay_runner(editor_keys: &[(&str, &Arc<AtomicUsize>)]) -> (ServerRunner, WindowId) {
+        let (mut runner, _dispatched) = test_runner();
+        let window_id = open_window(&mut runner);
+        let editor = runner.windows.get(&window_id).expect("open").window.focused_widget();
+
+        let mut keymaps = KeymapRegistry::default();
+        let layer = keymaps.push_layer(LayerId::new("test"), 0);
+        for (keys, counter) in editor_keys {
+            layer.bindings.push(Binding {
+                mode: editor.mode,
+                widget_type: editor.widget_type,
+                sequence: KeySequence::new(keys.chars().map(chord).collect::<Vec<_>>()),
+                invocation: counting(counter),
+            });
+        }
+        layer.bind::<OverlayMode>().action::<Poke>().keys("g");
+        layer.bind::<OverlayMode>().action::<Grab>().keys("c");
+        runner.env.keymaps = Arc::new(keymaps);
+
+        let on_probe =
+            || vec![WidgetActionBinding { widget_type: TypeId::of::<OverlayProbe>(), mode: None }];
+        let mut actions = ActionRegistryBuilder::new();
+        actions
+            .register_widget_action::<Poke>(
+                WidgetActionHandler(Arc::new(|widget, _, _, _| {
+                    let probe = widget.as_any_mut().downcast_mut::<OverlayProbe>();
+                    probe
+                        .expect("the binding reaches the overlay")
+                        .hits
+                        .poked
+                        .fetch_add(1, Ordering::SeqCst);
+                    Ok(ErasedWidgetActionOutcome::Done)
+                })),
+                on_probe(),
+            )
+            .expect("poke registers");
+        actions
+            .register_widget_action::<Grab>(
+                WidgetActionHandler(Arc::new(|_, _, _, _| {
+                    Ok(ErasedWidgetActionOutcome::ClaimKeys(widget_claim::<OverlayProbe>(
+                        |probe, _, _| {
+                            probe.hits.claimed.fetch_add(1, Ordering::SeqCst);
+                            Flow::Done
+                        },
+                    )))
+                })),
+                on_probe(),
+            )
+            .expect("grab registers");
+        runner.env.actions = Arc::new(actions.finish().expect("action registry"));
+
+        (runner, window_id)
+    }
+
+    /// Mounts a probe over the editor the way an LSP reply would, between keys.
+    fn mount_overlay(runner: &mut ServerRunner, window_id: WindowId) -> (WidgetId, Arc<ProbeHits>) {
+        let window = &runner.windows.get(&window_id).expect("open").window;
+        let anchor = window.focused_widget().typed::<Editor>().expect("an editor");
+        let hits = Arc::new(ProbeHits::default());
+        let mounted = Arc::new(Mutex::new(None));
+        let mount = {
+            let (hits, mounted) = (Arc::clone(&hits), Arc::clone(&mounted));
+            BindingInvocation::Inline(Arc::new(move |ctx| {
+                let probe = OverlayProbe { hits: Arc::clone(&hits) };
+                let mut window = ctx.current_window().expect("a window");
+                let handle = window.add_floating_overlay::<OverlayMode, _>(anchor, probe, 200);
+                *mounted.lock().unwrap() = Some(handle.id().widget_id());
+                Ok(())
+            }))
+        };
+        let bus = runner.bus();
+        runner.run_keybind(window_id, mount, &bus).expect("the overlay mounts");
+        let widget_id = mounted.lock().unwrap().expect("mounted");
+        (widget_id, hits)
+    }
+
+    #[tokio::test]
+    async fn an_overlay_takes_its_own_keys_and_leaves_the_rest_to_the_editor() {
+        let (gg, k) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (mut runner, window_id) = overlay_runner(&[("gg", &gg), ("k", &k)]);
+        let editor = runner.windows.get(&window_id).expect("open").window.focused_widget();
+
+        press(&mut runner, window_id, 'g');
+        let (overlay, hits) = mount_overlay(&mut runner, window_id);
+        let window = &runner.windows.get(&window_id).expect("open").window;
+        assert_eq!(window.focused_widget(), editor, "focus stays put");
+
+        press(&mut runner, window_id, 'g');
+        assert_eq!(gg.load(Ordering::SeqCst), 1, "a sequence under way finishes as it began");
+        assert_eq!(hits.poked.load(Ordering::SeqCst), 0);
+
+        press(&mut runner, window_id, 'g');
+        assert_eq!(hits.poked.load(Ordering::SeqCst), 1, "then g is the overlay's");
+        assert_eq!(gg.load(Ordering::SeqCst), 1);
+
+        press(&mut runner, window_id, 'k');
+        assert_eq!(k.load(Ordering::SeqCst), 1, "keys it does not bind are the editor's");
+
+        press(&mut runner, window_id, 'z');
+        assert_eq!(hits.raw.load(Ordering::SeqCst), 0, "and it never sees a raw key");
+
+        runner
+            .apply_queued_ops(vec![(window_id, WindowOp::RemoveWidget { widget_id: overlay })])
+            .expect("the overlay closes");
+        press(&mut runner, window_id, 'g');
+        press(&mut runner, window_id, 'g');
+        assert_eq!(gg.load(Ordering::SeqCst), 2, "once it closes, g g is the editor's again");
+    }
+
+    #[tokio::test]
+    async fn a_key_claimed_by_an_overlay_reaches_the_overlay() {
+        let (mut runner, window_id) = overlay_runner(&[]);
+        let (_, hits) = mount_overlay(&mut runner, window_id);
+
+        press(&mut runner, window_id, 'c');
+        press(&mut runner, window_id, 'x');
+
+        assert_eq!(hits.claimed.load(Ordering::SeqCst), 1);
+        assert_eq!(hits.raw.load(Ordering::SeqCst), 0);
     }
 
     #[test]
