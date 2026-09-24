@@ -42,9 +42,9 @@ means rebasing everything above it. Rebase once, after all downstack fixes.
   `completion.rs:456` claim this is suppressed. Suppressing it needs a single "server
   exited" notice in its place: `servers/mod.rs:243` already dispatches `ServerStatusChanged`
   at the point of death, and that is the hook.
-- [ ] 3. [#35] An action that carries a `command` and resolvable `data` loses its edit. The
+- [x] 3. [#35] An action that carries a `command` and resolvable `data` loses its edit. The
   resolve branch (`code_action.rs:498`) is skipped whenever `command` is present.
-- [ ] 4. [#35] `perform` can do nothing and say nothing: `edit: None` plus an unparseable
+- [x] 4. [#35] `perform` can do nothing and say nothing: `edit: None` plus an unparseable
   command returns `Ok(())` (`code_action.rs:541`). Related: the same `Err` is surfaced by
   different machinery from `apply_code_action` and from `on_code_action_resolved`.
 - [ ] 5. [#33] The `open` check is global (`signature.rs:149`). A panel open in one window
@@ -65,8 +65,19 @@ means rebasing everything above it. Rebase once, after all downstack fixes.
 - [ ] 9. [#33] The per-window fan-out cancels itself, because in-flight requests are keyed
   `(ServerKey, Feature)` with no window. It is latent today: every open makes a new buffer, so
   two windows never share a `BufferId`. It becomes reachable once TODO 10/15 lands.
-- [ ] 10. [#35] No test covers the two-way `workspace/applyEdit` contract (the request in
+- [x] 10. [#35] No test covers the two-way `workspace/applyEdit` contract (the request in
   and the `applied` reply out).
+
+- [ ] 27. [#35] `workspace/applyEdit` is answered `applied: true` once the edit is read, before
+  the main loop applies it (`session.rs`). An edit dropped there (a version the buffer passed,
+  no focused editor) is reported to the user, but the server believes it applied. A true answer
+  needs the session to wait on a reply from the apply, including the `ApplyEdits` it queues.
+
+- [ ] 28. [#35] A code action's pending command matches `EditsLanded` by buffer and base epoch
+  only (`code_action.rs`, `PendingCommand::landed`). Another `ApplyEdits` measured at the same
+  epoch -- a completion accepted, a format -- that lands first is taken for the action's own,
+  and its real `Stale` report is then ignored. An id carried on `ApplyEditsArgs` would make the
+  match exact.
 
 ## Dead code and false comments (one pass, each rebased to its PR)
 

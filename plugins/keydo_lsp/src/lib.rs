@@ -138,6 +138,8 @@ pub struct LspPlugin {
     /// By file rather than by buffer: a server has one document per URI however many buffers
     /// show it.
     sent: HashMap<PathBuf, Rope>,
+    /// A code action's command, held until the edit before it has reached the server.
+    pending_command: Option<code_action::PendingCommand>,
     /// Buffers whose inlay hints are out of date. A whole file's worth of answer, so they are
     /// asked for when the editing stops rather than per keystroke.
     stale_hints: HashSet<BufferId>,
@@ -387,6 +389,7 @@ impl LspPlugin {
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
         self.describe_edit(edit, ctx.buffers())?;
+        self.hear_edit_for_command(edit, ctx.dispatch());
         self.ask_when_settled(edit.buffer_id, ctx);
         self.maybe_ask_for_signature(edit, ctx);
         self.maybe_ask_for_completion(edit, ctx);
@@ -784,7 +787,9 @@ impl Plugin for LspPlugin {
         registrar.on::<ReferencesResolved>().call(Self::on_references_resolved);
         registrar.on::<FormattingResolved>().call(Self::on_formatting_resolved);
         registrar.on::<CodeActionsResolved>().call(Self::on_code_actions_resolved);
-        registrar.on::<code_action::CodeActionResolved>().call(Self::apply_workspace_edit);
+        registrar.on::<code_action::CodeActionResolved>().call(Self::on_code_action_resolved);
+        registrar.on::<apply::EditRequested>().call(Self::apply_workspace_edit);
+        registrar.on::<apply::EditsLanded>().call(Self::on_edits_landed);
         registrar.on::<RenameRequested>().call(Self::on_rename_requested);
         registrar.on::<RenameResolved>().call(Self::apply_workspace_edit);
         registrar.on::<DocumentSymbolsResolved>().call(Self::on_document_symbols_resolved);

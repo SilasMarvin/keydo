@@ -16,6 +16,7 @@ use keydo_core::buffer::core::BufferSource;
 use keydo_core::buffer::store::BufferStore;
 use keydo_core::context::ExecutionContext;
 use keydo_core::dispatch::DispatchBus;
+use keydo_core::event::KeydoEvent;
 use keydo_core::line_ending::LineEnding;
 use keydo_core::line_ending::NATIVE_LINE_ENDING;
 use keydo_core::line_ending::auto_detect_line_ending;
@@ -174,10 +175,17 @@ pub(crate) struct Origin {
     pub(crate) epoch: u64,
 }
 
-/// A server's answer, together with the buffer the question was asked from.
+/// An edit to make, with the buffer it was asked from; `None` for one a server sent unasked.
 pub(crate) struct ResolvedEdit {
     pub(crate) edit: WorkspaceEdit,
-    pub(crate) origin: Origin,
+    pub(crate) origin: Option<Origin>,
+}
+
+/// A server asked the client to make an edit, which is what running one of its commands comes to.
+pub(crate) struct EditRequested;
+
+impl KeydoEvent for EditRequested {
+    type Payload = ResolvedEdit;
 }
 
 /// Applies one file's edits to the editor showing it.
@@ -226,22 +234,47 @@ impl Target<'_> {
 /// What a buffer should do with a set of edits.
 enum Planned {
     Apply(Transaction),
-    /// Another buffer's edits, or ones measured against text this buffer has moved past.
-    Ignore,
+    /// Another buffer's edits.
+    NotMine,
+    /// This buffer's edits, and nothing in them changes it.
+    Unchanged,
+    /// This buffer's edits, measured against text it has moved past.
+    Stale,
     /// This buffer's edits, and they cannot be used.
     Refused(String),
 }
 
+/// What became of the edits one `ApplyEdits` carried to their buffer.
+pub(crate) struct EditsLanded;
+
+impl KeydoEvent for EditsLanded {
+    type Payload = Landing;
+}
+
+pub(crate) struct Landing {
+    pub buffer_id: BufferId,
+    pub base_epoch: u64,
+    pub outcome: Landed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Landed {
+    Applied,
+    Unchanged,
+    /// Stale or refused: the buffer does not have them.
+    Dropped,
+}
+
 fn plan(target: Target<'_>, args: &ApplyEditsArgs) -> Planned {
     if target.id != args.buffer_id {
-        return Planned::Ignore;
+        return Planned::NotMine;
     }
     if target.epoch != args.base_epoch {
         tracing::debug!(
             buffer = %target.name(),
             "dropping edits: the buffer moved on since they were measured"
         );
-        return Planned::Ignore;
+        return Planned::Stale;
     }
     let edits: Vec<TextEdit> = match serde_json::from_str(&args.edits) {
         Ok(edits) => edits,
@@ -253,11 +286,17 @@ fn plan(target: Target<'_>, args: &ApplyEditsArgs) -> Planned {
         }
     };
     if edits.is_empty() {
-        return Planned::Ignore;
+        return Planned::Unchanged;
     }
     let Some(changes) = changes(target.rope.slice(..), target.line_ending, &edits) else {
         return Planned::Refused(format!("the server's edits do not fit {}", target.name()));
     };
+    if changes
+        .iter()
+        .all(|(from, to, text)| from == to && text.as_ref().is_none_or(|t| t.is_empty()))
+    {
+        return Planned::Unchanged;
+    }
     let restored = whole_document_cursor(target.rope, &changes, target.cursor);
     let txn = Transaction::change(target.rope, changes.into_iter());
     Planned::Apply(match restored {
@@ -307,16 +346,29 @@ fn apply_edits(
         };
         plan(target, &payload.params)
     };
-    match planned {
+    let outcome = match planned {
         Planned::Apply(txn) => {
-            editor.apply_change(txn, ctx.runtime());
+            if editor.apply_change(txn, ctx.runtime()) {
+                Landed::Applied
+            } else {
+                Landed::Dropped
+            }
         }
-        Planned::Ignore => {}
+        Planned::NotMine => return Ok(WidgetActionOutcome::Done),
+        Planned::Unchanged => Landed::Unchanged,
+        Planned::Stale => Landed::Dropped,
         Planned::Refused(message) => {
             tracing::warn!("{message}");
             ctx.dispatch().dispatch_event::<UserNotification>(Notification::error(message));
+            Landed::Dropped
         }
-    }
+    };
+    let landing = Landing {
+        buffer_id: payload.params.buffer_id,
+        base_epoch: payload.params.base_epoch,
+        outcome,
+    };
+    ctx.dispatch().dispatch_event::<EditsLanded>(landing);
     Ok(WidgetActionOutcome::Done)
 }
 
@@ -385,7 +437,20 @@ impl LspPlugin {
         resolved: &ResolvedEdit,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
+        self.put_workspace_edit(resolved, ctx);
+        Ok(())
+    }
+
+    /// Puts a `WorkspaceEdit` into every file it names, and says which open buffers it is still
+    /// on its way to, with the version each was measured at. `None` when any part of it could
+    /// not be made, which has been reported.
+    pub(crate) fn put_workspace_edit(
+        &mut self,
+        resolved: &ResolvedEdit,
+        ctx: &mut dyn ExecutionContext,
+    ) -> Option<HashMap<BufferId, u64>> {
         let dispatch = ctx.dispatch().clone();
+        let mut queued = HashMap::new();
         let mut failed = Vec::new();
         let changes = merged(&resolved.edit.changes);
 
@@ -413,7 +478,7 @@ impl LspPlugin {
                 n => format!("Nothing was changed: {first} (and {} more)", n - 1),
             };
             dispatch.dispatch_event::<UserNotification>(Notification::error(message));
-            return Ok(());
+            return None;
         }
         let mut pending_writes: HashMap<PathBuf, String> = pending_writes.into_iter().collect();
 
@@ -440,8 +505,13 @@ impl LspPlugin {
                         // A named version wins.
                         let base_epoch = match version.and_then(|v| u64::try_from(v).ok()) {
                             Some(version) => version,
-                            None if buffer.id == resolved.origin.buffer_id => resolved.origin.epoch,
-                            None => buffer.epoch,
+                            // No version given: the epoch the question was asked at, if this
+                            // is the buffer it was asked from. An edit nobody asked for has
+                            // no such epoch, and the buffer as it stands is the best there is.
+                            None => resolved
+                                .origin
+                                .filter(|origin| origin.buffer_id == buffer.id)
+                                .map_or(buffer.epoch, |origin| origin.epoch),
                         };
                         if buffer.epoch != base_epoch {
                             failed.push(format!(
@@ -474,16 +544,18 @@ impl LspPlugin {
                             for window_id in self.windows().collect::<Vec<_>>() {
                                 let takes_edits = ctx.window(window_id).is_some_and(|window| {
                                     window.focused_widget().typed::<Editor>().is_some()
+                                        && window.active_buffer_id() == Some(buffer.id)
                                 });
                                 if takes_edits {
                                     dispatch.dispatch_action_to(window_id, invocation.clone());
                                     taken = true;
                                 }
                             }
-                            if !taken {
+                            if taken {
+                                queued.insert(buffer.id, base_epoch);
+                            } else {
                                 failed.push(format!(
-                                    "{} is open where no editor has focus, so its edits were \
-                                     dropped",
+                                    "{} is not in a focused editor, so its edits were dropped",
                                     path.display()
                                 ));
                             }
@@ -522,8 +594,9 @@ impl LspPlugin {
                 n => format!("{first} (and {} more)", n - 1),
             };
             dispatch.dispatch_event::<UserNotification>(Notification::error(message));
+            return None;
         }
-        Ok(())
+        Some(queued)
     }
 
     /// Tells the servers a file gone from disk is closed, and drops what was said about it.
@@ -910,7 +983,9 @@ mod tests {
                 assert!(txn.apply(&mut edited), "the transaction fits its own rope");
                 edited.to_string()
             }
-            Planned::Ignore => panic!("expected an edit, got nothing to do"),
+            Planned::NotMine | Planned::Unchanged | Planned::Stale => {
+                panic!("expected an edit, got nothing to do")
+            }
             Planned::Refused(message) => panic!("expected an edit, got: {message}"),
         }
     }
@@ -932,7 +1007,7 @@ mod tests {
 
         let planned = plan(elsewhere, &args(&[edit(0, 4, 9, "total")]));
 
-        assert!(matches!(planned, Planned::Ignore));
+        assert!(matches!(planned, Planned::NotMine));
     }
 
     #[test]
@@ -943,7 +1018,7 @@ mod tests {
 
         let planned = plan(moved_on, &args(&[edit(0, 4, 9, "total")]));
 
-        assert!(matches!(planned, Planned::Ignore), "the buffer is not at the version named");
+        assert!(matches!(planned, Planned::Stale), "the buffer is not at the version named");
     }
 
     #[test]
@@ -1231,7 +1306,7 @@ mod tests {
     fn apply(ctx: &mut Ctx, origin: Origin, changes: Vec<Change>) {
         LspPlugin::default()
             .apply_workspace_edit(
-                &ResolvedEdit { edit: WorkspaceEdit { changes }, origin },
+                &ResolvedEdit { edit: WorkspaceEdit { changes }, origin: Some(origin) },
                 ctx as &mut dyn ExecutionContext,
             )
             .expect("a refused edit is reported, not returned as a failure");
@@ -1334,7 +1409,7 @@ mod tests {
         let reported = ctx.reported();
         assert_eq!(reported.len(), 1, "expected the edits to reach dispatch: {reported:?}");
         assert!(
-            reported[0].contains("no editor has focus"),
+            reported[0].contains("not in a focused editor"),
             "the edits got as far as looking for a window: {}",
             reported[0]
         );

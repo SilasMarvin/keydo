@@ -75,6 +75,9 @@ pub struct Capabilities {
     /// The characters that mean "a call is starting here", as the server names them.
     /// rust-analyzer's are `(`, `,` and `<`.
     pub signature_triggers: Vec<String>,
+    /// Runs commands on request, the ones named in `commands` and no others.
+    pub execute_command: bool,
+    pub commands: Vec<String>,
     pub document_symbol: bool,
     pub workspace_symbol: bool,
     /// Serves `textDocument/diagnostic`.
@@ -101,6 +104,8 @@ impl Default for Capabilities {
             signature_help: false,
             inlay_hint: false,
             signature_triggers: Vec::new(),
+            execute_command: false,
+            commands: Vec::new(),
             document_symbol: false,
             workspace_symbol: false,
             pull_diagnostics: false,
@@ -150,6 +155,8 @@ impl Capabilities {
             signature_help: offered(capabilities, "signatureHelpProvider"),
             inlay_hint: offered(capabilities, "inlayHintProvider"),
             signature_triggers: strings(capabilities, "signatureHelpProvider", "triggerCharacters"),
+            execute_command: offered(capabilities, "executeCommandProvider"),
+            commands: strings(capabilities, "executeCommandProvider", "commands"),
             document_symbol: offered(capabilities, "documentSymbolProvider"),
             workspace_symbol: offered(capabilities, "workspaceSymbolProvider"),
             pull_diagnostics: offered(capabilities, "diagnosticProvider"),
@@ -191,6 +198,7 @@ features![
     SignatureHelp,
     Completion,
     InlayHint,
+    ExecuteCommand,
 ];
 
 impl Feature {
@@ -207,6 +215,7 @@ impl Feature {
             Self::SignatureHelp => capabilities.signature_help,
             Self::Completion => capabilities.completion,
             Self::InlayHint => capabilities.inlay_hint,
+            Self::ExecuteCommand => capabilities.execute_command,
         }
     }
 
@@ -224,6 +233,7 @@ impl Feature {
             Self::SignatureHelp => "textDocument/signatureHelp",
             Self::Completion => "textDocument/completion",
             Self::InlayHint => "textDocument/inlayHint",
+            Self::ExecuteCommand => "workspace/executeCommand",
         }
     }
 
@@ -240,6 +250,7 @@ impl Feature {
             Self::SignatureHelp => "signature help",
             Self::Completion => "completion",
             Self::InlayHint => "inlay hints",
+            Self::ExecuteCommand => "running its own commands",
         }
     }
 }
@@ -254,6 +265,8 @@ pub fn client(root: &std::path::Path, initialization_options: Option<Value>) -> 
                 "diagnostics": { "refreshSupport": true },
                 "inlayHint": { "refreshSupport": true },
                 "symbol": { "dynamicRegistration": false },
+                "applyEdit": true,
+                "executeCommand": { "dynamicRegistration": false },
                 "workspaceEdit": {
                     "documentChanges": true,
                     "resourceOperations": ["create", "rename", "delete"],
@@ -474,6 +487,7 @@ mod tests {
             (Feature::SignatureHelp, "signatureHelpProvider"),
             (Feature::Completion, "completionProvider"),
             (Feature::InlayHint, "inlayHintProvider"),
+            (Feature::ExecuteCommand, "executeCommandProvider"),
         ];
 
         assert_eq!(wiring.len(), Feature::ALL.len(), "every feature belongs in this table");
@@ -508,6 +522,7 @@ mod tests {
             (Feature::SignatureHelp, "textDocument/signatureHelp"),
             (Feature::Completion, "textDocument/completion"),
             (Feature::InlayHint, "textDocument/inlayHint"),
+            (Feature::ExecuteCommand, "workspace/executeCommand"),
         ];
 
         assert_eq!(wiring.len(), Feature::ALL.len(), "every feature belongs in this table");

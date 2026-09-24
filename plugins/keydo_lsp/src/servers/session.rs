@@ -13,6 +13,8 @@ use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
 
+use crate::apply::EditRequested;
+use crate::apply::ResolvedEdit;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::DiagnosticsStale;
 use crate::diagnostic::PublishDiagnosticsParams;
@@ -43,6 +45,7 @@ use crate::wire::progress::ProgressToken;
 use crate::wire::progress::WorkDone;
 use crate::wire::transport;
 use crate::wire::uri;
+use crate::wire::workspace::WorkspaceEdit;
 
 /// Sleeps until `deadline`, or forever when there is none.
 async fn wait_until(deadline: Option<tokio::time::Instant>) {
@@ -399,6 +402,28 @@ impl Session {
             Message::Request { id, method, .. } if method == "workspace/inlayHint/refresh" => {
                 let _ = self.outgoing.send(Message::ok(id, Value::Null));
                 self.dispatch.dispatch_event::<HintsStale>(StaleHints { server: self.key.clone() });
+            }
+            Message::Request { id, method, params } if method == "workspace/applyEdit" => {
+                // Answered once the edit is read, before the main loop applies it: a failure
+                // there is told to the user, not the server (LSP-WORKLIST item 27).
+                match params.get("edit").map(WorkspaceEdit::from_wire) {
+                    Some(Ok(edit)) => {
+                        let _ = self.outgoing.send(Message::ok(id, json!({ "applied": true })));
+                        self.dispatch
+                            .dispatch_event::<EditRequested>(ResolvedEdit { edit, origin: None });
+                    }
+                    other => {
+                        let reason = match other {
+                            Some(Err(unusable)) => unusable.to_string(),
+                            _ => "the request carried no edit".to_string(),
+                        };
+                        tracing::warn!(server = %self.key.name, "refusing an applyEdit: {reason}");
+                        let _ = self.outgoing.send(Message::ok(
+                            id,
+                            json!({ "applied": false, "failureReason": reason }),
+                        ));
+                    }
+                }
             }
             Message::Request { id, method, .. } if method == "window/workDoneProgress/create" => {
                 // Consent to the server opening a progress stream.
@@ -1053,6 +1078,55 @@ mod tests {
         })
         .await
         .expect("the reply never ran")
+    }
+
+    #[tokio::test]
+    async fn an_edit_a_server_asks_for_is_accepted_and_passed_on() {
+        let mut harness = handshaken("apply-edit-test", "/apply-edit").await;
+        let edit = json!({ "changes": { "file:///apply-edit/a.rs": [{
+            "range": { "start": { "line": 0, "character": 0 },
+                       "end": { "line": 0, "character": 0 } },
+            "newText": "x",
+        }] } });
+
+        harness
+            .to_session
+            .send(Message::Request {
+                id: RequestId::Number(79),
+                method: "workspace/applyEdit".into(),
+                params: json!({ "edit": edit }),
+            })
+            .expect("session alive");
+
+        let Message::Response { id, result } = next(&mut harness).await else {
+            panic!("expected a response");
+        };
+        assert_eq!(id, RequestId::Number(79));
+        assert_eq!(result.expect("answered")["applied"], json!(true));
+        let passed_on = harness.events.find(|edit: &ResolvedEdit| edit.origin.is_none());
+        assert_eq!(passed_on, Some(true), "applied as an edit nobody asked for");
+    }
+
+    #[tokio::test]
+    async fn an_edit_a_server_asks_for_that_cannot_be_read_is_refused_with_a_reason() {
+        let mut harness = handshaken("apply-edit-bad", "/apply-edit-bad").await;
+
+        harness
+            .to_session
+            .send(Message::Request {
+                id: RequestId::Number(80),
+                method: "workspace/applyEdit".into(),
+                params: json!({ "label": "no edit here" }),
+            })
+            .expect("session alive");
+
+        let Message::Response { result, .. } = next(&mut harness).await else {
+            panic!("expected a response");
+        };
+        let result = result.expect("answered");
+        assert_eq!(result["applied"], json!(false));
+        assert!(result["failureReason"].is_string(), "the server is told why");
+        assert!(harness.events.find(|_: &ResolvedEdit| ()).is_none());
     }
 
     #[tokio::test]
