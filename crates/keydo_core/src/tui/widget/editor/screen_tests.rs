@@ -151,6 +151,7 @@ impl Screen {
             Arc::new(RwLock::new(buffer)),
             NoopEditorMovementFactory.create(),
             Arc::clone(&env.layouts),
+            1,
         );
         let window = Window::new(
             width,

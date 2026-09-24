@@ -250,7 +250,7 @@ fn paste(
     let Some(transaction) = transaction else {
         return;
     };
-    editor.apply_change(transaction, false, runtime);
+    editor.apply_change(transaction, runtime);
 }
 
 /// Plan the insert of `values` into `selection`, one value per range.

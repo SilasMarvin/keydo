@@ -176,26 +176,24 @@ impl LspPlugin {
         edit: &BufferEdit,
         ctx: &mut dyn ExecutionContext,
     ) {
+        let window_id = edit.window;
         let Some(tracked) = self.tracked.get(&edit.buffer_id) else { return };
-        let triggered = typed(&edit.changes).is_some_and(|text| {
-            tracked.servers.iter().any(|attached| {
-                self.capabilities.get(attached).is_some_and(|caps| starts_a_call(caps, text))
-            })
-        });
-        // Asked of every window showing this buffer: an edit names no window, and the buffer
-        // may be on screen in more than one.
-        for window_id in self.windows().collect::<Vec<_>>() {
-            // A panel already up in this window follows the cursor; one up elsewhere does not.
-            if !triggered && !self.showing_signature.contains(&window_id) {
-                continue;
-            }
-            let shows_it = ctx
-                .window(window_id)
-                .and_then(|window| window.active_buffer_id())
-                .is_some_and(|active| active == edit.buffer_id);
-            if shows_it {
-                self.ask_signature_help(window_id, edit.buffer_id, ctx);
-            }
+        // A typed trigger opens a panel; one already up follows the cursor through any edit.
+        let opens = edit.typed_in.is_some()
+            && typed(&edit.changes).is_some_and(|text| {
+                tracked.servers.iter().any(|attached| {
+                    self.capabilities.get(attached).is_some_and(|caps| starts_a_call(caps, text))
+                })
+            });
+        if !opens && !self.showing_signature.contains(&window_id) {
+            return;
+        }
+        let shows_it = ctx
+            .window(window_id)
+            .and_then(|window| window.active_buffer_id())
+            .is_some_and(|active| active == edit.buffer_id);
+        if shows_it {
+            self.ask_signature_help(window_id, edit.buffer_id, ctx);
         }
     }
 

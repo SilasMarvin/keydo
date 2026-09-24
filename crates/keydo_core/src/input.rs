@@ -68,6 +68,11 @@ impl TextIntent {
         matches!(self, Self::Insert(_))
     }
 
+    /// Whether this is text the user typed, rather than a paste or an editing key.
+    pub fn is_typed_text(&self) -> bool {
+        matches!(self, Self::Insert(_))
+    }
+
     /// Translate this intent into a document `Transaction`, or `None` if it would be a no-op.
     pub fn to_transaction(
         &self,
@@ -374,6 +379,10 @@ mod tests {
     #[test]
     fn only_plain_insert_intents_opt_into_coalescing() {
         assert!(TextIntent::Insert(Tendril::from("a")).coalesces_with_history());
+        assert!(TextIntent::Insert(Tendril::from("a")).is_typed_text());
+        assert!(!TextIntent::Paste(Tendril::from("abc")).is_typed_text());
+        assert!(!TextIntent::Enter.is_typed_text());
+        assert!(!TextIntent::Backspace.is_typed_text());
         assert!(!TextIntent::Paste(Tendril::from("abc")).coalesces_with_history());
         assert!(!TextIntent::Enter.coalesces_with_history());
         assert!(!TextIntent::Tab.coalesces_with_history());

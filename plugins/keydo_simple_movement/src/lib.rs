@@ -49,15 +49,10 @@ impl EditorMovement for SimpleMovement {
         ctx: &EditorInputContext<'_>,
     ) -> Option<MovementOutcome> {
         // Cursor movement is handled via bound actions; this only processes text input.
-        if let Some(intent) = self.mapper.map(input) {
-            let coalesce_with_history = intent.coalesces_with_history();
-            if let Some(txn) =
-                intent.to_transaction(view.rope, view.selection, (&ctx.config().editor).into())
-            {
-                return Some(MovementOutcome::Edit(view.prepare(txn, coalesce_with_history)));
-            }
-        }
-        None
+        let intent = self.mapper.map(input)?;
+        let txn =
+            intent.to_transaction(view.rope, view.selection, (&ctx.config().editor).into())?;
+        Some(MovementOutcome::Edit(view.prepare(txn, &intent)))
     }
 
     fn cursor_style(&self, _mode: &ModeId) -> keydo_core::tui::widget::cursor::CursorStyle {

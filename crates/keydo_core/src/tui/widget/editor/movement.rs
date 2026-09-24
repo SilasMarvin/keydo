@@ -1,5 +1,6 @@
 use crate::config::GlobalConfig;
 use crate::history::RevisionId;
+use crate::input::TextIntent;
 use crate::line_ending::LineEnding;
 use crate::mode::ModeId;
 use crate::selection::Selection;
@@ -16,6 +17,8 @@ pub struct PreparedEdit {
     /// opts in, no deletes, cursor at the prior post-state, within window).
     /// Set via [`PreparedEdit::allow_history_coalescing`].
     pub(crate) history_coalescing: bool,
+    /// The mode the user typed this text in, for text they typed. Set by [`EditorView::prepare`].
+    pub(crate) typed_in: Option<ModeId>,
 }
 
 impl PreparedEdit {
@@ -24,7 +27,7 @@ impl PreparedEdit {
         base_revision: RevisionId,
         base_epoch: u64,
     ) -> Self {
-        Self { transaction, base_revision, base_epoch, history_coalescing: false }
+        Self { transaction, base_revision, base_epoch, history_coalescing: false, typed_in: None }
     }
 
     /// Mark this edit as eligible to merge into the previous history entry's
@@ -86,20 +89,21 @@ pub struct EditorView<'a> {
     pub line_ending: LineEnding,
     pub(crate) revision: RevisionId,
     pub(crate) epoch: u64,
+    /// The mode the editor is handling input in.
+    pub(crate) mode: ModeId,
 }
 
 impl<'a> EditorView<'a> {
-    /// Stamp a transaction with this view's revision and epoch for staleness
-    /// detection by the editor. `coalesce_with_history` enables merging into
-    /// the previous undo step when the typing-style coalescing conditions are
-    /// met; set it to `true` for typing-style intents (single-character
-    /// inserts) and `false` for anything that should stand on its own.
+    /// Stamp `txn`, which carries out `intent`, with this view's revision and epoch for
+    /// staleness detection; the intent decides whether it joins the previous undo step and
+    /// whether it counts as typed in this view's mode.
     ///
-    /// This is the only way to construct a `PreparedEdit` from outside
-    /// the crate.
-    pub fn prepare(&self, txn: Transaction, coalesce_with_history: bool) -> PreparedEdit {
-        PreparedEdit::new(txn, self.revision, self.epoch)
-            .allow_history_coalescing(coalesce_with_history)
+    /// This is the only way to construct a `PreparedEdit` from outside the crate.
+    pub fn prepare(&self, txn: Transaction, intent: &TextIntent) -> PreparedEdit {
+        let mut edit = PreparedEdit::new(txn, self.revision, self.epoch)
+            .allow_history_coalescing(intent.coalesces_with_history());
+        edit.typed_in = intent.is_typed_text().then_some(self.mode);
+        edit
     }
 }
 

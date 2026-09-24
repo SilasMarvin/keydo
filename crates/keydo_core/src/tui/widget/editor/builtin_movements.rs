@@ -922,6 +922,7 @@ mod test {
             Arc::new(RwLock::new(buffer)),
             NoopEditorMovementFactory.create(),
             Arc::default(),
+            1,
         );
         editor.document.state.last_area = Some(Rect::new(0, 0, width, height));
         editor.document.state.scrolloff = 2;

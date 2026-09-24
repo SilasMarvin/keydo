@@ -19,6 +19,7 @@ use snafu::location;
 use url::Url;
 
 use super::BufferId;
+use super::events::BufferEdit;
 use crate::extensions::Extensible;
 use crate::extensions::Extensions;
 use crate::history::History;
@@ -26,10 +27,13 @@ use crate::line_ending::LineEnding;
 use crate::line_ending::NATIVE_LINE_ENDING;
 use crate::line_ending::auto_detect_line_ending;
 use crate::mark::store::MarkStore;
+use crate::mode::ModeId;
 use crate::syntax::Language;
 use crate::syntax::Loader;
 use crate::syntax::Syntax;
 use crate::syntax::config::LanguageConfiguration;
+use crate::transaction::ChangeSet;
+use crate::window::WindowId;
 
 #[derive(Debug, Snafu)]
 pub enum BufferBuilderError {
@@ -383,11 +387,18 @@ impl Buffer {
 
     /// Queue an applied transaction's `changes` for broadcast. Call **after** the history
     /// commit so `mutation_epoch` is the edit's version.
-    pub fn record_edit(&mut self, changes: crate::transaction::ChangeSet) {
-        self.pending_edits.push(super::events::BufferEdit {
+    pub(crate) fn record_edit(
+        &mut self,
+        changes: ChangeSet,
+        window: WindowId,
+        typed_in: Option<ModeId>,
+    ) {
+        self.pending_edits.push(BufferEdit {
             buffer_id: self.id,
             changes,
             version: self.history.mutation_epoch(),
+            window,
+            typed_in,
         });
     }
 

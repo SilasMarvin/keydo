@@ -309,7 +309,7 @@ fn apply_edits(
     };
     match planned {
         Planned::Apply(txn) => {
-            editor.apply_change(txn, false, ctx.runtime());
+            editor.apply_change(txn, ctx.runtime());
         }
         Planned::Ignore => {}
         Planned::Refused(message) => {

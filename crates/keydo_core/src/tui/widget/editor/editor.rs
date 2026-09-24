@@ -28,6 +28,7 @@ use crate::tui::widget::editor::movement::EditorMovementFactory;
 use crate::tui::widget::editor::movement::EditorView;
 use crate::tui::widget::editor::movement::MovementOutcome;
 use crate::tui::widget::editor::movement::PreparedEdit;
+use crate::window::WindowId;
 
 pub struct NoopEditorMovementFactory;
 
@@ -59,6 +60,8 @@ pub struct Editor {
     pub movement: Box<dyn EditorMovement>,
     selection_history: HashMap<RevisionId, RevisionSelections>,
     coalesce_state: Option<CoalesceState>,
+    /// The window this editor is in, named on every edit it applies.
+    window: WindowId,
 }
 
 #[derive(Clone)]
@@ -78,30 +81,33 @@ struct CoalesceState {
 }
 
 impl Editor {
-    pub fn new(
+    pub(crate) fn new(
         buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
         movement: Box<dyn EditorMovement>,
         layouts: Arc<GlobalLayoutRegistry>,
+        window: WindowId,
     ) -> Self {
         Self {
             document: DocumentBuilder::new(buffer, layouts).build(),
             movement,
             selection_history: HashMap::new(),
             coalesce_state: None,
+            window,
         }
     }
 
-    pub fn with_selection(
+    pub(crate) fn with_selection(
         buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
         movement: Box<dyn EditorMovement>,
         selection: Selection,
         layouts: Arc<GlobalLayoutRegistry>,
+        window: WindowId,
     ) -> Self {
         let document = DocumentBuilder::new(buffer, layouts)
             .selection(selection)
             .center_on_selection()
             .build();
-        Self { document, movement, selection_history: HashMap::new(), coalesce_state: None }
+        Self { document, movement, selection_history: HashMap::new(), coalesce_state: None, window }
     }
 
     pub fn set_selection(&mut self, selection: Selection) {
@@ -128,22 +134,11 @@ impl Editor {
         }
     }
 
-    pub fn apply_change(
-        &mut self,
-        txn: Transaction,
-        coalesce_with_history: bool,
-        runtime: &GlobalRuntime,
-    ) -> bool {
+    /// Applies an edit that is not the user typing: its own undo step, announced as untyped.
+    pub fn apply_change(&mut self, txn: Transaction, runtime: &GlobalRuntime) -> bool {
         let prepared = {
             let guard = self.document.buffer.read();
-            let view = EditorView {
-                rope: &guard.rope,
-                selection: self.document.selection(),
-                line_ending: guard.line_ending,
-                revision: guard.history.current_revision(),
-                epoch: guard.history.mutation_epoch(),
-            };
-            view.prepare(txn, coalesce_with_history)
+            PreparedEdit::new(txn, guard.history.current_revision(), guard.history.mutation_epoch())
         };
         self.apply_prepared_edit(&prepared, runtime)
     }
@@ -194,7 +189,7 @@ impl Editor {
         buffer.history.set_undo_salvage(current_revision, salvage);
         let current_epoch = buffer.history.mutation_epoch();
 
-        buffer.record_edit(txn.changes().clone());
+        buffer.record_edit(txn.changes().clone(), self.window, edit.typed_in);
 
         match selection_history.entry(current_revision) {
             std::collections::hash_map::Entry::Occupied(mut entry) => {
@@ -239,7 +234,7 @@ impl Editor {
         buffer.history.set_redo_salvage(undone_revision, salvage);
         let restore = buffer.history.undo_salvage(undone_revision).to_vec();
         buffer.marks.restore(&restore);
-        buffer.record_edit(inversion.changes().clone());
+        buffer.record_edit(inversion.changes().clone(), self.window, None);
         *coalesce_state = None;
         true
     }
@@ -266,7 +261,7 @@ impl Editor {
         buffer.history.set_undo_salvage(target_revision, salvage);
         let restore = buffer.history.redo_salvage(target_revision).to_vec();
         buffer.marks.restore(&restore);
-        buffer.record_edit(txn.changes().clone());
+        buffer.record_edit(txn.changes().clone(), self.window, None);
         *coalesce_state = None;
         true
     }
@@ -362,6 +357,7 @@ impl Focusable for Editor {
                 line_ending: buffer_guard.line_ending,
                 revision: buffer_guard.history.current_revision(),
                 epoch: buffer_guard.history.mutation_epoch(),
+                mode,
             };
             let input_ctx = EditorInputContext::new(ctx.config().as_ref(), mode);
             self.movement.handle_input(input, view, &input_ctx)
@@ -390,10 +386,13 @@ mod tests {
     use super::Editor;
     use crate::buffer::core::Buffer;
     use crate::buffer::core::BufferSource;
+    use crate::buffer::events::BufferEdit;
     use crate::config::EditorConfig;
     use crate::config::GlobalConfig;
     use crate::config::ThemeConfig;
+    use crate::input::TextIntent;
     use crate::keymap::default_leader_sequence;
+    use crate::mode::ModeId;
     use crate::multiplexer::CommandTemplate;
     use crate::multiplexer::MultiplexerConfig;
     use crate::runtime::GlobalRuntime;
@@ -401,7 +400,9 @@ mod tests {
     use crate::transaction::Transaction;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
     use crate::tui::widget::editor::movement::EditorMovementFactory;
+    use crate::tui::widget::editor::movement::EditorView;
     use crate::tui::widget::editor::movement::PreparedEdit;
+    use crate::window::WindowId;
 
     fn test_runtime() -> &'static GlobalRuntime {
         static RUNTIME: OnceLock<GlobalRuntime> = OnceLock::new();
@@ -432,8 +433,12 @@ mod tests {
             Arc::new(RwLock::new(buffer)),
             NoopEditorMovementFactory.create(),
             Arc::default(),
+            WINDOW,
         )
     }
+
+    /// The window every test editor is in.
+    const WINDOW: WindowId = 7;
 
     struct BlockCursorMovement;
 
@@ -470,7 +475,12 @@ mod tests {
             Rope::from_str(text),
             None,
         );
-        Editor::new(Arc::new(RwLock::new(buffer)), Box::new(BlockCursorMovement), Arc::default())
+        Editor::new(
+            Arc::new(RwLock::new(buffer)),
+            Box::new(BlockCursorMovement),
+            Arc::default(),
+            WINDOW,
+        )
     }
 
     fn editor_pair_with(text: &str) -> (Editor, Editor) {
@@ -479,9 +489,13 @@ mod tests {
             Rope::from_str(text),
             None,
         )));
-        let left =
-            Editor::new(Arc::clone(&buffer), NoopEditorMovementFactory.create(), Arc::default());
-        let right = Editor::new(buffer, NoopEditorMovementFactory.create(), Arc::default());
+        let left = Editor::new(
+            Arc::clone(&buffer),
+            NoopEditorMovementFactory.create(),
+            Arc::default(),
+            WINDOW,
+        );
+        let right = Editor::new(buffer, NoopEditorMovementFactory.create(), Arc::default(), WINDOW);
         (left, right)
     }
 
@@ -491,6 +505,56 @@ mod tests {
 
     fn rope(editor: &Editor) -> Rope {
         editor.document.buffer.read().rope.clone()
+    }
+
+    /// What the buffer will tell plugins about the edits applied so far.
+    fn announced(editor: &Editor) -> Vec<BufferEdit> {
+        editor.document.buffer.write().take_pending_edits()
+    }
+
+    #[test]
+    fn an_edit_carries_its_editors_window_and_whether_it_was_typed() {
+        let mut editor = editor_with("let tot\n");
+        let txn = {
+            let buffer = editor.document.buffer.read();
+            Transaction::change(&buffer.rope, [(7, 7, Some("a".into()))].into_iter())
+        };
+        let edit = {
+            let buffer = editor.document.buffer.read();
+            let view = EditorView {
+                rope: &buffer.rope,
+                selection: editor.document.selection(),
+                line_ending: buffer.line_ending,
+                revision: buffer.history.current_revision(),
+                epoch: buffer.history.mutation_epoch(),
+                mode: ModeId::new("test.insert"),
+            };
+            view.prepare(txn, &TextIntent::Insert("a".into()))
+        };
+
+        assert!(editor.apply_prepared_edit(&edit, test_runtime()));
+
+        let announced = announced(&editor);
+        assert_eq!(announced.len(), 1);
+        assert_eq!(announced[0].window, WINDOW);
+        assert_eq!(announced[0].typed_in, Some(ModeId::new("test.insert")), "and in which mode");
+    }
+
+    #[test]
+    fn an_undo_is_not_announced_as_typing() {
+        let mut editor = editor_with("let tot\n");
+        let txn = {
+            let buffer = editor.document.buffer.read();
+            Transaction::change(&buffer.rope, [(7, 7, Some("a".into()))].into_iter())
+        };
+        assert!(apply(&mut editor, txn));
+        let _ = announced(&editor);
+
+        assert!(editor.undo(test_runtime()));
+
+        let announced = announced(&editor);
+        assert_eq!(announced.len(), 1);
+        assert_eq!(announced[0].typed_in, None, "an undo restores text, it does not type it");
     }
 
     fn apply(editor: &mut Editor, txn: Transaction) -> bool {

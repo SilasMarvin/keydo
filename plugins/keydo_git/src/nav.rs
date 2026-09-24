@@ -166,6 +166,6 @@ fn reset_hunk(
     let Some(txn) = txn else {
         return Ok(WidgetActionOutcome::Done);
     };
-    editor.apply_change(txn, false, ctx.runtime());
+    editor.apply_change(txn, ctx.runtime());
     Ok(WidgetActionOutcome::Done)
 }

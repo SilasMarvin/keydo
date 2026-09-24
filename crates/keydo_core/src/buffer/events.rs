@@ -1,6 +1,8 @@
 use super::BufferId;
 use crate::event::KeydoEvent;
+use crate::mode::ModeId;
 use crate::transaction::ChangeSet;
+use crate::window::WindowId;
 
 pub struct OpenedBuffer;
 
@@ -47,6 +49,11 @@ pub struct BufferEdit {
     pub changes: ChangeSet,
     /// Post-edit `mutation_epoch`; a monotonic document version.
     pub version: u64,
+    /// The window of the editor that applied this edit, whose cursor it moved.
+    pub window: WindowId,
+    /// For text the user typed, the mode it was typed in; `None` for a paste, a deletion, an
+    /// undo or an action's edit.
+    pub typed_in: Option<ModeId>,
 }
 
 /// Fired once per applied transaction, including undo/redo.

@@ -352,7 +352,7 @@ impl Window {
 
         let movement = env.config.editor_movement.create();
         let editor_mode = env.config.editor_movement.default_mode();
-        let editor = Editor::new(buffer, movement, Arc::clone(&env.layouts));
+        let editor = Editor::new(buffer, movement, Arc::clone(&env.layouts), id);
         let entry = FocusEntry::new(Box::new(editor), editor_mode);
 
         let widget_id = rand::random();
@@ -1020,8 +1020,8 @@ impl Window {
         let editor_mode = env.config.editor_movement.default_mode();
         let layouts = Arc::clone(&env.layouts);
         let editor = match selection {
-            Some(sel) => Editor::with_selection(buffer, movement, sel, layouts),
-            None => Editor::new(buffer, movement, layouts),
+            Some(sel) => Editor::with_selection(buffer, movement, sel, layouts, self.id),
+            None => Editor::new(buffer, movement, layouts, self.id),
         };
         let entry = FocusEntry::new(Box::new(editor), editor_mode);
         let focus_id = FocusId::new(widget_id);
@@ -1565,6 +1565,7 @@ mod tests {
                 &NoopEditorMovementFactory,
             ),
             Arc::default(),
+            1,
         );
         Window::new(
             100,

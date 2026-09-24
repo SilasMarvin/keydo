@@ -797,6 +797,7 @@ mod tests {
     use keydo_core::buffer::core::FileLoad;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
+    use keydo_core::mode::ModeId;
     use keydo_core::transaction::Transaction;
     use ropey::Rope;
     use tokio::sync::mpsc::UnboundedReceiver;
@@ -928,7 +929,13 @@ mod tests {
         plugin.sent.insert(PathBuf::from("/work/a.rs"), start.clone());
 
         for (version, changes) in [(1, first.changes()), (2, second.changes())] {
-            let edit = BufferEdit { buffer_id, changes: changes.clone(), version };
+            let edit = BufferEdit {
+                buffer_id,
+                changes: changes.clone(),
+                version,
+                window: 1,
+                typed_in: Some(ModeId::new("test.insert")),
+            };
             plugin.describe_edit(&edit, &buffers).expect("describes");
         }
 
