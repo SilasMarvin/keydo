@@ -262,6 +262,12 @@ struct Overlay {
     joined: bool,
 }
 
+impl Overlay {
+    fn anchored_to(&self, focused: ActiveWidget) -> bool {
+        self.anchor == focused.id && self.anchor_mode == focused.mode
+    }
+}
+
 pub struct Window {
     pub id: WindowId,
     pub origin: OriginContext,
@@ -702,26 +708,33 @@ impl Window {
         widget: FloatingFocusEntry,
         z_index: u8,
     ) -> bool {
-        let focused = self.focused_widget();
-        if focused.id != anchor || focused.mode != anchor_mode {
+        let joined = !self.pending_keys.is_mid_sequence();
+        let overlay = Overlay { id: focus_id, anchor, anchor_mode, joined };
+        if !overlay.anchored_to(self.focused_widget()) {
             tracing::debug!("overlay {focus_id:?} dropped: {anchor:?} left {anchor_mode}");
             return false;
         }
-        let joined = !self.pending_keys.is_mid_sequence();
-        self.overlays.push(Overlay { id: focus_id, anchor, anchor_mode, joined });
+        self.overlays.push(overlay);
         self.add_floating_widget_with_id(focus_id.widget_id(), widget.into(), z_index);
         true
+    }
+
+    /// Whether keys reach `focus_id` now: it is focused, or a live overlay.
+    pub fn takes_keys(&self, focus_id: FocusId) -> bool {
+        self.focus_current() == focus_id
+            || self.live_overlays().any(|overlay| overlay.id == focus_id)
     }
 
     fn is_overlay(&self, focus_id: FocusId) -> bool {
         self.overlays.iter().any(|overlay| overlay.id == focus_id)
     }
 
-    /// Overlays that have joined the keymap, oldest first.
+    /// Joined overlays whose anchor is focused in its mode, oldest first.
     pub fn live_overlays(&self) -> impl Iterator<Item = ActiveWidget> + '_ {
+        let focused = self.focused_widget();
         self.overlays
             .iter()
-            .filter(|overlay| overlay.joined)
+            .filter(move |overlay| overlay.joined && overlay.anchored_to(focused))
             .filter_map(|overlay| self.active_widget_optional(overlay.id))
     }
 
@@ -743,7 +756,7 @@ impl Window {
         let stale: Vec<WidgetId> = self
             .overlays
             .iter()
-            .filter(|overlay| overlay.anchor != focused.id || overlay.anchor_mode != focused.mode)
+            .filter(|overlay| !overlay.anchored_to(focused))
             .map(|overlay| overlay.id.widget_id())
             .collect();
         for widget_id in stale {
@@ -751,7 +764,7 @@ impl Window {
         }
     }
 
-    pub fn remove_widget(&mut self, widget_id: WidgetId) -> bool {
+    pub(crate) fn remove_widget(&mut self, widget_id: WidgetId) -> bool {
         self.overlays.retain(|overlay| overlay.id.widget_id() != widget_id);
         let focused_id = self.focus_current();
         let was_focused = focused_id.widget_id() == widget_id;
@@ -864,7 +877,10 @@ impl Window {
         None
     }
 
-    pub fn get_focus_entry_mut<'a>(&'a mut self, focus_id: FocusId) -> Option<FocusEntryMut<'a>> {
+    pub(crate) fn get_focus_entry_mut<'a>(
+        &'a mut self,
+        focus_id: FocusId,
+    ) -> Option<FocusEntryMut<'a>> {
         self.focus_entry_mut_by_widget_id(focus_id.widget_id())
     }
 
@@ -990,7 +1006,7 @@ impl Window {
         self.main_widget_info()
     }
 
-    pub fn set_active_buffer(
+    pub(crate) fn set_active_buffer(
         &mut self,
         buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
         handle: BufferHandle,
@@ -1000,7 +1016,7 @@ impl Window {
         self.set_active_buffer_inner(buffer, handle, None, dispatch, env)
     }
 
-    pub fn set_active_buffer_with_selection(
+    pub(crate) fn set_active_buffer_with_selection(
         &mut self,
         buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
         handle: BufferHandle,
@@ -1048,35 +1064,12 @@ impl Window {
 
     // TODO: This is kind of a footgun -- a user may set an Editor or something to this when they
     // should be going through the set active buffer methods
-    pub fn set_main_widget(&mut self, focus_id: FocusId, widget: FocusEntry) {
+    pub(crate) fn set_main_widget(&mut self, focus_id: FocusId, widget: FocusEntry) {
         let old_main_id = self.main_widget.0;
         self.active_buffer_id = None;
         self.active_buffer_handle = None;
         self.main_widget = (focus_id, Some(widget));
         self.focus_replace(old_main_id, focus_id);
-    }
-
-    pub fn set_focus<W: Focusable>(&mut self, handle: FocusHandle<W>) -> Result<(), WindowError> {
-        let widget_id = handle.id();
-        if self.focus_current() == widget_id {
-            return Ok(());
-        }
-
-        let expected_type = handle.widget_type_id();
-        let Some(entry) = self.get_focus_entry_mut(widget_id) else {
-            return MissingFocusWidgetSnafu { widget_id: widget_id.widget_id() }.fail();
-        };
-        ensure!(
-            entry.widget_type() == expected_type,
-            WrongWidgetTypeSnafu {
-                widget_id: widget_id.widget_id(),
-                mode: "focus",
-                expected: expected_type,
-                actual: entry.widget_type(),
-            }
-        );
-
-        self.set_focus_existing(widget_id)
     }
 
     fn set_focus_existing(&mut self, focus_id: FocusId) -> Result<(), WindowError> {
@@ -1099,36 +1092,6 @@ impl Window {
 
         self.focus_promote(focus_id);
         Ok(())
-    }
-
-    pub fn push_mode<W: Focusable>(
-        &mut self,
-        handle: FocusHandle<W>,
-        mode: ModeId,
-    ) -> Result<(), WindowError> {
-        self.push_mode_for(handle.id(), mode)
-    }
-
-    pub fn set_mode<W: Focusable>(
-        &mut self,
-        handle: FocusHandle<W>,
-        mode: ModeId,
-    ) -> Result<(), WindowError> {
-        self.set_mode_for(handle.id(), mode)
-    }
-
-    pub fn pop_mode<W: Focusable>(
-        &mut self,
-        handle: FocusHandle<W>,
-    ) -> Result<Option<ModeId>, WindowError> {
-        self.pop_mode_for(handle.id())
-    }
-
-    pub fn push_mode_typed<M: crate::mode::Mode>(
-        &mut self,
-        handle: FocusHandle<M::Widget>,
-    ) -> Result<(), WindowError> {
-        self.push_mode(handle, ModeId::new(M::ID))
     }
 
     fn push_mode_for(&mut self, focus_id: FocusId, mode: ModeId) -> Result<(), WindowError> {
@@ -1978,6 +1941,19 @@ mod tests {
     }
 
     #[test]
+    fn an_overlay_is_quiet_the_moment_its_anchor_loses_focus() {
+        let mut window = make_window();
+        let docked: WidgetId = 4545;
+        dock_other_widget(&mut window, docked);
+        mount_overlay(&mut window);
+
+        // Straight to the focus stack, past the op path that prunes.
+        window.set_focus_existing(FocusId::new(docked)).expect("docked widget is focusable");
+
+        assert!(live_overlay_ids(&window).is_empty());
+    }
+
+    #[test]
     fn an_overlay_closes_when_another_widget_takes_focus() {
         let mut window = make_window();
         let docked: WidgetId = 4545;
@@ -1994,7 +1970,7 @@ mod tests {
         let mut window = make_window();
         let anchor = window.focused_widget();
         let handle = FocusHandle::<OtherWidget>::new(anchor.id);
-        window.push_mode(handle, ModeId::new(OTHER_WIDGET_ALT_MODE_ID)).unwrap();
+        window.push_mode_for(handle.id(), ModeId::new(OTHER_WIDGET_ALT_MODE_ID)).unwrap();
 
         let overlay = FocusId::new(rand::random());
         let mounted = window.add_overlay_with_id(
@@ -2088,10 +2064,10 @@ mod tests {
         let handle = FocusHandle::<OtherWidget>::new(window.main_focus_id());
 
         assert_eq!(window.get_active_mode(), ModeId::new(OTHER_WIDGET_MODE_ID));
-        window.push_mode(handle, ModeId::new(OTHER_WIDGET_ALT_MODE_ID)).unwrap();
+        window.push_mode_for(handle.id(), ModeId::new(OTHER_WIDGET_ALT_MODE_ID)).unwrap();
         assert_eq!(window.get_active_mode(), ModeId::new(OTHER_WIDGET_ALT_MODE_ID));
 
-        let popped = window.pop_mode(handle).unwrap();
+        let popped = window.pop_mode_for(handle.id()).unwrap();
         assert_eq!(popped, Some(ModeId::new(OTHER_WIDGET_ALT_MODE_ID)));
         assert_eq!(window.get_active_mode(), ModeId::new(OTHER_WIDGET_MODE_ID));
     }
@@ -2101,7 +2077,7 @@ mod tests {
         let mut window = make_window();
         let handle = FocusHandle::<OtherWidget>::new(window.main_focus_id());
 
-        let popped = window.pop_mode(handle).unwrap();
+        let popped = window.pop_mode_for(handle.id()).unwrap();
         assert_eq!(popped, None);
         assert_eq!(window.get_active_mode(), ModeId::new(OTHER_WIDGET_MODE_ID));
     }
@@ -2111,7 +2087,7 @@ mod tests {
         let mut window = make_window();
         let handle = FocusHandle::<OtherWidget>::new(window.main_focus_id());
 
-        let err = window.push_mode(handle, ModeId::new(WIDGET2_MODE)).unwrap_err();
+        let err = window.push_mode_for(handle.id(), ModeId::new(WIDGET2_MODE)).unwrap_err();
         assert!(matches!(err, WindowError::IncompatibleModeWidget { .. }));
     }
 
