@@ -303,6 +303,7 @@ impl LspPlugin {
         }
 
         self.diagnostics.forget_file(&closed.path);
+        self.sent.remove(&closed.path);
         for attached in &closed.servers {
             self.servers.notify(attached, Notice::DidClose { uri: closed.uri.clone() });
             if !self.tracked.values().any(|tracked| tracked.servers.contains(attached)) {
