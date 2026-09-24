@@ -239,7 +239,6 @@ pub enum ServerMsg {
         window_id: WindowId,
         request: ActionRequest,
     },
-    // /// Internal dispatch message produced by the dispatch bus once inputs are resolved.
     Dispatch {
         message: DispatchMessage,
     },
@@ -414,7 +413,7 @@ impl ServerRunner {
                         render_windows.extend(self.windows.ids());
                     }
                     ServerMsg::Dispatch { message: DispatchMessage::Event(event) } => {
-                        match event.addressed_to {
+                        match event.addressed_to() {
                             Some(window_id) => {
                                 let span =
                                     tracing::info_span!("window_event", window_id = window_id);
@@ -1247,12 +1246,12 @@ impl ServerRunner {
     ) -> Result<(), RunnerError> {
         match server_action {
             ServerAction::CloseWindow { id: window_id } => {
-                let client = self
-                    .windows
-                    .get(&window_id)
-                    .context(UnknownWindowSnafu { window_id })?
-                    .client
-                    .clone();
+                // A second close for a window already gone is a benign race.
+                let Some(window_state) = self.windows.get(&window_id) else {
+                    tracing::debug!(window_id, "close dropped: window gone");
+                    return Ok(());
+                };
+                let client = window_state.client.clone();
                 self.close_window(window_id);
                 client.exit(context::current()).await.context(ExitRpcSnafu { window_id })?;
             }
