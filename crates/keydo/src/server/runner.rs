@@ -280,6 +280,9 @@ impl Windows {
     }
 }
 
+/// How many settle passes run in a row before a settle that never stops writing is given up on.
+const SETTLE_PASSES: usize = 4;
+
 pub struct WindowState {
     pub window: Window,
     pub client: KeydoClientClient,
@@ -469,12 +472,24 @@ impl ServerRunner {
             }
 
             // Settled as well as repainted: written into from elsewhere, it has had no settle pass.
-            let written_to: Vec<WindowId> = self.written_to.drain().collect();
-            for window_id in written_to {
-                if self.windows.contains_key(&window_id) {
-                    self.settle_widgets(window_id);
-                    render_windows.insert(window_id);
+            // A settle can write into another window, so this repeats until nothing is left.
+            for _ in 0..SETTLE_PASSES {
+                let written_to: Vec<WindowId> = self.written_to.drain().collect();
+                if written_to.is_empty() {
+                    break;
                 }
+                for window_id in written_to {
+                    if self.windows.contains_key(&window_id) {
+                        self.settle_widgets(window_id);
+                        render_windows.insert(window_id);
+                    }
+                }
+            }
+            let unsettled: Vec<WindowId> = self.written_to.drain().collect();
+            if !unsettled.is_empty() {
+                tracing::warn!(windows = ?unsettled, "settles still writing across windows");
+                render_windows
+                    .extend(unsettled.into_iter().filter(|id| self.windows.contains_key(id)));
             }
 
             for window_id in render_windows {
@@ -553,13 +568,29 @@ impl ServerRunner {
 
     /// After each unit of work rather than per frame: an action may move a cursor and
     /// change the mode in either order, and only once it returns is the pair
-    /// consistent enough to settle against.
+    /// consistent enough to settle against. What the settles queue is applied and the window
+    /// settled again until they queue nothing, at most [`SETTLE_PASSES`] times.
     fn settle_widgets(&mut self, window_id: WindowId) {
-        let Some(window_state) = self.windows.get_mut(&window_id) else { return };
-        let workspace =
-            self.workspace_cache.snapshot(window_state.window.active_buffer_id, &self.env.buffers);
-        let env = ViewEnv { env: &self.env, workspace };
-        window_state.window.settle_widgets(&env);
+        let dispatch = self.bus();
+        for _ in 0..SETTLE_PASSES {
+            // Out of the map so the factory's window lookup cannot alias it.
+            let Some(mut window_state) = self.windows.remove(&window_id) else { return };
+            let ops = {
+                let workspace = self
+                    .workspace_cache
+                    .snapshot(window_state.window.active_buffer_id, &self.env.buffers);
+                let factory = ExecutionContextFactory::new(&self.env, &dispatch, &self.windows);
+                window_state.window.settle_widgets(&factory, &workspace)
+            };
+            self.windows.insert(window_id, window_state);
+            if ops.is_empty() {
+                return;
+            }
+            self.apply_queued_ops(ops).ok();
+            // Settled again right here, so not marked for the end-of-message pass.
+            self.written_to.remove(&window_id);
+        }
+        tracing::warn!(window_id, "settles still writing after {SETTLE_PASSES} passes");
     }
 
     fn handle_client_event(
@@ -1368,8 +1399,11 @@ mod tests {
     use keydo_core::server::ServerSnapshot;
     use keydo_core::term::TerminalInput;
     use keydo_core::tui::widget::CurrentWidgetContext;
+    use keydo_core::tui::widget::DockPosition;
+    use keydo_core::tui::widget::DockedEntry;
     use keydo_core::tui::widget::Floatable;
     use keydo_core::tui::widget::Focusable;
+    use keydo_core::tui::widget::RenderOnlyEntry;
     use keydo_core::tui::widget::Renderable;
     use keydo_core::tui::widget::ViewContext;
     use keydo_core::tui::widget::document::decoration::GlobalDecorationRegistry;
@@ -1378,6 +1412,7 @@ mod tests {
     use keydo_core::tui::widget::editor::NoopEditorMovementFactory;
     use keydo_core::tui::widget::widget_claim;
     use keydo_core::window::WindowOp;
+    use keydo_core::window::WindowView;
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
 
@@ -1770,5 +1805,110 @@ mod tests {
     #[test]
     fn nothing_queued_groups_to_nothing() {
         assert!(group_by_window(Vec::new()).is_empty());
+    }
+
+    /// Counts its settles, and queues a removal of `target` on each one while `writes` lasts.
+    struct Settler {
+        settles: Arc<AtomicUsize>,
+        target: WidgetId,
+        writes: usize,
+    }
+
+    impl Renderable for Settler {
+        fn render(
+            &mut self,
+            _area: Rect,
+            _buf: &mut Buffer,
+            _ctx: &ViewContext,
+            _current: CurrentWidgetContext,
+        ) {
+        }
+        fn settle(&mut self, ctx: &mut dyn ExecutionContext, _current: CurrentWidgetContext) {
+            self.settles.fetch_add(1, Ordering::SeqCst);
+            if self.writes == 0 {
+                return;
+            }
+            if let Some(mut window) = ctx.current_window() {
+                window.remove_widget(self.target);
+                self.writes -= 1;
+            }
+        }
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn Any {
+            self
+        }
+    }
+
+    /// Docks a [`Settler`] that removes `target` on its first `writes` settles.
+    fn dock_settler(
+        runner: &mut ServerRunner,
+        window_id: WindowId,
+        target: WidgetId,
+        writes: usize,
+    ) -> Arc<AtomicUsize> {
+        let settles = Arc::new(AtomicUsize::new(0));
+        let settler = Settler { settles: Arc::clone(&settles), target, writes };
+        runner.windows.get_mut(&window_id).expect("open").window.add_docked_widget_with_id(
+            9090,
+            DockedEntry::RenderOnly(RenderOnlyEntry::new(Box::new(settler))),
+            DockPosition::Bottom,
+            1,
+            50,
+        );
+        settles
+    }
+
+    #[tokio::test]
+    async fn a_window_is_settled_again_after_what_its_settles_queued() {
+        let (mut runner, _dispatched) = test_runner();
+        let window_id = open_window(&mut runner);
+        let doomed: WidgetId = 9091;
+        runner.windows.get_mut(&window_id).expect("open").window.add_docked_widget_with_id(
+            doomed,
+            DockedEntry::RenderOnly(RenderOnlyEntry::new(Box::new(Poked))),
+            DockPosition::Bottom,
+            1,
+            51,
+        );
+        let settles = dock_settler(&mut runner, window_id, doomed, 1);
+
+        runner.settle_widgets(window_id);
+
+        let window = &runner.windows.get(&window_id).expect("open").window;
+        assert_eq!(WindowView::new(window).iter_render::<Poked>().count(), 0, "the op applied");
+        assert_eq!(settles.load(Ordering::SeqCst), 2, "and the window settled once more after it");
+    }
+
+    #[tokio::test]
+    async fn a_settle_that_never_stops_writing_is_given_up_on() {
+        let (mut runner, _dispatched) = test_runner();
+        let window_id = open_window(&mut runner);
+        let settles = dock_settler(&mut runner, window_id, 4242, usize::MAX);
+
+        runner.settle_widgets(window_id);
+
+        assert_eq!(settles.load(Ordering::SeqCst), SETTLE_PASSES);
+    }
+
+    /// Draws nothing; something for a settle to remove.
+    struct Poked;
+
+    impl Renderable for Poked {
+        fn render(
+            &mut self,
+            _area: Rect,
+            _buf: &mut Buffer,
+            _ctx: &ViewContext,
+            _current: CurrentWidgetContext,
+        ) {
+        }
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn Any {
+            self
+        }
     }
 }

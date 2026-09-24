@@ -10,6 +10,7 @@ use keydo_core::buffer::core::Buffer as BufferCore;
 use keydo_core::buffer::core::BufferBuilderError;
 use keydo_core::buffer::store::BufferHandle;
 use keydo_core::buffer::tags;
+use keydo_core::context::ExecutionContext;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
@@ -188,7 +189,7 @@ pub struct FilePreviewWidget<T: PickerItem> {
 impl<T: PickerItem> FilePreviewWidget<T> {
     pub fn new(
         item_to_file_target: Box<dyn Fn(&T) -> FileTarget + Send + Sync + 'static>,
-        ctx: &dyn keydo_core::context::ExecutionContext,
+        ctx: &dyn ExecutionContext,
     ) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
         let generation = Arc::new(AtomicU64::new(0));
@@ -242,7 +243,7 @@ impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
         }
     }
 
-    fn apply_update(&mut self, ctx: &mut dyn keydo_core::context::ExecutionContext) {
+    fn apply_update(&mut self, ctx: &mut dyn ExecutionContext) {
         let generation = match self.preview_state {
             PreviewState::Loading(generation) => generation,
             _ => return,
@@ -318,9 +319,13 @@ impl<T: PickerItem> Renderable for FilePreviewWidget<T> {
         }
     }
 
-    fn settle(&mut self, view_context: &ViewContext, current_widget_context: CurrentWidgetContext) {
+    fn settle(
+        &mut self,
+        ctx: &mut dyn ExecutionContext,
+        current_widget_context: CurrentWidgetContext,
+    ) {
         if let PreviewState::Ready { document, .. } = &mut self.preview_state {
-            document.settle(view_context, current_widget_context);
+            document.settle(ctx, current_widget_context);
         }
     }
 

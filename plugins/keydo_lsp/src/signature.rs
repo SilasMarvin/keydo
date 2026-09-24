@@ -496,6 +496,7 @@ mod tests {
 /// The floating panel a signature is shown in.
 pub mod panel {
     use keydo_core::buffer::BufferId;
+    use keydo_core::context::ExecutionContext;
     use keydo_core::mode::ModeId;
     use keydo_core::plugin::deps::ratatui::buffer::Buffer;
     use keydo_core::plugin::deps::ratatui::layout::Rect;
@@ -581,14 +582,14 @@ pub mod panel {
         ///
         /// The mode is compared rather than named: which mode inserts text belongs to
         /// whichever movement plugin is loaded, and a signature asked for while typing is not
-        /// about a window that has since left that mode. Moving the cursor without leaving
-        /// the mode is not seen here -- nothing reports a cursor move -- so the panel still
-        /// waits on the server's answer for that.
-        fn settle(&mut self, ctx: &ViewContext, _current: CurrentWidgetContext) {
+        /// about a window that has since left that mode. Moving out of the call without leaving
+        /// the mode is not caught: the panel cannot tell where the call ends, so it waits on the
+        /// server's answer.
+        fn settle(&mut self, ctx: &mut dyn ExecutionContext, _current: CurrentWidgetContext) {
             let Some((buffer_id, mode)) = self.asked_in else {
                 return;
             };
-            let window = ctx.window();
+            let Some(window) = ctx.current_window() else { return };
             let wanted = super::still_wanted(
                 (buffer_id, mode),
                 window.active_buffer_id(),

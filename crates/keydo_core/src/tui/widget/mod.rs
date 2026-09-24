@@ -521,15 +521,15 @@ pub trait Renderable: Any + Send + Sync + 'static {
         current_widget_context: CurrentWidgetContext,
     );
 
-    /// Bring derived state back into agreement with its sources.
+    /// Bring derived state back into agreement with its sources; gets no payload.
     ///
-    /// Gets no payload: a settle asks "am I well-formed now", never "what just
-    /// happened". Must be idempotent, and must not reach outside `self`.
-    ///
-    /// Runs more often than `render`, so gate anything expensive.
+    /// May act through `ctx`, but repeated settles with nothing changed in between must
+    /// queue nothing: the window is settled again after its writes apply. The settling
+    /// widget is detached, so reads of its own slot through `ctx` answer `None`. Runs more
+    /// often than `render`; gate anything expensive.
     fn settle(
         &mut self,
-        _view_context: &ViewContext,
+        _ctx: &mut dyn ExecutionContext,
         _current_widget_context: CurrentWidgetContext,
     ) {
     }

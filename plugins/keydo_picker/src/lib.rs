@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
+use keydo_core::context::ExecutionContext;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
 use keydo_core::plugin::PluginResult;
@@ -185,7 +186,7 @@ fn fit_cell(s: &str, max_width: usize, truncate: CellTruncate) -> String {
 
 pub trait PreviewWidget<T: PickerItem>: Renderable {
     fn update_selected_item(&mut self, item: Option<T>, query: &str);
-    fn apply_update(&mut self, _ctx: &mut dyn keydo_core::context::ExecutionContext) {}
+    fn apply_update(&mut self, _ctx: &mut dyn ExecutionContext) {}
 }
 
 pub enum PreviewSource<T: PickerItem> {
@@ -202,9 +203,8 @@ pub struct PickerConfig<T: PickerItem> {
     pub recreate_injector_on_query_change: bool,
 }
 
-pub type CancelCallback = Box<
-    dyn Fn(WidgetId, &mut dyn keydo_core::context::ExecutionContext) -> PluginResult + Send + Sync,
->;
+pub type CancelCallback =
+    Box<dyn Fn(WidgetId, &mut dyn ExecutionContext) -> PluginResult + Send + Sync>;
 pub type QueryChangeCallback<T> = Arc<dyn Fn(&str, &PickerInjector<T>) + Send + Sync>;
 
 /// Push items into the picker from any thread.
@@ -297,7 +297,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         &mut self,
         widget_id: WidgetId,
         _: &(),
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> WidgetActionResult<Self> {
         if let Some(cb) = self.on_cancel.take() {
             cb(widget_id, ctx)?;
@@ -313,7 +313,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         &mut self,
         _: WidgetId,
         _: &(),
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> WidgetActionResult<Self> {
         let max = self.matcher.snapshot().matched_item_count();
         if max == 0 {
@@ -328,7 +328,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         &mut self,
         _: WidgetId,
         _: &(),
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> WidgetActionResult<Self> {
         if self.selected_index > 0 {
             self.selected_index -= 1;
@@ -337,11 +337,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         Ok(WidgetActionOutcome::Done)
     }
 
-    pub fn on_refresh(
-        &mut self,
-        _: &(),
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) -> PluginResult {
+    pub fn on_refresh(&mut self, _: &(), ctx: &mut dyn ExecutionContext) -> PluginResult {
         self.refresh_pending.store(false, Ordering::Release);
         self.matcher.tick(0);
 
@@ -393,7 +389,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         }
     }
 
-    fn update_preview(&mut self, ctx: &mut dyn keydo_core::context::ExecutionContext) {
+    fn update_preview(&mut self, ctx: &mut dyn ExecutionContext) {
         let maybe_item = self.selected_item();
         let last_selected_item = self.last_selected_item.take();
 
@@ -463,9 +459,13 @@ impl<T: PickerItem, M: PickerMatcher<T>> Renderable for PickerWidget<M, T> {
         }
     }
 
-    fn settle(&mut self, view_context: &ViewContext, current_widget_context: CurrentWidgetContext) {
+    fn settle(
+        &mut self,
+        ctx: &mut dyn ExecutionContext,
+        current_widget_context: CurrentWidgetContext,
+    ) {
         if let Some(preview_widget) = &mut self.config.preview {
-            preview_widget.settle(view_context, current_widget_context);
+            preview_widget.settle(ctx, current_widget_context);
         }
     }
 

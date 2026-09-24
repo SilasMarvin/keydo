@@ -874,20 +874,29 @@ impl Window {
 
     /// Settle every widget, not just the focused one -- work reaches widgets that
     /// aren't. Each is detached for its own call so it can read the rest of the
-    /// window without aliasing itself.
-    pub fn settle_widgets(&mut self, env: &ViewEnv<'_>) {
+    /// window without aliasing itself. Returns what the settles queued, for the caller to
+    /// apply once they are all done.
+    pub fn settle_widgets(
+        &mut self,
+        factory: &ExecutionContextFactory<'_>,
+        workspace: &WorkspaceSnapshot<'_>,
+    ) -> Vec<(WindowId, WindowOp)> {
         let widget_ids: SmallVec<[WidgetId; 4]> = iter::once(self.main_widget.0.widget_id())
             .chain(self.docked_widgets.keys().copied())
             .chain(self.floating_widgets.keys().copied())
             .collect();
 
+        let mut all_ops = Vec::new();
         for widget_id in widget_ids {
-            let _ = self.with_detached(widget_id, |taken, window| {
+            let settled = factory.with_widget(self, widget_id, workspace, |taken, ctx| {
                 let current = taken.current_widget_context(widget_id);
-                let ctx = ViewContext::new(env, window);
-                taken.as_renderable_mut().settle(&ctx, current);
+                taken.as_renderable_mut().settle(ctx, current);
             });
+            if let Some(((), ops)) = settled {
+                all_ops.extend(ops);
+            }
         }
+        all_ops
     }
 
     pub fn main_focus_id(&self) -> FocusId {
@@ -1511,7 +1520,7 @@ mod tests {
         }
         fn settle(
             &mut self,
-            _view_context: &ViewContext,
+            _ctx: &mut dyn ExecutionContext,
             _current_widget_context: CurrentWidgetContext,
         ) {
             self.settles += 1;
@@ -1525,10 +1534,86 @@ mod tests {
     }
 
     fn settle_once(window: &mut Window) {
+        let _ = settle_collecting(window);
+    }
+
+    /// Settle every widget and hand back what the settles queued.
+    fn settle_collecting(window: &mut Window) -> Vec<(WindowId, WindowOp)> {
         let roots = ahash::AHashMap::default();
-        let env =
-            ViewEnv { env: test_env(), workspace: WorkspaceSnapshot::new(PathBuf::new(), &roots) };
-        window.settle_widgets(&env);
+        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
+        let dispatch = DispatchBus::new(Arc::new(NoopDispatchSink));
+        let factory = ExecutionContextFactory::new(test_env(), &dispatch, &NoWindows);
+        window.settle_widgets(&factory, &workspace)
+    }
+
+    /// Queues a removal of `target` the first time it settles, and not again.
+    struct SelfCloser {
+        target: WidgetId,
+        asked: bool,
+    }
+
+    impl Renderable for SelfCloser {
+        fn render(
+            &mut self,
+            _area: Rect,
+            _buf: &mut Buffer,
+            _ctx: &ViewContext,
+            _current_widget_context: CurrentWidgetContext,
+        ) {
+        }
+        fn settle(
+            &mut self,
+            ctx: &mut dyn ExecutionContext,
+            _current_widget_context: CurrentWidgetContext,
+        ) {
+            if self.asked {
+                return;
+            }
+            if let Some(mut window) = ctx.current_window() {
+                window.remove_widget(self.target);
+                self.asked = true;
+            }
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    fn dock_self_closer(window: &mut Window, id: WidgetId, priority: u8) {
+        window.add_docked_widget_with_id(
+            id,
+            DockedEntry::RenderOnly(RenderOnlyEntry::new(Box::new(SelfCloser {
+                target: id,
+                asked: false,
+            }))),
+            DockPosition::Bottom,
+            1,
+            priority,
+        );
+    }
+
+    #[test]
+    fn a_settle_can_write_to_its_window() {
+        let mut window = make_window();
+        let (first, second): (WidgetId, WidgetId) = (4244, 4246);
+        dock_self_closer(&mut window, first, 50);
+        dock_self_closer(&mut window, second, 51);
+
+        let ops = settle_collecting(&mut window);
+
+        // Two of them, so collecting only the last widget's writes would not be enough.
+        let removed: Vec<WidgetId> = ops
+            .iter()
+            .filter_map(|(_, op)| match op {
+                WindowOp::RemoveWidget { widget_id } => Some(*widget_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(removed.len(), 2, "every settle's writes come back, not just the last");
+        assert!(removed.contains(&first) && removed.contains(&second));
     }
 
     #[test]

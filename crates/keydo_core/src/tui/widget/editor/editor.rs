@@ -319,10 +319,14 @@ impl Renderable for Editor {
         );
     }
 
-    fn settle(&mut self, view_context: &ViewContext, current_widget_context: CurrentWidgetContext) {
+    fn settle(
+        &mut self,
+        ctx: &mut dyn ExecutionContext,
+        current_widget_context: CurrentWidgetContext,
+    ) {
         // Clamp before widening: widening reads grapheme boundaries, so the selection
         // has to be in bounds first.
-        self.document.settle(view_context, current_widget_context.clone());
+        self.document.settle(ctx, current_widget_context.clone());
         if let Some(mode) = current_widget_context.widget.get_mode() {
             self.normalize_selection(&mode);
         }

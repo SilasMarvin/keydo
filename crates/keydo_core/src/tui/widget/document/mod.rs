@@ -8,6 +8,7 @@ use ropey::RopeSlice;
 
 use crate::buffer::core::Buffer;
 use crate::config::EditorConfig;
+use crate::context::ExecutionContext;
 use crate::dispatch::DispatchBus;
 use crate::extensions::Extensible;
 use crate::extensions::Extensions;
@@ -871,7 +872,7 @@ impl Renderable for Document {
 
     fn settle(
         &mut self,
-        _view_context: &ViewContext,
+        _ctx: &mut dyn ExecutionContext,
         _current_widget_context: CurrentWidgetContext,
     ) {
         self.clamp_selection();

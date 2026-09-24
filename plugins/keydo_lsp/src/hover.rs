@@ -117,6 +117,7 @@ register_action!(Hover, crate::LspPlugin::hover);
 pub(crate) mod panel {
     use std::any::Any;
 
+    use keydo_core::context::ExecutionContext;
     use keydo_core::plugin::deps::ratatui::buffer::Buffer;
     use keydo_core::plugin::deps::ratatui::layout::Rect;
     use keydo_core::plugin::deps::ratatui::widgets::Block;
@@ -158,11 +159,14 @@ pub(crate) mod panel {
         }
 
         /// Where the cursor is now, if this window is showing a document.
-        fn cursor(ctx: &ViewContext) -> Option<usize> {
-            let window = ctx.window();
-            let editor = window.main_ref::<Editor>()?;
-            let buffer = ctx.buffers().get(window.active_buffer_id()?)?;
-            let selection = editor.document.selection().clone();
+        fn cursor(ctx: &mut dyn ExecutionContext) -> Option<usize> {
+            let (buffer_id, selection) = {
+                let window = ctx.current_window()?;
+                let buffer_id = window.active_buffer_id()?;
+                let editor = window.main_ref::<Editor>()?;
+                (buffer_id, editor.document.selection().clone())
+            };
+            let buffer = ctx.buffers().get(buffer_id)?;
             let guard = buffer.read();
             Some(selection.primary().cursor(guard.rope.slice(..)))
         }
@@ -185,7 +189,7 @@ pub(crate) mod panel {
 
     impl Renderable for HoverPanel {
         /// Closes itself once the cursor has moved off what it describes.
-        fn settle(&mut self, ctx: &ViewContext, _current: CurrentWidgetContext) {
+        fn settle(&mut self, ctx: &mut dyn ExecutionContext, _current: CurrentWidgetContext) {
             if self.contents.is_none() {
                 return;
             }
