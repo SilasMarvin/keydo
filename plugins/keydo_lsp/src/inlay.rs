@@ -1,0 +1,609 @@
+//! Inlay hints: the types and parameter names a server can see but the file does not say.
+//!
+//! A hint is inline text, so it is a layout that every movement measures, and it is held in a
+//! mark so it moves with the text until the next answer replaces it.
+
+use keydo_core::Tendril;
+use keydo_core::buffer::BufferId;
+use keydo_core::buffer::store::BufferStore;
+use keydo_core::context::ExecutionContext;
+use keydo_core::dispatch::DispatchBus;
+use keydo_core::event::KeydoEvent;
+use keydo_core::mark::MarkNamespace;
+use keydo_core::mark::MarkOptions;
+use keydo_core::plugin::PluginResult;
+use keydo_core::theme::ThemedStyle;
+use keydo_core::transaction::Assoc;
+use keydo_core::tui::widget::document::layout::LayoutContext;
+use keydo_core::tui::widget::document::layout::LayoutProvider;
+use keydo_core::tui::widget::document::layout::LayoutSink;
+use keydo_stdx::range::Range;
+use serde_json::Value;
+
+use crate::LspPlugin;
+use crate::servers::status::ServerKey;
+use crate::wire::capabilities::Feature;
+use crate::wire::position;
+use crate::wire::position::Position;
+
+/// A server said the hints it gave may be out of date, as after an edit to another file.
+pub struct HintsStale;
+
+impl KeydoEvent for HintsStale {
+    type Payload = StaleHints;
+}
+
+pub struct StaleHints {
+    pub server: ServerKey,
+}
+
+/// A server answered an inlay hint request.
+pub struct HintsResolved;
+
+impl KeydoEvent for HintsResolved {
+    type Payload = ResolvedHints;
+}
+
+pub struct ResolvedHints {
+    pub buffer_id: BufferId,
+    pub server: ServerKey,
+    /// Which request this answers; an answer to any but the one in flight is dropped.
+    pub id: i64,
+    /// The buffer's version when asked; hints measured against any other are dropped.
+    pub asked_at: u64,
+    /// `None` when the server did not answer, which leaves its last hints alone; an empty list
+    /// clears them.
+    pub hints: Option<Vec<Hint>>,
+}
+
+/// One hint, as it arrived.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hint {
+    pub position: Position,
+    /// Including the padding the server asked for.
+    pub text: String,
+    /// Which neighbour the hint stays with when text is typed at it: a parameter name with the
+    /// argument after it, a type with the name before it.
+    pub stays_with: Assoc,
+}
+
+/// A hint anchored in the buffer. The mark carries the position; this carries the rest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Anchored {
+    pub text: Tendril,
+    /// The server that said it, so one server's answer replaces only its own hints.
+    pub server: ServerKey,
+}
+
+pub struct Hints;
+
+impl MarkNamespace for Hints {
+    const NAME: &'static str = "lsp.inlay_hints";
+    type Payload = Anchored;
+}
+
+/// The hints out of a `textDocument/inlayHint` answer; a label in parts is read as their text.
+pub fn from_wire(result: &Value) -> Vec<Hint> {
+    let Some(items) = result.as_array() else {
+        return Vec::new();
+    };
+    items.iter().filter_map(hint_of).collect()
+}
+
+fn hint_of(item: &Value) -> Option<Hint> {
+    let position = serde_json::from_value::<Position>(item.get("position")?.clone()).ok()?;
+    let label = item.get("label")?;
+    let text = match label {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| Some(part.get("value")?.as_str()?.to_string()))
+            .collect::<Vec<_>>()
+            .join(""),
+        _ => return None,
+    };
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return None;
+    }
+    let pad = |flag: &str| item.get(flag).and_then(Value::as_bool).unwrap_or(false);
+    let (left, right) = (pad("paddingLeft"), pad("paddingRight"));
+    // Kind 2 is a parameter; with no kind, a hint padded only on the right reads like one.
+    let parameter = match item.get("kind").and_then(Value::as_u64) {
+        Some(kind) => kind == 2,
+        None => right && !left,
+    };
+    Some(Hint {
+        position,
+        text: format!("{}{text}{}", if left { " " } else { "" }, if right { " " } else { "" }),
+        stays_with: if parameter { Assoc::Before } else { Assoc::After },
+    })
+}
+
+impl LspPlugin {
+    /// Asks every server that offers them for each stale buffer's hints.
+    pub(crate) fn pull_due_hints(&mut self, ctx: &mut dyn ExecutionContext) {
+        let dispatch = ctx.dispatch().clone();
+        for buffer_id in std::mem::take(&mut self.stale_hints) {
+            self.pull_hints(buffer_id, ctx.buffers(), &dispatch);
+        }
+    }
+
+    /// Asks for the whole file, so a scroll needs no new question.
+    fn pull_hints(&mut self, buffer_id: BufferId, buffers: &BufferStore, dispatch: &DispatchBus) {
+        let Some(tracked) = self.tracked.get(&buffer_id) else {
+            return;
+        };
+        let Some(buffer_arc) = buffers.get(buffer_id) else {
+            return;
+        };
+        // The end of the text itself: without a trailing newline the last line has content.
+        let (end, asked_at) = {
+            let buffer = buffer_arc.read();
+            let text = buffer.rope.slice(..);
+            (position::char_to_position(text, text.len_chars()), buffer.history.mutation_epoch())
+        };
+        let uri = tracked.uri.clone();
+        let servers = tracked.servers.clone();
+        for attached in servers {
+            if !self.server_offers(&attached, Feature::InlayHint) {
+                continue;
+            }
+            if let Some(previous) = self.in_flight_hints.remove(&(attached.clone(), buffer_id)) {
+                self.servers.cancel(&attached, previous);
+            }
+            let asked_id = self.servers.next_request_id();
+            let dispatch = dispatch.clone();
+            let server = attached.clone();
+            let params = serde_json::json!({
+                "textDocument": { "uri": uri },
+                "range": {
+                    "start": { "line": 0, "character": 0 },
+                    "end": { "line": end.line, "character": end.character },
+                },
+            });
+            self.servers.request(
+                &attached,
+                asked_id,
+                Feature::InlayHint.method(),
+                params,
+                // Dispatched even on failure, so the request stops counting as in flight.
+                Box::new(move |answer| {
+                    dispatch.dispatch_event::<HintsResolved>(ResolvedHints {
+                        buffer_id,
+                        server,
+                        id: asked_id,
+                        asked_at,
+                        hints: answer.ok().map(|result| from_wire(&result)),
+                    });
+                }),
+            );
+            self.in_flight_hints.insert((attached, buffer_id), asked_id);
+        }
+    }
+
+    pub(crate) fn on_hints_resolved(
+        &mut self,
+        resolved: &ResolvedHints,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginResult {
+        self.anchor_hints(resolved, ctx.buffers())
+    }
+
+    /// Anchors a server's hints in the buffer, replacing whatever it said last time.
+    fn anchor_hints(&mut self, resolved: &ResolvedHints, buffers: &BufferStore) -> PluginResult {
+        let asking = (resolved.server.clone(), resolved.buffer_id);
+        if self.in_flight_hints.get(&asking) != Some(&resolved.id) {
+            return Ok(());
+        }
+        self.in_flight_hints.remove(&asking);
+        let Some(hints) = &resolved.hints else {
+            return Ok(());
+        };
+        let Some(buffer_arc) = buffers.get(resolved.buffer_id) else {
+            return Ok(());
+        };
+        let mut buffer = buffer_arc.write();
+        // Stale: the next settle asks again, and a wrong hint is worse than none.
+        if buffer.history.mutation_epoch() != resolved.asked_at {
+            return Ok(());
+        }
+        let rope = buffer.rope.clone();
+        let text = rope.slice(..);
+        let mut anchored = Vec::with_capacity(hints.len());
+        for hint in hints {
+            let Some(char_idx) = position::position_to_char(text, hint.position) else {
+                continue;
+            };
+            anchored.push((
+                Range { start: char_idx, end: char_idx },
+                MarkOptions { start_assoc: hint.stays_with, ..MarkOptions::default() },
+                Anchored { text: hint.text.as_str().into(), server: resolved.server.clone() },
+            ));
+        }
+        let tree = buffer.marks.get_mut::<Hints>();
+        tree.retain(|_, hint| hint.server != resolved.server);
+        tree.extend_with(anchored);
+        Ok(())
+    }
+
+    /// Clears `attached`'s hints from the buffers it was attached to.
+    pub(crate) fn drop_hints_of(&self, attached: &ServerKey, buffers: &BufferStore) {
+        for (buffer_id, tracked) in &self.tracked {
+            if !tracked.servers.contains(attached) {
+                continue;
+            }
+            if let Some(buffer_arc) = buffers.get(*buffer_id) {
+                let mut buffer = buffer_arc.write();
+                buffer.marks.get_mut::<Hints>().retain(|_, hint| hint.server != *attached);
+            }
+        }
+    }
+
+    /// Asks again for every buffer a server that called its hints stale is attached to.
+    pub(crate) fn on_hints_stale(
+        &mut self,
+        stale: &StaleHints,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginResult {
+        let attached = &stale.server;
+        let holding = self
+            .tracked
+            .iter()
+            .filter(|(_, tracked)| tracked.servers.contains(attached))
+            .map(|(buffer_id, _)| *buffer_id);
+        self.stale_hints.extend(holding);
+        self.settling.arm(ctx.dispatch());
+        Ok(())
+    }
+}
+
+/// This buffer's hints, inside its lines.
+pub struct InlayLayout;
+
+impl LayoutProvider for InlayLayout {
+    fn enabled(&self, cx: &LayoutContext) -> bool {
+        cx.marks.get::<Hints>().is_some_and(|tree| !tree.is_empty())
+    }
+
+    fn layout(&self, cx: &LayoutContext, sink: &mut LayoutSink) {
+        let Some(tree) = cx.marks.get::<Hints>() else {
+            return;
+        };
+        let style = ThemedStyle::new("ui.virtual.inlay-hint");
+        let everywhere = Range { start: 0, end: cx.text.len_chars() + 1 };
+        for (mark, hint) in tree.overlapping_with(everywhere) {
+            sink.inline_text(mark.range.start, hint.text.clone(), style);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use keydo_core::buffer::core::Buffer;
+    use keydo_core::buffer::store::BufferHandle;
+    use keydo_core::config::EditorConfig;
+    use keydo_core::extensions::Extensions;
+    use keydo_core::mark::store::MarkStore;
+    use keydo_core::tui::widget::document::formatter::TextFormat;
+    use ropey::Rope;
+    use serde_json::json;
+
+    use super::*;
+    use crate::servers::Outbound;
+    use crate::tests::key;
+    use crate::tests::sent;
+    use crate::tests::silent;
+    use crate::tests::track;
+    use crate::wire::capabilities::Capabilities;
+
+    /// The inline text `InlayLayout` puts into `text`, given hints at these offsets.
+    fn laid_out(text: &str, hints: &[(usize, &str)]) -> Vec<(usize, String)> {
+        let rope = Rope::from_str(text);
+        let mut marks = MarkStore::new();
+        let server = ServerKey { name: "rust-analyzer".into(), root: "/w".into() };
+        let tree = marks.get_mut::<Hints>();
+        for (at, hint) in hints {
+            let anchored = Anchored { text: (*hint).into(), server: server.clone() };
+            tree.insert(Range { start: *at, end: *at }, anchored);
+        }
+        let (buffer_ext, view_ext) = (Extensions::default(), Extensions::default());
+        let (format, config) = (TextFormat::default(), EditorConfig::default());
+        let cx = LayoutContext {
+            buffer_id: 1,
+            text: rope.slice(..),
+            language: None,
+            syntax: None,
+            marks: &marks,
+            buffer_ext: &buffer_ext,
+            view_ext: &view_ext,
+            cursor: 0,
+            format: &format,
+            config: &config,
+        };
+        let mut sink = LayoutSink::default();
+        InlayLayout.layout(&cx, &mut sink);
+        sink.emitted_inline_text().map(|(at, text)| (at, text.to_string())).collect()
+    }
+
+    #[test]
+    fn each_hint_is_laid_out_where_its_mark_sits() {
+        let mut laid = laid_out("let total = f(1);\n", &[(9, ": i32"), (14, "x: ")]);
+        laid.sort();
+
+        assert_eq!(laid, [(9, ": i32".to_string()), (14, "x: ".to_string())]);
+    }
+
+    fn at(line: usize, character: usize) -> Value {
+        json!({ "line": line, "character": character })
+    }
+
+    /// A plugin tracking one buffer against `servers`, all of which offer hints.
+    struct Fixture {
+        plugin: LspPlugin,
+        buffers: Arc<BufferStore>,
+        buffer_id: BufferId,
+        _handle: BufferHandle,
+    }
+
+    fn fixture(servers: &[ServerKey]) -> Fixture {
+        let buffers = Arc::new(BufferStore::new());
+        let buffer = Buffer::builder()
+            .from_rope("test", Rope::from_str("let total = f(1);\n"))
+            .build()
+            .expect("buffer");
+        let buffer_id = buffer.id;
+        let handle = buffers.insert(buffer);
+        let mut plugin = LspPlugin::default();
+        track(&mut plugin, buffer_id, "/work/a.rs", servers.to_vec());
+        for server in servers {
+            let caps = Capabilities { inlay_hint: true, ..Capabilities::default() };
+            plugin.capabilities.insert(server.clone(), caps);
+        }
+        Fixture { plugin, buffers, buffer_id, _handle: handle }
+    }
+
+    impl Fixture {
+        fn epoch(&self) -> u64 {
+            self.buffers.get(self.buffer_id).expect("open").read().history.mutation_epoch()
+        }
+
+        fn asking(&mut self, server: &ServerKey, id: i64) {
+            self.plugin.in_flight_hints.insert((server.clone(), self.buffer_id), id);
+        }
+
+        /// `server`'s answer to request `id`: a hint at each column of the first line.
+        fn answer(&mut self, server: &ServerKey, id: i64, asked_at: u64, at: Option<&[u32]>) {
+            let hints = at.map(|columns| {
+                columns
+                    .iter()
+                    .map(|column| Hint {
+                        position: Position { line: 0, character: *column as usize },
+                        text: server.name.clone(),
+                        stays_with: Assoc::After,
+                    })
+                    .collect()
+            });
+            let resolved = ResolvedHints {
+                buffer_id: self.buffer_id,
+                server: server.clone(),
+                id,
+                asked_at,
+                hints,
+            };
+            self.plugin.anchor_hints(&resolved, &self.buffers).expect("handled");
+        }
+
+        /// The hints anchored now, as (offset, text), in document order.
+        fn shown(&self) -> Vec<(usize, String)> {
+            let buffer = self.buffers.get(self.buffer_id).expect("open");
+            let guard = buffer.read();
+            let Some(tree) = guard.marks.get::<Hints>() else { return Vec::new() };
+            let everywhere = Range { start: 0, end: guard.rope.len_chars() + 1 };
+            let mut shown: Vec<(usize, String)> = tree
+                .overlapping_with(everywhere)
+                .map(|(mark, hint)| (mark.range.start, hint.text.to_string()))
+                .collect();
+            shown.sort();
+            shown
+        }
+    }
+
+    #[test]
+    fn hints_measured_against_text_the_buffer_has_passed_are_dropped() {
+        let server = key("rust-analyzer");
+        let mut fixture = fixture(std::slice::from_ref(&server));
+        let epoch = fixture.epoch();
+
+        fixture.asking(&server, 7);
+        fixture.answer(&server, 7, epoch + 1, Some(&[9]));
+        assert!(fixture.shown().is_empty(), "an answer about other text shows nothing");
+
+        fixture.asking(&server, 8);
+        fixture.answer(&server, 8, epoch, Some(&[9]));
+        assert_eq!(fixture.shown(), [(9, "rust-analyzer".to_string())]);
+    }
+
+    #[test]
+    fn an_answer_to_a_superseded_request_is_dropped() {
+        let server = key("rust-analyzer");
+        let mut fixture = fixture(std::slice::from_ref(&server));
+        let epoch = fixture.epoch();
+        fixture.asking(&server, 8);
+
+        fixture.answer(&server, 7, epoch, Some(&[9]));
+
+        assert!(fixture.shown().is_empty());
+        let slot = fixture.plugin.in_flight_hints.get(&(server, fixture.buffer_id));
+        assert_eq!(slot, Some(&8), "the newer request still counts as asked");
+    }
+
+    #[test]
+    fn a_failed_answer_keeps_the_hints_and_an_empty_one_clears_them() {
+        let server = key("rust-analyzer");
+        let mut fixture = fixture(std::slice::from_ref(&server));
+        let epoch = fixture.epoch();
+        fixture.asking(&server, 1);
+        fixture.answer(&server, 1, epoch, Some(&[9]));
+
+        fixture.asking(&server, 2);
+        fixture.answer(&server, 2, epoch, None);
+        assert_eq!(fixture.shown().len(), 1, "no answer says nothing about the hints");
+
+        fixture.asking(&server, 3);
+        fixture.answer(&server, 3, epoch, Some(&[]));
+        assert!(fixture.shown().is_empty(), "nothing to show is an answer");
+    }
+
+    #[test]
+    fn one_servers_answer_replaces_only_its_own_hints() {
+        let (first, second) = (key("rust-analyzer"), key("clippy"));
+        let mut fixture = fixture(&[first.clone(), second.clone()]);
+        let epoch = fixture.epoch();
+        fixture.asking(&first, 1);
+        fixture.asking(&second, 2);
+        fixture.answer(&first, 1, epoch, Some(&[4]));
+        fixture.answer(&second, 2, epoch, Some(&[9]));
+
+        fixture.asking(&first, 3);
+        fixture.answer(&first, 3, epoch, Some(&[14]));
+
+        assert_eq!(fixture.shown(), [(9, "clippy".to_string()), (14, "rust-analyzer".to_string())]);
+    }
+
+    #[test]
+    fn a_server_that_stops_takes_its_hints_with_it() {
+        let (first, second) = (key("rust-analyzer"), key("clippy"));
+        let mut fixture = fixture(&[first.clone(), second.clone()]);
+        let epoch = fixture.epoch();
+        fixture.asking(&first, 1);
+        fixture.asking(&second, 2);
+        fixture.answer(&first, 1, epoch, Some(&[4]));
+        fixture.answer(&second, 2, epoch, Some(&[9]));
+
+        fixture.plugin.drop_hints_of(&first, &fixture.buffers);
+        fixture.plugin.forget(&first);
+
+        assert_eq!(fixture.shown(), [(9, "clippy".to_string())]);
+        assert!(!fixture.plugin.in_flight_hints.keys().any(|(server, _)| *server == first));
+    }
+
+    #[test]
+    fn asking_again_cancels_the_last_question_and_skips_servers_without_hints() {
+        let (hinting, silent_server) = (key("rust-analyzer"), key("taplo"));
+        let mut fixture = fixture(&[hinting.clone(), silent_server.clone()]);
+        fixture.plugin.capabilities.insert(silent_server.clone(), Capabilities::default());
+        let mut to_hinting = fixture.plugin.servers.connect(hinting.clone());
+        let mut to_silent = fixture.plugin.servers.connect(silent_server);
+
+        let bus = silent();
+        fixture.plugin.pull_hints(fixture.buffer_id, &fixture.buffers, &bus);
+        fixture.plugin.pull_hints(fixture.buffer_id, &fixture.buffers, &bus);
+
+        let (mut asked, mut cancelled) = (Vec::new(), Vec::new());
+        for outbound in sent(&mut to_hinting) {
+            match outbound {
+                Outbound::Request { id, method, .. } => {
+                    assert_eq!(method, "textDocument/inlayHint");
+                    asked.push(id);
+                }
+                Outbound::Cancel { id } => cancelled.push(id),
+                _ => {}
+            }
+        }
+        assert_eq!(asked.len(), 2);
+        assert_eq!(cancelled, [asked[0]], "the first question is withdrawn by the second");
+        assert!(sent(&mut to_silent).is_empty(), "a server without hints is not asked");
+    }
+
+    #[test]
+    fn a_parameter_hint_stays_with_the_argument_after_it() {
+        let result = json!([
+            { "position": at(0, 4), "label": ": i32", "kind": 1 },
+            { "position": at(0, 9), "label": "count:", "kind": 2 },
+            { "position": at(0, 9), "label": "count:", "paddingRight": true },
+        ]);
+
+        let hints = from_wire(&result);
+
+        assert_eq!(hints[0].stays_with, Assoc::After, "a type goes with the name before it");
+        assert_eq!(hints[1].stays_with, Assoc::Before);
+        assert_eq!(hints[2].stays_with, Assoc::Before, "padded only on the right reads as one");
+    }
+
+    #[test]
+    fn a_plain_label_is_read_with_the_padding_the_server_asked_for() {
+        let result = json!([
+            { "position": at(3, 9), "label": ": i32", "kind": 1 },
+            { "position": at(4, 2), "label": "count:", "kind": 2, "paddingRight": true },
+        ]);
+
+        let hints = from_wire(&result);
+
+        assert_eq!(hints.len(), 2);
+        assert_eq!(hints[0].text, ": i32");
+        assert_eq!(hints[0].position.line, 3);
+        assert_eq!(hints[1].text, "count: ", "a trailing space, because it was asked for");
+    }
+
+    #[test]
+    fn a_label_in_parts_is_joined_into_what_it_reads_as() {
+        let result = json!([{
+            "position": at(1, 1),
+            "label": [
+                { "value": ": " },
+                { "value": "Vec", "location": { "uri": "file:///v.rs" } },
+                { "value": "<i32>" },
+            ],
+        }]);
+
+        assert_eq!(from_wire(&result)[0].text, ": Vec<i32>");
+    }
+
+    #[test]
+    fn padding_on_both_sides_is_kept_on_both_sides() {
+        let result = json!([{
+            "position": at(0, 0),
+            "label": "x",
+            "paddingLeft": true,
+            "paddingRight": true,
+        }]);
+
+        assert_eq!(from_wire(&result)[0].text, " x ");
+    }
+
+    #[test]
+    fn a_label_that_says_nothing_is_not_a_hint() {
+        let result = json!([
+            { "position": at(0, 0), "label": "   " },
+            { "position": at(0, 1), "label": "" },
+            { "position": at(0, 2), "label": [] },
+        ]);
+
+        assert!(from_wire(&result).is_empty());
+    }
+
+    #[test]
+    fn a_server_with_nothing_to_add_is_not_an_error() {
+        assert!(from_wire(&Value::Null).is_empty());
+        assert!(from_wire(&json!([])).is_empty());
+    }
+
+    /// One unreadable hint does not cost the rest.
+    #[test]
+    fn an_unreadable_hint_is_dropped_rather_than_losing_the_others() {
+        let result = json!([
+            { "position": at(0, 0), "label": ": i32" },
+            { "label": "no position" },
+            { "position": at(2, 0), "label": 42 },
+            { "position": at(3, 0), "label": ": bool" },
+        ]);
+
+        let hints = from_wire(&result);
+
+        assert_eq!(hints.len(), 2);
+        assert_eq!(hints[1].text, ": bool");
+    }
+}

@@ -18,6 +18,8 @@ use crate::diagnostic::DiagnosticsStale;
 use crate::diagnostic::PublishDiagnosticsParams;
 use crate::diagnostic::PublishedDiagnostics;
 use crate::diagnostic::StaleDiagnostics;
+use crate::inlay::HintsStale;
+use crate::inlay::StaleHints;
 use crate::servers::CapabilitiesLearned;
 use crate::servers::LearnedCapabilities;
 use crate::servers::Notice;
@@ -394,6 +396,10 @@ impl Session {
                     server: self.key.clone(),
                 });
             }
+            Message::Request { id, method, .. } if method == "workspace/inlayHint/refresh" => {
+                let _ = self.outgoing.send(Message::ok(id, Value::Null));
+                self.dispatch.dispatch_event::<HintsStale>(StaleHints { server: self.key.clone() });
+            }
             Message::Request { id, method, .. } if method == "window/workDoneProgress/create" => {
                 // Consent to the server opening a progress stream.
                 let _ = self.outgoing.send(Message::ok(id, Value::Null));
@@ -729,6 +735,7 @@ mod tests {
             "documentSymbol",
             "signatureHelp",
             "completion",
+            "inlayHint",
         ] {
             assert!(
                 text_document[feature].is_object(),
@@ -1046,6 +1053,27 @@ mod tests {
         })
         .await
         .expect("the reply never ran")
+    }
+
+    #[tokio::test]
+    async fn a_hint_refresh_request_is_answered_and_passed_on() {
+        let mut harness = handshaken("hint-refresh-test", "/hint-refresh").await;
+
+        harness
+            .to_session
+            .send(Message::Request {
+                id: RequestId::Number(78),
+                method: "workspace/inlayHint/refresh".into(),
+                params: Value::Null,
+            })
+            .expect("session alive");
+
+        let Message::Response { id, result } = next(&mut harness).await else {
+            panic!("expected a response");
+        };
+        assert_eq!(id, RequestId::Number(78));
+        assert!(result.is_ok());
+        assert!(harness.events.find(|_: &StaleHints| ()).is_some());
     }
 
     #[tokio::test]

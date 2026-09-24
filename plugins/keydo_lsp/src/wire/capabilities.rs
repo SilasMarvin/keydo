@@ -71,6 +71,7 @@ pub struct Capabilities {
     /// and `(`. Typing a letter offers things too; these are the ones that do it on their own.
     pub completion_triggers: Vec<String>,
     pub signature_help: bool,
+    pub inlay_hint: bool,
     /// The characters that mean "a call is starting here", as the server names them.
     /// rust-analyzer's are `(`, `,` and `<`.
     pub signature_triggers: Vec<String>,
@@ -98,6 +99,7 @@ impl Default for Capabilities {
             completion: false,
             completion_triggers: Vec::new(),
             signature_help: false,
+            inlay_hint: false,
             signature_triggers: Vec::new(),
             document_symbol: false,
             workspace_symbol: false,
@@ -146,6 +148,7 @@ impl Capabilities {
             completion: offered(capabilities, "completionProvider"),
             completion_triggers: strings(capabilities, "completionProvider", "triggerCharacters"),
             signature_help: offered(capabilities, "signatureHelpProvider"),
+            inlay_hint: offered(capabilities, "inlayHintProvider"),
             signature_triggers: strings(capabilities, "signatureHelpProvider", "triggerCharacters"),
             document_symbol: offered(capabilities, "documentSymbolProvider"),
             workspace_symbol: offered(capabilities, "workspaceSymbolProvider"),
@@ -187,6 +190,7 @@ features![
     WorkspaceSymbol,
     SignatureHelp,
     Completion,
+    InlayHint,
 ];
 
 impl Feature {
@@ -202,6 +206,7 @@ impl Feature {
             Self::WorkspaceSymbol => capabilities.workspace_symbol,
             Self::SignatureHelp => capabilities.signature_help,
             Self::Completion => capabilities.completion,
+            Self::InlayHint => capabilities.inlay_hint,
         }
     }
 
@@ -218,6 +223,7 @@ impl Feature {
             Self::WorkspaceSymbol => "workspace/symbol",
             Self::SignatureHelp => "textDocument/signatureHelp",
             Self::Completion => "textDocument/completion",
+            Self::InlayHint => "textDocument/inlayHint",
         }
     }
 
@@ -233,6 +239,7 @@ impl Feature {
             Self::WorkspaceSymbol => "workspace symbols",
             Self::SignatureHelp => "signature help",
             Self::Completion => "completion",
+            Self::InlayHint => "inlay hints",
         }
     }
 }
@@ -245,6 +252,7 @@ pub fn client(root: &std::path::Path, initialization_options: Option<Value>) -> 
         "capabilities": {
             "workspace": {
                 "diagnostics": { "refreshSupport": true },
+                "inlayHint": { "refreshSupport": true },
                 "symbol": { "dynamicRegistration": false },
                 "workspaceEdit": {
                     "documentChanges": true,
@@ -292,6 +300,9 @@ pub fn client(root: &std::path::Path, initialization_options: Option<Value>) -> 
                         "activeParameterSupport": true,
                     },
                 },
+                // `resolveProvider` is not asked for: a hint is a few characters, and a round trip
+                // per hint to learn what it says would cost more than saying it.
+                "inlayHint": { "dynamicRegistration": false },
                 // `snippetSupport` is not claimed: nothing here jumps between a snippet's holes.
                 "completion": {
                     "dynamicRegistration": false,
@@ -462,6 +473,7 @@ mod tests {
             (Feature::WorkspaceSymbol, "workspaceSymbolProvider"),
             (Feature::SignatureHelp, "signatureHelpProvider"),
             (Feature::Completion, "completionProvider"),
+            (Feature::InlayHint, "inlayHintProvider"),
         ];
 
         assert_eq!(wiring.len(), Feature::ALL.len(), "every feature belongs in this table");
@@ -495,6 +507,7 @@ mod tests {
             (Feature::WorkspaceSymbol, "workspace/symbol"),
             (Feature::SignatureHelp, "textDocument/signatureHelp"),
             (Feature::Completion, "textDocument/completion"),
+            (Feature::InlayHint, "textDocument/inlayHint"),
         ];
 
         assert_eq!(wiring.len(), Feature::ALL.len(), "every feature belongs in this table");

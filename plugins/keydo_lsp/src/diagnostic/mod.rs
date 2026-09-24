@@ -363,10 +363,6 @@ impl Tracker {
         self.pulls_due.insert(buffer_id);
     }
 
-    fn extend_due(&mut self, buffer_ids: impl IntoIterator<Item = BufferId>) {
-        self.pulls_due.extend(buffer_ids);
-    }
-
     fn take_due(&mut self) -> HashSet<BufferId> {
         std::mem::take(&mut self.pulls_due)
     }
@@ -607,7 +603,7 @@ impl LspPlugin {
             .filter(|(_, tracked)| tracked.servers.contains(attached))
             .map(|(buffer_id, _)| *buffer_id)
             .collect();
-        self.diagnostics.extend_due(due);
+        self.mark_due(due);
         self.settling.arm(ctx.dispatch());
     }
 }

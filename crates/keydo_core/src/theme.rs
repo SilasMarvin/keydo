@@ -779,4 +779,16 @@ mod tests {
             assert!(warnings.is_empty(), "{name}: {warnings:?}");
         }
     }
+
+    /// Inlay hints are drawn among the text, so a theme that leaves them unstyled draws them as
+    /// if they were in the file.
+    #[test]
+    fn every_shipped_theme_sets_inlay_hints_apart() {
+        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../runtime/themes"));
+        let loader = Loader::new(&[dir]);
+        for name in [NOCTIS_BORDO, "noctis_lux", "base16", "tokyonight"] {
+            let (theme, _) = loader.load_with_warnings(name).unwrap();
+            assert_ne!(theme.get("ui.virtual.inlay-hint"), Style::default(), "{name}");
+        }
+    }
 }

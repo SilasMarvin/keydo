@@ -22,6 +22,7 @@
 
 "ui.virtual.whitespace" = "whitespace"
 "ui.virtual.indent-guide" = "indent-guide"
+"ui.virtual.inlay-hint" = { fg = "comment", modifiers = ["italic"] }
 
 "ui.splash.header" = { fg = "keyword", modifiers = ["bold"] }
 "ui.splash.positive" = { fg = "string", modifiers = ["bold"] }

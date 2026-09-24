@@ -8,6 +8,7 @@ mod diagnostic;
 pub mod format;
 pub mod goto;
 pub mod hover;
+mod inlay;
 pub mod references;
 pub mod rename;
 mod servers;
@@ -70,6 +71,8 @@ use crate::goto::DefinitionResolved;
 use crate::goto::ParkedLocations;
 use crate::hover::HoverResolved;
 use crate::hover::panel::HoverPanel;
+use crate::inlay::HintsResolved;
+use crate::inlay::HintsStale;
 use crate::references::ReferencesResolved;
 use crate::rename::RenameRequested;
 use crate::rename::RenameResolved;
@@ -135,8 +138,13 @@ pub struct LspPlugin {
     /// By file rather than by buffer: a server has one document per URI however many buffers
     /// show it.
     sent: HashMap<PathBuf, Rope>,
+    /// Buffers whose inlay hints are out of date. A whole file's worth of answer, so they are
+    /// asked for when the editing stops rather than per keystroke.
+    stale_hints: HashSet<BufferId>,
     /// The request id each server is still working on, per feature; a second supersedes it.
     in_flight: HashMap<(ServerKey, Feature, WindowId), i64>,
+    /// The same for inlay hints, keyed by buffer: two files can be waiting on one server.
+    in_flight_hints: HashMap<(ServerKey, BufferId), i64>,
     /// The same for project searches, keyed by the search too: two can be open at once.
     in_flight_workspace_symbols: HashMap<(u64, ServerKey), i64>,
     references: Parked<ParkedLocations>,
@@ -175,15 +183,24 @@ impl LspPlugin {
     }
 
     /// Marks this buffer due and restarts the wait for the typing to stop.
-    fn diagnostics_due(&mut self, buffer_id: BufferId, ctx: &mut dyn ExecutionContext) {
-        self.diagnostics.due(buffer_id);
+    fn ask_when_settled(&mut self, buffer_id: BufferId, ctx: &mut dyn ExecutionContext) {
+        self.mark_due([buffer_id]);
         self.settling.arm(ctx.dispatch());
+    }
+
+    /// Marks these buffers' diagnostics and hints to be asked for at the next quiet moment.
+    fn mark_due(&mut self, buffer_ids: impl IntoIterator<Item = BufferId>) {
+        for buffer_id in buffer_ids {
+            self.diagnostics.due(buffer_id);
+            self.stale_hints.insert(buffer_id);
+        }
     }
 
     /// Asks everything marked due, unless newer editing has already superseded this wait.
     fn on_settled(&mut self, generation: &u64, ctx: &mut dyn ExecutionContext) -> PluginResult {
         if self.settling.is_current(*generation) {
             self.pull_due_diagnostics(ctx);
+            self.pull_due_hints(ctx);
         }
         Ok(())
     }
@@ -291,7 +308,7 @@ impl LspPlugin {
         );
         self.sent.insert(path, rope);
         // A pull-model server says nothing until asked.
-        self.diagnostics_due(*buffer_id, ctx);
+        self.ask_when_settled(*buffer_id, ctx);
         Ok(())
     }
 
@@ -300,6 +317,16 @@ impl LspPlugin {
         let Some(closed) = self.tracked.remove(buffer_id) else {
             return Ok(());
         };
+        let asked: Vec<(ServerKey, i64)> = self
+            .in_flight_hints
+            .iter()
+            .filter(|((_, asked_for), _)| asked_for == buffer_id)
+            .map(|((server, _), id)| (server.clone(), *id))
+            .collect();
+        for (server, id) in asked {
+            self.servers.cancel(&server, id);
+            self.in_flight_hints.remove(&(server, *buffer_id));
+        }
         if !self.buffers_for_path(&closed.path).is_empty() {
             return Ok(());
         }
@@ -324,6 +351,7 @@ impl LspPlugin {
         self.diagnostics.forget_comparisons(attached);
         self.in_flight.retain(|(server, _, _), _| server != attached);
         self.in_flight_workspace_symbols.retain(|(_, server), _| server != attached);
+        self.in_flight_hints.retain(|(server, _), _| server != attached);
     }
 
     /// Tells a server that has just started about the documents that were already open.
@@ -359,7 +387,7 @@ impl LspPlugin {
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
         self.describe_edit(edit, ctx.buffers())?;
-        self.diagnostics_due(edit.buffer_id, ctx);
+        self.ask_when_settled(edit.buffer_id, ctx);
         self.maybe_ask_for_signature(edit, ctx);
         self.maybe_ask_for_completion(edit, ctx);
         Ok(())
@@ -489,7 +517,7 @@ impl LspPlugin {
         for (provider, diagnostics) in self.diagnostics.stored(&path) {
             diagnostic::apply(&mut buffer_arc.write(), provider, diagnostics);
         }
-        self.diagnostics_due(*buffer_id, ctx);
+        self.ask_when_settled(*buffer_id, ctx);
         Ok(())
     }
 
@@ -675,6 +703,7 @@ impl LspPlugin {
             .collect();
         for attached in gone {
             tracing::debug!(server = %attached.name, "no longer running; forgetting what it said");
+            self.drop_hints_of(&attached, ctx.buffers());
             self.forget(&attached);
         }
         // A server refuses everything while it indexes; becoming ready is when to ask again.
@@ -766,9 +795,12 @@ impl Plugin for LspPlugin {
         registrar.on::<DiagnosticsStale>().call(Self::on_diagnostics_stale);
         registrar.on::<settle::Settled>().call(Self::on_settled);
         registrar.on::<CompletionResolved>().call(Self::on_completion_resolved);
+        registrar.on::<HintsResolved>().call(Self::on_hints_resolved);
+        registrar.on::<HintsStale>().call(Self::on_hints_stale);
 
         registrar.register_decoration(DiagnosticDecorationProvider);
         registrar.register_layout(DiagnosticLineLayout);
+        registrar.register_layout(inlay::InlayLayout);
         registrar.register_gutter(DiagnosticGutter);
 
         // The prompt's and the pickers' own keys.
@@ -859,6 +891,10 @@ mod tests {
 
     impl DispatchSink for Silent {
         fn dispatch(&self, _message: DispatchMessage) {}
+    }
+
+    pub(super) fn silent() -> DispatchBus {
+        DispatchBus::new(Arc::new(Silent))
     }
 
     pub(super) fn key(name: &str) -> ServerKey {

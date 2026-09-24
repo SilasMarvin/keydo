@@ -583,7 +583,7 @@ impl LspPlugin {
                     },
                 );
             }
-            self.diagnostics.due(buffer_id);
+            self.mark_due([buffer_id]);
         }
         self.settling.arm(dispatch);
     }
