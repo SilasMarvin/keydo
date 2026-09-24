@@ -217,6 +217,11 @@ impl History {
         self.mutation_epoch
     }
 
+    /// Advances the epoch for text replaced outside the history, as a reload replaces it.
+    pub(crate) fn bump_epoch(&mut self) {
+        self.mutation_epoch = self.mutation_epoch.saturating_add(1);
+    }
+
     #[inline]
     pub const fn at_root(&self) -> bool {
         self.current == 0

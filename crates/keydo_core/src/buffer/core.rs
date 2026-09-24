@@ -454,6 +454,7 @@ impl Buffer {
 
         self.source = BufferSource::File { path, load: FileLoad::Complete };
         self.rope = rope;
+        self.history.bump_epoch();
         self.marks.clear_all();
         self.line_ending = line_ending;
         self.exists = exists;
@@ -839,9 +840,14 @@ mod tests {
         assert_eq!(buffer.rope.to_string(), "first\n");
 
         writeln!(file, "second").expect("rewrite temp file");
+        let before = buffer.history.mutation_epoch();
         buffer.refresh_from_disk(&Loader::default()).expect("refresh");
         assert_eq!(buffer.rope.to_string(), "first\nsecond\n");
         assert!(buffer.last_saved_time.is_some());
+        assert!(
+            buffer.history.mutation_epoch() > before,
+            "anything measured against the old text is stale"
+        );
     }
 
     #[test]
