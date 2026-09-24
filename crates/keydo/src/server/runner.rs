@@ -40,6 +40,7 @@ use keydo_core::tui::widget::KeyClaim;
 use keydo_core::tui::widget::ViewEnv;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::window::ActiveWidget;
+use keydo_core::window::FocusId;
 use keydo_core::window::KeyOutcome;
 use keydo_core::window::PendingKeysSnapshot;
 use keydo_core::window::Window;
@@ -288,7 +289,7 @@ pub struct WindowState {
     pub client: KeydoClientClient,
     pub last_buffer: Option<ratatui::buffer::Buffer>,
     /// The widget taking the keystream, and the claim feeding it.
-    pub active_claim: Option<(WidgetId, KeyClaim)>,
+    pub active_claim: Option<(FocusId, KeyClaim)>,
 }
 
 pub struct ServerRunner {
@@ -687,9 +688,19 @@ impl ServerRunner {
             return Ok(());
         };
 
-        if self.windows.get(&window_id).is_some_and(|w| w.active_claim.is_some()) {
-            self.run_active_claim(window_id, chord, &dispatch)?;
-            return Ok(());
+        if let Some(state) = self.windows.get_mut(&window_id) {
+            // A claim lasts only while its widget would get the key anyway.
+            if state
+                .active_claim
+                .as_ref()
+                .is_some_and(|(claimant, _)| !state.window.takes_keys(*claimant))
+            {
+                state.active_claim = None;
+            }
+            if state.active_claim.is_some() {
+                self.run_active_claim(window_id, chord, &dispatch)?;
+                return Ok(());
+            }
         }
 
         let outcomes = {
@@ -1018,7 +1029,7 @@ impl ServerRunner {
                 queued.extend(ops);
                 let outcome = result.context(WidgetActionSnafu { action: invocation.action })?;
 
-                Self::apply_action_outcome(window_state, target.id.widget_id(), outcome);
+                Self::apply_action_outcome(window_state, target.id, outcome);
 
                 Ok(())
             }
@@ -1027,13 +1038,13 @@ impl ServerRunner {
 
     fn apply_action_outcome(
         window_state: &mut WindowState,
-        widget_id: WidgetId,
+        claimant: FocusId,
         outcome: keydo_core::action::ErasedWidgetActionOutcome,
     ) {
         match outcome {
             keydo_core::action::ErasedWidgetActionOutcome::Done => {}
             keydo_core::action::ErasedWidgetActionOutcome::ClaimKeys(claim) => {
-                window_state.active_claim = Some((widget_id, claim));
+                window_state.active_claim = Some((claimant, claim));
             }
         }
     }
@@ -1058,10 +1069,11 @@ impl ServerRunner {
         // Held aside for the call: the claimed widget is detached while it runs.
         let mut window_state =
             self.windows.remove(&window_id).context(UnknownWindowSnafu { window_id })?;
-        let Some((widget_id, mut claim)) = window_state.active_claim.take() else {
+        let Some((claimant, mut claim)) = window_state.active_claim.take() else {
             self.windows.insert(window_id, window_state);
             return Ok(());
         };
+        let widget_id = claimant.widget_id();
 
         let workspace_snapshot =
             self.workspace_cache.snapshot(window_state.window.active_buffer_id, &self.env.buffers);
@@ -1083,7 +1095,7 @@ impl ServerRunner {
         };
 
         if flow == Flow::Continue {
-            window_state.active_claim = Some((widget_id, claim));
+            window_state.active_claim = Some((claimant, claim));
         }
         self.windows.insert(window_id, window_state);
         self.apply_queued_ops(ops).context(WindowCommandsSnafu)?;
@@ -1788,6 +1800,26 @@ mod tests {
         press(&mut runner, window_id, 'g');
         press(&mut runner, window_id, 'g');
         assert_eq!(gg.load(Ordering::SeqCst), 2, "once it closes, g g is the editor's again");
+    }
+
+    #[tokio::test]
+    async fn a_claim_ends_when_its_overlay_does() {
+        let x = Arc::new(AtomicUsize::new(0));
+        let (mut runner, window_id) = overlay_runner(&[("x", &x)]);
+        let (overlay, hits) = mount_overlay(&mut runner, window_id);
+        press(&mut runner, window_id, 'c');
+
+        runner
+            .apply_queued_ops(vec![(window_id, WindowOp::RemoveWidget { widget_id: overlay })])
+            .expect("the overlay closes");
+        press(&mut runner, window_id, 'x');
+
+        assert_eq!(hits.claimed.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            x.load(Ordering::SeqCst),
+            1,
+            "the key goes where it would have without the claim"
+        );
     }
 
     #[tokio::test]
