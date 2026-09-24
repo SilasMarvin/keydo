@@ -550,7 +550,7 @@ impl LspPlugin {
         let dispatch = ctx.dispatch().clone();
         // Converting the answer's UTF-16 columns needs the text.
         let buffers = Arc::clone(ctx.buffers());
-        self.ask(&dispatch, window_id, buffer_id, Feature::DocumentSymbol, params, |_| {
+        self.ask(&dispatch, window_id, buffer_id, Feature::DocumentSymbol, params, |_, _| {
             let dispatch = dispatch.clone();
             let buffers = Arc::clone(&buffers);
             let path = path.clone();

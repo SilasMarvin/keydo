@@ -3,6 +3,7 @@
 
 mod apply;
 pub mod code_action;
+mod completion;
 mod diagnostic;
 pub mod format;
 pub mod goto;
@@ -56,6 +57,7 @@ use serde_json::json;
 
 use crate::code_action::CodeActionsResolved;
 use crate::code_action::ParkedActions;
+use crate::completion::CompletionResolved;
 use crate::diagnostic::Counts;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::DiagnosticsReported;
@@ -359,6 +361,7 @@ impl LspPlugin {
         self.describe_edit(edit, ctx.buffers())?;
         self.diagnostics_due(edit.buffer_id, ctx);
         self.maybe_ask_for_signature(edit, ctx);
+        self.maybe_ask_for_completion(edit, ctx);
         Ok(())
     }
 
@@ -434,16 +437,17 @@ impl LspPlugin {
         let dispatch = ctx.dispatch().clone();
         // Asked on every keystroke inside a call, so "nobody here offers that" and "the
         // server has gone" are ordinary here rather than worth a toast on each `(`.
-        let _ = self.ask(&dispatch, window_id, buffer_id, Feature::SignatureHelp, params, |_| {
-            let dispatch = dispatch.clone();
-            Box::new(move |result| {
-                dispatch.dispatch_event::<SignatureResolved>(ResolvedSignature {
-                    window_id,
-                    buffer_id,
-                    signature: signature::from_wire(&result),
-                });
-            })
-        });
+        let _ =
+            self.ask(&dispatch, window_id, buffer_id, Feature::SignatureHelp, params, |_, _| {
+                let dispatch = dispatch.clone();
+                Box::new(move |result| {
+                    dispatch.dispatch_event::<SignatureResolved>(ResolvedSignature {
+                        window_id,
+                        buffer_id,
+                        signature: signature::from_wire(&result),
+                    });
+                })
+            });
     }
 
     /// How `attached` asked to be told about edits. A server that has not finished its
@@ -527,7 +531,7 @@ impl LspPlugin {
         buffer_id: BufferId,
         feature: Feature,
         params: Value,
-        mut answer: impl FnMut(&ServerKey) -> OnResult,
+        mut answer: impl FnMut(&ServerKey, i64) -> OnResult,
     ) -> PluginActionResult {
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return Err(anyhow::anyhow!("No language server is watching this file"));
@@ -545,7 +549,7 @@ impl LspPlugin {
         if let Some(previous) = self.in_flight.insert(key, asked_id) {
             self.servers.cancel(&attached, previous);
         }
-        let take = answer(&attached);
+        let take = answer(&attached, asked_id);
         let dispatch = dispatch.clone();
         let server_name = attached.name.clone();
         self.servers.request(
@@ -622,20 +626,40 @@ impl LspPlugin {
         self.capabilities.get(attached).is_some_and(|caps| feature.offered_by(caps))
     }
 
-    /// Lets go of a closed window's panel.
+    /// Whether `asked_id` is still `window_id`'s outstanding `feature` question. Taking it answers
+    /// it, so it is not cancelled later.
+    pub(crate) fn take_answer(
+        &mut self,
+        window_id: WindowId,
+        feature: Feature,
+        asked_id: i64,
+    ) -> bool {
+        let before = self.in_flight.len();
+        self.in_flight.retain(|(_, asked, asked_by), id| {
+            !(*asked == feature && *asked_by == window_id && *id == asked_id)
+        });
+        self.in_flight.len() != before
+    }
+
+    /// Cancels every in-flight request `asked` matches by feature and asking window.
+    fn withdraw(&mut self, asked: impl Fn(Feature, &WindowId) -> bool) {
+        let withdrawn: Vec<(ServerKey, i64)> = self
+            .in_flight
+            .iter()
+            .filter(|((_, feature, asked_by), _)| asked(*feature, asked_by))
+            .map(|((server, _, _), id)| (server.clone(), *id))
+            .collect();
+        for (server, id) in withdrawn {
+            self.servers.cancel(&server, id);
+        }
+        self.in_flight.retain(|(_, feature, asked_by), _| !asked(*feature, asked_by));
+    }
+
+    /// Drops everything held for a closed window.
     fn on_window_closed(&mut self, window_id: &WindowId) -> PluginResult {
         self.hover_panels.remove(window_id);
         // Nobody is left to take the answers this window was waiting on.
-        let abandoned: Vec<(ServerKey, i64)> = self
-            .in_flight
-            .iter()
-            .filter(|((_, _, asked_by), _)| asked_by == window_id)
-            .map(|((server, _, _), id)| (server.clone(), *id))
-            .collect();
-        for (server, id) in abandoned {
-            self.servers.cancel(&server, id);
-        }
-        self.in_flight.retain(|(_, _, asked_by), _| asked_by != window_id);
+        self.withdraw(|_, asked_by| asked_by == window_id);
         self.signature_panels.remove(window_id);
         self.showing_signature.remove(window_id);
         Ok(())
@@ -741,6 +765,7 @@ impl Plugin for LspPlugin {
         registrar.on::<DiagnosticsReported>().call(Self::on_diagnostics_reported);
         registrar.on::<DiagnosticsStale>().call(Self::on_diagnostics_stale);
         registrar.on::<settle::Settled>().call(Self::on_settled);
+        registrar.on::<CompletionResolved>().call(Self::on_completion_resolved);
 
         registrar.register_decoration(DiagnosticDecorationProvider);
         registrar.register_layout(DiagnosticLineLayout);
@@ -764,6 +789,29 @@ impl Plugin for LspPlugin {
             .bind::<references::ReferencesMode>()
             .action::<references::CancelReferences>()
             .keys("Esc");
+
+        // Bound in the list's mode, which lies over the editor's keys while the list is up. Esc
+        // is left to the editor: leaving the mode closes the list.
+        layer
+            .bind::<completion::CompletionList>()
+            .action::<completion::AcceptCompletion>()
+            .keys("Enter");
+        layer
+            .bind::<completion::CompletionList>()
+            .action::<completion::AcceptCompletion>()
+            .keys("Tab");
+        layer
+            .bind::<completion::CompletionList>()
+            .action::<completion::NextCompletion>()
+            .keys("Down");
+        layer
+            .bind::<completion::CompletionList>()
+            .action::<completion::PrevCompletion>()
+            .keys("Up");
+        layer
+            .bind::<completion::CompletionList>()
+            .action::<completion::CancelCompletion>()
+            .keys("Ctrl+e");
 
         // One mode serves both symbol searches.
         layer.bind::<symbol::SymbolsMode>().action::<symbol::OpenSymbolSelection>().keys("Enter");
@@ -1136,8 +1184,25 @@ mod ask_tests {
         window_id: WindowId,
         buffer_id: BufferId,
     ) -> PluginActionResult {
-        plugin
-            .ask(&silent(), window_id, buffer_id, Feature::Hover, Value::Null, |_| Box::new(|_| ()))
+        plugin.ask(&silent(), window_id, buffer_id, Feature::Hover, Value::Null, |_, _| {
+            Box::new(|_| ())
+        })
+    }
+
+    #[test]
+    fn only_the_outstanding_question_is_answered_and_only_once() {
+        let server = key("pyright");
+        let mut plugin = LspPlugin::default();
+        let mut to_server = plugin.servers.connect(server.clone());
+        hovering(&mut plugin, &server, true);
+        track(&mut plugin, 1, "/work/a.py", vec![server]);
+        ask_hover(&mut plugin, 1).expect("asked");
+        ask_hover(&mut plugin, 1).expect("asked again");
+        let asked = traffic(&mut to_server).asked;
+
+        assert!(!plugin.take_answer(1, Feature::Hover, asked[0]), "superseded");
+        assert!(plugin.take_answer(1, Feature::Hover, asked[1]));
+        assert!(!plugin.take_answer(1, Feature::Hover, asked[1]), "already answered");
     }
 
     #[test]

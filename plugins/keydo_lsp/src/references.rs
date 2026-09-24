@@ -282,7 +282,7 @@ impl LspPlugin {
             "context": { "includeDeclaration": true },
         });
         let dispatch = ctx.dispatch().clone();
-        self.ask(&dispatch, window_id, buffer_id, Feature::References, params, |_| {
+        self.ask(&dispatch, window_id, buffer_id, Feature::References, params, |_, _| {
             let dispatch = dispatch.clone();
             Box::new(move |result| {
                 let targets = goto::all_targets(&result);

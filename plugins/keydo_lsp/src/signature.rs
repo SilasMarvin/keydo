@@ -155,7 +155,7 @@ fn documentation_of(signature: &Value) -> Option<String> {
 ///
 /// A trigger character is a character that was just typed, so a transaction that inserted in
 /// several places at once — a multi-cursor edit — is not one of those and says nothing here.
-fn typed(changes: &ChangeSet) -> Option<&str> {
+pub(crate) fn typed(changes: &ChangeSet) -> Option<&str> {
     let mut inserts = changes.changes().iter().filter_map(|operation| match operation {
         Operation::Insert(text) => Some(&**text),
         _ => None,

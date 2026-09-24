@@ -379,7 +379,7 @@ impl LspPlugin {
             "context": { "diagnostics": self.diagnostics.over(&path, at.range) },
         });
         let dispatch = ctx.dispatch().clone();
-        self.ask(&dispatch, window_id, buffer_id, Feature::CodeAction, params, |attached| {
+        self.ask(&dispatch, window_id, buffer_id, Feature::CodeAction, params, |attached, _| {
             let dispatch = dispatch.clone();
             let offered_by = attached.clone();
             Box::new(move |result| {

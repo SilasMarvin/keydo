@@ -728,6 +728,7 @@ mod tests {
             "codeAction",
             "documentSymbol",
             "signatureHelp",
+            "completion",
         ] {
             assert!(
                 text_document[feature].is_object(),

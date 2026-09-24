@@ -133,7 +133,7 @@ impl LspPlugin {
             "position": at.position,
         });
         let dispatch = ctx.dispatch().clone();
-        self.ask(&dispatch, window_id, buffer_id, Feature::Definition, params, |_| {
+        self.ask(&dispatch, window_id, buffer_id, Feature::Definition, params, |_, _| {
             let dispatch = dispatch.clone();
             Box::new(move |result| {
                 let mut targets = all_targets(&result);

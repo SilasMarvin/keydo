@@ -315,7 +315,7 @@ impl LspPlugin {
             "position": at.position,
         });
         let dispatch = ctx.dispatch().clone();
-        self.ask(&dispatch, window_id, buffer_id, Feature::Hover, params, |_| {
+        self.ask(&dispatch, window_id, buffer_id, Feature::Hover, params, |_, _| {
             let dispatch = dispatch.clone();
             Box::new(move |result| {
                 if let Some(contents) = contents_of(&result) {

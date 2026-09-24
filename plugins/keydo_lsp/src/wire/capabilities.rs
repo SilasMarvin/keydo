@@ -66,6 +66,10 @@ pub struct Capabilities {
     pub code_action: bool,
     /// Fills in the edit for one chosen action.
     pub code_action_resolve: bool,
+    pub completion: bool,
+    /// The characters that mean "offer something here" — rust-analyzer's are `:`, `.`, `'`
+    /// and `(`. Typing a letter offers things too; these are the ones that do it on their own.
+    pub completion_triggers: Vec<String>,
     pub signature_help: bool,
     /// The characters that mean "a call is starting here", as the server names them.
     /// rust-analyzer's are `(`, `,` and `<`.
@@ -91,6 +95,8 @@ impl Default for Capabilities {
             rename: false,
             code_action: false,
             code_action_resolve: false,
+            completion: false,
+            completion_triggers: Vec::new(),
             signature_help: false,
             signature_triggers: Vec::new(),
             document_symbol: false,
@@ -137,6 +143,8 @@ impl Capabilities {
                 .and_then(|provider| provider.get("resolveProvider"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            completion: offered(capabilities, "completionProvider"),
+            completion_triggers: strings(capabilities, "completionProvider", "triggerCharacters"),
             signature_help: offered(capabilities, "signatureHelpProvider"),
             signature_triggers: strings(capabilities, "signatureHelpProvider", "triggerCharacters"),
             document_symbol: offered(capabilities, "documentSymbolProvider"),
@@ -178,6 +186,7 @@ features![
     DocumentSymbol,
     WorkspaceSymbol,
     SignatureHelp,
+    Completion,
 ];
 
 impl Feature {
@@ -192,6 +201,7 @@ impl Feature {
             Self::DocumentSymbol => capabilities.document_symbol,
             Self::WorkspaceSymbol => capabilities.workspace_symbol,
             Self::SignatureHelp => capabilities.signature_help,
+            Self::Completion => capabilities.completion,
         }
     }
 
@@ -207,6 +217,7 @@ impl Feature {
             Self::DocumentSymbol => "textDocument/documentSymbol",
             Self::WorkspaceSymbol => "workspace/symbol",
             Self::SignatureHelp => "textDocument/signatureHelp",
+            Self::Completion => "textDocument/completion",
         }
     }
 
@@ -221,6 +232,7 @@ impl Feature {
             Self::DocumentSymbol => "document symbols",
             Self::WorkspaceSymbol => "workspace symbols",
             Self::SignatureHelp => "signature help",
+            Self::Completion => "completion",
         }
     }
 }
@@ -279,6 +291,12 @@ pub fn client(root: &std::path::Path, initialization_options: Option<Value>) -> 
                         "parameterInformation": { "labelOffsetSupport": true },
                         "activeParameterSupport": true,
                     },
+                },
+                // `snippetSupport` is not claimed: nothing here jumps between a snippet's holes.
+                "completion": {
+                    "dynamicRegistration": false,
+                    "completionItem": { "snippetSupport": false },
+                    "contextSupport": false,
                 },
                 "definition": { "dynamicRegistration": false },
                 "references": { "dynamicRegistration": false },
@@ -443,6 +461,7 @@ mod tests {
             (Feature::DocumentSymbol, "documentSymbolProvider"),
             (Feature::WorkspaceSymbol, "workspaceSymbolProvider"),
             (Feature::SignatureHelp, "signatureHelpProvider"),
+            (Feature::Completion, "completionProvider"),
         ];
 
         assert_eq!(wiring.len(), Feature::ALL.len(), "every feature belongs in this table");
@@ -475,6 +494,7 @@ mod tests {
             (Feature::DocumentSymbol, "textDocument/documentSymbol"),
             (Feature::WorkspaceSymbol, "workspace/symbol"),
             (Feature::SignatureHelp, "textDocument/signatureHelp"),
+            (Feature::Completion, "textDocument/completion"),
         ];
 
         assert_eq!(wiring.len(), Feature::ALL.len(), "every feature belongs in this table");
