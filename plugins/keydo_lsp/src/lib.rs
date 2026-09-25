@@ -155,6 +155,9 @@ pub struct LspPlugin {
     in_flight: HashMap<(ServerKey, Feature, WindowId), i64>,
     /// The same for inlay hints, keyed by buffer: two files can be waiting on one server.
     in_flight_hints: HashMap<(ServerKey, BufferId), i64>,
+    /// The same for pulled diagnostics, keyed by buffer. Left in place when the buffer closes:
+    /// the answer is still stored for the path, and folding it clears the entry.
+    in_flight_diagnostics: HashMap<(ServerKey, BufferId), i64>,
     /// The same for project searches, keyed by the search too: two can be open at once.
     in_flight_workspace_symbols: HashMap<(u64, ServerKey), i64>,
     references: Parked<ParkedLocations>,
@@ -362,6 +365,7 @@ impl LspPlugin {
         self.in_flight.retain(|(server, _, _), _| server != attached);
         self.in_flight_workspace_symbols.retain(|(_, server), _| server != attached);
         self.in_flight_hints.retain(|(server, _), _| server != attached);
+        self.in_flight_diagnostics.retain(|(server, _), _| server != attached);
     }
 
     /// Tells a server that has just started about the documents that were already open.

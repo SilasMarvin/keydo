@@ -276,6 +276,8 @@ pub struct ReportedDiagnostics {
     pub reporter: Reporter,
     pub path: PathBuf,
     pub buffer_id: BufferId,
+    /// The request this answers; only the latest pull per server and buffer is folded.
+    pub id: i64,
     /// The buffer's mutation epoch when the request went out.
     pub asked_at_epoch: i64,
     pub report: Report,
@@ -482,7 +484,12 @@ impl LspPlugin {
             let dispatch = dispatch.clone();
             let server = attached.name.clone();
             let path = path.clone();
+            let asking = (attached.clone(), buffer_id);
+            if let Some(previous) = self.in_flight_diagnostics.remove(&asking) {
+                self.servers.cancel(&attached, previous);
+            }
             let id = self.servers.next_request_id();
+            self.in_flight_diagnostics.insert(asking, id);
             self.servers.request(
                 &attached,
                 id,
@@ -508,6 +515,7 @@ impl LspPlugin {
                         reporter,
                         path,
                         buffer_id,
+                        id,
                         asked_at_epoch,
                         report,
                     });
@@ -552,6 +560,12 @@ impl LspPlugin {
         reported: &'a ReportedDiagnostics,
         buffer: Option<&Buffer>,
     ) -> Option<&'a [WireDiagnostic]> {
+        let asking = (reported.reporter.server.clone(), reported.buffer_id);
+        if self.in_flight_diagnostics.get(&asking) != Some(&reported.id) {
+            // A later pull superseded this one; its answer is the one to fold.
+            return None;
+        }
+        self.in_flight_diagnostics.remove(&asking);
         if self.buffers_for_path(&reported.path).is_empty() {
             // The file closed while the server worked.
             return None;
@@ -1053,6 +1067,8 @@ mod report_folding_tests {
 
     const PATH: &str = "/work/a.rs";
     const BUFFER: BufferId = 1;
+    /// The pull the fixture is waiting on.
+    const ASKED: i64 = 7;
 
     fn buffer(text: &str) -> Buffer {
         Buffer::builder().from_rope("test", Rope::from_str(text)).build().expect("buffer")
@@ -1082,6 +1098,7 @@ mod report_folding_tests {
             &Reporter::pulled_from(key("rust-analyzer"), None),
             &[wire("what r1 said")],
         );
+        plugin.in_flight_diagnostics.insert((key("rust-analyzer"), BUFFER), ASKED);
         plugin
     }
 
@@ -1090,6 +1107,7 @@ mod report_folding_tests {
             reporter: Reporter::pulled_from(key("rust-analyzer"), None),
             path: PathBuf::from(PATH),
             buffer_id: BUFFER,
+            id: ASKED,
             asked_at_epoch: asked_at,
             report,
         }
@@ -1124,6 +1142,26 @@ mod report_folding_tests {
             .iter()
             .map(|diagnostic| diagnostic.message.as_str())
             .collect()
+    }
+
+    #[test]
+    fn a_superseded_pull_is_neither_drawn_nor_stored_nor_compared_against() {
+        let mut plugin = plugin();
+        let buffer = buffer("one\n");
+        let asked_at = document_version(buffer.history.mutation_epoch());
+        let mut earlier = reported(asked_at, full("r2", "superseded"));
+        earlier.id = ASKED - 1;
+
+        assert_eq!(drawn(plugin.fold_report(&earlier, Some(&buffer))), Vec::<&str>::new());
+
+        assert_eq!(compared_against(&plugin).as_deref(), Some("r1"));
+        assert_eq!(replayed(&plugin), ["what r1 said"]);
+        assert_eq!(
+            drawn(plugin.fold_report(&reported(asked_at, full("r3", "latest")), Some(&buffer))),
+            ["latest"],
+            "the pull still waited on is folded"
+        );
+        assert!(plugin.in_flight_diagnostics.is_empty(), "and stops being waited on");
     }
 
     #[test]

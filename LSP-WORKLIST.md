@@ -38,13 +38,11 @@ what needs it; items here name those by TODO number.
   accepted, a format -- that lands first is taken for the action's own, and its real `Stale`
   report is then ignored. An id carried on `ApplyEditsArgs` would make the match exact.
   Resolved by windowless buffer edits: the command waits for the version its own edit produced.
-- [ ] 8. The server is never told about files written on disk. A rename or code action that edits
-  or creates a closed file writes it directly, and nothing sends `didChangeWatchedFiles`, so the
-  server's view of those files is stale until it notices on its own.
-- [ ] 9. `pull_diagnostics` takes a fresh request id on every settle and never records it in
+- [x] 9. `pull_diagnostics` takes a fresh request id on every settle and never records it in
   `in_flight`, so nothing supersedes it. Against a server that never answers
   `textDocument/diagnostic`, each pause in typing leaks a `Session::pending` entry, and two
-  concurrent pulls carry the same `previousResultId`.
+  concurrent pulls carry the same `previousResultId`. Fixed: a new pull cancels the last, and
+  only the answer to the latest is folded (`in_flight_diagnostics`).
 - [ ] 10. `read_message` gives up the connection on one non-UTF-8 byte in a header, where a bad
   body is skipped. Skipping a header risks desyncing mid-block, so it needs a deliberate fix.
 - [ ] 11. A pure insert skips the `\r\n` guard in `wire::sync` (the `_ => start` arm). It can only
@@ -101,6 +99,11 @@ what needs it; items here name those by TODO number.
   the item's text to core, and remove `completion::filled_in`.
 - [ ] 23. Make `keydo_lsp` configurable: how hover is shown, icons, where errors and info appear
   (top right or underline).
+- [ ] 8. Waits on file watching in keydo. Claim `workspace.didChangeWatchedFiles`
+  dynamic registration, keep the globs each server registers, and send every matching change on
+  disk, our own writes included (a rename or code action writing a closed file). Claiming it
+  without a watcher is worse than nothing: rust-analyzer then stops watching for itself. Until
+  then servers that rely on the client (gopls, likely pyright) see no on-disk change at all.
 
 ## Comments
 
