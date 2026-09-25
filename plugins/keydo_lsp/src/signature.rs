@@ -34,6 +34,8 @@ pub struct ResolvedSignature {
     pub buffer_id: BufferId,
     /// `None` when the cursor is not in a call any more, which is how the panel closes.
     pub signature: Option<Signature>,
+    /// The mode the edit that asked was typed in; `None` when the edit was not typed.
+    pub typed_in: Option<ModeId>,
 }
 
 /// One signature, and where in it the argument being typed sits.
@@ -193,7 +195,7 @@ impl LspPlugin {
             .and_then(|window| window.active_buffer_id())
             .is_some_and(|active| active == edit.buffer_id);
         if shows_it {
-            self.ask_signature_help(window_id, edit.buffer_id, ctx);
+            self.ask_signature_help(window_id, edit.buffer_id, edit.typed_in, ctx);
         }
     }
 
@@ -213,9 +215,9 @@ impl LspPlugin {
             self.showing_signature.remove(&resolved.window_id);
         }
         let Some(mut window) = ctx.window(resolved.window_id) else { return Ok(()) };
-        let asked_in = (resolved.buffer_id, window.focused_widget().mode);
+        let (buffer_id, typed_in) = (resolved.buffer_id, resolved.typed_in);
         let signature = resolved.signature.clone();
-        window.with_render(handle, move |panel| panel.show(signature, asked_in));
+        window.with_render(handle, move |panel| panel.show(signature, buffer_id, typed_in));
         Ok(())
     }
 }
@@ -533,9 +535,18 @@ pub mod panel {
 
         /// Shows `signature`, or closes if there is none — which is how the server saying
         /// "not in a call any more" reaches the screen.
-        pub fn show(&mut self, signature: Option<Signature>, asked_in: (BufferId, ModeId)) {
-            self.asked_in = signature.is_some().then_some(asked_in);
-            self.signature = signature;
+        ///
+        /// An answer to an edit that was not typed keeps the mode already recorded, and opens
+        /// nothing when there is none.
+        pub fn show(
+            &mut self,
+            signature: Option<Signature>,
+            buffer_id: BufferId,
+            typed_in: Option<ModeId>,
+        ) {
+            let mode = typed_in.or(self.asked_in.map(|(_, mode)| mode));
+            self.asked_in = mode.filter(|_| signature.is_some()).map(|mode| (buffer_id, mode));
+            self.signature = signature.filter(|_| self.asked_in.is_some());
         }
 
         /// The signature as one line, with the argument being typed picked out.
@@ -596,7 +607,7 @@ pub mod panel {
                 window.focused_widget().mode,
             );
             if !wanted {
-                self.show(None, (buffer_id, mode));
+                self.show(None, buffer_id, None);
             }
         }
 
@@ -672,7 +683,7 @@ pub mod panel {
         #[test]
         fn a_signature_sits_above_the_status_line_on_the_left() {
             let mut panel = SignaturePanel::new();
-            panel.show(Some(signature()), (1, ModeId::new("test.insert")));
+            panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
 
             let area = panel.floating_area(full());
 
@@ -684,8 +695,8 @@ pub mod panel {
         #[test]
         fn showing_nothing_closes_it() {
             let mut panel = SignaturePanel::new();
-            panel.show(Some(signature()), (1, ModeId::new("test.insert")));
-            panel.show(None, (1, ModeId::new("test.insert")));
+            panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
+            panel.show(None, 1, Some(ModeId::new("test.insert")));
 
             assert_eq!(panel.floating_area(full()).height, 0);
         }
@@ -693,17 +704,46 @@ pub mod panel {
         #[test]
         fn documentation_makes_the_panel_taller() {
             let mut bare = SignaturePanel::new();
-            bare.show(Some(signature()), (1, ModeId::new("test.insert")));
+            bare.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
             let mut documented = SignaturePanel::new();
             documented.show(
                 Some(Signature { documentation: Some("Adds things up.".into()), ..signature() }),
-                (1, ModeId::new("test.insert")),
+                1,
+                Some(ModeId::new("test.insert")),
             );
 
             assert!(
                 documented.floating_area(full()).height > bare.floating_area(full()).height,
                 "the prose needs a line of its own"
             );
+        }
+
+        #[test]
+        fn the_mode_recorded_is_the_one_typed_in() {
+            let mut panel = SignaturePanel::new();
+            panel.show(Some(signature()), 1, Some(ModeId::new("test.other")));
+            panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
+
+            assert_eq!(panel.asked_in, Some((1, ModeId::new("test.insert"))));
+        }
+
+        #[test]
+        fn an_answer_to_an_untyped_edit_keeps_the_mode_already_recorded() {
+            let mut panel = SignaturePanel::new();
+            panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
+            panel.show(Some(signature()), 1, None);
+
+            assert_eq!(panel.asked_in, Some((1, ModeId::new("test.insert"))));
+            assert!(panel.floating_area(full()).height > 0);
+        }
+
+        #[test]
+        fn an_answer_to_an_untyped_edit_opens_nothing_on_its_own() {
+            let mut panel = SignaturePanel::new();
+            panel.show(Some(signature()), 1, None);
+
+            assert_eq!(panel.asked_in, None);
+            assert_eq!(panel.floating_area(full()).height, 0);
         }
     }
 }

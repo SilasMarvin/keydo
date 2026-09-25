@@ -22,7 +22,7 @@ what needs it; items here name those by TODO number.
 - [x] 3. Hover is matched to its request by char offset alone (`ResolvedHover` carries the window
   and `asked_at`, no buffer), so an answer can land in a different buffer scrolled to the same
   offset. Carry the buffer id.
-- [ ] 4. The signature panel reads the editor's mode when the answer lands (`asked_in` in
+- [x] 4. The signature panel reads the editor's mode when the answer lands (`asked_in` in
   `on_signature_resolved`), so a `(` typed just before Esc can show the panel over normal mode.
   Completion had the same race and now anchors to `BufferEdit::typed_in`, the mode the text was
   typed in; the panel should do the same.

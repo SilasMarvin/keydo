@@ -40,6 +40,7 @@ use keydo_core::buffer::store::BufferStore;
 use keydo_core::context::ExecutionContext;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::keymap::LayerId;
+use keydo_core::mode::ModeId;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::Plugin;
@@ -457,6 +458,7 @@ impl LspPlugin {
         &mut self,
         window_id: WindowId,
         buffer_id: BufferId,
+        typed_in: Option<ModeId>,
         ctx: &mut dyn ExecutionContext,
     ) {
         let Some(at) = self.selected(window_id, buffer_id, ctx) else { return };
@@ -476,6 +478,7 @@ impl LspPlugin {
                         window_id,
                         buffer_id,
                         signature: signature::from_wire(&result),
+                        typed_in,
                     });
                 })
             });
