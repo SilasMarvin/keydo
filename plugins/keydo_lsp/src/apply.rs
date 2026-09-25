@@ -37,6 +37,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::LspPlugin;
+use crate::servers::EditReply;
 use crate::servers::Notice;
 use crate::wire::document_version;
 use crate::wire::position;
@@ -179,6 +180,8 @@ pub(crate) struct Origin {
 pub(crate) struct ResolvedEdit {
     pub(crate) edit: WorkspaceEdit,
     pub(crate) origin: Option<Origin>,
+    /// Set when a server asked for the edit and waits to hear whether it was made.
+    pub(crate) reply: Option<EditReply>,
 }
 
 /// A server asked the client to make an edit, which is what running one of its commands comes to.
@@ -437,18 +440,23 @@ impl LspPlugin {
         resolved: &ResolvedEdit,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
-        self.put_workspace_edit(resolved, ctx);
+        let outcome = self.put_workspace_edit(resolved, ctx);
+        if let Some(reply) = &resolved.reply {
+            // Open buffers take their edits later: one edited first drops them after this said
+            // applied.
+            reply.answer(outcome.map(drop));
+        }
         Ok(())
     }
 
     /// Puts a `WorkspaceEdit` into every file it names, and says which open buffers it is still
-    /// on its way to, with the version each was measured at. `None` when any part of it could
-    /// not be made, which has been reported.
+    /// on its way to, with the version each was measured at. An error, already reported to the
+    /// user, says why any part of it could not be made.
     pub(crate) fn put_workspace_edit(
         &mut self,
         resolved: &ResolvedEdit,
         ctx: &mut dyn ExecutionContext,
-    ) -> Option<HashMap<BufferId, u64>> {
+    ) -> Result<HashMap<BufferId, u64>, String> {
         let dispatch = ctx.dispatch().clone();
         let mut queued = HashMap::new();
         let mut failed = Vec::new();
@@ -477,8 +485,8 @@ impl LspPlugin {
                 1 => format!("Nothing was changed: {first}"),
                 n => format!("Nothing was changed: {first} (and {} more)", n - 1),
             };
-            dispatch.dispatch_event::<UserNotification>(Notification::error(message));
-            return None;
+            dispatch.dispatch_event::<UserNotification>(Notification::error(message.clone()));
+            return Err(message);
         }
         let mut pending_writes: HashMap<PathBuf, String> = pending_writes.into_iter().collect();
 
@@ -593,10 +601,10 @@ impl LspPlugin {
                 1 => first.clone(),
                 n => format!("{first} (and {} more)", n - 1),
             };
-            dispatch.dispatch_event::<UserNotification>(Notification::error(message));
-            return None;
+            dispatch.dispatch_event::<UserNotification>(Notification::error(message.clone()));
+            return Err(message);
         }
-        Some(queued)
+        Ok(queued)
     }
 
     /// Tells the servers a file gone from disk is closed, and drops what was said about it.
@@ -1203,6 +1211,10 @@ mod tests {
     use keydo_core::window::WindowContext;
     use keydo_core::window::WindowId;
     use keydo_core::workspace::WorkspaceSnapshot;
+    use serde_json::json;
+
+    use crate::wire::jsonrpc::Message;
+    use crate::wire::jsonrpc::RequestId;
 
     /// Every notification the editor was asked to show the user.
     #[derive(Default)]
@@ -1306,7 +1318,11 @@ mod tests {
     fn apply(ctx: &mut Ctx, origin: Origin, changes: Vec<Change>) {
         LspPlugin::default()
             .apply_workspace_edit(
-                &ResolvedEdit { edit: WorkspaceEdit { changes }, origin: Some(origin) },
+                &ResolvedEdit {
+                    edit: WorkspaceEdit { changes },
+                    origin: Some(origin),
+                    reply: None,
+                },
                 ctx as &mut dyn ExecutionContext,
             )
             .expect("a refused edit is reported, not returned as a failure");
@@ -1413,5 +1429,60 @@ mod tests {
             "the edits got as far as looking for a window: {}",
             reported[0]
         );
+    }
+
+    /// Applies an edit a server asked for, and hands back every answer it was sent.
+    fn answers(ctx: &mut Ctx, changes: Vec<Change>) -> Vec<Message> {
+        let (outgoing, mut wire) = tokio::sync::mpsc::unbounded_channel();
+        let resolved = ResolvedEdit {
+            edit: WorkspaceEdit { changes },
+            origin: None,
+            reply: Some(EditReply::new(RequestId::Number(7), outgoing)),
+        };
+        LspPlugin::default()
+            .apply_workspace_edit(&resolved, ctx as &mut dyn ExecutionContext)
+            .expect("a refused edit is reported, not returned as a failure");
+        drop(resolved);
+        std::iter::from_fn(|| wire.try_recv().ok()).collect()
+    }
+
+    #[test]
+    fn a_server_is_told_the_edit_it_asked_for_was_made() {
+        let dir = scratch("told-made");
+        let path = dir.join("closed.rs");
+        std::fs::write(&path, "let count = 1;\n").expect("write");
+        let mut ctx = Ctx::new();
+
+        let answers = answers(
+            &mut ctx,
+            vec![Change::Edits {
+                path: path.clone(),
+                version: None,
+                edits: vec![edit(0, 4, 9, "total")],
+            }],
+        );
+
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "let total = 1;\n");
+        assert_eq!(answers, [Message::ok(RequestId::Number(7), json!({ "applied": true }))]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_server_is_told_why_the_edit_it_asked_for_was_not_made() {
+        let dir = scratch("told-refused");
+        let path = dir.join("short.rs");
+        std::fs::write(&path, "short\n").expect("write");
+        let mut ctx = Ctx::new();
+
+        let answers = answers(
+            &mut ctx,
+            vec![Change::Edits { path, version: None, edits: vec![edit(99, 0, 1, "?")] }],
+        );
+
+        let reported = ctx.reported();
+        assert_eq!(reported.len(), 1, "the user is told as before: {reported:?}");
+        let expected = json!({ "applied": false, "failureReason": reported[0] });
+        assert_eq!(answers, [Message::ok(RequestId::Number(7), expected)]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

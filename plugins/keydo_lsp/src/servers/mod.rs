@@ -6,6 +6,8 @@ pub mod status;
 
 use std::collections::HashMap;
 use std::process::Stdio;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
@@ -29,6 +31,7 @@ use crate::servers::status::State;
 use crate::servers::status::server_states;
 use crate::wire::capabilities::Capabilities;
 use crate::wire::jsonrpc::Message;
+use crate::wire::jsonrpc::RequestId;
 use crate::wire::transport;
 
 #[derive(Debug, Snafu)]
@@ -169,6 +172,36 @@ pub enum Outbound {
     Cancel {
         id: i64,
     },
+}
+
+/// The answer owed to a server's `workspace/applyEdit`, sent exactly once: by `answer`, or as a
+/// refusal when dropped unanswered.
+pub(crate) struct EditReply {
+    unanswered: Mutex<Option<(RequestId, mpsc::UnboundedSender<Message>)>>,
+}
+
+impl EditReply {
+    pub(crate) fn new(id: RequestId, outgoing: mpsc::UnboundedSender<Message>) -> Self {
+        Self { unanswered: Mutex::new(Some((id, outgoing))) }
+    }
+
+    /// Tells the server whether its edit was made; every call after the first does nothing.
+    pub(crate) fn answer(&self, outcome: Result<(), String>) {
+        let taken = self.unanswered.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let Some((id, outgoing)) = taken else { return };
+        let result = match outcome {
+            Ok(()) => json!({ "applied": true }),
+            Err(reason) => json!({ "applied": false, "failureReason": reason }),
+        };
+        // A server that has gone away is owed nothing.
+        let _ = outgoing.send(Message::ok(id, result));
+    }
+}
+
+impl Drop for EditReply {
+    fn drop(&mut self) {
+        self.answer(Err("the editor never applied the edit".into()));
+    }
 }
 
 /// Takes a server off the list however its session ends, panic included, and says so once.
@@ -548,5 +581,56 @@ mod tests {
             params["contentChanges"][0].get("range").is_none(),
             "no range means whole-document replacement"
         );
+    }
+
+    /// Every message an edit reply put on the wire.
+    fn sent(mut wire: mpsc::UnboundedReceiver<Message>) -> Vec<(RequestId, Value)> {
+        let mut sent = Vec::new();
+        while let Ok(message) = wire.try_recv() {
+            let Message::Response { id, result } = message else {
+                panic!("an edit reply only ever answers");
+            };
+            sent.push((id, result.expect("answered, not errored")));
+        }
+        sent
+    }
+
+    #[test]
+    fn an_edit_reply_says_the_edit_was_applied_once() {
+        let (outgoing, wire) = mpsc::unbounded_channel();
+        let reply = EditReply::new(RequestId::Number(79), outgoing);
+
+        reply.answer(Ok(()));
+        reply.answer(Err("too late".into()));
+        drop(reply);
+
+        assert_eq!(sent(wire), [(RequestId::Number(79), json!({ "applied": true }))]);
+    }
+
+    #[test]
+    fn an_edit_reply_says_why_the_edit_was_not_applied() {
+        let (outgoing, wire) = mpsc::unbounded_channel();
+        let reply = EditReply::new(RequestId::Number(80), outgoing);
+
+        reply.answer(Err("a.rs is gone".into()));
+        drop(reply);
+
+        assert_eq!(
+            sent(wire),
+            [(RequestId::Number(80), json!({ "applied": false, "failureReason": "a.rs is gone" }))]
+        );
+    }
+
+    #[test]
+    fn an_edit_reply_dropped_unanswered_refuses_the_edit() {
+        let (outgoing, wire) = mpsc::unbounded_channel();
+
+        drop(EditReply::new(RequestId::Number(81), outgoing));
+
+        let sent = sent(wire);
+        assert_eq!(sent.len(), 1, "one answer, so the server is not left waiting: {sent:?}");
+        assert_eq!(sent[0].0, RequestId::Number(81));
+        assert_eq!(sent[0].1["applied"], json!(false));
+        assert!(sent[0].1["failureReason"].is_string(), "the server is told why");
     }
 }

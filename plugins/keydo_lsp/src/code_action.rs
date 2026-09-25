@@ -658,9 +658,10 @@ impl LspPlugin {
         let awaiting = match edit {
             // A command follows an edit that was made; one that failed has been reported.
             Some(edit) => {
-                match self.put_workspace_edit(&ResolvedEdit { edit, origin: Some(origin) }, ctx) {
-                    Some(awaiting) => awaiting,
-                    None => return Ok(()),
+                let resolved = ResolvedEdit { edit, origin: Some(origin), reply: None };
+                match self.put_workspace_edit(&resolved, ctx) {
+                    Ok(awaiting) => awaiting,
+                    Err(_) => return Ok(()),
                 }
             }
             None => HashMap::new(),

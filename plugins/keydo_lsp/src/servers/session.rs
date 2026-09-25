@@ -23,6 +23,7 @@ use crate::diagnostic::StaleDiagnostics;
 use crate::inlay::HintsStale;
 use crate::inlay::StaleHints;
 use crate::servers::CapabilitiesLearned;
+use crate::servers::EditReply;
 use crate::servers::LearnedCapabilities;
 use crate::servers::Notice;
 use crate::servers::OnAnswer;
@@ -413,13 +414,15 @@ impl Session {
                 self.dispatch.dispatch_event::<HintsStale>(StaleHints { server: self.key.clone() });
             }
             Message::Request { id, method, params } if method == "workspace/applyEdit" => {
-                // Answered once the edit is read, before the main loop applies it: a failure
-                // there is told to the user, not the server (LSP-WORKLIST 6).
+                // Only an unreadable edit is answered here; the main loop answers the rest.
                 match params.get("edit").map(WorkspaceEdit::from_wire) {
                     Some(Ok(edit)) => {
-                        let _ = self.outgoing.send(Message::ok(id, json!({ "applied": true })));
-                        self.dispatch
-                            .dispatch_event::<EditRequested>(ResolvedEdit { edit, origin: None });
+                        let reply = EditReply::new(id, self.outgoing.clone());
+                        self.dispatch.dispatch_event::<EditRequested>(ResolvedEdit {
+                            edit,
+                            origin: None,
+                            reply: Some(reply),
+                        });
                     }
                     other => {
                         let reason = match other {
@@ -1083,7 +1086,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_edit_a_server_asks_for_is_accepted_and_passed_on() {
+    async fn an_edit_a_server_asks_for_is_passed_on_for_the_main_loop_to_answer() {
         let mut harness = handshaken("apply-edit-test", "/apply-edit").await;
         let edit = json!({ "changes": { "file:///apply-edit/a.rs": [{
             "range": { "start": { "line": 0, "character": 0 },
@@ -1099,14 +1102,30 @@ mod tests {
                 params: json!({ "edit": edit }),
             })
             .expect("session alive");
+        // Refused at once, so it comes out first unless the edit was answered ahead of it.
+        harness
+            .to_session
+            .send(Message::request(80, "window/showMessageRequest", json!({})))
+            .expect("session alive");
+
+        let Message::Response { id, .. } = next(&mut harness).await else {
+            panic!("expected a response");
+        };
+        assert_eq!(id, RequestId::Number(80), "the session did not answer the edit itself");
+        let passed_on = harness.events.find(|edit: &ResolvedEdit| {
+            let reply = edit.reply.as_ref().expect("the edit carries its reply");
+            reply.answer(Err("could not".into()));
+            edit.origin.is_none()
+        });
+        assert_eq!(passed_on, Some(true), "applied as an edit nobody asked for");
 
         let Message::Response { id, result } = next(&mut harness).await else {
             panic!("expected a response");
         };
-        assert_eq!(id, RequestId::Number(79));
-        assert_eq!(result.expect("answered")["applied"], json!(true));
-        let passed_on = harness.events.find(|edit: &ResolvedEdit| edit.origin.is_none());
-        assert_eq!(passed_on, Some(true), "applied as an edit nobody asked for");
+        assert_eq!(id, RequestId::Number(79), "the answer goes to the request that asked");
+        let result = result.expect("answered");
+        assert_eq!(result["applied"], json!(false));
+        assert_eq!(result["failureReason"], json!("could not"));
     }
 
     #[tokio::test]

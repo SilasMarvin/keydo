@@ -28,7 +28,7 @@ what needs it; items here name those by TODO number.
   typed in; the panel should do the same.
 - [x] 5. Folded into TODO 15: `sent` being overwritten by a second buffer on an open path is one
   symptom of two buffers sharing one server document, and only sharing the buffer fixes it.
-- [ ] 6. `workspace/applyEdit` is answered `applied: true` once the edit is read, before the main
+- [x] 6. `workspace/applyEdit` is answered `applied: true` once the edit is read, before the main
   loop applies it (`session.rs`). An edit dropped there is reported to the user, but the server
   believes it applied. A true answer needs the session to wait on a reply from the apply,
   including the `ApplyEdits` it queues.

@@ -340,7 +340,11 @@ fn deliver(dispatch: &DispatchBus, origin: Origin, result: &Value) {
                 .dispatch_event::<UserNotification>(Notification::error("Nothing to rename here"));
         }
         Ok(edit) => {
-            dispatch.dispatch_event::<RenameResolved>(ResolvedEdit { edit, origin: Some(origin) });
+            dispatch.dispatch_event::<RenameResolved>(ResolvedEdit {
+                edit,
+                origin: Some(origin),
+                reply: None,
+            });
         }
         Err(refused) => {
             dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
