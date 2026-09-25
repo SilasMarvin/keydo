@@ -3,7 +3,7 @@
 //!
 //! A corpus is a directory holding `fixture.txt` (the buffer every spec starts from),
 //! `specs.json` (what to type) and `results.json` (what nvim did, recorded by `probe.lua`). See
-//! `plans/vim-movement/`.
+//! this crate's `parity/`.
 //!
 //! Every spec runs twice from a fresh editor, as it was recorded: once as typed, and once after an
 //! operator (`d` unless the spec names another) followed by `<Esc>`.

@@ -16,8 +16,8 @@ Legend:
   `n/a` for `''` and ``` `` ```, which swap with that mark.
 - `excl, op differs` (`]]`): after an operator the motion stops earlier; see `d]]-linewise-rule`.
 - Probe: the keys fed to nvim and the cursor before → after, as `line:col` (1-based line, 0-based
-  column) in `vim-movement/fixture.txt`. The window is 80×22 and the options are nvim's `--clean`
-  defaults: `nostartofline`, `scrolloff=0`.
+  column) in `plugins/keydo_vim_movement/parity/fixture.txt`. The window is 80×22 and the options
+  are nvim's `--clean` defaults: `nostartofline`, `scrolloff=0`.
 - keydo building block: `core:` names an existing `Editor` method / `keydo_core::movement` fn. Reuse
   is **unverified** until the conformance suite below passes against it. `new-core` means a new pure
   fn in `keydo_core::movement`. `infra:` means missing machinery.
@@ -34,11 +34,11 @@ Nothing here is written from memory.
    commands are out of scope for a movement plugin and are not listed.
 2. Categories are hand-assigned (`categories.py`). `index.txt` flags motions with note `1`. The
    generator asserts that every row flagged `1` appears in a motion or scroll table below.
-3. Behaviour: `vim-movement/probe.lua` runs 276 specs (`specs.json`) in headless nvim. For each
-   spec it loads the fixture fresh, runs the keys, and records the cursor, the mode, the visual range,
-   whether the previous-context mark moved, and the scroll position. Then it reloads the fixture, runs
-   `d{keys}`, and records the register text and type. `classify.py` derives exclusive/inclusive/
-   linewise by comparing the deleted text with the start→end span.
+3. Behaviour: `keydo_vim_movement/parity/probe.lua` runs 276 specs (`specs.json`) in headless
+   nvim. For each spec it loads the fixture fresh, runs the keys, and records the cursor, the mode,
+   the visual range, whether the previous-context mark moved, and the scroll position. Then it
+   reloads the fixture, runs `d{keys}`, and records the register text and type. `classify.py`
+   derives exclusive/inclusive/linewise by comparing the deleted text with the start→end span.
 4. Probe integrity: every spec was re-run in its own nvim process and matched the batch run, so no
    state leaks between specs. Two batch runs are byte-identical. That check caught two harness bugs
    while this file was being written: an option set by one spec carried into later ones, and
@@ -164,9 +164,10 @@ nvim itself, recorded ahead of time so CI never needs nvim installed.
 
 1. Unit tests on pure fns in `keydo_core::movement`, as today. Every new vim-specific fn gets the
    same treatment.
-2. Conformance corpus: `specs.json` (start, keys, options) → `results.json` (cursor, mode,
-   visual start, topline/leftcol, jump, and after the operator the changed lines and cursor)
-   recorded from nvim and checked in. `keydo::testing` (feature `testing`) replays it:
+2. Conformance corpus in `plugins/keydo_vim_movement/parity/`: `specs.json` (start, keys, options)
+   → `results.json` (cursor, mode, visual start, topline/leftcol, jump, and after the operator the
+   changed lines and cursor), recorded from nvim by `record.sh` and checked in with the plugin it
+   holds to account. `keydo::testing` (feature `testing`) replays it:
    - `Headless` builds a real `Keydo` (plugins, actions, keymaps) and runs it on the same
      `ServerRunner` a client uses, minus the socket. Keys go through the runner's terminal-input
      path, every message they queue is processed, and the window is rendered after each batch, so

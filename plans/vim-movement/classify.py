@@ -1,9 +1,10 @@
 import json
-lines=open('fixture.txt').read().split('\n')
+CORPUS = '../../plugins/keydo_vim_movement/parity/'
+lines=open(CORPUS + 'fixture.txt').read().split('\n')
 def off(l,c): return sum(len(x)+1 for x in lines[:l-1])+c
 text='\n'.join(lines)
-specs={s['id']:s for s in json.load(open('specs.json'))}
-res=json.load(open('results.json'))['results']
+specs={s['id']:s for s in json.load(open(CORPUS + 'specs.json'))}
+res=json.load(open(CORPUS + 'results.json'))['results']
 for r in res:
     s=specs[r['id']]; S=tuple(s['start']); E=tuple(r['end'])
     r['start']=list(S)

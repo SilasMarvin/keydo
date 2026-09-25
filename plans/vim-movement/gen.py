@@ -2,6 +2,8 @@ import json, re, collections
 from categories import cat
 from basis import B, OBJ
 
+CORPUS = '../../plugins/keydo_vim_movement/parity/'
+
 N = [e for e in json.load(open('nvim.json')) if e['section'] not in ('ex', 'cmdline', 'terminal')]
 V = [e for e in json.load(open('vim.json')) if e['section'] not in ('ex', 'cmdline', 'terminal')]
 R = {r['id']: r for r in json.load(open('classified.json'))}
@@ -163,7 +165,7 @@ EDGE = [
  ('yw-at-line-end', '`yw` likewise.'),
  ('dw-last-word-count', '`d2w` whose last word ends a line also stops at end of line.'),
 ]
-SPECS = {x['id']: x for x in json.load(open('specs.json'))}
+SPECS = {x['id']: x for x in json.load(open(CORPUS + 'specs.json'))}
 edge_md = ['| Probe | Keys | Start → end | Result | Rule |', '|---|---|---|---|---|']
 for id_, rule in EDGE:
     r = R[id_]; sp = SPECS[id_]

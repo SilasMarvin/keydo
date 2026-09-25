@@ -11,9 +11,7 @@ python3 parse_index.py "$vim_rt/doc/index.txt" > vim.json
 nvim --clean --headless -l dump_defaults.lua > nvim_defaults.tsv
 OUT=vim_opts.txt vim --clean -es -S opts.vim
 OUT=nvim_opts.txt nvim --clean --headless -S opts.vim
-nvim --clean --headless -l probe.lua specs.json 2>/dev/null \
-    | python3 -c 'import json, sys; json.dump(json.load(sys.stdin), sys.stdout, indent=1, sort_keys=True)' \
-    > results.json
+../../plugins/keydo_vim_movement/parity/record.sh
 
 python3 classify.py > /dev/null
 python3 gen.py > /dev/null

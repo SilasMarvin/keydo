@@ -1,4 +1,4 @@
-//! The recorded nvim corpus in `plans/vim-movement/`, and the harness that will replay it.
+//! The recorded nvim corpus in `parity/`, and the harness that will replay it.
 //!
 //! Once the plugin exists, this runs the corpus through a `VimAdapter`:
 //!
@@ -18,7 +18,7 @@ use nvim::Spec;
 use ropey::Rope;
 
 fn corpus() -> Corpus {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plans/vim-movement");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("parity");
     Corpus::load(&dir).expect("the recorded corpus loads")
 }
 
