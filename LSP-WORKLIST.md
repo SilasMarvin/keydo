@@ -26,10 +26,8 @@ what needs it; items here name those by TODO number.
   `on_signature_resolved`), so a `(` typed just before Esc can show the panel over normal mode.
   Completion had the same race and now anchors to `BufferEdit::typed_in`, the mode the text was
   typed in; the panel should do the same.
-- [ ] 5. `sent` is overwritten even when the document was not re-announced (`on_buffer_opened`
-  inserts it after the `already_open` check skipped `didOpen`). A second buffer on a path the
-  servers already hold resets the diff base to its own text, so it only bites when the first
-  buffer has unsaved edits as the second opens. A subcase of TODO 15.
+- [x] 5. Folded into TODO 15: `sent` being overwritten by a second buffer on an open path is one
+  symptom of two buffers sharing one server document, and only sharing the buffer fixes it.
 - [ ] 6. `workspace/applyEdit` is answered `applied: true` once the edit is read, before the main
   loop applies it (`session.rs`). An edit dropped there is reported to the user, but the server
   believes it applied. A true answer needs the session to wait on a reply from the apply,
