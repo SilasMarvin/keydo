@@ -1,0 +1,16 @@
+[package]
+name = "keydo_vim_movement"
+edition = "2024"
+version = "0.0.1"
+license = "MPL-2.0"
+
+[dependencies]
+keydo_core = { path = "../../crates/keydo_core" }
+
+[dev-dependencies]
+keydo = { path = "../../crates/keydo", features = ["testing"] }
+
+ropey = { version = "1.6.1", default-features = false, features = ["simd", "cr_lines"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+snafu = "0.8.9"

@@ -1,0 +1,95 @@
+i	<C-S>	vim.lsp.buf.signature_help()
+i	<C-U>	:help i_CTRL-U-default
+i	<C-W>	:help i_CTRL-W-default
+i	<S-Tab>	vim.snippet.jump if active, otherwise <S-Tab>
+i	<Tab>	vim.snippet.jump if active, otherwise <Tab>
+n	%	<Plug>(MatchitNormalForward)
+n	&	:help &-default
+n	<C-L>	:help CTRL-L-default
+n	<C-W><C-D>	Show diagnostics under the cursor
+n	<C-W>d	Show diagnostics under the cursor
+n	<Plug>(MatchitNormalBackward)	:<C-U>call matchit#Match_wrapper('',0,'n')<CR>
+n	<Plug>(MatchitNormalForward)	:<C-U>call matchit#Match_wrapper('',1,'n')<CR>
+n	<Plug>(MatchitNormalMultiBackward)	:<C-U>call matchit#MultiMatch("bW", "n")<CR>
+n	<Plug>(MatchitNormalMultiForward)	:<C-U>call matchit#MultiMatch("W",  "n")<CR>
+n	Y	:help Y-default
+n	[ 	Add empty line above cursor
+n	[%	<Plug>(MatchitNormalMultiBackward)
+n	[<C-L>	:lpfile
+n	[<C-Q>	:cpfile
+n	[<C-T>	:ptprevious
+n	[A	:rewind
+n	[B	:brewind
+n	[D	Jump to the first diagnostic in the current buffer
+n	[L	:lrewind
+n	[Q	:crewind
+n	[T	:trewind
+n	[a	:previous
+n	[b	:bprevious
+n	[d	Jump to the previous diagnostic in the current buffer
+n	[l	:lprevious
+n	[q	:cprevious
+n	[t	:tprevious
+n	] 	Add empty line below cursor
+n	]%	<Plug>(MatchitNormalMultiForward)
+n	]<C-L>	:lnfile
+n	]<C-Q>	:cnfile
+n	]<C-T>	:ptnext
+n	]A	:last
+n	]B	:blast
+n	]D	Jump to the last diagnostic in the current buffer
+n	]L	:llast
+n	]Q	:clast
+n	]T	:tlast
+n	]a	:next
+n	]b	:bnext
+n	]d	Jump to the next diagnostic in the current buffer
+n	]l	:lnext
+n	]q	:cnext
+n	]t	:tnext
+n	g%	<Plug>(MatchitNormalBackward)
+n	gO	vim.lsp.buf.document_symbol()
+n	gc	Toggle comment
+n	gcc	Toggle comment line
+n	gra	vim.lsp.buf.code_action()
+n	gri	vim.lsp.buf.implementation()
+n	grn	vim.lsp.buf.rename()
+n	grr	vim.lsp.buf.references()
+n	grt	vim.lsp.buf.type_definition()
+n	grx	vim.lsp.codelens.run()
+n	gx	Opens filepath or URI under cursor with the system handler (file explorer, web browser, …)
+o	%	<Plug>(MatchitOperationForward)
+o	<Plug>(MatchitOperationBackward)	:<C-U>call matchit#Match_wrapper('',0,'o')<CR>
+o	<Plug>(MatchitOperationForward)	:<C-U>call matchit#Match_wrapper('',1,'o')<CR>
+o	<Plug>(MatchitOperationMultiBackward)	:<C-U>call matchit#MultiMatch("bW", "o")<CR>
+o	<Plug>(MatchitOperationMultiForward)	:<C-U>call matchit#MultiMatch("W",  "o")<CR>
+o	[%	<Plug>(MatchitOperationMultiBackward)
+o	]%	<Plug>(MatchitOperationMultiForward)
+o	an	Select parent (outer) node
+o	g%	<Plug>(MatchitOperationBackward)
+o	gc	Comment textobject
+o	in	Select child (inner) node
+s	<C-S>	vim.lsp.buf.signature_help()
+s	<S-Tab>	vim.snippet.jump if active, otherwise <S-Tab>
+s	<Tab>	vim.snippet.jump if active, otherwise <Tab>
+x	#	:help v_#-default
+x	%	<Plug>(MatchitVisualForward)
+x	*	:help v_star-default
+x	<Plug>(MatchitVisualBackward)	:<C-U>call matchit#Match_wrapper('',0,'v')<CR>m'gv``
+x	<Plug>(MatchitVisualForward)	:<C-U>call matchit#Match_wrapper('',1,'v')<CR>:if col("''") != col("$") | exe ":normal! m'" | endif<CR>gv``
+x	<Plug>(MatchitVisualMultiBackward)	:<C-U>call matchit#MultiMatch("bW", "n")<CR>m'gv``
+x	<Plug>(MatchitVisualMultiForward)	:<C-U>call matchit#MultiMatch("W",  "n")<CR>m'gv``
+x	<Plug>(MatchitVisualTextObject)	<Plug>(MatchitVisualMultiBackward)o<Plug>(MatchitVisualMultiForward)
+x	@	:help v_@-default
+x	Q	:help v_Q-default
+x	[%	<Plug>(MatchitVisualMultiBackward)
+x	[n	Select previous node
+x	]%	<Plug>(MatchitVisualMultiForward)
+x	]n	Select next node
+x	a%	<Plug>(MatchitVisualTextObject)
+x	an	Select parent (outer) node
+x	g%	<Plug>(MatchitVisualBackward)
+x	gc	Toggle comment
+x	gra	vim.lsp.buf.code_action()
+x	gx	Opens filepath or URI under cursor with the system handler (file explorer, web browser, …)
+x	in	Select child (inner) node

@@ -1,0 +1,8531 @@
+{
+ "nvim": "0.12.1",
+ "results": [
+  {
+   "deleted": " ",
+   "end": [
+    15,
+    7
+   ],
+   "id": "h",
+   "jump": false,
+   "keys": "h",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    intvalue = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    7
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": " ",
+   "end": [
+    15,
+    7
+   ],
+   "id": "<Left>",
+   "jump": false,
+   "keys": "<Left>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    intvalue = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    7
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": " ",
+   "end": [
+    15,
+    7
+   ],
+   "id": "CTRL-H",
+   "jump": false,
+   "keys": "<C-H>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    intvalue = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    7
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": " ",
+   "end": [
+    15,
+    7
+   ],
+   "id": "<BS>",
+   "jump": false,
+   "keys": "<BS>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    intvalue = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    7
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "v",
+   "end": [
+    15,
+    9
+   ],
+   "id": "l",
+   "jump": false,
+   "keys": "l",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int alue = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "v",
+   "end": [
+    15,
+    9
+   ],
+   "id": "<Right>",
+   "jump": false,
+   "keys": "<Right>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int alue = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "v",
+   "end": [
+    15,
+    9
+   ],
+   "id": "<Space>",
+   "jump": false,
+   "keys": "<Space>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int alue = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "    int ",
+   "end": [
+    15,
+    0
+   ],
+   "id": "0",
+   "jump": false,
+   "keys": "0",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "value = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    0
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "    int ",
+   "end": [
+    15,
+    0
+   ],
+   "id": "<Home>",
+   "jump": false,
+   "keys": "<Home>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "value = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    0
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "int ",
+   "end": [
+    15,
+    4
+   ],
+   "id": "^",
+   "jump": false,
+   "keys": "^",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    value = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    4
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = helper(3); /* call it */",
+   "end": [
+    15,
+    39
+   ],
+   "id": "$",
+   "jump": false,
+   "keys": "$",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int "
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    7
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = helper(3); /* call it */",
+   "end": [
+    15,
+    39
+   ],
+   "id": "<End>",
+   "jump": false,
+   "keys": "<End>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int "
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    7
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);",
+   "end": [
+    16,
+    31
+   ],
+   "id": "2$",
+   "jump": false,
+   "keys": "2$",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int "
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    7
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = helper(3); /* call it */",
+   "end": [
+    15,
+    39
+   ],
+   "id": "g_",
+   "jump": false,
+   "keys": "g_",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int "
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    7
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);",
+   "end": [
+    16,
+    31
+   ],
+   "id": "2g_",
+   "jump": false,
+   "keys": "2g_",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int "
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    7
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "    int ",
+   "end": [
+    15,
+    0
+   ],
+   "id": "g0",
+   "jump": false,
+   "keys": "g0",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "value = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    0
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "int ",
+   "end": [
+    15,
+    4
+   ],
+   "id": "g^",
+   "jump": false,
+   "keys": "g^",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    value = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    4
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = helper(3); /* call it */",
+   "end": [
+    15,
+    39
+   ],
+   "id": "g$",
+   "jump": false,
+   "keys": "g$",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int "
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    7
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = helper(3); /* call it *",
+   "end": [
+    15,
+    39
+   ],
+   "id": "gm",
+   "jump": false,
+   "keys": "gm",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int /"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = help",
+   "end": [
+    15,
+    20
+   ],
+   "id": "gM",
+   "jump": false,
+   "keys": "gM",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int er(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = helper(3); /* call it */",
+   "end": [
+    15,
+    39
+   ],
+   "id": "g<End>",
+   "jump": false,
+   "keys": "g<End>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int "
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    7
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "    int ",
+   "end": [
+    15,
+    0
+   ],
+   "id": "g<Home>",
+   "jump": false,
+   "keys": "g<Home>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "value = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    0
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "int ",
+   "end": [
+    15,
+    4
+   ],
+   "id": "bar",
+   "jump": false,
+   "keys": "5|",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    value = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    4
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = h",
+   "end": [
+    15,
+    16
+   ],
+   "id": "f",
+   "jump": false,
+   "keys": "fh",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int elper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "int ",
+   "end": [
+    15,
+    4
+   ],
+   "id": "F",
+   "jump": false,
+   "keys": "Fi",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    value = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    4
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = ",
+   "end": [
+    15,
+    15
+   ],
+   "id": "t",
+   "jump": false,
+   "keys": "th",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "nt ",
+   "end": [
+    15,
+    5
+   ],
+   "id": "T",
+   "jump": false,
+   "keys": "Ti",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    ivalue = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    5
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value",
+   "end": [
+    15,
+    12
+   ],
+   "id": ";",
+   "jump": false,
+   "keys": ";",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int  = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "er(3); /* cal",
+   "end": [
+    15,
+    32
+   ],
+   "id": ",",
+   "jump": false,
+   "keys": ",",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int value = helpl it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    20
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "{\n    int value = helper(3); /* call it */\n",
+   "end": [
+    14,
+    0
+   ],
+   "id": "k",
+   "jump": false,
+   "keys": "k",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 14,
+    "removed": [
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    14,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "{\n    int value = helper(3); /* call it */\n",
+   "end": [
+    14,
+    0
+   ],
+   "id": "<Up>",
+   "jump": false,
+   "keys": "<Up>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 14,
+    "removed": [
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    14,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "{\n    int value = helper(3); /* call it */\n",
+   "end": [
+    14,
+    0
+   ],
+   "id": "CTRL-P",
+   "jump": false,
+   "keys": "<C-P>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 14,
+    "removed": [
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    14,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "    int value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n",
+   "end": [
+    16,
+    8
+   ],
+   "id": "j",
+   "jump": false,
+   "keys": "j",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "    int value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n",
+   "end": [
+    16,
+    8
+   ],
+   "id": "<Down>",
+   "jump": false,
+   "keys": "<Down>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "    int value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n",
+   "end": [
+    16,
+    8
+   ],
+   "id": "CTRL-J",
+   "jump": false,
+   "keys": "<C-J>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "    int value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n",
+   "end": [
+    16,
+    8
+   ],
+   "id": "<NL>",
+   "jump": false,
+   "keys": "<NL>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "    int value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n",
+   "end": [
+    16,
+    8
+   ],
+   "id": "CTRL-N",
+   "jump": false,
+   "keys": "<C-N>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "{\n    int ",
+   "end": [
+    14,
+    0
+   ],
+   "id": "gk",
+   "jump": false,
+   "keys": "gk",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "value = helper(3); /* call it */"
+    ],
+    "first": 14,
+    "removed": [
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    14,
+    0
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = helper(3); /* call it */\n    prin",
+   "end": [
+    16,
+    8
+   ],
+   "id": "gj",
+   "jump": false,
+   "keys": "gj",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int tf(\"value=%d\\n\", value);"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "{\n    int ",
+   "end": [
+    14,
+    0
+   ],
+   "id": "g<Up>",
+   "jump": false,
+   "keys": "g<Up>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "value = helper(3); /* call it */"
+    ],
+    "first": 14,
+    "removed": [
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    14,
+    0
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = helper(3); /* call it */\n    prin",
+   "end": [
+    16,
+    8
+   ],
+   "id": "g<Down>",
+   "jump": false,
+   "keys": "g<Down>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int tf(\"value=%d\\n\", value);"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "{\n    int value = helper(3); /* call it */\n",
+   "end": [
+    14,
+    0
+   ],
+   "id": "-",
+   "jump": false,
+   "keys": "-",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 14,
+    "removed": [
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    14,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "    int value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n",
+   "end": [
+    16,
+    4
+   ],
+   "id": "+",
+   "jump": false,
+   "keys": "+",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "    int value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n",
+   "end": [
+    16,
+    4
+   ],
+   "id": "<CR>",
+   "jump": false,
+   "keys": "<CR>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "    int value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n",
+   "end": [
+    16,
+    4
+   ],
+   "id": "CTRL-M",
+   "jump": false,
+   "keys": "<C-M>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "    int value = helper(3); /* call it */\n",
+   "end": [
+    15,
+    4
+   ],
+   "id": "_",
+   "jump": false,
+   "keys": "_",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "    int value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n",
+   "end": [
+    16,
+    4
+   ],
+   "id": "2_",
+   "jump": false,
+   "keys": "2_",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "    int value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n#if DEBUG\n    puts(\"debug build. Really verbose. Yes\");\n#endif\n    return value + helper(value);\n}\n\nThis is prose. It has sentences! Does it work? Yes it does.\nAnother line, foo.bar(baz) with arr[idx] and 'single' and `tick`.\n<p>Some <b>bold</b> text.</p>\n\nFinal paragraph here.\nfiller line 28 alpha beta\nfiller line 29 alpha beta\nfiller line 30 alpha beta\nfiller line 31 alpha beta\nfiller line 32 alpha beta\nfiller line 33 alpha beta\nfiller line 34 alpha beta\nfiller line 35 alpha beta\nfiller line 36 alpha beta\nfiller line 37 alpha beta\nfiller line 38 alpha beta\nfiller line 39 alpha beta\nfiller line 40 alpha beta\nfiller line 41 alpha beta\nfiller line 42 alpha beta\nfiller line 43 alpha beta\nfiller line 44 alpha beta\nfiller line 45 alpha beta\nfiller line 46 alpha beta\nfiller line 47 alpha beta\nfiller line 48 alpha beta\nfiller line 49 alpha beta\nfiller line 50 alpha beta\n",
+   "end": [
+    50,
+    8
+   ],
+   "id": "G",
+   "jump": true,
+   "keys": "G",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);",
+     "#if DEBUG",
+     "    puts(\"debug build. Really verbose. Yes\");",
+     "#endif",
+     "    return value + helper(value);",
+     "}",
+     "",
+     "This is prose. It has sentences! Does it work? Yes it does.",
+     "Another line, foo.bar(baz) with arr[idx] and 'single' and `tick`.",
+     "<p>Some <b>bold</b> text.</p>",
+     "",
+     "Final paragraph here.",
+     "filler line 28 alpha beta",
+     "filler line 29 alpha beta",
+     "filler line 30 alpha beta",
+     "filler line 31 alpha beta",
+     "filler line 32 alpha beta",
+     "filler line 33 alpha beta",
+     "filler line 34 alpha beta",
+     "filler line 35 alpha beta",
+     "filler line 36 alpha beta",
+     "filler line 37 alpha beta",
+     "filler line 38 alpha beta",
+     "filler line 39 alpha beta",
+     "filler line 40 alpha beta",
+     "filler line 41 alpha beta",
+     "filler line 42 alpha beta",
+     "filler line 43 alpha beta",
+     "filler line 44 alpha beta",
+     "filler line 45 alpha beta",
+     "filler line 46 alpha beta",
+     "filler line 47 alpha beta",
+     "filler line 48 alpha beta",
+     "filler line 49 alpha beta",
+     "filler line 50 alpha beta"
+    ]
+   },
+   "op_cursor": [
+    14,
+    0
+   ],
+   "regtype": "linewise",
+   "scrolled": true,
+   "topline": 29
+  },
+  {
+   "deleted": "/* A block comment\n * spanning lines. */\nint helper(int x)\n{\n    if (x > 0) {\n        return x * 2;\n    }\n    return -x;\n}\n\nint main(void)\n{\n    int value = helper(3); /* call it */\n",
+   "end": [
+    3,
+    8
+   ],
+   "id": "3G",
+   "jump": true,
+   "keys": "3G",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 3,
+    "removed": [
+     "/* A block comment",
+     " * spanning lines. */",
+     "int helper(int x)",
+     "{",
+     "    if (x > 0) {",
+     "        return x * 2;",
+     "    }",
+     "    return -x;",
+     "}",
+     "",
+     "int main(void)",
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    3,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n#if DEBUG\n    puts(\"debug build. Really verbose. Yes\");\n#endif\n    return value + helper(value);\n}\n\nThis is prose. It has sentences! Does it work? Yes it does.\nAnother line, foo.bar(baz) with arr[idx] and 'single' and `tick`.\n<p>Some <b>bold</b> text.</p>\n\nFinal paragraph here.\nfiller line 28 alpha beta\nfiller line 29 alpha beta\nfiller line 30 alpha beta\nfiller line 31 alpha beta\nfiller line 32 alpha beta\nfiller line 33 alpha beta\nfiller line 34 alpha beta\nfiller line 35 alpha beta\nfiller line 36 alpha beta\nfiller line 37 alpha beta\nfiller line 38 alpha beta\nfiller line 39 alpha beta\nfiller line 40 alpha beta\nfiller line 41 alpha beta\nfiller line 42 alpha beta\nfiller line 43 alpha beta\nfiller line 44 alpha beta\nfiller line 45 alpha beta\nfiller line 46 alpha beta\nfiller line 47 alpha beta\nfiller line 48 alpha beta\nfiller line 49 alpha beta\nfiller line 50 alpha beta",
+   "end": [
+    50,
+    24
+   ],
+   "id": "<C-End>",
+   "jump": true,
+   "keys": "<C-End>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int "
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);",
+     "#if DEBUG",
+     "    puts(\"debug build. Really verbose. Yes\");",
+     "#endif",
+     "    return value + helper(value);",
+     "}",
+     "",
+     "This is prose. It has sentences! Does it work? Yes it does.",
+     "Another line, foo.bar(baz) with arr[idx] and 'single' and `tick`.",
+     "<p>Some <b>bold</b> text.</p>",
+     "",
+     "Final paragraph here.",
+     "filler line 28 alpha beta",
+     "filler line 29 alpha beta",
+     "filler line 30 alpha beta",
+     "filler line 31 alpha beta",
+     "filler line 32 alpha beta",
+     "filler line 33 alpha beta",
+     "filler line 34 alpha beta",
+     "filler line 35 alpha beta",
+     "filler line 36 alpha beta",
+     "filler line 37 alpha beta",
+     "filler line 38 alpha beta",
+     "filler line 39 alpha beta",
+     "filler line 40 alpha beta",
+     "filler line 41 alpha beta",
+     "filler line 42 alpha beta",
+     "filler line 43 alpha beta",
+     "filler line 44 alpha beta",
+     "filler line 45 alpha beta",
+     "filler line 46 alpha beta",
+     "filler line 47 alpha beta",
+     "filler line 48 alpha beta",
+     "filler line 49 alpha beta",
+     "filler line 50 alpha beta"
+    ]
+   },
+   "op_cursor": [
+    15,
+    7
+   ],
+   "regtype": "charwise",
+   "scrolled": true,
+   "topline": 29
+  },
+  {
+   "deleted": "#include <stdio.h>\n\n/* A block comment\n * spanning lines. */\nint helper(int x)\n{\n    if (x > 0) {\n        return x * 2;\n    }\n    return -x;\n}\n\nint main(void)\n{\n    int value = helper(3); /* call it */\n",
+   "end": [
+    1,
+    8
+   ],
+   "id": "gg",
+   "jump": true,
+   "keys": "gg",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 1,
+    "removed": [
+     "#include <stdio.h>",
+     "",
+     "/* A block comment",
+     " * spanning lines. */",
+     "int helper(int x)",
+     "{",
+     "    if (x > 0) {",
+     "        return x * 2;",
+     "    }",
+     "    return -x;",
+     "}",
+     "",
+     "int main(void)",
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    1,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "/* A block comment\n * spanning lines. */\nint helper(int x)\n{\n    if (x > 0) {\n        return x * 2;\n    }\n    return -x;\n}\n\nint main(void)\n{\n    int value = helper(3); /* call it */\n",
+   "end": [
+    3,
+    8
+   ],
+   "id": "3gg",
+   "jump": true,
+   "keys": "3gg",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 3,
+    "removed": [
+     "/* A block comment",
+     " * spanning lines. */",
+     "int helper(int x)",
+     "{",
+     "    if (x > 0) {",
+     "        return x * 2;",
+     "    }",
+     "    return -x;",
+     "}",
+     "",
+     "int main(void)",
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    3,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "#include <stdio.h>\n\n/* A block comment\n * spanning lines. */\nint helper(int x)\n{\n    if (x > 0) {\n        return x * 2;\n    }\n    return -x;\n}\n\nint main(void)\n{\n    int value = helper(3); /* call it */\n",
+   "end": [
+    1,
+    8
+   ],
+   "id": "<C-Home>",
+   "jump": true,
+   "keys": "<C-Home>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 1,
+    "removed": [
+     "#include <stdio.h>",
+     "",
+     "/* A block comment",
+     " * spanning lines. */",
+     "int helper(int x)",
+     "{",
+     "    if (x > 0) {",
+     "        return x * 2;",
+     "    }",
+     "    return -x;",
+     "}",
+     "",
+     "int main(void)",
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    1,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "    int value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n#if DEBUG\n    puts(\"debug build. Really verbose. Yes\");\n#endif\n    return value + helper(value);\n}\n\nThis is prose. It has sentences! Does it work? Yes it does.\nAnother line, foo.bar(baz) with arr[idx] and 'single' and `tick`.\n<p>Some <b>bold</b> text.</p>\n",
+   "end": [
+    25,
+    8
+   ],
+   "id": "N%",
+   "jump": true,
+   "keys": "50%",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);",
+     "#if DEBUG",
+     "    puts(\"debug build. Really verbose. Yes\");",
+     "#endif",
+     "    return value + helper(value);",
+     "}",
+     "",
+     "This is prose. It has sentences! Does it work? Yes it does.",
+     "Another line, foo.bar(baz) with arr[idx] and 'single' and `tick`.",
+     "<p>Some <b>bold</b> text.</p>"
+    ]
+   },
+   "op_cursor": [
+    15,
+    0
+   ],
+   "regtype": "linewise",
+   "scrolled": true,
+   "topline": 4
+  },
+  {
+   "deleted": " * spanning lines. */\nint helper(int x)\n{\n    if (x > 0) {\n        return x * 2;\n    }\n    return -x;\n}\n\nint main(void)\n{\n    int ",
+   "end": [
+    4,
+    0
+   ],
+   "id": "go",
+   "jump": true,
+   "keys": "40go",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "value = helper(3); /* call it */"
+    ],
+    "first": 4,
+    "removed": [
+     " * spanning lines. */",
+     "int helper(int x)",
+     "{",
+     "    if (x > 0) {",
+     "        return x * 2;",
+     "    }",
+     "    return -x;",
+     "}",
+     "",
+     "int main(void)",
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    4,
+    0
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value ",
+   "end": [
+    15,
+    14
+   ],
+   "id": "w",
+   "jump": false,
+   "keys": "w",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value ",
+   "end": [
+    15,
+    14
+   ],
+   "id": "<S-Right>",
+   "jump": false,
+   "keys": "<S-Right>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value ",
+   "end": [
+    15,
+    14
+   ],
+   "id": "<C-Right>",
+   "jump": false,
+   "keys": "<C-Right>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value ",
+   "end": [
+    15,
+    14
+   ],
+   "id": "W",
+   "jump": false,
+   "keys": "W",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "int ",
+   "end": [
+    15,
+    4
+   ],
+   "id": "b",
+   "jump": false,
+   "keys": "b",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    value = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    4
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "int ",
+   "end": [
+    15,
+    4
+   ],
+   "id": "<S-Left>",
+   "jump": false,
+   "keys": "<S-Left>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    value = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    4
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "int ",
+   "end": [
+    15,
+    4
+   ],
+   "id": "<C-Left>",
+   "jump": false,
+   "keys": "<C-Left>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    value = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    4
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "int ",
+   "end": [
+    15,
+    4
+   ],
+   "id": "B",
+   "jump": false,
+   "keys": "B",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    value = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    4
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value",
+   "end": [
+    15,
+    12
+   ],
+   "id": "e",
+   "jump": false,
+   "keys": "e",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int  = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value",
+   "end": [
+    15,
+    12
+   ],
+   "id": "E",
+   "jump": false,
+   "keys": "E",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int  = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "t v",
+   "end": [
+    15,
+    6
+   ],
+   "id": "ge",
+   "jump": false,
+   "keys": "ge",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    inalue = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    6
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "t v",
+   "end": [
+    15,
+    6
+   ],
+   "id": "gE",
+   "jump": false,
+   "keys": "gE",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    inalue = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    6
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "(",
+   "end": [
+    15,
+    23
+   ],
+   "id": "w-from-(",
+   "jump": false,
+   "keys": "w",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int value = helper3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    22
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "(3); ",
+   "end": [
+    15,
+    27
+   ],
+   "id": "W-from-(",
+   "jump": false,
+   "keys": "W",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int value = helper/* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    22
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "(3",
+   "end": [
+    15,
+    23
+   ],
+   "id": "e-from-(",
+   "jump": false,
+   "keys": "e",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int value = helper); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    22
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "(3);",
+   "end": [
+    15,
+    25
+   ],
+   "id": "E-from-(",
+   "jump": false,
+   "keys": "E",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int value = helper /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    22
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "It ha",
+   "end": [
+    23,
+    15
+   ],
+   "id": "(",
+   "jump": true,
+   "keys": "(",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "This is prose. s sentences! Does it work? Yes it does."
+    ],
+    "first": 23,
+    "removed": [
+     "This is prose. It has sentences! Does it work? Yes it does."
+    ]
+   },
+   "op_cursor": [
+    23,
+    15
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 2
+  },
+  {
+   "deleted": "s sentences! ",
+   "end": [
+    23,
+    33
+   ],
+   "id": ")",
+   "jump": true,
+   "keys": ")",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "This is prose. It haDoes it work? Yes it does."
+    ],
+    "first": 23,
+    "removed": [
+     "This is prose. It has sentences! Does it work? Yes it does."
+    ]
+   },
+   "op_cursor": [
+    23,
+    20
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 2
+  },
+  {
+   "deleted": "\nThis is prose. It ha",
+   "end": [
+    22,
+    0
+   ],
+   "id": "{",
+   "jump": true,
+   "keys": "{",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "s sentences! Does it work? Yes it does."
+    ],
+    "first": 22,
+    "removed": [
+     "",
+     "This is prose. It has sentences! Does it work? Yes it does."
+    ]
+   },
+   "op_cursor": [
+    22,
+    0
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 2
+  },
+  {
+   "deleted": "s sentences! Does it work? Yes it does.\nAnother line, foo.bar(baz) with arr[idx] and 'single' and `tick`.\n<p>Some <b>bold</b> text.</p>",
+   "end": [
+    26,
+    0
+   ],
+   "id": "}",
+   "jump": true,
+   "keys": "}",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "This is prose. It ha"
+    ],
+    "first": 23,
+    "removed": [
+     "This is prose. It has sentences! Does it work? Yes it does.",
+     "Another line, foo.bar(baz) with arr[idx] and 'single' and `tick`.",
+     "<p>Some <b>bold</b> text.</p>"
+    ]
+   },
+   "op_cursor": [
+    23,
+    19
+   ],
+   "regtype": "charwise",
+   "scrolled": true,
+   "topline": 5
+  },
+  {
+   "deleted": "{\n    if (x > 0) {\n    ",
+   "end": [
+    6,
+    0
+   ],
+   "id": "[[",
+   "jump": true,
+   "keys": "[[",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    return x * 2;"
+    ],
+    "first": 6,
+    "removed": [
+     "{",
+     "    if (x > 0) {",
+     "        return x * 2;"
+    ]
+   },
+   "op_cursor": [
+    6,
+    0
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "turn x * 2;\n    }\n    return -x;\n}",
+   "end": [
+    14,
+    0
+   ],
+   "id": "]]",
+   "jump": true,
+   "keys": "]]",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "        re"
+    ],
+    "first": 8,
+    "removed": [
+     "        return x * 2;",
+     "    }",
+     "    return -x;",
+     "}"
+    ]
+   },
+   "op_cursor": [
+    8,
+    9
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "#include <stdio.h>\n\n/* A block comment\n * spanning lines. */\nint helper(int x)\n{\n    if (x > 0) {\n    ",
+   "end": [
+    1,
+    0
+   ],
+   "id": "[]",
+   "jump": true,
+   "keys": "[]",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    return x * 2;"
+    ],
+    "first": 1,
+    "removed": [
+     "#include <stdio.h>",
+     "",
+     "/* A block comment",
+     " * spanning lines. */",
+     "int helper(int x)",
+     "{",
+     "    if (x > 0) {",
+     "        return x * 2;"
+    ]
+   },
+   "op_cursor": [
+    1,
+    0
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "turn x * 2;\n    }\n    return -x;",
+   "end": [
+    11,
+    0
+   ],
+   "id": "][",
+   "jump": true,
+   "keys": "][",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "        re"
+    ],
+    "first": 8,
+    "removed": [
+     "        return x * 2;",
+     "    }",
+     "    return -x;"
+    ]
+   },
+   "op_cursor": [
+    8,
+    9
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "(3)",
+   "end": [
+    15,
+    24
+   ],
+   "id": "%",
+   "jump": true,
+   "keys": "%",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int value = helper; /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    22
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = helper(3)",
+   "end": [
+    15,
+    24
+   ],
+   "id": "%-scan",
+   "jump": true,
+   "keys": "%",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int ; /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "(",
+   "end": [
+    15,
+    22
+   ],
+   "id": "[(",
+   "jump": true,
+   "keys": "[(",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int value = helper3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    22
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "3",
+   "end": [
+    15,
+    24
+   ],
+   "id": "])",
+   "jump": true,
+   "keys": "])",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int value = helper(); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    23
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "{\n        ",
+   "end": [
+    7,
+    15
+   ],
+   "id": "[{",
+   "jump": true,
+   "keys": "[{",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    if (x > 0) return x * 2;"
+    ],
+    "first": 7,
+    "removed": [
+     "    if (x > 0) {",
+     "        return x * 2;"
+    ]
+   },
+   "op_cursor": [
+    7,
+    15
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "return x * 2;\n    ",
+   "end": [
+    9,
+    4
+   ],
+   "id": "]}",
+   "jump": true,
+   "keys": "]}",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "        }"
+    ],
+    "first": 8,
+    "removed": [
+     "        return x * 2;",
+     "    }"
+    ]
+   },
+   "op_cursor": [
+    8,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "#if DEBUG\n    puts(\"debug build. Really verbose. Yes\");\n",
+   "end": [
+    17,
+    0
+   ],
+   "id": "[#",
+   "jump": true,
+   "keys": "[#",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 17,
+    "removed": [
+     "#if DEBUG",
+     "    puts(\"debug build. Really verbose. Yes\");"
+    ]
+   },
+   "op_cursor": [
+    17,
+    5
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "    puts(\"debug build. Really verbose. Yes\");\n#endif\n",
+   "end": [
+    19,
+    0
+   ],
+   "id": "]#",
+   "jump": true,
+   "keys": "]#",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 18,
+    "removed": [
+     "    puts(\"debug build. Really verbose. Yes\");",
+     "#endif"
+    ]
+   },
+   "op_cursor": [
+    18,
+    6
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "/* A block comment\n * s",
+   "end": [
+    3,
+    0
+   ],
+   "id": "[/",
+   "jump": true,
+   "keys": "[/",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "panning lines. */"
+    ],
+    "first": 3,
+    "removed": [
+     "/* A block comment",
+     " * spanning lines. */"
+    ]
+   },
+   "op_cursor": [
+    3,
+    0
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "lock comment\n * spanning lines. *",
+   "end": [
+    4,
+    20
+   ],
+   "id": "]/",
+   "jump": true,
+   "keys": "]/",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "/* A b/"
+    ],
+    "first": 3,
+    "removed": [
+     "/* A block comment",
+     " * spanning lines. */"
+    ]
+   },
+   "op_cursor": [
+    3,
+    6
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "/* A block comment\n * s",
+   "end": [
+    3,
+    0
+   ],
+   "id": "[star",
+   "jump": true,
+   "keys": "[*",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "panning lines. */"
+    ],
+    "first": 3,
+    "removed": [
+     "/* A block comment",
+     " * spanning lines. */"
+    ]
+   },
+   "op_cursor": [
+    3,
+    0
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "lock comment\n * spanning lines. *",
+   "end": [
+    4,
+    20
+   ],
+   "id": "]star",
+   "jump": true,
+   "keys": "]*",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "/* A b/"
+    ],
+    "first": 3,
+    "removed": [
+     "/* A block comment",
+     " * spanning lines. */"
+    ]
+   },
+   "op_cursor": [
+    3,
+    6
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "{\n        ",
+   "end": [
+    7,
+    15
+   ],
+   "id": "[m",
+   "jump": true,
+   "keys": "[m",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    if (x > 0) return x * 2;"
+    ],
+    "first": 7,
+    "removed": [
+     "    if (x > 0) {",
+     "        return x * 2;"
+    ]
+   },
+   "op_cursor": [
+    7,
+    15
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "turn x * 2;\n    }\n    return -x;",
+   "end": [
+    11,
+    0
+   ],
+   "id": "]m",
+   "jump": true,
+   "keys": "]m",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "        re"
+    ],
+    "first": 8,
+    "removed": [
+     "        return x * 2;",
+     "    }",
+     "    return -x;"
+    ]
+   },
+   "op_cursor": [
+    8,
+    9
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "int main(void)\n{\n    int ",
+   "end": [
+    13,
+    0
+   ],
+   "id": "[z",
+   "jump": true,
+   "keys": "[z",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "value = helper(3); /* call it */"
+    ],
+    "first": 13,
+    "removed": [
+     "int main(void)",
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    13,
+    0
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n#if DEBUG\n    puts(\"debug build. Really verbose. Yes\");\n#endif\n    return value + helper(value);",
+   "end": [
+    21,
+    0
+   ],
+   "id": "]z",
+   "jump": true,
+   "keys": "]z",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int "
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);",
+     "#if DEBUG",
+     "    puts(\"debug build. Really verbose. Yes\");",
+     "#endif",
+     "    return value + helper(value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    7
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": " A block comment\n * spanning lines. */",
+   "end": [
+    5,
+    0
+   ],
+   "id": "zj",
+   "jump": true,
+   "keys": "zj",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "/*"
+    ],
+    "first": 3,
+    "removed": [
+     "/* A block comment",
+     " * spanning lines. */"
+    ]
+   },
+   "op_cursor": [
+    3,
+    1
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "}\n\nThis is prose. It has sentences! Does it work? Yes it does.\nAnother line, foo.bar(baz) with arr[idx] and 'single' and `tick`.\n<p>Some <b>bold</b> text.</p>\n\nFinal paragraph here.\nfiller line 28 alpha beta\nfiller line 29 alpha beta\nfil",
+   "end": [
+    21,
+    0
+   ],
+   "id": "zk",
+   "jump": true,
+   "keys": "zk",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "ler line 30 alpha beta"
+    ],
+    "first": 21,
+    "removed": [
+     "}",
+     "",
+     "This is prose. It has sentences! Does it work? Yes it does.",
+     "Another line, foo.bar(baz) with arr[idx] and 'single' and `tick`.",
+     "<p>Some <b>bold</b> text.</p>",
+     "",
+     "Final paragraph here.",
+     "filler line 28 alpha beta",
+     "filler line 29 alpha beta",
+     "filler line 30 alpha beta"
+    ]
+   },
+   "op_cursor": [
+    21,
+    0
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 9
+  },
+  {
+   "deleted": "    int value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n#if DEBUG\n    puts(\"debug build. Really verbose. Yes\");\n#endif\n    return value + helper(value);\n",
+   "end": [
+    20,
+    4
+   ],
+   "id": "'",
+   "jump": true,
+   "keys": "'a",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);",
+     "#if DEBUG",
+     "    puts(\"debug build. Really verbose. Yes\");",
+     "#endif",
+     "    return value + helper(value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    0
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n#if DEBUG\n    puts(\"debug build. Really verbose. Yes\");\n#endif\n    return",
+   "end": [
+    20,
+    10
+   ],
+   "id": "`",
+   "jump": true,
+   "keys": "`a",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int  value + helper(value);"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);",
+     "#if DEBUG",
+     "    puts(\"debug build. Really verbose. Yes\");",
+     "#endif",
+     "    return value + helper(value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "    int value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n#if DEBUG\n    puts(\"debug build. Really verbose. Yes\");\n#endif\n    return value + helper(value);\n",
+   "end": [
+    20,
+    4
+   ],
+   "id": "g'",
+   "jump": false,
+   "keys": "g'a",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);",
+     "#if DEBUG",
+     "    puts(\"debug build. Really verbose. Yes\");",
+     "#endif",
+     "    return value + helper(value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    0
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n#if DEBUG\n    puts(\"debug build. Really verbose. Yes\");\n#endif\n    return",
+   "end": [
+    20,
+    10
+   ],
+   "id": "g`",
+   "jump": false,
+   "keys": "g`a",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int  value + helper(value);"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);",
+     "#if DEBUG",
+     "    puts(\"debug build. Really verbose. Yes\");",
+     "#endif",
+     "    return value + helper(value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "        return x * 2;\n    }\n    return -x;\n}\n\nint main(void)\n{\n    int value = helper(3); /* call it */\n",
+   "end": [
+    8,
+    8
+   ],
+   "id": "[']",
+   "jump": true,
+   "keys": "['",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 8,
+    "removed": [
+     "        return x * 2;",
+     "    }",
+     "    return -x;",
+     "}",
+     "",
+     "int main(void)",
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    8,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "    int value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n#if DEBUG\n    puts(\"debug build. Really verbose. Yes\");\n#endif\n    return value + helper(value);\n",
+   "end": [
+    20,
+    4
+   ],
+   "id": "]'",
+   "jump": true,
+   "keys": "]'",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);",
+     "#if DEBUG",
+     "    puts(\"debug build. Really verbose. Yes\");",
+     "#endif",
+     "    return value + helper(value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    0
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "return x * 2;\n    }\n    return -x;\n}\n\nint main(void)\n{\n    int ",
+   "end": [
+    8,
+    8
+   ],
+   "id": "[`",
+   "jump": true,
+   "keys": "[`",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "        value = helper(3); /* call it */"
+    ],
+    "first": 8,
+    "removed": [
+     "        return x * 2;",
+     "    }",
+     "    return -x;",
+     "}",
+     "",
+     "int main(void)",
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    8,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n#if DEBUG\n    puts(\"debug build. Really verbose. Yes\");\n#endif\n    return",
+   "end": [
+    20,
+    10
+   ],
+   "id": "]`",
+   "jump": true,
+   "keys": "]`",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int  value + helper(value);"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);",
+     "#if DEBUG",
+     "    puts(\"debug build. Really verbose. Yes\");",
+     "#endif",
+     "    return value + helper(value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "/* A block comment\n * spanning lines. */\nint helper(int x)\n{\n    if (x > 0) {\n        return x * 2;\n    }\n    return -x;\n}\n\nint main(void)\n{\n    int value = helper(3); /* call it */\n",
+   "end": [
+    3,
+    0
+   ],
+   "id": "''",
+   "keys": "''",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 3,
+    "removed": [
+     "/* A block comment",
+     " * spanning lines. */",
+     "int helper(int x)",
+     "{",
+     "    if (x > 0) {",
+     "        return x * 2;",
+     "    }",
+     "    return -x;",
+     "}",
+     "",
+     "int main(void)",
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    3,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": true,
+   "topline": 3
+  },
+  {
+   "deleted": "/* A block comment\n * spanning lines. */\nint helper(int x)\n{\n    if (x > 0) {\n        return x * 2;\n    }\n    return -x;\n}\n\nint main(void)\n{\n    int ",
+   "end": [
+    3,
+    0
+   ],
+   "id": "``",
+   "keys": "``",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "value = helper(3); /* call it */"
+    ],
+    "first": 3,
+    "removed": [
+     "/* A block comment",
+     " * spanning lines. */",
+     "int helper(int x)",
+     "{",
+     "    if (x > 0) {",
+     "        return x * 2;",
+     "    }",
+     "    return -x;",
+     "}",
+     "",
+     "int main(void)",
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    3,
+    0
+   ],
+   "regtype": "charwise",
+   "scrolled": true,
+   "topline": 3
+  },
+  {
+   "deleted": "int helper(int x)\n{\n    if (x > 0) {\n        return x * 2;\n    }\n    return -x;\n}\n\nint main(void)\n{\n    int value = helper(3); /* call it */\n",
+   "end": [
+    5,
+    0
+   ],
+   "id": "'<",
+   "jump": true,
+   "keys": "'<",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 5,
+    "removed": [
+     "int helper(int x)",
+     "{",
+     "    if (x > 0) {",
+     "        return x * 2;",
+     "    }",
+     "    return -x;",
+     "}",
+     "",
+     "int main(void)",
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    5,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "    if (x > 0) {\n        return x * 2;\n    }\n    return -x;\n}\n\nint main(void)\n{\n    int value = helper(3); /* call it */\n",
+   "end": [
+    7,
+    4
+   ],
+   "id": "'>",
+   "jump": true,
+   "keys": "'>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 7,
+    "removed": [
+     "    if (x > 0) {",
+     "        return x * 2;",
+     "    }",
+     "    return -x;",
+     "}",
+     "",
+     "int main(void)",
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    7,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "helper(int x)\n{\n    if (x > 0) {\n        return x * 2;\n    }\n    return -x;\n}\n\nint main(void)\n{\n    int ",
+   "end": [
+    5,
+    4
+   ],
+   "id": "`<",
+   "jump": true,
+   "keys": "`<",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "int value = helper(3); /* call it */"
+    ],
+    "first": 5,
+    "removed": [
+     "int helper(int x)",
+     "{",
+     "    if (x > 0) {",
+     "        return x * 2;",
+     "    }",
+     "    return -x;",
+     "}",
+     "",
+     "int main(void)",
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    5,
+    4
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "if (x > 0) {\n        return x * 2;\n    }\n    return -x;\n}\n\nint main(void)\n{\n    int ",
+   "end": [
+    7,
+    4
+   ],
+   "id": "`>",
+   "jump": true,
+   "keys": "`>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    value = helper(3); /* call it */"
+    ],
+    "first": 7,
+    "removed": [
+     "    if (x > 0) {",
+     "        return x * 2;",
+     "    }",
+     "    return -x;",
+     "}",
+     "",
+     "int main(void)",
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    7,
+    4
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "int helper(int x)\n{\n    if (x > 0) {\n        return x * 2;\n    }\n    return -x;\n}\n\nint main(void)\n{\n    int value = helper(3); /* call it */\n",
+   "end": [
+    5,
+    0
+   ],
+   "id": "'[",
+   "jump": true,
+   "keys": "'[",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 5,
+    "removed": [
+     "int helper(int x)",
+     "{",
+     "    if (x > 0) {",
+     "        return x * 2;",
+     "    }",
+     "    return -x;",
+     "}",
+     "",
+     "int main(void)",
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    5,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "{\n    if (x > 0) {\n        return x * 2;\n    }\n    return -x;\n}\n\nint main(void)\n{\n    int value = helper(3); /* call it */\n",
+   "end": [
+    6,
+    0
+   ],
+   "id": "']",
+   "jump": true,
+   "keys": "']",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 6,
+    "removed": [
+     "{",
+     "    if (x > 0) {",
+     "        return x * 2;",
+     "    }",
+     "    return -x;",
+     "}",
+     "",
+     "int main(void)",
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    6,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "int helper(int x)\n{\n    if (x > 0) {\n        return x * 2;\n    }\n    return -x;\n}\n\nint main(void)\n{\n    int ",
+   "end": [
+    5,
+    0
+   ],
+   "id": "`[",
+   "jump": true,
+   "keys": "`[",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "value = helper(3); /* call it */"
+    ],
+    "first": 5,
+    "removed": [
+     "int helper(int x)",
+     "{",
+     "    if (x > 0) {",
+     "        return x * 2;",
+     "    }",
+     "    return -x;",
+     "}",
+     "",
+     "int main(void)",
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    5,
+    0
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "{\n    if (x > 0) {\n        return x * 2;\n    }\n    return -x;\n}\n\nint main(void)\n{\n    int ",
+   "end": [
+    6,
+    0
+   ],
+   "id": "`]",
+   "jump": true,
+   "keys": "`]",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "value = helper(3); /* call it */"
+    ],
+    "first": 6,
+    "removed": [
+     "{",
+     "    if (x > 0) {",
+     "        return x * 2;",
+     "    }",
+     "    return -x;",
+     "}",
+     "",
+     "int main(void)",
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    6,
+    0
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "This is prose. It has sentences! Does it work? Yes it does.\n",
+   "end": [
+    23,
+    0
+   ],
+   "id": "'(",
+   "jump": true,
+   "keys": "'(",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 23,
+    "removed": [
+     "This is prose. It has sentences! Does it work? Yes it does."
+    ]
+   },
+   "op_cursor": [
+    23,
+    20
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 2
+  },
+  {
+   "deleted": "This is prose. It has sentences! Does it work? Yes it does.\n",
+   "end": [
+    23,
+    0
+   ],
+   "id": "')",
+   "jump": true,
+   "keys": "')",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 23,
+    "removed": [
+     "This is prose. It has sentences! Does it work? Yes it does."
+    ]
+   },
+   "op_cursor": [
+    23,
+    20
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 2
+  },
+  {
+   "deleted": "It ha",
+   "end": [
+    23,
+    15
+   ],
+   "id": "`(",
+   "jump": true,
+   "keys": "`(",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "This is prose. s sentences! Does it work? Yes it does."
+    ],
+    "first": 23,
+    "removed": [
+     "This is prose. It has sentences! Does it work? Yes it does."
+    ]
+   },
+   "op_cursor": [
+    23,
+    15
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 2
+  },
+  {
+   "deleted": "s sentences! ",
+   "end": [
+    23,
+    33
+   ],
+   "id": "`)",
+   "jump": true,
+   "keys": "`)",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "This is prose. It haDoes it work? Yes it does."
+    ],
+    "first": 23,
+    "removed": [
+     "This is prose. It has sentences! Does it work? Yes it does."
+    ]
+   },
+   "op_cursor": [
+    23,
+    20
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 2
+  },
+  {
+   "deleted": "\nThis is prose. It has sentences! Does it work? Yes it does.\n",
+   "end": [
+    22,
+    0
+   ],
+   "id": "'{",
+   "jump": true,
+   "keys": "'{",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 22,
+    "removed": [
+     "",
+     "This is prose. It has sentences! Does it work? Yes it does."
+    ]
+   },
+   "op_cursor": [
+    22,
+    20
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 2
+  },
+  {
+   "deleted": "This is prose. It has sentences! Does it work? Yes it does.\nAnother line, foo.bar(baz) with arr[idx] and 'single' and `tick`.\n<p>Some <b>bold</b> text.</p>\n\n",
+   "end": [
+    26,
+    0
+   ],
+   "id": "'}",
+   "jump": true,
+   "keys": "'}",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 23,
+    "removed": [
+     "This is prose. It has sentences! Does it work? Yes it does.",
+     "Another line, foo.bar(baz) with arr[idx] and 'single' and `tick`.",
+     "<p>Some <b>bold</b> text.</p>",
+     ""
+    ]
+   },
+   "op_cursor": [
+    23,
+    20
+   ],
+   "regtype": "linewise",
+   "scrolled": true,
+   "topline": 5
+  },
+  {
+   "deleted": "\nThis is prose. It ha",
+   "end": [
+    22,
+    0
+   ],
+   "id": "`{",
+   "jump": true,
+   "keys": "`{",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "s sentences! Does it work? Yes it does."
+    ],
+    "first": 22,
+    "removed": [
+     "",
+     "This is prose. It has sentences! Does it work? Yes it does."
+    ]
+   },
+   "op_cursor": [
+    22,
+    0
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 2
+  },
+  {
+   "deleted": "s sentences! Does it work? Yes it does.\nAnother line, foo.bar(baz) with arr[idx] and 'single' and `tick`.\n<p>Some <b>bold</b> text.</p>",
+   "end": [
+    26,
+    0
+   ],
+   "id": "`}",
+   "jump": true,
+   "keys": "`}",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "This is prose. It ha"
+    ],
+    "first": 23,
+    "removed": [
+     "This is prose. It has sentences! Does it work? Yes it does.",
+     "Another line, foo.bar(baz) with arr[idx] and 'single' and `tick`.",
+     "<p>Some <b>bold</b> text.</p>"
+    ]
+   },
+   "op_cursor": [
+    23,
+    19
+   ],
+   "regtype": "charwise",
+   "scrolled": true,
+   "topline": 5
+  },
+  {
+   "end": [
+    3,
+    8
+   ],
+   "id": "CTRL-O",
+   "jump": true,
+   "keys": "3G40G<C-O>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    3,
+    8
+   ],
+   "id": "<Tab>",
+   "jump": true,
+   "keys": "3G40G<C-O><C-O><Tab>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    3,
+    8
+   ],
+   "id": "CTRL-I",
+   "jump": true,
+   "keys": "3G40G<C-O><C-O><C-I>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    30,
+    1
+   ],
+   "id": "g;",
+   "jump": false,
+   "keys": "g;",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": true,
+   "topline": 9
+  },
+  {
+   "end": [
+    30,
+    1
+   ],
+   "id": "g,",
+   "jump": false,
+   "keys": "g;g;g,",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": true,
+   "topline": 9
+  },
+  {
+   "deleted": "value = ",
+   "end": [
+    15,
+    16
+   ],
+   "id": "/",
+   "jump": true,
+   "keys": "/helper<CR>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "helper(int x)\n{\n    if (x > 0) {\n        return x * 2;\n    }\n    return -x;\n}\n\nint main(void)\n{\n    int ",
+   "end": [
+    5,
+    4
+   ],
+   "id": "?",
+   "jump": true,
+   "keys": "?helper<CR>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "int value = helper(3); /* call it */"
+    ],
+    "first": 5,
+    "removed": [
+     "int helper(int x)",
+     "{",
+     "    if (x > 0) {",
+     "        return x * 2;",
+     "    }",
+     "    return -x;",
+     "}",
+     "",
+     "int main(void)",
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    5,
+    4
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = helper(3); /* call it */\n    ",
+   "end": [
+    16,
+    4
+   ],
+   "id": "/<CR>",
+   "jump": true,
+   "keys": "/<CR>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int printf(\"value=%d\\n\", value);"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "helper(int x)\n{\n    if (x > 0) {\n        return x * 2;\n    }\n    return -x;\n}\n\nint main(void)\n{\n    int ",
+   "end": [
+    5,
+    4
+   ],
+   "id": "?<CR>",
+   "jump": true,
+   "keys": "?<CR>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "int value = helper(3); /* call it */"
+    ],
+    "first": 5,
+    "removed": [
+     "int helper(int x)",
+     "{",
+     "    if (x > 0) {",
+     "        return x * 2;",
+     "    }",
+     "    return -x;",
+     "}",
+     "",
+     "int main(void)",
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    5,
+    4
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = ",
+   "end": [
+    15,
+    16
+   ],
+   "id": "n",
+   "jump": true,
+   "keys": "n",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "helper(int x)\n{\n    if (x > 0) {\n        return x * 2;\n    }\n    return -x;\n}\n\nint main(void)\n{\n    int ",
+   "end": [
+    5,
+    4
+   ],
+   "id": "N",
+   "jump": true,
+   "keys": "N",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "int value = helper(3); /* call it */"
+    ],
+    "first": 5,
+    "removed": [
+     "int helper(int x)",
+     "{",
+     "    if (x > 0) {",
+     "        return x * 2;",
+     "    }",
+     "    return -x;",
+     "}",
+     "",
+     "int main(void)",
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    5,
+    4
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = helper(3); /* call it */\n    printf(\"",
+   "end": [
+    16,
+    12
+   ],
+   "id": "star",
+   "jump": true,
+   "keys": "*",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int value=%d\\n\", value);"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n#if DEBUG\n    puts(\"debug build. Really verbose. Yes\");\n#endif\n    return value + helper(",
+   "end": [
+    20,
+    26
+   ],
+   "id": "#",
+   "jump": true,
+   "keys": "#",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int value);"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);",
+     "#if DEBUG",
+     "    puts(\"debug build. Really verbose. Yes\");",
+     "#endif",
+     "    return value + helper(value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = helper(3); /* call it */\n    printf(\"",
+   "end": [
+    16,
+    12
+   ],
+   "id": "gstar",
+   "jump": true,
+   "keys": "g*",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int value=%d\\n\", value);"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n#if DEBUG\n    puts(\"debug build. Really verbose. Yes\");\n#endif\n    return value + helper(",
+   "end": [
+    20,
+    26
+   ],
+   "id": "g#",
+   "jump": true,
+   "keys": "g#",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int value);"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);",
+     "#if DEBUG",
+     "    puts(\"debug build. Really verbose. Yes\");",
+     "#endif",
+     "    return value + helper(value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n#if DEBUG\n    puts(\"debug build. Really verbose. Yes\");\n#endif\n    return ",
+   "end": [
+    15,
+    8
+   ],
+   "id": "gd",
+   "jump": true,
+   "keys": "gd",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int value + helper(value);"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);",
+     "#if DEBUG",
+     "    puts(\"debug build. Really verbose. Yes\");",
+     "#endif",
+     "    return value + helper(value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n#if DEBUG\n    puts(\"debug build. Really verbose. Yes\");\n#endif\n    return ",
+   "end": [
+    15,
+    8
+   ],
+   "id": "gD",
+   "jump": true,
+   "keys": "gD",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int value + helper(value);"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);",
+     "#if DEBUG",
+     "    puts(\"debug build. Really verbose. Yes\");",
+     "#endif",
+     "    return value + helper(value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "helper",
+   "end": [
+    15,
+    21
+   ],
+   "id": "gn",
+   "jump": false,
+   "keys": "gn",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "    int value = (3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    16
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    15,
+    16
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "helper",
+   "end": [
+    5,
+    4
+   ],
+   "id": "gN",
+   "jump": false,
+   "keys": "gN",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "int (int x)"
+    ],
+    "first": 5,
+    "removed": [
+     "int helper(int x)"
+    ]
+   },
+   "op_cursor": [
+    5,
+    4
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    5,
+    9
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n#if DEBUG\n    puts(\"debug build. Really verbose. Yes\");\n#endif\n    ",
+   "end": [
+    20,
+    4
+   ],
+   "id": ":",
+   "jump": false,
+   "keys": ":call cursor(20,5)<CR>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int return value + helper(value);"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);",
+     "#if DEBUG",
+     "    puts(\"debug build. Really verbose. Yes\");",
+     "#endif",
+     "    return value + helper(value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "    return value + helper(value);\n}\n\nThis is prose. It has sentences! Does it work? Yes it does.\nAnother line, foo.bar(baz) with arr[idx] and 'single' and `tick`.\n<p>Some <b>bold</b> text.</p>\n\nFinal paragraph here.\nfiller line 28 alpha beta\nfiller line 29 alpha beta\nfiller line 30 alpha beta\n",
+   "end": [
+    20,
+    4
+   ],
+   "id": "H",
+   "jump": true,
+   "keys": "H",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 20,
+    "removed": [
+     "    return value + helper(value);",
+     "}",
+     "",
+     "This is prose. It has sentences! Does it work? Yes it does.",
+     "Another line, foo.bar(baz) with arr[idx] and 'single' and `tick`.",
+     "<p>Some <b>bold</b> text.</p>",
+     "",
+     "Final paragraph here.",
+     "filler line 28 alpha beta",
+     "filler line 29 alpha beta",
+     "filler line 30 alpha beta"
+    ]
+   },
+   "op_cursor": [
+    20,
+    4
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 20
+  },
+  {
+   "deleted": "<p>Some <b>bold</b> text.</p>\n\nFinal paragraph here.\nfiller line 28 alpha beta\nfiller line 29 alpha beta\nfiller line 30 alpha beta\nfiller line 31 alpha beta\nfiller line 32 alpha beta\nfiller line 33 alpha beta\nfiller line 34 alpha beta\nfiller line 35 alpha beta\nfiller line 36 alpha beta\nfiller line 37 alpha beta\nfiller line 38 alpha beta\nfiller line 39 alpha beta\nfiller line 40 alpha beta\nfiller line 41 alpha beta\n",
+   "end": [
+    41,
+    4
+   ],
+   "id": "L",
+   "jump": true,
+   "keys": "L",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 25,
+    "removed": [
+     "<p>Some <b>bold</b> text.</p>",
+     "",
+     "Final paragraph here.",
+     "filler line 28 alpha beta",
+     "filler line 29 alpha beta",
+     "filler line 30 alpha beta",
+     "filler line 31 alpha beta",
+     "filler line 32 alpha beta",
+     "filler line 33 alpha beta",
+     "filler line 34 alpha beta",
+     "filler line 35 alpha beta",
+     "filler line 36 alpha beta",
+     "filler line 37 alpha beta",
+     "filler line 38 alpha beta",
+     "filler line 39 alpha beta",
+     "filler line 40 alpha beta",
+     "filler line 41 alpha beta"
+    ]
+   },
+   "op_cursor": [
+    25,
+    4
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 20
+  },
+  {
+   "deleted": "<p>Some <b>bold</b> text.</p>\n\nFinal paragraph here.\nfiller line 28 alpha beta\nfiller line 29 alpha beta\nfiller line 30 alpha beta\n",
+   "end": [
+    30,
+    4
+   ],
+   "id": "M",
+   "jump": true,
+   "keys": "M",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 25,
+    "removed": [
+     "<p>Some <b>bold</b> text.</p>",
+     "",
+     "Final paragraph here.",
+     "filler line 28 alpha beta",
+     "filler line 29 alpha beta",
+     "filler line 30 alpha beta"
+    ]
+   },
+   "op_cursor": [
+    25,
+    4
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 20
+  },
+  {
+   "end": [
+    21,
+    0
+   ],
+   "id": "CTRL-F",
+   "jump": false,
+   "keys": "<C-F>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    5,
+    4
+   ],
+   "scrolled": true,
+   "topline": 21
+  },
+  {
+   "end": [
+    30,
+    4
+   ],
+   "id": "CTRL-B",
+   "jump": false,
+   "keys": "<C-B>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    40,
+    4
+   ],
+   "scrolled": true,
+   "topline": 9
+  },
+  {
+   "end": [
+    16,
+    4
+   ],
+   "id": "CTRL-D",
+   "jump": false,
+   "keys": "<C-D>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    5,
+    4
+   ],
+   "scrolled": true,
+   "topline": 12
+  },
+  {
+   "end": [
+    29,
+    4
+   ],
+   "id": "CTRL-U",
+   "jump": false,
+   "keys": "<C-U>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    40,
+    4
+   ],
+   "scrolled": true,
+   "topline": 18
+  },
+  {
+   "end": [
+    5,
+    4
+   ],
+   "id": "CTRL-E",
+   "jump": false,
+   "keys": "<C-E>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    5,
+    4
+   ],
+   "scrolled": true,
+   "topline": 2
+  },
+  {
+   "end": [
+    40,
+    4
+   ],
+   "id": "CTRL-Y",
+   "jump": false,
+   "keys": "<C-Y>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    40,
+    4
+   ],
+   "scrolled": true,
+   "topline": 28
+  },
+  {
+   "end": [
+    21,
+    0
+   ],
+   "id": "<S-Down>",
+   "jump": false,
+   "keys": "<S-Down>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    5,
+    4
+   ],
+   "scrolled": true,
+   "topline": 21
+  },
+  {
+   "end": [
+    30,
+    4
+   ],
+   "id": "<S-Up>",
+   "jump": false,
+   "keys": "<S-Up>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    40,
+    4
+   ],
+   "scrolled": true,
+   "topline": 9
+  },
+  {
+   "end": [
+    21,
+    0
+   ],
+   "id": "<S-NL>",
+   "jump": false,
+   "keys": "<S-NL>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    5,
+    4
+   ],
+   "scrolled": true,
+   "topline": 21
+  },
+  {
+   "end": [
+    21,
+    0
+   ],
+   "id": "<S-CR>",
+   "jump": false,
+   "keys": "<S-CR>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    5,
+    4
+   ],
+   "scrolled": true,
+   "topline": 21
+  },
+  {
+   "end": [
+    15,
+    8
+   ],
+   "id": "[c",
+   "jump": false,
+   "keys": "[c",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    15,
+    8
+   ],
+   "id": "]c",
+   "jump": false,
+   "keys": "]c",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    30,
+    0
+   ],
+   "id": "z<CR>",
+   "jump": false,
+   "keys": "z<CR>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": true,
+   "topline": 30
+  },
+  {
+   "end": [
+    30,
+    6
+   ],
+   "id": "zt",
+   "jump": false,
+   "keys": "zt",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": true,
+   "topline": 30
+  },
+  {
+   "end": [
+    30,
+    0
+   ],
+   "id": "z.",
+   "jump": false,
+   "keys": "z.",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 20
+  },
+  {
+   "end": [
+    30,
+    6
+   ],
+   "id": "zz",
+   "jump": false,
+   "keys": "zz",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 20
+  },
+  {
+   "end": [
+    30,
+    0
+   ],
+   "id": "z-",
+   "jump": false,
+   "keys": "z-",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": true,
+   "topline": 9
+  },
+  {
+   "end": [
+    30,
+    6
+   ],
+   "id": "zb",
+   "jump": false,
+   "keys": "zb",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": true,
+   "topline": 9
+  },
+  {
+   "end": [
+    42,
+    0
+   ],
+   "id": "z+",
+   "jump": false,
+   "keys": "z+",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": true,
+   "topline": 42
+  },
+  {
+   "end": [
+    19,
+    0
+   ],
+   "id": "z^",
+   "jump": false,
+   "keys": "z^",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": true,
+   "topline": 1
+  },
+  {
+   "end": [
+    30,
+    6
+   ],
+   "id": "CTRL-E-count",
+   "jump": false,
+   "keys": "3<C-E>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": true,
+   "topline": 23
+  },
+  {
+   "end": [
+    30,
+    6
+   ],
+   "id": "CTRL-Y-count",
+   "jump": false,
+   "keys": "3<C-Y>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": true,
+   "topline": 17
+  },
+  {
+   "end": [
+    15,
+    20
+   ],
+   "id": "zh",
+   "jump": false,
+   "keys": "zh",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    15,
+    20
+   ],
+   "id": "zl",
+   "jump": false,
+   "keys": "zl",
+   "leftcol": [
+    0,
+    1
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    15,
+    20
+   ],
+   "id": "zs",
+   "jump": false,
+   "keys": "zs",
+   "leftcol": [
+    0,
+    20
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    15,
+    20
+   ],
+   "id": "ze",
+   "jump": false,
+   "keys": "ze",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value ",
+   "end": [
+    15,
+    13
+   ],
+   "id": "aw",
+   "jump": false,
+   "keys": "vaw",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "    int = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    15,
+    8
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "value",
+   "end": [
+    15,
+    12
+   ],
+   "id": "iw",
+   "jump": false,
+   "keys": "viw",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "    int  = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    15,
+    8
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "value ",
+   "end": [
+    15,
+    13
+   ],
+   "id": "aW",
+   "jump": false,
+   "keys": "vaW",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "    int = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    15,
+    8
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "value",
+   "end": [
+    15,
+    12
+   ],
+   "id": "iW",
+   "jump": false,
+   "keys": "viW",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "    int  = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    15,
+    8
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": " ",
+   "end": [
+    15,
+    13
+   ],
+   "id": "iw-on-space",
+   "jump": false,
+   "keys": "viw",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "    int value= helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    13
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    15,
+    13
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": " =",
+   "end": [
+    15,
+    14
+   ],
+   "id": "aw-on-space",
+   "jump": false,
+   "keys": "vaw",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "    int value helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    13
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    15,
+    13
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": " value",
+   "end": [
+    16,
+    29
+   ],
+   "id": "aw-last-word",
+   "jump": false,
+   "keys": "vaw",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "    printf(\"value=%d\\n\",);"
+    ],
+    "first": 16,
+    "removed": [
+     "    printf(\"value=%d\\n\", value);"
+    ]
+   },
+   "op_cursor": [
+    16,
+    24
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    16,
+    24
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "It has sentences! ",
+   "end": [
+    23,
+    32
+   ],
+   "id": "as",
+   "jump": true,
+   "keys": "vas",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "This is prose. Does it work? Yes it does."
+    ],
+    "first": 23,
+    "removed": [
+     "This is prose. It has sentences! Does it work? Yes it does."
+    ]
+   },
+   "op_cursor": [
+    23,
+    15
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 2,
+   "visual": [
+    23,
+    15
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "It has sentences!",
+   "end": [
+    23,
+    31
+   ],
+   "id": "is",
+   "jump": true,
+   "keys": "vis",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "This is prose.  Does it work? Yes it does."
+    ],
+    "first": 23,
+    "removed": [
+     "This is prose. It has sentences! Does it work? Yes it does."
+    ]
+   },
+   "op_cursor": [
+    23,
+    15
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 2,
+   "visual": [
+    23,
+    15
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "This is prose. It has sentences! Does it work? Yes it does.\nAnother line, foo.bar(baz) with arr[idx] and 'single' and `tick`.\n<p>Some <b>bold</b> text.</p>\n\n",
+   "end": [
+    26,
+    0
+   ],
+   "id": "ap",
+   "jump": false,
+   "keys": "vap",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "V",
+   "op_change": {
+    "added": [],
+    "first": 23,
+    "removed": [
+     "This is prose. It has sentences! Does it work? Yes it does.",
+     "Another line, foo.bar(baz) with arr[idx] and 'single' and `tick`.",
+     "<p>Some <b>bold</b> text.</p>",
+     ""
+    ]
+   },
+   "op_cursor": [
+    23,
+    20
+   ],
+   "regtype": "linewise",
+   "scrolled": true,
+   "topline": 5,
+   "visual": [
+    23,
+    20
+   ],
+   "visual_mode": "linewise"
+  },
+  {
+   "deleted": "This is prose. It has sentences! Does it work? Yes it does.\nAnother line, foo.bar(baz) with arr[idx] and 'single' and `tick`.\n<p>Some <b>bold</b> text.</p>\n",
+   "end": [
+    25,
+    0
+   ],
+   "id": "ip",
+   "jump": false,
+   "keys": "vip",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "V",
+   "op_change": {
+    "added": [],
+    "first": 23,
+    "removed": [
+     "This is prose. It has sentences! Does it work? Yes it does.",
+     "Another line, foo.bar(baz) with arr[idx] and 'single' and `tick`.",
+     "<p>Some <b>bold</b> text.</p>"
+    ]
+   },
+   "op_cursor": [
+    23,
+    0
+   ],
+   "regtype": "linewise",
+   "scrolled": true,
+   "topline": 4,
+   "visual": [
+    23,
+    20
+   ],
+   "visual_mode": "linewise"
+  },
+  {
+   "deleted": "\n",
+   "end": [
+    22,
+    0
+   ],
+   "id": "ip-on-blank",
+   "jump": false,
+   "keys": "vip",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "V",
+   "op_change": {
+    "added": [],
+    "first": 22,
+    "removed": [
+     ""
+    ]
+   },
+   "op_cursor": [
+    22,
+    0
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    22,
+    0
+   ],
+   "visual_mode": "linewise"
+  },
+  {
+   "deleted": "\nThis is prose. It has sentences! Does it work? Yes it does.\nAnother line, foo.bar(baz) with arr[idx] and 'single' and `tick`.\n<p>Some <b>bold</b> text.</p>\n",
+   "end": [
+    25,
+    0
+   ],
+   "id": "ap-on-blank",
+   "jump": false,
+   "keys": "vap",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "V",
+   "op_change": {
+    "added": [],
+    "first": 23,
+    "removed": [
+     "This is prose. It has sentences! Does it work? Yes it does.",
+     "Another line, foo.bar(baz) with arr[idx] and 'single' and `tick`.",
+     "<p>Some <b>bold</b> text.</p>",
+     ""
+    ]
+   },
+   "op_cursor": [
+    22,
+    0
+   ],
+   "regtype": "linewise",
+   "scrolled": true,
+   "topline": 4,
+   "visual": [
+    22,
+    0
+   ],
+   "visual_mode": "linewise"
+  },
+  {
+   "deleted": "(3)",
+   "end": [
+    15,
+    24
+   ],
+   "id": "a(",
+   "jump": true,
+   "keys": "va(",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "    int value = helper; /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    22
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    15,
+    22
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "3",
+   "end": [
+    15,
+    23
+   ],
+   "id": "i(",
+   "jump": false,
+   "keys": "vi(",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "    int value = helper(); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    23
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    15,
+    23
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "(3)",
+   "end": [
+    15,
+    24
+   ],
+   "id": "ab",
+   "jump": true,
+   "keys": "vab",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "    int value = helper; /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    22
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    15,
+    22
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "3",
+   "end": [
+    15,
+    23
+   ],
+   "id": "ib",
+   "jump": false,
+   "keys": "vib",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "    int value = helper(); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    23
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    15,
+    23
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "(3)",
+   "end": [
+    15,
+    24
+   ],
+   "id": "a)",
+   "jump": true,
+   "keys": "va)",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "    int value = helper; /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    22
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    15,
+    22
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "3",
+   "end": [
+    15,
+    23
+   ],
+   "id": "i)",
+   "jump": false,
+   "keys": "vi)",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "    int value = helper(); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    23
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    15,
+    23
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "{\n        return x * 2;\n    }",
+   "end": [
+    9,
+    4
+   ],
+   "id": "a{",
+   "jump": true,
+   "keys": "va{",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "    if (x > 0) "
+    ],
+    "first": 7,
+    "removed": [
+     "    if (x > 0) {",
+     "        return x * 2;",
+     "    }"
+    ]
+   },
+   "op_cursor": [
+    7,
+    14
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    7,
+    15
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "        return x * 2;\n",
+   "end": [
+    8,
+    21
+   ],
+   "id": "i{",
+   "jump": true,
+   "keys": "vi{",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [],
+    "first": 8,
+    "removed": [
+     "        return x * 2;"
+    ]
+   },
+   "op_cursor": [
+    8,
+    4
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    8,
+    0
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "{\n        return x * 2;\n    }",
+   "end": [
+    9,
+    4
+   ],
+   "id": "aB",
+   "jump": true,
+   "keys": "vaB",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "    if (x > 0) "
+    ],
+    "first": 7,
+    "removed": [
+     "    if (x > 0) {",
+     "        return x * 2;",
+     "    }"
+    ]
+   },
+   "op_cursor": [
+    7,
+    14
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    7,
+    15
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "        return x * 2;\n",
+   "end": [
+    8,
+    21
+   ],
+   "id": "iB",
+   "jump": true,
+   "keys": "viB",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [],
+    "first": 8,
+    "removed": [
+     "        return x * 2;"
+    ]
+   },
+   "op_cursor": [
+    8,
+    4
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    8,
+    0
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "{\n        return x * 2;\n    }",
+   "end": [
+    9,
+    4
+   ],
+   "id": "a}",
+   "jump": true,
+   "keys": "va}",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "    if (x > 0) "
+    ],
+    "first": 7,
+    "removed": [
+     "    if (x > 0) {",
+     "        return x * 2;",
+     "    }"
+    ]
+   },
+   "op_cursor": [
+    7,
+    14
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    7,
+    15
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "        return x * 2;\n",
+   "end": [
+    8,
+    21
+   ],
+   "id": "i}",
+   "jump": true,
+   "keys": "vi}",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [],
+    "first": 8,
+    "removed": [
+     "        return x * 2;"
+    ]
+   },
+   "op_cursor": [
+    8,
+    4
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    8,
+    0
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "    if (x > 0) {\n        return x * 2;\n    }\n    return -x;\n",
+   "end": [
+    10,
+    14
+   ],
+   "id": "i{-multiline",
+   "jump": true,
+   "keys": "vi{",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [],
+    "first": 7,
+    "removed": [
+     "    if (x > 0) {",
+     "        return x * 2;",
+     "    }",
+     "    return -x;"
+    ]
+   },
+   "op_cursor": [
+    7,
+    0
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    7,
+    0
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "[idx]",
+   "end": [
+    24,
+    39
+   ],
+   "id": "a[",
+   "jump": true,
+   "keys": "va[",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "Another line, foo.bar(baz) with arr and 'single' and `tick`."
+    ],
+    "first": 24,
+    "removed": [
+     "Another line, foo.bar(baz) with arr[idx] and 'single' and `tick`."
+    ]
+   },
+   "op_cursor": [
+    24,
+    35
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 3,
+   "visual": [
+    24,
+    35
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "idx",
+   "end": [
+    24,
+    38
+   ],
+   "id": "i[",
+   "jump": true,
+   "keys": "vi[",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "Another line, foo.bar(baz) with arr[] and 'single' and `tick`."
+    ],
+    "first": 24,
+    "removed": [
+     "Another line, foo.bar(baz) with arr[idx] and 'single' and `tick`."
+    ]
+   },
+   "op_cursor": [
+    24,
+    36
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 3,
+   "visual": [
+    24,
+    36
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "[idx]",
+   "end": [
+    24,
+    39
+   ],
+   "id": "a]",
+   "jump": true,
+   "keys": "va]",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "Another line, foo.bar(baz) with arr and 'single' and `tick`."
+    ],
+    "first": 24,
+    "removed": [
+     "Another line, foo.bar(baz) with arr[idx] and 'single' and `tick`."
+    ]
+   },
+   "op_cursor": [
+    24,
+    35
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 3,
+   "visual": [
+    24,
+    35
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "idx",
+   "end": [
+    24,
+    38
+   ],
+   "id": "i]",
+   "jump": true,
+   "keys": "vi]",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "Another line, foo.bar(baz) with arr[] and 'single' and `tick`."
+    ],
+    "first": 24,
+    "removed": [
+     "Another line, foo.bar(baz) with arr[idx] and 'single' and `tick`."
+    ]
+   },
+   "op_cursor": [
+    24,
+    36
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 3,
+   "visual": [
+    24,
+    36
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "<stdio.h>",
+   "end": [
+    1,
+    17
+   ],
+   "id": "a<",
+   "jump": true,
+   "keys": "va<",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "#include "
+    ],
+    "first": 1,
+    "removed": [
+     "#include <stdio.h>"
+    ]
+   },
+   "op_cursor": [
+    1,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    1,
+    9
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "stdio.h",
+   "end": [
+    1,
+    16
+   ],
+   "id": "i<",
+   "jump": true,
+   "keys": "vi<",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "#include <>"
+    ],
+    "first": 1,
+    "removed": [
+     "#include <stdio.h>"
+    ]
+   },
+   "op_cursor": [
+    1,
+    10
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    1,
+    10
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "<stdio.h>",
+   "end": [
+    1,
+    17
+   ],
+   "id": "a>",
+   "jump": true,
+   "keys": "va>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "#include "
+    ],
+    "first": 1,
+    "removed": [
+     "#include <stdio.h>"
+    ]
+   },
+   "op_cursor": [
+    1,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    1,
+    9
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "stdio.h",
+   "end": [
+    1,
+    16
+   ],
+   "id": "i>",
+   "jump": true,
+   "keys": "vi>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "#include <>"
+    ],
+    "first": 1,
+    "removed": [
+     "#include <stdio.h>"
+    ]
+   },
+   "op_cursor": [
+    1,
+    10
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    1,
+    10
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "<b>bold</b>",
+   "end": [
+    25,
+    18
+   ],
+   "id": "at",
+   "jump": true,
+   "keys": "vat",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "<p>Some  text.</p>"
+    ],
+    "first": 25,
+    "removed": [
+     "<p>Some <b>bold</b> text.</p>"
+    ]
+   },
+   "op_cursor": [
+    25,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 4,
+   "visual": [
+    25,
+    8
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "bold",
+   "end": [
+    25,
+    14
+   ],
+   "id": "it",
+   "jump": true,
+   "keys": "vit",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "<p>Some <b></b> text.</p>"
+    ],
+    "first": 25,
+    "removed": [
+     "<p>Some <b>bold</b> text.</p>"
+    ]
+   },
+   "op_cursor": [
+    25,
+    11
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 4,
+   "visual": [
+    25,
+    11
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "<p>Some <b>bold</b> text.</p>",
+   "end": [
+    25,
+    28
+   ],
+   "id": "at-outer",
+   "jump": true,
+   "keys": "vat",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     ""
+    ],
+    "first": 25,
+    "removed": [
+     "<p>Some <b>bold</b> text.</p>"
+    ]
+   },
+   "op_cursor": [
+    25,
+    0
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 4,
+   "visual": [
+    25,
+    0
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "Some <b>bold</b> text.",
+   "end": [
+    25,
+    24
+   ],
+   "id": "it-outer",
+   "jump": true,
+   "keys": "vit",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "<p></p>"
+    ],
+    "first": 25,
+    "removed": [
+     "<p>Some <b>bold</b> text.</p>"
+    ]
+   },
+   "op_cursor": [
+    25,
+    3
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 4,
+   "visual": [
+    25,
+    3
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "\"value=%d\\n\"",
+   "end": [
+    16,
+    22
+   ],
+   "id": "a\"",
+   "jump": false,
+   "keys": "va\"",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "    printf(, value);"
+    ],
+    "first": 16,
+    "removed": [
+     "    printf(\"value=%d\\n\", value);"
+    ]
+   },
+   "op_cursor": [
+    16,
+    11
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    16,
+    11
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "value=%d\\n",
+   "end": [
+    16,
+    21
+   ],
+   "id": "i\"",
+   "jump": false,
+   "keys": "vi\"",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "    printf(\"\", value);"
+    ],
+    "first": 16,
+    "removed": [
+     "    printf(\"value=%d\\n\", value);"
+    ]
+   },
+   "op_cursor": [
+    16,
+    12
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    16,
+    12
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "\"value=%d\\n\"",
+   "end": [
+    16,
+    22
+   ],
+   "id": "a\"-before-quote",
+   "jump": false,
+   "keys": "va\"",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "    printf(, value);"
+    ],
+    "first": 16,
+    "removed": [
+     "    printf(\"value=%d\\n\", value);"
+    ]
+   },
+   "op_cursor": [
+    16,
+    11
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    16,
+    11
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "'single' ",
+   "end": [
+    24,
+    53
+   ],
+   "id": "a'",
+   "jump": false,
+   "keys": "va'",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "Another line, foo.bar(baz) with arr[idx] and and `tick`."
+    ],
+    "first": 24,
+    "removed": [
+     "Another line, foo.bar(baz) with arr[idx] and 'single' and `tick`."
+    ]
+   },
+   "op_cursor": [
+    24,
+    45
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 3,
+   "visual": [
+    24,
+    45
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "single",
+   "end": [
+    24,
+    51
+   ],
+   "id": "i'",
+   "jump": false,
+   "keys": "vi'",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "Another line, foo.bar(baz) with arr[idx] and '' and `tick`."
+    ],
+    "first": 24,
+    "removed": [
+     "Another line, foo.bar(baz) with arr[idx] and 'single' and `tick`."
+    ]
+   },
+   "op_cursor": [
+    24,
+    46
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 3,
+   "visual": [
+    24,
+    46
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": " `tick`",
+   "end": [
+    24,
+    63
+   ],
+   "id": "a`",
+   "jump": false,
+   "keys": "va`",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "Another line, foo.bar(baz) with arr[idx] and 'single' and."
+    ],
+    "first": 24,
+    "removed": [
+     "Another line, foo.bar(baz) with arr[idx] and 'single' and `tick`."
+    ]
+   },
+   "op_cursor": [
+    24,
+    57
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 3,
+   "visual": [
+    24,
+    57
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "tick",
+   "end": [
+    24,
+    62
+   ],
+   "id": "i`",
+   "jump": false,
+   "keys": "vi`",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "Another line, foo.bar(baz) with arr[idx] and 'single' and ``."
+    ],
+    "first": 24,
+    "removed": [
+     "Another line, foo.bar(baz) with arr[idx] and 'single' and `tick`."
+    ]
+   },
+   "op_cursor": [
+    24,
+    59
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 3,
+   "visual": [
+    24,
+    59
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "value = ",
+   "end": [
+    15,
+    15
+   ],
+   "id": "2aw",
+   "jump": false,
+   "keys": "v2aw",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "    int helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    15,
+    8
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "end": [
+    15,
+    23
+   ],
+   "id": "2i(",
+   "jump": false,
+   "keys": "v2i(",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    15,
+    23
+   ],
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    15,
+    23
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "*/",
+   "end": [
+    16,
+    4
+   ],
+   "id": "dw-at-line-end",
+   "jump": false,
+   "keys": "w",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int value = helper(3); /* call it "
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    37
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "alue",
+   "end": [
+    15,
+    14
+   ],
+   "id": "cw-is-ce",
+   "jump": false,
+   "keys": "w",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int v = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": " ",
+   "end": [
+    15,
+    14
+   ],
+   "id": "cw-on-space",
+   "jump": false,
+   "keys": "w",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int value= helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    12
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "    int value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n",
+   "end": [
+    16,
+    8
+   ],
+   "id": "dj-linewise",
+   "jump": false,
+   "keys": "j",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "value = helper(3); /* call it */\n    prin",
+   "end": [
+    16,
+    8
+   ],
+   "id": "dvj-charwise",
+   "jump": false,
+   "keys": "vj",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "    int tf(\"value=%d\\n\", value);"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    15,
+    8
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "    int value = helper(3); /* call it */\n",
+   "end": [
+    15,
+    14
+   ],
+   "id": "dVw-linewise",
+   "jump": false,
+   "keys": "Vw",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "V",
+   "op_change": {
+    "added": [],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    15,
+    8
+   ],
+   "visual_mode": "linewise"
+  },
+  {
+   "deleted": "valu",
+   "end": [
+    15,
+    12
+   ],
+   "id": "dve-exclusive",
+   "jump": false,
+   "keys": "ve",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "    int e = helper(3); /* call it */"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    15,
+    8
+   ],
+   "visual_mode": "charwise"
+  },
+  {
+   "deleted": "s sentences! Does it work? Yes it does.\nAnother line, foo.bar(baz) with arr[idx] and 'single' and `tick`.\n<p>Some <b>bold</b> text.</p>",
+   "end": [
+    26,
+    0
+   ],
+   "id": "d}-inclusive-rule",
+   "jump": true,
+   "keys": "}",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "This is prose. It ha"
+    ],
+    "first": 23,
+    "removed": [
+     "This is prose. It has sentences! Does it work? Yes it does.",
+     "Another line, foo.bar(baz) with arr[idx] and 'single' and `tick`.",
+     "<p>Some <b>bold</b> text.</p>"
+    ]
+   },
+   "op_cursor": [
+    23,
+    19
+   ],
+   "regtype": "charwise",
+   "scrolled": true,
+   "topline": 5
+  },
+  {
+   "deleted": "        return x * 2;\n    }\n    return -x;\n}\n",
+   "end": [
+    14,
+    0
+   ],
+   "id": "d]]-linewise-rule",
+   "jump": true,
+   "keys": "]]",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 8,
+    "removed": [
+     "        return x * 2;",
+     "    }",
+     "    return -x;",
+     "}"
+    ]
+   },
+   "op_cursor": [
+    8,
+    0
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "*/",
+   "end": [
+    16,
+    4
+   ],
+   "id": "yw-at-line-end",
+   "jump": false,
+   "keys": "w",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    15,
+    38
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "it */",
+   "end": [
+    16,
+    4
+   ],
+   "id": "dw-last-word-count",
+   "jump": false,
+   "keys": "2w",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int value = helper(3); /* call "
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    34
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    15,
+    0
+   ],
+   "id": "h-at-col0",
+   "jump": false,
+   "keys": "h",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    15,
+    0
+   ],
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "\n",
+   "end": [
+    14,
+    0
+   ],
+   "id": "<BS>-at-col0",
+   "jump": false,
+   "keys": "<BS>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "{    int value = helper(3); /* call it */"
+    ],
+    "first": 14,
+    "removed": [
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    14,
+    1
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "/",
+   "end": [
+    15,
+    39
+   ],
+   "id": "l-at-eol",
+   "jump": false,
+   "keys": "l",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int value = helper(3); /* call it *"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    38
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "/",
+   "end": [
+    16,
+    0
+   ],
+   "id": "<Space>-at-eol",
+   "jump": false,
+   "keys": "<Space>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int value = helper(3); /* call it *"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    38
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    16,
+    31
+   ],
+   "id": "$-then-j",
+   "jump": false,
+   "keys": "$j",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    16,
+    31
+   ],
+   "id": "$-then-jj",
+   "jump": false,
+   "keys": "$jj",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "}",
+   "end": [
+    22,
+    0
+   ],
+   "id": "w-over-blank",
+   "jump": false,
+   "keys": "w",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     ""
+    ],
+    "first": 21,
+    "removed": [
+     "}"
+    ]
+   },
+   "op_cursor": [
+    21,
+    0
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "\n",
+   "end": [
+    22,
+    0
+   ],
+   "id": "b-over-blank",
+   "jump": false,
+   "keys": "b",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 22,
+    "removed": [
+     ""
+    ]
+   },
+   "op_cursor": [
+    22,
+    0
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 2
+  },
+  {
+   "deleted": "}\n\nThis",
+   "end": [
+    23,
+    3
+   ],
+   "id": "e-over-blank",
+   "jump": false,
+   "keys": "e",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     " is prose. It has sentences! Does it work? Yes it does."
+    ],
+    "first": 21,
+    "removed": [
+     "}",
+     "",
+     "This is prose. It has sentences! Does it work? Yes it does."
+    ]
+   },
+   "op_cursor": [
+    21,
+    0
+   ],
+   "regtype": "charwise",
+   "scrolled": true,
+   "topline": 2
+  },
+  {
+   "deleted": "eta",
+   "end": [
+    50,
+    24
+   ],
+   "id": "w-at-eof",
+   "jump": false,
+   "keys": "w",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "filler line 50 alpha b"
+    ],
+    "first": 50,
+    "removed": [
+     "filler line 50 alpha beta"
+    ]
+   },
+   "op_cursor": [
+    50,
+    21
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 29
+  },
+  {
+   "deleted": "a",
+   "end": [
+    50,
+    24
+   ],
+   "id": "e-on-last-char",
+   "jump": false,
+   "keys": "e",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "filler line 50 alpha bet"
+    ],
+    "first": 50,
+    "removed": [
+     "filler line 50 alpha beta"
+    ]
+   },
+   "op_cursor": [
+    50,
+    23
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 29
+  },
+  {
+   "end": [
+    50,
+    3
+   ],
+   "id": "j-last-line",
+   "jump": false,
+   "keys": "j",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    50,
+    3
+   ],
+   "scrolled": false,
+   "topline": 29
+  },
+  {
+   "end": [
+    1,
+    3
+   ],
+   "id": "k-first-line",
+   "jump": false,
+   "keys": "k",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    1,
+    3
+   ],
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "    int value = helper(3); /* call it */\n    printf(\"value=%d\\n\", value);\n#if DEBUG\n    puts(\"debug build. Really verbose. Yes\");\n#endif\n    return value + helper(value);\n}\n\nThis is prose. It has sentences! Does it work? Yes it does.\nAnother line, foo.bar(baz) with arr[idx] and 'single' and `tick`.\n<p>Some <b>bold</b> text.</p>\n\nFinal paragraph here.\nfiller line 28 alpha beta\nfiller line 29 alpha beta\nfiller line 30 alpha beta\nfiller line 31 alpha beta\nfiller line 32 alpha beta\nfiller line 33 alpha beta\nfiller line 34 alpha beta\nfiller line 35 alpha beta\nfiller line 36 alpha beta\nfiller line 37 alpha beta\nfiller line 38 alpha beta\nfiller line 39 alpha beta\nfiller line 40 alpha beta\nfiller line 41 alpha beta\nfiller line 42 alpha beta\nfiller line 43 alpha beta\nfiller line 44 alpha beta\nfiller line 45 alpha beta\nfiller line 46 alpha beta\nfiller line 47 alpha beta\nfiller line 48 alpha beta\nfiller line 49 alpha beta\nfiller line 50 alpha beta\n",
+   "end": [
+    50,
+    0
+   ],
+   "id": "G-then-sol",
+   "jump": true,
+   "keys": "G",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */",
+     "    printf(\"value=%d\\n\", value);",
+     "#if DEBUG",
+     "    puts(\"debug build. Really verbose. Yes\");",
+     "#endif",
+     "    return value + helper(value);",
+     "}",
+     "",
+     "This is prose. It has sentences! Does it work? Yes it does.",
+     "Another line, foo.bar(baz) with arr[idx] and 'single' and `tick`.",
+     "<p>Some <b>bold</b> text.</p>",
+     "",
+     "Final paragraph here.",
+     "filler line 28 alpha beta",
+     "filler line 29 alpha beta",
+     "filler line 30 alpha beta",
+     "filler line 31 alpha beta",
+     "filler line 32 alpha beta",
+     "filler line 33 alpha beta",
+     "filler line 34 alpha beta",
+     "filler line 35 alpha beta",
+     "filler line 36 alpha beta",
+     "filler line 37 alpha beta",
+     "filler line 38 alpha beta",
+     "filler line 39 alpha beta",
+     "filler line 40 alpha beta",
+     "filler line 41 alpha beta",
+     "filler line 42 alpha beta",
+     "filler line 43 alpha beta",
+     "filler line 44 alpha beta",
+     "filler line 45 alpha beta",
+     "filler line 46 alpha beta",
+     "filler line 47 alpha beta",
+     "filler line 48 alpha beta",
+     "filler line 49 alpha beta",
+     "filler line 50 alpha beta"
+    ]
+   },
+   "op_cursor": [
+    14,
+    0
+   ],
+   "regtype": "linewise",
+   "scrolled": true,
+   "topline": 29
+  },
+  {
+   "deleted": "#include <stdio.h>\n\n/* A block comment\n * spanning lines. */\nint helper(int x)\n{\n    if (x > 0) {\n        return x * 2;\n    }\n    return -x;\n}\n\nint main(void)\n{\n    int value = helper(3); /* call it */\n",
+   "end": [
+    1,
+    0
+   ],
+   "id": "gg-then-sol",
+   "jump": true,
+   "keys": "gg",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 1,
+    "removed": [
+     "#include <stdio.h>",
+     "",
+     "/* A block comment",
+     " * spanning lines. */",
+     "int helper(int x)",
+     "{",
+     "    if (x > 0) {",
+     "        return x * 2;",
+     "    }",
+     "    return -x;",
+     "}",
+     "",
+     "int main(void)",
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    1,
+    4
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    10,
+    4
+   ],
+   "id": "CTRL-D-count",
+   "jump": false,
+   "keys": "5<C-D>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": true,
+   "topline": 6
+  },
+  {
+   "end": [
+    15,
+    4
+   ],
+   "id": "CTRL-D-then",
+   "jump": false,
+   "keys": "5<C-D><C-D>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": true,
+   "topline": 11
+  },
+  {
+   "end": [
+    15,
+    11
+   ],
+   "id": "t-twice",
+   "jump": false,
+   "keys": "tete",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    15,
+    16
+   ],
+   "id": "t-then-;",
+   "jump": false,
+   "keys": "te;",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    15,
+    18
+   ],
+   "id": "T-then-,",
+   "jump": false,
+   "keys": "te,",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    22,
+    0
+   ],
+   "id": "3H",
+   "jump": true,
+   "keys": "3H",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 20
+  },
+  {
+   "end": [
+    39,
+    4
+   ],
+   "id": "3L",
+   "jump": true,
+   "keys": "3L",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 20
+  },
+  {
+   "end": [
+    25,
+    4
+   ],
+   "id": "H-scrolloff",
+   "jump": true,
+   "keys": "H",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 20
+  },
+  {
+   "end": [
+    36,
+    4
+   ],
+   "id": "L-scrolloff",
+   "jump": true,
+   "keys": "L",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 20
+  },
+  {
+   "end": [
+    15,
+    39
+   ],
+   "id": "%-on-comment",
+   "jump": true,
+   "keys": "%",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    19,
+    0
+   ],
+   "id": "%-on-#if",
+   "jump": true,
+   "keys": "%",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    18,
+    30
+   ],
+   "id": "j-over-short",
+   "jump": false,
+   "keys": "jjj",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    1,
+    1
+   ],
+   "id": "bar-tab",
+   "jump": false,
+   "keys": "9|",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    20,
+    31
+   ],
+   "id": "3w-over-lines",
+   "jump": false,
+   "keys": "3w",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    21,
+    0
+   ],
+   "id": "<S-Plus>",
+   "jump": false,
+   "keys": "<S-+>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    5,
+    4
+   ],
+   "scrolled": true,
+   "topline": 21
+  },
+  {
+   "end": [
+    30,
+    4
+   ],
+   "id": "<S-Minus>",
+   "jump": false,
+   "keys": "<S-->",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    40,
+    4
+   ],
+   "scrolled": true,
+   "topline": 9
+  },
+  {
+   "end": [
+    21,
+    0
+   ],
+   "id": "<PageDown>",
+   "jump": false,
+   "keys": "<PageDown>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    5,
+    4
+   ],
+   "scrolled": true,
+   "topline": 21
+  },
+  {
+   "end": [
+    30,
+    4
+   ],
+   "id": "<PageUp>",
+   "jump": false,
+   "keys": "<PageUp>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    40,
+    4
+   ],
+   "scrolled": true,
+   "topline": 9
+  },
+  {
+   "deleted": "\n",
+   "end": [
+    14,
+    0
+   ],
+   "id": "CTRL-H-at-col0",
+   "jump": false,
+   "keys": "<C-H>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "{    int value = helper(3); /* call it */"
+    ],
+    "first": 14,
+    "removed": [
+     "{",
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    14,
+    1
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    15,
+    0
+   ],
+   "id": "<Left>-at-col0",
+   "jump": false,
+   "keys": "<Left>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    15,
+    0
+   ],
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "/",
+   "end": [
+    15,
+    39
+   ],
+   "id": "<Right>-at-eol",
+   "jump": false,
+   "keys": "<Right>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [
+     "    int value = helper(3); /* call it *"
+    ],
+    "first": 15,
+    "removed": [
+     "    int value = helper(3); /* call it */"
+    ]
+   },
+   "op_cursor": [
+    15,
+    38
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    15,
+    20
+   ],
+   "id": "zH",
+   "jump": false,
+   "keys": "zH",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    15,
+    39
+   ],
+   "id": "zL",
+   "jump": false,
+   "keys": "zL",
+   "leftcol": [
+    0,
+    39
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    15,
+    20
+   ],
+   "id": "z<Left>",
+   "jump": false,
+   "keys": "z<Left>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    15,
+    20
+   ],
+   "id": "z<Right>",
+   "jump": false,
+   "keys": "z<Right>",
+   "leftcol": [
+    0,
+    1
+   ],
+   "mode_after": "n",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    8,
+    0
+   ],
+   "id": "op-CTRL-O",
+   "keys": "<C-O>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "scrolled": false,
+   "topline": 5
+  },
+  {
+   "end": [
+    8,
+    0
+   ],
+   "id": "op-<Tab>",
+   "keys": "<Tab>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "end": [
+    30,
+    1
+   ],
+   "id": "op-g;",
+   "jump": false,
+   "keys": "g;",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "scrolled": true,
+   "topline": 9
+  },
+  {
+   "end": [
+    15,
+    8
+   ],
+   "id": "op-g,",
+   "jump": false,
+   "keys": "g,",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op": "rejected",
+   "op_change": {
+    "added": [],
+    "first": 51,
+    "removed": []
+   },
+   "op_cursor": [
+    15,
+    8
+   ],
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "        return x * 2;\n    }\n",
+   "end": [
+    9,
+    4
+   ],
+   "id": "d-special",
+   "jump": true,
+   "keys": "/^    }/e<CR>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "n",
+   "op_change": {
+    "added": [],
+    "first": 8,
+    "removed": [
+     "        return x * 2;",
+     "    }"
+    ]
+   },
+   "op_cursor": [
+    8,
+    8
+   ],
+   "regtype": "linewise",
+   "scrolled": false,
+   "topline": 1
+  },
+  {
+   "deleted": "return x * 2;\n    ",
+   "end": [
+    9,
+    4
+   ],
+   "id": "d-special-forced-charwise",
+   "jump": true,
+   "keys": "v/^    }/e<CR>",
+   "leftcol": [
+    0,
+    0
+   ],
+   "mode_after": "v",
+   "op_change": {
+    "added": [
+     "        }"
+    ],
+    "first": 8,
+    "removed": [
+     "        return x * 2;",
+     "    }"
+    ]
+   },
+   "op_cursor": [
+    8,
+    8
+   ],
+   "regtype": "charwise",
+   "scrolled": false,
+   "topline": 1,
+   "visual": [
+    8,
+    8
+   ],
+   "visual_mode": "charwise"
+  }
+ ],
+ "scrolloff": 0,
+ "text_area": [
+  80,
+  22
+ ]
+}

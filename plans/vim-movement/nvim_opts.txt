@@ -1,0 +1,14 @@
+startofline=0
+scrolloff=0
+sidescroll=1
+whichwrap='b,s'
+selection='inclusive'
+virtualedit=''
+iskeyword='@,48-57,_,192-255'
+matchpairs='(:),{:},[:]'
+cpoptions='aABceFs_'
+nrformats='bin,hex'
+wrap=1
+tildeop=0
+joinspaces=0
+jumpoptions='clean'

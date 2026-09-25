@@ -1,0 +1,5 @@
+nvim.json
+vim.json
+classified.json
+fragments.json
+__pycache__/
