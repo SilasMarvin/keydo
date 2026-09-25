@@ -4,6 +4,7 @@ use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
+use keydo_core::buffer::BufferId;
 use keydo_core::context::ExecutionContext;
 use keydo_core::event::KeydoEvent;
 use keydo_core::plugin::PluginResult;
@@ -29,6 +30,7 @@ impl KeydoEvent for HoverResolved {
 
 pub(crate) struct ResolvedHover {
     pub window_id: WindowId,
+    pub buffer_id: BufferId,
     /// Where the cursor was when this was asked.
     pub asked_at: usize,
     pub contents: String,
@@ -117,6 +119,7 @@ register_action!(Hover, crate::LspPlugin::hover);
 pub(crate) mod panel {
     use std::any::Any;
 
+    use keydo_core::buffer::BufferId;
     use keydo_core::context::ExecutionContext;
     use keydo_core::plugin::deps::ratatui::buffer::Buffer;
     use keydo_core::plugin::deps::ratatui::layout::Rect;
@@ -139,8 +142,8 @@ pub(crate) mod panel {
     #[derive(Default)]
     pub(crate) struct HoverPanel {
         contents: Option<String>,
-        /// Where the cursor was when this answer was asked for.
-        asked_at: Option<usize>,
+        /// The buffer and cursor offset this answer was asked for at.
+        asked_at: Option<(BufferId, usize)>,
     }
 
     impl HoverPanel {
@@ -148,7 +151,7 @@ pub(crate) mod panel {
             Self::default()
         }
 
-        pub(crate) fn show(&mut self, contents: String, asked_at: usize) {
+        pub(crate) fn show(&mut self, contents: String, asked_at: (BufferId, usize)) {
             self.contents = Some(contents);
             self.asked_at = Some(asked_at);
         }
@@ -158,8 +161,8 @@ pub(crate) mod panel {
             self.asked_at = None;
         }
 
-        /// Where the cursor is now, if this window is showing a document.
-        fn cursor(ctx: &mut dyn ExecutionContext) -> Option<usize> {
+        /// The buffer and cursor offset now, if this window is showing a document.
+        fn cursor(ctx: &mut dyn ExecutionContext) -> Option<(BufferId, usize)> {
             let (buffer_id, selection) = {
                 let window = ctx.current_window()?;
                 let buffer_id = window.active_buffer_id()?;
@@ -168,7 +171,7 @@ pub(crate) mod panel {
             };
             let buffer = ctx.buffers().get(buffer_id)?;
             let guard = buffer.read();
-            Some(selection.primary().cursor(guard.rope.slice(..)))
+            Some((buffer_id, selection.primary().cursor(guard.rope.slice(..))))
         }
 
         fn height(&self, full: Rect) -> u16 {
@@ -230,7 +233,10 @@ pub(crate) mod panel {
         }
     }
 
-    fn still_describes(asked_at: Option<usize>, cursor: Option<usize>) -> bool {
+    fn still_describes(
+        asked_at: Option<(BufferId, usize)>,
+        cursor: Option<(BufferId, usize)>,
+    ) -> bool {
         asked_at.is_some() && asked_at == cursor
     }
 
@@ -251,7 +257,7 @@ pub(crate) mod panel {
         #[test]
         fn a_panel_with_text_sits_above_the_status_line_on_the_left() {
             let mut panel = HoverPanel::new();
-            panel.show("fn compute(n: i32) -> i32".into(), 0);
+            panel.show("fn compute(n: i32) -> i32".into(), (1, 0));
 
             let area = panel.floating_area(full());
 
@@ -261,17 +267,24 @@ pub(crate) mod panel {
         }
 
         #[test]
-        fn an_answer_still_describes_only_the_offset_it_was_asked_at() {
-            assert!(still_describes(Some(42), Some(42)));
-            assert!(!still_describes(Some(42), Some(43)), "the cursor moved");
-            assert!(!still_describes(Some(42), None), "this window stopped showing a document");
+        fn an_answer_still_describes_only_the_buffer_and_offset_it_was_asked_at() {
+            assert!(still_describes(Some((1, 42)), Some((1, 42))));
+            assert!(!still_describes(Some((1, 42)), Some((1, 43))), "the cursor moved");
+            assert!(
+                !still_describes(Some((1, 42)), Some((2, 42))),
+                "the window shows another buffer"
+            );
+            assert!(
+                !still_describes(Some((1, 42)), None),
+                "this window stopped showing a document"
+            );
             assert!(!still_describes(None, None), "nothing was asked");
         }
 
         #[test]
         fn a_dismissed_panel_keeps_nothing_to_come_back_to() {
             let mut panel = HoverPanel::new();
-            panel.show("something".into(), 7);
+            panel.show("something".into(), (1, 7));
 
             panel.dismiss();
 
@@ -282,7 +295,8 @@ pub(crate) mod panel {
         #[test]
         fn a_panel_never_grows_past_the_screen() {
             let mut panel = HoverPanel::new();
-            panel.show((0..200).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n"), 0);
+            panel
+                .show((0..200).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n"), (1, 0));
 
             let cramped = Rect { x: 0, y: 0, width: 40, height: 8 };
             let area = panel.floating_area(cramped);
@@ -321,6 +335,7 @@ impl LspPlugin {
                 if let Some(contents) = contents_of(&result) {
                     dispatch.dispatch_event::<HoverResolved>(ResolvedHover {
                         window_id,
+                        buffer_id,
                         asked_at: at.offset,
                         contents,
                     });
@@ -339,7 +354,8 @@ impl LspPlugin {
             return Ok(());
         };
         let Some(mut window) = ctx.window(resolved.window_id) else { return Ok(()) };
-        let (contents, asked_at) = (resolved.contents.clone(), resolved.asked_at);
+        let contents = resolved.contents.clone();
+        let asked_at = (resolved.buffer_id, resolved.asked_at);
         window.with_render(handle, move |panel| panel.show(contents, asked_at));
         Ok(())
     }

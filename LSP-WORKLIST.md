@@ -19,7 +19,7 @@ what needs it; items here name those by TODO number.
   dropped and the rest applied: renamed in nine places out of ten, silently. Partial application
   is worse than none, and `WorkspaceEdit::from_wire` already has an `Unusable::Unreadable` path.
   Both should refuse the whole set and report it the way a server error is reported.
-- [ ] 3. Hover is matched to its request by char offset alone (`ResolvedHover` carries the window
+- [x] 3. Hover is matched to its request by char offset alone (`ResolvedHover` carries the window
   and `asked_at`, no buffer), so an answer can land in a different buffer scrolled to the same
   offset. Carry the buffer id.
 - [ ] 4. The signature panel reads the editor's mode when the answer lands (`asked_in` in
