@@ -1,0 +1,13 @@
+[env]
+# helix-term's build script otherwise fetches and compiles every tree-sitter grammar. The recorder
+# only edits plain text.
+HELIX_DISABLE_AUTO_GRAMMAR_BUILD = "1"
+
+[net]
+# Fetch helix with the git CLI, so the user's own git config (credentials, URL rewrites) applies.
+git-fetch-with-cli = true
+
+# Helix's `integration` feature keys its globals by `tokio::runtime::Handle::id`, which needs
+# `tokio_unstable`. Set the way helix's own `.cargo/config.toml` sets it.
+[target."cfg(all())"]
+rustflags = ["--cfg", "tokio_unstable"]

@@ -1,0 +1,19 @@
+[
+ {"id": "w", "keys": "w", "start": [23, 0]},
+ {"id": "3w", "keys": "3w", "start": [23, 0]},
+ {"id": "b", "keys": "b", "start": [23, 10]},
+ {"id": "e", "keys": "e", "start": [23, 0]},
+ {"id": "W", "keys": "W", "start": [24, 0]},
+ {"id": "f.", "keys": "f.", "start": [23, 0]},
+ {"id": "t,", "keys": "t,", "start": [24, 0]},
+ {"id": "gl", "keys": "gl", "start": [23, 0]},
+ {"id": "x", "keys": "x", "start": [23, 0]},
+ {"id": "2x", "keys": "2x", "start": [23, 0]},
+ {"id": "miw", "keys": "miw", "start": [23, 2]},
+ {"id": "mi(", "keys": "mi(", "start": [24, 22]},
+ {"id": "ma\"", "keys": "ma\"", "start": [16, 12]},
+ {"id": "mm", "keys": "mm", "start": [7, 15]},
+ {"id": "vw", "keys": "vw", "start": [23, 0]},
+ {"id": "wd", "keys": "wd", "start": [23, 0]},
+ {"id": "C", "keys": "C", "start": [28, 7]}
+]

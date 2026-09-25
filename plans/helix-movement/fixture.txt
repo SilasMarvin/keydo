@@ -1,0 +1,50 @@
+#include <stdio.h>
+
+/* A block comment
+ * spanning lines. */
+int helper(int x)
+{
+    if (x > 0) {
+        return x * 2;
+    }
+    return -x;
+}
+
+int main(void)
+{
+    int value = helper(3); /* call it */
+    printf("value=%d\n", value);
+#if DEBUG
+    puts("debug build. Really verbose. Yes");
+#endif
+    return value + helper(value);
+}
+
+This is prose. It has sentences! Does it work? Yes it does.
+Another line, foo.bar(baz) with arr[idx] and 'single' and `tick`.
+<p>Some <b>bold</b> text.</p>
+
+Final paragraph here.
+filler line 28 alpha beta
+filler line 29 alpha beta
+filler line 30 alpha beta
+filler line 31 alpha beta
+filler line 32 alpha beta
+filler line 33 alpha beta
+filler line 34 alpha beta
+filler line 35 alpha beta
+filler line 36 alpha beta
+filler line 37 alpha beta
+filler line 38 alpha beta
+filler line 39 alpha beta
+filler line 40 alpha beta
+filler line 41 alpha beta
+filler line 42 alpha beta
+filler line 43 alpha beta
+filler line 44 alpha beta
+filler line 45 alpha beta
+filler line 46 alpha beta
+filler line 47 alpha beta
+filler line 48 alpha beta
+filler line 49 alpha beta
+filler line 50 alpha beta

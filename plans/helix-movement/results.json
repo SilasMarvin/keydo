@@ -1,0 +1,415 @@
+{
+  "helix": "25.07.1",
+  "text_area": [
+    120,
+    148
+  ],
+  "scrolloff": 5,
+  "results": [
+    {
+      "id": "w",
+      "selections": [
+        {
+          "anchor": [
+            23,
+            0
+          ],
+          "head": [
+            23,
+            5
+          ]
+        }
+      ],
+      "primary": 0,
+      "mode": "normal",
+      "topline": 1,
+      "change": {
+        "first": 51,
+        "removed": [],
+        "added": []
+      }
+    },
+    {
+      "id": "3w",
+      "selections": [
+        {
+          "anchor": [
+            23,
+            8
+          ],
+          "head": [
+            23,
+            13
+          ]
+        }
+      ],
+      "primary": 0,
+      "mode": "normal",
+      "topline": 1,
+      "change": {
+        "first": 51,
+        "removed": [],
+        "added": []
+      }
+    },
+    {
+      "id": "b",
+      "selections": [
+        {
+          "anchor": [
+            23,
+            11
+          ],
+          "head": [
+            23,
+            8
+          ]
+        }
+      ],
+      "primary": 0,
+      "mode": "normal",
+      "topline": 1,
+      "change": {
+        "first": 51,
+        "removed": [],
+        "added": []
+      }
+    },
+    {
+      "id": "e",
+      "selections": [
+        {
+          "anchor": [
+            23,
+            0
+          ],
+          "head": [
+            23,
+            4
+          ]
+        }
+      ],
+      "primary": 0,
+      "mode": "normal",
+      "topline": 1,
+      "change": {
+        "first": 51,
+        "removed": [],
+        "added": []
+      }
+    },
+    {
+      "id": "W",
+      "selections": [
+        {
+          "anchor": [
+            24,
+            0
+          ],
+          "head": [
+            24,
+            8
+          ]
+        }
+      ],
+      "primary": 0,
+      "mode": "normal",
+      "topline": 1,
+      "change": {
+        "first": 51,
+        "removed": [],
+        "added": []
+      }
+    },
+    {
+      "id": "f.",
+      "selections": [
+        {
+          "anchor": [
+            23,
+            0
+          ],
+          "head": [
+            23,
+            14
+          ]
+        }
+      ],
+      "primary": 0,
+      "mode": "normal",
+      "topline": 1,
+      "change": {
+        "first": 51,
+        "removed": [],
+        "added": []
+      }
+    },
+    {
+      "id": "t,",
+      "selections": [
+        {
+          "anchor": [
+            24,
+            0
+          ],
+          "head": [
+            24,
+            12
+          ]
+        }
+      ],
+      "primary": 0,
+      "mode": "normal",
+      "topline": 1,
+      "change": {
+        "first": 51,
+        "removed": [],
+        "added": []
+      }
+    },
+    {
+      "id": "gl",
+      "selections": [
+        {
+          "anchor": [
+            23,
+            58
+          ],
+          "head": [
+            23,
+            59
+          ]
+        }
+      ],
+      "primary": 0,
+      "mode": "normal",
+      "topline": 1,
+      "change": {
+        "first": 51,
+        "removed": [],
+        "added": []
+      }
+    },
+    {
+      "id": "x",
+      "selections": [
+        {
+          "anchor": [
+            23,
+            0
+          ],
+          "head": [
+            24,
+            0
+          ]
+        }
+      ],
+      "primary": 0,
+      "mode": "normal",
+      "topline": 1,
+      "change": {
+        "first": 51,
+        "removed": [],
+        "added": []
+      }
+    },
+    {
+      "id": "2x",
+      "selections": [
+        {
+          "anchor": [
+            23,
+            0
+          ],
+          "head": [
+            25,
+            0
+          ]
+        }
+      ],
+      "primary": 0,
+      "mode": "normal",
+      "topline": 1,
+      "change": {
+        "first": 51,
+        "removed": [],
+        "added": []
+      }
+    },
+    {
+      "id": "miw",
+      "selections": [
+        {
+          "anchor": [
+            23,
+            0
+          ],
+          "head": [
+            23,
+            4
+          ]
+        }
+      ],
+      "primary": 0,
+      "mode": "normal",
+      "topline": 1,
+      "change": {
+        "first": 51,
+        "removed": [],
+        "added": []
+      }
+    },
+    {
+      "id": "mi(",
+      "selections": [
+        {
+          "anchor": [
+            24,
+            22
+          ],
+          "head": [
+            24,
+            25
+          ]
+        }
+      ],
+      "primary": 0,
+      "mode": "normal",
+      "topline": 1,
+      "change": {
+        "first": 51,
+        "removed": [],
+        "added": []
+      }
+    },
+    {
+      "id": "ma\"",
+      "selections": [
+        {
+          "anchor": [
+            16,
+            11
+          ],
+          "head": [
+            16,
+            23
+          ]
+        }
+      ],
+      "primary": 0,
+      "mode": "normal",
+      "topline": 1,
+      "change": {
+        "first": 51,
+        "removed": [],
+        "added": []
+      }
+    },
+    {
+      "id": "mm",
+      "selections": [
+        {
+          "anchor": [
+            9,
+            4
+          ],
+          "head": [
+            9,
+            5
+          ]
+        }
+      ],
+      "primary": 0,
+      "mode": "normal",
+      "topline": 1,
+      "change": {
+        "first": 51,
+        "removed": [],
+        "added": []
+      }
+    },
+    {
+      "id": "vw",
+      "selections": [
+        {
+          "anchor": [
+            23,
+            0
+          ],
+          "head": [
+            23,
+            5
+          ]
+        }
+      ],
+      "primary": 0,
+      "mode": "select",
+      "topline": 1,
+      "change": {
+        "first": 51,
+        "removed": [],
+        "added": []
+      }
+    },
+    {
+      "id": "wd",
+      "selections": [
+        {
+          "anchor": [
+            23,
+            0
+          ],
+          "head": [
+            23,
+            1
+          ]
+        }
+      ],
+      "primary": 0,
+      "mode": "normal",
+      "topline": 1,
+      "change": {
+        "first": 23,
+        "removed": [
+          "This is prose. It has sentences! Does it work? Yes it does."
+        ],
+        "added": [
+          "is prose. It has sentences! Does it work? Yes it does."
+        ]
+      }
+    },
+    {
+      "id": "C",
+      "selections": [
+        {
+          "anchor": [
+            28,
+            7
+          ],
+          "head": [
+            28,
+            8
+          ]
+        },
+        {
+          "anchor": [
+            29,
+            7
+          ],
+          "head": [
+            29,
+            8
+          ]
+        }
+      ],
+      "primary": 1,
+      "mode": "normal",
+      "topline": 1,
+      "change": {
+        "first": 51,
+        "removed": [],
+        "added": []
+      }
+    }
+  ]
+}

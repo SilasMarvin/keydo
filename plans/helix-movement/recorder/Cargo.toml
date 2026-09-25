@@ -1,0 +1,22 @@
+[package]
+name = "helix_recorder"
+edition = "2021"
+version = "0.0.1"
+license = "MPL-2.0"
+publish = false
+
+# Its own workspace: helix's dependency tree stays out of keydo's.
+[workspace]
+
+[dependencies]
+helix-core = { git = "https://github.com/helix-editor/helix", tag = "25.07.1" }
+helix-loader = { git = "https://github.com/helix-editor/helix", tag = "25.07.1" }
+helix-term = { git = "https://github.com/helix-editor/helix", tag = "25.07.1", default-features = false, features = ["integration"] }
+helix-view = { git = "https://github.com/helix-editor/helix", tag = "25.07.1" }
+
+anyhow = "1"
+crossterm = "0.28"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio-stream = "0.1"
