@@ -7,12 +7,14 @@ use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::config::EditorConfig;
 use keydo_core::context::ExecutionContext;
+use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
 use keydo_core::indent::IndentStyle;
+use keydo_core::notification::Notification;
+use keydo_core::notification::UserNotification;
 use keydo_core::plugin::PluginResult;
 use keydo_core::register_action;
 use keydo_core::window::WindowId;
-use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
 
@@ -22,6 +24,8 @@ use crate::apply::ApplyEditsArgs;
 use crate::apply::Origin;
 use crate::wire::capabilities::Feature;
 use crate::wire::position::TextEdit;
+use crate::wire::workspace::Unusable;
+use crate::wire::workspace::text_edits;
 
 /// A server answered a formatting request.
 pub(crate) struct FormattingResolved;
@@ -36,9 +40,32 @@ pub(crate) struct ResolvedFormatting {
     pub(crate) edits: Vec<TextEdit>,
 }
 
-/// The edits out of a `textDocument/formatting` answer.
-pub(crate) fn edits_of(result: &Value) -> Vec<TextEdit> {
-    Vec::deserialize(result).unwrap_or_default()
+/// The edits out of a `textDocument/formatting` answer; `null` is none to make.
+pub(crate) fn edits_of(result: &Value) -> Result<Vec<TextEdit>, Unusable> {
+    match result {
+        Value::Null => Ok(Vec::new()),
+        Value::Array(items) => text_edits(items),
+        _ => Err(Unusable::Unreadable("a formatting answer keydo could not read")),
+    }
+}
+
+/// Sends a formatting answer on to the window that asked, or tells the user why it cannot be.
+fn deliver(dispatch: &DispatchBus, window_id: WindowId, origin: Origin, result: &Value) {
+    match edits_of(result) {
+        Ok(edits) if edits.is_empty() => {}
+        Ok(edits) => {
+            dispatch.dispatch_event::<FormattingResolved>(ResolvedFormatting {
+                window_id,
+                origin,
+                edits,
+            });
+        }
+        Err(unusable) => {
+            dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
+                "Formatting failed: {unusable}"
+            )));
+        }
+    }
 }
 
 /// The `FormattingOptions` to ask with, out of the editor's own indent settings.
@@ -103,16 +130,7 @@ impl LspPlugin {
             Feature::Formatting.method(),
             params,
             Box::new(move |answer| match answer {
-                Ok(result) => {
-                    let edits = edits_of(&result);
-                    if !edits.is_empty() {
-                        dispatch.dispatch_event::<FormattingResolved>(ResolvedFormatting {
-                            window_id,
-                            origin,
-                            edits,
-                        });
-                    }
-                }
+                Ok(result) => deliver(&dispatch, window_id, origin, &result),
                 Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
             }),
         );
@@ -139,6 +157,11 @@ impl LspPlugin {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::Mutex;
+
+    use keydo_core::dispatch::DispatchMessage;
+    use keydo_core::dispatch::DispatchSink;
     use serde_json::json;
 
     use super::*;
@@ -154,10 +177,76 @@ mod tests {
         }
     }
 
+    /// What a formatting answer became: the edits sent on, and anything shown to the user.
+    #[derive(Default)]
+    struct Delivered {
+        edits: Mutex<Vec<Vec<TextEdit>>>,
+        shown: Mutex<Vec<String>>,
+    }
+
+    impl DispatchSink for Delivered {
+        fn dispatch(&self, message: DispatchMessage) {
+            let DispatchMessage::Event(event) = message else { return };
+            if let Some(resolved) = event.payload.downcast_ref::<ResolvedFormatting>() {
+                self.edits.lock().expect("not poisoned").push(resolved.edits.clone());
+            } else if let Some(notification) = event.payload.downcast_ref::<Notification>() {
+                self.shown.lock().expect("not poisoned").push(notification.message.clone());
+            }
+        }
+    }
+
+    fn delivered(result: &Value) -> Arc<Delivered> {
+        let sink = Arc::new(Delivered::default());
+        let dispatch = DispatchBus::new(Arc::clone(&sink) as Arc<dyn DispatchSink>);
+        deliver(&dispatch, 1, Origin { buffer_id: 1, epoch: 0 }, result);
+        sink
+    }
+
+    fn wire_edit(line: usize, text: &str) -> Value {
+        json!({
+            "range": {
+                "start": { "line": line, "character": 0 },
+                "end": { "line": line, "character": 1 },
+            },
+            "newText": text,
+        })
+    }
+
     #[test]
     fn a_server_that_declines_parses_to_no_edits() {
-        assert!(edits_of(&Value::Null).is_empty());
-        assert!(edits_of(&json!([])).is_empty());
+        assert_eq!(edits_of(&Value::Null), Ok(Vec::new()));
+        assert_eq!(edits_of(&json!([])), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn a_server_that_declines_is_neither_applied_nor_reported() {
+        for result in [Value::Null, json!([])] {
+            let sink = delivered(&result);
+
+            assert!(sink.edits.lock().expect("not poisoned").is_empty(), "{result}");
+            assert!(sink.shown.lock().expect("not poisoned").is_empty(), "{result}");
+        }
+    }
+
+    #[test]
+    fn one_unreadable_edit_applies_none_and_says_why() {
+        let result = json!([wire_edit(0, "a"), { "range": 7, "newText": "b" }, wire_edit(2, "c")]);
+
+        let sink = delivered(&result);
+
+        assert!(sink.edits.lock().expect("not poisoned").is_empty());
+        assert_eq!(
+            *sink.shown.lock().expect("not poisoned"),
+            ["Formatting failed: the server sent an edit keydo could not read"]
+        );
+    }
+
+    #[test]
+    fn a_readable_answer_is_sent_on_unreported() {
+        let sink = delivered(&json!([wire_edit(0, "a")]));
+
+        assert_eq!(*sink.edits.lock().expect("not poisoned"), [vec![edit(0, 0, 1, "a")]]);
+        assert!(sink.shown.lock().expect("not poisoned").is_empty());
     }
 
     #[test]
@@ -170,7 +259,7 @@ mod tests {
             "newText": " ",
         }]);
 
-        assert_eq!(edits_of(&result), vec![edit(0, 2, 4, " ")]);
+        assert_eq!(edits_of(&result), Ok(vec![edit(0, 2, 4, " ")]));
     }
 
     #[test]

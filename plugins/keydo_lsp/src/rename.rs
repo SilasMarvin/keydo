@@ -10,6 +10,7 @@ use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::BufferId;
 use keydo_core::chars;
 use keydo_core::context::ExecutionContext;
+use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
 use keydo_core::input::TextInputConfig;
 use keydo_core::input::TextInputMapper;
@@ -35,6 +36,7 @@ use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::input_line::InputLine;
+use serde_json::Value;
 use serde_json::json;
 
 use crate::LspPlugin;
@@ -322,28 +324,29 @@ impl LspPlugin {
             Feature::Rename.method(),
             params,
             Box::new(move |answer| match answer {
-                Ok(result) => match workspace::WorkspaceEdit::from_wire(&result) {
-                    Ok(edit) if edit.is_empty() => {
-                        dispatch.dispatch_event::<UserNotification>(Notification::error(
-                            "Nothing to rename here",
-                        ));
-                    }
-                    Ok(edit) => {
-                        dispatch.dispatch_event::<RenameResolved>(ResolvedEdit {
-                            edit,
-                            origin: Some(origin),
-                        });
-                    }
-                    Err(refused) => {
-                        dispatch.dispatch_event::<UserNotification>(Notification::error(
-                            refused.to_string(),
-                        ));
-                    }
-                },
+                Ok(result) => deliver(&dispatch, origin, &result),
                 Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
             }),
         );
         Ok(())
+    }
+}
+
+/// Sends a rename's edit on to be applied, or tells the user why it cannot be.
+fn deliver(dispatch: &DispatchBus, origin: Origin, result: &Value) {
+    match workspace::WorkspaceEdit::from_wire(result) {
+        Ok(edit) if edit.is_empty() => {
+            dispatch
+                .dispatch_event::<UserNotification>(Notification::error("Nothing to rename here"));
+        }
+        Ok(edit) => {
+            dispatch.dispatch_event::<RenameResolved>(ResolvedEdit { edit, origin: Some(origin) });
+        }
+        Err(refused) => {
+            dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
+                "Rename failed: {refused}"
+            )));
+        }
     }
 }
 
@@ -476,6 +479,33 @@ mod tests {
             Position { line: 3, character: 5 },
             current.to_string(),
         )
+    }
+
+    #[test]
+    fn a_rename_with_one_unreadable_edit_applies_none_and_says_why() {
+        let bus = Bus::new();
+        let good = json!({
+            "range": {
+                "start": { "line": 0, "character": 0 },
+                "end": { "line": 0, "character": 1 },
+            },
+            "newText": "calculate",
+        });
+        let result = json!({
+            "changes": { "file:///w/a.rs": [good.clone(), { "range": 7, "newText": "x" }, good] }
+        });
+
+        deliver(&bus.dispatch, Origin { buffer_id: 1, epoch: 0 }, &result);
+
+        let messages = bus.recorder.messages.lock().expect("an unpoisoned recorder");
+        let [DispatchMessage::Event(event)] = messages.as_slice() else {
+            panic!("expected one message, got {messages:?}");
+        };
+        let notification = event.payload.downcast_ref::<Notification>().expect("a notification");
+        assert_eq!(
+            notification.message,
+            "Rename failed: the server sent an edit keydo could not read"
+        );
     }
 
     #[test]

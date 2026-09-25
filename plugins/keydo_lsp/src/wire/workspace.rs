@@ -98,7 +98,7 @@ impl WorkspaceEdit {
         let mut paths: Vec<(PathBuf, Vec<TextEdit>)> = Vec::with_capacity(changes.len());
         for (raw_uri, edits) in changes {
             let path = uri::to_path(raw_uri).ok_or_else(|| Unusable::NotAFile(raw_uri.clone()))?;
-            paths.push((path, text_edits(edits.as_array().map_or(&[], Vec::as_slice))));
+            paths.push((path, text_edits(edits.as_array().map_or(&[], Vec::as_slice))?));
         }
         paths.sort_by(|left, right| left.0.cmp(&right.0));
         Ok(Self {
@@ -146,7 +146,7 @@ impl WorkspaceEdit {
                     Change::Edits {
                         path,
                         version: document.version,
-                        edits: text_edits(&change.edits),
+                        edits: text_edits(&change.edits)?,
                     }
                 }
             });
@@ -159,9 +159,15 @@ impl WorkspaceEdit {
     }
 }
 
-/// The `TextEdit`s among `items`, ignoring anything that does not parse as one.
-fn text_edits(items: &[Value]) -> Vec<TextEdit> {
-    items.iter().filter_map(|item| TextEdit::deserialize(item).ok()).collect()
+/// Every one of `items` as a `TextEdit`; one that does not parse refuses them all.
+pub(crate) fn text_edits(items: &[Value]) -> Result<Vec<TextEdit>, Unusable> {
+    items
+        .iter()
+        .map(|item| {
+            TextEdit::deserialize(item)
+                .map_err(|_| Unusable::Unreadable("an edit keydo could not read"))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -368,16 +374,35 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_this_client_cannot_read_is_skipped_rather_than_failing_the_whole_edit() {
+    fn one_unreadable_edit_refuses_the_whole_edit() {
         let mut unreadable = edit(0, 0, 1, "fn a() {}");
         unreadable["newText"] = Value::Null;
         let wire = json!({ "changes": { "file:///w/a.rs": [unreadable, edit(1, 0, 1, "fine")] } });
 
-        let parsed = WorkspaceEdit::from_wire(&wire).expect("usable");
+        let refused = WorkspaceEdit::from_wire(&wire).expect_err("unreadable");
 
-        let edits = edits_for(&parsed, "/w/a.rs");
-        assert_eq!(edits.len(), 1, "only the plain edit survived");
-        assert_eq!(edits[0].new_text, "fine");
+        assert_eq!(refused, Unusable::Unreadable("an edit keydo could not read"));
+        assert_eq!(refused.to_string(), "the server sent an edit keydo could not read");
+    }
+
+    #[test]
+    fn one_unreadable_edit_in_a_document_change_refuses_the_whole_edit() {
+        let wire = json!({
+            "documentChanges": [
+                {
+                    "textDocument": { "uri": "file:///w/a.rs", "version": 1 },
+                    "edits": [edit(0, 0, 1, "x")],
+                },
+                {
+                    "textDocument": { "uri": "file:///w/b.rs", "version": 1 },
+                    "edits": [edit(0, 0, 1, "y"), { "range": 7, "newText": "z" }],
+                },
+            ]
+        });
+
+        let refused = WorkspaceEdit::from_wire(&wire).expect_err("unreadable");
+
+        assert_eq!(refused, Unusable::Unreadable("an edit keydo could not read"));
     }
 
     #[test]

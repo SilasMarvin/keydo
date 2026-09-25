@@ -6,12 +6,12 @@ what needs it; items here name those by TODO number.
 
 ## Defects
 
-- [ ] 1. A dead server produces an error toast on every keystroke. Completion and signature help
+- [x] 1. A dead server produces an error toast on every keystroke. Completion and signature help
   ask as the user types, and `ask`'s reply closure reports `RequestFailed::Disconnected` through
   `report_failure` each time; the `let _ = self.ask(..)` at those call sites only silences the
   synchronous "no server offers this". The fix is one "server exited" notice in its place:
   `servers/mod.rs` already dispatches `ServerStatusChanged` at the point of death.
-- [ ] 2. Malformed edits on the two mutating paths are swallowed, and the two disagree about how.
+- [x] 2. Malformed edits on the two mutating paths are swallowed, and the two disagree about how.
   `format::edits_of` is `Vec::deserialize(result).unwrap_or_default()`, so one unreadable edit
   in a formatting answer yields no edits and `format` skips the dispatch: the user presses
   format, nothing changes, nothing is said. `wire::workspace::text_edits` is
@@ -49,6 +49,10 @@ what needs it; items here name those by TODO number.
   body is skipped. Skipping a header risks desyncing mid-block, so it needs a deliberate fix.
 - [ ] 11. A pure insert skips the `\r\n` guard in `wire::sync` (the `_ => start` arm). It can only
   be reached if something inserts between a `\r` and its `\n`.
+
+- [ ] 27. A request waits until the server dies if writing to the server fails while its output
+  stays open: the session only ends when the server's output closes, so nothing answers the
+  requests queued behind the failed write.
 
 ## Completion
 

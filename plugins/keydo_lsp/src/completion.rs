@@ -38,6 +38,7 @@ use crate::wire::position::Position;
 use crate::wire::position::Range;
 use crate::wire::position::TextEdit;
 use crate::wire::position::char_to_position;
+use crate::wire::workspace::text_edits;
 
 /// The list's own mode, whose few bindings lie over the editor's while the list is up.
 pub struct CompletionList;
@@ -141,16 +142,11 @@ fn item_of(value: &Value) -> Option<Item> {
     let snippet = value.get("insertTextFormat").and_then(Value::as_u64) == Some(2);
     let text = if snippet { filled_in(&text) } else { text };
 
-    let additional = value
-        .get("additionalTextEdits")
-        .and_then(Value::as_array)
-        .map(|edits| {
-            edits
-                .iter()
-                .filter_map(|edit| serde_json::from_value::<TextEdit>(edit.clone()).ok())
-                .collect()
-        })
-        .unwrap_or_default();
+    // An item whose extra edits cannot all be read is not offered, rather than applied in part.
+    let additional = match value.get("additionalTextEdits").and_then(Value::as_array) {
+        Some(edits) => text_edits(edits).ok()?,
+        None => Vec::new(),
+    };
 
     let filter = value
         .get("filterText")
@@ -803,6 +799,22 @@ mod tests {
     }
 
     /// A list and a bare array are the same thing to a reader.
+    #[test]
+    fn an_item_with_an_unreadable_extra_edit_is_not_offered() {
+        let good = json!({
+            "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } },
+            "newText": "use std::io;\n",
+        });
+        let result = json!([
+            { "label": "stdin", "additionalTextEdits": [good.clone(), { "range": 7 }] },
+            { "label": "stdout", "additionalTextEdits": [good] },
+        ]);
+
+        let labels: Vec<String> = items_of(&result).into_iter().map(|item| item.label).collect();
+
+        assert_eq!(labels, ["stdout"]);
+    }
+
     #[test]
     fn a_completion_list_is_read_like_an_array() {
         let result = json!({ "isIncomplete": true, "items": [{ "label": "one" }] });
