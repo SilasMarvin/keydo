@@ -590,9 +590,6 @@ impl LspPlugin {
             params,
             Box::new(move |reply| match reply {
                 Ok(result) => take(result),
-                // A superseded question is not a failure.
-                Err(RequestFailed::Cancelled) => (),
-                // Including a server that is no longer running.
                 Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
             }),
         );
@@ -639,10 +636,13 @@ impl LspPlugin {
 
     /// Tells the user a request failed, in the words the failure deserves.
     fn report_failure(dispatch: &DispatchBus, server: &str, failure: &RequestFailed) {
-        let notification = if failure.worth_asking_again() {
-            Notification::warning(format!("{server} is still busy — try again in a moment"))
-        } else {
-            Notification::error(failure.to_string())
+        let notification = match failure {
+            // The session's end tells the user once, rather than once per request it took down.
+            RequestFailed::Disconnected { .. } | RequestFailed::Cancelled => return,
+            failure if failure.worth_asking_again() => {
+                Notification::warning(format!("{server} is still busy — try again in a moment"))
+            }
+            failure => Notification::error(failure.to_string()),
         };
         dispatch.dispatch_event::<UserNotification>(notification);
     }
@@ -1213,6 +1213,57 @@ mod ask_tests {
         asked: Vec<i64>,
         /// The ids this server was told to forget, in order.
         cancelled: Vec<i64>,
+    }
+
+    /// Every notification shown to the user.
+    #[derive(Default)]
+    struct Shown(std::sync::Mutex<Vec<String>>);
+
+    impl DispatchSink for Shown {
+        fn dispatch(&self, message: DispatchMessage) {
+            let DispatchMessage::Event(event) = message else { return };
+            if let Some(notification) = event.payload.downcast_ref::<Notification>() {
+                self.0.lock().expect("not poisoned").push(notification.message.clone());
+            }
+        }
+    }
+
+    /// What the user is shown when a hover is answered with `failure`.
+    fn shown_for(failure: RequestFailed) -> Vec<String> {
+        let server = key("pyright");
+        let mut plugin = LspPlugin::default();
+        let mut to_server = plugin.servers.connect(server.clone());
+        hovering(&mut plugin, &server, true);
+        track(&mut plugin, 1, "/work/a.py", vec![server]);
+        let shown = Arc::new(Shown::default());
+        let dispatch = DispatchBus::new(shown.clone());
+        plugin
+            .ask(&dispatch, 1, 1, Feature::Hover, Value::Null, |_, _| Box::new(|_| ()))
+            .expect("asked");
+        let Some(Outbound::Request { reply, .. }) = sent(&mut to_server).pop() else {
+            panic!("the hover went to the server");
+        };
+        reply(Err(failure));
+        shown.0.lock().expect("not poisoned").clone()
+    }
+
+    #[test]
+    fn a_request_the_server_took_down_with_it_is_not_reported_on_its_own() {
+        assert_eq!(
+            shown_for(RequestFailed::Disconnected { method: "textDocument/hover" }),
+            Vec::<String>::new(),
+            "the session's end already says the server disconnected"
+        );
+    }
+
+    #[test]
+    fn a_request_the_server_refused_is_reported() {
+        let failure = RequestFailed::Server {
+            method: "textDocument/hover",
+            code: -32603,
+            message: "internal error".into(),
+        };
+        assert_eq!(shown_for(failure), ["textDocument/hover failed: internal error"]);
     }
 
     fn ask_hover(plugin: &mut LspPlugin, buffer_id: BufferId) -> PluginActionResult {

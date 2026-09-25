@@ -20,7 +20,6 @@ use crate::LspPlugin;
 use crate::apply::ApplyEdits;
 use crate::apply::ApplyEditsArgs;
 use crate::apply::Origin;
-use crate::servers::RequestFailed;
 use crate::wire::capabilities::Feature;
 use crate::wire::position::TextEdit;
 
@@ -114,7 +113,6 @@ impl LspPlugin {
                         });
                     }
                 }
-                Err(RequestFailed::Cancelled) => {}
                 Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
             }),
         );

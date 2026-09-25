@@ -74,8 +74,8 @@ pub(crate) struct Session {
     capabilities: Capabilities,
     /// A `shutdown` has gone out, so the answer to it means "now send `exit`".
     shutting_down: bool,
-    /// This session already told the user why it failed.
-    reported_failure: bool,
+    /// Why this session gave up on the server, when it was the one to.
+    gave_up: Option<String>,
     /// When to stop waiting for that answer.
     wind_down_by: Option<tokio::time::Instant>,
     /// When to stop waiting for the answer to `initialize`; cleared once it arrives.
@@ -129,12 +129,24 @@ struct ServerStatus {
 }
 
 /// Why a session stopped, which decides whether the user hears about it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Ended {
-    /// The session reported why it failed, so its ending needs no second announcement.
-    Failed,
     AsAsked,
-    Unexpectedly,
+    /// The server went while it was still wanted, and why, when that is known.
+    Lost(Option<String>),
+}
+
+impl Ended {
+    /// The one thing the user is told about the ending, if anything.
+    pub(crate) fn notification(&self, server: &str) -> Option<Notification> {
+        match self {
+            Self::AsAsked => None,
+            Self::Lost(None) => Some(Notification::error(format!("{server} disconnected"))),
+            Self::Lost(Some(reason)) => {
+                Some(Notification::error(format!("{server} disconnected: {reason}")))
+            }
+        }
+    }
 }
 
 impl Session {
@@ -159,7 +171,7 @@ impl Session {
             pending: HashMap::new(),
             capabilities: Capabilities::default(),
             shutting_down: false,
-            reported_failure: false,
+            gave_up: None,
             wind_down_by: None,
             handshake_by: None,
             reports_status: false,
@@ -177,7 +189,7 @@ impl Session {
         );
         if self.outgoing.send(request).is_err() {
             tracing::error!(server = %self.key.name, "connection closed before initialize was sent");
-            return Ended::Unexpectedly;
+            return Ended::Lost(None);
         }
         self.handshake_by = Some(tokio::time::Instant::now() + HANDSHAKE);
 
@@ -187,22 +199,22 @@ impl Session {
                 message = self.incoming.recv() => message.map(Event::Received),
                 // After `shutdown` the closed queue is expected.
                 outbound = self.outgoing_queue.recv(), if !self.shutting_down => {
-                    outbound.map(Event::ToSend)
+                    // Nobody is left to ask anything, so wind down as if told to.
+                    Some(Event::ToSend(outbound.unwrap_or(Outbound::Shutdown)))
                 }
                 () = wait_until(deadline) => {
                     if self.shutting_down {
                         tracing::warn!(server = %self.key.name, "no answer to shutdown; giving up");
                     } else {
-                        tracing::error!(
-                            server = %self.key.name,
-                            "no answer to initialize in {}s; giving up",
-                            HANDSHAKE.as_secs()
-                        );
+                        let reason =
+                            format!("no answer to initialize in {}s", HANDSHAKE.as_secs());
+                        tracing::error!(server = %self.key.name, "{reason}; giving up");
+                        self.gave_up = Some(reason);
                     }
                     None
                 }
             };
-            // `None` from either side means that end is gone: the connection is done.
+            // `None` means the server's end is gone: the connection is done.
             let Some(next) = next else { break };
             match next {
                 Event::Received(message) => {
@@ -214,11 +226,7 @@ impl Session {
             }
         }
         self.abandon_pending();
-        match (self.shutting_down, self.reported_failure) {
-            (true, _) => Ended::AsAsked,
-            (false, true) => Ended::Failed,
-            (false, false) => Ended::Unexpectedly,
-        }
+        if self.shutting_down { Ended::AsAsked } else { Ended::Lost(self.gave_up.take()) }
     }
 
     /// Sends something, or holds it until the handshake comes back.
@@ -388,6 +396,7 @@ impl Session {
                             error.message
                         );
                         self.set_state(State::Failed(error.message.clone()));
+                        self.gave_up = Some(format!("initialize failed: {}", error.message));
                         return ControlFlow::Break(());
                     }
                 }
@@ -497,23 +506,10 @@ impl Session {
         });
     }
 
-    /// Records a lifecycle change and announces the ones worth interrupting the user for.
+    /// Records a lifecycle change.
     fn set_state(&mut self, state: State) {
-        if matches!(state, State::Failed(_)) {
-            self.reported_failure = true;
-        }
-        let announce = match &state {
-            State::Failed(reason) => {
-                Some(Notification::error(format!("{} failed: {reason}", self.key.name)))
-            }
-            // The loading panel reports these by disappearing; only a failure needs a toast.
-            State::Ready | State::Starting | State::Loading { .. } => None,
-        };
         server_states().set(self.key.clone(), self.session, state);
         self.dispatch.dispatch_event::<ServerStatusChanged>(());
-        if let Some(notification) = announce {
-            self.dispatch.dispatch_event::<UserNotification>(notification);
-        }
     }
 
     /// Fold one progress report into the server's state.
@@ -587,6 +583,12 @@ impl Session {
             return;
         }
         let became_ready = state == State::Ready;
+        if let State::Failed(reason) = &state {
+            self.dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
+                "{} failed: {reason}",
+                self.key.name
+            )));
+        }
         self.set_state(state);
         // A pull server gets asked; a push-only one gets the documents handed back.
         if became_ready && !self.capabilities.pull_diagnostics {
@@ -1294,7 +1296,7 @@ mod tests {
         let _initialize = next(&mut harness).await;
 
         let landed = ask(&harness, 21, "textDocument/hover");
-        drop(harness);
+        drop(harness.to_session);
 
         let Err(RequestFailed::Disconnected { method }) = settled(&landed).await else {
             panic!("expected a disconnect");
@@ -1430,7 +1432,7 @@ mod tests {
 
         let landed = ask(&harness, 11, "textDocument/definition");
         let _ = next(&mut harness).await;
-        drop(harness);
+        drop(harness.to_session);
 
         let Err(RequestFailed::Disconnected { method }) = settled(&landed).await else {
             panic!("expected a disconnect");
@@ -1712,5 +1714,134 @@ mod tests {
             seen.is_err(),
             "the handshake ran a second time and re-announced the document: {seen:?}"
         );
+    }
+
+    /// A session whose ending can be awaited.
+    fn watched(name: &str, root: &str) -> (Harness, tokio::task::JoinHandle<Ended>) {
+        let (session, harness) = session_for(name, root, None);
+        (harness, tokio::spawn(session.run()))
+    }
+
+    /// Everything the user was told over a session's life, its ending included.
+    async fn told(
+        events: &Collector,
+        server: &str,
+        running: tokio::task::JoinHandle<Ended>,
+    ) -> Vec<String> {
+        // Past the handshake deadline, so a test on paused time can reach it.
+        let ended = tokio::time::timeout(HANDSHAKE * 2, running)
+            .await
+            .expect("the session should end")
+            .expect("the session should not panic");
+        let mut told: Vec<String> = events
+            .events
+            .lock()
+            .expect("not poisoned")
+            .iter()
+            .filter_map(|event| event.payload.downcast_ref::<Notification>())
+            .map(|notification| notification.message.clone())
+            .collect();
+        told.extend(ended.notification(server).map(|notification| notification.message));
+        told
+    }
+
+    #[tokio::test]
+    async fn a_server_that_goes_away_is_reported_once_however_much_was_waiting() {
+        let (mut harness, running) = watched("gone-test", "/gone");
+        let _initialize = next(&mut harness).await;
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+        let _initialized = next(&mut harness).await;
+        let asked =
+            [ask(&harness, 31, "textDocument/hover"), ask(&harness, 32, "textDocument/hover")];
+        let _sent = (next(&mut harness).await, next(&mut harness).await);
+
+        drop(harness.to_session);
+
+        assert_eq!(
+            told(&harness.events, &harness.key.name, running).await,
+            ["gone-test disconnected"]
+        );
+        for landed in &asked {
+            assert!(matches!(settled(landed).await, Err(RequestFailed::Disconnected { .. })));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_initialize_is_reported_once_with_its_reason() {
+        let (mut harness, running) = watched("refused-test", "/refused");
+        let _initialize = next(&mut harness).await;
+        harness
+            .to_session
+            .send(Message::err(
+                RequestId::Number(INITIALIZE_ID),
+                ResponseError { code: -32603, message: "no workspace".into(), data: None },
+            ))
+            .expect("session alive");
+
+        assert_eq!(
+            told(&harness.events, &harness.key.name, running).await,
+            ["refused-test disconnected: initialize failed: no workspace"]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_never_finishes_the_handshake_is_reported_once() {
+        let (mut harness, running) = watched("mute-test", "/mute");
+        let _initialize = next(&mut harness).await;
+
+        assert_eq!(
+            told(&harness.events, &harness.key.name, running).await,
+            ["mute-test disconnected: no answer to initialize in 30s"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_that_reported_an_error_is_still_reported_when_it_goes() {
+        let (mut harness, running) = watched("unhealthy-test", "/unhealthy");
+        let _initialize = next(&mut harness).await;
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+        let _initialized = next(&mut harness).await;
+        for message in [
+            Message::notification(
+                "experimental/serverStatus",
+                json!({ "health": "error", "quiescent": true, "message": "no Cargo.toml" }),
+            ),
+            // Answered in order, so its response means the status was folded in.
+            Message::request(42, "window/workDoneProgress/create", json!({})),
+        ] {
+            harness.to_session.send(message).expect("session alive");
+        }
+        let _granted = next(&mut harness).await;
+
+        drop(harness.to_session);
+
+        assert_eq!(
+            told(&harness.events, &harness.key.name, running).await,
+            ["unhealthy-test failed: no Cargo.toml", "unhealthy-test disconnected"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_nobody_can_ask_anything_winds_down_quietly() {
+        let (mut harness, running) = watched("released-test", "/released");
+        let _initialize = next(&mut harness).await;
+        harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
+        let _initialized = next(&mut harness).await;
+        let landed = ask(&harness, 51, "textDocument/hover");
+        let _hover = next(&mut harness).await;
+
+        drop(harness.outbound);
+
+        let wound_down = tokio::time::timeout(Duration::from_secs(5), harness.from_session.recv());
+        let Some(Message::Request { id, method, .. }) = wound_down.await.expect("in time") else {
+            panic!("shutdown is a request");
+        };
+        assert_eq!(method, "shutdown");
+        harness
+            .to_session
+            .send(Message::Response { id, result: Ok(Value::Null) })
+            .expect("session alive");
+        assert!(told(&harness.events, &harness.key.name, running).await.is_empty());
+        assert!(matches!(settled(&landed).await, Err(RequestFailed::Cancelled)));
     }
 }

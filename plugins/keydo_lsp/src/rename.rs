@@ -40,7 +40,6 @@ use serde_json::json;
 use crate::LspPlugin;
 use crate::apply::Origin;
 use crate::apply::ResolvedEdit;
-use crate::servers::RequestFailed;
 use crate::wire::capabilities::Feature;
 use crate::wire::position::Position;
 use crate::wire::workspace;
@@ -341,7 +340,6 @@ impl LspPlugin {
                         ));
                     }
                 },
-                Err(RequestFailed::Cancelled) => {}
                 Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
             }),
         );

@@ -9,7 +9,6 @@ use std::process::Stdio;
 
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
-use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use ropey::Rope;
 use serde_json::Value;
@@ -172,17 +171,26 @@ pub enum Outbound {
     },
 }
 
-/// Takes a server off the list however its session ends, panic included.
+/// Takes a server off the list however its session ends, panic included, and says so once.
 struct ForgetOnDrop {
     key: ServerKey,
     id: SessionId,
     dispatch: DispatchBus,
+    /// Unset when the session panicked before it could say how it ended.
+    ended: Option<Ended>,
 }
 
 impl Drop for ForgetOnDrop {
     fn drop(&mut self) {
         server_states().remove(&self.key, self.id);
         self.dispatch.dispatch_event::<ServerStatusChanged>(());
+        let ended = self
+            .ended
+            .take()
+            .unwrap_or_else(|| Ended::Lost(Some("the connection to it panicked".into())));
+        if let Some(notification) = ended.notification(&self.key.name) {
+            self.dispatch.dispatch_event::<UserNotification>(notification);
+        }
     }
 }
 
@@ -249,16 +257,10 @@ impl Servers {
             let dispatch = session.dispatch.clone();
             // A panic anywhere in the session -- a reply closure runs plugin code -- would
             // otherwise leave this server listed forever, with every request waiting on it.
-            let _forget = ForgetOnDrop { key: key.clone(), id, dispatch: dispatch.clone() };
-            let ended = session.run().await;
-            if ended == Ended::Unexpectedly {
-                dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
-                    "{}: connection closed",
-                    key.name
-                )));
-            }
+            let mut forget = ForgetOnDrop { key: key.clone(), id, dispatch, ended: None };
+            let ended = forget.ended.insert(session.run().await);
             // `child` is held across the session so `kill_on_drop` cannot fire early.
-            let exited = if ended == Ended::AsAsked {
+            let exited = if *ended == Ended::AsAsked {
                 tokio::time::timeout(WIND_DOWN, child.wait()).await.ok().and_then(Result::ok)
             } else {
                 // Non-blocking: a crashed server may still have children holding the pipe.
@@ -365,6 +367,7 @@ mod tests {
 
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
+    use keydo_core::notification::Notification;
 
     use super::*;
 
@@ -377,6 +380,52 @@ mod tests {
 
     fn bus() -> DispatchBus {
         DispatchBus::new(Arc::new(Silent))
+    }
+
+    /// Every notification shown to the user.
+    #[derive(Default)]
+    struct Shown(std::sync::Mutex<Vec<String>>);
+
+    impl DispatchSink for Shown {
+        fn dispatch(&self, message: DispatchMessage) {
+            let DispatchMessage::Event(event) = message else { return };
+            if let Some(notification) = event.payload.downcast_ref::<Notification>() {
+                self.0.lock().expect("not poisoned").push(notification.message.clone());
+            }
+        }
+    }
+
+    /// What the user was shown when a session guarded by `ForgetOnDrop` stopped with `ended`,
+    /// or panicked when that is `None`.
+    async fn shown_when(name: &str, ended: Option<Ended>) -> Vec<String> {
+        let shown = Arc::new(Shown::default());
+        let forget = ForgetOnDrop {
+            key: ServerKey { name: name.into(), root: PathBuf::from("/ending") },
+            id: SessionId(1),
+            dispatch: DispatchBus::new(shown.clone()),
+            ended,
+        };
+        let panics = forget.ended.is_none();
+        let session = tokio::spawn(async move {
+            let _forget = forget;
+            assert!(!panics, "a reply closure blew up");
+        });
+        let _ = session.await;
+        shown.0.lock().expect("not poisoned").clone()
+    }
+
+    #[tokio::test]
+    async fn a_session_that_panics_is_reported_once() {
+        assert_eq!(
+            shown_when("panicking", None).await,
+            ["panicking disconnected: the connection to it panicked"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lost_server_is_reported_once_and_a_dismissed_one_not_at_all() {
+        assert_eq!(shown_when("lost", Some(Ended::Lost(None))).await, ["lost disconnected"]);
+        assert!(shown_when("dismissed", Some(Ended::AsAsked)).await.is_empty());
     }
 
     #[tokio::test]

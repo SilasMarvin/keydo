@@ -725,7 +725,7 @@ impl LspPlugin {
             Feature::ExecuteCommand.method(),
             json!({ "command": name, "arguments": arguments }),
             Box::new(move |answer| match answer {
-                Ok(_) | Err(RequestFailed::Cancelled) => {}
+                Ok(_) => {}
                 Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
             }),
         );
@@ -790,7 +790,6 @@ impl LspPlugin {
             Box::new(move |answer| {
                 let resolution = match answer {
                     Ok(result) => resolution_of(&result, offered.as_ref()),
-                    Err(RequestFailed::Cancelled) => return,
                     // A server that cannot resolve still leaves the command it offered.
                     Err(RequestFailed::Server { code: METHOD_NOT_FOUND, .. }) => offered
                         .clone()

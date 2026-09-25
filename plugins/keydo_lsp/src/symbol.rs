@@ -41,7 +41,6 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::LspPlugin;
-use crate::servers::RequestFailed;
 use crate::servers::status::ServerKey;
 use crate::ui::picker;
 use crate::ui::picker::Located;
@@ -673,7 +672,6 @@ impl LspPlugin {
                 Box::new(move |answer| {
                     let result = match answer {
                         Ok(result) => result,
-                        Err(RequestFailed::Cancelled) => return,
                         Err(failure) => {
                             return Self::report_failure(&dispatch, &server_name, &failure);
                         }
