@@ -24,6 +24,8 @@ use crate::selection::Selection;
 use crate::syntax::Highlighter;
 use crate::theme::Theme;
 use crate::theme::ThemedStyle;
+use crate::transaction::Assoc;
+use crate::transaction::ChangeSet;
 use crate::tui::widget::CurrentWidgetContext;
 use crate::tui::widget::Renderable;
 use crate::tui::widget::ViewContext;
@@ -157,6 +159,14 @@ impl Document {
         let buffer = self.buffer.write();
         let selection = &mut self.selection;
         (buffer, selection)
+    }
+
+    /// Moves the selection and view anchor through another view's edit, clamped to its input first.
+    pub(crate) fn follow(&mut self, changes: &ChangeSet) {
+        let len = changes.len();
+        self.selection = std::mem::take(&mut self.selection).clamp_to(len).map(changes);
+        let anchor = self.state.view_position.anchor.min(len);
+        self.state.view_position.anchor = changes.map_pos(anchor, Assoc::Before);
     }
 
     /// Clamp every range's anchor and head to the buffer's char count and
@@ -1023,6 +1033,23 @@ mod test {
         doc.clamp_selection();
         assert_eq!(doc.selection.primary().head, 2);
         assert_eq!(doc.selection.primary().anchor, 2);
+    }
+
+    #[test]
+    fn a_selection_past_the_end_after_a_reload_is_clamped_then_followed() {
+        let mut doc = doc_with_buffer("hello world", Selection::point(10));
+        doc.state.view_position.anchor = 10;
+        let reloaded = Rope::from_str("hi\n");
+        doc.buffer.write().rope = reloaded.clone();
+        let insert = crate::transaction::Transaction::change(
+            &reloaded,
+            [(0, 0, Some("x".into()))].into_iter(),
+        );
+
+        doc.follow(insert.changes());
+
+        assert_eq!(doc.selection.primary(), Range::point(4));
+        assert_eq!(doc.state.view_position.anchor, 4);
     }
 
     #[test]

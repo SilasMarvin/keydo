@@ -19,7 +19,7 @@ use crate::transaction::Transaction;
 ///
 /// Crate-internal: plugins and the [`EditorView`] they receive no longer name
 /// this type; they use [`EditorView::prepare`] to stamp a transaction with the
-/// current revision/epoch and hand the resulting `PreparedEdit` to the editor.
+/// current epoch and hand the resulting `PreparedEdit` to the editor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct RevisionId(usize);
 

@@ -93,6 +93,11 @@ impl ChangeSet {
         Self { changes: Vec::new(), len, len_after: len }
     }
 
+    /// The length, in chars, of the text these changes apply to.
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
     /// The operations this changeset is made of, in order over the pre-edit document.
     ///
     /// For describing an edit to something that speaks its own edit format rather than

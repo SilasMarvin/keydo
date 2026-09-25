@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 use std::time::SystemTime;
 
 use ahash::AHashSet;
@@ -15,6 +16,7 @@ use ropey::Rope;
 use ropey::RopeBuilder;
 use snafu::ResultExt;
 use snafu::Snafu;
+use snafu::ensure;
 use snafu::location;
 use url::Url;
 
@@ -23,9 +25,11 @@ use super::events::BufferEdit;
 use crate::extensions::Extensible;
 use crate::extensions::Extensions;
 use crate::history::History;
+use crate::history::RevisionId;
 use crate::line_ending::LineEnding;
 use crate::line_ending::NATIVE_LINE_ENDING;
 use crate::line_ending::auto_detect_line_ending;
+use crate::mark::SalvageEntry;
 use crate::mark::store::MarkStore;
 use crate::mode::ModeId;
 use crate::syntax::Language;
@@ -33,6 +37,7 @@ use crate::syntax::Loader;
 use crate::syntax::Syntax;
 use crate::syntax::config::LanguageConfiguration;
 use crate::transaction::ChangeSet;
+use crate::transaction::Transaction;
 use crate::window::WindowId;
 
 #[derive(Debug, Snafu)]
@@ -85,6 +90,28 @@ pub enum BufferRefreshError {
         location: snafu::Location,
         path: PathBuf,
     },
+}
+
+/// How long after one typed edit the next can still join its undo step.
+const COALESCE_WINDOW: Duration = Duration::from_millis(700);
+
+#[derive(Debug, Snafu, PartialEq, Eq)]
+pub enum EditRejected {
+    /// The changes change nothing.
+    #[snafu(display("the edit changes nothing"))]
+    Empty,
+    /// The buffer moved past the epoch the changes were measured at.
+    #[snafu(display("the edit was made against epoch {base_epoch}, but the buffer is at {epoch}"))]
+    Stale { base_epoch: u64, epoch: u64 },
+    /// The changes do not fit the rope.
+    #[snafu(display("the edit does not fit the buffer's text"))]
+    DoesNotFit,
+}
+
+/// A committed edit: the revision it made or joined, and the epoch it produced.
+pub(crate) struct Committed {
+    pub(crate) revision: RevisionId,
+    pub(crate) epoch: u64,
 }
 
 pub struct Buffer {
@@ -385,14 +412,130 @@ impl Buffer {
         }
     }
 
+    /// Applies `changes`, measured at `base_epoch`, as its own undo step that no window made.
+    /// Returns the epoch the edit produced; exactly one `EditedBuffer` carries that version.
+    ///
+    /// Editors showing this buffer keep a selection for the old text until the runner moves
+    /// them, at the next settle or the end of the unit of work. Code in the same handler must
+    /// not read an editor's positions against the new text, set its selection, or open a new
+    /// editor on this buffer.
+    pub fn apply(
+        &mut self,
+        changes: &ChangeSet,
+        base_epoch: u64,
+        loader: &Loader,
+    ) -> Result<u64, EditRejected> {
+        let txn = Transaction::from(changes.clone());
+        self.commit(&txn, base_epoch, None, None, false, loader).map(|committed| committed.epoch)
+    }
+
+    /// Applies `txn`'s changes, measured at `base_epoch`, commits them to history and records
+    /// the edit. Ignores `txn.selection()`, which is the editor's; `coalesce` only joins the
+    /// previous undo step for an edit a window made.
+    pub(crate) fn commit(
+        &mut self,
+        txn: &Transaction,
+        base_epoch: u64,
+        window: Option<WindowId>,
+        typed_in: Option<ModeId>,
+        coalesce: bool,
+        loader: &Loader,
+    ) -> Result<Committed, EditRejected> {
+        ensure!(!txn.changes().is_empty(), EmptySnafu);
+        let epoch = self.history.mutation_epoch();
+        ensure!(epoch == base_epoch, StaleSnafu { base_epoch, epoch });
+
+        let pre_edit_rope = self.rope.clone();
+        let salvage = self.change_text(txn, loader).ok_or(EditRejected::DoesNotFit)?;
+        let coalesce = coalesce && window.is_some();
+        let revision = self
+            .history
+            .commit_revision(txn, &pre_edit_rope, coalesce, COALESCE_WINDOW)
+            .new_revision;
+        self.history.set_undo_salvage(revision, salvage);
+        self.record_edit(txn.changes().clone(), window, typed_in);
+        Ok(Committed { revision, epoch: self.history.mutation_epoch() })
+    }
+
+    /// Undoes the current revision for the editor in `window`. Returns the revision undone and
+    /// the changes applied, or `None` at the root or when the inversion does not fit the rope.
+    pub(crate) fn undo(
+        &mut self,
+        window: WindowId,
+        loader: &Loader,
+    ) -> Option<(RevisionId, ChangeSet)> {
+        let undone = self.history.current_revision();
+        let inversion = self.history.peek_undo()?.clone();
+        let salvage = self.change_text(&inversion, loader)?;
+        self.history.commit_undo();
+        // The inversion destroyed positions of its own; redo will need them back.
+        self.history.set_redo_salvage(undone, salvage);
+        let restore = self.history.undo_salvage(undone).to_vec();
+        self.marks.restore(&restore);
+        let changes = inversion.changes().clone();
+        self.record_edit(changes.clone(), Some(window), None);
+        Some((undone, changes))
+    }
+
+    /// Redoes the most recently undone revision for the editor in `window`. Returns the revision
+    /// moved into and the changes applied, or `None` at the head or when they do not fit the rope.
+    pub(crate) fn redo(
+        &mut self,
+        window: WindowId,
+        loader: &Loader,
+    ) -> Option<(RevisionId, ChangeSet)> {
+        let redone = self.history.peek_redo_revision()?;
+        let txn = self.history.peek_redo().cloned().expect("a redo revision has a transaction");
+        let salvage = self.change_text(&txn, loader)?;
+        self.history.commit_redo();
+        self.history.set_undo_salvage(redone, salvage);
+        let restore = self.history.redo_salvage(redone).to_vec();
+        self.marks.restore(&restore);
+        let changes = txn.changes().clone();
+        self.record_edit(changes.clone(), Some(window), None);
+        Some((redone, changes))
+    }
+
+    /// Applies `txn` to the rope, marks and syntax tree. Returns the marks it destroyed, or
+    /// `None`, changing nothing, when it does not fit the rope.
+    fn change_text(&mut self, txn: &Transaction, loader: &Loader) -> Option<Vec<SalvageEntry>> {
+        // Checked before the text is touched: syntax edits are generated first, and they index
+        // the rope by the changeset's positions. Undo meets this too, after a reload.
+        if txn.changes().len() != self.rope.len_chars() {
+            return None;
+        }
+        let edits = self
+            .language
+            .as_ref()
+            .and_then(|state| state.syntax.as_ref())
+            .map(|_| crate::syntax::generate_input_edits(self.rope.slice(..), txn.changes()));
+
+        if !txn.apply(&mut self.rope) {
+            return None;
+        }
+        // Same borrow as the rope, so nothing can observe the two disagreeing.
+        let salvage = self.marks.apply(txn.changes());
+
+        if let Some(edits) = edits
+            && let Some(state) = self.language.as_mut()
+            && let Some(syntax) = state.syntax.as_mut()
+            && let Err(err) = syntax.update(self.rope.slice(..), &edits, loader)
+        {
+            tracing::error!("{err:?}");
+        }
+
+        Some(salvage)
+    }
+
     /// Queue an applied transaction's `changes` for broadcast. Call **after** the history
     /// commit so `mutation_epoch` is the edit's version.
-    pub(crate) fn record_edit(
+    fn record_edit(
         &mut self,
         changes: ChangeSet,
-        window: WindowId,
+        window: Option<WindowId>,
         typed_in: Option<ModeId>,
     ) {
+        debug_assert!(typed_in.is_none() || window.is_some(), "only a window's editor types");
         self.pending_edits.push(BufferEdit {
             buffer_id: self.id,
             changes,
@@ -730,9 +873,108 @@ mod tests {
     use super::BufferBuilderError;
     use super::BufferRefreshError;
     use super::BufferSource;
+    use super::EditRejected;
     use super::FileLoad;
     use crate::buffer::store::BufferStore;
+    use crate::mark::MarkNamespace;
     use crate::syntax::Loader;
+    use crate::transaction::ChangeSet;
+    use crate::transaction::Transaction;
+
+    struct TestMarks;
+
+    impl MarkNamespace for TestMarks {
+        const NAME: &'static str = "test.buffer.marks";
+        type Payload = ();
+    }
+
+    fn memory(text: &str) -> Buffer {
+        Buffer::builder().from_rope("apply-test", Rope::from_str(text)).build().expect("build")
+    }
+
+    fn change(rope: &Rope, from: usize, to: usize, text: Option<&str>) -> ChangeSet {
+        Transaction::change(rope, [(from, to, text.map(Into::into))].into_iter()).changes().clone()
+    }
+
+    #[test]
+    fn apply_commits_history_marks_and_announces_without_a_window() {
+        let mut buffer = memory("hello world");
+        let mark = buffer
+            .marks
+            .get_mut::<TestMarks>()
+            .insert(keydo_stdx::range::Range { start: 6, end: 11 }, ());
+        let base = buffer.history.mutation_epoch();
+        let changes = change(&buffer.rope, 0, 0, Some("ab"));
+
+        let epoch = buffer.apply(&changes, base, &Loader::default()).expect("applies");
+
+        assert_eq!(buffer.rope.to_string(), "abhello world");
+        assert_eq!(epoch, buffer.history.mutation_epoch());
+        assert!(epoch > base);
+        assert_eq!(buffer.history.current_revision().index(), 1, "its own undo step");
+        assert_eq!(
+            buffer.marks.resolve(mark).map(|mark| mark.range),
+            Some(keydo_stdx::range::Range { start: 8, end: 13 })
+        );
+        let edits = buffer.take_pending_edits();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].window, None);
+        assert_eq!(edits[0].typed_in, None);
+        assert_eq!(edits[0].version, epoch, "the announcement carries the returned epoch");
+        assert_eq!(edits[0].changes, changes);
+    }
+
+    #[test]
+    fn apply_rejects_a_stale_base_epoch_and_changes_nothing() {
+        let mut buffer = memory("ab");
+        let base = buffer.history.mutation_epoch();
+        let first = change(&buffer.rope, 0, 1, Some("z"));
+        let late = change(&buffer.rope, 1, 1, Some("X"));
+        let epoch = buffer.apply(&first, base, &Loader::default()).expect("applies");
+        let _ = buffer.take_pending_edits();
+
+        assert_eq!(
+            buffer.apply(&late, base, &Loader::default()),
+            Err(EditRejected::Stale { base_epoch: base, epoch }),
+            "the changes still fit the rope, but were measured at text that is gone"
+        );
+        assert_eq!(buffer.rope.to_string(), "zb");
+        assert_eq!(buffer.history.mutation_epoch(), epoch);
+        assert!(buffer.take_pending_edits().is_empty());
+    }
+
+    #[test]
+    fn apply_rejects_changes_that_do_not_fit_and_changes_nothing() {
+        let mut buffer = memory("hello");
+        let mark = buffer
+            .marks
+            .get_mut::<TestMarks>()
+            .insert(keydo_stdx::range::Range { start: 1, end: 3 }, ());
+        let base = buffer.history.mutation_epoch();
+        let changes = change(&Rope::from_str("a much longer document"), 0, 1, None);
+
+        assert_eq!(buffer.apply(&changes, base, &Loader::default()), Err(EditRejected::DoesNotFit));
+        assert_eq!(buffer.rope.to_string(), "hello");
+        assert_eq!(buffer.history.mutation_epoch(), base);
+        assert!(buffer.history.at_root());
+        assert_eq!(
+            buffer.marks.resolve(mark).map(|mark| mark.range),
+            Some(keydo_stdx::range::Range { start: 1, end: 3 })
+        );
+        assert!(buffer.take_pending_edits().is_empty());
+    }
+
+    #[test]
+    fn apply_of_nothing_is_empty_and_announces_nothing() {
+        let mut buffer = memory("hello");
+        let base = buffer.history.mutation_epoch();
+        let nothing = ChangeSet::new(buffer.rope.slice(..));
+
+        assert_eq!(buffer.apply(&nothing, base, &Loader::default()), Err(EditRejected::Empty));
+        assert_eq!(buffer.history.mutation_epoch(), base);
+        assert!(buffer.history.at_root());
+        assert!(buffer.take_pending_edits().is_empty());
+    }
 
     #[test]
     fn buffer_removed_after_last_handle_drop() {

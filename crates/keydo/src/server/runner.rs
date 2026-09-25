@@ -13,6 +13,7 @@ use keydo_core::action::WidgetDispatch;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferBuilder;
 use keydo_core::buffer::core::BufferBuilderError;
+use keydo_core::buffer::events::BufferEdit;
 use keydo_core::buffer::events::ClosedBuffer;
 use keydo_core::buffer::events::EditedBuffer;
 use keydo_core::buffer::events::OpenedBuffer;
@@ -279,6 +280,10 @@ impl Windows {
     fn ids(&self) -> impl Iterator<Item = WindowId> + '_ {
         self.0.keys().copied()
     }
+
+    fn iter_mut(&mut self) -> impl Iterator<Item = (WindowId, &mut WindowState)> {
+        self.0.iter_mut().map(|(id, state)| (*id, state))
+    }
 }
 
 /// How many settle passes run in a row before a settle that never stops writing is given up on.
@@ -301,6 +306,8 @@ pub struct ServerRunner {
     workspace_cache: WorkspaceCache,
     /// Windows a handler wrote into, drained into the repaint set each pass round the loop.
     written_to: HashSet<WindowId>,
+    /// Edits drained from their buffers and followed, not yet dispatched as `EditedBuffer`.
+    unannounced: Vec<BufferEdit>,
 }
 
 impl ServerRunner {
@@ -320,6 +327,7 @@ impl ServerRunner {
             plugins,
             windows: Windows::default(),
             written_to: HashSet::new(),
+            unannounced: Vec::new(),
             dispatch_sink,
             splash_factory,
             workspace_cache: WorkspaceCache::new(),
@@ -574,6 +582,8 @@ impl ServerRunner {
     fn settle_widgets(&mut self, window_id: WindowId) {
         let dispatch = self.bus();
         for _ in 0..SETTLE_PASSES {
+            // A settle clamps against the current text, so it must see the edits followed first.
+            self.follow_edits();
             // Out of the map so the factory's window lookup cannot alias it.
             let Some(mut window_state) = self.windows.remove(&window_id) else { return };
             let ops = {
@@ -1205,13 +1215,27 @@ impl ServerRunner {
         self.flush_buffer_events();
     }
 
-    /// Dispatches what the buffers have done since the last drain.
-    fn flush_buffer_events(&self) {
-        let bus = self.bus();
+    /// Drains every buffer's new edits and moves each other editor showing it through them.
+    fn follow_edits(&mut self) {
         for buffer in self.env.buffers.values() {
-            for edit in buffer.write().take_pending_edits() {
-                bus.dispatch_event::<EditedBuffer>(edit);
+            let edits = buffer.write().take_pending_edits();
+            for edit in &edits {
+                for (window_id, state) in self.windows.iter_mut() {
+                    if state.window.follow_edit(edit) {
+                        self.written_to.insert(window_id);
+                    }
+                }
             }
+            self.unannounced.extend(edits);
+        }
+    }
+
+    /// Follows what the buffers have done since the last drain, then dispatches it.
+    fn flush_buffer_events(&mut self) {
+        self.follow_edits();
+        let bus = self.bus();
+        for edit in self.unannounced.drain(..) {
+            bus.dispatch_event::<EditedBuffer>(edit);
         }
         for buffer_id in self.env.buffers.take_closed() {
             bus.dispatch_event::<ClosedBuffer>(buffer_id);
@@ -1390,6 +1414,7 @@ mod tests {
     use keydo_core::action::WidgetActionIn;
     use keydo_core::action::WidgetTarget;
     use keydo_core::buffer::core::BufferBuilder;
+    use keydo_core::buffer::store::BufferHandle;
     use keydo_core::buffer::store::BufferStore;
     use keydo_core::config::EditorConfig;
     use keydo_core::config::GlobalConfig;
@@ -1409,7 +1434,9 @@ mod tests {
     use keydo_core::runtime::GlobalRuntime;
     use keydo_core::server::LoggingInfo;
     use keydo_core::server::ServerSnapshot;
+    use keydo_core::syntax::Loader;
     use keydo_core::term::TerminalInput;
+    use keydo_core::transaction::Transaction;
     use keydo_core::tui::widget::CurrentWidgetContext;
     use keydo_core::tui::widget::DockPosition;
     use keydo_core::tui::widget::DockedEntry;
@@ -1427,6 +1454,7 @@ mod tests {
     use keydo_core::window::WindowView;
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
+    use ropey::Rope;
 
     use super::*;
 
@@ -1527,12 +1555,17 @@ mod tests {
 
     /// A window in the map, with an in-memory client nothing renders to.
     fn open_window(runner: &mut ServerRunner) -> WindowId {
-        let (transport, _server) = tarpc::transport::channel::unbounded();
-        let client = KeydoClientClient::new(client::Config::default(), transport).spawn();
         let handle = runner
             .env
             .buffers
             .insert(BufferBuilder::new().scratch("scratch").build().expect("scratch buffer"));
+        open_window_on(runner, handle)
+    }
+
+    /// A window in the map showing the buffer `handle` holds.
+    fn open_window_on(runner: &mut ServerRunner, handle: BufferHandle) -> WindowId {
+        let (transport, _server) = tarpc::transport::channel::unbounded();
+        let client = KeydoClientClient::new(client::Config::default(), transport).spawn();
         let buffer = runner.env.buffers.get_from_handle(&handle);
         let window = Window::new_with_active_buffer(
             80,
@@ -1890,6 +1923,85 @@ mod tests {
             50,
         );
         settles
+    }
+
+    fn memory_buffer(runner: &ServerRunner, text: &str) -> BufferHandle {
+        runner.env.buffers.insert(
+            BufferBuilder::new().from_rope("follow", Rope::from_str(text)).build().expect("buffer"),
+        )
+    }
+
+    /// Changes `from..to` of the buffer to `text` as an edit no window made.
+    fn buffer_edit(
+        runner: &ServerRunner,
+        handle: &BufferHandle,
+        from: usize,
+        to: usize,
+        text: &str,
+    ) {
+        let buffer = runner.env.buffers.get_from_handle(handle);
+        let mut buffer = buffer.write();
+        let epoch = buffer.history.mutation_epoch();
+        let text = (!text.is_empty()).then(|| text.into());
+        let changes = Transaction::change(&buffer.rope, [(from, to, text)].into_iter());
+        buffer.apply(changes.changes(), epoch, &Loader::default()).expect("applies");
+    }
+
+    fn cursor(runner: &ServerRunner, window_id: WindowId) -> usize {
+        let view = WindowView::new(&runner.windows.get(&window_id).expect("open").window);
+        let editor = view.main_ref::<Editor>().expect("an editor");
+        let rope = editor.document.buffer.read().rope.clone();
+        editor.document.selection().primary().cursor(rope.slice(..))
+    }
+
+    fn announced_versions(dispatched: &mut mpsc::UnboundedReceiver<ServerMsg>) -> Vec<u64> {
+        std::iter::from_fn(|| dispatched.try_recv().ok())
+            .filter_map(|msg| match msg {
+                ServerMsg::Dispatch { message: DispatchMessage::Event(event) } => {
+                    event.payload.downcast_ref::<BufferEdit>().map(|edit| edit.version)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn an_edit_is_followed_before_a_window_settles() {
+        let (mut runner, _dispatched) = test_runner();
+        let handle = memory_buffer(&runner, "d");
+        let a = open_window_on(&mut runner, handle.clone());
+        let b = open_window_on(&mut runner, handle.clone());
+        buffer_edit(&runner, &handle, 0, 0, "hello worl");
+        runner.flush_buffer_events();
+        assert_eq!((cursor(&runner, a), cursor(&runner, b)), (10, 10));
+
+        buffer_edit(&runner, &handle, 0, 6, "");
+        runner.settle_widgets(b);
+        runner.flush_buffer_events();
+
+        assert_eq!(cursor(&runner, b), 4, "on the `d`, not clamped to the end and then moved");
+    }
+
+    #[tokio::test]
+    async fn every_window_showing_an_edited_buffer_is_marked_and_each_edit_announced_once() {
+        let (mut runner, mut dispatched) = test_runner();
+        let handle = memory_buffer(&runner, "hello");
+        let a = open_window_on(&mut runner, handle.clone());
+        let b = open_window_on(&mut runner, handle.clone());
+        let elsewhere = open_window(&mut runner);
+
+        buffer_edit(&runner, &handle, 0, 0, "a");
+        runner.settle_widgets(elsewhere);
+        buffer_edit(&runner, &handle, 0, 0, "b");
+        runner.flush_buffer_events();
+
+        assert!(runner.written_to.contains(&a) && runner.written_to.contains(&b));
+        assert!(!runner.written_to.contains(&elsewhere), "it shows another buffer");
+        assert_eq!(
+            announced_versions(&mut dispatched),
+            [1, 2],
+            "the edit followed at the settle is announced with the next, in order"
+        );
     }
 
     #[tokio::test]

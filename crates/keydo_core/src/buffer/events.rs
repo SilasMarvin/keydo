@@ -49,10 +49,11 @@ pub struct BufferEdit {
     pub changes: ChangeSet,
     /// Post-edit `mutation_epoch`; a monotonic document version.
     pub version: u64,
-    /// The window of the editor that applied this edit, whose cursor it moved.
-    pub window: WindowId,
+    /// The window of the editor that applied this edit, whose cursor it moved; `None` when no
+    /// window made it.
+    pub window: Option<WindowId>,
     /// For text the user typed, the mode it was typed in; `None` for a paste, a deletion, an
-    /// undo or an action's edit.
+    /// undo or an action's edit. `Some` only when `window` is.
     pub typed_in: Option<ModeId>,
 }
 

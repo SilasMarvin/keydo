@@ -26,6 +26,7 @@ use super::pending_keys::PendingKeys;
 use super::pending_keys::PendingKeysSnapshot;
 use crate::buffer;
 use crate::buffer::BufferId;
+use crate::buffer::events::BufferEdit;
 use crate::buffer::events::FocusedBuffer;
 use crate::buffer::events::UnfocusedBuffer;
 use crate::buffer::store::BufferHandle;
@@ -913,6 +914,24 @@ impl Window {
             }
         }
         all_ops
+    }
+
+    /// Moves this window's editor through an edit another window or no window made.
+    /// Returns whether it moved.
+    pub fn follow_edit(&mut self, edit: &BufferEdit) -> bool {
+        if self.active_buffer_id != Some(edit.buffer_id) || edit.window == Some(self.id) {
+            return false;
+        }
+        let Some(editor) = self
+            .main_widget
+            .1
+            .as_mut()
+            .and_then(|entry| entry.as_any_mut().downcast_mut::<Editor>())
+        else {
+            return false;
+        };
+        editor.document.follow(&edit.changes);
+        true
     }
 
     pub fn main_focus_id(&self) -> FocusId {
@@ -2382,6 +2401,91 @@ mod tests {
             answered,
             Some(window.focused_widget().id.widget_id()),
             "its own window, even though the lookup does not hold it"
+        );
+    }
+
+    /// Two windows showing one buffer, each with its own editor.
+    fn two_windows_on(text: &str) -> (Window, Window) {
+        let env = test_env();
+        let buffer = crate::buffer::core::Buffer::builder()
+            .from_rope("follow-test", ropey::Rope::from_str(text))
+            .build()
+            .expect("memory buffer");
+        let handle = env.buffers.insert(buffer);
+        let buffer = env.buffers.get_from_handle(&handle);
+        let open = |handle: BufferHandle| {
+            Window::new_with_active_buffer(
+                80,
+                24,
+                Arc::clone(&buffer),
+                handle,
+                Arc::new(NoopDispatchSink),
+                None,
+                None,
+                env,
+            )
+        };
+        (open(handle.clone()), open(handle))
+    }
+
+    fn editor_mut(window: &mut Window) -> &mut Editor {
+        let main_id = window.main_widget_id();
+        window.widget_any_mut(main_id).and_then(|any| any.downcast_mut::<Editor>()).expect("editor")
+    }
+
+    /// `editor` changes `from..to` of its buffer to `text`; returns what the buffer announces.
+    fn edit(editor: &mut Editor, from: usize, to: usize, text: Option<&str>) -> Vec<BufferEdit> {
+        let txn = {
+            let buffer = editor.document.buffer.read();
+            crate::transaction::Transaction::change(
+                &buffer.rope,
+                [(from, to, text.map(Into::into))].into_iter(),
+            )
+        };
+        assert!(editor.apply_change(txn, &test_env().runtime));
+        editor.document.buffer.write().take_pending_edits()
+    }
+
+    #[test]
+    fn a_sibling_view_survives_a_shrink_past_its_cursor() {
+        use crate::selection::Range;
+        use crate::selection::Selection;
+
+        let (mut a, mut b) = two_windows_on("hello world");
+        editor_mut(&mut a).set_selection(Selection::point(8));
+        editor_mut(&mut b).set_selection(Selection::single(10, 11));
+
+        let edits = edit(editor_mut(&mut a), 0, 8, None);
+        assert_eq!(editor_mut(&mut a).document.selection().primary(), Range::point(0));
+        for edit in &edits {
+            assert!(!a.follow_edit(edit), "the author's editor moved itself");
+            assert!(b.follow_edit(edit));
+        }
+
+        assert_eq!(editor_mut(&mut a).document.selection().primary(), Range::point(0));
+        let b = editor_mut(&mut b);
+        let rope = b.document.buffer.read().rope.clone();
+        assert_eq!(rope.to_string(), "rld");
+        assert_eq!(
+            b.document.selection().primary().cursor(rope.slice(..)),
+            2,
+            "still on the `d`, read against the shorter text"
+        );
+    }
+
+    #[test]
+    fn a_sibling_view_anchor_follows_an_edit_above_it() {
+        let (mut a, mut b) = two_windows_on("one\ntwo\nthree\n");
+        editor_mut(&mut b).document.state.view_position.anchor = 8;
+
+        for edit in edit(editor_mut(&mut a), 0, 0, Some("zero\n")) {
+            assert!(b.follow_edit(&edit));
+        }
+
+        assert_eq!(
+            editor_mut(&mut b).document.state.view_position.anchor,
+            13,
+            "the view still starts at `three`"
         );
     }
 }

@@ -595,7 +595,6 @@ impl Editor {
                     self.document.selection(),
                     |range| (range.from(), range.to()),
                 ),
-                buffer_guard.history.current_revision(),
                 buffer_guard.history.mutation_epoch(),
             )
         };
@@ -629,11 +628,7 @@ impl Editor {
                 },
             );
 
-            PreparedEdit::new(
-                txn,
-                buffer_guard.history.current_revision(),
-                buffer_guard.history.mutation_epoch(),
-            )
+            PreparedEdit::new(txn, buffer_guard.history.mutation_epoch())
         };
         let _ = self.apply_prepared_edit(&edit, runtime);
     }
@@ -656,11 +651,7 @@ impl Editor {
                     (range.from(), range.to(), Some(text))
                 },
             );
-            PreparedEdit::new(
-                txn,
-                buffer_guard.history.current_revision(),
-                buffer_guard.history.mutation_epoch(),
-            )
+            PreparedEdit::new(txn, buffer_guard.history.mutation_epoch())
         };
         let _ = self.apply_prepared_edit(&edit, runtime);
     }
@@ -712,11 +703,7 @@ impl Editor {
             let buffer_guard = self.document.buffer.read();
             let txn = Transaction::change(&buffer_guard.rope, changes.into_iter())
                 .with_selection(new_selection);
-            PreparedEdit::new(
-                txn,
-                buffer_guard.history.current_revision(),
-                buffer_guard.history.mutation_epoch(),
-            )
+            PreparedEdit::new(txn, buffer_guard.history.mutation_epoch())
         };
         self.apply_prepared_edit(&edit, runtime)
     }
@@ -825,11 +812,7 @@ impl Editor {
         let edit = {
             let buffer_guard = self.document.buffer.read();
             let txn = Transaction::change(&buffer_guard.rope, changes.into_iter());
-            PreparedEdit::new(
-                txn,
-                buffer_guard.history.current_revision(),
-                buffer_guard.history.mutation_epoch(),
-            )
+            PreparedEdit::new(txn, buffer_guard.history.mutation_epoch())
         };
         self.apply_prepared_edit(&edit, runtime)
     }
@@ -872,11 +855,7 @@ impl Editor {
                 let primary_index = self.document.selection().primary_index().min(heads.len() - 1);
                 txn = txn.with_selection(Selection::new(heads, primary_index));
             }
-            PreparedEdit::new(
-                txn,
-                buffer_guard.history.current_revision(),
-                buffer_guard.history.mutation_epoch(),
-            )
+            PreparedEdit::new(txn, buffer_guard.history.mutation_epoch())
         };
         let _ = self.apply_prepared_edit(&edit, runtime);
     }
