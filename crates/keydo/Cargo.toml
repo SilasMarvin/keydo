@@ -27,3 +27,10 @@ crossterm.workspace = true
 anyhow.workspace = true
 
 reqwest = "0.12.24"
+serde = { workspace = true, features = ["derive"], optional = true }
+
+[features]
+testing = ["dep:serde"]
+
+[dev-dependencies]
+keydo = { path = ".", features = ["testing"] }

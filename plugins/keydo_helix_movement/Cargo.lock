@@ -1465,6 +1465,7 @@ dependencies = [
  "ratatui",
  "reqwest",
  "ropey",
+ "serde",
  "snafu",
  "tarpc",
  "tokio",

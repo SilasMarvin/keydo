@@ -339,152 +339,150 @@ impl ServerRunner {
                 }
             }
 
-            let mut render_windows = HashSet::new();
-
-            while let Some(msg) = batch.pop_front() {
-                match msg {
-                    ServerMsg::Init { request, reply } => {
-                        let span = tracing::info_span!(
-                            "server_init",
-                            width = request.width,
-                            height = request.height,
-                            callback_socket = %request.callback_socket.display()
-                        );
-                        let _guard = span.enter();
-                        let InitRequest {
-                            width,
-                            height,
-                            callback_socket,
-                            origin_window_id,
-                            starting_action_requests,
-                        } = request;
-                        let response = match self
-                            .handle_init(width, height, callback_socket, origin_window_id)
-                            .await
-                        {
-                            Ok(window_id) => {
-                                // Its first frame; nothing else marks a newly opened window.
-                                render_windows.insert(window_id);
-                                for request in starting_action_requests {
-                                    batch.push_back(ServerMsg::DispatchAction {
-                                        window_id,
-                                        request,
-                                    });
-                                }
-                                ServerResponse::Ok(window_id)
-                            }
-                            Err(err) => {
-                                tracing::error!("Init failed: {err}");
-                                ServerResponse::Err(err.to_string())
-                            }
-                        };
-                        let _ = reply.send(response);
-                    }
-                    ServerMsg::CloseWindow { window_id } => {
-                        self.close_window(window_id);
-                    }
-                    ServerMsg::ClientEvent { window_id, event } => {
-                        let span =
-                            tracing::info_span!("server_client_event", window_id = window_id);
-                        let _guard = span.enter();
-                        if let Err(e) = self.handle_client_event(window_id, event) {
-                            tracing::error!("Error handling client event {e:?}");
-                        }
-                        self.flush_buffer_events();
-                        if self.windows.contains_key(&window_id) {
-                            render_windows.insert(window_id);
-                        }
-                    }
-                    ServerMsg::DispatchAction { window_id, request } => {
-                        let span =
-                            tracing::info_span!("server_action_request", window_id = window_id);
-                        let _guard = span.enter();
-                        let response = self.handle_action_request(window_id, request).await;
-                        self.flush_buffer_events();
-                        let should_render = matches!(response, ServerResponse::Ok(()));
-                        if !should_render && let ServerResponse::Err(err) = response {
-                            tracing::warn!("Action request rejected: {err}");
-                        }
-                        if should_render && self.windows.contains_key(&window_id) {
-                            render_windows.insert(window_id);
-                        }
-                    }
-                    ServerMsg::Dispatch { message: DispatchMessage::Redraw } => {
-                        render_windows.extend(self.windows.ids());
-                    }
-                    ServerMsg::Dispatch { message: DispatchMessage::Event(event) } => {
-                        match event.addressed_to {
-                            Some(window_id) => {
-                                let span =
-                                    tracing::info_span!("window_event", window_id = window_id);
-                                let _guard = span.enter();
-                                let dispatch = self.bus();
-                                if let Err(err) = self.process_event(window_id, &event, &dispatch) {
-                                    tracing::error!("Dispatch error for window {window_id}: {err}");
-                                } else if self.windows.contains_key(&window_id) {
-                                    render_windows.insert(window_id);
-                                }
-                            }
-                            None => {
-                                let span = tracing::info_span!("windowless_dispatch");
-                                let _guard = span.enter();
-                                if let Err(err) = self.handle_windowless_event(&event) {
-                                    tracing::error!("Dispatch error: {err:#}");
-                                }
-                                // Any window could be showing what this was about.
-                                render_windows.extend(self.windows.ids());
-                            }
-                        }
-                        self.flush_buffer_events();
-                    }
-                    ServerMsg::Dispatch {
-                        message: DispatchMessage::Action { window_id, invocation },
-                    } => {
-                        let span = tracing::info_span!("window_action", window_id = window_id);
-                        let _guard = span.enter();
-                        let dispatch = self.bus();
-                        if let Err(err) =
-                            self.run_action_invocation(window_id, &invocation, &dispatch)
-                        {
-                            tracing::error!("Dispatch error for window {window_id}: {err}");
-                        } else if self.windows.contains_key(&window_id) {
-                            render_windows.insert(window_id);
-                        }
-                        self.flush_buffer_events();
-                    }
-                    ServerMsg::Dispatch {
-                        message: DispatchMessage::ServerAction { window_id, action },
-                    } => {
-                        let span =
-                            tracing::info_span!("window_server_action", window_id = window_id);
-                        let _guard = span.enter();
-                        if let Err(err) = self.handle_server_action(window_id, action).await {
-                            tracing::error!("Dispatch error for window {window_id}: {err}");
-                        } else if self.windows.contains_key(&window_id) {
-                            render_windows.insert(window_id);
-                        }
-                        self.flush_buffer_events();
-                    }
-                }
-            }
-
-            // Settled as well as repainted: written into from elsewhere, it has had no settle pass.
-            let written_to: Vec<WindowId> = self.written_to.drain().collect();
-            for window_id in written_to {
-                if self.windows.contains_key(&window_id) {
-                    self.settle_widgets(window_id);
-                    render_windows.insert(window_id);
-                }
-            }
-
-            for window_id in render_windows {
-                if let Err(err) = self.push_render(window_id).await {
-                    tracing::error!("Render error for window {window_id}: {err}");
-                }
-            }
+            self.process_batch(batch).await;
 
             if disconnected {
                 break;
+            }
+        }
+    }
+
+    /// Handles one batch of messages, then settles and repaints every window it touched. A handler
+    /// may queue more work onto `batch` (an init's starting actions); it runs in the same pass.
+    pub(crate) async fn process_batch(&mut self, mut batch: VecDeque<ServerMsg>) {
+        let mut render_windows = HashSet::new();
+
+        while let Some(msg) = batch.pop_front() {
+            match msg {
+                ServerMsg::Init { request, reply } => {
+                    let span = tracing::info_span!(
+                        "server_init",
+                        width = request.width,
+                        height = request.height,
+                        callback_socket = %request.callback_socket.display()
+                    );
+                    let _guard = span.enter();
+                    let InitRequest {
+                        width,
+                        height,
+                        callback_socket,
+                        origin_window_id,
+                        starting_action_requests,
+                    } = request;
+                    let response = match self
+                        .handle_init(width, height, callback_socket, origin_window_id)
+                        .await
+                    {
+                        Ok(window_id) => {
+                            // Its first frame; nothing else marks a newly opened window.
+                            render_windows.insert(window_id);
+                            for request in starting_action_requests {
+                                batch.push_back(ServerMsg::DispatchAction { window_id, request });
+                            }
+                            ServerResponse::Ok(window_id)
+                        }
+                        Err(err) => {
+                            tracing::error!("Init failed: {err}");
+                            ServerResponse::Err(err.to_string())
+                        }
+                    };
+                    let _ = reply.send(response);
+                }
+                ServerMsg::CloseWindow { window_id } => {
+                    self.close_window(window_id);
+                }
+                ServerMsg::ClientEvent { window_id, event } => {
+                    let span = tracing::info_span!("server_client_event", window_id = window_id);
+                    let _guard = span.enter();
+                    if let Err(e) = self.handle_client_event(window_id, event) {
+                        tracing::error!("Error handling client event {e:?}");
+                    }
+                    self.flush_buffer_events();
+                    if self.windows.contains_key(&window_id) {
+                        render_windows.insert(window_id);
+                    }
+                }
+                ServerMsg::DispatchAction { window_id, request } => {
+                    let span = tracing::info_span!("server_action_request", window_id = window_id);
+                    let _guard = span.enter();
+                    let response = self.handle_action_request(window_id, request).await;
+                    self.flush_buffer_events();
+                    let should_render = matches!(response, ServerResponse::Ok(()));
+                    if !should_render && let ServerResponse::Err(err) = response {
+                        tracing::warn!("Action request rejected: {err}");
+                    }
+                    if should_render && self.windows.contains_key(&window_id) {
+                        render_windows.insert(window_id);
+                    }
+                }
+                ServerMsg::Dispatch { message: DispatchMessage::Redraw } => {
+                    render_windows.extend(self.windows.ids());
+                }
+                ServerMsg::Dispatch { message: DispatchMessage::Event(event) } => {
+                    match event.addressed_to {
+                        Some(window_id) => {
+                            let span = tracing::info_span!("window_event", window_id = window_id);
+                            let _guard = span.enter();
+                            let dispatch = self.bus();
+                            if let Err(err) = self.process_event(window_id, &event, &dispatch) {
+                                tracing::error!("Dispatch error for window {window_id}: {err}");
+                            } else if self.windows.contains_key(&window_id) {
+                                render_windows.insert(window_id);
+                            }
+                        }
+                        None => {
+                            let span = tracing::info_span!("windowless_dispatch");
+                            let _guard = span.enter();
+                            if let Err(err) = self.handle_windowless_event(&event) {
+                                tracing::error!("Dispatch error: {err:#}");
+                            }
+                            // Any window could be showing what this was about.
+                            render_windows.extend(self.windows.ids());
+                        }
+                    }
+                    self.flush_buffer_events();
+                }
+                ServerMsg::Dispatch {
+                    message: DispatchMessage::Action { window_id, invocation },
+                } => {
+                    let span = tracing::info_span!("window_action", window_id = window_id);
+                    let _guard = span.enter();
+                    let dispatch = self.bus();
+                    if let Err(err) = self.run_action_invocation(window_id, &invocation, &dispatch)
+                    {
+                        tracing::error!("Dispatch error for window {window_id}: {err}");
+                    } else if self.windows.contains_key(&window_id) {
+                        render_windows.insert(window_id);
+                    }
+                    self.flush_buffer_events();
+                }
+                ServerMsg::Dispatch {
+                    message: DispatchMessage::ServerAction { window_id, action },
+                } => {
+                    let span = tracing::info_span!("window_server_action", window_id = window_id);
+                    let _guard = span.enter();
+                    if let Err(err) = self.handle_server_action(window_id, action).await {
+                        tracing::error!("Dispatch error for window {window_id}: {err}");
+                    } else if self.windows.contains_key(&window_id) {
+                        render_windows.insert(window_id);
+                    }
+                    self.flush_buffer_events();
+                }
+            }
+        }
+
+        // Settled as well as repainted: written into from elsewhere, it has had no settle pass.
+        let written_to: Vec<WindowId> = self.written_to.drain().collect();
+        for window_id in written_to {
+            if self.windows.contains_key(&window_id) {
+                self.settle_widgets(window_id);
+                render_windows.insert(window_id);
+            }
+        }
+
+        for window_id in render_windows {
+            if let Err(err) = self.push_render(window_id).await {
+                tracing::error!("Render error for window {window_id}: {err}");
             }
         }
     }
@@ -539,6 +537,56 @@ impl ServerRunner {
             )
         };
 
+        Ok(self.register_window(window, client))
+    }
+
+    /// Opens a window on `buffer` rather than the scratch buffer or splash an init gets. For
+    /// callers that drive the runner in-process instead of through a client connection.
+    #[cfg(feature = "testing")]
+    pub(crate) fn open_window_on_buffer(
+        &mut self,
+        width: u16,
+        height: u16,
+        client: KeydoClientClient,
+        buffer: keydo_core::buffer::core::Buffer,
+    ) -> WindowId {
+        let handle = self.env.buffers.insert(buffer);
+        let buffer = self.env.buffers.get_from_handle(&handle);
+        let window = Window::new_with_active_buffer(
+            width,
+            height,
+            buffer,
+            handle,
+            Arc::clone(&self.dispatch_sink),
+            None,
+            None,
+            &self.env,
+        );
+        self.register_window(window, client)
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn window(&self, window_id: WindowId) -> Option<&Window> {
+        self.windows.get(&window_id).map(|state| &state.window)
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn window_mut(&mut self, window_id: WindowId) -> Option<&mut Window> {
+        self.windows.get_mut(&window_id).map(|state| &mut state.window)
+    }
+
+    /// Settles `window_id`'s widgets and repaints it, as the end of a batch would.
+    #[cfg(feature = "testing")]
+    pub(crate) async fn settle_and_render(&mut self, window_id: WindowId) {
+        self.flush_buffer_events();
+        self.settle_widgets(window_id);
+        if let Err(err) = self.push_render(window_id).await {
+            tracing::error!("Render error for window {window_id}: {err}");
+        }
+    }
+
+    /// Adds `window` to the map and announces it.
+    fn register_window(&mut self, window: Window, client: KeydoClientClient) -> WindowId {
         let window_id = window.id;
         self.windows.insert(
             window_id,
@@ -547,8 +595,7 @@ impl ServerRunner {
         if let Err(err) = self.handle_windowless_event(&Event::new::<WindowOpened>(window_id)) {
             tracing::error!("Window opened handlers failed for window {window_id}: {err:#}");
         }
-
-        Ok(window_id)
+        window_id
     }
 
     /// After each unit of work rather than per frame: an action may move a cursor and

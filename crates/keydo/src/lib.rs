@@ -30,6 +30,8 @@ use tokio_serde::formats::MessagePack;
 
 pub mod builder;
 mod server;
+#[cfg(feature = "testing")]
+pub mod testing;
 
 use keydo_core::context::RuntimeEnv;
 use keydo_core::server::LoggingInfo;
@@ -212,9 +214,18 @@ impl Keydo {
         KeydoBuilder::new(config, logging)
     }
 
-    pub async fn run(self) -> Result<(), Error> {
-        let args = Args::parse();
-
+    /// The runner this editor serves from, with the channel that feeds it.
+    fn into_runner(
+        self,
+        server: keydo_core::server::ServerId,
+    ) -> Result<
+        (
+            ServerRunner,
+            tokio::sync::mpsc::UnboundedSender<server::runner::ServerMsg>,
+            tokio::sync::mpsc::UnboundedReceiver<server::runner::ServerMsg>,
+        ),
+        Error,
+    > {
         let (runner_tx, runner_rx) = tokio::sync::mpsc::unbounded_channel();
         let dispatch_sink = std::sync::Arc::new(RunnerDispatchSink::new(runner_tx.clone()));
         let runtime = Arc::new(
@@ -231,9 +242,16 @@ impl Keydo {
             decorations: self.decorations,
             layouts: self.layouts,
             globals: GlobalExtensions::new(),
-            server_snapshot: ServerSnapshot::new(args.server, self.logging),
+            server_snapshot: ServerSnapshot::new(server, self.logging),
         };
         let runner = ServerRunner::new(env, self.plugins, dispatch_sink, self.splash_factory);
+        Ok((runner, runner_tx, runner_rx))
+    }
+
+    pub async fn run(self) -> Result<(), Error> {
+        let args = Args::parse();
+
+        let (runner, runner_tx, runner_rx) = self.into_runner(args.server)?;
         tokio::spawn(runner.run(runner_rx));
 
         let connection_guard_state = Arc::new(ConnectionGuardState {

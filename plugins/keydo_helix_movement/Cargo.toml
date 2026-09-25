@@ -14,4 +14,4 @@ ropey = { version = "1.6.1", default-features = false, features = ["simd", "cr_l
 serde = { version = "1.0.228", features = ["derive"] }
 
 [dev-dependencies]
-keydo = { path = "../../crates/keydo" }
+keydo = { path = "../../crates/keydo", features = ["testing"] }
