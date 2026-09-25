@@ -554,7 +554,7 @@ impl LspPlugin {
 
     /// Asks the first server attached to `buffer_id` that offers `feature`.
     ///
-    /// Only one answers, so a second server's code actions are never offered: TODO 19.
+    /// Only one answers, so a second server's code actions are never offered: LSP-WORKLIST 18.
     fn ask(
         &mut self,
         dispatch: &DispatchBus,

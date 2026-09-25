@@ -642,7 +642,7 @@ pub mod panel {
     impl Floatable for SignaturePanel {
         /// Bottom left, where this editor puts what it has to say about the cursor. Hover
         /// takes the same corner and draws over this one when both are up, which needs the
-        /// two to be placed against the cursor rather than docked: TODO 27.
+        /// two to be placed against the cursor rather than docked: LSP-WORKLIST 19.
         fn floating_area(&self, full: Rect) -> Rect {
             panel::bottom_left(full, WIDTH, self.height(full))
         }

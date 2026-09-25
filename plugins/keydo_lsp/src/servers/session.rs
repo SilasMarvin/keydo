@@ -405,7 +405,7 @@ impl Session {
             }
             Message::Request { id, method, params } if method == "workspace/applyEdit" => {
                 // Answered once the edit is read, before the main loop applies it: a failure
-                // there is told to the user, not the server (LSP-WORKLIST item 27).
+                // there is told to the user, not the server (LSP-WORKLIST 6).
                 match params.get("edit").map(WorkspaceEdit::from_wire) {
                     Some(Ok(edit)) => {
                         let _ = self.outgoing.send(Message::ok(id, json!({ "applied": true })));

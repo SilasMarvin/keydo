@@ -1,133 +1,113 @@
-# keydo — LSP stack worklist
+# keydo — language server worklist
 
-Lives as long as the stack does: when the last of #32-#36 lands, whatever is still open here
-moves to TODO.md and this file goes. Ordered by impact (how often a user hits it × how bad it
-is), biggest first. The PR in brackets is where the fix lands; a fix below the top of the stack
-means rebasing everything above it. Rebase once, after all downstack fixes.
+Everything open in `keydo_lsp`, ordered by impact (how often a user hits it × how bad it is),
+biggest first. A fix that lands in `keydo_core` lives in TODO.md even when the language server is
+what needs it; items here name those by TODO number.
 
 ## Defects
 
-- [x] 1. Done as PR #37 (`view-layout`, off `main`). Still to do: rebase #31–#36 onto it.
-  - #34's inlay hints move to a `LayoutProvider`.
-  - #31's cursor diagnostic line stays a virtual line, emitted by a `LayoutProvider` from
-    `LayoutContext::cursor` (as Helix does). Its colour comes from the `error`/`warning`/`info`/
-    `hint` scopes, which every shipped theme defines as a foreground; `diagnostic.*` is the
-    squiggle's underline and is the wrong scope for a message line.
-  - Removed lines at the top of a file still draw below line 0 (a bug already on `main`).
-  - Not fixed in #37: a move handled in the same input batch as an edit that widens the gutter
-    measures at the old text width. Computing the width outside render needs
-    `GutterRenderer::enabled` to stop taking the render `ViewContext`.
-  - Deferred to TODO.md 14: virtual-line blocks taller than about two screens.
-  Original note: [new PR under #31, then #34] Layout outside render ignores decorations. `j`/`k`
-  ignore inlay hints (#34). `goto_window` (H/M/L), `scroll_view`, visual moves and render's
-  own end-of-document clamp ignore virtual lines, which is live on `main` (git inline diff) and
-  on by default from #31 (the diagnostic line at the cursor). Sites: `builtin_movements.rs`
-  :78, :288, :340, :374 and `position.rs:177` (`softwrapped_dimensions`).
-  Design after adversarial review:
-  - `ViewLayout` (a `TextFormat` plus lowered layout decorations) with one constructor on
-    `Document`. `TextAnnotations` can be constructed only inside `document/` and in tests.
-  - Layout decorations are built for the whole file and never scoped to a range. Scoping is
-    circular: render collects before it moves the view.
-  - Layouts built for movement carry no selection, so a cursor-anchored virtual line is not
-    part of them.
-  - Pre-existing bugs fixed alongside:
-    - `VirtLineReservation::reset_pos` (`decoration.rs:326`) counts the previous line's
-      block a second time.
-    - `visible_doc_lines` adds a virtual row offset to a line number (`mod.rs:201`).
-    - `softwrapped_dimensions` walks from char 0 with no annotations.
-  - Tests cover `goto_window`, `scroll_view`, `gj` over a virtual line, `G` followed by `j`,
-    and `j` over a hint. Each test is mutation-checked.
-- [ ] 2. [#33, #36, #31] A dead server produces an error toast on every keystroke. `ask`'s
-  failure callback reports `Disconnected`. The comments at `lib.rs:439` and
-  `completion.rs:456` claim this is suppressed. Suppressing it needs a single "server
-  exited" notice in its place: `servers/mod.rs:243` already dispatches `ServerStatusChanged`
-  at the point of death, and that is the hook.
-- [x] 3. [#35] An action that carries a `command` and resolvable `data` loses its edit. The
-  resolve branch (`code_action.rs:498`) is skipped whenever `command` is present.
-- [x] 4. [#35] `perform` can do nothing and say nothing: `edit: None` plus an unparseable
-  command returns `Ok(())` (`code_action.rs:541`). Related: the same `Err` is surfaced by
-  different machinery from `apply_code_action` and from `on_code_action_resolved`.
-- [ ] 5. [#33] The `open` check is global (`signature.rs:149`). A panel open in one window
-  causes another window to be asked on an edit that was not a trigger.
-- [ ] 6a. [#34] Inlay hints name a theme scope (`ThemedStyle`), and a scope no theme defines draws
-  as ordinary text. Only `tokyonight` defines `ui.virtual.inlay-hint` and only `base16` defines
-  bare `ui.virtual`, so hints would be invisible as hints in `noctis_bordo` and `noctis_lux`. Add
-  the entry to both when #34 lands.
-- [ ] 6. [#34] An older hint answer at the same mutation epoch still replaces the current
-  hints (`inlay.rs:208-238`). The id check only clears bookkeeping and never returns. The test
-  named for this case (`inlay.rs:284`) uses a future epoch and never reaches the id guard.
-- [ ] 7. [#32] `sent` is overwritten even when the document was not re-announced
-  (`lib.rs:292`). A second buffer on a path the servers already hold resets the diff base to
-  its own text. This is a subcase of TODO 15 (two buffers, one server document), so it only
-  bites when the first buffer has unsaved edits at the moment the second one opens.
-- [ ] 8. [#32] A pure insert skips the `\r\n` guard (`sync.rs:52-68`, the `_ => start` arm).
-  It can only be reached if something inserts between the `\r` and the `\n`.
-- [ ] 9. [#33] The per-window fan-out cancels itself, because in-flight requests are keyed
-  `(ServerKey, Feature)` with no window. It is latent today: every open makes a new buffer, so
-  two windows never share a `BufferId`. It becomes reachable once TODO 10/15 lands.
-- [x] 10. [#35] No test covers the two-way `workspace/applyEdit` contract (the request in
-  and the `applied` reply out).
+- [ ] 1. A dead server produces an error toast on every keystroke. Completion and signature help
+  ask as the user types, and `ask`'s reply closure reports `RequestFailed::Disconnected` through
+  `report_failure` each time; the `let _ = self.ask(..)` at those call sites only silences the
+  synchronous "no server offers this". The fix is one "server exited" notice in its place:
+  `servers/mod.rs` already dispatches `ServerStatusChanged` at the point of death.
+- [ ] 2. Malformed edits on the two mutating paths are swallowed, and the two disagree about how.
+  `format::edits_of` is `Vec::deserialize(result).unwrap_or_default()`, so one unreadable edit
+  in a formatting answer yields no edits and `format` skips the dispatch: the user presses
+  format, nothing changes, nothing is said. `wire::workspace::text_edits` is
+  `filter_map(|item| TextEdit::deserialize(item).ok())`, so one unreadable edit in a rename is
+  dropped and the rest applied: renamed in nine places out of ten, silently. Partial application
+  is worse than none, and `WorkspaceEdit::from_wire` already has an `Unusable::Unreadable` path.
+  Both should refuse the whole set and report it the way a server error is reported.
+- [ ] 3. Hover is matched to its request by char offset alone (`ResolvedHover` carries the window
+  and `asked_at`, no buffer), so an answer can land in a different buffer scrolled to the same
+  offset. Carry the buffer id.
+- [ ] 4. The signature panel reads the editor's mode when the answer lands (`asked_in` in
+  `on_signature_resolved`), so a `(` typed just before Esc can show the panel over normal mode.
+  Completion had the same race and now anchors to `BufferEdit::typed_in`, the mode the text was
+  typed in; the panel should do the same.
+- [ ] 5. `sent` is overwritten even when the document was not re-announced (`on_buffer_opened`
+  inserts it after the `already_open` check skipped `didOpen`). A second buffer on a path the
+  servers already hold resets the diff base to its own text, so it only bites when the first
+  buffer has unsaved edits as the second opens. A subcase of TODO 15.
+- [ ] 6. `workspace/applyEdit` is answered `applied: true` once the edit is read, before the main
+  loop applies it (`session.rs`). An edit dropped there is reported to the user, but the server
+  believes it applied. A true answer needs the session to wait on a reply from the apply,
+  including the `ApplyEdits` it queues.
+- [ ] 7. A code action's pending command matches `EditsLanded` by buffer and base epoch only
+  (`PendingCommand::landed`). Another `ApplyEdits` measured at the same epoch -- a completion
+  accepted, a format -- that lands first is taken for the action's own, and its real `Stale`
+  report is then ignored. An id carried on `ApplyEditsArgs` would make the match exact.
+- [ ] 8. The server is never told about files written on disk. A rename or code action that edits
+  or creates a closed file writes it directly, and nothing sends `didChangeWatchedFiles`, so the
+  server's view of those files is stale until it notices on its own.
+- [ ] 9. `pull_diagnostics` takes a fresh request id on every settle and never records it in
+  `in_flight`, so nothing supersedes it. Against a server that never answers
+  `textDocument/diagnostic`, each pause in typing leaks a `Session::pending` entry, and two
+  concurrent pulls carry the same `previousResultId`.
+- [ ] 10. `read_message` gives up the connection on one non-UTF-8 byte in a header, where a bad
+  body is skipped. Skipping a header risks desyncing mid-block, so it needs a deliberate fix.
+- [ ] 11. A pure insert skips the `\r\n` guard in `wire::sync` (the `_ => start` arm). It can only
+  be reached if something inserts between a `\r` and its `\n`.
 
-- [ ] 27. [#35] `workspace/applyEdit` is answered `applied: true` once the edit is read, before
-  the main loop applies it (`session.rs`). An edit dropped there (a version the buffer passed,
-  no focused editor) is reported to the user, but the server believes it applied. A true answer
-  needs the session to wait on a reply from the apply, including the `ApplyEdits` it queues.
+## Completion
 
-- [ ] 28. [#35] A code action's pending command matches `EditsLanded` by buffer and base epoch
-  only (`code_action.rs`, `PendingCommand::landed`). Another `ApplyEdits` measured at the same
-  epoch -- a completion accepted, a format -- that lands first is taken for the action's own,
-  and its real `Stale` report is then ignored. An id carried on `ApplyEditsArgs` would make the
-  match exact.
+- [ ] 12. Pressing Esc and then going straight back into insert at the same cursor, before a slow
+  server answers, can bring the list back: the question was never withdrawn, since core closed
+  the list without the plugin hearing of it.
+- [ ] 13. Backspacing over a trigger (the `.` in `foo.b`) closes the list and the next answer
+  reopens it for `foo`. It ends in the right state; the flicker is the panel removing itself in
+  settle without withdrawing its question.
+- [ ] 14. Accepting from a list the buffer has moved past keeps additional edits that end before
+  the name, assuming only this window typed since. Another window on the same buffer editing
+  above the name can shift them.
 
-## Dead code and false comments (one pass, each rebased to its PR)
+## Performance and robustness
 
-- [ ] 11. [#32] `position.rs:75` says `sync` widens a change. Nothing widens; it returns
-  `None` and the caller resends the whole document.
-- [ ] 12. [#33] Orphan doc line above `capabilities` (`lib.rs:166`).
-- [ ] 13. [#34] `MarkNamespace::defaults()` override equals `MarkOptions::default()`
-  (`inlay.rs:84-92`).
-- [ ] 14. [#34] "three of the four shipped themes" (`decoration.rs:518`): only `base16`
-  defines bare `ui.virtual`.
-- [ ] 15. [#34] Module doc names "a click" (`inlay.rs:5`); no click path exists.
-- [ ] 16. [#36] `BufferArgs` (`completion.rs:311`) is never referenced.
+- [ ] 15. A rename writes closed files synchronously on the main loop; a large one freezes the UI
+  for the duration.
+- [ ] 16. `symbol.rs` takes a buffer lock inside a reply closure on the session task, which stalls
+  that server's whole connection while it waits. Convert on the runner side.
+- [ ] 17. `$/progress` dispatches a windowless `ServerStatusChanged` per tick, waking every plugin,
+  widget and settle pass; rust-analyzer emits these at a high rate while indexing.
 
-## Known, deliberately deferred
+## Features and UI
 
-- #36: movement keys are dead while the completion list is open. This is TODO 21.
-- Widgets created by a settle render before any settle pass sees them.
-- Nothing detects a settle that never reaches a fixed point.
+- [ ] 18. `keydo_lsp` asks one server per feature: the first in the configured list that offers
+  it (`LspPlugin::ask`). Helix fans every read-only query out to all of them and merges (goto,
+  references, hover, code actions, symbols, inlay hints); only mutations go to one server. It
+  bites hardest on code actions, where the canonical pairs are typescript-language-server +
+  eslint and pyright + ruff: the linter carries the quickfixes, the type checker is listed first,
+  and the fixes are never offered. The fix is an accumulator in `ask`, keyed by window and
+  feature with a count of outstanding replies, each feature merging its own answer shape, and
+  the failure modes (one server slow, one dead mid-flight, partial results) covered. Unifying
+  `in_flight`, `in_flight_hints` and `in_flight_workspace_symbols` under one key belongs here.
+- [ ] 19. Hover, the signature panel and the completion list all take the bottom-left corner, and
+  completion and signature help are both up while an argument is typed. With two up the rects
+  are identical and the later one covers the other. VS Code anchors these to the cursor and lets
+  its layout place them; Helix keeps them on separate layers. Anchoring to the cursor is the fix,
+  and it touches `hover.rs`, `signature.rs` and `completion.rs` alike.
+- [ ] 20. The signature panel does not close when the cursor leaves a call without leaving the
+  mode (arrow keys in insert, a click). Its settle sees the move but cannot tell where the call
+  ends; only the server knows. Needs TODO 22, a cursor-moved event to re-ask on.
+- [ ] 21. Hover cannot be scrolled. It is a render-only panel whose text is cut to 12 lines
+  (`hover.rs`). Make it an overlay on the editor in normal mode with Ctrl+d and Ctrl+u bound, as
+  Helix's popup does, and keep the full text.
+- [ ] 22. Snippets in completion, once TODO 23 lands them in core: claim `snippetSupport`, hand
+  the item's text to core, and remove `completion::filled_in`.
+- [ ] 23. Make `keydo_lsp` configurable: how hover is shown, icons, where errors and info appear
+  (top right or underline).
 
-## Found in #31's final review, deferred to later PRs in the stack
+## Comments
 
-- [ ] 17. [#31] `pull_diagnostics` (`diagnostic/mod.rs`) takes a fresh request id on every settle
-  and never records it in `in_flight`, so nothing supersedes it. Against a server that never
-  answers `textDocument/diagnostic`, each pause in typing leaks a `Session::pending` entry, and
-  two concurrent pulls carry the same `previousResultId`. Fix with item 9, which already has to
-  re-key in-flight requests per window.
-- [ ] 18. [#31] `read_message` gives up the connection on one non-UTF-8 byte in a header, where a
-  bad body is skipped. Skipping a header risks desyncing mid-block, so it needs a deliberate fix.
-- [x] 19. Done on `lsp` (2a9795e). `in_flight` is keyed `(server, feature, window)` and a
-  closing window cancels what it was waiting on. A window superseding its own request still
-  hears nothing, which is deliberate. Item 9 is the #33 fan-out, still open.
-- [ ] 20. [#31] Hover is matched to its request by char offset alone, so an answer can land in a
-  different buffer scrolled to the same offset. Carry the buffer id in `ResolvedHover`.
-- [ ] 21. [#31] A rename writes closed files synchronously on the main loop; a large one freezes
-  the UI for the duration.
-- [ ] 22. [#31] No panic isolation on the runner task: a panic in any handler or provider unwinds
-  it and the editor freezes silently. The session task is now guarded; the runner is not.
-- [ ] 23. [#31] `symbol.rs` takes a buffer lock inside a reply closure on the session task, which
-  stalls that server's whole connection while it waits. Convert on the runner side.
-- [ ] 24. [#31] `$/progress` dispatches a windowless `ServerStatusChanged` per tick, waking every
-  plugin, widget and settle pass; rust-analyzer emits these at a high rate while indexing.
-- [ ] 25. [#31] Tests that do not discriminate. Mostly done on `lsp` (eb46801): the whole suite
-  was audited by mutation, 17 redundant tests went and 18 that passed while the code they name
-  was broken were strengthened; `only_a_window_...` is renamed to say what it checks, and
-  `the_frame_comes_from_elapsed_time` is now `a_frame_lasts_one_tick` against an injected
-  `Duration`, so nothing sleeps on the wall clock. Still open:
+- [ ] 24. `wire::position` says `sync` widens a change it cannot express. Nothing widens; it
+  returns `None` and the caller resends the whole document.
+
+## Tests
+
+- [ ] 25. Tests that do not discriminate:
   `a_diagnostic_whose_text_was_deleted_is_not_counted` fabricates `MarkFlags::INVALID` instead of
-  deleting text, and `invalidate: true` (`diagnostic/mod.rs:212`) still has no coverage.
-- [ ] 26. [#31] Untested behaviour worth covering. Done on `lsp`: `LspPlugin::ask` (8 tests in
-  `ask_tests`), `transport::write_message` (framing asserted byte for byte), and separately
-  `RenamePrompt::commit` and `apply_workspace_edit`, neither of which had any test. Still open:
-  diagnostic marks surviving edits, and document sync -- `on_buffer_opened`/`_edited`/`_saved`
-  are wired at `lib.rs:599-602` and none of the five tests in that file drive them.
+  deleting text, and `invalidate: true` in the diagnostics mark options has no coverage.
+- [ ] 26. Untested: diagnostic marks surviving edits, and document sync. `on_buffer_opened`,
+  `_edited` and `_saved` are wired in `lib.rs` and no test drives them. Plugin-level tests of
+  widget decisions wait on TODO 18.
