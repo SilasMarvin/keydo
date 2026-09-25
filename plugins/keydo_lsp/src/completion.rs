@@ -414,7 +414,7 @@ impl LspPlugin {
         edit: &BufferEdit,
         ctx: &mut dyn ExecutionContext,
     ) {
-        let window_id = edit.window;
+        let Some(window_id) = edit.window else { return };
         let opens = self.worth_completing(edit);
         if !opens && open_list(window_id, ctx).is_none() {
             return;
@@ -675,7 +675,13 @@ mod tests {
         let typed_in = typed.then(|| ModeId::new("test.insert"));
         let start = Rope::from_str("let tot\n");
         let txn = Transaction::change(&start, [(7, 7, Some("a".into()))].into_iter());
-        BufferEdit { buffer_id, changes: txn.changes().clone(), version: 1, window: 3, typed_in }
+        BufferEdit {
+            buffer_id,
+            changes: txn.changes().clone(),
+            version: 1,
+            window: Some(3),
+            typed_in,
+        }
     }
 
     #[test]

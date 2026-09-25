@@ -26,16 +26,18 @@ what needs it; items here name those by TODO number.
   `on_signature_resolved`), so a `(` typed just before Esc can show the panel over normal mode.
   Completion had the same race and now anchors to `BufferEdit::typed_in`, the mode the text was
   typed in; the panel should do the same.
-- [x] 5. Folded into TODO 15: `sent` being overwritten by a second buffer on an open path is one
+- [x] 5. Folded into TODO 14: `sent` being overwritten by a second buffer on an open path is one
   symptom of two buffers sharing one server document, and only sharing the buffer fixes it.
 - [x] 6. `workspace/applyEdit` is answered `applied: true` once the edit is read, before the main
   loop applies it (`session.rs`). An edit dropped there is reported to the user, but the server
   believes it applied. A true answer needs the session to wait on a reply from the apply,
-  including the `ApplyEdits` it queues.
-- [ ] 7. A code action's pending command matches `EditsLanded` by buffer and base epoch only
+  including the `ApplyEdits` it queues. That last gap is closed: open buffers now take a
+  workspace edit through `Buffer::apply` before the reply goes out.
+- [x] 7. A code action's pending command matches `EditsLanded` by buffer and base epoch only
   (`PendingCommand::landed`). Another `ApplyEdits` measured at the same epoch -- a completion
   accepted, a format -- that lands first is taken for the action's own, and its real `Stale`
   report is then ignored. An id carried on `ApplyEditsArgs` would make the match exact.
+  Resolved by windowless buffer edits: the command waits for the version its own edit produced.
 - [ ] 8. The server is never told about files written on disk. A rename or code action that edits
   or creates a closed file writes it directly, and nothing sends `didChangeWatchedFiles`, so the
   server's view of those files is stale until it notices on its own.
@@ -91,11 +93,11 @@ what needs it; items here name those by TODO number.
   and it touches `hover.rs`, `signature.rs` and `completion.rs` alike.
 - [ ] 20. The signature panel does not close when the cursor leaves a call without leaving the
   mode (arrow keys in insert, a click). Its settle sees the move but cannot tell where the call
-  ends; only the server knows. Needs TODO 22, a cursor-moved event to re-ask on.
+  ends; only the server knows. Needs TODO 21, a cursor-moved event to re-ask on.
 - [ ] 21. Hover cannot be scrolled. It is a render-only panel whose text is cut to 12 lines
   (`hover.rs`). Make it an overlay on the editor in normal mode with Ctrl+d and Ctrl+u bound, as
   Helix's popup does, and keep the full text.
-- [ ] 22. Snippets in completion, once TODO 23 lands them in core: claim `snippetSupport`, hand
+- [ ] 22. Snippets in completion, once TODO 22 lands them in core: claim `snippetSupport`, hand
   the item's text to core, and remove `completion::filled_in`.
 - [ ] 23. Make `keydo_lsp` configurable: how hover is shown, icons, where errors and info appear
   (top right or underline).
@@ -112,4 +114,4 @@ what needs it; items here name those by TODO number.
   deleting text, and `invalidate: true` in the diagnostics mark options has no coverage.
 - [ ] 26. Untested: diagnostic marks surviving edits, and document sync. `on_buffer_opened`,
   `_edited` and `_saved` are wired in `lib.rs` and no test drives them. Plugin-level tests of
-  widget decisions wait on TODO 18.
+  widget decisions wait on TODO 17.

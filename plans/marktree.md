@@ -564,8 +564,8 @@ through the splice would desync marks the same way.
 `apply_prepared_edit`, `undo` and `redo` thread `RevisionSalvage` to and from the revision,
 mirroring the existing `selection_history` threading.
 
-This design does **not** have the bug class in TODO.md item 10 (a second `Editor` on one buffer
-never gets its selection remapped). Marks are per-buffer and spliced under the single write guard,
+This design does **not** have the bug class that was TODO.md item 10 (a second `Editor` on one
+buffer never got its selection remapped; fixed by the runner following edits). Marks are per-buffer and spliced under the single write guard,
 so every view sees one consistent set — unlike selections, which are per-view and remapped only
 for the acting editor.
 

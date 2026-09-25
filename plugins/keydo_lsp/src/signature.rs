@@ -178,7 +178,7 @@ impl LspPlugin {
         edit: &BufferEdit,
         ctx: &mut dyn ExecutionContext,
     ) {
-        let window_id = edit.window;
+        let Some(window_id) = edit.window else { return };
         let Some(tracked) = self.tracked.get(&edit.buffer_id) else { return };
         // A typed trigger opens a panel; one already up follows the cursor through any edit.
         let opens = edit.typed_in.is_some()

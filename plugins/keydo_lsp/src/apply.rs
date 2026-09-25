@@ -5,7 +5,6 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use keydo_core::Tendril;
-use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
 use keydo_core::action::WidgetActionOutcome;
@@ -13,7 +12,10 @@ use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferSource;
+use keydo_core::buffer::core::EditRejected;
+use keydo_core::buffer::core::FileLoad;
 use keydo_core::buffer::store::BufferStore;
+use keydo_core::buffer::tags;
 use keydo_core::context::ExecutionContext;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
@@ -28,6 +30,7 @@ use keydo_core::plugin::deps::anyhow;
 // `clap::Parser` derives expand to `clap::` paths, so the crate has to be nameable here.
 use keydo_core::plugin::deps::clap;
 use keydo_core::selection::Selection;
+use keydo_core::syntax::Loader;
 use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::editor::Editor;
@@ -140,26 +143,22 @@ pub(crate) fn merged(changes: &[Change]) -> Vec<Change> {
     out
 }
 
-/// An open buffer holding a file a server wants changed.
-pub(crate) struct OpenBuffer {
-    pub(crate) id: BufferId,
-    /// The buffer's mutation epoch now.
-    pub(crate) epoch: u64,
-}
-
-/// Every open buffer holding `path`.
-pub(crate) fn open_buffers(buffers: &BufferStore, path: &Path) -> Vec<OpenBuffer> {
+/// Every open buffer holding all of `path`. A picker's preview holds a slice of the file, so
+/// the file counts as closed and is written on disk.
+pub(crate) fn open_buffers(buffers: &BufferStore, path: &Path) -> Vec<BufferId> {
     let wanted = canonical(path);
     buffers
         .values()
         .iter()
         .filter_map(|buffer| {
             let buffer = buffer.read();
-            let BufferSource::File { path: open, .. } = &buffer.source else {
+            let BufferSource::File { path: open, load } = &buffer.source else {
                 return None;
             };
-            (canonical(open) == wanted)
-                .then(|| OpenBuffer { id: buffer.id, epoch: buffer.history.mutation_epoch() })
+            if buffer.has_tag(tags::PREVIEW) || !matches!(load, FileLoad::Complete) {
+                return None;
+            }
+            (canonical(open) == wanted).then_some(buffer.id)
         })
         .collect()
 }
@@ -234,6 +233,11 @@ impl Target<'_> {
     }
 }
 
+/// Why an open buffer's edits were dropped when it moved on before they arrived.
+fn stale(path: &Path) -> String {
+    format!("{} changed while the server worked, so its edits were dropped", path.display())
+}
+
 /// What a buffer should do with a set of edits.
 enum Planned {
     Apply(Transaction),
@@ -245,27 +249,6 @@ enum Planned {
     Stale,
     /// This buffer's edits, and they cannot be used.
     Refused(String),
-}
-
-/// What became of the edits one `ApplyEdits` carried to their buffer.
-pub(crate) struct EditsLanded;
-
-impl KeydoEvent for EditsLanded {
-    type Payload = Landing;
-}
-
-pub(crate) struct Landing {
-    pub buffer_id: BufferId,
-    pub base_epoch: u64,
-    pub outcome: Landed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Landed {
-    Applied,
-    Unchanged,
-    /// Stale or refused: the buffer does not have them.
-    Dropped,
 }
 
 fn plan(target: Target<'_>, args: &ApplyEditsArgs) -> Planned {
@@ -349,29 +332,18 @@ fn apply_edits(
         };
         plan(target, &payload.params)
     };
-    let outcome = match planned {
+    match planned {
         Planned::Apply(txn) => {
-            if editor.apply_change(txn, ctx.runtime()) {
-                Landed::Applied
-            } else {
-                Landed::Dropped
+            if !editor.apply_change(txn, ctx.runtime()) {
+                tracing::debug!("the editor did not take the server's edits");
             }
         }
-        Planned::NotMine => return Ok(WidgetActionOutcome::Done),
-        Planned::Unchanged => Landed::Unchanged,
-        Planned::Stale => Landed::Dropped,
+        Planned::NotMine | Planned::Unchanged | Planned::Stale => {}
         Planned::Refused(message) => {
             tracing::warn!("{message}");
             ctx.dispatch().dispatch_event::<UserNotification>(Notification::error(message));
-            Landed::Dropped
         }
-    };
-    let landing = Landing {
-        buffer_id: payload.params.buffer_id,
-        base_epoch: payload.params.base_epoch,
-        outcome,
-    };
-    ctx.dispatch().dispatch_event::<EditsLanded>(landing);
+    }
     Ok(WidgetActionOutcome::Done)
 }
 
@@ -440,25 +412,35 @@ impl LspPlugin {
         resolved: &ResolvedEdit,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
-        let outcome = self.put_workspace_edit(resolved, ctx);
-        if let Some(reply) = &resolved.reply {
-            // Open buffers take their edits later: one edited first drops them after this said
-            // applied.
-            reply.answer(outcome.map(drop));
-        }
+        self.answer_edit(resolved, ctx.buffers(), ctx.dispatch(), ctx.runtime().syntax_loader());
         Ok(())
     }
 
-    /// Puts a `WorkspaceEdit` into every file it names, and says which open buffers it is still
-    /// on its way to, with the version each was measured at. An error, already reported to the
-    /// user, says why any part of it could not be made.
-    pub(crate) fn put_workspace_edit(
+    /// [`Self::put_edit`], then tells the server whether it was made if the server is waiting.
+    pub(crate) fn answer_edit(
         &mut self,
         resolved: &ResolvedEdit,
-        ctx: &mut dyn ExecutionContext,
+        buffers: &BufferStore,
+        dispatch: &DispatchBus,
+        loader: &Loader,
+    ) {
+        let outcome = self.put_edit(resolved, buffers, dispatch, loader);
+        if let Some(reply) = &resolved.reply {
+            reply.answer(outcome.map(drop));
+        }
+    }
+
+    /// Puts a `WorkspaceEdit` into every file it names, and returns the epoch each open buffer it
+    /// edited is now at. An error, already reported to the user, says why any part of it could
+    /// not be made.
+    pub(crate) fn put_edit(
+        &mut self,
+        resolved: &ResolvedEdit,
+        buffers: &BufferStore,
+        dispatch: &DispatchBus,
+        loader: &Loader,
     ) -> Result<HashMap<BufferId, u64>, String> {
-        let dispatch = ctx.dispatch().clone();
-        let mut queued = HashMap::new();
+        let mut produced = HashMap::new();
         let mut failed = Vec::new();
         let changes = merged(&resolved.edit.changes);
 
@@ -467,7 +449,7 @@ impl LspPlugin {
         let mut blocked = Vec::new();
         for change in &changes {
             let Change::Edits { path, edits, .. } = change else { continue };
-            if !open_buffers(ctx.buffers(), path).is_empty() {
+            if !open_buffers(buffers, path).is_empty() {
                 continue;
             }
             match edited_file(path, edits) {
@@ -493,7 +475,7 @@ impl LspPlugin {
         for change in &changes {
             match change {
                 Change::Edits { path, version, edits } => {
-                    let open = open_buffers(ctx.buffers(), path);
+                    let open = open_buffers(buffers, path);
                     if open.is_empty() {
                         if let Some(text) = pending_writes.remove(path.as_path())
                             && let Err(err) = write_edited(path, &text)
@@ -502,14 +484,9 @@ impl LspPlugin {
                         }
                         continue;
                     }
-                    let edits = match serde_json::to_string(edits) {
-                        Ok(edits) => edits,
-                        Err(err) => {
-                            failed.push(format!("{}: {err}", path.display()));
-                            continue;
-                        }
-                    };
-                    for buffer in open {
+                    for buffer_id in open {
+                        let Some(buffer) = buffers.get(buffer_id) else { continue };
+                        let mut buffer = buffer.write();
                         // A named version wins.
                         let base_epoch = match version.and_then(|v| u64::try_from(v).ok()) {
                             Some(version) => version,
@@ -518,55 +495,31 @@ impl LspPlugin {
                             // no such epoch, and the buffer as it stands is the best there is.
                             None => resolved
                                 .origin
-                                .filter(|origin| origin.buffer_id == buffer.id)
-                                .map_or(buffer.epoch, |origin| origin.epoch),
+                                .filter(|origin| origin.buffer_id == buffer_id)
+                                .map_or(buffer.history.mutation_epoch(), |origin| origin.epoch),
                         };
-                        if buffer.epoch != base_epoch {
-                            failed.push(format!(
-                                "{} changed while the server worked, so its edits were dropped",
-                                path.display()
-                            ));
+                        // Before the ranges are read: against moved text they may not fit, and
+                        // "changed" is the truer thing to say. `apply` refuses it either way.
+                        if buffer.history.mutation_epoch() != base_epoch {
+                            failed.push(stale(path));
                             continue;
                         }
-                        let request =
-                            ActionRequest::typed_widget::<ApplyEdits, _>(ApplyEditsArgs {
-                                buffer_id: buffer.id,
-                                base_epoch,
-                                edits: edits.clone(),
-                            });
-                        let resolved = request.and_then(|request| {
-                            request.resolve(ctx.action_registry()).map_err(Into::into)
-                        });
-                        // One file that cannot be turned into an edit does not cancel the rest.
-                        let invocation = match resolved {
-                            Ok(invocation) => invocation,
-                            Err(err) => {
-                                failed.push(format!("{}: {err}", path.display()));
-                                continue;
-                            }
+                        let Some(ranges) =
+                            self::changes(buffer.rope.slice(..), buffer.line_ending, edits)
+                        else {
+                            failed
+                                .push(format!("the server's edits do not fit {}", path.display()));
+                            continue;
                         };
-                        if let Some(invocation) = invocation {
-                            // Only windows with an editor focused; anywhere else this fails
-                            // as "wrong context".
-                            let mut taken = false;
-                            for window_id in self.windows().collect::<Vec<_>>() {
-                                let takes_edits = ctx.window(window_id).is_some_and(|window| {
-                                    window.focused_widget().typed::<Editor>().is_some()
-                                        && window.active_buffer_id() == Some(buffer.id)
-                                });
-                                if takes_edits {
-                                    dispatch.dispatch_action_to(window_id, invocation.clone());
-                                    taken = true;
-                                }
+                        let changeset =
+                            Transaction::change(&buffer.rope, ranges.into_iter()).changes().clone();
+                        match buffer.apply(&changeset, base_epoch, loader) {
+                            Ok(epoch) => {
+                                produced.insert(buffer_id, epoch);
                             }
-                            if taken {
-                                queued.insert(buffer.id, base_epoch);
-                            } else {
-                                failed.push(format!(
-                                    "{} is not in a focused editor, so its edits were dropped",
-                                    path.display()
-                                ));
-                            }
+                            Err(EditRejected::Empty) => {}
+                            Err(EditRejected::Stale { .. }) => failed.push(stale(path)),
+                            Err(err) => failed.push(format!("{}: {err}", path.display())),
                         }
                     }
                 }
@@ -579,7 +532,7 @@ impl LspPlugin {
                     // Resolved before the move: afterwards there is nothing at `from` to find.
                     let from = canonical(from);
                     match rename(&from, to, *overwrite, *ignore_if_exists) {
-                        Ok(()) => self.reopen_renamed(&from, to, ctx.buffers(), ctx.dispatch()),
+                        Ok(()) => self.reopen_renamed(&from, to, buffers, dispatch),
                         Err(err) => failed.push(err.to_string()),
                     }
                 }
@@ -604,7 +557,7 @@ impl LspPlugin {
             dispatch.dispatch_event::<UserNotification>(Notification::error(message.clone()));
             return Err(message);
         }
-        Ok(queued)
+        Ok(produced)
     }
 
     /// Tells the servers a file gone from disk is closed, and drops what was said about it.
@@ -631,10 +584,6 @@ impl LspPlugin {
         let to = canonical(to);
         let holding = self.buffers_for_path(from);
         for (buffer_id, buffer) in buffers.retarget(&holding, &to) {
-            let (version, text) = {
-                let buffer = buffer.read();
-                (document_version(buffer.history.mutation_epoch()), buffer.rope.clone())
-            };
             let Some(tracked) = self.tracked.get_mut(&buffer_id) else { continue };
             let was = std::mem::replace(&mut tracked.path, to.clone());
             let old_uri = std::mem::replace(&mut tracked.uri, uri::from_path(&to));
@@ -644,6 +593,14 @@ impl LspPlugin {
             if let Some(held) = self.sent.remove(&was) {
                 self.sent.insert(to.clone(), held);
             }
+            // What the servers hold: an edit the buffer already has may still be queued for them.
+            let (version, text) = match self.sent.get(&to) {
+                Some(held) => (held.version, held.text.clone()),
+                None => {
+                    let buffer = buffer.read();
+                    (document_version(buffer.history.mutation_epoch()), buffer.rope.clone())
+                }
+            };
             let new_uri = tracked.uri.clone();
             let language_id = tracked.language_id.clone();
             let servers = tracked.servers.clone();
@@ -1195,22 +1152,11 @@ mod tests {
     use std::sync::Arc;
     use std::sync::Mutex;
 
-    use keydo_core::action::ActionRegistry;
-    use keydo_core::action::ActionRegistryBuilder;
     use keydo_core::buffer::core::Buffer;
     use keydo_core::buffer::core::FileLoad;
     use keydo_core::buffer::store::BufferHandle;
-    use keydo_core::config::GlobalConfig;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
-    use keydo_core::extensions::GlobalExtensions;
-    use keydo_core::keymap::KeymapRegistry;
-    use keydo_core::runtime::GlobalRuntime;
-    use keydo_core::server::ServerSnapshot;
-    use keydo_core::tui::widget::document::layout::GlobalLayoutRegistry;
-    use keydo_core::window::WindowContext;
-    use keydo_core::window::WindowId;
-    use keydo_core::workspace::WorkspaceSnapshot;
     use serde_json::json;
 
     use crate::wire::jsonrpc::Message;
@@ -1229,11 +1175,10 @@ mod tests {
         }
     }
 
-    /// Only the handles `apply_workspace_edit` reads; the rest of the trait panics if touched.
+    /// The handles a workspace edit reads.
     struct Ctx {
         buffers: Arc<BufferStore>,
         dispatch: DispatchBus,
-        actions: ActionRegistry,
         reported: Arc<Reported>,
         // Dropping a handle releases the buffer, so the store's contents live as long as this.
         open: Vec<BufferHandle>,
@@ -1242,12 +1187,9 @@ mod tests {
     impl Ctx {
         fn new() -> Self {
             let reported = Arc::new(Reported::default());
-            let mut builder = ActionRegistryBuilder::new();
-            builder.register_inventory_widget_actions().expect("the widget actions register");
             Self {
                 buffers: Arc::new(BufferStore::new()),
                 dispatch: DispatchBus::new(reported.clone()),
-                actions: builder.finish().expect("a registry"),
                 reported,
                 open: Vec::new(),
             }
@@ -1265,6 +1207,14 @@ mod tests {
             id
         }
 
+        fn text(&self, buffer_id: BufferId) -> String {
+            self.buffers.get(buffer_id).expect("open").read().rope.to_string()
+        }
+
+        fn epoch(&self, buffer_id: BufferId) -> u64 {
+            self.buffers.get(buffer_id).expect("open").read().history.mutation_epoch()
+        }
+
         fn reported(&self) -> Vec<String> {
             self.reported
                 .0
@@ -1274,58 +1224,31 @@ mod tests {
                 .map(|notification| notification.message.clone())
                 .collect()
         }
-    }
 
-    impl ExecutionContext for Ctx {
-        fn buffers(&self) -> &Arc<BufferStore> {
-            &self.buffers
-        }
-        fn config(&self) -> &Arc<GlobalConfig> {
-            unimplemented!("a workspace edit does not read the config")
-        }
-        fn runtime(&self) -> &Arc<GlobalRuntime> {
-            unimplemented!("a workspace edit does not read the runtime")
-        }
-        fn keymaps(&self) -> &Arc<KeymapRegistry> {
-            unimplemented!("a workspace edit does not read the keymaps")
-        }
-        fn server(&self) -> &ServerSnapshot {
-            unimplemented!("a workspace edit does not read the server")
-        }
-        fn workspace(&self) -> &WorkspaceSnapshot<'_> {
-            unimplemented!("a workspace edit does not read the workspace")
-        }
-        fn globals(&self) -> &GlobalExtensions {
-            unimplemented!("a workspace edit does not read the globals")
-        }
-        fn layouts(&self) -> &Arc<GlobalLayoutRegistry> {
-            unimplemented!("a workspace edit does not read the layouts")
-        }
-        fn current_window_id(&self) -> Option<WindowId> {
-            None
-        }
-        fn window(&mut self, _window_id: WindowId) -> Option<WindowContext<'_>> {
-            None
-        }
-        fn dispatch(&self) -> &DispatchBus {
-            &self.dispatch
-        }
-        fn action_registry(&self) -> &ActionRegistry {
-            &self.actions
+        fn put(
+            &self,
+            origin: Option<Origin>,
+            changes: Vec<Change>,
+        ) -> Result<HashMap<BufferId, u64>, String> {
+            let resolved = ResolvedEdit { edit: WorkspaceEdit { changes }, origin, reply: None };
+            LspPlugin::default().put_edit(
+                &resolved,
+                &self.buffers,
+                &self.dispatch,
+                &Loader::default(),
+            )
         }
     }
 
     fn apply(ctx: &mut Ctx, origin: Origin, changes: Vec<Change>) {
-        LspPlugin::default()
-            .apply_workspace_edit(
-                &ResolvedEdit {
-                    edit: WorkspaceEdit { changes },
-                    origin: Some(origin),
-                    reply: None,
-                },
-                ctx as &mut dyn ExecutionContext,
-            )
-            .expect("a refused edit is reported, not returned as a failure");
+        let resolved =
+            ResolvedEdit { edit: WorkspaceEdit { changes }, origin: Some(origin), reply: None };
+        LspPlugin::default().answer_edit(
+            &resolved,
+            &ctx.buffers,
+            &ctx.dispatch,
+            &Loader::default(),
+        );
     }
 
     #[test]
@@ -1410,6 +1333,24 @@ mod tests {
     }
 
     #[test]
+    fn a_moved_buffer_is_reported_as_changed_even_when_the_edits_no_longer_fit() {
+        let path = PathBuf::from("/w/moved.rs");
+        let mut ctx = Ctx::new();
+        let buffer_id = ctx.open(&path);
+
+        // Line 40 is past the end of the text as it stands, which a stale edit can easily name.
+        apply(
+            &mut ctx,
+            Origin { buffer_id, epoch: 9 },
+            vec![Change::Edits { path, version: None, edits: vec![edit(40, 0, 1, "x")] }],
+        );
+
+        let reported = ctx.reported();
+        assert_eq!(reported.len(), 1, "expected a refusal: {reported:?}");
+        assert!(reported[0].contains("changed while the server worked"), "{}", reported[0]);
+    }
+
+    #[test]
     fn without_a_version_a_buffer_that_did_not_ask_is_held_to_its_own_epoch() {
         let path = PathBuf::from("/w/bystander.rs");
         let mut ctx = Ctx::new();
@@ -1422,13 +1363,81 @@ mod tests {
             vec![Change::Edits { path, version: None, edits: vec![edit(0, 4, 9, "total")] }],
         );
 
-        let reported = ctx.reported();
-        assert_eq!(reported.len(), 1, "expected the edits to reach dispatch: {reported:?}");
-        assert!(
-            reported[0].contains("not in a focused editor"),
-            "the edits got as far as looking for a window: {}",
-            reported[0]
+        assert_eq!(ctx.reported(), Vec::<String>::new());
+        assert_eq!(ctx.text(buffer_id), "let total = 1;\n");
+    }
+
+    #[test]
+    fn an_open_buffer_takes_the_edit_before_put_returns() {
+        let path = PathBuf::from("/w/open.rs");
+        let mut ctx = Ctx::new();
+        let buffer_id = ctx.open(&path);
+        let base = ctx.epoch(buffer_id);
+
+        let produced = ctx
+            .put(
+                Some(Origin { buffer_id, epoch: base }),
+                vec![Change::Edits { path, version: None, edits: vec![edit(0, 4, 9, "total")] }],
+            )
+            .expect("made");
+
+        assert_eq!(ctx.text(buffer_id), "let total = 1;\n");
+        assert_eq!(produced, HashMap::from([(buffer_id, base + 1)]), "the version it produced");
+        assert_eq!(ctx.epoch(buffer_id), base + 1);
+    }
+
+    #[test]
+    fn an_open_buffer_no_window_shows_is_edited() {
+        let path = PathBuf::from("/w/hidden.rs");
+        let mut ctx = Ctx::new();
+        let buffer_id = ctx.open(&path);
+
+        // Nothing here has a window, let alone one focused on this buffer.
+        let produced = ctx
+            .put(None, vec![Change::Edits { path, version: None, edits: vec![edit(0, 4, 9, "n")] }])
+            .expect("made");
+
+        assert_eq!(ctx.text(buffer_id), "let n = 1;\n");
+        assert!(produced.contains_key(&buffer_id));
+        assert_eq!(ctx.reported(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_stale_open_buffer_is_reported_and_another_is_still_edited() {
+        let (stale, fresh) = (PathBuf::from("/w/stale.rs"), PathBuf::from("/w/fresh.rs"));
+        let mut ctx = Ctx::new();
+        let stale_id = ctx.open(&stale);
+        let fresh_id = ctx.open(&fresh);
+
+        let refused = ctx.put(
+            None,
+            vec![
+                Change::Edits { path: stale, version: Some(9), edits: vec![edit(0, 4, 9, "a")] },
+                Change::Edits { path: fresh, version: None, edits: vec![edit(0, 4, 9, "b")] },
+            ],
         );
+
+        let reported = ctx.reported();
+        assert_eq!(reported.len(), 1, "one failure: {reported:?}");
+        assert!(reported[0].contains("stale.rs changed while the server worked"), "{reported:?}");
+        assert_eq!(refused, Err(reported[0].clone()));
+        assert_eq!(ctx.text(stale_id), "let count = 1;\n", "the stale buffer is left alone");
+        assert_eq!(ctx.text(fresh_id), "let b = 1;\n", "and does not stop the other");
+    }
+
+    #[test]
+    fn an_edit_that_changes_an_open_buffer_not_at_all_is_not_a_failure() {
+        let path = PathBuf::from("/w/same.rs");
+        let mut ctx = Ctx::new();
+        let buffer_id = ctx.open(&path);
+        let base = ctx.epoch(buffer_id);
+
+        let produced =
+            ctx.put(None, vec![Change::Edits { path, version: None, edits: Vec::new() }]);
+
+        assert_eq!(produced, Ok(HashMap::new()), "nothing for a command to wait on");
+        assert_eq!(ctx.epoch(buffer_id), base, "no undo step for nothing");
+        assert_eq!(ctx.reported(), Vec::<String>::new());
     }
 
     /// Applies an edit a server asked for, and hands back every answer it was sent.
@@ -1439,9 +1448,12 @@ mod tests {
             origin: None,
             reply: Some(EditReply::new(RequestId::Number(7), outgoing)),
         };
-        LspPlugin::default()
-            .apply_workspace_edit(&resolved, ctx as &mut dyn ExecutionContext)
-            .expect("a refused edit is reported, not returned as a failure");
+        LspPlugin::default().answer_edit(
+            &resolved,
+            &ctx.buffers,
+            &ctx.dispatch,
+            &Loader::default(),
+        );
         drop(resolved);
         std::iter::from_fn(|| wire.try_recv().ok()).collect()
     }
@@ -1468,6 +1480,38 @@ mod tests {
     }
 
     #[test]
+    fn a_file_only_a_preview_shows_is_edited_on_disk() {
+        let dir = scratch("previewed");
+        let path = dir.join("previewed.rs");
+        std::fs::write(&path, "let count = 1;\n").expect("write");
+        let mut ctx = Ctx::new();
+        let preview = Buffer::from_rope_with_source(
+            BufferSource::File {
+                path: path.clone(),
+                load: FileLoad::Partial { line_range: 0..1, truncated: false },
+            },
+            Rope::from_str("let count = 1;\n"),
+            None,
+        );
+        let preview_id = preview.id;
+        ctx.open.push(ctx.buffers.insert(preview));
+
+        let answers = answers(
+            &mut ctx,
+            vec![Change::Edits {
+                path: path.clone(),
+                version: None,
+                edits: vec![edit(0, 4, 9, "total")],
+            }],
+        );
+
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "let total = 1;\n");
+        assert_eq!(ctx.text(preview_id), "let count = 1;\n", "a slice of the file is not the file");
+        assert_eq!(answers, [Message::ok(RequestId::Number(7), json!({ "applied": true }))]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn a_server_is_told_why_the_edit_it_asked_for_was_not_made() {
         let dir = scratch("told-refused");
         let path = dir.join("short.rs");
@@ -1484,5 +1528,39 @@ mod tests {
         let expected = json!({ "applied": false, "failureReason": reported[0] });
         assert_eq!(answers, [Message::ok(RequestId::Number(7), expected)]);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_server_is_told_applied_only_after_the_open_buffer_changed() {
+        let path = PathBuf::from("/w/told.rs");
+        let mut ctx = Ctx::new();
+        let buffer_id = ctx.open(&path);
+
+        let answers = answers(
+            &mut ctx,
+            vec![Change::Edits { path, version: Some(0), edits: vec![edit(0, 4, 9, "total")] }],
+        );
+
+        assert_eq!(answers, [Message::ok(RequestId::Number(7), json!({ "applied": true }))]);
+        assert_eq!(ctx.text(buffer_id), "let total = 1;\n", "the buffer holds what was said");
+    }
+
+    #[test]
+    fn a_server_is_told_not_applied_when_an_open_buffer_moved_on() {
+        let path = PathBuf::from("/w/moved.rs");
+        let mut ctx = Ctx::new();
+        let buffer_id = ctx.open(&path);
+
+        let answers = answers(
+            &mut ctx,
+            vec![Change::Edits { path, version: Some(9), edits: vec![edit(0, 4, 9, "total")] }],
+        );
+
+        let reported = ctx.reported();
+        assert_eq!(reported.len(), 1, "{reported:?}");
+        assert!(reported[0].contains("changed while the server worked"), "{reported:?}");
+        let expected = json!({ "applied": false, "failureReason": reported[0] });
+        assert_eq!(answers, [Message::ok(RequestId::Number(7), expected)]);
+        assert_eq!(ctx.text(buffer_id), "let count = 1;\n");
     }
 }

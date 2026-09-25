@@ -40,8 +40,6 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::LspPlugin;
-use crate::apply::Landed;
-use crate::apply::Landing;
 use crate::apply::Origin;
 use crate::apply::ResolvedEdit;
 use crate::servers::RequestFailed;
@@ -207,15 +205,8 @@ pub(crate) struct PendingCommand {
     pub server: ServerKey,
     pub name: String,
     pub arguments: Vec<Value>,
-    /// The open buffers the edit is still on its way to, by the version it was measured at.
-    pub awaiting: HashMap<BufferId, Awaiting>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Awaiting {
-    pub base_epoch: u64,
-    /// The buffer took the edit; what is left is the server hearing of it.
-    pub applied: bool,
+    /// The version the edit produced in each open buffer, until the server is told of it.
+    pub awaiting: HashMap<BufferId, u64>,
 }
 
 /// Where a [`PendingCommand`] stands.
@@ -224,54 +215,14 @@ pub(crate) enum Heard {
     Waiting,
     /// Every edit it follows has been sent to the server.
     Ready,
-    /// A buffer did not take the edit, so the command would run against text it did not expect.
-    Missed,
 }
 
 impl PendingCommand {
-    pub(crate) fn new(
-        server: ServerKey,
-        name: String,
-        arguments: Vec<Value>,
-        queued: HashMap<BufferId, u64>,
-    ) -> Self {
-        let awaiting = queued
-            .into_iter()
-            .map(|(buffer_id, base_epoch)| (buffer_id, Awaiting { base_epoch, applied: false }))
-            .collect();
-        Self { server, name, arguments, awaiting }
-    }
-
-    /// Notes what became of the edit one buffer was sent. Only its first report counts: a
-    /// second window showing the buffer finds it already moved on.
-    pub(crate) fn landed(&mut self, buffer_id: BufferId, base_epoch: u64, landed: Landed) -> Heard {
-        let Some(awaiting) = self.awaiting.get_mut(&buffer_id) else { return self.state() };
-        if awaiting.base_epoch != base_epoch || awaiting.applied {
-            return self.state();
-        }
-        match landed {
-            Landed::Applied => awaiting.applied = true,
-            Landed::Unchanged => {
-                self.awaiting.remove(&buffer_id);
-            }
-            Landed::Dropped => return Heard::Missed,
-        }
-        self.state()
-    }
-
-    /// Notes an edit the server has been told of; only the one the buffer took counts.
+    /// Notes an edit the server has been told of; only the one the action's edit produced counts.
     pub(crate) fn heard(&mut self, buffer_id: BufferId, version: u64) -> Heard {
-        if self
-            .awaiting
-            .get(&buffer_id)
-            .is_some_and(|awaiting| awaiting.applied && version == awaiting.base_epoch + 1)
-        {
+        if self.awaiting.get(&buffer_id) == Some(&version) {
             self.awaiting.remove(&buffer_id);
         }
-        self.state()
-    }
-
-    fn state(&self) -> Heard {
         if self.awaiting.is_empty() { Heard::Ready } else { Heard::Waiting }
     }
 }
@@ -656,18 +607,25 @@ impl LspPlugin {
     ) -> PluginResult {
         let to_run = self.to_run(attached, edit.is_some(), command.as_ref())?;
         let awaiting = match edit {
-            // A command follows an edit that was made; one that failed has been reported.
+            // A command follows an edit that was made. Why the edit failed has been reported;
+            // that the command was skipped because of it has not.
             Some(edit) => {
                 let resolved = ResolvedEdit { edit, origin: Some(origin), reply: None };
-                match self.put_workspace_edit(&resolved, ctx) {
+                let loader = ctx.runtime().syntax_loader();
+                match self.put_edit(&resolved, ctx.buffers(), ctx.dispatch(), loader) {
                     Ok(awaiting) => awaiting,
-                    Err(_) => return Ok(()),
+                    Err(_) => {
+                        if let Some((name, _)) = &to_run {
+                            refuse(ctx.dispatch(), format!("{name} was not run: its edit failed"));
+                        }
+                        return Ok(());
+                    }
                 }
             }
             None => HashMap::new(),
         };
         let Some((name, arguments)) = to_run else { return Ok(()) };
-        let pending = PendingCommand::new(attached.clone(), name, arguments, awaiting);
+        let pending = PendingCommand { server: attached.clone(), name, arguments, awaiting };
         if pending.awaiting.is_empty() {
             self.send_command(pending, ctx.dispatch());
         } else if let Some(replaced) = self.pending_command.replace(pending) {
@@ -679,38 +637,10 @@ impl LspPlugin {
     /// Sends the waiting command once the edit it follows has reached the server.
     pub(crate) fn hear_edit_for_command(&mut self, edit: &BufferEdit, dispatch: &DispatchBus) {
         let Some(pending) = &mut self.pending_command else { return };
-        let heard = pending.heard(edit.buffer_id, edit.version);
-        self.settle_command(heard, dispatch);
-    }
-
-    /// Notes what a buffer did with the edit the waiting command follows.
-    pub(crate) fn on_edits_landed(
-        &mut self,
-        landing: &Landing,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
-        let Some(pending) = &mut self.pending_command else { return Ok(()) };
-        let heard = pending.landed(landing.buffer_id, landing.base_epoch, landing.outcome);
-        self.settle_command(heard, ctx.dispatch());
-        Ok(())
-    }
-
-    fn settle_command(&mut self, heard: Heard, dispatch: &DispatchBus) {
-        match heard {
-            Heard::Waiting => {}
-            Heard::Ready => {
-                if let Some(pending) = self.pending_command.take() {
-                    self.send_command(pending, dispatch);
-                }
-            }
-            Heard::Missed => {
-                if let Some(pending) = self.pending_command.take() {
-                    refuse(
-                        dispatch,
-                        format!("{} was not run: the edit before it did not land", pending.name),
-                    );
-                }
-            }
+        if pending.heard(edit.buffer_id, edit.version) == Heard::Ready
+            && let Some(pending) = self.pending_command.take()
+        {
+            self.send_command(pending, dispatch);
         }
     }
 
@@ -935,53 +865,31 @@ mod tests {
         assert!(unreadable.expect_err("refused").contains("cannot be read"));
     }
 
-    fn pending(queued: &[(BufferId, u64)]) -> PendingCommand {
-        let server = ServerKey { name: "stub".into(), root: "/w".into() };
-        PendingCommand::new(
-            server,
-            "stub.after".into(),
-            Vec::new(),
-            queued.iter().copied().collect(),
-        )
+    fn pending(produced: &[(BufferId, u64)]) -> PendingCommand {
+        PendingCommand {
+            server: ServerKey { name: "stub".into(), root: "/w".into() },
+            name: "stub.after".into(),
+            arguments: Vec::new(),
+            awaiting: produced.iter().copied().collect(),
+        }
     }
 
     #[test]
-    fn a_command_waits_until_every_edit_before_it_was_taken_and_told() {
-        let mut pending = pending(&[(1, 4), (2, 8)]);
+    fn a_command_waits_for_the_version_its_own_edit_produced() {
+        let mut pending = pending(&[(1, 5), (2, 9)]);
 
-        assert_eq!(pending.landed(1, 4, Landed::Applied), Heard::Waiting);
+        assert_eq!(pending.heard(2, 5), Heard::Waiting, "another buffer at the same version");
         assert_eq!(pending.heard(1, 5), Heard::Waiting, "one of two told");
-        assert_eq!(pending.landed(2, 8, Landed::Applied), Heard::Waiting, "taken, not yet told");
         assert_eq!(pending.heard(2, 9), Heard::Ready);
     }
 
     #[test]
-    fn a_keystroke_before_the_edit_lands_is_not_mistaken_for_it() {
-        let mut pending = pending(&[(1, 4)]);
+    fn another_version_of_the_same_buffer_is_not_taken_for_the_actions_edit() {
+        let mut pending = pending(&[(1, 5)]);
 
-        assert_eq!(pending.heard(1, 5), Heard::Waiting, "the user typed first");
-        assert_eq!(pending.landed(1, 4, Landed::Dropped), Heard::Missed, "so the edit was stale");
-    }
-
-    #[test]
-    fn a_refused_edit_drops_the_command_and_a_second_window_does_not_undo_that() {
-        let mut refused = pending(&[(1, 4)]);
-        assert_eq!(refused.landed(1, 4, Landed::Dropped), Heard::Missed);
-
-        let mut shown_twice = pending(&[(1, 4)]);
-        assert_eq!(shown_twice.landed(1, 4, Landed::Applied), Heard::Waiting);
-        assert_eq!(
-            shown_twice.landed(1, 4, Landed::Dropped),
-            Heard::Waiting,
-            "the second window finds the buffer already moved on"
-        );
-    }
-
-    #[test]
-    fn an_edit_that_changed_nothing_is_not_waited_on() {
-        let mut pending = pending(&[(1, 4)]);
-
-        assert_eq!(pending.landed(1, 4, Landed::Unchanged), Heard::Ready);
+        assert_eq!(pending.heard(1, 4), Heard::Waiting, "an edit made before the action's");
+        assert_eq!(pending.heard(1, 6), Heard::Waiting, "an edit made after it");
+        assert_eq!(pending.heard(1, 5), Heard::Ready);
     }
 
     #[test]
