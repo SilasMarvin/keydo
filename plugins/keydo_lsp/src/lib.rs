@@ -158,6 +158,9 @@ pub struct LspPlugin {
     /// The same for pulled diagnostics, keyed by buffer. Left in place when the buffer closes:
     /// the answer is still stored for the path, and folding it clears the entry.
     in_flight_diagnostics: HashMap<(ServerKey, BufferId), i64>,
+    /// Per buffer, the latest version each author's edits produced; `None` is an edit no window
+    /// made. Tells a window's own typing apart from anyone else's edits.
+    edited_by: HashMap<BufferId, HashMap<Option<WindowId>, u64>>,
     /// The same for project searches, keyed by the search too: two can be open at once.
     in_flight_workspace_symbols: HashMap<(u64, ServerKey), i64>,
     references: Parked<ParkedLocations>,
@@ -327,6 +330,7 @@ impl LspPlugin {
 
     /// Tells the servers a file is gone once the last buffer holding it closes.
     fn on_buffer_closed(&mut self, buffer_id: &BufferId) -> PluginResult {
+        self.edited_by.remove(buffer_id);
         let Some(closed) = self.tracked.remove(buffer_id) else {
             return Ok(());
         };
@@ -400,6 +404,7 @@ impl LspPlugin {
         edit: &BufferEdit,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
+        self.note_author(edit);
         self.describe_edit(edit, ctx.buffers())?;
         self.hear_edit_for_command(edit, ctx.dispatch());
         self.ask_when_settled(edit.buffer_id, ctx);
@@ -507,10 +512,11 @@ impl LspPlugin {
         buffer_id: &BufferId,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
-        let Some(tracked) = self.tracked.get(buffer_id) else {
+        let Some(buffer_arc) = ctx.buffers().get(*buffer_id) else {
             return Ok(());
         };
-        let Some(buffer_arc) = ctx.buffers().get(*buffer_id) else {
+        self.note_reload(*buffer_id, buffer_arc.read().history.mutation_epoch());
+        let Some(tracked) = self.tracked.get(buffer_id) else {
             return Ok(());
         };
         let path = tracked.path.clone();

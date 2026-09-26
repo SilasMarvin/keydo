@@ -43,26 +43,21 @@ what needs it; items here name those by TODO number.
   `textDocument/diagnostic`, each pause in typing leaks a `Session::pending` entry, and two
   concurrent pulls carry the same `previousResultId`. Fixed: a new pull cancels the last, and
   only the answer to the latest is folded (`in_flight_diagnostics`).
-- [ ] 10. `read_message` gives up the connection on one non-UTF-8 byte in a header, where a bad
-  body is skipped. Skipping a header risks desyncing mid-block, so it needs a deliberate fix.
-- [ ] 11. A pure insert skips the `\r\n` guard in `wire::sync` (the `_ => start` arm). It can only
-  be reached if something inserts between a `\r` and its `\n`.
+- [x] 10. Dropped: no server writes non-UTF-8 headers, and Helix fails the same way.
+- [x] 11. Dropped: nothing inserts between a `\r` and its `\n` (selections are grapheme-aligned
+  and LSP positions clamp before the line break).
 
-- [ ] 27. A request waits until the server dies if writing to the server fails while its output
-  stays open: the session only ends when the server's output closes, so nothing answers the
-  requests queued behind the failed write.
+- [x] 27. Dropped: needs a server whose stdin closes while its stdout stays open; not observed.
 
 ## Completion
 
-- [ ] 12. Pressing Esc and then going straight back into insert at the same cursor, before a slow
-  server answers, can bring the list back: the question was never withdrawn, since core closed
-  the list without the plugin hearing of it.
-- [ ] 13. Backspacing over a trigger (the `.` in `foo.b`) closes the list and the next answer
-  reopens it for `foo`. It ends in the right state; the flicker is the panel removing itself in
-  settle without withdrawing its question.
-- [ ] 14. Accepting from a list the buffer has moved past keeps additional edits that end before
+- [x] 12. Dropped: a list arriving after Esc then `i` is the right list for where the cursor is.
+- [x] 13. Dropped: no longer happens. The list removes itself, a deletion asks nothing, and a
+  refresh carries no anchor, so no answer can reopen it.
+- [x] 14. Accepting from a list the buffer has moved past keeps additional edits that end before
   the name, assuming only this window typed since. Another window on the same buffer editing
-  above the name can shift them.
+  above the name can shift them. Fixed: an edit by anyone else since the list was asked for
+  skips the accept with a toast (`edited_elsewhere`).
 
 ## Performance and robustness
 

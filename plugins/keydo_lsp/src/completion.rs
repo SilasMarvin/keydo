@@ -20,6 +20,8 @@ use keydo_core::context::ExecutionContext;
 use keydo_core::event::KeydoEvent;
 use keydo_core::mode::ModeId;
 use keydo_core::mode::register_mode;
+use keydo_core::notification::Notification;
+use keydo_core::notification::UserNotification;
 use keydo_core::plugin::PluginResult;
 use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::editor::Editor;
@@ -592,6 +594,12 @@ impl LspPlugin {
         if now.buffer_id != asked.buffer_id || !self.tracked.contains_key(&now.buffer_id) {
             return Ok(());
         }
+        if self.edited_elsewhere(asked, window_id) {
+            ctx.dispatch().dispatch_event::<UserNotification>(Notification::error(
+                "Completion skipped: the file was edited while the list was open".to_string(),
+            ));
+            return Ok(());
+        }
         let Some(at) = self.selected(window_id, now.buffer_id, ctx) else { return Ok(()) };
         let Some(buffer_arc) = ctx.buffers().get(now.buffer_id) else { return Ok(()) };
         let name = {
@@ -610,6 +618,26 @@ impl LspPlugin {
             ctx.dispatch().dispatch_action_to(window_id, invocation);
         }
         Ok(())
+    }
+
+    /// Records who made `edit`, for [`Self::edited_elsewhere`].
+    pub(crate) fn note_author(&mut self, edit: &BufferEdit) {
+        self.edited_by.entry(edit.buffer_id).or_default().insert(edit.window, edit.version);
+    }
+
+    /// Records a reload from disk, which no window made and which announces no edit.
+    pub(crate) fn note_reload(&mut self, buffer_id: BufferId, epoch: u64) {
+        self.edited_by.entry(buffer_id).or_default().insert(None, epoch);
+    }
+
+    /// Whether anything but `window_id`'s own editing changed the buffer since `asked`. The
+    /// item's positions only survive this window's typing, which happens at the cursor.
+    fn edited_elsewhere(&self, asked: Asked, window_id: WindowId) -> bool {
+        self.edited_by.get(&asked.buffer_id).is_some_and(|authors| {
+            authors
+                .iter()
+                .any(|(author, version)| *author != Some(window_id) && *version > asked.epoch)
+        })
     }
 
     pub(crate) fn cancel_completion(
@@ -682,6 +710,37 @@ mod tests {
             window: Some(3),
             typed_in,
         }
+    }
+
+    /// `edit` as made by `window` and producing `version`.
+    fn authored(window: Option<WindowId>, version: u64) -> BufferEdit {
+        BufferEdit { window, version, typed_in: None, ..one_character(1, false) }
+    }
+
+    #[test]
+    fn only_another_authors_edit_since_the_list_was_asked_for_counts_as_elsewhere() {
+        let mut plugin = plugin_completing(1);
+        let asked = Asked { buffer_id: 1, epoch: 4 };
+        plugin.note_author(&authored(Some(2), 4));
+        plugin.note_author(&authored(None, 3));
+        plugin.note_author(&authored(Some(3), 6));
+        assert!(!plugin.edited_elsewhere(asked, 3), "its own typing, and others' from before");
+
+        plugin.note_author(&authored(None, 7));
+        assert!(plugin.edited_elsewhere(asked, 3), "a server edit since");
+        assert!(
+            !plugin.edited_elsewhere(Asked { buffer_id: 2, epoch: 4 }, 3),
+            "another buffer's edits say nothing about this one"
+        );
+
+        let mut plugin = plugin_completing(1);
+        plugin.note_author(&authored(Some(2), 5));
+        assert!(plugin.edited_elsewhere(asked, 3), "another window's edit since");
+
+        let mut plugin = plugin_completing(1);
+        plugin.note_author(&authored(Some(3), 6));
+        plugin.note_reload(1, 7);
+        assert!(plugin.edited_elsewhere(asked, 3), "a reload from disk since");
     }
 
     #[test]
