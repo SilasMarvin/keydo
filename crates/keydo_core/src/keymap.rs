@@ -118,6 +118,11 @@ impl From<KeyEvent> for KeyChord {
             KeyCode::Char(_) => event.modifiers - KeyModifiers::SHIFT,
             _ => event.modifiers,
         };
+        // Shift+Tab arrives as its own key, `BackTab`, which a binding cannot name; it is written
+        // "Shift+Tab" and parses as Tab with SHIFT, so it is matched as that.
+        if event.code == KeyCode::BackTab {
+            return Self { code: KeyCode::Tab, modifiers: modifiers | KeyModifiers::SHIFT };
+        }
         Self { code: event.code, modifiers }
     }
 }
@@ -944,6 +949,15 @@ mod tests {
             let chord = parse_key_chord(token).expect("chord parses");
             assert_eq!(chord.to_string(), token);
             assert_eq!(parse_key_chord(&chord.to_string()).unwrap(), chord);
+        }
+    }
+
+    #[test]
+    fn shift_tab_from_the_terminal_matches_a_shift_tab_binding() {
+        // Terminals send BackTab, some with SHIFT set and some without.
+        for modifiers in [KeyModifiers::SHIFT, KeyModifiers::NONE] {
+            let pressed = KeyChord::from(KeyEvent::new(KeyCode::BackTab, modifiers));
+            assert_eq!(pressed, parse_key_chord("Shift+Tab").expect("chord parses"));
         }
     }
 
