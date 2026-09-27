@@ -3,10 +3,12 @@
 //! Asked again on every keystroke, since ranges go stale and servers need not narrow, then
 //! narrowed here.
 //!
-//! The popup is an overlay on the editor: Up, Down, Enter, Tab and Ctrl+e are bound in the
-//! list's own mode and lie over the editor's keys while it is up; every other key reaches the
-//! editor.
+//! The popup is an overlay on the editor: the movement scheme binds its keys in the list's own
+//! mode, where they lie over the editor's keys while it is up; every other key reaches the editor.
 //! Core removes it when the editor leaves the mode it was typing in, loses focus or is replaced.
+
+use std::collections::HashSet;
+use std::sync::Arc;
 
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
@@ -23,6 +25,7 @@ use keydo_core::mode::register_mode;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::PluginResult;
+use keydo_core::plugin::deps::anyhow;
 use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::ActiveHandle;
@@ -34,6 +37,7 @@ use serde_json::json;
 
 use crate::LspPlugin;
 use crate::apply;
+use crate::servers::status::ServerKey;
 use crate::signature::typed;
 use crate::wire::capabilities::Feature;
 use crate::wire::position::Position;
@@ -75,6 +79,39 @@ pub(crate) struct ResolvedCompletion {
     pub items: Vec<Item>,
 }
 
+/// A server answered with the extra edits an accepted item left out.
+pub(crate) struct CompletionImportsResolved;
+
+impl KeydoEvent for CompletionImportsResolved {
+    type Payload = ResolvedImports;
+}
+
+pub(crate) struct ResolvedImports {
+    pub window_id: WindowId,
+    /// The buffer and version at the accept, which the edits were measured against.
+    pub accepted: Asked,
+    /// Where the accepted name starts; only edits that end at or before it are applied.
+    pub name_start: Position,
+    pub edits: Vec<TextEdit>,
+}
+
+/// The extra edits a `completionItem/resolve` answer carries. Refused whole when any cannot be
+/// read, rather than applied in part.
+pub(crate) fn extra_edits_of(result: &Value) -> Result<Vec<TextEdit>, String> {
+    match result.get("additionalTextEdits").and_then(Value::as_array) {
+        Some(edits) => text_edits(edits).map_err(|_| "its edits could not be read".to_string()),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The edits that still land where the server meant once the name has gone in and the user may
+/// have typed on: those ending at or before where the name starts, the same rule a stale list
+/// accepts by.
+pub(crate) fn landing_before(edits: &[TextEdit], name_start: Position) -> Vec<TextEdit> {
+    let key = |at: Position| (at.line, at.character);
+    edits.iter().filter(|edit| key(edit.range.end) <= key(name_start)).cloned().collect()
+}
+
 /// The buffer and version a list was asked about; its items' ranges hold only while both do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Asked {
@@ -106,12 +143,24 @@ pub(crate) struct Item {
     pub text: String,
     /// Edits elsewhere in the file that go with it — the `use` line for a name being imported.
     pub additional: Vec<TextEdit>,
+    /// Who to ask for `additional` on accept, when the server left it out to send on request.
+    pub resolve: Option<Resolve>,
+}
+
+/// An item as the server sent it, to hand back to `completionItem/resolve`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Resolve {
+    pub server: ServerKey,
+    /// Shared, so the list's per-keystroke copies do not copy it.
+    pub item: Arc<Value>,
 }
 
 /// The items out of a `textDocument/completion` answer: `CompletionItem[] | CompletionList | null`.
 ///
 /// `isIncomplete` needs no handling: every keystroke asks again.
-pub(crate) fn items_of(result: &Value) -> Vec<Item> {
+///
+/// `resolver` is the server that answered, when it said it fills items in on request.
+pub(crate) fn items_of(result: &Value, resolver: Option<&ServerKey>) -> Vec<Item> {
     let items = match result {
         Value::Array(items) => items,
         Value::Object(list) => match list.get("items").and_then(Value::as_array) {
@@ -120,10 +169,10 @@ pub(crate) fn items_of(result: &Value) -> Vec<Item> {
         },
         _ => return Vec::new(),
     };
-    items.iter().filter_map(item_of).collect()
+    items.iter().filter_map(|item| item_of(item, resolver)).collect()
 }
 
-fn item_of(value: &Value) -> Option<Item> {
+fn item_of(value: &Value, resolver: Option<&ServerKey>) -> Option<Item> {
     let label = value.get("label")?.as_str()?.trim().to_string();
     if label.is_empty() {
         return None;
@@ -145,10 +194,15 @@ fn item_of(value: &Value) -> Option<Item> {
     let text = if snippet { filled_in(&text) } else { text };
 
     // An item whose extra edits cannot all be read is not offered, rather than applied in part.
-    let additional = match value.get("additionalTextEdits").and_then(Value::as_array) {
+    let sent = value.get("additionalTextEdits").and_then(Value::as_array);
+    let additional = match sent {
         Some(edits) => text_edits(edits).ok()?,
         None => Vec::new(),
     };
+    // Only what was left out is worth asking for.
+    let resolve = resolver
+        .filter(|_| sent.is_none())
+        .map(|server| Resolve { server: server.clone(), item: Arc::new(value.clone()) });
 
     let filter = value
         .get("filterText")
@@ -162,6 +216,7 @@ fn item_of(value: &Value) -> Option<Item> {
         range,
         text,
         additional,
+        resolve,
     })
 }
 
@@ -336,7 +391,7 @@ fn filled_in(snippet: &str) -> String {
 }
 
 /// Takes the selected completion.
-pub(crate) struct AcceptCompletion;
+pub struct AcceptCompletion;
 
 impl KeydoAction for AcceptCompletion {
     const ID: &'static str = "keydo_lsp.accept_completion";
@@ -350,7 +405,7 @@ impl KeydoAction for AcceptCompletion {
 
 keydo_core::register_action!(AcceptCompletion, crate::LspPlugin::accept_completion);
 
-pub(crate) struct NextCompletion;
+pub struct NextCompletion;
 
 impl KeydoAction for NextCompletion {
     const ID: &'static str = "keydo_lsp.next_completion";
@@ -364,7 +419,7 @@ impl KeydoAction for NextCompletion {
 
 register_widget_action_in!(NextCompletion, CompletionList, panel::CompletionPanel::select_next);
 
-pub(crate) struct PrevCompletion;
+pub struct PrevCompletion;
 
 impl KeydoAction for PrevCompletion {
     const ID: &'static str = "keydo_lsp.prev_completion";
@@ -379,7 +434,7 @@ impl KeydoAction for PrevCompletion {
 register_widget_action_in!(PrevCompletion, CompletionList, panel::CompletionPanel::select_prev);
 
 /// Closes the list without taking anything from it.
-pub(crate) struct CancelCompletion;
+pub struct CancelCompletion;
 
 impl KeydoAction for CancelCompletion {
     const ID: &'static str = "keydo_lsp.cancel_completion";
@@ -462,6 +517,12 @@ impl LspPlugin {
             "position": at.position,
         });
         let dispatch = ctx.dispatch().clone();
+        let resolvers: HashSet<ServerKey> = self
+            .capabilities
+            .iter()
+            .filter(|(_, caps)| caps.completion_resolve)
+            .map(|(attached, _)| attached.clone())
+            .collect();
         // Asked as the user types, so "nobody here offers that" and "the server has gone" are
         // ordinary rather than worth a toast on each keystroke.
         let _ = self.ask(
@@ -470,10 +531,11 @@ impl LspPlugin {
             buffer_id,
             Feature::Completion,
             params,
-            |_, asked_id| {
+            |attached, asked_id| {
                 let dispatch = dispatch.clone();
+                let resolver = resolvers.contains(attached).then(|| attached.clone());
                 Box::new(move |result| {
-                    let items = items_of(&result);
+                    let items = items_of(&result, resolver.as_ref());
                     tracing::debug!("{} completions offered", items.len());
                     dispatch.dispatch_event::<CompletionResolved>(ResolvedCompletion {
                         window_id,
@@ -577,11 +639,95 @@ impl LspPlugin {
         // Read before the list closes: the typed letters are what the item replaces.
         let typed = self.name_at_cursor(window_id, ctx).map_or_else(String::new, |(_, it)| it);
         self.close_completion(window_id, ctx);
-        self.insert_completion(window_id, &item, asked, &typed, ctx)?;
+        let accepted = Asked::now(window_id, ctx);
+        let name_start = self.insert_completion(window_id, &item, asked, &typed, ctx)?;
+        // The name goes in now; what the server left out follows when it answers, so nothing
+        // typed meanwhile is lost.
+        if let (Some(resolve), Some(accepted), Some(name_start)) =
+            (item.resolve, accepted, name_start)
+        {
+            self.resolve_imports(window_id, resolve, accepted, name_start, ctx);
+        }
         Ok(PluginActionOutcome::Done)
     }
 
-    /// Applies the item's edit and its additional edits in one transaction.
+    /// Asks the server for the extra edits an accepted item left out.
+    fn resolve_imports(
+        &mut self,
+        window_id: WindowId,
+        resolve: Resolve,
+        accepted: Asked,
+        name_start: Position,
+        ctx: &mut dyn ExecutionContext,
+    ) {
+        let dispatch = ctx.dispatch().clone();
+        let server = resolve.server.name.clone();
+        let id = self.servers.next_request_id();
+        self.servers.request(
+            &resolve.server,
+            id,
+            "completionItem/resolve",
+            Value::clone(&resolve.item),
+            Box::new(move |answer| {
+                let result = match answer {
+                    Ok(result) => result,
+                    // The name is in; only what the server would have added is missing.
+                    Err(failure) => {
+                        tracing::warn!(%server, "completion item not resolved: {failure}");
+                        return;
+                    }
+                };
+                match extra_edits_of(&result) {
+                    Ok(edits) if edits.is_empty() => {}
+                    Ok(edits) => {
+                        dispatch.dispatch_event::<CompletionImportsResolved>(ResolvedImports {
+                            window_id,
+                            accepted,
+                            name_start,
+                            edits,
+                        })
+                    }
+                    Err(reason) => dispatch.dispatch_event::<UserNotification>(
+                        Notification::error(format!("Completion's import skipped: {reason}")),
+                    ),
+                }
+            }),
+        );
+    }
+
+    /// Applies the extra edits the server sent for an accepted item, as their own undo step.
+    pub(crate) fn on_completion_imports_resolved(
+        &mut self,
+        resolved: &ResolvedImports,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginResult {
+        let Some(now) = Asked::now(resolved.window_id, ctx) else { return Ok(()) };
+        if now.buffer_id != resolved.accepted.buffer_id {
+            return Ok(());
+        }
+        if self.edited_elsewhere(resolved.accepted, resolved.window_id) {
+            ctx.dispatch().dispatch_event::<UserNotification>(Notification::error(
+                "Completion's import skipped: the file was edited while it was fetched".to_string(),
+            ));
+            return Ok(());
+        }
+        let edits = landing_before(&resolved.edits, resolved.name_start);
+        if edits.is_empty() {
+            return Ok(());
+        }
+        let request = ActionRequest::typed_widget::<apply::ApplyEdits, _>(apply::ApplyEditsArgs {
+            buffer_id: now.buffer_id,
+            base_epoch: now.epoch,
+            edits: serde_json::to_string(&edits)?,
+        })?;
+        if let Some(invocation) = request.resolve(ctx.action_registry())? {
+            ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
+        }
+        Ok(())
+    }
+
+    /// Applies the item's edit and its additional edits in one transaction. Returns where the
+    /// name starts, or `None` when nothing was inserted.
     fn insert_completion(
         &mut self,
         window_id: WindowId,
@@ -589,25 +735,26 @@ impl LspPlugin {
         asked: Asked,
         typed: &str,
         ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
-        let Some(now) = Asked::now(window_id, ctx) else { return Ok(()) };
+    ) -> anyhow::Result<Option<Position>> {
+        let Some(now) = Asked::now(window_id, ctx) else { return Ok(None) };
         if now.buffer_id != asked.buffer_id || !self.tracked.contains_key(&now.buffer_id) {
-            return Ok(());
+            return Ok(None);
         }
         if self.edited_elsewhere(asked, window_id) {
             ctx.dispatch().dispatch_event::<UserNotification>(Notification::error(
                 "Completion skipped: the file was edited while the list was open".to_string(),
             ));
-            return Ok(());
+            return Ok(None);
         }
-        let Some(at) = self.selected(window_id, now.buffer_id, ctx) else { return Ok(()) };
-        let Some(buffer_arc) = ctx.buffers().get(now.buffer_id) else { return Ok(()) };
+        let Some(at) = self.selected(window_id, now.buffer_id, ctx) else { return Ok(None) };
+        let Some(buffer_arc) = ctx.buffers().get(now.buffer_id) else { return Ok(None) };
         let name = {
             let buffer = buffer_arc.read();
             let start = at.offset.saturating_sub(typed.chars().count());
             Range { start: char_to_position(buffer.rope.slice(..), start), end: at.position }
         };
         let edits = edits_for(item, name, now == asked);
+        let name_start = edits.last().map(|edit| edit.range.start);
         // One transaction through the editor, so it is undone as one.
         let request = ActionRequest::typed_widget::<apply::ApplyEdits, _>(apply::ApplyEditsArgs {
             buffer_id: now.buffer_id,
@@ -617,7 +764,7 @@ impl LspPlugin {
         if let Some(invocation) = request.resolve(ctx.action_registry())? {
             ctx.dispatch().dispatch_action_to(window_id, invocation);
         }
-        Ok(())
+        Ok(name_start)
     }
 
     /// Records who made `edit`, for [`Self::edited_elsewhere`].
@@ -780,6 +927,7 @@ mod tests {
                 TextEdit { range: range(at(0, 0), at(0, 0)), new_text: "use io;\n".into() },
                 TextEdit { range: range(at(3, 9), at(3, 9)), new_text: "!".into() },
             ],
+            resolve: None,
         }
     }
 
@@ -855,7 +1003,7 @@ mod tests {
             "insertText": "push",
         }]);
 
-        let items = items_of(&result);
+        let items = items_of(&result, None);
 
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].label, "push");
@@ -875,7 +1023,8 @@ mod tests {
             { "label": "stdout", "additionalTextEdits": [good] },
         ]);
 
-        let labels: Vec<String> = items_of(&result).into_iter().map(|item| item.label).collect();
+        let labels: Vec<String> =
+            items_of(&result, None).into_iter().map(|item| item.label).collect();
 
         assert_eq!(labels, ["stdout"]);
     }
@@ -884,7 +1033,7 @@ mod tests {
     fn a_completion_list_is_read_like_an_array() {
         let result = json!({ "isIncomplete": true, "items": [{ "label": "one" }] });
 
-        assert_eq!(items_of(&result)[0].label, "one");
+        assert_eq!(items_of(&result, None)[0].label, "one");
     }
 
     /// The range is what makes a completion replace the half-typed word rather than land next
@@ -902,7 +1051,7 @@ mod tests {
             },
         }]);
 
-        let range = items_of(&result)[0].range.expect("a range");
+        let range = items_of(&result, None)[0].range.expect("a range");
 
         assert_eq!((range.start.character, range.end.character), (4, 7));
     }
@@ -920,7 +1069,7 @@ mod tests {
             }],
         }]);
 
-        let item = &items_of(&result)[0];
+        let item = &items_of(&result, None)[0];
 
         assert_eq!(item.additional.len(), 1);
         assert!(item.additional[0].new_text.contains("HashMap"));
@@ -935,7 +1084,7 @@ mod tests {
             "insertTextFormat": 2,
         }]);
 
-        assert_eq!(items_of(&result)[0].text, "map(|x| )");
+        assert_eq!(items_of(&result, None)[0].text, "map(|x| )");
     }
 
     #[test]
@@ -956,14 +1105,14 @@ mod tests {
     fn plain_text_is_not_read_as_a_snippet() {
         let result = json!([{ "label": "price", "insertText": "$total", "insertTextFormat": 1 }]);
 
-        assert_eq!(items_of(&result)[0].text, "$total");
+        assert_eq!(items_of(&result, None)[0].text, "$total");
     }
 
     #[test]
     fn an_item_with_nothing_to_show_is_not_offered() {
         let result = json!([{ "label": "  " }, { "kind": 1 }, { "label": "real" }]);
 
-        let labels: Vec<String> = items_of(&result).into_iter().map(|i| i.label).collect();
+        let labels: Vec<String> = items_of(&result, None).into_iter().map(|i| i.label).collect();
 
         assert_eq!(labels, ["real"]);
     }
@@ -978,6 +1127,7 @@ mod tests {
                 range: None,
                 text: (*label).into(),
                 additional: Vec::new(),
+                resolve: None,
             })
             .collect()
     }
@@ -1041,7 +1191,7 @@ mod tests {
     fn a_server_can_say_what_to_match_against() {
         let result = json!([{ "label": "into(as Into)", "filterText": "into" }]);
 
-        let narrowed = matching(items_of(&result), "int");
+        let narrowed = matching(items_of(&result, None), "int");
 
         assert_eq!(narrowed.len(), 1);
         assert_eq!(narrowed[0].label, "into(as Into)");
@@ -1057,9 +1207,67 @@ mod tests {
 
     #[test]
     fn nothing_to_offer_is_not_an_error() {
-        assert!(items_of(&Value::Null).is_empty());
-        assert!(items_of(&json!([])).is_empty());
-        assert!(items_of(&json!({ "isIncomplete": false, "items": [] })).is_empty());
+        assert!(items_of(&Value::Null, None).is_empty());
+        assert!(items_of(&json!([]), None).is_empty());
+        assert!(items_of(&json!({ "isIncomplete": false, "items": [] }), None).is_empty());
+    }
+
+    #[test]
+    fn an_item_that_left_its_extra_edits_out_is_resolved_by_the_server_that_sent_it() {
+        let server = completing_server();
+        let sent = json!({ "label": "HashMap", "data": { "imports": ["std::collections"] } });
+        let result = json!([sent.clone(), { "label": "Vec", "additionalTextEdits": [] }]);
+
+        let items = items_of(&result, Some(&server));
+
+        assert_eq!(
+            items[0].resolve,
+            Some(Resolve { server, item: Arc::new(sent) }),
+            "sent back as it came"
+        );
+        assert_eq!(items[1].resolve, None, "it sent its extra edits, even if none");
+    }
+
+    #[test]
+    fn nothing_is_resolved_from_a_server_that_did_not_say_it_resolves() {
+        let result = json!([{ "label": "HashMap", "data": { "imports": [] } }]);
+
+        assert_eq!(items_of(&result, None)[0].resolve, None);
+    }
+
+    #[test]
+    fn a_resolve_answer_brings_the_extra_edits_the_server_filled_in() {
+        let answer = json!({
+            "label": "HashMap",
+            "additionalTextEdits": [{
+                "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } },
+                "newText": "use std::collections::HashMap;\n",
+            }],
+        });
+
+        let edits = extra_edits_of(&answer).expect("readable");
+
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].new_text, "use std::collections::HashMap;\n");
+        assert_eq!(extra_edits_of(&json!({ "label": "Vec" })), Ok(Vec::new()), "none to add");
+    }
+
+    #[test]
+    fn a_resolve_answer_with_an_unreadable_extra_edit_is_refused() {
+        let answer = json!({ "label": "HashMap", "additionalTextEdits": [{ "newText": "x" }] });
+
+        assert!(extra_edits_of(&answer).is_err());
+    }
+
+    #[test]
+    fn only_extra_edits_ending_before_the_name_land_after_it_went_in() {
+        let above = TextEdit { range: range(at(0, 0), at(0, 0)), new_text: "use a;\n".into() };
+        let touching = TextEdit { range: range(at(3, 0), at(3, 4)), new_text: "b".into() };
+        let after = TextEdit { range: range(at(3, 9), at(3, 9)), new_text: "!".into() };
+
+        let kept = landing_before(&[above.clone(), touching.clone(), after], at(3, 4));
+
+        assert_eq!(kept, [above, touching], "up to and including the name's start");
     }
 
     /// A server that only says where to put it, without text, means the label.
@@ -1067,7 +1275,7 @@ mod tests {
     fn an_item_with_no_insert_text_types_its_label() {
         let result = json!([{ "label": "value" }]);
 
-        assert_eq!(items_of(&result)[0].text, "value");
+        assert_eq!(items_of(&result, None)[0].text, "value");
     }
 }
 
@@ -1263,6 +1471,7 @@ pub mod panel {
                     range: None,
                     text: format!("item{n}"),
                     additional: Vec::new(),
+                    resolve: None,
                 })
                 .collect()
         }

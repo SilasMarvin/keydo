@@ -67,6 +67,8 @@ pub struct Capabilities {
     /// Fills in the edit for one chosen action.
     pub code_action_resolve: bool,
     pub completion: bool,
+    /// Answers `completionItem/resolve`, filling in what an item left out.
+    pub completion_resolve: bool,
     /// The characters that mean "offer something here" — rust-analyzer's are `:`, `.`, `'`
     /// and `(`. Typing a letter offers things too; these are the ones that do it on their own.
     pub completion_triggers: Vec<String>,
@@ -100,6 +102,7 @@ impl Default for Capabilities {
             code_action: false,
             code_action_resolve: false,
             completion: false,
+            completion_resolve: false,
             completion_triggers: Vec::new(),
             signature_help: false,
             inlay_hint: false,
@@ -151,6 +154,11 @@ impl Capabilities {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             completion: offered(capabilities, "completionProvider"),
+            completion_resolve: capabilities
+                .get("completionProvider")
+                .and_then(|provider| provider.get("resolveProvider"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             completion_triggers: strings(capabilities, "completionProvider", "triggerCharacters"),
             signature_help: offered(capabilities, "signatureHelpProvider"),
             inlay_hint: offered(capabilities, "inlayHintProvider"),
@@ -319,7 +327,14 @@ pub fn client(root: &std::path::Path, initialization_options: Option<Value>) -> 
                 // `snippetSupport` is not claimed: nothing here jumps between a snippet's holes.
                 "completion": {
                     "dynamicRegistration": false,
-                    "completionItem": { "snippetSupport": false },
+                    // The `use` line an auto-import brings is fetched on accept; rust-analyzer
+                    // offers names from outside the file's imports only to a client that can.
+                    // `documentation` is not shown yet; claiming it is what makes rust-analyzer
+                    // say it resolves items at all. `detail` is not claimed: the list shows it.
+                    "completionItem": {
+                        "snippetSupport": false,
+                        "resolveSupport": { "properties": ["additionalTextEdits", "documentation"] },
+                    },
                     "contextSupport": false,
                 },
                 "definition": { "dynamicRegistration": false },
@@ -418,6 +433,28 @@ mod tests {
             assert!(read.code_action, "{bare} still offers code actions");
             assert!(!read.code_action_resolve, "{bare} says nothing about resolving");
         }
+    }
+
+    #[test]
+    fn whether_a_server_resolves_completion_items_is_read_from_the_options_object() {
+        let resolves = Capabilities::from_initialize(&json!({
+            "capabilities": { "completionProvider": { "resolveProvider": true } }
+        }));
+        assert!(resolves.completion && resolves.completion_resolve);
+
+        let bare = Capabilities::from_initialize(&json!({
+            "capabilities": { "completionProvider": { "triggerCharacters": ["."] } }
+        }));
+        assert!(bare.completion && !bare.completion_resolve);
+    }
+
+    #[test]
+    fn the_client_says_it_fetches_an_items_extra_edits_on_accept() {
+        let sent = client(std::path::Path::new("/work"), None);
+        let resolvable = &sent["capabilities"]["textDocument"]["completion"]["completionItem"]["resolveSupport"]
+            ["properties"];
+
+        assert_eq!(resolvable, &json!(["additionalTextEdits", "documentation"]));
     }
 
     #[test]

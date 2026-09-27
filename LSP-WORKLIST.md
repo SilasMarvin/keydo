@@ -92,6 +92,10 @@ what needs it; items here name those by TODO number.
   Helix's popup does, and keep the full text.
 - [ ] 22. Snippets in completion, once TODO 22 lands them in core: claim `snippetSupport`, hand
   the item's text to core, and remove `completion::filled_in`.
+- [ ] 28. Show the selected completion item's documentation beside the list, as VS Code, Helix,
+  Zed and JetBrains do. rust-analyzer leaves documentation out of the list for a client that
+  says it will fetch it later, so this means asking `completionItem/resolve` as the selection
+  moves (Helix's way) and a panel next to the list to draw it in.
 - [ ] 23. Make `keydo_lsp` configurable: how hover is shown, icons, where errors and info appear
   (top right or underline).
 - [ ] 8. Waits on file watching in keydo. Claim `workspace.didChangeWatchedFiles`

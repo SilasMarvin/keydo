@@ -3,7 +3,7 @@
 
 mod apply;
 pub mod code_action;
-mod completion;
+pub mod completion;
 mod diagnostic;
 pub mod format;
 pub mod goto;
@@ -59,6 +59,7 @@ use serde_json::json;
 
 use crate::code_action::CodeActionsResolved;
 use crate::code_action::ParkedActions;
+use crate::completion::CompletionImportsResolved;
 use crate::completion::CompletionResolved;
 use crate::diagnostic::Counts;
 use crate::diagnostic::DiagnosticsPublished;
@@ -814,6 +815,7 @@ impl Plugin for LspPlugin {
         registrar.on::<DiagnosticsStale>().call(Self::on_diagnostics_stale);
         registrar.on::<settle::Settled>().call(Self::on_settled);
         registrar.on::<CompletionResolved>().call(Self::on_completion_resolved);
+        registrar.on::<CompletionImportsResolved>().call(Self::on_completion_imports_resolved);
         registrar.on::<HintsResolved>().call(Self::on_hints_resolved);
         registrar.on::<HintsStale>().call(Self::on_hints_stale);
 
@@ -840,29 +842,6 @@ impl Plugin for LspPlugin {
             .bind::<references::ReferencesMode>()
             .action::<references::CancelReferences>()
             .keys("Esc");
-
-        // Bound in the list's mode, which lies over the editor's keys while the list is up. Esc
-        // is left to the editor: leaving the mode closes the list.
-        layer
-            .bind::<completion::CompletionList>()
-            .action::<completion::AcceptCompletion>()
-            .keys("Enter");
-        layer
-            .bind::<completion::CompletionList>()
-            .action::<completion::AcceptCompletion>()
-            .keys("Tab");
-        layer
-            .bind::<completion::CompletionList>()
-            .action::<completion::NextCompletion>()
-            .keys("Down");
-        layer
-            .bind::<completion::CompletionList>()
-            .action::<completion::PrevCompletion>()
-            .keys("Up");
-        layer
-            .bind::<completion::CompletionList>()
-            .action::<completion::CancelCompletion>()
-            .keys("Ctrl+e");
 
         // One mode serves both symbol searches.
         layer.bind::<symbol::SymbolsMode>().action::<symbol::OpenSymbolSelection>().keys("Enter");

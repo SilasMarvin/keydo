@@ -166,6 +166,11 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     use keydo_clipboard::Yank;
     use keydo_clipboard::YankToSystemClipboard;
     use keydo_lsp::code_action::CodeActions;
+    use keydo_lsp::completion::AcceptCompletion;
+    use keydo_lsp::completion::CancelCompletion;
+    use keydo_lsp::completion::CompletionList;
+    use keydo_lsp::completion::NextCompletion;
+    use keydo_lsp::completion::PrevCompletion;
     use keydo_lsp::format::Format;
     use keydo_lsp::goto::GotoDefinition;
     use keydo_lsp::hover::Hover;
@@ -480,6 +485,17 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorInsert>().action::<GotoLineEndNewline>().keys("End");
     layer.bind::<EditorInsert>().action::<MovePageUp>().keys("PageUp");
     layer.bind::<EditorInsert>().action::<MovePageDown>().keys("PageDown");
+
+    // The completion list, over insert mode while it is up. Esc is left to the editor: leaving
+    // insert closes the list.
+    layer.bind::<CompletionList>().action::<AcceptCompletion>().keys("Enter");
+    for next in ["Tab", "Down", "Ctrl+n"] {
+        layer.bind::<CompletionList>().action::<NextCompletion>().keys(next);
+    }
+    for prev in ["Shift+Tab", "Up", "Ctrl+p"] {
+        layer.bind::<CompletionList>().action::<PrevCompletion>().keys(prev);
+    }
+    layer.bind::<CompletionList>().action::<CancelCompletion>().keys("Ctrl+e");
 }
 
 #[cfg(test)]
