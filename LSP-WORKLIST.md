@@ -61,24 +61,19 @@ what needs it; items here name those by TODO number.
 
 ## Performance and robustness
 
-- [ ] 15. A rename writes closed files synchronously on the main loop; a large one freezes the UI
-  for the duration.
-- [ ] 16. `symbol.rs` takes a buffer lock inside a reply closure on the session task, which stalls
-  that server's whole connection while it waits. Convert on the runner side.
-- [ ] 17. `$/progress` dispatches a windowless `ServerStatusChanged` per tick, waking every plugin,
-  widget and settle pass; rust-analyzer emits these at a high rate while indexing.
+- [x] 15. Dropped: writing closed files costs about 0.1 ms each, so even a 500-file rename stalls
+  for well under a tenth of a second.
+- [x] 16. Dropped: the read lock in `symbol.rs` waits only on an edit being applied, which holds
+  the write lock for microseconds.
+- [x] 17. Dropped: indexing keydo itself produced 122 status events and peaked at 11% of one core
+  for one second.
 
 ## Features and UI
 
 - [ ] 18. `keydo_lsp` asks one server per feature: the first in the configured list that offers
-  it (`LspPlugin::ask`). Helix fans every read-only query out to all of them and merges (goto,
-  references, hover, code actions, symbols, inlay hints); only mutations go to one server. It
-  bites hardest on code actions, where the canonical pairs are typescript-language-server +
-  eslint and pyright + ruff: the linter carries the quickfixes, the type checker is listed first,
-  and the fixes are never offered. The fix is an accumulator in `ask`, keyed by window and
-  feature with a count of outstanding replies, each feature merging its own answer shape, and
-  the failure modes (one server slow, one dead mid-flight, partial results) covered. Unifying
-  `in_flight`, `in_flight_hints` and `in_flight_workspace_symbols` under one key belongs here.
+  it. Helix asks every server for read-only questions and merges the answers, which matters when
+  a language runs two servers (pyright + ruff, typescript-language-server + eslint): the linter's
+  quick fixes are never offered. Plan: plans/lsp-fan-out.md.
 - [ ] 19. Hover, the signature panel and the completion list all take the bottom-left corner, and
   completion and signature help are both up while an argument is typed. With two up the rects
   are identical and the later one covers the other. VS Code anchors these to the cursor and lets
