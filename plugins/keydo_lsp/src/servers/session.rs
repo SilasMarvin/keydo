@@ -381,7 +381,9 @@ impl Session {
                             root = %self.key.root.display(),
                             "initialized"
                         );
-                        self.set_state(State::Loading { activity: None });
+                        // Ready until it says otherwise: a server that reports no progress
+                        // (pyright, ruff) would otherwise never stop loading.
+                        self.set_state(State::Ready);
                         let _ = self.outgoing.send(Message::notification("initialized", json!({})));
                         self.handshaken = true;
                         self.handshake_by = None;
@@ -1554,7 +1556,7 @@ mod tests {
         harness.to_session.send(ok_response(INITIALIZE_ID)).expect("session alive");
         let _initialized = next(&mut harness).await;
         let state = await_state(&harness.key, |state| *state != State::Starting).await;
-        assert_eq!(state, State::Loading { activity: None }, "the handshake leaves it loading");
+        assert_eq!(state, State::Ready, "the handshake leaves it ready");
 
         let progress = |value: serde_json::Value| {
             Message::notification("$/progress", json!({ "token": "t", "value": value }))

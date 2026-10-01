@@ -1578,6 +1578,7 @@ dependencies = [
  "keydo_loader",
  "keydo_picker",
  "keydo_stdx",
+ "nucleo",
  "ropey",
  "serde",
  "serde_json",

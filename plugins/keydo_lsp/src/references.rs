@@ -2,6 +2,7 @@
 
 use std::any::Any;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -14,7 +15,6 @@ use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::ExecutionContext;
 use keydo_core::event::KeydoEvent;
-use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
@@ -30,15 +30,17 @@ use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
 use serde_json::json;
 
+use crate::Gathered;
 use crate::LspPlugin;
 use crate::goto;
 use crate::goto::ParkedLocations;
 use crate::goto::Target;
+use crate::servers::status::ServerKey;
 use crate::ui::picker;
 use crate::ui::picker::Located;
 use crate::wire::capabilities::Feature;
 
-/// A server answered a references request.
+/// Every server asked has answered a references request.
 pub(crate) struct ReferencesResolved;
 
 impl KeydoEvent for ReferencesResolved {
@@ -47,9 +49,7 @@ impl KeydoEvent for ReferencesResolved {
 
 pub(crate) struct ResolvedReferences {
     pub window_id: WindowId,
-    /// What the picker is a list of.
-    pub title: String,
-    pub targets: Vec<Target>,
+    pub gathered: Gathered<Vec<Target>>,
 }
 
 /// One place a symbol is used.
@@ -142,7 +142,19 @@ pub(crate) fn mount(ctx: &mut dyn ExecutionContext, title: &str, targets: Vec<Ta
     picker::focus::<ReferencesMode, _, _>(ctx, widget, "references");
 }
 
-/// Groups references by the order the server first mentioned each file, then by position.
+/// Every server's references in turn, less any at a place already named, by an earlier server or
+/// the same one. Two on one line at different columns are two references.
+fn merged(answers: &[(ServerKey, Vec<Target>)]) -> Vec<Target> {
+    let mut seen = HashSet::new();
+    answers
+        .iter()
+        .flat_map(|(_, targets)| targets)
+        .filter(|target| seen.insert((&target.path, target.line, target.column)))
+        .cloned()
+        .collect()
+}
+
+/// Groups references by the order the servers first mentioned each file, then by position.
 fn ordered(mut targets: Vec<Target>) -> Vec<Target> {
     let mut first_mention: HashMap<PathBuf, usize> = HashMap::new();
     for target in &targets {
@@ -258,13 +270,15 @@ impl KeydoAction for CancelReferences {
 register_widget_action_in!(CancelReferences, ReferencesMode, ReferencesWidget::cancel);
 
 impl LspPlugin {
-    /// Asks every server that offers it where the symbol under the cursor is used.
+    /// Asks every attached server that offers it where the symbol under the cursor is used.
     pub(crate) fn find_references(
         &mut self,
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
     ) -> PluginActionResult {
         let Some(window_id) = ctx.current_window_id() else { return Ok(PluginActionOutcome::Done) };
+        // Even when there turns out to be nothing to ask, the last question's answer is not wanted.
+        self.supersede(Feature::References, window_id);
         let Some(buffer_id) = ctx.current_window().and_then(|window| window.active_buffer_id())
         else {
             return Ok(PluginActionOutcome::Done);
@@ -282,39 +296,55 @@ impl LspPlugin {
             "context": { "includeDeclaration": true },
         });
         let dispatch = ctx.dispatch().clone();
-        self.ask(&dispatch, window_id, buffer_id, Feature::References, params, |_, _| {
-            let dispatch = dispatch.clone();
-            Box::new(move |result| {
-                let targets = goto::all_targets(&result);
-                if targets.is_empty() {
-                    dispatch.dispatch_event::<UserNotification>(Notification::error(
-                        "No references found",
-                    ));
-                } else {
-                    dispatch.dispatch_event::<ReferencesResolved>(ResolvedReferences {
-                        window_id,
-                        title: "References".into(),
-                        targets,
-                    });
-                }
-            })
-        })
+        self.ask_all(
+            window_id,
+            buffer_id,
+            Feature::References,
+            params,
+            |_, result| goto::all_targets(&result),
+            move |gathered| {
+                dispatch.dispatch_event::<ReferencesResolved>(ResolvedReferences {
+                    window_id,
+                    gathered,
+                });
+            },
+        )
     }
 
-    /// Parks an answer and asks the window that wanted it to open the picker.
+    /// Opens one picker on every server's references, in the window that asked.
     pub(crate) fn on_references_resolved(
         &mut self,
         resolved: &ResolvedReferences,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
-        let batch = self.references.park(ParkedLocations {
-            title: resolved.title.clone(),
-            targets: resolved.targets.clone(),
-        });
+        let gathered = &resolved.gathered;
+        if !self.take_gathered(Feature::References, resolved.window_id, gathered.id) {
+            return Ok(());
+        }
+        gathered.log_failures();
+        let targets = merged(&gathered.answers);
+        if targets.is_empty() {
+            if let Some(notification) = gathered.why_empty("No references found") {
+                ctx.dispatch().dispatch_event::<UserNotification>(notification);
+            }
+            return Ok(());
+        }
+        self.offer_locations(resolved.window_id, "References".into(), targets, ctx)
+    }
+
+    /// Parks `targets` and asks `window_id` to open the picker on them.
+    pub(crate) fn offer_locations(
+        &mut self,
+        window_id: WindowId,
+        title: String,
+        targets: Vec<Target>,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginResult {
+        let batch = self.references.park(ParkedLocations { title, targets });
         let request =
             ActionRequest::typed_plugin::<OpenReferences, _>(picker::BatchArgs { batch })?;
         if let Some(invocation) = request.resolve(ctx.action_registry())? {
-            ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
+            ctx.dispatch().dispatch_action_to(window_id, invocation);
         }
         Ok(())
     }
@@ -348,6 +378,33 @@ mod tests {
 
     fn target(path: &str, line: usize, column: usize) -> Target {
         Target { path: PathBuf::from(path), line, column }
+    }
+
+    fn server(name: &str) -> ServerKey {
+        ServerKey { name: name.into(), root: PathBuf::from("/w") }
+    }
+
+    #[test]
+    fn two_servers_references_keep_their_order_without_repeats() {
+        let answers = [
+            (server("pyright"), vec![target("/w/a.py", 3, 5), target("/w/b.py", 1, 1)]),
+            (server("ruff"), vec![target("/w/b.py", 1, 1), target("/w/c.py", 7, 2)]),
+        ];
+
+        assert_eq!(
+            merged(&answers),
+            [target("/w/a.py", 3, 5), target("/w/b.py", 1, 1), target("/w/c.py", 7, 2)]
+        );
+    }
+
+    #[test]
+    fn two_references_on_one_line_are_both_kept() {
+        let answers = [
+            (server("pyright"), vec![target("/w/a.py", 3, 5)]),
+            (server("ruff"), vec![target("/w/a.py", 3, 12)]),
+        ];
+
+        assert_eq!(merged(&answers), [target("/w/a.py", 3, 5), target("/w/a.py", 3, 12)]);
     }
 
     #[test]
