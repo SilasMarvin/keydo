@@ -2,7 +2,7 @@
 
 2. Clearly define keydo invariants that are required to be followed by AI Agents -- what does a good change in keydo's repo look like -- what does a bad change look like
 
-3. Stale-mode window in the runner -- handle_term classifies each key against the mode at arrival, but mode changes ride the queued bus, so keys batched behind a mode-changing keybind are classified under the old mode (typing "ij" fast can fire MoveLineDown instead of inserting j; a digit can be swallowed as a count then discarded by the mode reset instead of self-inserting). Fix is architectural: drain pending dispatches before classifying the next key, or re-stamp classification at execution
+3. Closed: no longer happens. A mode change is a window op applied as soon as the action that queued it returns (`dispatch_invocation`), so the next key in the same batch is classified under the new mode. Fast `ij`, `i5` and `jaQjk` all behave. Anything the next key depends on must be a window op, never something sent over the dispatch bus
 
 4. Allow for inline actions to have valid registry metadata so they can be discoverable via search, etc...
 
