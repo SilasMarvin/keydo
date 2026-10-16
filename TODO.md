@@ -1,4 +1,4 @@
-1. Fix janky movement when typing causes the screen to move to the right -- the cursor lags one character behind where it should be
+1. Closed: no longer happens. In a 40-column pane, typing past the right edge one key at a time or in a burst, and moving out and back with `l` and `h`, keeps the cursor on the cell its column says
 
 2. Clearly define keydo invariants that are required to be followed by AI Agents -- what does a good change in keydo's repo look like -- what does a bad change look like
 
