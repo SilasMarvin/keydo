@@ -250,9 +250,7 @@ pub fn open_buffer_from_url<C: ExecutionContext + ?Sized>(
     ctx: &mut C,
     url: Url,
 ) -> Result<BufferHandle, BufferBuilderError> {
-    let buffer =
-        Buffer::builder().with_loader(ctx.runtime().syntax_loader()).from_url(url)?.build()?;
-    insert_buffer(ctx, buffer, true)
+    open_buffer_from_url_at(ctx, url, None, None)
 }
 
 /// Open a buffer at a specific (1-based) line / column. If `line` is `None` this behaves
@@ -263,27 +261,40 @@ pub fn open_buffer_from_url_at<C: ExecutionContext + ?Sized>(
     line: Option<usize>,
     column: Option<usize>,
 ) -> Result<BufferHandle, BufferBuilderError> {
-    let buffer =
-        Buffer::builder().with_loader(ctx.runtime().syntax_loader()).from_url(url)?.build()?;
-    let Some(line) = line else {
-        return insert_buffer(ctx, buffer, true);
+    let handle = match already_open(ctx, &url) {
+        Some(handle) => handle,
+        None => {
+            let buffer = Buffer::builder()
+                .with_loader(ctx.runtime().syntax_loader())
+                .from_url(url)?
+                .build()?;
+            let handle = ctx.buffers().insert(buffer);
+            ctx.dispatch().dispatch_event::<OpenedBuffer>(handle.id());
+            handle
+        }
     };
-
-    let handle = ctx.buffers().insert(buffer);
-    ctx.dispatch().dispatch_event::<OpenedBuffer>(handle.id());
-
-    let buffer_arc = ctx.buffers().get_from_handle(&handle);
-    let char_idx = {
+    let selection = line.map(|line| {
+        let buffer_arc = ctx.buffers().get_from_handle(&handle);
         let guard = buffer_arc.read();
         let row = line.saturating_sub(1);
         let col = column.unwrap_or(1).saturating_sub(1);
-        pos_at_coords(guard.rope.slice(..), Position::new(row, col), true)
-    };
-
-    if let Some(mut window) = ctx.current_window() {
-        window.set_active_buffer_with_selection(handle.clone(), Selection::point(char_idx));
+        Selection::point(pos_at_coords(guard.rope.slice(..), Position::new(row, col), true))
+    });
+    match (ctx.current_window(), selection) {
+        (Some(mut window), Some(selection)) => {
+            window.set_active_buffer_with_selection(handle.clone(), selection);
+        }
+        (Some(mut window), None) => window.set_active_buffer(handle.clone()),
+        (None, _) => tracing::debug!(buffer_id = handle.id(), "buffer not made active: no window"),
     }
     Ok(handle)
+}
+
+/// A new handle on the buffer holding the file `url` names, when one is open.
+fn already_open<C: ExecutionContext + ?Sized>(ctx: &mut C, url: &Url) -> Option<BufferHandle> {
+    let path = url.to_file_path().ok()?;
+    let held = *ctx.buffers().holding_file(&path).first()?;
+    ctx.buffers().lease(held)
 }
 
 pub fn open_buffer_from_text<C: ExecutionContext + ?Sized>(

@@ -1056,7 +1056,10 @@ impl Window {
     ) -> Result<(), WindowError> {
         let buffer_id = buffer.read().id;
         let previous = self.active_buffer_id;
-        if previous == Some(buffer_id) {
+        let same_buffer = previous == Some(buffer_id);
+        // A place in the buffer already shown is a jump within it, made the same way as a jump
+        // to another buffer: a fresh main widget there.
+        if same_buffer && selection.is_none() {
             return Ok(());
         }
         let widget_id = rand::random();
@@ -1074,6 +1077,9 @@ impl Window {
         self.active_buffer_id = Some(buffer_id);
         self.active_buffer_handle = Some(handle);
 
+        if same_buffer {
+            return Ok(());
+        }
         if let Some(previous) = previous {
             dispatch.dispatch_event::<UnfocusedBuffer>(previous);
         }
@@ -2402,6 +2408,91 @@ mod tests {
             Some(window.focused_widget().id.widget_id()),
             "its own window, even though the lookup does not hold it"
         );
+    }
+
+    /// Counts the events sent through it.
+    #[derive(Default)]
+    struct CountingSink(std::sync::atomic::AtomicUsize);
+
+    impl crate::dispatch::DispatchSink for CountingSink {
+        fn dispatch(&self, message: crate::dispatch::DispatchMessage) {
+            if matches!(message, crate::dispatch::DispatchMessage::Event(_)) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Opens `path` at `line` in `window` the way `OpenFile` does, returning the buffer it shows.
+    fn open(
+        window: &mut Window,
+        sink: &Arc<CountingSink>,
+        path: &std::path::Path,
+        line: usize,
+    ) -> BufferHandle {
+        let env = test_env();
+        let dispatch = DispatchBus::new(Arc::clone(sink) as Arc<dyn crate::dispatch::DispatchSink>);
+        let roots = workspace_roots();
+        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
+        let lookup = Lookup(Vec::new());
+        let factory = ExecutionContextFactory::new(env, &dispatch, &lookup);
+        let url = url::Url::from_file_path(path).expect("absolute");
+        let (opened, ops) = factory.with_window(window, &workspace, |ctx| {
+            crate::context::open_buffer_from_url_at(ctx, url, Some(line), None)
+        });
+        let ops = ops.into_iter().filter(|(id, _)| *id == window.id).map(|(_, op)| op).collect();
+        let quiet = DispatchBus::new(Arc::new(NoopDispatchSink));
+        window.apply_window_ops(ops, env, &quiet).expect("ops apply");
+        opened.expect("opened")
+    }
+
+    /// A scratch file holding `text`, removed when the guard drops.
+    fn scratch_file(text: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("scratch dir");
+        let path = dir.path().join("main.rs");
+        std::fs::write(&path, text).expect("write");
+        (dir, path)
+    }
+
+    /// A second window, or the first again, opening a file that is open shows the buffer holding
+    /// it: reading the file again would leave two copies to drift apart.
+    #[test]
+    fn opening_an_open_file_shows_the_buffer_already_holding_it() {
+        let (dir, path) = scratch_file("fn main() {}\nfn other() {}\n");
+        let link = dir.path().join("link.rs");
+        std::os::unix::fs::symlink(&path, &link).expect("symlink");
+        let sink = Arc::new(CountingSink::default());
+        let (mut first, mut second) = (make_window(), make_window());
+
+        let held = open(&mut first, &sink, &path, 2);
+        let again = open(&mut second, &sink, &path, 2);
+        let linked = open(&mut first, &sink, &link, 2);
+
+        assert_eq!(again.id(), held.id(), "the second window shares the buffer");
+        assert_eq!(linked.id(), held.id(), "the same file through a link");
+        assert_eq!(sink.0.load(std::sync::atomic::Ordering::Relaxed), 1, "opened once");
+    }
+
+    /// Goto definition, a grep hit or a reference in the file already shown opens it again with a
+    /// place to go: the window moves there and keeps the buffer, unsaved edits included.
+    #[test]
+    fn opening_the_shown_file_at_a_place_moves_there() {
+        use crate::selection::Selection;
+
+        let (_dir, path) = scratch_file("fn helper() {}\nfn main() { helper(); }\n");
+        let sink = Arc::new(CountingSink::default());
+        let mut window = make_window();
+        let held = open(&mut window, &sink, &path, 2);
+        env_buffer(&held).write().rope.insert(0, "// unsaved\n");
+
+        let again = open(&mut window, &sink, &path, 2);
+
+        assert_eq!(again.id(), held.id(), "the same buffer");
+        assert!(env_buffer(&held).read().rope.to_string().starts_with("// unsaved"));
+        assert_eq!(editor_mut(&mut window).document.selection(), &Selection::point(11));
+    }
+
+    fn env_buffer(handle: &BufferHandle) -> Arc<RwLock<crate::buffer::core::Buffer>> {
+        test_env().buffers.get_from_handle(handle)
     }
 
     /// Two windows showing one buffer, each with its own editor.
