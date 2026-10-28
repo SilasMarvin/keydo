@@ -3,6 +3,7 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::ops::RangeInclusive;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,7 +20,6 @@ use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::ExecutionContext;
 use keydo_core::event::KeydoEvent;
-use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
@@ -40,6 +40,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
 
+use crate::Gathered;
 use crate::LspPlugin;
 use crate::servers::status::ServerKey;
 use crate::ui::picker;
@@ -51,7 +52,7 @@ use crate::wire::position::approximate_column;
 use crate::wire::position::column_in;
 use crate::wire::uri;
 
-/// A server answered a document symbol request.
+/// Every server asked has answered a document symbol request.
 pub(crate) struct DocumentSymbolsResolved;
 
 impl KeydoEvent for DocumentSymbolsResolved {
@@ -60,7 +61,8 @@ impl KeydoEvent for DocumentSymbolsResolved {
 
 pub(crate) struct ResolvedSymbols {
     pub window_id: WindowId,
-    pub symbols: Vec<Symbol>,
+    /// `None` from a server whose answer arrived after the buffer closed.
+    pub gathered: Gathered<Option<Vec<Symbol>>>,
 }
 
 /// `SymbolKind`, kept as the number on the wire.
@@ -109,9 +111,12 @@ pub(crate) struct Symbol {
     kind: Kind,
     /// Absolute.
     path: PathBuf,
-    /// 1-based.
+    /// 1-based, where the name is, or where the declaration starts when the server said only
+    /// that.
     line: usize,
     column: usize,
+    /// 1-based, the lines the whole declaration spans.
+    spans: RangeInclusive<usize>,
     /// The path as the row shows it, relative to the workspace root. Empty for a single file.
     shown: String,
 }
@@ -168,6 +173,9 @@ struct WireDocumentSymbol {
     name: String,
     #[serde(default)]
     kind: u32,
+    /// The whole declaration; a server that leaves it out is taken to mean just the name.
+    #[serde(default)]
+    range: Option<Range>,
     selection_range: Range,
     /// Left unread, so a malformed grandchild costs only itself.
     #[serde(default)]
@@ -200,6 +208,46 @@ pub(crate) fn in_document(result: &Value, path: &Path, text: RopeSlice) -> Vec<S
     flat
 }
 
+/// Every server's symbols in file order, less any an earlier server already named: the same
+/// name over lines that overlap. Lines rather than positions, since a tree answer places a
+/// symbol at its name and a flat one at the start of its declaration, which can be a line of
+/// attributes or a doc comment above it. An earlier server's symbol stands for one of a later
+/// server's, so a `fn parse` inside a `mod parse` survives a server that named only the module.
+///
+/// `None` when every answer arrived after the buffer had closed, which leaves nothing to say.
+fn merged(answers: &[(ServerKey, Option<Vec<Symbol>>)]) -> Option<Vec<Symbol>> {
+    if !answers.is_empty() && answers.iter().all(|(_, symbols)| symbols.is_none()) {
+        return None;
+    }
+    // Each earlier symbol's lines, and whether a later server's has been taken as it yet.
+    let mut named: HashMap<&str, Vec<(&RangeInclusive<usize>, bool)>> = HashMap::new();
+    let mut symbols = Vec::new();
+    for answer in answers.iter().filter_map(|(_, symbols)| symbols.as_ref()) {
+        // Against earlier servers only: one server naming a thing twice means two things.
+        let mut new = Vec::new();
+        for symbol in answer {
+            let earlier = named.get_mut(symbol.name.as_str()).and_then(|spans| {
+                spans.iter_mut().find(|(span, taken)| !*taken && overlap(span, &symbol.spans))
+            });
+            match earlier {
+                Some((_, taken)) => *taken = true,
+                None => new.push(symbol),
+            }
+        }
+        for symbol in new {
+            named.entry(&symbol.name).or_default().push((&symbol.spans, false));
+            symbols.push(symbol.clone());
+        }
+    }
+    // Stable, so a parent keeps its place before the children on its line.
+    symbols.sort_by_key(|symbol| (symbol.line, symbol.column));
+    Some(symbols)
+}
+
+fn overlap(a: &RangeInclusive<usize>, b: &RangeInclusive<usize>) -> bool {
+    a.start() <= b.end() && b.start() <= a.end()
+}
+
 /// Every element that reads as a tree node, dropping the ones that do not.
 fn nodes(items: &[Value]) -> Vec<WireDocumentSymbol> {
     items.iter().filter_map(|item| WireDocumentSymbol::deserialize(item).ok()).collect()
@@ -207,12 +255,14 @@ fn nodes(items: &[Value]) -> Vec<WireDocumentSymbol> {
 
 fn flatten(node: &WireDocumentSymbol, path: &Path, text: RopeSlice, into: &mut Vec<Symbol>) {
     let start = node.selection_range.start;
+    let whole = node.range.unwrap_or(node.selection_range);
     into.push(Symbol {
         name: node.name.clone(),
         kind: Kind(node.kind),
         path: path.to_path_buf(),
         line: start.line + 1,
         column: column_in(text, start),
+        spans: whole.start.line + 1..=whole.end.line + 1,
         // Same file for every row.
         shown: String::new(),
     });
@@ -232,13 +282,15 @@ pub(crate) fn in_workspace(result: &Value) -> Vec<Symbol> {
             let wire = WireSymbolInformation::deserialize(item).ok()?;
             let path = uri::to_path(&wire.location.uri)?;
             // A `WorkspaceSymbol` without a range wants resolving; nothing here resolves.
-            let start = wire.location.range?.start;
+            let whole = wire.location.range?;
+            let start = whole.start;
             Some(Symbol {
                 name: wire.name,
                 kind: Kind(wire.kind),
                 path,
                 line: start.line + 1,
                 column: approximate_column(start),
+                spans: start.line + 1..=whole.end.line + 1,
                 shown: String::new(),
             })
         })
@@ -530,13 +582,15 @@ impl KeydoAction for CancelSymbols {
 register_widget_action_in!(CancelSymbols, SymbolsMode, SymbolsWidget::cancel);
 
 impl LspPlugin {
-    /// Asks the server what is in this file.
+    /// Asks every attached server that offers it what is in this file.
     pub(crate) fn document_symbols(
         &mut self,
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
     ) -> PluginActionResult {
         let Some(window_id) = ctx.current_window_id() else { return Ok(PluginActionOutcome::Done) };
+        // Even when there turns out to be nothing to ask, the last question's answer is not wanted.
+        self.supersede(Feature::DocumentSymbol, window_id);
         let Some(buffer_id) = ctx.current_window().and_then(|window| window.active_buffer_id())
         else {
             return Ok(PluginActionOutcome::Done);
@@ -549,39 +603,46 @@ impl LspPlugin {
         let dispatch = ctx.dispatch().clone();
         // Converting the answer's UTF-16 columns needs the text.
         let buffers = Arc::clone(ctx.buffers());
-        self.ask(&dispatch, window_id, buffer_id, Feature::DocumentSymbol, params, |_, _| {
-            let dispatch = dispatch.clone();
-            let buffers = Arc::clone(&buffers);
-            let path = path.clone();
-            Box::new(move |result| {
-                let Some(buffer) = buffers.get(buffer_id) else {
-                    return;
-                };
-                let symbols = {
-                    let buffer = buffer.read();
-                    in_document(&result, &path, buffer.rope.slice(..))
-                };
-                if symbols.is_empty() {
-                    dispatch.dispatch_event::<UserNotification>(Notification::error(
-                        "Nothing in this file the server can name",
-                    ));
-                } else {
-                    dispatch.dispatch_event::<DocumentSymbolsResolved>(ResolvedSymbols {
-                        window_id,
-                        symbols,
-                    });
-                }
-            })
-        })
+        self.ask_all(
+            window_id,
+            buffer_id,
+            Feature::DocumentSymbol,
+            params,
+            move |_, result| {
+                let buffer = buffers.get(buffer_id)?;
+                let buffer = buffer.read();
+                Some(in_document(&result, &path, buffer.rope.slice(..)))
+            },
+            move |gathered| {
+                dispatch.dispatch_event::<DocumentSymbolsResolved>(ResolvedSymbols {
+                    window_id,
+                    gathered,
+                });
+            },
+        )
     }
 
-    /// Parks an answer and asks the window that wanted it to open the picker.
+    /// Opens one picker on every server's symbols, in the window that asked.
     pub(crate) fn on_document_symbols_resolved(
         &mut self,
         resolved: &ResolvedSymbols,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
-        let batch = self.document_symbols.park(resolved.symbols.clone());
+        let gathered = &resolved.gathered;
+        if !self.take_gathered(Feature::DocumentSymbol, resolved.window_id, gathered.id) {
+            return Ok(());
+        }
+        gathered.log_failures();
+        let Some(symbols) = merged(&gathered.answers) else { return Ok(()) };
+        if symbols.is_empty() {
+            if let Some(notification) =
+                gathered.why_empty("Nothing in this file the server can name")
+            {
+                ctx.dispatch().dispatch_event::<UserNotification>(notification);
+            }
+            return Ok(());
+        }
+        let batch = self.document_symbols.park(symbols);
         let request =
             ActionRequest::typed_plugin::<OpenDocumentSymbols, _>(picker::BatchArgs { batch })?;
         if let Some(invocation) = request.resolve(ctx.action_registry())? {
@@ -708,6 +769,108 @@ mod tests {
     /// Twelve wide ASCII lines, so a column in it is the column the server counted.
     fn ascii() -> Rope {
         Rope::from_str(&format!("{}\n", "x".repeat(40)).repeat(12))
+    }
+
+    /// A symbol whose declaration is its one line.
+    fn named(name: &str, line: usize, column: usize) -> Symbol {
+        declared(name, line, column, line..=line)
+    }
+
+    fn declared(name: &str, line: usize, column: usize, spans: RangeInclusive<usize>) -> Symbol {
+        Symbol {
+            name: name.into(),
+            kind: Kind(12),
+            path: PathBuf::from("/w/a.py"),
+            line,
+            column,
+            spans,
+            shown: String::new(),
+        }
+    }
+
+    fn server(name: &str) -> ServerKey {
+        ServerKey { name: name.into(), root: PathBuf::from("/w") }
+    }
+
+    #[test]
+    fn two_servers_symbols_make_one_list_without_repeats() {
+        let answers = [
+            (server("pyright"), Some(vec![named("main", 1, 5), named("helper", 9, 5)])),
+            (server("ruff"), Some(vec![named("main", 1, 5), named("helper", 20, 5)])),
+        ];
+
+        assert_eq!(
+            merged(&answers),
+            Some(vec![named("main", 1, 5), named("helper", 9, 5), named("helper", 20, 5)]),
+            "the same name elsewhere is another symbol"
+        );
+    }
+
+    #[test]
+    fn a_symbol_placed_at_its_name_and_at_its_declaration_is_one_symbol() {
+        // A tree answer names the line `def main` is on; a flat one the decorator above it.
+        let answers = [
+            (server("pyright"), Some(vec![declared("main", 2, 5, 1..=4)])),
+            (server("jedi"), Some(vec![declared("main", 1, 1, 1..=4)])),
+        ];
+
+        assert_eq!(merged(&answers), Some(vec![declared("main", 2, 5, 1..=4)]));
+    }
+
+    #[test]
+    fn one_server_naming_the_same_thing_inside_itself_keeps_both() {
+        let answers = [(
+            server("pyright"),
+            Some(vec![declared("parse", 1, 7, 1..=9), declared("parse", 3, 9, 3..=5)]),
+        )];
+
+        assert_eq!(merged(&answers).map(|symbols| symbols.len()), Some(2));
+    }
+
+    #[test]
+    fn a_symbol_inside_one_of_the_same_name_survives_a_server_that_named_only_the_outer() {
+        let answers = [
+            (server("pyright"), Some(vec![declared("parse", 1, 5, 1..=9)])),
+            (
+                server("jedi"),
+                Some(vec![declared("parse", 1, 5, 1..=9), declared("parse", 3, 9, 3..=5)]),
+            ),
+        ];
+
+        assert_eq!(
+            merged(&answers),
+            Some(vec![declared("parse", 1, 5, 1..=9), declared("parse", 3, 9, 3..=5)])
+        );
+    }
+
+    #[test]
+    fn merged_symbols_are_in_the_order_the_file_reads_in() {
+        let answers = [
+            (server("pyright"), Some(vec![named("helper", 9, 5)])),
+            (server("ruff"), Some(vec![named("main", 1, 5)])),
+        ];
+
+        assert_eq!(merged(&answers), Some(vec![named("main", 1, 5), named("helper", 9, 5)]));
+    }
+
+    #[test]
+    fn answers_that_all_outlived_the_buffer_say_nothing() {
+        let answers = [(server("pyright"), None), (server("ruff"), None)];
+
+        assert_eq!(merged(&answers), None, "not \"nothing in this file\"");
+    }
+
+    #[test]
+    fn one_answer_read_before_the_buffer_closed_is_still_shown() {
+        let answers =
+            [(server("pyright"), None), (server("ruff"), Some(vec![named("main", 1, 5)]))];
+
+        assert_eq!(merged(&answers), Some(vec![named("main", 1, 5)]));
+    }
+
+    #[test]
+    fn servers_that_all_failed_leave_the_failure_to_be_told() {
+        assert_eq!(merged(&[]), Some(Vec::new()));
     }
 
     #[test]

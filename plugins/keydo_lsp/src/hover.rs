@@ -7,6 +7,7 @@ use keydo_core::action::PluginTarget;
 use keydo_core::buffer::BufferId;
 use keydo_core::context::ExecutionContext;
 use keydo_core::event::KeydoEvent;
+use keydo_core::notification::UserNotification;
 use keydo_core::plugin::PluginResult;
 use keydo_core::register_action;
 use keydo_core::window::WindowId;
@@ -14,14 +15,16 @@ use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
 
+use crate::Gathered;
 use crate::LspPlugin;
+use crate::servers::status::ServerKey;
 use crate::wire::capabilities::Feature;
 
 /// How many lines of a server's prose to keep.
 const MAX_LINES: usize = 12;
 const MAX_LINE: usize = 200;
 
-/// A server answered a hover request.
+/// Every server asked has answered a hover request.
 pub(crate) struct HoverResolved;
 
 impl KeydoEvent for HoverResolved {
@@ -33,7 +36,8 @@ pub(crate) struct ResolvedHover {
     pub buffer_id: BufferId,
     /// Where the cursor was when this was asked.
     pub asked_at: usize,
-    pub contents: String,
+    /// Each server's prose, `None` where it had nothing to say.
+    pub gathered: Gathered<Option<String>>,
 }
 
 /// The `MarkupContent` wire shape.
@@ -64,6 +68,12 @@ pub(crate) fn contents_of(result: &Value) -> Option<String> {
     };
     let text = trim(&text, MAX_LINES);
     (!text.is_empty()).then_some(text)
+}
+
+/// The first server's prose, in configured order, passing over any that had nothing to say.
+/// Only one is shown: a second stacked under it would mostly fall off a panel this short.
+pub(crate) fn first_with_content(answers: &[(ServerKey, Option<String>)]) -> Option<&str> {
+    answers.iter().find_map(|(_, contents)| contents.as_deref())
 }
 
 /// Cuts server-controlled prose down to something a panel can show, to at most `max_lines`.
@@ -307,13 +317,15 @@ pub(crate) mod panel {
 }
 
 impl LspPlugin {
-    /// Asks what the symbol under the cursor is.
+    /// Asks every attached server that hovers what the symbol under the cursor is.
     pub(crate) fn hover(
         &mut self,
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
     ) -> PluginActionResult {
         let Some(window_id) = ctx.current_window_id() else { return Ok(PluginActionOutcome::Done) };
+        // Even when there turns out to be nothing to ask, the last question's answer is not wanted.
+        self.supersede(Feature::Hover, window_id);
         let Some(buffer_id) = ctx.current_window().and_then(|window| window.active_buffer_id())
         else {
             return Ok(PluginActionOutcome::Done);
@@ -329,32 +341,46 @@ impl LspPlugin {
             "position": at.position,
         });
         let dispatch = ctx.dispatch().clone();
-        self.ask(&dispatch, window_id, buffer_id, Feature::Hover, params, |_, _| {
-            let dispatch = dispatch.clone();
-            Box::new(move |result| {
-                if let Some(contents) = contents_of(&result) {
-                    dispatch.dispatch_event::<HoverResolved>(ResolvedHover {
-                        window_id,
-                        buffer_id,
-                        asked_at: at.offset,
-                        contents,
-                    });
-                }
-            })
-        })
+        self.ask_all(
+            window_id,
+            buffer_id,
+            Feature::Hover,
+            params,
+            |_, result| contents_of(&result),
+            move |gathered| {
+                dispatch.dispatch_event::<HoverResolved>(ResolvedHover {
+                    window_id,
+                    buffer_id,
+                    asked_at: at.offset,
+                    gathered,
+                });
+            },
+        )
     }
 
-    /// Puts a hover answer in the panel of the window that asked.
+    /// Puts the first server's hover answer in the panel of the window that asked. With nothing
+    /// to show it stays quiet, unless a server was still starting or failed.
     pub(crate) fn on_hover_resolved(
         &mut self,
         resolved: &ResolvedHover,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
+        let gathered = &resolved.gathered;
+        if !self.take_gathered(Feature::Hover, resolved.window_id, gathered.id) {
+            return Ok(());
+        }
+        gathered.log_failures();
+        let Some(contents) = first_with_content(&gathered.answers) else {
+            if let Some(notification) = gathered.why_unanswered() {
+                ctx.dispatch().dispatch_event::<UserNotification>(notification);
+            }
+            return Ok(());
+        };
         let Some(handle) = self.hover_panels.get(&resolved.window_id).copied() else {
             return Ok(());
         };
         let Some(mut window) = ctx.window(resolved.window_id) else { return Ok(()) };
-        let contents = resolved.contents.clone();
+        let contents = contents.to_string();
         let asked_at = (resolved.buffer_id, resolved.asked_at);
         window.with_render(handle, move |panel| panel.show(contents, asked_at));
         Ok(())
@@ -363,9 +389,39 @@ impl LspPlugin {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use serde_json::json;
 
     use super::*;
+
+    fn server(name: &str) -> ServerKey {
+        ServerKey { name: name.into(), root: PathBuf::from("/w") }
+    }
+
+    #[test]
+    fn the_first_server_in_configured_order_with_something_to_say_is_shown() {
+        let answers = [
+            (server("pyright"), Some("def compute(n: int)".to_string())),
+            (server("ruff"), Some("compute".to_string())),
+        ];
+
+        assert_eq!(first_with_content(&answers), Some("def compute(n: int)"));
+    }
+
+    #[test]
+    fn a_server_with_nothing_to_say_is_passed_over_for_the_next() {
+        let answers =
+            [(server("ruff"), None), (server("pyright"), Some("def compute(n: int)".to_string()))];
+
+        assert_eq!(first_with_content(&answers), Some("def compute(n: int)"));
+    }
+
+    #[test]
+    fn nothing_from_anyone_is_nothing_to_show() {
+        assert_eq!(first_with_content(&[(server("ruff"), None), (server("pyright"), None)]), None);
+        assert_eq!(first_with_content(&[]), None);
+    }
 
     #[test]
     fn markup_content_is_read() {

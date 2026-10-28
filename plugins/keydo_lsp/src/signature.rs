@@ -15,6 +15,7 @@ use keydo_core::mode::ModeId;
 use keydo_core::window::WindowId;
 use serde_json::Value;
 
+use crate::servers::status::ServerKey;
 use crate::wire::capabilities::Capabilities;
 
 /// How much of a server's prose to keep under the signature. A signature is one line and the
@@ -30,6 +31,10 @@ impl KeydoEvent for SignatureResolved {
 
 pub struct ResolvedSignature {
     pub window_id: WindowId,
+    /// The request this answers; anything but the window's outstanding one is ignored.
+    pub asked_id: i64,
+    /// The server that answered, which the window keeps asking while the panel is up.
+    pub server: ServerKey,
     /// The buffer the question was about, which is not always the one on screen by now.
     pub buffer_id: BufferId,
     /// `None` when the cursor is not in a call any more, which is how the panel closes.
@@ -169,34 +174,54 @@ pub(crate) fn typed(changes: &ChangeSet) -> Option<&str> {
 impl LspPlugin {
     /// Asks about the call being typed into, when this edit is the kind that starts one.
     ///
-    /// Two reasons to ask: a character the server named as opening or advancing a call, or a
-    /// panel already open — which keeps asking so the highlight follows the comma and so the
-    /// panel closes when the call does. The request itself needs a window, because it needs a
-    /// cursor, so what happens here is only the decision.
+    /// The request itself needs a window, because it needs a cursor, so what happens here is
+    /// only the decision.
     pub(crate) fn maybe_ask_for_signature(
         &mut self,
         edit: &BufferEdit,
         ctx: &mut dyn ExecutionContext,
     ) {
         let Some(window_id) = edit.window else { return };
-        let Some(tracked) = self.tracked.get(&edit.buffer_id) else { return };
-        // A typed trigger opens a panel; one already up follows the cursor through any edit.
-        let opens = edit.typed_in.is_some()
-            && typed(&edit.changes).is_some_and(|text| {
-                tracked.servers.iter().any(|attached| {
-                    self.capabilities.get(attached).is_some_and(|caps| starts_a_call(caps, text))
+        let open = self.signature_panels.get(&window_id).is_some_and(|&handle| {
+            ctx.window(window_id)
+                .and_then(|window| {
+                    window.read_render(handle).map(|panel| panel.is_about(edit.buffer_id))
                 })
-            });
-        if !opens && !self.showing_signature.contains(&window_id) {
-            return;
-        }
+                .unwrap_or(false)
+        });
+        let Some(server) = self.signature_server(edit, open) else { return };
         let shows_it = ctx
             .window(window_id)
             .and_then(|window| window.active_buffer_id())
             .is_some_and(|active| active == edit.buffer_id);
         if shows_it {
-            self.ask_signature_help(window_id, edit.buffer_id, edit.typed_in, ctx);
+            self.ask_signature_help(window_id, edit.buffer_id, edit.typed_in, server, ctx);
         }
+    }
+
+    /// The server to ask about the call `edit` was typed into, or `None` to ask nothing. `open`
+    /// is whether the window's panel is showing a signature for the edited buffer.
+    ///
+    /// Two reasons to ask: a panel already open, which keeps asking the server that filled it so
+    /// the highlight follows the comma and the panel closes when the call does, or a character a
+    /// server named as opening or advancing a call. That character goes to the server showing
+    /// the panel if it named it too, and otherwise to the first server that did.
+    pub(crate) fn signature_server(&self, edit: &BufferEdit, open: bool) -> Option<ServerKey> {
+        let window_id = edit.window?;
+        let tracked = self.tracked.get(&edit.buffer_id)?;
+        // Who filled the panel is only remembered, and outlives it: it counts while the panel
+        // is up over a buffer that server still serves.
+        let showing = self
+            .showing_signature
+            .get(&window_id)
+            .filter(|showing| open && tracked.servers.contains(showing));
+        let Some(text) = edit.typed_in.and_then(|_| typed(&edit.changes)) else {
+            return showing.cloned();
+        };
+        let names = |attached: &&ServerKey| {
+            self.capabilities.get(*attached).is_some_and(|caps| starts_a_call(caps, text))
+        };
+        showing.filter(names).or_else(|| tracked.servers.iter().find(names)).or(showing).cloned()
     }
 
     /// Puts a signature in the panel of the window that asked, or closes it.
@@ -209,16 +234,28 @@ impl LspPlugin {
         let Some(handle) = self.signature_panels.get(&resolved.window_id).copied() else {
             return Ok(());
         };
-        if resolved.signature.is_some() {
-            self.showing_signature.insert(resolved.window_id);
-        } else {
-            self.showing_signature.remove(&resolved.window_id);
+        if !self.hear_signature(resolved) {
+            return Ok(());
         }
         let Some(mut window) = ctx.window(resolved.window_id) else { return Ok(()) };
         let (buffer_id, typed_in) = (resolved.buffer_id, resolved.typed_in);
         let signature = resolved.signature.clone();
         window.with_render(handle, move |panel| panel.show(signature, buffer_id, typed_in));
         Ok(())
+    }
+
+    /// Whether `resolved` answers its window's outstanding question, recording who is showing
+    /// the window's signature when it does.
+    pub(crate) fn hear_signature(&mut self, resolved: &ResolvedSignature) -> bool {
+        if !self.take_answer(resolved.window_id, Feature::SignatureHelp, resolved.asked_id) {
+            return false;
+        }
+        if resolved.signature.is_some() {
+            self.showing_signature.insert(resolved.window_id, resolved.server.clone());
+        } else {
+            self.showing_signature.remove(&resolved.window_id);
+        }
+        true
     }
 }
 
@@ -533,6 +570,11 @@ pub mod panel {
             Self::default()
         }
 
+        /// Whether a signature asked about `buffer_id` is showing.
+        pub fn is_about(&self, buffer_id: BufferId) -> bool {
+            self.signature.is_some() && self.asked_in.is_some_and(|(asked, _)| asked == buffer_id)
+        }
+
         /// Shows `signature`, or closes if there is none — which is how the server saying
         /// "not in a call any more" reaches the screen.
         ///
@@ -755,3 +797,4 @@ use keydo_core::transaction::ChangeSet;
 use keydo_core::transaction::Operation;
 
 use crate::LspPlugin;
+use crate::wire::capabilities::Feature;

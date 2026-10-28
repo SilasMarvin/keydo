@@ -48,12 +48,15 @@ what needs it; items here name those by TODO number.
   and LSP positions clamp before the line break).
 
 - [x] 27. Dropped: needs a server whose stdin closes while its stdout stays open; not observed.
+- [x] 29. A server that never reports progress stayed "Loading" forever. Fixed: a server is
+  ready once the handshake is done and loads only while it reports work, and becoming ready again
+  asks again each time.
 
 ## Completion
 
 - [x] 12. Dropped: a list arriving after Esc then `i` is the right list for where the cursor is.
-- [x] 13. Dropped: no longer happens. The list removes itself, a deletion asks nothing, and a
-  refresh carries no anchor, so no answer can reopen it.
+- [x] 13. Dropped: no longer happens. Deleting back to the `.` leaves no name, which closes the
+  list and withdraws its question, and deleting the `.` then asks nothing.
 - [x] 14. Accepting from a list the buffer has moved past keeps additional edits that end before
   the name, assuming only this window typed since. Another window on the same buffer editing
   above the name can shift them. Fixed: an edit by anyone else since the list was asked for
@@ -70,10 +73,8 @@ what needs it; items here name those by TODO number.
 
 ## Features and UI
 
-- [ ] 18. `keydo_lsp` asks one server per feature: the first in the configured list that offers
-  it. Helix asks every server for read-only questions and merges the answers, which matters when
-  a language runs two servers (pyright + ruff, typescript-language-server + eslint): the linter's
-  quick fixes are never offered. Plan: plans/lsp-fan-out.md.
+- [x] 18. Done: read-only requests go to every attached server and the answers are merged, as
+  plans/lsp-fan-out.md describes.
 - [ ] 19. Hover, the signature panel and the completion list all take the bottom-left corner, and
   completion and signature help are both up while an argument is typed. With two up the rects
   are identical and the later one covers the other. VS Code anchors these to the cursor and lets

@@ -23,6 +23,8 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 
 use keydo_core::action::PluginActionOutcome;
@@ -81,6 +83,7 @@ use crate::rename::RenameResolved;
 use crate::servers::CapabilitiesLearned;
 use crate::servers::LearnedCapabilities;
 use crate::servers::Notice;
+use crate::servers::OnAnswer;
 use crate::servers::RequestFailed;
 use crate::servers::Servers;
 use crate::servers::config::Config;
@@ -152,7 +155,9 @@ pub struct LspPlugin {
     /// Buffers whose inlay hints are out of date. A whole file's worth of answer, so they are
     /// asked for when the editing stops rather than per keystroke.
     stale_hints: HashSet<BufferId>,
-    /// The request id each server is still working on, per feature; a second supersedes it.
+    /// Each window's latest request id per server and feature, cancelled by that window's next
+    /// ask of the feature. Signature help and completion take theirs when answered; gathered
+    /// features leave theirs until then.
     in_flight: HashMap<(ServerKey, Feature, WindowId), i64>,
     /// The same for inlay hints, keyed by buffer: two files can be waiting on one server.
     in_flight_hints: HashMap<(ServerKey, BufferId), i64>,
@@ -164,6 +169,11 @@ pub struct LspPlugin {
     edited_by: HashMap<BufferId, HashMap<Option<WindowId>, u64>>,
     /// The same for project searches, keyed by the search too: two can be open at once.
     in_flight_workspace_symbols: HashMap<(u64, ServerKey), i64>,
+    /// Each window's latest question asked of every server, per feature; only its answers are
+    /// acted on.
+    gathers: HashMap<(Feature, WindowId), u64>,
+    /// Numbers the next question asked of every server.
+    next_gather: u64,
     references: Parked<ParkedLocations>,
     /// The offers must still be here when a row is chosen.
     code_actions: Parked<ParkedActions>,
@@ -176,17 +186,100 @@ pub struct LspPlugin {
     hover_panels: HashMap<WindowId, RenderHandle<HoverPanel>>,
     /// The same, for the signature of the call being typed into.
     signature_panels: HashMap<WindowId, RenderHandle<SignaturePanel>>,
-    /// Windows currently showing a signature. An open panel keeps asking as the arguments
-    /// are typed, which moves the highlight along and closes it at the end of a call.
-    showing_signature: HashSet<WindowId>,
+    /// Windows currently showing a signature, and the server that answered. An open panel
+    /// keeps asking it as the arguments are typed, which moves the highlight along and closes
+    /// it at the end of a call.
+    showing_signature: HashMap<WindowId, ServerKey>,
     /// What each running server said it can do.
     capabilities: HashMap<ServerKey, Capabilities>,
     /// Servers already reported as unable to start, so one missing binary is said once.
     reported_start_failures: HashSet<ServerKey>,
-    /// The servers that have reported themselves ready, so becoming ready is noticed once.
+    /// The servers ready as of the last status change, so each change into ready is noticed once.
     ready: HashSet<ServerKey>,
     /// Whether the loading animation is already running; one ticker drives every window.
     ticking: Arc<AtomicBool>,
+}
+
+/// Every server's answer to one question.
+pub(crate) struct Gathered<T> {
+    /// Which question this answers, for [`LspPlugin::take_gathered`].
+    pub id: u64,
+    /// In the file's configured server order.
+    pub answers: Vec<(ServerKey, T)>,
+    pub failures: Vec<(ServerKey, RequestFailed)>,
+    /// An attached server that was not asked because it has not finished starting.
+    pub starting: Option<ServerKey>,
+}
+
+impl<T> Gathered<T> {
+    /// What to tell the user when no server had anything to show; `None` says nothing.
+    pub(crate) fn why_empty(&self, nothing_found: &str) -> Option<Notification> {
+        if self.starting.is_none() && self.failures.is_empty() {
+            return Some(Notification::error(nothing_found));
+        }
+        self.why_unanswered()
+    }
+
+    /// What kept a server from answering: one still starting, or a failure worth telling. `None`
+    /// when every server asked answered, or its failure says nothing.
+    pub(crate) fn why_unanswered(&self) -> Option<Notification> {
+        if let Some(starting) = &self.starting {
+            return Some(Notification::error(format!("{} is still starting", starting.name)));
+        }
+        self.failures
+            .iter()
+            .find_map(|(server, failure)| LspPlugin::failure_notice(&server.name, failure))
+    }
+
+    pub(crate) fn log_failures(&self) {
+        for (server, failure) in &self.failures {
+            tracing::warn!(server = %server.name, "{failure}");
+        }
+    }
+}
+
+/// A gather's replies so far, shared by every server's reply.
+struct Pending<T, D> {
+    id: u64,
+    starting: Option<ServerKey>,
+    /// One per server asked, in configured order.
+    replies: Vec<(ServerKey, Option<Result<T, RequestFailed>>)>,
+    /// Servers still to reply.
+    left: usize,
+    /// Taken by the last reply.
+    done: Option<D>,
+}
+
+impl<T, D: FnOnce(Gathered<T>)> Pending<T, D> {
+    /// Records the reply of the server asked `index`th, and hands everything over if it was the
+    /// last.
+    fn record(pending: &Mutex<Self>, index: usize, reply: Result<T, RequestFailed>) {
+        let (gathered, done) = {
+            let mut pending = pending.lock().unwrap_or_else(PoisonError::into_inner);
+            pending.replies[index].1 = Some(reply);
+            pending.left -= 1;
+            if pending.left > 0 {
+                return;
+            }
+            let Some(done) = pending.done.take() else { return };
+            let mut gathered = Gathered {
+                id: pending.id,
+                answers: Vec::new(),
+                failures: Vec::new(),
+                starting: pending.starting.take(),
+            };
+            for (server, reply) in std::mem::take(&mut pending.replies) {
+                match reply {
+                    Some(Ok(answer)) => gathered.answers.push((server, answer)),
+                    Some(Err(failure)) => gathered.failures.push((server, failure)),
+                    // Every server has replied by now.
+                    None => {}
+                }
+            }
+            (gathered, done)
+        };
+        done(gathered);
+    }
 }
 
 /// Nobody attached here does this.
@@ -368,6 +461,7 @@ impl LspPlugin {
         self.ready.remove(attached);
         self.diagnostics.forget_comparisons(attached);
         self.in_flight.retain(|(server, _, _), _| server != attached);
+        self.showing_signature.retain(|_, server| server != attached);
         self.in_flight_workspace_symbols.retain(|(_, server), _| server != attached);
         self.in_flight_hints.retain(|(server, _), _| server != attached);
         self.in_flight_diagnostics.retain(|(server, _), _| server != attached);
@@ -470,12 +564,13 @@ impl LspPlugin {
         Ok(())
     }
 
-    /// Asks one window's servers what the call under its cursor takes.
+    /// Asks `server` what the call under one window's cursor takes.
     pub(crate) fn ask_signature_help(
         &mut self,
         window_id: WindowId,
         buffer_id: BufferId,
         typed_in: Option<ModeId>,
+        server: ServerKey,
         ctx: &mut dyn ExecutionContext,
     ) {
         let Some(at) = self.selected(window_id, buffer_id, ctx) else { return };
@@ -487,18 +582,28 @@ impl LspPlugin {
         let dispatch = ctx.dispatch().clone();
         // Asked on every keystroke inside a call, so "nobody here offers that" and "the
         // server has gone" are ordinary here rather than worth a toast on each `(`.
-        let _ =
-            self.ask(&dispatch, window_id, buffer_id, Feature::SignatureHelp, params, |_, _| {
+        let _ = self.ask_one(
+            &dispatch,
+            window_id,
+            buffer_id,
+            Feature::SignatureHelp,
+            &server,
+            params,
+            |asked_id| {
                 let dispatch = dispatch.clone();
+                let server = server.clone();
                 Box::new(move |result| {
                     dispatch.dispatch_event::<SignatureResolved>(ResolvedSignature {
                         window_id,
+                        asked_id,
+                        server,
                         buffer_id,
                         signature: signature::from_wire(&result),
                         typed_in,
                     });
                 })
-            });
+            },
+        );
     }
 
     /// How `attached` asked to be told about edits. A server that has not finished its
@@ -573,58 +678,164 @@ impl LspPlugin {
         Ok(())
     }
 
-    /// Asks the first server attached to `buffer_id` that offers `feature`.
-    ///
-    /// Only one answers, so a second server's code actions are never offered: LSP-WORKLIST 18.
-    fn ask(
+    /// Asks `server` alone, if it is attached to `buffer_id` and offers `feature`. A failure is
+    /// reported to the user.
+    #[allow(clippy::too_many_arguments, reason = "a request's arguments and who to ask")]
+    fn ask_one(
         &mut self,
         dispatch: &DispatchBus,
         window_id: WindowId,
         buffer_id: BufferId,
         feature: Feature,
+        server: &ServerKey,
         params: Value,
-        mut answer: impl FnMut(&ServerKey, i64) -> OnResult,
+        mut answer: impl FnMut(i64) -> OnResult,
     ) -> PluginActionResult {
+        self.ask_each(
+            window_id,
+            buffer_id,
+            feature,
+            |attached, _| attached == server,
+            params,
+            |attached, asked_id| {
+                let take = answer(asked_id);
+                let dispatch = dispatch.clone();
+                let server_name = attached.name.clone();
+                Box::new(move |reply| match reply {
+                    Ok(result) => take(result),
+                    Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
+                })
+            },
+        )
+    }
+
+    /// Asks every server attached to `buffer_id` that offers `feature` and that `which` accepts,
+    /// each reply going to `answer` as it arrives.
+    fn ask_each(
+        &mut self,
+        window_id: WindowId,
+        buffer_id: BufferId,
+        feature: Feature,
+        which: impl Fn(&ServerKey, &Capabilities) -> bool,
+        params: Value,
+        mut answer: impl FnMut(&ServerKey, i64) -> OnAnswer,
+    ) -> PluginActionResult {
+        // A window has one question of each kind out per server: asking again takes back every
+        // server's last, including one not asked this time. Keyed by window, so a second pane
+        // does not take back the first pane's question. Before anything that can fail, as in
+        // `ask_all`: a question that cannot be asked still replaces the last.
+        self.withdraw(|asked, asked_by| asked == feature && *asked_by == window_id);
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return Err(anyhow::anyhow!("No language server is watching this file"));
         };
         let servers: Vec<ServerKey> = tracked.servers.clone();
-        let Some(attached) = servers.iter().find(|a| self.server_offers(a, feature)).cloned()
-        else {
+        let asked: Vec<ServerKey> = servers
+            .iter()
+            .filter(|attached| {
+                self.capabilities
+                    .get(*attached)
+                    .is_some_and(|caps| feature.offered_by(caps) && which(attached, caps))
+            })
+            .cloned()
+            .collect();
+        if asked.is_empty() {
             return Err(self.why_not(&servers, feature));
-        };
-
-        // Keyed by window: a second pane must not take back the first pane's question.
-        let key = (attached.clone(), feature, window_id);
-        let asked_id = self.servers.next_request_id();
-        // The id stays until this window asks this feature of this server again.
-        if let Some(previous) = self.in_flight.insert(key, asked_id) {
-            self.servers.cancel(&attached, previous);
         }
-        let take = answer(&attached, asked_id);
-        let dispatch = dispatch.clone();
-        let server_name = attached.name.clone();
-        self.servers.request(
-            &attached,
-            asked_id,
-            feature.method(),
-            params,
-            Box::new(move |reply| match reply {
-                Ok(result) => take(result),
-                Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
-            }),
-        );
+
+        for attached in asked {
+            let asked_id = self.servers.next_request_id();
+            // The id stays until this window asks this feature again.
+            self.in_flight.insert((attached.clone(), feature, window_id), asked_id);
+            let reply = answer(&attached, asked_id);
+            self.servers.request(&attached, asked_id, feature.method(), params.clone(), reply);
+        }
         Ok(PluginActionOutcome::Done)
+    }
+
+    /// Asks every server attached to `buffer_id` that offers `feature`, and hands `done` all
+    /// their answers once the last has replied. `read` turns one server's answer into what the
+    /// feature merges.
+    pub(crate) fn ask_all<T: Send + 'static>(
+        &mut self,
+        window_id: WindowId,
+        buffer_id: BufferId,
+        feature: Feature,
+        params: Value,
+        read: impl Fn(&ServerKey, Value) -> T + Send + std::marker::Sync + 'static,
+        done: impl FnOnce(Gathered<T>) + Send + 'static,
+    ) -> PluginActionResult {
+        // Before anything that can fail: a question that cannot be asked still replaces the last.
+        self.supersede(feature, window_id);
+        let Some(tracked) = self.tracked.get(&buffer_id) else {
+            return Err(anyhow::anyhow!("No language server is watching this file"));
+        };
+        let servers: Vec<ServerKey> = tracked.servers.clone();
+        let asked: Vec<ServerKey> = servers
+            .iter()
+            .filter(|attached| self.server_offers(attached, feature))
+            .cloned()
+            .collect();
+        if asked.is_empty() {
+            return Err(self.why_not(&servers, feature));
+        }
+        let unknown = servers.iter().filter(|attached| !self.capabilities.contains_key(*attached));
+        let starting = still_starting(unknown).cloned();
+
+        self.next_gather += 1;
+        let id = self.next_gather;
+        self.gathers.insert((feature, window_id), id);
+
+        // Counted in full before anything is sent: a server that has gone replies inside
+        // `request`, and must not look like the last one.
+        let pending = Arc::new(Mutex::new(Pending {
+            id,
+            starting,
+            replies: asked.iter().map(|attached| (attached.clone(), None)).collect(),
+            left: asked.len(),
+            done: Some(done),
+        }));
+        let read = Arc::new(read);
+        for (index, attached) in asked.into_iter().enumerate() {
+            let asked_id = self.servers.next_request_id();
+            self.in_flight.insert((attached.clone(), feature, window_id), asked_id);
+            let pending = Arc::clone(&pending);
+            let read = Arc::clone(&read);
+            let server = attached.clone();
+            self.servers.request(
+                &attached,
+                asked_id,
+                feature.method(),
+                params.clone(),
+                Box::new(move |reply| {
+                    let reply = reply.map(|result| read(&server, result));
+                    Pending::record(&pending, index, reply);
+                }),
+            );
+        }
+        Ok(PluginActionOutcome::Done)
+    }
+
+    /// Takes back `window_id`'s last `feature` question, from every server, whether or not it
+    /// was answered, so nothing it gathers is acted on.
+    pub(crate) fn supersede(&mut self, feature: Feature, window_id: WindowId) {
+        self.withdraw(|asked, asked_by| asked == feature && *asked_by == window_id);
+        self.gathers.remove(&(feature, window_id));
+    }
+
+    /// Whether `id` is still `window_id`'s latest `feature` gather. Taking it answers it, so a
+    /// second delivery is not acted on.
+    pub(crate) fn take_gathered(&mut self, feature: Feature, window_id: WindowId, id: u64) -> bool {
+        if self.gathers.get(&(feature, window_id)) != Some(&id) {
+            return false;
+        }
+        self.gathers.remove(&(feature, window_id));
+        true
     }
 
     /// Why nothing was asked: a server that has not finished starting has not said what it does,
     /// which is a different answer from one that has said it cannot.
     fn why_not(&self, attached: &[ServerKey], feature: Feature) -> anyhow::Error {
-        let states = status::server_states();
-        let starting = attached
-            .iter()
-            .find(|key| states.state_of(key).is_some_and(|state| !matches!(state, State::Ready)));
-        match starting {
+        match still_starting(attached) {
             Some(key) => anyhow::anyhow!("{} is still starting", key.name),
             None => nobody_offers(feature),
         }
@@ -657,15 +868,21 @@ impl LspPlugin {
 
     /// Tells the user a request failed, in the words the failure deserves.
     fn report_failure(dispatch: &DispatchBus, server: &str, failure: &RequestFailed) {
-        let notification = match failure {
+        if let Some(notification) = Self::failure_notice(server, failure) {
+            dispatch.dispatch_event::<UserNotification>(notification);
+        }
+    }
+
+    /// What the user is told about a failed request; `None` says nothing.
+    fn failure_notice(server: &str, failure: &RequestFailed) -> Option<Notification> {
+        match failure {
             // The session's end tells the user once, rather than once per request it took down.
-            RequestFailed::Disconnected { .. } | RequestFailed::Cancelled => return,
-            failure if failure.worth_asking_again() => {
-                Notification::warning(format!("{server} is still busy — try again in a moment"))
-            }
-            failure => Notification::error(failure.to_string()),
-        };
-        dispatch.dispatch_event::<UserNotification>(notification);
+            RequestFailed::Disconnected { .. } | RequestFailed::Cancelled => None,
+            failure if failure.worth_asking_again() => Some(Notification::warning(format!(
+                "{server} is still busy — try again in a moment"
+            ))),
+            failure => Some(Notification::error(failure.to_string())),
+        }
     }
 
     /// Whether any running server offers `feature`.
@@ -712,6 +929,7 @@ impl LspPlugin {
         self.hover_panels.remove(window_id);
         // Nobody is left to take the answers this window was waiting on.
         self.withdraw(|_, asked_by| asked_by == window_id);
+        self.gathers.retain(|(_, asked_by), _| asked_by != window_id);
         self.signature_panels.remove(window_id);
         self.showing_signature.remove(window_id);
         Ok(())
@@ -730,7 +948,11 @@ impl LspPlugin {
             self.drop_hints_of(&attached, ctx.buffers());
             self.forget(&attached);
         }
-        // A server refuses everything while it indexes; becoming ready is when to ask again.
+        // A server refuses everything while it indexes; becoming ready is when to ask again,
+        // each time it does.
+        self.ready.retain(|attached| {
+            status::server_states().state_of(attached) == Some(status::State::Ready)
+        });
         let ready: Vec<ServerKey> = self
             .capabilities
             .keys()
@@ -774,6 +996,14 @@ impl LspPlugin {
     fn buffers_for_path(&self, path: &Path) -> Vec<BufferId> {
         self.tracked.iter().filter(|(_, tracked)| tracked.path == path).map(|(id, _)| *id).collect()
     }
+}
+
+/// The first of `attached` that has not finished starting.
+fn still_starting<'a>(attached: impl IntoIterator<Item = &'a ServerKey>) -> Option<&'a ServerKey> {
+    let states = status::server_states();
+    attached
+        .into_iter()
+        .find(|key| states.state_of(key).is_some_and(|state| !matches!(state, State::Ready)))
 }
 
 /// Diagnostic counts for the focused buffer.
@@ -1236,12 +1466,17 @@ mod tests {
 mod ask_tests {
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
+    use keydo_core::transaction::Transaction;
     use tokio::sync::mpsc::UnboundedReceiver;
 
     use super::tests::key;
     use super::tests::sent;
     use super::tests::track;
     use super::*;
+    use crate::completion::Asked;
+    use crate::completion::Question;
+    use crate::completion::ResolvedCompletion;
+    use crate::completion::trigger_of;
     use crate::servers::Outbound;
 
     struct Silent;
@@ -1254,19 +1489,15 @@ mod ask_tests {
         DispatchBus::new(Arc::new(Silent))
     }
 
-    /// Says whether `server` can hover, which is all these tests ask of it.
-    fn hovering(plugin: &mut LspPlugin, server: &ServerKey, hover: bool) {
-        plugin
-            .capabilities
-            .insert(server.clone(), Capabilities { hover, ..Capabilities::default() });
-    }
-
     /// What one server was sent; reading the channel empties it, so both come out of one drain.
     fn traffic(received: &mut UnboundedReceiver<Outbound>) -> Traffic {
         let mut traffic = Traffic::default();
         for outbound in sent(received) {
             match outbound {
-                Outbound::Request { id, .. } => traffic.asked.push(id),
+                Outbound::Request { id, reply, .. } => {
+                    traffic.asked.push(id);
+                    traffic.replies.push(reply);
+                }
                 Outbound::Cancel { id } => traffic.cancelled.push(id),
                 _ => {}
             }
@@ -1280,6 +1511,8 @@ mod ask_tests {
         asked: Vec<i64>,
         /// The ids this server was told to forget, in order.
         cancelled: Vec<i64>,
+        /// What answers each of `asked`.
+        replies: Vec<OnAnswer>,
     }
 
     /// Every notification shown to the user.
@@ -1295,20 +1528,22 @@ mod ask_tests {
         }
     }
 
-    /// What the user is shown when a hover is answered with `failure`.
+    /// What the user is shown when a question to one server is answered with `failure`.
     fn shown_for(failure: RequestFailed) -> Vec<String> {
         let server = key("pyright");
         let mut plugin = LspPlugin::default();
         let mut to_server = plugin.servers.connect(server.clone());
-        hovering(&mut plugin, &server, true);
-        track(&mut plugin, 1, "/work/a.py", vec![server]);
+        signing(&mut plugin, &server, &[]);
+        track(&mut plugin, 1, "/work/a.py", vec![server.clone()]);
         let shown = Arc::new(Shown::default());
         let dispatch = DispatchBus::new(shown.clone());
         plugin
-            .ask(&dispatch, 1, 1, Feature::Hover, Value::Null, |_, _| Box::new(|_| ()))
+            .ask_one(&dispatch, 1, 1, Feature::SignatureHelp, &server, Value::Null, |_| {
+                Box::new(|_| ())
+            })
             .expect("asked");
         let Some(Outbound::Request { reply, .. }) = sent(&mut to_server).pop() else {
-            panic!("the hover went to the server");
+            panic!("the question went to the server");
         };
         reply(Err(failure));
         shown.0.lock().expect("not poisoned").clone()
@@ -1317,7 +1552,7 @@ mod ask_tests {
     #[test]
     fn a_request_the_server_took_down_with_it_is_not_reported_on_its_own() {
         assert_eq!(
-            shown_for(RequestFailed::Disconnected { method: "textDocument/hover" }),
+            shown_for(RequestFailed::Disconnected { method: "textDocument/signatureHelp" }),
             Vec::<String>::new(),
             "the session's end already says the server disconnected"
         );
@@ -1326,73 +1561,64 @@ mod ask_tests {
     #[test]
     fn a_request_the_server_refused_is_reported() {
         let failure = RequestFailed::Server {
-            method: "textDocument/hover",
+            method: "textDocument/signatureHelp",
             code: -32603,
             message: "internal error".into(),
         };
-        assert_eq!(shown_for(failure), ["textDocument/hover failed: internal error"]);
+        assert_eq!(shown_for(failure), ["textDocument/signatureHelp failed: internal error"]);
     }
 
-    fn ask_hover(plugin: &mut LspPlugin, buffer_id: BufferId) -> PluginActionResult {
-        ask_hover_from(plugin, 1, buffer_id)
+    /// Asks rust-analyzer what the call in `buffer_id` takes, on behalf of window 1.
+    fn ask_signature(plugin: &mut LspPlugin, buffer_id: BufferId) -> PluginActionResult {
+        ask_signature_from(plugin, 1, buffer_id)
     }
 
     /// Asks on behalf of one window, which is what decides whose answer is superseded.
-    fn ask_hover_from(
+    fn ask_signature_from(
         plugin: &mut LspPlugin,
         window_id: WindowId,
         buffer_id: BufferId,
     ) -> PluginActionResult {
-        plugin.ask(&silent(), window_id, buffer_id, Feature::Hover, Value::Null, |_, _| {
-            Box::new(|_| ())
-        })
+        plugin.ask_one(
+            &silent(),
+            window_id,
+            buffer_id,
+            Feature::SignatureHelp,
+            &key("rust-analyzer"),
+            Value::Null,
+            |_| Box::new(|_| ()),
+        )
     }
 
     #[test]
     fn only_the_outstanding_question_is_answered_and_only_once() {
-        let server = key("pyright");
+        let server = key("rust-analyzer");
         let mut plugin = LspPlugin::default();
         let mut to_server = plugin.servers.connect(server.clone());
-        hovering(&mut plugin, &server, true);
-        track(&mut plugin, 1, "/work/a.py", vec![server]);
-        ask_hover(&mut plugin, 1).expect("asked");
-        ask_hover(&mut plugin, 1).expect("asked again");
+        signing(&mut plugin, &server, &[]);
+        track(&mut plugin, 1, "/work/a.rs", vec![server]);
+        ask_signature(&mut plugin, 1).expect("asked");
+        ask_signature(&mut plugin, 1).expect("asked again");
         let asked = traffic(&mut to_server).asked;
 
-        assert!(!plugin.take_answer(1, Feature::Hover, asked[0]), "superseded");
-        assert!(plugin.take_answer(1, Feature::Hover, asked[1]));
-        assert!(!plugin.take_answer(1, Feature::Hover, asked[1]), "already answered");
+        assert!(!plugin.take_answer(1, Feature::SignatureHelp, asked[0]), "superseded");
+        assert!(plugin.take_answer(1, Feature::SignatureHelp, asked[1]));
+        assert!(!plugin.take_answer(1, Feature::SignatureHelp, asked[1]), "already answered");
     }
 
     #[test]
-    fn one_server_answers_a_feature_two_of_them_offer() {
-        let (first, second) = (key("pyright"), key("ruff"));
+    fn only_the_server_named_is_asked_when_two_offer_it() {
+        let (first, second) = (key("pyright"), key("rust-analyzer"));
         let mut plugin = LspPlugin::default();
         let mut to_first = plugin.servers.connect(first.clone());
         let mut to_second = plugin.servers.connect(second.clone());
-        hovering(&mut plugin, &first, true);
-        hovering(&mut plugin, &second, true);
+        signing(&mut plugin, &first, &[]);
+        signing(&mut plugin, &second, &[]);
         track(&mut plugin, 1, "/work/a.py", vec![first, second]);
 
-        ask_hover(&mut plugin, 1).expect("one of them can hover");
+        ask_signature(&mut plugin, 1).expect("the second one shows signatures");
 
-        assert_eq!(traffic(&mut to_first).asked.len(), 1, "the first server listed answers");
-        assert!(traffic(&mut to_second).asked.is_empty(), "two answers would be two panels");
-    }
-
-    #[test]
-    fn a_server_that_cannot_do_it_is_passed_over() {
-        let (first, second) = (key("ruff"), key("pyright"));
-        let mut plugin = LspPlugin::default();
-        let mut to_first = plugin.servers.connect(first.clone());
-        let mut to_second = plugin.servers.connect(second.clone());
-        hovering(&mut plugin, &first, false);
-        hovering(&mut plugin, &second, true);
-        track(&mut plugin, 1, "/work/a.py", vec![first, second]);
-
-        ask_hover(&mut plugin, 1).expect("the second one can hover");
-
-        assert!(traffic(&mut to_first).asked.is_empty(), "it said it cannot hover");
+        assert!(traffic(&mut to_first).asked.is_empty(), "listed first, but not the one named");
         assert_eq!(traffic(&mut to_second).asked.len(), 1);
     }
 
@@ -1401,14 +1627,14 @@ mod ask_tests {
         let attached = key("rust-analyzer");
         let mut plugin = LspPlugin::default();
         let mut received = plugin.servers.connect(attached.clone());
-        hovering(&mut plugin, &attached, true);
+        signing(&mut plugin, &attached, &[]);
         track(&mut plugin, 1, "/work/a.rs", vec![attached]);
 
-        ask_hover(&mut plugin, 1).expect("asked");
+        ask_signature(&mut plugin, 1).expect("asked");
         let first = traffic(&mut received).asked;
         assert_eq!(first.len(), 1);
 
-        ask_hover(&mut plugin, 1).expect("asked again");
+        ask_signature(&mut plugin, 1).expect("asked again");
         assert_eq!(
             traffic(&mut received).cancelled,
             first,
@@ -1421,10 +1647,10 @@ mod ask_tests {
         let attached = key("rust-analyzer");
         let mut plugin = LspPlugin::default();
         let mut received = plugin.servers.connect(attached.clone());
-        hovering(&mut plugin, &attached, true);
+        signing(&mut plugin, &attached, &[]);
         track(&mut plugin, 1, "/work/a.rs", vec![attached]);
 
-        ask_hover(&mut plugin, 1).expect("asked");
+        ask_signature(&mut plugin, 1).expect("asked");
 
         assert!(traffic(&mut received).cancelled.is_empty(), "nothing was in flight to take back");
     }
@@ -1434,12 +1660,12 @@ mod ask_tests {
         let attached = key("rust-analyzer");
         let mut plugin = LspPlugin::default();
         let mut received = plugin.servers.connect(attached.clone());
-        hovering(&mut plugin, &attached, true);
+        signing(&mut plugin, &attached, &[]);
         track(&mut plugin, 1, "/work/a.rs", vec![attached.clone()]);
         track(&mut plugin, 2, "/work/b.rs", vec![attached]);
 
-        ask_hover_from(&mut plugin, 10, 1).expect("the first pane asks");
-        ask_hover_from(&mut plugin, 11, 2).expect("the second pane asks");
+        ask_signature_from(&mut plugin, 10, 1).expect("the first pane asks");
+        ask_signature_from(&mut plugin, 11, 2).expect("the second pane asks");
 
         let traffic = traffic(&mut received);
         assert_eq!(traffic.asked.len(), 2, "both panes are waiting on an answer");
@@ -1454,12 +1680,12 @@ mod ask_tests {
         let attached = key("rust-analyzer");
         let mut plugin = LspPlugin::default();
         let mut received = plugin.servers.connect(attached.clone());
-        hovering(&mut plugin, &attached, true);
+        signing(&mut plugin, &attached, &[]);
         track(&mut plugin, 1, "/work/a.rs", vec![attached.clone()]);
         track(&mut plugin, 2, "/work/b.rs", vec![attached]);
 
-        ask_hover_from(&mut plugin, 10, 1).expect("the first pane asks");
-        ask_hover_from(&mut plugin, 11, 2).expect("the second pane asks");
+        ask_signature_from(&mut plugin, 10, 1).expect("the first pane asks");
+        ask_signature_from(&mut plugin, 11, 2).expect("the second pane asks");
         let ids = traffic(&mut received).asked;
 
         plugin.on_window_closed(&10).expect("closes");
@@ -1472,7 +1698,7 @@ mod ask_tests {
     fn nothing_is_asked_about_a_file_no_server_watches() {
         let mut plugin = LspPlugin::default();
 
-        let Err(refused) = ask_hover(&mut plugin, 1) else { panic!("nobody is watching it") };
+        let Err(refused) = ask_signature(&mut plugin, 1) else { panic!("nobody is watching it") };
 
         assert!(
             refused.to_string().contains("No language server is watching this file"),
@@ -1485,12 +1711,701 @@ mod ask_tests {
         let attached = key("rust-analyzer");
         let mut plugin = LspPlugin::default();
         let mut received = plugin.servers.connect(attached.clone());
-        hovering(&mut plugin, &attached, false);
+        plugin.capabilities.insert(attached.clone(), Capabilities::default());
         track(&mut plugin, 1, "/work/a.rs", vec![attached]);
 
-        let Err(refused) = ask_hover(&mut plugin, 1) else { panic!("it cannot hover") };
+        let Err(refused) = ask_signature(&mut plugin, 1) else {
+            panic!("it cannot show signatures")
+        };
 
-        assert!(refused.to_string().contains("hover"), "said instead: {refused}");
+        assert!(refused.to_string().contains("signature help"), "said instead: {refused}");
         assert!(traffic(&mut received).asked.is_empty(), "and it was not asked anyway");
+    }
+
+    /// Says `server` can hover.
+    fn hovering(plugin: &mut LspPlugin, server: &ServerKey) {
+        plugin
+            .capabilities
+            .insert(server.clone(), Capabilities { hover: true, ..Capabilities::default() });
+    }
+
+    /// Two connected servers on buffer 1 that both hover.
+    fn two_hovering() -> (LspPlugin, UnboundedReceiver<Outbound>, UnboundedReceiver<Outbound>) {
+        let (first, second) = (key("pyright"), key("ruff"));
+        let mut plugin = LspPlugin::default();
+        let to_first = plugin.servers.connect(first.clone());
+        let to_second = plugin.servers.connect(second.clone());
+        hovering(&mut plugin, &first);
+        hovering(&mut plugin, &second);
+        track(&mut plugin, 1, "/work/a.py", vec![first, second]);
+        (plugin, to_first, to_second)
+    }
+
+    /// Asks every server of buffer 1 to hover on behalf of window 1, as the action does.
+    fn gather_hover(plugin: &mut LspPlugin) -> Delivered<Option<String>> {
+        let delivered = Delivered::default();
+        let into = Arc::clone(&delivered);
+        plugin
+            .ask_all(
+                1,
+                1,
+                Feature::Hover,
+                Value::Null,
+                |_, result| hover::contents_of(&result),
+                move |gathered| into.lock().expect("not poisoned").push(gathered),
+            )
+            .expect("asked");
+        delivered
+    }
+
+    fn prose(text: &str) -> Value {
+        json!({ "contents": text })
+    }
+
+    #[test]
+    fn every_server_that_hovers_is_asked() {
+        let (mut plugin, mut to_first, mut to_second) = two_hovering();
+
+        gather_hover(&mut plugin);
+
+        assert_eq!(traffic(&mut to_first).asked.len(), 1);
+        assert_eq!(traffic(&mut to_second).asked.len(), 1);
+    }
+
+    #[test]
+    fn the_first_server_with_something_to_say_is_shown_even_when_it_answers_second() {
+        let (mut plugin, mut to_first, mut to_second) = two_hovering();
+        let delivered = gather_hover(&mut plugin);
+
+        reply_of(&mut to_second)(Ok(prose("from ruff")));
+        reply_of(&mut to_first)(Ok(prose("from pyright")));
+
+        let gathered = only(&delivered);
+        assert_eq!(hover::first_with_content(&gathered.answers), Some("from pyright"));
+    }
+
+    #[test]
+    fn a_hovering_server_with_nothing_to_say_is_passed_over_for_the_next() {
+        let (mut plugin, mut to_first, mut to_second) = two_hovering();
+        let delivered = gather_hover(&mut plugin);
+
+        reply_of(&mut to_first)(Ok(prose("  \n")));
+        reply_of(&mut to_second)(Ok(prose("from ruff")));
+
+        let gathered = only(&delivered);
+        assert_eq!(hover::first_with_content(&gathered.answers), Some("from ruff"));
+    }
+
+    #[test]
+    fn a_hover_nobody_had_anything_for_shows_and_says_nothing() {
+        let (mut plugin, mut to_first, mut to_second) = two_hovering();
+        let delivered = gather_hover(&mut plugin);
+
+        reply_of(&mut to_first)(Ok(Value::Null));
+        reply_of(&mut to_second)(Ok(prose("")));
+
+        let gathered = only(&delivered);
+        assert_eq!(hover::first_with_content(&gathered.answers), None);
+        assert!(gathered.why_unanswered().is_none(), "hovering over nothing is not an error");
+    }
+
+    #[test]
+    fn a_hover_nobody_had_anything_for_reports_a_server_that_refused() {
+        let (mut plugin, mut to_first, mut to_second) = two_hovering();
+        let delivered = gather_hover(&mut plugin);
+
+        reply_of(&mut to_first)(Ok(Value::Null));
+        reply_of(&mut to_second)(Err(RequestFailed::Server {
+            method: "textDocument/hover",
+            code: -32603,
+            message: "internal error".into(),
+        }));
+
+        let gathered = only(&delivered);
+        assert_eq!(hover::first_with_content(&gathered.answers), None);
+        let said = gathered.why_unanswered().expect("something is said");
+        assert_eq!(said.message, "textDocument/hover failed: internal error");
+    }
+
+    #[test]
+    fn hovering_again_drops_the_answers_to_the_hover_it_replaces() {
+        let (mut plugin, mut to_first, mut to_second) = two_hovering();
+        let superseded = gather_hover(&mut plugin);
+        let mut old_first = traffic(&mut to_first);
+        let mut old_second = traffic(&mut to_second);
+
+        let _current = gather_hover(&mut plugin);
+
+        assert_eq!(traffic(&mut to_first).cancelled, old_first.asked);
+        assert_eq!(traffic(&mut to_second).cancelled, old_second.asked);
+        old_first.replies.remove(0)(Ok(prose("already on its way")));
+        old_second.replies.remove(0)(Err(RequestFailed::Cancelled));
+        assert!(!plugin.take_gathered(Feature::Hover, 1, only(&superseded).id));
+    }
+
+    /// Says `server` can find definitions.
+    fn defining(plugin: &mut LspPlugin, server: &ServerKey) {
+        plugin
+            .capabilities
+            .insert(server.clone(), Capabilities { definition: true, ..Capabilities::default() });
+    }
+
+    /// Every finished gather, as delivered.
+    type Delivered<T = Value> = Arc<std::sync::Mutex<Vec<Gathered<T>>>>;
+
+    /// Asks every server of buffer 1 for a definition on behalf of `window_id`, keeping each
+    /// server's answer as it came.
+    fn gather_definition(plugin: &mut LspPlugin, window_id: WindowId) -> Delivered {
+        let delivered = Delivered::default();
+        let into = Arc::clone(&delivered);
+        plugin
+            .ask_all(
+                window_id,
+                1,
+                Feature::Definition,
+                Value::Null,
+                |_, result| result,
+                move |gathered| into.lock().expect("not poisoned").push(gathered),
+            )
+            .expect("asked");
+        delivered
+    }
+
+    /// The one gather delivered so far.
+    fn only<T>(delivered: &Delivered<T>) -> Gathered<T> {
+        let mut delivered = delivered.lock().expect("not poisoned");
+        assert_eq!(delivered.len(), 1, "one gather finished");
+        delivered.pop().expect("one")
+    }
+
+    /// The reply to the one request a server was sent.
+    fn reply_of(received: &mut UnboundedReceiver<Outbound>) -> OnAnswer {
+        let mut replies = traffic(received).replies;
+        assert_eq!(replies.len(), 1, "asked once");
+        replies.remove(0)
+    }
+
+    fn refused() -> RequestFailed {
+        RequestFailed::Server {
+            method: "textDocument/definition",
+            code: -32603,
+            message: "internal error".into(),
+        }
+    }
+
+    /// Two connected servers on buffer 1 that both find definitions.
+    fn two_defining() -> (LspPlugin, UnboundedReceiver<Outbound>, UnboundedReceiver<Outbound>) {
+        let (first, second) = (key("pyright"), key("ruff"));
+        let mut plugin = LspPlugin::default();
+        let to_first = plugin.servers.connect(first.clone());
+        let to_second = plugin.servers.connect(second.clone());
+        defining(&mut plugin, &first);
+        defining(&mut plugin, &second);
+        track(&mut plugin, 1, "/work/a.py", vec![first, second]);
+        (plugin, to_first, to_second)
+    }
+
+    #[test]
+    fn every_server_that_finds_definitions_is_asked() {
+        let (mut plugin, mut to_first, mut to_second) = two_defining();
+
+        gather_definition(&mut plugin, 1);
+
+        assert_eq!(traffic(&mut to_first).asked.len(), 1);
+        assert_eq!(traffic(&mut to_second).asked.len(), 1);
+    }
+
+    #[test]
+    fn answers_come_in_configured_order_whichever_arrives_first() {
+        let (mut plugin, mut to_first, mut to_second) = two_defining();
+        let delivered = gather_definition(&mut plugin, 1);
+
+        reply_of(&mut to_second)(Ok(json!("second")));
+        assert!(delivered.lock().expect("not poisoned").is_empty(), "the first is still out");
+        reply_of(&mut to_first)(Ok(json!("first")));
+
+        let gathered = only(&delivered);
+        assert_eq!(
+            gathered.answers,
+            [(key("pyright"), json!("first")), (key("ruff"), json!("second"))]
+        );
+        assert!(gathered.failures.is_empty());
+    }
+
+    #[test]
+    fn one_server_failing_still_delivers_the_other() {
+        let (mut plugin, mut to_first, mut to_second) = two_defining();
+        let delivered = gather_definition(&mut plugin, 1);
+
+        reply_of(&mut to_first)(Err(refused()));
+        reply_of(&mut to_second)(Ok(json!("second")));
+
+        let gathered = only(&delivered);
+        assert_eq!(gathered.answers, [(key("ruff"), json!("second"))]);
+        assert_eq!(gathered.failures.len(), 1);
+        assert_eq!(gathered.failures[0].0, key("pyright"));
+    }
+
+    #[test]
+    fn a_server_that_has_already_gone_does_not_end_the_gather_early() {
+        let (gone, second) = (key("pyright"), key("ruff"));
+        let mut plugin = LspPlugin::default();
+        let mut to_second = plugin.servers.connect(second.clone());
+        defining(&mut plugin, &gone);
+        defining(&mut plugin, &second);
+        track(&mut plugin, 1, "/work/a.py", vec![gone.clone(), second]);
+
+        let delivered = gather_definition(&mut plugin, 1);
+        assert!(
+            delivered.lock().expect("not poisoned").is_empty(),
+            "the gone server replied while it was asked, and the other is still out"
+        );
+        reply_of(&mut to_second)(Ok(json!("second")));
+
+        let gathered = only(&delivered);
+        assert_eq!(gathered.answers, [(key("ruff"), json!("second"))]);
+        assert!(matches!(gathered.failures[..], [(ref server, RequestFailed::Disconnected { .. })]
+            if *server == gone));
+    }
+
+    #[test]
+    fn nothing_found_with_a_failure_reports_the_failure() {
+        let (mut plugin, mut to_first, mut to_second) = two_defining();
+        let delivered = gather_definition(&mut plugin, 1);
+
+        reply_of(&mut to_first)(Ok(Value::Null));
+        reply_of(&mut to_second)(Err(refused()));
+
+        let said = only(&delivered).why_empty("No definition found").expect("something is said");
+        assert_eq!(said.message, "textDocument/definition failed: internal error");
+    }
+
+    #[test]
+    fn nothing_found_by_every_server_says_so() {
+        let (mut plugin, mut to_first, mut to_second) = two_defining();
+        let delivered = gather_definition(&mut plugin, 1);
+
+        reply_of(&mut to_first)(Ok(Value::Null));
+        reply_of(&mut to_second)(Ok(Value::Null));
+
+        let said = only(&delivered).why_empty("No definition found").expect("something is said");
+        assert_eq!(said.message, "No definition found");
+    }
+
+    #[test]
+    fn nothing_found_while_a_server_is_still_starting_says_so() {
+        // Named for this test alone: server states are shared by every test.
+        let (starting, second) = (key("gather-still-starting"), key("ruff"));
+        status::server_states().set(starting.clone(), status::SessionId(0), State::Starting);
+        let mut plugin = LspPlugin::default();
+        let mut to_second = plugin.servers.connect(second.clone());
+        defining(&mut plugin, &second);
+        track(&mut plugin, 1, "/work/a.py", vec![starting.clone(), second]);
+
+        let delivered = gather_definition(&mut plugin, 1);
+        reply_of(&mut to_second)(Ok(Value::Null));
+        status::server_states().remove(&starting, status::SessionId(0));
+
+        let said = only(&delivered).why_empty("No definition found").expect("something is said");
+        assert_eq!(said.message, "gather-still-starting is still starting");
+    }
+
+    #[test]
+    fn asking_again_takes_back_every_server_s_question_and_drops_the_old_answers() {
+        let (mut plugin, mut to_first, mut to_second) = two_defining();
+        let superseded = gather_definition(&mut plugin, 1);
+        let mut old_first = traffic(&mut to_first);
+        let mut old_second = traffic(&mut to_second);
+
+        let current = gather_definition(&mut plugin, 1);
+
+        let mut new_first = traffic(&mut to_first);
+        let mut new_second = traffic(&mut to_second);
+        assert_eq!(new_first.cancelled, old_first.asked);
+        assert_eq!(new_second.cancelled, old_second.asked);
+        old_first.replies.remove(0)(Err(RequestFailed::Cancelled));
+        old_second.replies.remove(0)(Ok(json!("already on its way")));
+        let superseded = only(&superseded);
+        assert!(!plugin.take_gathered(Feature::Definition, 1, superseded.id), "superseded");
+
+        new_first.replies.remove(0)(Ok(Value::Null));
+        new_second.replies.remove(0)(Ok(Value::Null));
+        let current = only(&current);
+        assert!(plugin.take_gathered(Feature::Definition, 1, current.id));
+        assert!(!plugin.take_gathered(Feature::Definition, 1, current.id), "already answered");
+    }
+
+    #[test]
+    fn a_closing_window_drops_the_answers_it_was_gathering() {
+        let (mut plugin, mut to_first, mut to_second) = two_defining();
+        let delivered = gather_definition(&mut plugin, 1);
+        let mut first = traffic(&mut to_first);
+        let mut second = traffic(&mut to_second);
+
+        plugin.on_window_closed(&1).expect("closes");
+
+        assert_eq!(traffic(&mut to_first).cancelled, first.asked);
+        assert_eq!(traffic(&mut to_second).cancelled, second.asked);
+        first.replies.remove(0)(Err(RequestFailed::Cancelled));
+        second.replies.remove(0)(Err(RequestFailed::Cancelled));
+        assert!(!plugin.take_gathered(Feature::Definition, 1, only(&delivered).id));
+    }
+
+    #[test]
+    fn asking_where_no_server_watches_still_drops_the_answers_being_gathered() {
+        let (mut plugin, mut to_first, mut to_second) = two_defining();
+        let delivered = gather_definition(&mut plugin, 1);
+        let mut first = traffic(&mut to_first);
+        let mut second = traffic(&mut to_second);
+
+        let refused = plugin.ask_all(
+            1,
+            2,
+            Feature::Definition,
+            Value::Null,
+            |_, result| result,
+            |_: Gathered<Value>| panic!("nothing was asked"),
+        );
+
+        assert!(refused.is_err(), "buffer 2 has no server");
+        assert_eq!(traffic(&mut to_first).cancelled, first.asked);
+        assert_eq!(traffic(&mut to_second).cancelled, second.asked);
+        first.replies.remove(0)(Ok(json!([])));
+        second.replies.remove(0)(Err(RequestFailed::Cancelled));
+        assert!(!plugin.take_gathered(Feature::Definition, 1, only(&delivered).id));
+    }
+
+    /// Says `server` completes, and after which characters on their own.
+    fn completing(plugin: &mut LspPlugin, server: &ServerKey, triggers: &[&str]) {
+        let completion_triggers = triggers.iter().map(|t| t.to_string()).collect();
+        let caps =
+            Capabilities { completion: true, completion_triggers, ..Capabilities::default() };
+        plugin.capabilities.insert(server.clone(), caps);
+    }
+
+    /// Asks for completions on behalf of window 1 as a keystroke typing `text` would.
+    fn ask_completion_after(plugin: &mut LspPlugin, dispatch: &DispatchBus, text: &str) {
+        let question = Question {
+            window_id: 1,
+            anchor: None,
+            asked: Asked { buffer_id: 1, epoch: 0 },
+            cursor: 0,
+        };
+        let position = position::Position { line: 0, character: 0 };
+        plugin.ask_completion_at(dispatch, 1, position, trigger_of(text), question);
+    }
+
+    /// Two connected servers on buffer 1 that complete names; only the second lists `.`.
+    fn two_completing() -> (LspPlugin, UnboundedReceiver<Outbound>, UnboundedReceiver<Outbound>) {
+        let (first, second) = (key("pyright"), key("ruff"));
+        let mut plugin = LspPlugin::default();
+        let to_first = plugin.servers.connect(first.clone());
+        let to_second = plugin.servers.connect(second.clone());
+        completing(&mut plugin, &first, &[]);
+        completing(&mut plugin, &second, &["."]);
+        track(&mut plugin, 1, "/work/a.py", vec![first, second]);
+        (plugin, to_first, to_second)
+    }
+
+    /// Every completion answer dispatched, as who sent it, its id and how many items, and every
+    /// notification shown.
+    #[derive(Default)]
+    struct Heard {
+        completions: std::sync::Mutex<Vec<(String, i64, usize)>>,
+        shown: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl DispatchSink for Heard {
+        fn dispatch(&self, message: DispatchMessage) {
+            let DispatchMessage::Event(event) = message else { return };
+            if let Some(answer) = event.payload.downcast_ref::<ResolvedCompletion>() {
+                let heard = (answer.server.name.clone(), answer.asked_id, answer.items.len());
+                self.completions.lock().expect("not poisoned").push(heard);
+            }
+            if let Some(notification) = event.payload.downcast_ref::<Notification>() {
+                self.shown.lock().expect("not poisoned").push(notification.message.clone());
+            }
+        }
+    }
+
+    #[test]
+    fn a_completion_trigger_only_the_second_server_lists_asks_only_the_second() {
+        let (mut plugin, mut to_first, mut to_second) = two_completing();
+
+        ask_completion_after(&mut plugin, &silent(), ".");
+
+        assert!(traffic(&mut to_first).asked.is_empty(), "it did not name `.`");
+        assert_eq!(traffic(&mut to_second).asked.len(), 1);
+    }
+
+    #[test]
+    fn a_name_character_asks_every_server_that_completes() {
+        let (mut plugin, mut to_first, mut to_second) = two_completing();
+
+        ask_completion_after(&mut plugin, &silent(), "a");
+
+        assert_eq!(traffic(&mut to_first).asked.len(), 1);
+        assert_eq!(traffic(&mut to_second).asked.len(), 1);
+    }
+
+    #[test]
+    fn asking_for_completions_takes_back_every_server_s_last_question() {
+        let (mut plugin, mut to_first, mut to_second) = two_completing();
+        ask_completion_after(&mut plugin, &silent(), "a");
+        let mut first = traffic(&mut to_first);
+        let second = traffic(&mut to_second);
+
+        ask_completion_after(&mut plugin, &silent(), ".");
+
+        let first_now = traffic(&mut to_first);
+        assert!(first_now.asked.is_empty(), "it did not name `.`");
+        assert_eq!(first_now.cancelled, first.asked, "its old answer would land otherwise");
+        assert_eq!(traffic(&mut to_second).cancelled, second.asked);
+        first.replies.remove(0)(Err(RequestFailed::Cancelled));
+        assert!(!plugin.take_answer(1, Feature::Completion, first.asked[0]), "taken back");
+    }
+
+    #[test]
+    fn a_completion_question_no_server_takes_still_takes_back_the_last() {
+        let (mut plugin, mut to_first, mut to_second) = two_completing();
+        ask_completion_after(&mut plugin, &silent(), "a");
+        let first = traffic(&mut to_first);
+        let second = traffic(&mut to_second);
+
+        ask_completion_after(&mut plugin, &silent(), "(");
+
+        assert_eq!(traffic(&mut to_first).cancelled, first.asked, "nobody lists `(`");
+        assert_eq!(traffic(&mut to_second).cancelled, second.asked);
+        assert!(!plugin.take_answer(1, Feature::Completion, first.asked[0]), "taken back");
+    }
+
+    #[test]
+    fn a_failing_completion_server_says_nothing_and_its_question_is_answered() {
+        let server = key("pyright");
+        let mut plugin = LspPlugin::default();
+        let mut to_server = plugin.servers.connect(server.clone());
+        completing(&mut plugin, &server, &[]);
+        track(&mut plugin, 1, "/work/a.py", vec![server]);
+        let heard = Arc::new(Heard::default());
+
+        ask_completion_after(&mut plugin, &DispatchBus::new(heard.clone()), "a");
+        let mut asked = traffic(&mut to_server);
+        asked.replies.remove(0)(Err(RequestFailed::Server {
+            method: "textDocument/completion",
+            code: -32603,
+            message: "internal error".into(),
+        }));
+
+        assert!(heard.shown.lock().expect("not poisoned").is_empty(), "no toast per keystroke");
+        let answers = heard.completions.lock().expect("not poisoned").clone();
+        assert_eq!(answers, [("pyright".to_string(), asked.asked[0], 0)], "an empty answer");
+        assert!(plugin.take_answer(1, Feature::Completion, asked.asked[0]));
+        assert!(plugin.in_flight.is_empty());
+    }
+
+    /// Taking one server's answer, empty or not, cancels nothing: the other's is still taken.
+    #[test]
+    fn taking_one_server_s_answer_leaves_the_other_s_question_out() {
+        let (mut plugin, mut to_first, mut to_second) = two_completing();
+        let heard = Arc::new(Heard::default());
+        ask_completion_after(&mut plugin, &DispatchBus::new(heard.clone()), "a");
+        let mut first = traffic(&mut to_first);
+        let mut second = traffic(&mut to_second);
+
+        first.replies.remove(0)(Ok(json!([])));
+        assert!(plugin.take_answer(1, Feature::Completion, first.asked[0]));
+        second.replies.remove(0)(Ok(json!([{ "label": "append" }])));
+
+        assert!(traffic(&mut to_second).cancelled.is_empty());
+        assert!(plugin.take_answer(1, Feature::Completion, second.asked[0]));
+        let answers = heard.completions.lock().expect("not poisoned").clone();
+        assert_eq!(
+            answers,
+            [("pyright".to_string(), first.asked[0], 0), ("ruff".to_string(), second.asked[0], 1)]
+        );
+    }
+
+    /// Says `server` shows signatures, opened by `triggers`.
+    fn signing(plugin: &mut LspPlugin, server: &ServerKey, triggers: &[&str]) {
+        let signature_triggers = triggers.iter().map(|t| t.to_string()).collect();
+        let caps =
+            Capabilities { signature_help: true, signature_triggers, ..Capabilities::default() };
+        plugin.capabilities.insert(server.clone(), caps);
+    }
+
+    /// `text` typed at the end of `buffer_id` in window 1.
+    fn typing(buffer_id: BufferId, text: &str) -> BufferEdit {
+        let start = Rope::from_str("max");
+        let txn = Transaction::change(&start, [(3, 3, Some(text.into()))].into_iter());
+        BufferEdit {
+            buffer_id,
+            changes: txn.changes().clone(),
+            version: 1,
+            window: Some(1),
+            typed_in: Some(ModeId::new("test.insert")),
+        }
+    }
+
+    /// Asks `server` about the call being typed, as `ask_signature_help` does once it has a
+    /// cursor, and hands back the id it was asked under.
+    fn ask_signature_of(plugin: &mut LspPlugin, server: &ServerKey) -> i64 {
+        let mut asked = None;
+        plugin
+            .ask_one(&silent(), 1, 1, Feature::SignatureHelp, server, Value::Null, |id| {
+                asked = Some(id);
+                Box::new(|_| ())
+            })
+            .expect("asked");
+        asked.expect("an id")
+    }
+
+    /// `server`'s answer to the question asked under `asked_id`, naming a call.
+    fn signature_from(server: &ServerKey, asked_id: i64) -> ResolvedSignature {
+        let signature =
+            signature::Signature { label: "max(a, b)".into(), active: None, documentation: None };
+        ResolvedSignature {
+            window_id: 1,
+            asked_id,
+            server: server.clone(),
+            buffer_id: 1,
+            signature: Some(signature),
+            typed_in: Some(ModeId::new("test.insert")),
+        }
+    }
+
+    #[test]
+    fn a_signature_trigger_only_the_second_server_lists_opens_on_the_second_and_stays_there() {
+        let (first, second) = (key("pyright"), key("ruff"));
+        let mut plugin = LspPlugin::default();
+        let _to_second = plugin.servers.connect(second.clone());
+        signing(&mut plugin, &first, &["<"]);
+        signing(&mut plugin, &second, &["("]);
+        track(&mut plugin, 1, "/work/a.py", vec![first.clone(), second.clone()]);
+
+        let opening = plugin.signature_server(&typing(1, "("), false).expect("a `(` asks");
+        assert_eq!(opening, second, "only the second named `(`");
+        let asked_id = ask_signature_of(&mut plugin, &opening);
+        assert!(plugin.hear_signature(&signature_from(&opening, asked_id)));
+
+        assert_eq!(
+            plugin.signature_server(&typing(1, "1"), true),
+            Some(second),
+            "the argument being typed is asked of the server showing the call"
+        );
+    }
+
+    #[test]
+    fn an_open_signature_keeps_its_server_for_triggers_it_names() {
+        let (first, second) = (key("pyright"), key("ruff"));
+        let mut plugin = LspPlugin::default();
+        let _to_second = plugin.servers.connect(second.clone());
+        signing(&mut plugin, &first, &["(", "<"]);
+        signing(&mut plugin, &second, &["("]);
+        track(&mut plugin, 1, "/work/a.py", vec![first.clone(), second.clone()]);
+        let asked_id = ask_signature_of(&mut plugin, &second);
+        assert!(plugin.hear_signature(&signature_from(&second, asked_id)));
+
+        assert_eq!(
+            plugin.signature_server(&typing(1, "("), true),
+            Some(second),
+            "both name `(`, and the second is showing the call"
+        );
+        assert_eq!(
+            plugin.signature_server(&typing(1, "<"), true),
+            Some(first),
+            "only the first names `<`"
+        );
+    }
+
+    #[test]
+    fn a_closed_signature_panel_no_longer_steers_triggers() {
+        let (first, second) = (key("pyright"), key("ruff"));
+        let mut plugin = LspPlugin::default();
+        let _to_second = plugin.servers.connect(second.clone());
+        signing(&mut plugin, &first, &["("]);
+        signing(&mut plugin, &second, &["(", "<"]);
+        track(&mut plugin, 1, "/work/a.py", vec![first.clone(), second.clone()]);
+        let asked_id = ask_signature_of(&mut plugin, &second);
+        assert!(plugin.hear_signature(&signature_from(&second, asked_id)));
+
+        // Left behind when the panel closed itself, on Esc say.
+        assert_eq!(plugin.signature_server(&typing(1, "("), false), Some(first));
+        assert_eq!(plugin.signature_server(&typing(1, "1"), false), None);
+    }
+
+    #[test]
+    fn a_signature_server_the_edited_buffer_lacks_is_not_asked() {
+        let (rust, typescript) = (key("rust-analyzer"), key("tsserver"));
+        let mut plugin = LspPlugin::default();
+        let _to_rust = plugin.servers.connect(rust.clone());
+        signing(&mut plugin, &rust, &["("]);
+        signing(&mut plugin, &typescript, &["("]);
+        track(&mut plugin, 1, "/work/a.rs", vec![rust.clone()]);
+        track(&mut plugin, 2, "/work/b.ts", vec![typescript.clone()]);
+        let asked_id = ask_signature_of(&mut plugin, &rust);
+        assert!(plugin.hear_signature(&signature_from(&rust, asked_id)));
+
+        // Whatever the panel says, rust-analyzer does not serve this file.
+        assert_eq!(plugin.signature_server(&typing(2, "("), true), Some(typescript));
+    }
+
+    #[test]
+    fn nothing_asks_about_a_call_until_a_trigger_opens_one() {
+        let server = key("rust-analyzer");
+        let mut plugin = LspPlugin::default();
+        signing(&mut plugin, &server, &["("]);
+        track(&mut plugin, 1, "/work/a.rs", vec![server]);
+
+        assert_eq!(plugin.signature_server(&typing(1, "1"), false), None);
+    }
+
+    #[test]
+    fn a_superseded_signature_answer_is_dropped() {
+        let server = key("rust-analyzer");
+        let mut plugin = LspPlugin::default();
+        let _to_server = plugin.servers.connect(server.clone());
+        signing(&mut plugin, &server, &["("]);
+        track(&mut plugin, 1, "/work/a.rs", vec![server.clone()]);
+
+        let superseded = ask_signature_of(&mut plugin, &server);
+        let current = ask_signature_of(&mut plugin, &server);
+
+        assert!(!plugin.hear_signature(&signature_from(&server, superseded)));
+        assert!(plugin.showing_signature.is_empty(), "it opened nothing");
+        assert!(plugin.hear_signature(&signature_from(&server, current)));
+        assert!(!plugin.hear_signature(&signature_from(&server, current)), "already answered");
+    }
+
+    #[test]
+    fn asking_another_server_takes_back_the_question_the_first_still_has() {
+        let (first, second) = (key("first"), key("second"));
+        let mut plugin = LspPlugin::default();
+        let mut to_first = plugin.servers.connect(first.clone());
+        let _to_second = plugin.servers.connect(second.clone());
+        signing(&mut plugin, &first, &["("]);
+        signing(&mut plugin, &second, &["<"]);
+        track(&mut plugin, 1, "/work/a.rs", vec![first.clone(), second.clone()]);
+
+        let superseded = ask_signature_of(&mut plugin, &first);
+        let current = ask_signature_of(&mut plugin, &second);
+
+        assert_eq!(traffic(&mut to_first).cancelled, [superseded]);
+        assert!(!plugin.hear_signature(&signature_from(&first, superseded)));
+        assert!(plugin.hear_signature(&signature_from(&second, current)));
+    }
+
+    #[test]
+    fn a_server_that_goes_stops_being_asked_about_the_call_it_showed() {
+        let server = key("rust-analyzer");
+        let mut plugin = LspPlugin::default();
+        let _to_server = plugin.servers.connect(server.clone());
+        signing(&mut plugin, &server, &["("]);
+        track(&mut plugin, 1, "/work/a.rs", vec![server.clone()]);
+        let asked_id = ask_signature_of(&mut plugin, &server);
+        assert!(plugin.hear_signature(&signature_from(&server, asked_id)));
+
+        plugin.forget(&server);
+
+        assert_eq!(plugin.signature_server(&typing(1, "1"), true), None, "its panel still up");
     }
 }

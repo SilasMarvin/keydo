@@ -1,12 +1,15 @@
 //! Completion: what could go where you are typing.
 //!
-//! Asked again on every keystroke, since ranges go stale and servers need not narrow, then
-//! narrowed here.
+//! Every server that completes is asked again on every keystroke, since ranges go stale and
+//! servers need not narrow. Each answer replaces only its own server's offers in one list, which is
+//! narrowed and ranked here across servers, so rows can reorder as later answers land.
 //!
 //! The popup is an overlay on the editor: the movement scheme binds its keys in the list's own
 //! mode, where they lie over the editor's keys while it is up; every other key reaches the editor.
 //! Core removes it when the editor leaves the mode it was typing in, loses focus or is replaced.
 
+use std::cell::RefCell;
+use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -19,6 +22,7 @@ use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferEdit;
 use keydo_core::context::ExecutionContext;
+use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
 use keydo_core::mode::ModeId;
 use keydo_core::mode::register_mode;
@@ -31,6 +35,13 @@ use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::ActiveHandle;
 use keydo_core::window::FocusHandle;
 use keydo_core::window::WindowId;
+use nucleo::Config;
+use nucleo::Matcher;
+use nucleo::Utf32Str;
+use nucleo::pattern::Atom;
+use nucleo::pattern::AtomKind;
+use nucleo::pattern::CaseMatching;
+use nucleo::pattern::Normalization;
 use ropey::RopeSlice;
 use serde_json::Value;
 use serde_json::json;
@@ -39,6 +50,7 @@ use crate::LspPlugin;
 use crate::apply;
 use crate::servers::status::ServerKey;
 use crate::signature::typed;
+use crate::wire::capabilities::Capabilities;
 use crate::wire::capabilities::Feature;
 use crate::wire::position::Position;
 use crate::wire::position::Range;
@@ -58,7 +70,7 @@ register_mode! {
     }
 }
 
-/// A server answered a completion request.
+/// One server answered a completion request.
 pub(crate) struct CompletionResolved;
 
 impl KeydoEvent for CompletionResolved {
@@ -66,17 +78,24 @@ impl KeydoEvent for CompletionResolved {
 }
 
 pub(crate) struct ResolvedCompletion {
-    pub window_id: WindowId,
+    pub server: Arc<ServerKey>,
     /// The request this answers; anything but the window's outstanding one is ignored.
     pub asked_id: i64,
-    /// The editor, in the mode the triggering text was typed in, that a new list opens over;
-    /// `None` when the question only refreshes a list already up.
+    pub question: Question,
+    /// Empty clears this server's offers: it looked and has nothing here, or it failed.
+    pub items: Arc<[Item]>,
+}
+
+/// What a window asked for completions about, the same for every server asked.
+#[derive(Clone, Copy)]
+pub(crate) struct Question {
+    pub window_id: WindowId,
+    /// The editor, in the mode the edit was typed in, that a new list opens over; `None` when
+    /// the edit was not typed, which only refreshes a list already up.
     pub anchor: Option<ActiveHandle<Editor>>,
     pub asked: Asked,
     /// Where the cursor was; an answer for anywhere else is not about what is being typed.
     pub cursor: usize,
-    /// Empty closes the popup: the server looked and there is nothing to offer here.
-    pub items: Vec<Item>,
 }
 
 /// A server answered with the extra edits an accepted item left out.
@@ -131,6 +150,8 @@ impl Asked {
 /// One thing that could be typed here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Item {
+    /// The server that offered it, shared by every item in its answer.
+    pub server: Arc<ServerKey>,
     /// What the row says.
     pub label: String,
     /// What the typed letters are matched against, which is not always the label — a server
@@ -143,24 +164,20 @@ pub(crate) struct Item {
     pub text: String,
     /// Edits elsewhere in the file that go with it — the `use` line for a name being imported.
     pub additional: Vec<TextEdit>,
-    /// Who to ask for `additional` on accept, when the server left it out to send on request.
-    pub resolve: Option<Resolve>,
+    /// The item as the server sent it, to hand back to `completionItem/resolve` on accept when
+    /// the server left `additional` out to send on request.
+    pub resolve: Option<Arc<Value>>,
+    /// The server's pick for what is most likely wanted, shown first among the good matches.
+    pub preselect: bool,
 }
 
-/// An item as the server sent it, to hand back to `completionItem/resolve`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Resolve {
-    pub server: ServerKey,
-    /// Shared, so the list's per-keystroke copies do not copy it.
-    pub item: Arc<Value>,
-}
-
-/// The items out of a `textDocument/completion` answer: `CompletionItem[] | CompletionList | null`.
+/// The items out of a `textDocument/completion` answer: `CompletionItem[] | CompletionList | null`,
+/// in the server's ranking. That is its `sortText` order: the order it sent them in means nothing.
 ///
 /// `isIncomplete` needs no handling: every keystroke asks again.
 ///
-/// `resolver` is the server that answered, when it said it fills items in on request.
-pub(crate) fn items_of(result: &Value, resolver: Option<&ServerKey>) -> Vec<Item> {
+/// `server` answered; `resolves` is whether it said it fills items in on request.
+pub(crate) fn items_of(result: &Value, server: &Arc<ServerKey>, resolves: bool) -> Vec<Item> {
     let items = match result {
         Value::Array(items) => items,
         Value::Object(list) => match list.get("items").and_then(Value::as_array) {
@@ -169,10 +186,19 @@ pub(crate) fn items_of(result: &Value, resolver: Option<&ServerKey>) -> Vec<Item
         },
         _ => return Vec::new(),
     };
-    items.iter().filter_map(|item| item_of(item, resolver)).collect()
+    let mut ranked: Vec<(&str, Item)> = items
+        .iter()
+        .filter_map(|value| {
+            let item = item_of(value, server, resolves)?;
+            let sort = value.get("sortText").and_then(Value::as_str);
+            Some((sort.unwrap_or(value.get("label")?.as_str()?), item))
+        })
+        .collect();
+    ranked.sort_by_key(|&(sort, _)| sort);
+    ranked.into_iter().map(|(_, item)| item).collect()
 }
 
-fn item_of(value: &Value, resolver: Option<&ServerKey>) -> Option<Item> {
+fn item_of(value: &Value, server: &Arc<ServerKey>, resolves: bool) -> Option<Item> {
     let label = value.get("label")?.as_str()?.trim().to_string();
     if label.is_empty() {
         return None;
@@ -200,9 +226,7 @@ fn item_of(value: &Value, resolver: Option<&ServerKey>) -> Option<Item> {
         None => Vec::new(),
     };
     // Only what was left out is worth asking for.
-    let resolve = resolver
-        .filter(|_| sent.is_none())
-        .map(|server| Resolve { server: server.clone(), item: Arc::new(value.clone()) });
+    let resolve = (resolves && sent.is_none()).then(|| Arc::new(value.clone()));
 
     let filter = value
         .get("filterText")
@@ -210,6 +234,7 @@ fn item_of(value: &Value, resolver: Option<&ServerKey>) -> Option<Item> {
         .map(str::to_string)
         .unwrap_or_else(|| label.clone());
     Some(Item {
+        server: Arc::clone(server),
         detail: value.get("detail").and_then(Value::as_str).map(str::to_string),
         label,
         filter,
@@ -217,42 +242,62 @@ fn item_of(value: &Value, resolver: Option<&ServerKey>) -> Option<Item> {
         text,
         additional,
         resolve,
+        preselect: value.get("preselect").and_then(Value::as_bool).unwrap_or(false),
     })
 }
 
-/// The items `typed` could be reaching for: prefix matches, then any match further in, each in
-/// the server's order.
-pub(crate) fn matching(items: Vec<Item>, typed: &str) -> Vec<Item> {
-    if typed.is_empty() {
-        return items;
-    }
-    let typed = typed.to_lowercase();
-    let mut scored: Vec<(u8, usize, Item)> = items
-        .into_iter()
-        .enumerate()
-        .filter_map(|(order, item)| {
-            let filter = item.filter.to_lowercase();
-            let rank = if filter.starts_with(&typed) {
-                0
-            } else if filter.contains(&typed) {
-                1
-            } else if subsequence(&filter, &typed) {
-                2
-            } else {
-                return None;
-            };
-            Some((rank, order, item))
-        })
-        .collect();
-    scored.sort_by_key(|(rank, order, _)| (*rank, *order));
-    scored.into_iter().map(|(_, _, item)| item).collect()
+/// How well an item fits the letters typed. Ranks across servers as Helix does: a weak match
+/// below every other, then the server's `preselect` pick, then the server's configured order,
+/// and only then the score, so one server's good matches do not interleave with another's.
+/// Helix's sort puts the last configured server first; here the first comes first, as it does
+/// for hover and every other merged answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Fit {
+    /// Scored so low it is barely a match. A fuzzy matcher only rules out letters that do not
+    /// appear in order; without this cut the second server's close matches would sit below
+    /// the first's every stray one.
+    pub weak: bool,
+    pub preselect: bool,
+    pub score: u16,
 }
 
-/// Whether every letter of `typed` appears in `text`, in order. What lets `snp` reach
-/// `set_name_prefix` without matching it to everything.
-fn subsequence(text: &str, typed: &str) -> bool {
-    let mut chars = text.chars();
-    typed.chars().all(|wanted| chars.any(|ch| ch == wanted))
+impl Fit {
+    /// Where a row with this fit sorts, lowest first. `server` is its server's place in the
+    /// configured order and `index` its place in that server's ranking.
+    pub(crate) fn rank(self, server: usize, index: usize) -> impl Ord {
+        (self.weak, !self.preselect, server, Reverse(self.score), index)
+    }
+}
+
+thread_local! {
+    /// Reused: a matcher carries a sizeable scratch buffer.
+    static MATCHER: RefCell<Matcher> = RefCell::new(Matcher::new({
+        let mut config = Config::DEFAULT;
+        config.prefer_prefix = true;
+        config
+    }));
+}
+
+/// Which of `items` `typed` could be reaching for, and how well each fits, in `items`' order.
+pub(crate) fn matching(items: &[Item], typed: &str) -> Vec<(Fit, usize)> {
+    let pattern =
+        Atom::new(typed, CaseMatching::Ignore, Normalization::Smart, AtomKind::Fuzzy, false);
+    // The cut Helix settled on, from nucleo's own scoring constants.
+    let cut = 7 + typed.chars().count() as u32 * 14;
+    MATCHER.with_borrow_mut(|matcher| {
+        let mut buf = Vec::new();
+        items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| {
+                let score = pattern.score(Utf32Str::new(&item.filter, &mut buf), matcher)?;
+                Some((
+                    Fit { weak: u32::from(score) <= cut, preselect: item.preselect, score },
+                    index,
+                ))
+            })
+            .collect()
+    })
 }
 
 /// The letters just typed, read back from `before` — the text up to the cursor.
@@ -293,15 +338,60 @@ pub(crate) fn edits_for(item: &Item, name: Range, fresh: bool) -> Vec<TextEdit> 
     edits
 }
 
-/// Where the row labelled `previous` sits in `items`, or the top when it is gone.
-pub(crate) fn reselect(items: &[Item], previous: Option<&str>) -> usize {
-    previous.and_then(|label| items.iter().position(|item| item.label == label)).unwrap_or(0)
+/// Where `previous`, by server and label, sits in `items`, or the top when it is gone.
+pub(crate) fn reselect<'a>(
+    items: impl IntoIterator<Item = &'a Item>,
+    previous: Option<&Item>,
+) -> usize {
+    previous
+        .and_then(|previous| {
+            items
+                .into_iter()
+                .position(|item| item.server == previous.server && item.label == previous.label)
+        })
+        .unwrap_or(0)
+}
+
+/// What one server's answer does to its window: refreshes the list already `open` there, or
+/// mounts a new one over `anchor` when it has a row to show.
+pub(crate) enum Landing<L, A> {
+    Refresh(L, panel::Bucket),
+    Mount(A, panel::CompletionPanel),
+}
+
+/// Where `bucket`, asked about the name at `start`, goes; `None` leaves the window as it is.
+pub(crate) fn landing<L, A>(
+    open: Option<L>,
+    anchor: Option<A>,
+    bucket: panel::Bucket,
+    start: usize,
+    typed: &str,
+) -> Option<Landing<L, A>> {
+    if let Some(list) = open {
+        return Some(Landing::Refresh(list, bucket));
+    }
+    let anchor = anchor?;
+    let list = panel::CompletionPanel::new(bucket, start, typed);
+    (!list.is_empty()).then_some(Landing::Mount(anchor, list))
 }
 
 /// A single character a name could be made of -- the shape that opens a list unprompted.
 fn is_one_name_character(text: &str) -> bool {
     let mut chars = text.chars();
     matches!(chars.next(), Some(ch) if chars.next().is_none() && (ch.is_alphanumeric() || ch == '_'))
+}
+
+/// `text` as a trigger character, or `None` when it is a name character.
+pub(crate) fn trigger_of(text: &str) -> Option<&str> {
+    (!is_one_name_character(text)).then_some(text)
+}
+
+/// Whether a server with `caps` is asked for completions after `trigger` was typed. A trigger
+/// asks only the servers that list it; `None`, a name being typed, asks every one that completes.
+pub(crate) fn completes_after(caps: &Capabilities, trigger: Option<&str>) -> bool {
+    caps.completion
+        && trigger
+            .is_none_or(|text| caps.completion_triggers.iter().any(|t| text.ends_with(t.as_str())))
 }
 
 /// Whether the cursor is still inside the name that starts at `anchor`.
@@ -457,11 +547,9 @@ impl LspPlugin {
         let Some(tracked) = self.tracked.get(&edit.buffer_id) else { return false };
         let Some(text) = typed(&edit.changes) else { return false };
         tracked.servers.iter().any(|attached| {
-            self.capabilities.get(attached).is_some_and(|caps| {
-                caps.completion
-                    && (is_one_name_character(text)
-                        || caps.completion_triggers.iter().any(|t| text.ends_with(t.as_str())))
-            })
+            self.capabilities
+                .get(attached)
+                .is_some_and(|caps| completes_after(caps, trigger_of(text)))
         })
     }
 
@@ -487,20 +575,26 @@ impl LspPlugin {
         let in_a_name =
             self.name_at_cursor(window_id, ctx).is_some_and(|(_, name)| !name.is_empty());
         if opens || in_a_name {
-            let anchor = edit.typed_in.filter(|_| opens);
-            self.ask_completion(window_id, edit.buffer_id, anchor, ctx);
+            // A refresh can mount too: one server's answer may have emptied the list before
+            // another's arrives with rows for it.
+            let anchor = edit.typed_in;
+            // Narrowing a list asks as a name character does, whatever the edit was.
+            let trigger = typed(&edit.changes).filter(|_| opens).and_then(trigger_of);
+            self.ask_completion(window_id, edit.buffer_id, anchor, trigger, ctx);
         } else {
             self.close_completion(window_id, ctx);
         }
     }
 
     /// Asks this window's servers what could go where its cursor is. `typed_in` is the mode the
-    /// triggering text was typed in, when the answer may open a list.
+    /// edit was typed in, when the answer may open a list, and `trigger` the trigger character
+    /// that asked, if one did.
     pub(crate) fn ask_completion(
         &mut self,
         window_id: WindowId,
         buffer_id: BufferId,
         typed_in: Option<ModeId>,
+        trigger: Option<&str>,
         ctx: &mut dyn ExecutionContext,
     ) {
         let Some(at) = self.selected(window_id, buffer_id, ctx) else { return };
@@ -510,13 +604,26 @@ impl LspPlugin {
             Some(ActiveHandle { handle: editor.handle, mode })
         });
         let Some(asked) = Asked::now(window_id, ctx) else { return };
+        let question = Question { window_id, anchor, asked, cursor: at.offset };
+        let dispatch = ctx.dispatch().clone();
+        self.ask_completion_at(&dispatch, buffer_id, at.position, trigger, question);
+    }
+
+    /// Asks every server of `buffer_id` that completes after `trigger` what could go at
+    /// `position`. Each answer is its own event, so no server waits on another.
+    pub(crate) fn ask_completion_at(
+        &mut self,
+        dispatch: &DispatchBus,
+        buffer_id: BufferId,
+        position: Position,
+        trigger: Option<&str>,
+        question: Question,
+    ) {
         let Some(tracked) = self.tracked.get(&buffer_id) else { return };
-        let cursor = at.offset;
         let params = json!({
             "textDocument": { "uri": tracked.uri },
-            "position": at.position,
+            "position": position,
         });
-        let dispatch = ctx.dispatch().clone();
         let resolvers: HashSet<ServerKey> = self
             .capabilities
             .iter()
@@ -525,24 +632,30 @@ impl LspPlugin {
             .collect();
         // Asked as the user types, so "nobody here offers that" and "the server has gone" are
         // ordinary rather than worth a toast on each keystroke.
-        let _ = self.ask(
-            &dispatch,
-            window_id,
+        let _ = self.ask_each(
+            question.window_id,
             buffer_id,
             Feature::Completion,
+            |_, caps| completes_after(caps, trigger),
             params,
             |attached, asked_id| {
                 let dispatch = dispatch.clone();
-                let resolver = resolvers.contains(attached).then(|| attached.clone());
-                Box::new(move |result| {
-                    let items = items_of(&result, resolver.as_ref());
-                    tracing::debug!("{} completions offered", items.len());
+                let server = Arc::new(attached.clone());
+                let resolves = resolvers.contains(attached);
+                Box::new(move |reply| {
+                    let items: Arc<[Item]> = match reply {
+                        Ok(result) => items_of(&result, &server, resolves).into(),
+                        // Logged, not toasted: a failing server would say so on every keystroke.
+                        Err(failure) => {
+                            tracing::debug!(server = %server.name, "no completions: {failure}");
+                            Arc::new([])
+                        }
+                    };
+                    tracing::debug!(server = %server.name, "{} completions offered", items.len());
                     dispatch.dispatch_event::<CompletionResolved>(ResolvedCompletion {
-                        window_id,
+                        server,
                         asked_id,
-                        anchor,
-                        asked,
-                        cursor,
+                        question,
                         items,
                     });
                 })
@@ -550,13 +663,14 @@ impl LspPlugin {
         );
     }
 
-    /// Puts an answer in its window's list, mounting the list if none is up.
+    /// Puts one server's answer in its window's list, mounting the list if none is up.
     pub(crate) fn on_completion_resolved(
         &mut self,
         resolved: &ResolvedCompletion,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
-        let window_id = resolved.window_id;
+        let question = resolved.question;
+        let window_id = question.window_id;
         if !self.take_answer(window_id, Feature::Completion, resolved.asked_id) {
             return Ok(());
         }
@@ -564,25 +678,34 @@ impl LspPlugin {
         let Some((cursor, prefix)) = self.name_at_cursor(window_id, ctx) else {
             return Ok(());
         };
-        if Asked::now(window_id, ctx) != Some(resolved.asked) || cursor != resolved.cursor {
-            return Ok(());
-        }
-        // Servers need not narrow, so narrow to the name being typed.
-        let items = matching(resolved.items.clone(), &prefix);
-        if items.is_empty() {
-            self.close_completion(window_id, ctx);
+        if Asked::now(window_id, ctx) != Some(question.asked) || cursor != question.cursor {
             return Ok(());
         }
         let start = cursor.saturating_sub(prefix.chars().count());
-        let asked = resolved.asked;
+        let order = self
+            .tracked
+            .get(&question.asked.buffer_id)
+            .and_then(|tracked| tracked.servers.iter().position(|it| *it == *resolved.server))
+            .unwrap_or(usize::MAX);
+        let bucket = panel::Bucket {
+            server: Arc::clone(&resolved.server),
+            order,
+            items: Arc::clone(&resolved.items),
+            asked: question.asked,
+        };
         let open = open_list(window_id, ctx);
+        let Some(landing) = landing(open, question.anchor, bucket, start, &prefix) else {
+            return Ok(());
+        };
         let Some(mut window) = ctx.window(window_id) else { return Ok(()) };
-        match open {
-            Some(list) => window.with_focus(list, move |list| list.show(items, start, asked)),
+        match landing {
+            // A list left with no rows removes itself as it settles, leaving the other servers'
+            // questions out.
+            Landing::Refresh(list, bucket) => {
+                window.with_focus(list, move |list| list.show(bucket, start, &prefix));
+            }
             // Core drops the mount if the editor has left the mode it was typing in.
-            None => {
-                let Some(anchor) = resolved.anchor else { return Ok(()) };
-                let list = panel::CompletionPanel::new(items, start, asked);
+            Landing::Mount(anchor, list) => {
                 window.add_floating_overlay::<CompletionList, _>(anchor, list, 246);
             }
         }
@@ -646,34 +769,35 @@ impl LspPlugin {
         if let (Some(resolve), Some(accepted), Some(name_start)) =
             (item.resolve, accepted, name_start)
         {
-            self.resolve_imports(window_id, resolve, accepted, name_start, ctx);
+            self.resolve_imports(window_id, &item.server, resolve, accepted, name_start, ctx);
         }
         Ok(PluginActionOutcome::Done)
     }
 
-    /// Asks the server for the extra edits an accepted item left out.
+    /// Asks `server` for the extra edits an item it offered, `resolve`, left out.
     fn resolve_imports(
         &mut self,
         window_id: WindowId,
-        resolve: Resolve,
+        server: &ServerKey,
+        resolve: Arc<Value>,
         accepted: Asked,
         name_start: Position,
         ctx: &mut dyn ExecutionContext,
     ) {
         let dispatch = ctx.dispatch().clone();
-        let server = resolve.server.name.clone();
+        let server_name = server.name.clone();
         let id = self.servers.next_request_id();
         self.servers.request(
-            &resolve.server,
+            server,
             id,
             "completionItem/resolve",
-            Value::clone(&resolve.item),
+            Value::clone(&resolve),
             Box::new(move |answer| {
                 let result = match answer {
                     Ok(result) => result,
                     // The name is in; only what the server would have added is missing.
                     Err(failure) => {
-                        tracing::warn!(%server, "completion item not resolved: {failure}");
+                        tracing::warn!(server = %server_name, "completion item not resolved: {failure}");
                         return;
                     }
                 };
@@ -816,13 +940,17 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::wire::capabilities::Capabilities;
 
     fn completing_server() -> crate::servers::status::ServerKey {
         crate::servers::status::ServerKey {
             name: "rust-analyzer".into(),
             root: std::path::PathBuf::from("/work"),
         }
+    }
+
+    /// The same server as it is shared by the items it offers.
+    fn offering_server() -> Arc<ServerKey> {
+        Arc::new(completing_server())
     }
 
     /// A plugin that tracks one buffer against one server that offers completion.
@@ -918,6 +1046,7 @@ mod tests {
     /// `println` offered for `pri` on line 3, with a `use` on line 0 to go with it.
     fn println_item() -> Item {
         Item {
+            server: offering_server(),
             label: "println".into(),
             filter: "println".into(),
             detail: None,
@@ -928,6 +1057,7 @@ mod tests {
                 TextEdit { range: range(at(3, 9), at(3, 9)), new_text: "!".into() },
             ],
             resolve: None,
+            preselect: false,
         }
     }
 
@@ -969,15 +1099,13 @@ mod tests {
 
     #[test]
     fn a_new_answer_keeps_the_row_that_was_chosen() {
-        let items = matching(
-            ["print", "println", "prinln"]
-                .map(|label| Item { label: label.into(), filter: label.into(), ..println_item() })
-                .to_vec(),
-            "pri",
-        );
+        let items = labelled(&["print", "println", "prinln"]);
+        let chosen = |label: &str| Item { label: label.into(), ..println_item() };
+        let elsewhere = Item { server: Arc::new(crate::tests::key("other")), ..chosen("println") };
 
-        assert_eq!(reselect(&items, Some("println")), 1);
-        assert_eq!(reselect(&items, Some("gone")), 0, "the top once it is not offered");
+        assert_eq!(reselect(&items, Some(&chosen("println"))), 1);
+        assert_eq!(reselect(&items, Some(&chosen("gone"))), 0, "the top once it is not offered");
+        assert_eq!(reselect(&items, Some(&elsewhere)), 0, "another server's row of that name");
         assert_eq!(reselect(&items, None), 0);
     }
 
@@ -1003,7 +1131,7 @@ mod tests {
             "insertText": "push",
         }]);
 
-        let items = items_of(&result, None);
+        let items = items_of(&result, &offering_server(), false);
 
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].label, "push");
@@ -1011,7 +1139,6 @@ mod tests {
         assert_eq!(items[0].detail.as_deref(), Some("fn(&mut self, value: T)"));
     }
 
-    /// A list and a bare array are the same thing to a reader.
     #[test]
     fn an_item_with_an_unreadable_extra_edit_is_not_offered() {
         let good = json!({
@@ -1023,17 +1150,20 @@ mod tests {
             { "label": "stdout", "additionalTextEdits": [good] },
         ]);
 
-        let labels: Vec<String> =
-            items_of(&result, None).into_iter().map(|item| item.label).collect();
+        let labels: Vec<String> = items_of(&result, &offering_server(), false)
+            .into_iter()
+            .map(|item| item.label)
+            .collect();
 
         assert_eq!(labels, ["stdout"]);
     }
 
+    /// A list and a bare array are the same thing to a reader.
     #[test]
     fn a_completion_list_is_read_like_an_array() {
         let result = json!({ "isIncomplete": true, "items": [{ "label": "one" }] });
 
-        assert_eq!(items_of(&result, None)[0].label, "one");
+        assert_eq!(items_of(&result, &offering_server(), false)[0].label, "one");
     }
 
     /// The range is what makes a completion replace the half-typed word rather than land next
@@ -1051,7 +1181,7 @@ mod tests {
             },
         }]);
 
-        let range = items_of(&result, None)[0].range.expect("a range");
+        let range = items_of(&result, &offering_server(), false)[0].range.expect("a range");
 
         assert_eq!((range.start.character, range.end.character), (4, 7));
     }
@@ -1069,7 +1199,7 @@ mod tests {
             }],
         }]);
 
-        let item = &items_of(&result, None)[0];
+        let item = &items_of(&result, &offering_server(), false)[0];
 
         assert_eq!(item.additional.len(), 1);
         assert!(item.additional[0].new_text.contains("HashMap"));
@@ -1084,7 +1214,7 @@ mod tests {
             "insertTextFormat": 2,
         }]);
 
-        assert_eq!(items_of(&result, None)[0].text, "map(|x| )");
+        assert_eq!(items_of(&result, &offering_server(), false)[0].text, "map(|x| )");
     }
 
     #[test]
@@ -1105,14 +1235,15 @@ mod tests {
     fn plain_text_is_not_read_as_a_snippet() {
         let result = json!([{ "label": "price", "insertText": "$total", "insertTextFormat": 1 }]);
 
-        assert_eq!(items_of(&result, None)[0].text, "$total");
+        assert_eq!(items_of(&result, &offering_server(), false)[0].text, "$total");
     }
 
     #[test]
     fn an_item_with_nothing_to_show_is_not_offered() {
         let result = json!([{ "label": "  " }, { "kind": 1 }, { "label": "real" }]);
 
-        let labels: Vec<String> = items_of(&result, None).into_iter().map(|i| i.label).collect();
+        let labels: Vec<String> =
+            items_of(&result, &offering_server(), false).into_iter().map(|i| i.label).collect();
 
         assert_eq!(labels, ["real"]);
     }
@@ -1121,6 +1252,7 @@ mod tests {
         labels
             .iter()
             .map(|label| Item {
+                server: offering_server(),
                 label: (*label).into(),
                 filter: (*label).into(),
                 detail: None,
@@ -1128,8 +1260,16 @@ mod tests {
                 text: (*label).into(),
                 additional: Vec::new(),
                 resolve: None,
+                preselect: false,
             })
             .collect()
+    }
+
+    /// The labels of `items` that `typed` matches, best first, as one server's list ranks them.
+    fn matched(items: &[Item], typed: &str) -> Vec<String> {
+        let mut ranked = matching(items, typed);
+        ranked.sort_by_key(|&(fit, index)| fit.rank(0, index));
+        ranked.into_iter().map(|(_, index)| items[index].label.clone()).collect()
     }
 
     /// rust-analyzer answers `config.` with every member; the typed letters must narrow it.
@@ -1137,44 +1277,76 @@ mod tests {
     fn the_letters_typed_since_narrow_the_list() {
         let items = labelled(&["name", "count", "describe", "into"]);
 
-        let narrowed = matching(items, "de");
-
-        assert_eq!(narrowed.len(), 1);
-        assert_eq!(narrowed[0].label, "describe");
+        assert_eq!(matched(&items, "de"), ["describe"]);
     }
 
     #[test]
     fn a_prefix_beats_a_match_further_in() {
         let items = labelled(&["undo", "download"]);
 
-        let narrowed = matching(items, "do");
+        assert_eq!(matched(&items, "do"), ["download", "undo"]);
+    }
 
-        assert_eq!(narrowed[0].label, "download", "starts with it");
-        assert_eq!(narrowed[1].label, "undo");
+    #[test]
+    fn the_servers_pick_goes_above_what_matches_as_well() {
+        let mut items = labelled(&["lock", "log"]);
+        items[1].preselect = true;
+
+        assert_eq!(matched(&items, "lo"), ["log", "lock"]);
+    }
+
+    /// `beta` barely matches `a`, and a pick is no reason to show it above real matches.
+    #[test]
+    fn a_pick_that_barely_matches_stays_below_what_matches_well() {
+        let mut items = labelled(&["beta", "alpha"]);
+        items[0].preselect = true;
+
+        assert_eq!(matched(&items, "a"), ["alpha", "beta"]);
+    }
+
+    /// rust-analyzer ranks by `sortText`, and the order it sends items in is not that.
+    #[test]
+    fn a_servers_items_are_in_its_sort_text_order() {
+        let result = json!([
+            { "label": "zebra", "sortText": "1" },
+            { "label": "apple", "sortText": "3" },
+            { "label": "mango", "sortText": "2" },
+            { "label": "banana" },
+        ]);
+
+        let labels: Vec<String> =
+            items_of(&result, &offering_server(), false).into_iter().map(|i| i.label).collect();
+
+        assert_eq!(labels, ["zebra", "mango", "apple", "banana"], "no sortText sorts by label");
+    }
+
+    #[test]
+    fn a_preselected_item_says_so() {
+        let result = json!([{ "label": "log", "preselect": true }, { "label": "lock" }]);
+
+        let items = items_of(&result, &offering_server(), false);
+
+        assert!(items.iter().find(|i| i.label == "log").expect("offered").preselect);
+        assert!(!items.iter().find(|i| i.label == "lock").expect("offered").preselect);
     }
 
     /// Letters in order, not all together: what lets `snp` reach `set_name_prefix`.
     #[test]
     fn scattered_letters_still_reach_a_name() {
-        let narrowed = matching(labelled(&["set_name_prefix", "other"]), "snp");
-
-        assert_eq!(narrowed.len(), 1);
-        assert_eq!(narrowed[0].label, "set_name_prefix");
+        assert_eq!(matched(&labelled(&["set_name_prefix", "other"]), "snp"), ["set_name_prefix"]);
     }
 
     #[test]
     fn matching_ignores_case() {
-        assert_eq!(matching(labelled(&["HashMap"]), "hash").len(), 1);
-        assert_eq!(matching(labelled(&["hashmap"]), "HASH").len(), 1);
+        assert_eq!(matched(&labelled(&["HashMap"]), "hash").len(), 1);
+        assert_eq!(matched(&labelled(&["hashmap"]), "HASH").len(), 1);
     }
 
     /// The server's order is its ranking, kept for everything the typing does not separate.
     #[test]
     fn items_the_typing_does_not_separate_keep_the_servers_order() {
-        let narrowed = matching(labelled(&["alpha", "beta", "gamma"]), "a");
-
         assert_eq!(
-            narrowed.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
+            matched(&labelled(&["alpha", "beta", "gamma"]), "a"),
             ["alpha", "beta", "gamma"],
             "all match; none of them by prefix except the first"
         );
@@ -1182,7 +1354,7 @@ mod tests {
 
     #[test]
     fn nothing_typed_is_the_whole_list() {
-        assert_eq!(matching(labelled(&["a", "b"]), "").len(), 2);
+        assert_eq!(matched(&labelled(&["a", "b"]), "").len(), 2);
     }
 
     /// A server that wants something matched differently from how it is shown says so, and
@@ -1191,10 +1363,9 @@ mod tests {
     fn a_server_can_say_what_to_match_against() {
         let result = json!([{ "label": "into(as Into)", "filterText": "into" }]);
 
-        let narrowed = matching(items_of(&result, None), "int");
+        let items = items_of(&result, &offering_server(), false);
 
-        assert_eq!(narrowed.len(), 1);
-        assert_eq!(narrowed[0].label, "into(as Into)");
+        assert_eq!(matched(&items, "int"), ["into(as Into)"]);
     }
 
     #[test]
@@ -1207,24 +1378,24 @@ mod tests {
 
     #[test]
     fn nothing_to_offer_is_not_an_error() {
-        assert!(items_of(&Value::Null, None).is_empty());
-        assert!(items_of(&json!([]), None).is_empty());
-        assert!(items_of(&json!({ "isIncomplete": false, "items": [] }), None).is_empty());
+        assert!(items_of(&Value::Null, &offering_server(), false).is_empty());
+        assert!(items_of(&json!([]), &offering_server(), false).is_empty());
+        assert!(
+            items_of(&json!({ "isIncomplete": false, "items": [] }), &offering_server(), false)
+                .is_empty()
+        );
     }
 
     #[test]
     fn an_item_that_left_its_extra_edits_out_is_resolved_by_the_server_that_sent_it() {
-        let server = completing_server();
+        let server = offering_server();
         let sent = json!({ "label": "HashMap", "data": { "imports": ["std::collections"] } });
         let result = json!([sent.clone(), { "label": "Vec", "additionalTextEdits": [] }]);
 
-        let items = items_of(&result, Some(&server));
+        let items = items_of(&result, &server, true);
 
-        assert_eq!(
-            items[0].resolve,
-            Some(Resolve { server, item: Arc::new(sent) }),
-            "sent back as it came"
-        );
+        assert_eq!(items[0].server, server, "resolved by the server that sent it");
+        assert_eq!(items[0].resolve, Some(Arc::new(sent)), "sent back as it came");
         assert_eq!(items[1].resolve, None, "it sent its extra edits, even if none");
     }
 
@@ -1232,7 +1403,7 @@ mod tests {
     fn nothing_is_resolved_from_a_server_that_did_not_say_it_resolves() {
         let result = json!([{ "label": "HashMap", "data": { "imports": [] } }]);
 
-        assert_eq!(items_of(&result, None)[0].resolve, None);
+        assert_eq!(items_of(&result, &offering_server(), false)[0].resolve, None);
     }
 
     #[test]
@@ -1275,12 +1446,14 @@ mod tests {
     fn an_item_with_no_insert_text_types_its_label() {
         let result = json!([{ "label": "value" }]);
 
-        assert_eq!(items_of(&result, None)[0].text, "value");
+        assert_eq!(items_of(&result, &offering_server(), false)[0].text, "value");
     }
 }
 
 /// The floating list the items are shown in.
 pub mod panel {
+    use std::sync::Arc;
+
     use keydo_core::action::WidgetActionOutcome;
     use keydo_core::action::WidgetActionResult;
     use keydo_core::context::ExecutionContext;
@@ -1304,8 +1477,10 @@ pub mod panel {
 
     use super::Asked;
     use super::Item;
+    use super::matching;
     use super::reselect;
     use super::still_completing;
+    use crate::servers::status::ServerKey;
     use crate::ui::panel;
 
     const WIDTH: u16 = 60;
@@ -1314,30 +1489,90 @@ pub mod panel {
 
     /// The offers for the name being typed, and which one is chosen.
     pub struct CompletionPanel {
-        items: Vec<Item>,
+        /// Each server's latest offers for the name at `start`, in configured server order.
+        buckets: Vec<Bucket>,
+        /// What the buckets offer for the name as typed, best first, each as its bucket and its
+        /// index there.
+        rows: Vec<(usize, usize)>,
         selected: usize,
         /// Where the name being completed starts; the list closes once the cursor leaves it.
         start: usize,
-        asked: Asked,
+    }
+
+    /// One server's latest offers.
+    pub(crate) struct Bucket {
+        pub server: Arc<ServerKey>,
+        /// The server's place in the file's configured order. Its matches rank above a later
+        /// server's, weak matches and the servers' picks aside.
+        pub order: usize,
+        /// Everything it offered, before the typing narrows it.
+        pub items: Arc<[Item]>,
+        /// What the items were measured against.
+        pub asked: Asked,
     }
 
     impl CompletionPanel {
-        pub(crate) fn new(items: Vec<Item>, start: usize, asked: Asked) -> Self {
-            Self { items, selected: 0, start, asked }
+        /// A list of `bucket`'s offers for the name at `start`, narrowed to `typed`.
+        pub(crate) fn new(bucket: Bucket, start: usize, typed: &str) -> Self {
+            let mut list = Self { buckets: Vec::new(), rows: Vec::new(), selected: 0, start };
+            list.show(bucket, start, typed);
+            list
         }
 
-        /// Replaces the offers, keeping the chosen row if it is still among them.
-        pub(crate) fn show(&mut self, items: Vec<Item>, start: usize, asked: Asked) {
-            let previous = self.items.get(self.selected).map(|item| item.label.clone());
-            self.selected = reselect(&items, previous.as_deref());
-            self.items = items;
-            self.start = start;
-            self.asked = asked;
+        /// Replaces `bucket.server`'s offers with `bucket`, asked about the name at `start`,
+        /// and narrows every server's to `typed`. Offers about another name are dropped.
+        pub(crate) fn show(&mut self, bucket: Bucket, start: usize, typed: &str) {
+            // Held by its own answer, so the selection outlives its bucket being replaced.
+            let previous = self
+                .rows
+                .get(self.selected)
+                .map(|&(bucket, index)| (Arc::clone(&self.buckets[bucket].items), index));
+            if start != self.start {
+                self.buckets.clear();
+                self.start = start;
+            }
+            self.buckets.retain(|kept| kept.server != bucket.server);
+            if !bucket.items.is_empty() {
+                let at = self.buckets.partition_point(|kept| kept.order <= bucket.order);
+                self.buckets.insert(at, bucket);
+            }
+            // The buckets are in configured order, so a bucket's place is its server's; the
+            // server's own ranking breaks ties.
+            let mut ranked: Vec<_> = self
+                .buckets
+                .iter()
+                .enumerate()
+                .flat_map(|(at, bucket)| {
+                    matching(&bucket.items, typed).into_iter().map(move |(fit, i)| (fit, (at, i)))
+                })
+                .collect();
+            ranked.sort_by_key(|&(fit, (at, index))| fit.rank(at, index));
+            self.rows = ranked.into_iter().map(|(_, row)| row).collect();
+            // The very row while its answer stands; its server and label once that is replaced.
+            let exact = previous.as_ref().and_then(|(items, index)| {
+                self.rows.iter().position(|&(bucket, at)| {
+                    at == *index && Arc::ptr_eq(&self.buckets[bucket].items, items)
+                })
+            });
+            let previous = previous.as_ref().map(|(items, index)| &items[*index]);
+            self.selected = exact
+                .unwrap_or_else(|| reselect(self.rows.iter().map(|&row| self.item(row)), previous));
         }
 
-        /// The chosen item, and what it was measured against.
+        fn item(&self, (bucket, index): (usize, usize)) -> &Item {
+            &self.buckets[bucket].items[index]
+        }
+
+        /// Whether nothing offered matches the name as typed.
+        pub(crate) fn is_empty(&self) -> bool {
+            self.rows.is_empty()
+        }
+
+        /// The chosen item, and what its server measured it against.
         pub(crate) fn chosen(&self) -> Option<(&Item, Asked)> {
-            Some((self.items.get(self.selected)?, self.asked))
+            let &(bucket, index) = self.rows.get(self.selected)?;
+            let bucket = &self.buckets[bucket];
+            Some((&bucket.items[index], bucket.asked))
         }
 
         pub(crate) fn select_next(
@@ -1362,29 +1597,31 @@ pub mod panel {
 
         /// Moves the selection, wrapping at either end.
         fn step(&mut self, by: isize) {
-            let len = self.items.len() as isize;
+            let len = self.rows.len() as isize;
             if len > 0 {
                 self.selected = (self.selected as isize + by).rem_euclid(len) as usize;
             }
         }
 
         /// The rows on screen, scrolled so the selection stays visible, and its index among them.
-        fn window(&self) -> (&[Item], usize) {
-            let rows = MAX_ROWS.min(self.items.len());
-            let selected = self.selected.min(self.items.len().saturating_sub(1));
+        fn window(&self) -> (Vec<&Item>, usize) {
+            let rows = MAX_ROWS.min(self.rows.len());
+            let selected = self.selected.min(self.rows.len().saturating_sub(1));
             let first = selected.saturating_sub(rows.saturating_sub(1));
-            (&self.items[first..first + rows], selected - first)
+            let shown = self.rows[first..first + rows].iter().map(|&row| self.item(row)).collect();
+            (shown, selected - first)
         }
 
         fn height(&self, full: Rect) -> u16 {
-            panel::bordered_height(full, MAX_ROWS.min(self.items.len()) as u16)
+            panel::bordered_height(full, MAX_ROWS.min(self.rows.len()) as u16)
         }
     }
 
     impl Renderable for CompletionPanel {
-        /// Removes itself once the cursor leaves the name being completed.
+        /// Removes itself once nothing offered matches or the cursor leaves the name. An empty
+        /// list would still take the keys bound in its mode.
         fn settle(&mut self, ctx: &mut dyn ExecutionContext, current: CurrentWidgetContext) {
-            if still_completing(ctx, self.start) {
+            if !self.is_empty() && still_completing(ctx, self.start) {
                 return;
             }
             if let CurrentWidget::Focus(this) = current.widget
@@ -1401,7 +1638,7 @@ pub mod panel {
             ctx: &ViewContext,
             _current: CurrentWidgetContext,
         ) {
-            if self.items.is_empty() {
+            if self.rows.is_empty() {
                 return;
             }
             let theme = ctx.runtime().theme();
@@ -1453,27 +1690,65 @@ pub mod panel {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use crate::completion::Landing;
+        use crate::completion::landing;
 
         fn full() -> Rect {
             Rect { x: 0, y: 0, width: 120, height: 40 }
         }
 
         fn panel_of(count: usize) -> CompletionPanel {
-            CompletionPanel::new(items(count), 0, Asked { buffer_id: 1, epoch: 0 })
+            CompletionPanel::new(bucket(0, items(count), 0), 0, "")
         }
 
         fn items(count: usize) -> Vec<Item> {
-            (0..count)
-                .map(|n| Item {
-                    label: format!("item{n}"),
-                    filter: format!("item{n}"),
+            let labels: Vec<String> = (0..count).map(|n| format!("item{n}")).collect();
+            offers(0, &labels.iter().map(String::as_str).collect::<Vec<_>>())
+        }
+
+        /// The servers in configured order.
+        fn server(order: usize) -> Arc<ServerKey> {
+            Arc::new(crate::tests::key(["first", "second"][order]))
+        }
+
+        /// What the `order`th server offers, labelled `labels`.
+        fn offers(order: usize, labels: &[&str]) -> Vec<Item> {
+            labels
+                .iter()
+                .map(|label| Item {
+                    server: server(order),
+                    label: (*label).into(),
+                    filter: (*label).into(),
                     detail: None,
                     range: None,
-                    text: format!("item{n}"),
+                    text: (*label).into(),
                     additional: Vec::new(),
                     resolve: None,
+                    preselect: false,
                 })
                 .collect()
+        }
+
+        /// The `order`th server's answer, measured against buffer 1 at `epoch`.
+        fn bucket(order: usize, items: Vec<Item>, epoch: u64) -> Bucket {
+            Bucket {
+                server: server(order),
+                order,
+                items: items.into(),
+                asked: Asked { buffer_id: 1, epoch },
+            }
+        }
+
+        /// The rows, as their labels.
+        fn rows(panel: &CompletionPanel) -> Vec<&str> {
+            panel.rows.iter().map(|&row| panel.item(row).label.as_str()).collect()
+        }
+
+        /// A list showing both servers' offers for the name at 4.
+        fn both_offering(first: &[&str], second: &[&str], typed: &str) -> CompletionPanel {
+            let mut panel = CompletionPanel::new(bucket(0, offers(0, first), 1), 4, typed);
+            panel.show(bucket(1, offers(1, second), 1), 4, typed);
+            panel
         }
 
         #[test]
@@ -1515,11 +1790,124 @@ pub mod panel {
             let mut panel = panel_of(3);
             panel.step(1);
 
+            // item1 moves to the bottom, so falling back to the top would choose item2.
             let mut reordered = items(3);
-            reordered.rotate_left(1);
-            panel.show(reordered, 0, Asked { buffer_id: 1, epoch: 1 });
+            reordered.rotate_right(1);
+            panel.show(bucket(0, reordered, 1), 0, "");
 
             assert_eq!(panel.chosen().expect("a row").0.label, "item1");
+        }
+
+        #[test]
+        fn an_empty_answer_from_one_server_leaves_the_others_offers() {
+            let mut panel = both_offering(&["len"], &["length"], "le");
+
+            panel.show(bucket(0, Vec::new(), 2), 4, "le");
+
+            assert_eq!(rows(&panel), ["length"]);
+        }
+
+        #[test]
+        fn a_later_answer_replaces_only_its_own_servers_offers() {
+            let mut panel = both_offering(&["len"], &["length"], "le");
+
+            panel.show(bucket(1, offers(1, &["lens"]), 2), 4, "le");
+
+            assert_eq!(rows(&panel), ["len", "lens"]);
+        }
+
+        /// After a `.`, what was offered for the word before it is about another name.
+        #[test]
+        fn offers_about_an_older_name_are_not_shown() {
+            let mut panel = CompletionPanel::new(bucket(0, offers(0, &["config"]), 1), 4, "");
+
+            panel.show(bucket(1, offers(1, &["count"]), 2), 11, "");
+
+            assert_eq!(rows(&panel), ["count"]);
+        }
+
+        #[test]
+        fn a_weak_match_from_the_first_server_sorts_below_the_seconds_good_one() {
+            let panel = both_offering(&["helpmean"], &["length"], "len");
+
+            assert_eq!(rows(&panel), ["length", "helpmean"], "len is barely in helpmean");
+        }
+
+        /// As in Helix: the first server's matches stay together above the second's, so a list
+        /// does not interleave two servers' rankings.
+        #[test]
+        fn a_good_match_from_the_first_server_sorts_above_a_closer_one_from_the_second() {
+            let panel = both_offering(&["filename"], &["len"], "len");
+
+            assert_eq!(rows(&panel), ["filename", "len"]);
+        }
+
+        #[test]
+        fn matches_as_close_as_each_other_keep_the_configured_server_order() {
+            let panel = both_offering(&["load", "lock"], &["log"], "lo");
+
+            assert_eq!(rows(&panel), ["load", "lock", "log"]);
+        }
+
+        #[test]
+        fn an_empty_first_answer_mounts_nothing_and_a_later_one_with_rows_does() {
+            let nothing = landing::<(), ()>(None, Some(()), bucket(0, Vec::new(), 1), 4, "le");
+            assert!(nothing.is_none(), "an empty list would still take Enter and Tab");
+
+            let later =
+                landing::<(), ()>(None, Some(()), bucket(1, offers(1, &["left"]), 1), 4, "le");
+
+            let Some(Landing::Mount((), list)) = later else { panic!("the second answer mounts") };
+            assert_eq!(rows(&list), ["left"]);
+        }
+
+        #[test]
+        fn an_answer_for_a_list_already_up_refreshes_it_even_when_empty() {
+            let refresh = landing::<(), ()>(Some(()), None, bucket(0, Vec::new(), 1), 4, "le");
+
+            assert!(matches!(refresh, Some(Landing::Refresh((), _))));
+        }
+
+        #[test]
+        fn an_answer_that_may_not_open_a_list_mounts_nothing() {
+            let answer = bucket(0, offers(0, &["left"]), 1);
+
+            assert!(landing::<(), ()>(None, None, answer, 4, "le").is_none());
+        }
+
+        #[test]
+        fn the_selection_stays_on_its_item_when_another_servers_answer_lands() {
+            let mut panel =
+                CompletionPanel::new(bucket(1, offers(1, &["log", "lock"]), 1), 4, "lo");
+            panel.step(1);
+
+            panel.show(bucket(0, offers(0, &["load"]), 1), 4, "lo");
+
+            assert_eq!(rows(&panel), ["load", "log", "lock"], "the first server's row goes first");
+            let (chosen, _) = panel.chosen().expect("a row");
+            assert_eq!((&chosen.server, chosen.label.as_str()), (&server(1), "lock"));
+        }
+
+        #[test]
+        fn the_selection_stays_on_its_row_among_rows_of_the_same_name() {
+            let mut same_name = offers(1, &["new", "new"]);
+            same_name[1].text = "new_in".into();
+            let mut panel = CompletionPanel::new(bucket(1, same_name, 1), 0, "");
+            panel.step(1);
+
+            panel.show(bucket(0, offers(0, &["next"]), 1), 0, "");
+
+            assert_eq!(panel.chosen().expect("a row").0.text, "new_in");
+        }
+
+        #[test]
+        fn the_chosen_item_is_measured_against_what_its_own_server_was_asked() {
+            let mut panel = CompletionPanel::new(bucket(0, offers(0, &["load"]), 1), 4, "lo");
+            panel.show(bucket(1, offers(1, &["log"]), 2), 4, "lo");
+
+            assert_eq!(panel.chosen().expect("a row").1, Asked { buffer_id: 1, epoch: 1 });
+            panel.step(1);
+            assert_eq!(panel.chosen().expect("a row").1, Asked { buffer_id: 1, epoch: 2 });
         }
     }
 }

@@ -204,6 +204,28 @@ impl Drop for EditReply {
     }
 }
 
+/// A request's reply that answers `Disconnected` if it is dropped without having been called.
+struct Owed {
+    method: &'static str,
+    reply: Option<OnAnswer>,
+}
+
+impl Owed {
+    fn pay(mut self, answer: Answer) {
+        if let Some(reply) = self.reply.take() {
+            reply(answer);
+        }
+    }
+}
+
+impl Drop for Owed {
+    fn drop(&mut self) {
+        if let Some(reply) = self.reply.take() {
+            reply(Err(RequestFailed::Disconnected { method: self.method }));
+        }
+    }
+}
+
 /// Takes a server off the list however its session ends, panic included, and says so once.
 struct ForgetOnDrop {
     key: ServerKey,
@@ -329,11 +351,12 @@ impl Servers {
         params: Value,
         reply: OnAnswer,
     ) {
-        if let Some(Outbound::Request { method, reply, .. }) =
-            self.send_back(key, Outbound::Request { id, method, params, reply })
-        {
-            reply(Err(RequestFailed::Disconnected { method }));
-        }
+        // Lost without an answer (a session that panicked, a request that reached a session as
+        // it ended), the reply is still owed one.
+        let owed = Owed { method, reply: Some(reply) };
+        let reply: OnAnswer = Box::new(move |answer| owed.pay(answer));
+        // Handed back, it is dropped, which answers it.
+        let _ = self.send_back(key, Outbound::Request { id, method, params, reply });
     }
 
     /// Asks a server to wind down, and forgets it.
@@ -426,6 +449,60 @@ mod tests {
                 self.0.lock().expect("not poisoned").push(notification.message.clone());
             }
         }
+    }
+
+    /// Every answer a request's reply was called with.
+    fn answers() -> (Arc<std::sync::Mutex<Vec<Answer>>>, OnAnswer) {
+        let answers = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let into = Arc::clone(&answers);
+        (answers, Box::new(move |answer| into.lock().expect("not poisoned").push(answer)))
+    }
+
+    fn key(name: &str) -> ServerKey {
+        ServerKey { name: name.into(), root: PathBuf::from("/owed") }
+    }
+
+    #[test]
+    fn a_request_dropped_by_its_session_is_answered_disconnected() {
+        let mut servers = Servers::default();
+        let received = servers.connect(key("gone"));
+        let (answers, reply) = answers();
+        servers.request(&key("gone"), 7, "textDocument/hover", Value::Null, reply);
+
+        // The session ends with the request still in its queue.
+        drop(received);
+
+        let answers = answers.lock().expect("not poisoned");
+        assert!(matches!(
+            answers.as_slice(),
+            [Err(RequestFailed::Disconnected { method: "textDocument/hover" })]
+        ));
+    }
+
+    #[test]
+    fn a_request_answered_is_not_answered_again_when_dropped() {
+        let mut servers = Servers::default();
+        let mut received = servers.connect(key("here"));
+        let (answers, reply) = answers();
+        servers.request(&key("here"), 7, "textDocument/hover", Value::Null, reply);
+
+        let Ok(Outbound::Request { reply, .. }) = received.try_recv() else { panic!("sent") };
+        reply(Ok(Value::Null));
+
+        assert_eq!(answers.lock().expect("not poisoned").len(), 1);
+    }
+
+    #[test]
+    fn a_request_to_a_server_that_is_not_running_is_answered_disconnected() {
+        let mut servers = Servers::default();
+        let (answers, reply) = answers();
+        servers.request(&key("never"), 7, "textDocument/hover", Value::Null, reply);
+
+        let answers = answers.lock().expect("not poisoned");
+        assert!(
+            matches!(answers.as_slice(), [Err(RequestFailed::Disconnected { .. })]),
+            "answered once, and as disconnected"
+        );
     }
 
     /// What the user was shown when a session guarded by `ForgetOnDrop` stopped with `ended`,

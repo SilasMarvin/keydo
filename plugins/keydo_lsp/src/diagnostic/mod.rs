@@ -21,6 +21,7 @@ use keydo_core::theme::Theme;
 use keydo_core::tui::widget::ViewContext;
 use serde::Deserialize;
 use serde::Serialize;
+use serde_json::Map;
 use serde_json::Value;
 
 use crate::LspPlugin;
@@ -115,6 +116,12 @@ pub struct WireDiagnostic {
     /// A number or a string; rendered, never matched on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<Value>,
+    /// Everything else the server sent -- `data`, `tags`, `relatedInformation` and whatever a
+    /// later spec adds -- so a code action request hands the diagnostic back as it was
+    /// published. ruff keeps a diagnostic's fix in `data`, and offers no quick fix for one that
+    /// comes back without it.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -834,6 +841,7 @@ mod apply_tests {
             message: message.to_string(),
             source: None,
             code: None,
+            rest: Map::new(),
         }
     }
 
@@ -1084,6 +1092,7 @@ mod report_folding_tests {
             message: message.to_string(),
             source: None,
             code: None,
+            rest: Map::new(),
         }
     }
 
@@ -1284,7 +1293,29 @@ mod tracker_tests {
             message: message.to_string(),
             source: None,
             code: None,
+            rest: Map::new(),
         }
+    }
+
+    #[test]
+    fn a_diagnostic_goes_back_to_its_server_as_it_was_published() {
+        let published = serde_json::json!({
+            "range": { "start": { "line": 0, "character": 7 }, "end": { "line": 0, "character": 9 } },
+            "message": "`os` imported but unused",
+            "data": { "fix": "remove" },
+            "tags": [1],
+            "codeDescription": { "href": "https://docs.astral.sh/ruff/rules/unused-import" },
+            "relatedInformation": [{
+                "location": {
+                    "uri": "file:///w/a.py",
+                    "range": { "start": { "line": 3, "character": 0 }, "end": { "line": 3, "character": 2 } },
+                },
+                "message": "also here",
+            }],
+        });
+        let diagnostic: WireDiagnostic = serde_json::from_value(published.clone()).expect("read");
+
+        assert_eq!(serde_json::to_value(&diagnostic).expect("written"), published);
     }
 
     /// A range that runs from one line to another.

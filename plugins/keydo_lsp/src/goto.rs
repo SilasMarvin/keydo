@@ -1,5 +1,6 @@
 //! Jumping to where something is defined.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use keydo_core::action::ActionRequest;
@@ -21,9 +22,9 @@ use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
 
+use crate::Gathered;
 use crate::LspPlugin;
-use crate::references::ReferencesResolved;
-use crate::references::ResolvedReferences;
+use crate::servers::status::ServerKey;
 use crate::wire::capabilities::Feature;
 use crate::wire::position::Location;
 use crate::wire::position::Range;
@@ -39,7 +40,7 @@ pub(crate) struct Target {
     pub column: usize,
 }
 
-/// A server answered a goto request.
+/// Every server asked has answered a goto request.
 pub(crate) struct DefinitionResolved;
 
 impl KeydoEvent for DefinitionResolved {
@@ -48,7 +49,7 @@ impl KeydoEvent for DefinitionResolved {
 
 pub(crate) struct ResolvedDefinition {
     pub window_id: WindowId,
-    pub target: Target,
+    pub gathered: Gathered<Vec<Target>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -80,6 +81,20 @@ fn one_of(item: &Value) -> Option<Target> {
         line: link.target_selection_range.start.line + 1,
         column: approximate_column(link.target_selection_range.start),
     })
+}
+
+/// Every server's targets in turn, less any on a line an earlier server already named: two
+/// servers can place the same definition at different columns.
+fn merged(answers: &[(ServerKey, Vec<Target>)]) -> Vec<Target> {
+    let mut named_earlier = HashSet::new();
+    let mut merged = Vec::new();
+    for (_, targets) in answers {
+        let new =
+            targets.iter().filter(|target| !named_earlier.contains(&(&target.path, target.line)));
+        merged.extend(new.cloned());
+        named_earlier.extend(targets.iter().map(|target| (&target.path, target.line)));
+    }
+    merged
 }
 
 fn target_of(location: &Location) -> Option<Target> {
@@ -118,6 +133,8 @@ impl LspPlugin {
         ctx: &mut dyn ExecutionContext,
     ) -> PluginActionResult {
         let Some(window_id) = ctx.current_window_id() else { return Ok(PluginActionOutcome::Done) };
+        // Even when there turns out to be nothing to ask, the last question's answer is not wanted.
+        self.supersede(Feature::Definition, window_id);
         let Some(buffer_id) = ctx.current_window().and_then(|window| window.active_buffer_id())
         else {
             return Ok(PluginActionOutcome::Done);
@@ -133,55 +150,65 @@ impl LspPlugin {
             "position": at.position,
         });
         let dispatch = ctx.dispatch().clone();
-        self.ask(&dispatch, window_id, buffer_id, Feature::Definition, params, |_, _| {
-            let dispatch = dispatch.clone();
-            Box::new(move |result| {
-                let mut targets = all_targets(&result);
-                match targets.len() {
-                    0 => dispatch.dispatch_event::<UserNotification>(Notification::error(
-                        "No definition found",
-                    )),
-                    1 => dispatch.dispatch_event::<DefinitionResolved>(ResolvedDefinition {
-                        window_id,
-                        target: targets.remove(0),
-                    }),
-                    _ => dispatch.dispatch_event::<ReferencesResolved>(ResolvedReferences {
-                        window_id,
-                        title: "Definitions".into(),
-                        targets,
-                    }),
-                }
-            })
-        })
+        self.ask_all(
+            window_id,
+            buffer_id,
+            Feature::Definition,
+            params,
+            |_, result| all_targets(&result),
+            move |gathered| {
+                dispatch.dispatch_event::<DefinitionResolved>(ResolvedDefinition {
+                    window_id,
+                    gathered,
+                });
+            },
+        )
     }
 
-    /// Opens what a server pointed at, in the window that asked.
+    /// Jumps to the one place the servers named, or offers the several, in the window that asked.
     pub(crate) fn on_definition_resolved(
         &mut self,
         resolved: &ResolvedDefinition,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
-        // Opening a path that is not there makes an empty buffer and takes the one it replaces
-        // with it, unsaved edits included.
-        if !resolved.target.path.is_file() {
-            let path = resolved.target.path.display();
-            ctx.dispatch().dispatch_event::<UserNotification>(Notification::error(format!(
-                "{path} is not a file on disk"
-            )));
+        let gathered = &resolved.gathered;
+        if !self.take_gathered(Feature::Definition, resolved.window_id, gathered.id) {
             return Ok(());
         }
-        let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
-            path: resolved.target.path.clone(),
-            position: Some(FilePosition {
-                line: resolved.target.line,
-                column: Some(resolved.target.column),
-            }),
-        })?;
-        if let Some(invocation) = request.resolve(ctx.action_registry())? {
-            ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
+        gathered.log_failures();
+        let mut targets = merged(&gathered.answers);
+        match targets.len() {
+            0 => {
+                if let Some(notification) = gathered.why_empty("No definition found") {
+                    ctx.dispatch().dispatch_event::<UserNotification>(notification);
+                }
+                Ok(())
+            }
+            1 => jump(resolved.window_id, &targets.remove(0), ctx),
+            _ => self.offer_locations(resolved.window_id, "Definitions".into(), targets, ctx),
         }
-        Ok(())
     }
+}
+
+/// Opens `target` in `window_id`.
+fn jump(window_id: WindowId, target: &Target, ctx: &mut dyn ExecutionContext) -> PluginResult {
+    // Opening a path that is not there makes an empty buffer and takes the one it replaces
+    // with it, unsaved edits included.
+    if !target.path.is_file() {
+        let path = target.path.display();
+        ctx.dispatch().dispatch_event::<UserNotification>(Notification::error(format!(
+            "{path} is not a file on disk"
+        )));
+        return Ok(());
+    }
+    let request = ActionRequest::typed_plugin::<OpenFile, _>(OpenFileArgs {
+        path: target.path.clone(),
+        position: Some(FilePosition { line: target.line, column: Some(target.column) }),
+    })?;
+    if let Some(invocation) = request.resolve(ctx.action_registry())? {
+        ctx.dispatch().dispatch_action_to(window_id, invocation);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -319,6 +346,48 @@ mod tests {
 
         assert_eq!(target.path, PathBuf::from("/w/c.rs"));
         assert_eq!((target.line, target.column), (4, 8), "the selection range, not the whole item");
+    }
+
+    fn target(path: &str, line: usize, column: usize) -> Target {
+        Target { path: PathBuf::from(path), line, column }
+    }
+
+    fn server(name: &str) -> ServerKey {
+        ServerKey { name: name.into(), root: PathBuf::from("/w") }
+    }
+
+    #[test]
+    fn the_same_line_from_two_servers_is_one_place_to_jump_to() {
+        let answers = [
+            (server("pyright"), vec![target("/w/a.py", 3, 5)]),
+            (server("ruff"), vec![target("/w/a.py", 3, 1)]),
+        ];
+
+        assert_eq!(merged(&answers), [target("/w/a.py", 3, 5)], "the first server's column");
+    }
+
+    #[test]
+    fn one_server_s_two_places_on_one_line_are_both_offered() {
+        let answers = [
+            (server("pyright"), vec![target("/w/a.py", 3, 5), target("/w/a.py", 3, 20)]),
+            (server("ruff"), vec![target("/w/a.py", 3, 1)]),
+        ];
+
+        assert_eq!(
+            merged(&answers),
+            [target("/w/a.py", 3, 5), target("/w/a.py", 3, 20)],
+            "a picker of both, and nothing from the second server"
+        );
+    }
+
+    #[test]
+    fn two_different_places_from_two_servers_are_both_offered() {
+        let answers = [
+            (server("pyright"), vec![target("/w/a.py", 3, 5)]),
+            (server("ruff"), vec![target("/w/b.py", 3, 5)]),
+        ];
+
+        assert_eq!(merged(&answers), [target("/w/a.py", 3, 5), target("/w/b.py", 3, 5)]);
     }
 
     #[test]
