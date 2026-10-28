@@ -1,6 +1,8 @@
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 use ahash::AHashMap;
 use parking_lot::RwLock;
@@ -22,6 +24,8 @@ pub struct BufferStore {
     leases: RwLock<LeaseRegistry>,
     closed: RwLock<Vec<BufferId>>,
     retargeted: RwLock<Vec<Retarget>>,
+    /// Advanced whenever a buffer opens, closes or moves to another path.
+    generation: AtomicU64,
 }
 
 impl BufferStore {
@@ -31,6 +35,7 @@ impl BufferStore {
             leases: RwLock::new(LeaseRegistry::new()),
             closed: RwLock::new(Vec::new()),
             retargeted: RwLock::new(Vec::new()),
+            generation: AtomicU64::new(0),
         }
     }
 
@@ -40,6 +45,7 @@ impl BufferStore {
         let mut leases = self.leases.write();
         self.buffers.write().insert(id, Arc::new(RwLock::new(buffer)));
         leases.register(id, lifetime);
+        self.advance();
         BufferHandle { id, owner: Arc::clone(self) }
     }
 
@@ -80,6 +86,9 @@ impl BufferStore {
                 Some(queued) => queued.to.clone_from(&retarget.to),
                 None => retargeted.push(retarget.clone()),
             }
+        }
+        if !moved.is_empty() {
+            self.advance();
         }
         moved
     }
@@ -129,7 +138,9 @@ impl BufferStore {
             let mut leases = self.leases.write();
             leases.unregister(id)?;
             self.closed.write().push(id);
-            self.buffers.write().remove(&id)
+            let removed = self.buffers.write().remove(&id);
+            self.advance();
+            removed
         };
         Ok(())
     }
@@ -137,6 +148,15 @@ impl BufferStore {
     /// Takes the buffers closed since the last call.
     pub fn take_closed(&self) -> Vec<BufferId> {
         std::mem::take(&mut *self.closed.write())
+    }
+
+    /// A count that changes whenever a buffer opens, closes or moves to another path.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    fn advance(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Takes the open buffers pointed at a new path since the last call, one move each.
@@ -148,9 +168,13 @@ impl BufferStore {
     }
 }
 
-/// `path` with its symlinks resolved, or as it stands when it names nothing on disk.
+/// `path` with its symlinks resolved. A file not on disk yet resolves through its directory, or
+/// stands as it is when that is missing too.
 pub fn canonical(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    path.canonicalize()
+        .ok()
+        .or_else(|| Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?)))
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 impl Default for BufferStore {
@@ -248,7 +272,9 @@ impl Drop for BufferHandle {
                 return;
             }
             self.owner.closed.write().push(self.id);
-            self.owner.buffers.write().remove(&self.id)
+            let removed = self.owner.buffers.write().remove(&self.id);
+            self.owner.advance();
+            removed
         };
     }
 }
@@ -366,6 +392,44 @@ mod tests {
         assert_eq!(path_of(&store, one.id()), Path::new("/work/bar.rs"));
         assert_eq!(path_of(&store, two.id()), Path::new("/work/bar.rs"));
         assert_eq!(path_of(&store, elsewhere.id()), Path::new("/work/other.rs"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_not_on_disk_yet_resolves_through_its_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).expect("real");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).expect("link");
+
+        assert_eq!(canonical(&link.join("new.rs")), canonical(&real).join("new.rs"));
+        assert_eq!(canonical(Path::new("/no/such/dir/x.rs")), Path::new("/no/such/dir/x.rs"));
+    }
+
+    #[test]
+    fn the_generation_moves_when_a_buffer_opens_closes_or_moves() {
+        let store = store();
+        let mut seen = store.generation();
+        let mut moved = || {
+            let now = store.generation();
+            std::mem::replace(&mut seen, now) != now
+        };
+
+        let kept = store.insert(file("/work/foo.rs"));
+        assert!(moved(), "opened");
+        store.retarget(&[(kept.id(), PathBuf::from("/work/bar.rs"))]);
+        assert!(moved(), "moved");
+        let held = Buffer::builder().while_held().from_rope("held", Rope::new()).build();
+        let held = store.insert(held.expect("buffer"));
+        assert!(moved(), "opened while held");
+        drop(held);
+        assert!(moved(), "closed with its last handle");
+        let id = kept.id();
+        drop(kept);
+        assert!(!moved(), "a kept buffer stays open without a handle");
+        store.remove(id).expect("removed");
+        assert!(moved(), "removed");
     }
 
     #[test]

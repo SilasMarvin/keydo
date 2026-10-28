@@ -26,4 +26,9 @@ ratatui = { workspace = true, features = ["unstable-widget-ref"] }
 crossterm.workspace = true
 anyhow.workspace = true
 
+notify = "8.2.1"
+notify-debouncer-mini = "0.7.0"
 reqwest = "0.12.24"
+
+[dev-dependencies]
+tempfile = "3"

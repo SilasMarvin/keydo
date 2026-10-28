@@ -6,7 +6,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use std::time::SystemTime;
 
 use ahash::AHashSet;
 use encoding_rs as encoding;
@@ -21,7 +20,12 @@ use snafu::location;
 use url::Url;
 
 use super::BufferId;
+use super::disk::FileReadError;
+use super::disk::FileStamp;
+use super::disk::OnDisk;
+use super::disk::Reload;
 use super::events::BufferEdit;
+use crate::diff;
 use crate::extensions::Extensible;
 use crate::extensions::Extensions;
 use crate::history::History;
@@ -50,13 +54,8 @@ pub enum BufferBuilderError {
         path: PathBuf,
     },
 
-    #[snafu(display("Error reading file: {path:?} - {source:?}"))]
-    ReadingFile {
-        #[snafu(implicit)]
-        location: snafu::Location,
-        source: std::io::Error,
-        path: PathBuf,
-    },
+    #[snafu(transparent)]
+    ReadingFile { source: FileReadError },
 
     #[snafu(display("Error converting URL: {url:?} to a local file path"))]
     ConvertingURLToFilePath {
@@ -64,32 +63,19 @@ pub enum BufferBuilderError {
         location: snafu::Location,
         url: Url,
     },
-
-    #[snafu(display("Refusing to open binary file: {path:?}"))]
-    BinaryFile {
-        #[snafu(implicit)]
-        location: snafu::Location,
-        path: PathBuf,
-    },
 }
 
 #[derive(Debug, Snafu)]
 pub enum BufferRefreshError {
-    #[snafu(display("Error reading file: {path:?} - {source:?}"))]
-    #[snafu(context(suffix(Refresh)))]
-    ReadingFile {
-        #[snafu(implicit)]
-        location: snafu::Location,
-        source: std::io::Error,
-        path: PathBuf,
-    },
+    #[snafu(transparent)]
+    ReadingFile { source: FileReadError },
 
-    #[snafu(display("Refusing to refresh from binary file: {path:?}"))]
+    #[snafu(display("Could not apply what changed on disk: {source}"))]
     #[snafu(context(suffix(Refresh)))]
-    BinaryFile {
+    Applying {
         #[snafu(implicit)]
         location: snafu::Location,
-        path: PathBuf,
+        source: EditRejected,
     },
 }
 
@@ -121,8 +107,9 @@ pub struct Buffer {
     pub rope: Rope,
     pub line_ending: LineEnding,
     pub exists: bool,
-    // TODO: Move last_saved_time to be under BufferSource::File ?
-    pub last_saved_time: Option<SystemTime>,
+    // TODO: Move saved_stamp to be under BufferSource::File ?
+    /// The file as it stood when the buffer last loaded or saved it.
+    pub saved_stamp: Option<FileStamp>,
     pub encoding: &'static encoding::Encoding,
     pub has_bom: bool,
     pub language: Option<LanguageState>,
@@ -300,45 +287,18 @@ impl<'a> BufferBuilder<'a, FileSource> {
 
         let mut file_load = self.source.load;
         let max_bytes = self.source.max_bytes;
-        let (exists, rope, encoding, has_bom) = match fs::File::open(&path) {
-            Ok(mut file) => {
-                let (rope, info) = match &mut file_load {
-                    FileLoad::Complete | FileLoad::Streaming { .. } => {
-                        let (rope, info, binary) = from_reader(&mut file, None)
-                            .with_context(|_| ReadingFileSnafu { path: path.clone() })?;
-                        if binary {
-                            return BinaryFileSnafu { path: path.clone() }.fail();
-                        }
-                        (rope, info)
-                    }
-                    FileLoad::Partial { line_range, truncated } => {
-                        let (rope, info, did_truncate, binary) =
-                            from_reader_line_range(&mut file, None, line_range, max_bytes)
-                                .with_context(|_| ReadingFileSnafu { path: path.clone() })?;
-                        if binary {
-                            return BinaryFileSnafu { path: path.clone() }.fail();
-                        }
-                        *truncated = did_truncate;
-                        (rope, info)
-                    }
-                };
-                (true, rope, info.encoding, info.has_bom)
-            }
-            Err(e) => {
-                if matches!(e.kind(), io::ErrorKind::NotFound) {
-                    (false, Rope::new(), encoding::UTF_8, false)
-                } else {
-                    return Err(e).with_context(|_| ReadingFileSnafu { path: path.clone() });
-                }
-            }
-        };
+        let on_disk = match &mut file_load {
+            FileLoad::Complete | FileLoad::Streaming { .. } => OnDisk::read(&path),
+            FileLoad::Partial { line_range, truncated } => OnDisk::read_with(&path, |file| {
+                let (rope, info, did_truncate, binary) =
+                    from_reader_line_range(file, None, line_range, max_bytes)?;
+                *truncated = did_truncate;
+                Ok((rope, info, binary))
+            }),
+        }?;
+        let OnDisk { exists, rope, encoding, has_bom, stamp: saved_stamp } = on_disk;
 
         let line_ending = auto_detect_line_ending(&rope).unwrap_or(NATIVE_LINE_ENDING);
-        let last_saved_time = if exists {
-            fs::metadata(&path).ok().and_then(|meta| meta.modified().ok())
-        } else {
-            None
-        };
 
         let language = self.loader.and_then(|loader| resolve_language(loader, &rope, Some(&path)));
 
@@ -350,7 +310,7 @@ impl<'a> BufferBuilder<'a, FileSource> {
             rope,
             line_ending,
             exists,
-            last_saved_time,
+            saved_stamp,
             encoding,
             has_bom,
             language,
@@ -386,7 +346,7 @@ impl<'a> BufferBuilder<'a, MemorySource> {
             rope,
             line_ending,
             exists: false,
-            last_saved_time: None,
+            saved_stamp: None,
             encoding: encoding::UTF_8,
             has_bom: false,
             language,
@@ -455,7 +415,7 @@ impl Buffer {
             rope,
             line_ending,
             exists,
-            last_saved_time: None,
+            saved_stamp: None,
             encoding: encoding::UTF_8,
             has_bom: false,
             language,
@@ -629,57 +589,49 @@ impl Buffer {
         self.tags.contains(tag)
     }
 
-    /// Reload the buffer's contents from disk, replacing the in-memory rope
-    /// with the file's current contents. Memory buffers are a silent no-op.
-    /// A partial or streaming load is promoted to a complete load on success.
+    /// Reloads the buffer from disk as one undoable edit. Memory buffers are a silent no-op.
     pub fn refresh_from_disk(&mut self, loader: &Loader) -> Result<(), BufferRefreshError> {
-        let path = match &self.source {
-            BufferSource::File { path, .. } => path.clone(),
-            BufferSource::Memory { .. } => return Ok(()),
-        };
+        let BufferSource::File { path, .. } = &self.source else { return Ok(()) };
+        let on_disk = OnDisk::read(path)?;
+        let reload = Reload::diffed(&self.rope, self.history.mutation_epoch(), on_disk);
+        self.reload(reload, loader).context(ApplyingRefresh)?;
+        Ok(())
+    }
 
-        let (exists, rope, encoding, has_bom) = match fs::File::open(&path) {
-            Ok(mut file) => {
-                let (rope, info, binary) = from_reader(&mut file, None)
-                    .with_context(|_| ReadingFileRefresh { path: path.clone() })?;
-                if binary {
-                    return BinaryFileRefresh { path: path.clone() }.fail();
-                }
-                (true, rope, info.encoding, info.has_bom)
-            }
-            Err(e) => {
-                if matches!(e.kind(), io::ErrorKind::NotFound) {
-                    (false, Rope::new(), encoding::UTF_8, false)
-                } else {
-                    return Err(e).with_context(|_| ReadingFileRefresh { path: path.clone() });
-                }
-            }
+    /// Makes the text what was read from disk, as one undoable edit that counts as saved, and
+    /// returns whether the text changed. A partial or streaming load becomes a complete one.
+    pub fn reload(&mut self, reload: Reload, loader: &Loader) -> Result<bool, EditRejected> {
+        let Reload { on_disk, changes, base_epoch } = reload;
+        let OnDisk { exists, rope, encoding, has_bom, stamp } = on_disk;
+        let epoch = self.history.mutation_epoch();
+        // Edited since it was diffed, so diffed again.
+        let changes = if base_epoch == epoch { changes } else { diff::changes(&self.rope, &rope) };
+        let changed = match self.apply(&changes, epoch, loader) {
+            Ok(_) => true,
+            Err(EditRejected::Empty) => false,
+            // Left unsaved against the file, so the next look at it tries again.
+            Err(err) => return Err(err),
         };
-
-        let line_ending = auto_detect_line_ending(&rope).unwrap_or(NATIVE_LINE_ENDING);
-        let last_saved_time = if exists {
-            fs::metadata(&path).ok().and_then(|meta| meta.modified().ok())
-        } else {
-            None
-        };
-        // An empty rope would render with the previous language (e.g. Rust),
-        // which is misleading.
-        let language = if exists { resolve_language(loader, &rope, Some(&path)) } else { None };
-
-        self.source = BufferSource::File { path, load: FileLoad::Complete };
-        self.rope = rope;
-        self.history.bump_epoch();
         let reloaded = self.history.seal_current();
         self.history.mark_saved(reloaded);
-        self.marks.clear_all();
-        self.line_ending = line_ending;
+
+        if let BufferSource::File { load, .. } = &mut self.source {
+            *load = FileLoad::Complete;
+        }
+        self.line_ending = auto_detect_line_ending(&self.rope).unwrap_or(NATIVE_LINE_ENDING);
         self.exists = exists;
-        self.last_saved_time = last_saved_time;
+        self.saved_stamp = stamp;
         self.encoding = encoding;
         self.has_bom = has_bom;
-        self.language = language;
-
-        Ok(())
+        // An empty rope would render with the previous language (e.g. Rust), which is misleading.
+        if !exists {
+            self.language = None;
+        } else if self.language.is_none()
+            && let BufferSource::File { path, .. } = &self.source
+        {
+            self.language = resolve_language(loader, &self.rope, Some(path));
+        }
+        Ok(changed)
     }
 }
 
@@ -708,9 +660,9 @@ fn language_state(loader: &Loader, rope: &Rope, language: Language) -> Option<La
     Some(LanguageState { language, config: Arc::clone(loader.language(language).config()), syntax })
 }
 
-struct EncodingInfo {
-    encoding: &'static encoding::Encoding,
-    has_bom: bool,
+pub(crate) struct EncodingInfo {
+    pub(crate) encoding: &'static encoding::Encoding,
+    pub(crate) has_bom: bool,
 }
 
 /// Reads the first chunk from a Reader into the given buffer
@@ -745,7 +697,7 @@ fn read_and_detect_encoding<R: Read + ?Sized>(
 /// Decodes a stream of bytes into UTF-8, returning a `Rope` and the
 /// encoding it was decoded as with BOM information. The optional `encoding`
 /// parameter can be used to override encoding auto-detection.
-fn from_reader<R: Read + ?Sized>(
+pub(crate) fn from_reader<R: Read + ?Sized>(
     reader: &mut R,
     encoding_override: Option<&'static encoding::Encoding>,
 ) -> Result<(Rope, EncodingInfo, bool), io::Error> {
@@ -947,6 +899,7 @@ mod tests {
     use super::BufferSource;
     use super::EditRejected;
     use super::FileLoad;
+    use super::FileReadError;
     use crate::mark::MarkNamespace;
     use crate::syntax::Loader;
     use crate::transaction::ChangeSet;
@@ -1122,7 +1075,9 @@ mod tests {
             Buffer::builder().from_file(path).with_line_range(0..10).with_max_bytes(64).build();
 
         match err {
-            Err(BufferBuilderError::BinaryFile { .. }) => {}
+            Err(BufferBuilderError::ReadingFile {
+                source: FileReadError::Binary { .. }, ..
+            }) => {}
             _ => panic!("expected binary file error"),
         }
     }
@@ -1140,7 +1095,7 @@ mod tests {
         let before = buffer.history.mutation_epoch();
         buffer.refresh_from_disk(&Loader::default()).expect("refresh");
         assert_eq!(buffer.rope.to_string(), "first\nsecond\n");
-        assert!(buffer.last_saved_time.is_some());
+        assert!(buffer.saved_stamp.is_some());
         assert!(
             buffer.history.mutation_epoch() > before,
             "anything measured against the old text is stale"
@@ -1203,6 +1158,39 @@ mod tests {
     }
 
     #[test]
+    fn a_reload_is_one_undoable_edit() {
+        let mut file = NamedTempFile::new().expect("temp file");
+        write!(file, "one\ntwo\nthree\n").expect("write temp file");
+        let mut buffer = Buffer::builder().from_file(file.path().into()).build().expect("build");
+        let _ = buffer.take_pending_edits();
+        std::fs::write(file.path(), "one\n2\nthree\n").expect("change it on disk");
+
+        buffer.refresh_from_disk(&Loader::default()).expect("refresh");
+
+        assert_eq!(buffer.rope.to_string(), "one\n2\nthree\n");
+        assert!(!buffer.is_modified());
+        assert_eq!(buffer.take_pending_edits().len(), 1, "announced like any other edit");
+        buffer.undo(1, &Loader::default()).expect("the reload undoes");
+        assert_eq!(buffer.rope.to_string(), "one\ntwo\nthree\n");
+        assert!(buffer.is_modified(), "back to text that is no longer on disk");
+    }
+
+    #[test]
+    fn a_mark_outside_what_a_reload_changes_stays_put() {
+        let mut file = NamedTempFile::new().expect("temp file");
+        write!(file, "one\ntwo\nthree\n").expect("write temp file");
+        let mut buffer = Buffer::builder().from_file(file.path().into()).build().expect("build");
+        let three = keydo_stdx::range::Range { start: 8, end: 13 };
+        let mark = buffer.marks.get_mut::<TestMarks>().insert(three, ());
+        std::fs::write(file.path(), "zero\none\ntwo\nthree\n").expect("change it on disk");
+
+        buffer.refresh_from_disk(&Loader::default()).expect("refresh");
+
+        let range = buffer.marks.resolve(mark).expect("kept").range;
+        assert_eq!(buffer.rope.slice(range.start..range.end).to_string(), "three", "moved with it");
+    }
+
+    #[test]
     fn refresh_resets_to_empty_when_file_deleted() {
         let file = NamedTempFile::new().expect("temp file");
         let path = file.path().to_path_buf();
@@ -1240,8 +1228,10 @@ mod tests {
 
         file.write_all(b"\0world").expect("overwrite with binary");
         match buffer.refresh_from_disk(&Loader::default()) {
-            Err(BufferRefreshError::BinaryFile { .. }) => {}
-            other => panic!("expected BinaryFile error, got {other:?}"),
+            Err(BufferRefreshError::ReadingFile {
+                source: FileReadError::Binary { .. }, ..
+            }) => {}
+            other => panic!("expected binary file error, got {other:?}"),
         }
     }
 }

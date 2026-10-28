@@ -13,6 +13,7 @@ use tokio::sync::oneshot;
 use crate::server::runner::ServerMsg;
 
 pub mod runner;
+pub mod watch;
 pub mod workspace_cache;
 
 #[derive(Clone)]

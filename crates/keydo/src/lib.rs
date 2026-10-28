@@ -41,7 +41,6 @@ use tracing_subscriber::filter::Directive;
 
 use crate::builder::KeydoBuilder;
 use crate::server::KeydoServerHandle;
-use crate::server::runner::RunnerDispatchSink;
 use crate::server::runner::ServerRunner;
 
 #[derive(Debug, Snafu)]
@@ -61,6 +60,13 @@ pub enum Error {
         #[snafu(source(from(anyhow::Error, anyhow::Error::into_boxed_dyn_error)))]
         source: Box<dyn std::error::Error>,
         plugin_name: String,
+    },
+
+    #[snafu(display("Could not start the server's runner"))]
+    StartingRunner {
+        #[snafu(implicit)]
+        location: snafu::Location,
+        source: std::io::Error,
     },
 
     #[snafu(display("Plugin type already added (TypeId {type_id:?})"))]
@@ -216,7 +222,6 @@ impl Keydo {
         let args = Args::parse();
 
         let (runner_tx, runner_rx) = tokio::sync::mpsc::unbounded_channel();
-        let dispatch_sink = std::sync::Arc::new(RunnerDispatchSink::new(runner_tx.clone()));
         let runtime = Arc::new(
             GlobalRuntime::new(self.config.as_ref())
                 .context(ThemeLoadSnafu { name: self.config.theme.name.clone() })?,
@@ -233,7 +238,8 @@ impl Keydo {
             globals: GlobalExtensions::new(),
             server_snapshot: ServerSnapshot::new(args.server, self.logging),
         };
-        let runner = ServerRunner::new(env, self.plugins, dispatch_sink, self.splash_factory);
+        let runner = ServerRunner::new(env, self.plugins, runner_tx.clone(), self.splash_factory)
+            .context(StartingRunnerSnafu)?;
         tokio::spawn(runner.run(runner_rx));
 
         let connection_guard_state = Arc::new(ConnectionGuardState {

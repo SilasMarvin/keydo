@@ -1,0 +1,180 @@
+//! A buffer's file as it is on disk, and what changed there since the buffer last read it.
+
+use std::fs;
+use std::io;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use encoding_rs as encoding;
+use parking_lot::RwLock;
+use ropey::Rope;
+use snafu::ResultExt;
+use snafu::Snafu;
+use snafu::ensure;
+
+use super::core::Buffer;
+use super::core::BufferSource;
+use super::core::EncodingInfo;
+use super::core::from_reader;
+use crate::diff;
+use crate::transaction::ChangeSet;
+
+#[derive(Debug, Snafu)]
+pub enum FileReadError {
+    #[snafu(display("Error reading file: {path:?} - {source:?}"))]
+    Reading {
+        #[snafu(implicit)]
+        location: snafu::Location,
+        source: io::Error,
+        path: PathBuf,
+    },
+
+    #[snafu(display("Refusing to read binary file: {path:?}"))]
+    Binary {
+        #[snafu(implicit)]
+        location: snafu::Location,
+        path: PathBuf,
+    },
+}
+
+/// When a file was last written and how long it was, to tell whether it has changed since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStamp {
+    pub modified: SystemTime,
+    pub len: u64,
+}
+
+impl FileStamp {
+    pub fn of(metadata: &fs::Metadata) -> Option<Self> {
+        Some(Self { modified: metadata.modified().ok()?, len: metadata.len() })
+    }
+}
+
+/// A file's text as it is on disk.
+#[derive(Debug)]
+pub struct OnDisk {
+    pub exists: bool,
+    pub rope: Rope,
+    pub encoding: &'static encoding::Encoding,
+    pub has_bom: bool,
+    pub stamp: Option<FileStamp>,
+}
+
+impl OnDisk {
+    /// Reads the whole file at `path`. A missing file reads as empty.
+    pub fn read(path: &Path) -> Result<Self, FileReadError> {
+        Self::read_with(path, |file| from_reader(file, None))
+    }
+
+    /// Reads the file at `path` through `read`. A missing file reads as empty.
+    pub(crate) fn read_with(
+        path: &Path,
+        read: impl FnOnce(&mut fs::File) -> io::Result<(Rope, EncodingInfo, bool)>,
+    ) -> Result<Self, FileReadError> {
+        let mut file = match fs::File::open(path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                return Ok(Self {
+                    exists: false,
+                    rope: Rope::new(),
+                    encoding: encoding::UTF_8,
+                    has_bom: false,
+                    stamp: None,
+                });
+            }
+            Err(err) => return Err(err).context(ReadingSnafu { path }),
+        };
+        // Stamped before reading, so a write that lands during the read is seen as a change.
+        let stamp = file.metadata().ok().as_ref().and_then(FileStamp::of);
+        let (rope, info, binary) = read(&mut file).context(ReadingSnafu { path })?;
+        ensure!(!binary, BinarySnafu { path });
+        Ok(Self { exists: true, rope, encoding: info.encoding, has_bom: info.has_bom, stamp })
+    }
+}
+
+/// A file read and diffed against a buffer's text at `base_epoch`, for [`Buffer::reload`].
+#[derive(Debug)]
+pub struct Reload {
+    pub on_disk: OnDisk,
+    pub changes: ChangeSet,
+    pub base_epoch: u64,
+}
+
+impl Reload {
+    pub fn diffed(rope: &Rope, base_epoch: u64, on_disk: OnDisk) -> Self {
+        Self { changes: diff::changes(rope, &on_disk.rope), base_epoch, on_disk }
+    }
+}
+
+/// What a buffer's file did on disk since the buffer last loaded or saved it.
+#[derive(Debug)]
+pub enum DiskChange {
+    /// It changed and the buffer has no unsaved changes, so it can be reloaded.
+    Changed(Reload),
+    /// It changed under unsaved changes.
+    Conflicted { stamp: FileStamp },
+    /// It was deleted.
+    Missing,
+}
+
+/// What a look at a buffer's file went on: the buffer's file as the buffer last knew it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Basis {
+    pub path: PathBuf,
+    pub saved: Option<FileStamp>,
+    pub existed: bool,
+}
+
+impl Basis {
+    pub fn of(buffer: &Buffer) -> Option<Self> {
+        let BufferSource::File { path, .. } = &buffer.source else { return None };
+        Some(Self { path: path.clone(), saved: buffer.saved_stamp, existed: buffer.exists })
+    }
+}
+
+/// What a look at a buffer's file found, and what it went on; stale once that changes.
+#[derive(Debug)]
+pub struct DiskCheck {
+    pub basis: Basis,
+    pub change: DiskChange,
+}
+
+/// What changed in a buffer's file since it was loaded or saved, read without its lock.
+///
+/// Blocks while the buffer saves, so must not be called from async code.
+pub fn check_disk(buffer: &Arc<RwLock<Buffer>>) -> Result<Option<DiskCheck>, FileReadError> {
+    let saving = buffer.read().saving();
+    let _saving = saving.blocking_lock();
+    let Some(basis) = Basis::of(&buffer.read()) else { return Ok(None) };
+    let gone = |basis: Basis| {
+        let change = basis.existed.then_some(DiskChange::Missing);
+        Ok(change.map(|change| DiskCheck { basis, change }))
+    };
+    let stamp = match fs::metadata(&basis.path) {
+        Ok(metadata) => FileStamp::of(&metadata),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return gone(basis),
+        Err(err) => return Err(err).context(ReadingSnafu { path: basis.path }),
+    };
+    // A file back where one was deleted is read again, whatever its stamp.
+    let changed = |stamp: &FileStamp| !basis.existed || basis.saved != Some(*stamp);
+    let Some(stamp) = stamp.filter(changed) else { return Ok(None) };
+    if buffer.read().is_modified() {
+        return Ok(Some(DiskCheck { basis, change: DiskChange::Conflicted { stamp } }));
+    }
+    let on_disk = OnDisk::read(&basis.path)?;
+    if !on_disk.exists {
+        // Deleted between the look and the read.
+        return gone(basis);
+    }
+    let (rope, epoch) = {
+        let guard = buffer.read();
+        (guard.rope.clone(), guard.history.mutation_epoch())
+    };
+    let change = DiskChange::Changed(Reload::diffed(&rope, epoch, on_disk));
+    Ok(Some(DiskCheck { basis, change }))
+}
+
+#[cfg(test)]
+mod tests;
