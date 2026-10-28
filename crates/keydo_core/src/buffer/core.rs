@@ -25,13 +25,14 @@ use super::events::BufferEdit;
 use crate::extensions::Extensible;
 use crate::extensions::Extensions;
 use crate::history::History;
-use crate::history::RevisionId;
+use crate::history::RevisionSelections;
 use crate::line_ending::LineEnding;
 use crate::line_ending::NATIVE_LINE_ENDING;
 use crate::line_ending::auto_detect_line_ending;
 use crate::mark::SalvageEntry;
 use crate::mark::store::MarkStore;
 use crate::mode::ModeId;
+use crate::selection::Selection;
 use crate::syntax::Language;
 use crate::syntax::Loader;
 use crate::syntax::Syntax;
@@ -108,10 +109,10 @@ pub enum EditRejected {
     DoesNotFit,
 }
 
-/// A committed edit: the revision it made or joined, and the epoch it produced.
-pub(crate) struct Committed {
-    pub(crate) revision: RevisionId,
-    pub(crate) epoch: u64,
+/// An undo or redo: the changes it applied, and the selection recorded for where it lands.
+pub(crate) struct HistoryStep {
+    pub(crate) changes: ChangeSet,
+    pub(crate) selection: Option<(WindowId, Selection)>,
 }
 
 pub struct Buffer {
@@ -426,44 +427,50 @@ impl Buffer {
         loader: &Loader,
     ) -> Result<u64, EditRejected> {
         let txn = Transaction::from(changes.clone());
-        self.commit(&txn, base_epoch, None, None, false, loader).map(|committed| committed.epoch)
+        self.commit(&txn, base_epoch, None, None, false, loader)
     }
 
-    /// Applies `txn`'s changes, measured at `base_epoch`, commits them to history and records
-    /// the edit. Ignores `txn.selection()`, which is the editor's; `coalesce` only joins the
-    /// previous undo step for an edit a window made.
+    /// Applies `txn`'s changes, measured at `base_epoch`, commits them to history with the
+    /// selections of the window that made them, and records the edit. Returns the epoch the edit
+    /// produced. Ignores `txn.selection()`; `coalesce` only joins the previous undo step when the
+    /// same window made it.
     pub(crate) fn commit(
         &mut self,
         txn: &Transaction,
         base_epoch: u64,
-        window: Option<WindowId>,
+        selections: Option<RevisionSelections>,
         typed_in: Option<ModeId>,
         coalesce: bool,
         loader: &Loader,
-    ) -> Result<Committed, EditRejected> {
+    ) -> Result<u64, EditRejected> {
+        self.check(txn, base_epoch)?;
+        let pre_edit_rope = self.rope.clone();
+        let salvage = self.change_text(txn, loader).ok_or(EditRejected::DoesNotFit)?;
+        let window = selections.as_ref().map(|selections| selections.window);
+        let revision = self.history.commit_revision(
+            txn,
+            &pre_edit_rope,
+            selections,
+            coalesce,
+            COALESCE_WINDOW,
+        );
+        self.history.set_undo_salvage(revision, salvage);
+        self.record_edit(txn.changes().clone(), window, typed_in);
+        Ok(self.history.mutation_epoch())
+    }
+
+    /// Whether `txn`, measured at `base_epoch`, would be accepted by [`Self::commit`].
+    pub(crate) fn check(&self, txn: &Transaction, base_epoch: u64) -> Result<(), EditRejected> {
         ensure!(!txn.changes().is_empty(), EmptySnafu);
         let epoch = self.history.mutation_epoch();
         ensure!(epoch == base_epoch, StaleSnafu { base_epoch, epoch });
-
-        let pre_edit_rope = self.rope.clone();
-        let salvage = self.change_text(txn, loader).ok_or(EditRejected::DoesNotFit)?;
-        let coalesce = coalesce && window.is_some();
-        let revision = self
-            .history
-            .commit_revision(txn, &pre_edit_rope, coalesce, COALESCE_WINDOW)
-            .new_revision;
-        self.history.set_undo_salvage(revision, salvage);
-        self.record_edit(txn.changes().clone(), window, typed_in);
-        Ok(Committed { revision, epoch: self.history.mutation_epoch() })
+        ensure!(txn.changes().len() == self.rope.len_chars(), DoesNotFitSnafu);
+        Ok(())
     }
 
-    /// Undoes the current revision for the editor in `window`. Returns the revision undone and
-    /// the changes applied, or `None` at the root or when the inversion does not fit the rope.
-    pub(crate) fn undo(
-        &mut self,
-        window: WindowId,
-        loader: &Loader,
-    ) -> Option<(RevisionId, ChangeSet)> {
+    /// Undoes the current revision for the editor in `window`, or returns `None` at the root or
+    /// when the inversion does not fit the rope.
+    pub(crate) fn undo(&mut self, window: WindowId, loader: &Loader) -> Option<HistoryStep> {
         let undone = self.history.current_revision();
         let inversion = self.history.peek_undo()?.clone();
         let salvage = self.change_text(&inversion, loader)?;
@@ -474,16 +481,13 @@ impl Buffer {
         self.marks.restore(&restore);
         let changes = inversion.changes().clone();
         self.record_edit(changes.clone(), Some(window), None);
-        Some((undone, changes))
+        let selection = self.history.selections(undone).map(|own| (own.window, own.before.clone()));
+        Some(HistoryStep { changes, selection })
     }
 
-    /// Redoes the most recently undone revision for the editor in `window`. Returns the revision
-    /// moved into and the changes applied, or `None` at the head or when they do not fit the rope.
-    pub(crate) fn redo(
-        &mut self,
-        window: WindowId,
-        loader: &Loader,
-    ) -> Option<(RevisionId, ChangeSet)> {
+    /// Redoes the most recently undone revision for the editor in `window`, or returns `None` at
+    /// the head or when it does not fit the rope.
+    pub(crate) fn redo(&mut self, window: WindowId, loader: &Loader) -> Option<HistoryStep> {
         let redone = self.history.peek_redo_revision()?;
         let txn = self.history.peek_redo().cloned().expect("a redo revision has a transaction");
         let salvage = self.change_text(&txn, loader)?;
@@ -493,7 +497,8 @@ impl Buffer {
         self.marks.restore(&restore);
         let changes = txn.changes().clone();
         self.record_edit(changes.clone(), Some(window), None);
-        Some((redone, changes))
+        let selection = self.history.selections(redone).map(|own| (own.window, own.after.clone()));
+        Some(HistoryStep { changes, selection })
     }
 
     /// Applies `txn` to the rope, marks and syntax tree. Returns the marks it destroyed, or
