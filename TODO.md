@@ -61,7 +61,7 @@
 
 24. An edit made during the end-of-message settle loop is not announced until the next message arrives. `flush_buffer_events` runs after each message is handled, but the settles that follow (`written_to` in `ServerRunner::run`) can edit a buffer too, and those edits wait in `unannounced` until something else wakes the runner. Plugins hear nothing in the meantime: a language server gets no `didChange` while the editor sits idle. Other windows showing the buffer are already moved through the edit before they are drawn, so only the `EditedBuffer` event is late. The fix is to flush again once the settle loop ends, and to repeat while that flush queues more work
 
-25. A buffer now stays open until `BufferStore::remove` removes it, so switching away keeps its unsaved edits. What is left is for a plugin: a buffer list and a close action built on `remove`, a modified flag so the list can mark unsaved buffers, and refusing to close one with unsaved changes
+25. A buffer stays open until `BufferStore::remove` removes it, and `Buffer::is_modified` says whether its text differs from what was last loaded or saved. `keydo_buffer_list` lists the open buffers, marks the modified ones, and opens, saves and closes them, refusing to close one with unsaved changes unless forced. What is left: nothing stops the server from exiting with unsaved changes, and the status line does not mark a modified buffer
 
 26. Closed: each revision in a buffer's history keeps the selection of the window that made it, from before and after the edit, and undo and redo hand it back. The editor restores it when it is in that window and maps its own selection through the change otherwise, so a jump that builds a new editor no longer loses where undo puts the cursor
 

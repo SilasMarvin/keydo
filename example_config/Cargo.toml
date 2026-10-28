@@ -11,6 +11,7 @@ keydo_core = { path = "../crates/keydo_core" }
 keydo_core_actions = { path = "../plugins/keydo_core_actions" }
 keydo_command_palette = { path = "../plugins/keydo_command_palette" }
 keydo_file_search = { path = "../plugins/keydo_file_search" }
+keydo_buffer_list = { path = "../plugins/keydo_buffer_list" }
 keydo_git = { path = "../plugins/keydo_git" }
 keydo_live_grep = { path = "../plugins/keydo_live_grep" }
 keydo_lsp = { path = "../plugins/keydo_lsp" }

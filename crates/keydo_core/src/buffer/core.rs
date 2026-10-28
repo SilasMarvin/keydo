@@ -134,6 +134,8 @@ pub struct Buffer {
     /// Edits applied since the last drain, awaiting broadcast as `EditedBuffer` events.
     pending_edits: Vec<super::events::BufferEdit>,
     lifetime: BufferLifetime,
+    /// Held across a save, so saves of this buffer reach the disk in the order they take its text.
+    saving: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// How long a [`BufferStore`](super::store::BufferStore) keeps a buffer.
@@ -356,6 +358,7 @@ impl<'a> BufferBuilder<'a, FileSource> {
             marks: MarkStore::new(),
             pending_edits: Vec::new(),
             lifetime: self.lifetime,
+            saving: Arc::default(),
         })
     }
 }
@@ -390,6 +393,7 @@ impl<'a> BufferBuilder<'a, MemorySource> {
             marks: MarkStore::new(),
             pending_edits: Vec::new(),
             lifetime: self.lifetime,
+            saving: Arc::default(),
         })
     }
 }
@@ -397,6 +401,15 @@ impl<'a> BufferBuilder<'a, MemorySource> {
 impl Buffer {
     pub fn builder<'a>() -> BufferBuilder<'a, UnsetSource> {
         BufferBuilder::new()
+    }
+
+    /// Whether the text differs from what was last loaded or saved.
+    pub fn is_modified(&self) -> bool {
+        self.history.is_modified()
+    }
+
+    pub(crate) fn saving(&self) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(&self.saving)
     }
 
     pub fn lifetime(&self) -> BufferLifetime {
@@ -443,6 +456,7 @@ impl Buffer {
             marks: MarkStore::new(),
             pending_edits: Vec::new(),
             lifetime: BufferLifetime::default(),
+            saving: Arc::default(),
         }
     }
 
@@ -636,6 +650,8 @@ impl Buffer {
         self.source = BufferSource::File { path, load: FileLoad::Complete };
         self.rope = rope;
         self.history.bump_epoch();
+        let reloaded = self.history.seal_current();
+        self.history.mark_saved(reloaded);
         self.marks.clear_all();
         self.line_ending = line_ending;
         self.exists = exists;
@@ -1131,6 +1147,23 @@ mod tests {
             BufferSource::File { load: FileLoad::Complete, .. } => {}
             _ => panic!("refresh should promote partial load to complete"),
         }
+    }
+
+    #[test]
+    fn a_reload_matches_the_file_so_the_buffer_is_unmodified() {
+        let mut file = NamedTempFile::new().expect("temp file");
+        writeln!(file, "on disk").expect("write temp file");
+        let mut buffer = Buffer::builder().from_file(file.path().into()).build().expect("build");
+        let base = buffer.history.mutation_epoch();
+        buffer.apply(&change(&buffer.rope, 0, 0, Some("a")), base, &Loader::default()).unwrap();
+        assert!(buffer.is_modified());
+
+        buffer.refresh_from_disk(&Loader::default()).expect("refresh");
+        assert!(!buffer.is_modified());
+
+        let base = buffer.history.mutation_epoch();
+        buffer.apply(&change(&buffer.rope, 0, 0, Some("b")), base, &Loader::default()).unwrap();
+        assert!(buffer.is_modified());
     }
 
     #[test]

@@ -9,6 +9,7 @@ use keydo_core::action::ParsedActionParams;
 use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
+use keydo_core::buffer::BufferId;
 use keydo_core::context::open_buffer_from_url_at;
 use keydo_core::plugin::deps::anyhow;
 use keydo_core::plugin::deps::anyhow::Context as _;
@@ -94,4 +95,37 @@ fn parse_open_url(params: &OpenFileArgs) -> anyhow::Result<Url> {
     let absolute = std::path::absolute(&params.path)
         .context("Failed to create absolute path for open file")?;
     Url::from_file_path(absolute).map_err(|_| anyhow::anyhow!("Invalid file path for URL"))
+}
+
+pub struct ShowBuffer;
+
+#[derive(Debug, Clone, Parser, Serialize, Deserialize)]
+pub struct ShowBufferArgs {
+    pub buffer_id: BufferId,
+}
+
+impl KeydoAction for ShowBuffer {
+    const ID: &'static str = "keydo_core_actions.show_buffer";
+    const TITLE: &'static str = "Show Buffer";
+    const DESCRIPTION: &'static str = "Show an open buffer in the current window.";
+    const CATEGORY: &'static str = "Core";
+    const SEARCHABLE: bool = false;
+    type Params = ParsedActionParams<ShowBufferArgs>;
+    type Target = PluginTarget<CoreActionsPlugin>;
+}
+
+register_action!(ShowBuffer, show_buffer);
+
+fn show_buffer(
+    params: &ParsedActionParams<ShowBufferArgs>,
+    ctx: &mut dyn keydo_core::context::ExecutionContext,
+) -> PluginActionResult {
+    let buffer_id = params.params.buffer_id;
+    let handle = ctx
+        .buffers()
+        .lease(buffer_id)
+        .with_context(|| format!("Buffer {buffer_id} is not open"))?;
+    let mut window = ctx.current_window().context("No window to show the buffer in")?;
+    window.set_active_buffer(handle);
+    Ok(PluginActionOutcome::Done)
 }
