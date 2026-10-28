@@ -52,6 +52,7 @@ use keydo_status_line::StatusLinePlugin;
 use keydo_status_line::cursor_readout;
 use keydo_status_line::file_name_text;
 use keydo_status_line::mode_text;
+use keydo_status_line::modified_flag;
 use keydo_status_line::pending_keys_text;
 
 #[tokio::main]
@@ -335,8 +336,9 @@ fn fancy_status_line() -> StatusLinePlugin {
     let file_block = Segment::new(|ctx| {
         let section = ctx.runtime().theme().get("ui.statusline");
         let name = file_name_text(ctx).unwrap_or_else(|| "[no name]".to_string());
+        let mark = if modified_flag(ctx) { " [+]" } else { "" };
         Some(Line::from(vec![
-            Span::styled(format!(" {name} "), section),
+            Span::styled(format!(" {name}{mark} "), section),
             separator(SEP_RIGHT, section, Style::default()),
         ]))
     });
