@@ -7,9 +7,11 @@ use ropey::Rope;
 
 use crate::mark::RevisionSalvage;
 use crate::mark::SalvageEntry;
+use crate::selection::Selection;
 use crate::transaction::Assoc;
 use crate::transaction::ChangeSet;
 use crate::transaction::Transaction;
+use crate::window::WindowId;
 
 /// Stable identifier for a revision.
 ///
@@ -20,7 +22,7 @@ use crate::transaction::Transaction;
 /// Crate-internal: plugins and the [`EditorView`] they receive no longer name
 /// this type; they use [`EditorView::prepare`] to stamp a transaction with the
 /// current epoch and hand the resulting `PreparedEdit` to the editor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RevisionId(usize);
 
 impl RevisionId {
@@ -45,9 +47,9 @@ impl RevisionId {
 /// position in this Vec, so all reads are O(1) and there is no separate
 /// id→index map.
 ///
+/// A revision made by a window keeps that window's selection from before and after it.
+///
 /// Limitations:
-///  * View-local state such as selections is intentionally not stored here; callers that need
-///    cursor restoration must track it outside the shared buffer history.
 ///  * Because delete transactions currently don't store the text that they delete, we also store an
 ///    inversion of the transaction.
 ///
@@ -70,14 +72,15 @@ struct Revision {
     /// Marks whose position this revision destroys in each direction. Two-sided because
     /// undo is itself an edit: the inversion deletes what the transaction inserted.
     mark_salvage: RevisionSalvage,
+    selections: Option<RevisionSelections>,
 }
 
-/// Outcome of a successful [`History::commit_revision`] call.
-///
-/// `new_revision` is the id of the revision that was just committed.
-#[derive(Debug, Clone)]
-pub(crate) struct CommitOutcome {
-    pub(crate) new_revision: RevisionId,
+/// The selection of the window that made a revision, from just before and just after it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RevisionSelections {
+    pub(crate) window: WindowId,
+    pub(crate) before: Selection,
+    pub(crate) after: Selection,
 }
 
 impl Default for History {
@@ -90,6 +93,7 @@ impl Default for History {
                 inversion: Transaction::from(ChangeSet::new("".into())),
                 timestamp: Instant::now(),
                 mark_salvage: RevisionSalvage::default(),
+                selections: None,
             }],
             current: 0,
             mutation_epoch: 0,
@@ -102,12 +106,14 @@ impl History {
         &mut self,
         transaction: &Transaction,
         original_doc: &Rope,
+        selections: Option<RevisionSelections>,
         history_coalescing: bool,
         coalesce_window: std::time::Duration,
-    ) -> CommitOutcome {
+    ) -> RevisionId {
         self.commit_revision_at_timestamp(
             transaction,
             original_doc,
+            selections,
             history_coalescing,
             Instant::now(),
             coalesce_window,
@@ -118,11 +124,14 @@ impl History {
         &mut self,
         transaction: &Transaction,
         original_doc: &Rope,
+        selections: Option<RevisionSelections>,
         history_coalescing: bool,
         timestamp: Instant,
         coalesce_window: std::time::Duration,
-    ) -> CommitOutcome {
-        if history_coalescing && self.try_coalesce(transaction, timestamp, coalesce_window) {
+    ) -> RevisionId {
+        if history_coalescing
+            && self.try_coalesce(transaction, selections.as_ref(), timestamp, coalesce_window)
+        {
             let old_transaction = self.revisions[self.current].transaction.clone();
             let old_inversion = self.revisions[self.current].inversion.clone();
             let new_inversion = transaction.invert(original_doc).compose(old_inversion);
@@ -130,6 +139,10 @@ impl History {
             current.transaction = old_transaction.compose(transaction.clone());
             current.inversion = new_inversion;
             current.timestamp = timestamp;
+            if let (Some(first), Some(latest)) = (&current.selections, selections) {
+                let before = first.before.clone();
+                current.selections = Some(RevisionSelections { before, ..latest });
+            }
             // Coalescing needs both sides insert-only, so the forward edit destroys nothing;
             // and `try_coalesce` refuses a revision with a child, so it has never been undone
             // and its redo side has never been filled either.
@@ -138,7 +151,7 @@ impl History {
                 "a coalesced revision cannot carry mark salvage"
             );
             self.mutation_epoch = self.mutation_epoch.saturating_add(1);
-            return CommitOutcome { new_revision: RevisionId(self.current) };
+            return RevisionId(self.current);
         }
 
         let new_index = self.revisions.len();
@@ -151,21 +164,29 @@ impl History {
             inversion: transaction.invert(original_doc),
             timestamp,
             mark_salvage: RevisionSalvage::default(),
+            selections,
         });
         self.current = new_index;
-        let new_revision = RevisionId(self.current);
         self.mutation_epoch = self.mutation_epoch.saturating_add(1);
-        CommitOutcome { new_revision }
+        new_id
     }
 
     fn try_coalesce(
         &self,
         transaction: &Transaction,
+        selections: Option<&RevisionSelections>,
         timestamp: Instant,
         coalesce_window: std::time::Duration,
     ) -> bool {
         let last = &self.revisions[self.current];
         if self.at_root() {
+            return false;
+        }
+        let same_window = matches!(
+            (&last.selections, selections),
+            (Some(last), Some(next)) if last.window == next.window
+        );
+        if !same_window {
             return false;
         }
         if last.last_child.is_some() {
@@ -205,6 +226,11 @@ impl History {
     #[inline]
     pub(crate) fn redo_salvage(&self, revision: RevisionId) -> &[SalvageEntry] {
         &self.revisions[revision.0].mark_salvage.redo
+    }
+
+    #[inline]
+    pub(crate) fn selections(&self, revision: RevisionId) -> Option<&RevisionSelections> {
+        self.revisions[revision.0].selections.as_ref()
     }
 
     #[inline]
@@ -473,7 +499,8 @@ impl std::str::FromStr for UndoKind {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::selection::Selection;
+
+    const TYPIST: WindowId = 1;
 
     #[derive(Debug, Clone)]
     struct State {
@@ -489,13 +516,13 @@ mod test {
 
         let transaction1 =
             Transaction::change(&state.doc, vec![(5, 5, Some(" world!".into()))].into_iter());
-        history.commit_revision(&transaction1, &state.doc, false, std::time::Duration::ZERO);
+        history.commit_revision(&transaction1, &state.doc, None, false, std::time::Duration::ZERO);
         transaction1.apply(&mut state.doc);
         assert_eq!("hello world!", state.doc);
 
         let transaction2 =
             Transaction::change(&state.doc, vec![(6, 11, Some("世界".into()))].into_iter());
-        history.commit_revision(&transaction2, &state.doc, false, std::time::Duration::ZERO);
+        history.commit_revision(&transaction2, &state.doc, None, false, std::time::Duration::ZERO);
         transaction2.apply(&mut state.doc);
         assert_eq!("hello 世界!", state.doc);
 
@@ -559,6 +586,7 @@ mod test {
             history.commit_revision_at_timestamp(
                 &txn,
                 &state.doc,
+                None,
                 false,
                 instant,
                 std::time::Duration::ZERO,
@@ -688,7 +716,7 @@ mod test {
         let mut state = State { doc, selection: Selection::point(0) };
 
         let txn = Transaction::change(&state.doc, vec![(0, 0, Some("ab".into()))].into_iter());
-        history.commit_revision(&txn, &state.doc, false, std::time::Duration::ZERO);
+        history.commit_revision(&txn, &state.doc, None, false, std::time::Duration::ZERO);
         txn.apply(&mut state.doc);
         assert_eq!("ab", state.doc);
 
@@ -712,7 +740,7 @@ mod test {
         instant: Instant,
         window: std::time::Duration,
         history_coalescing: bool,
-    ) -> CommitOutcome {
+    ) -> RevisionId {
         let txn = Transaction::change(&state.doc, vec![change].into_iter());
         let post = Selection::point(
             state.selection.primary().cursor(state.doc.slice(..))
@@ -721,16 +749,76 @@ mod test {
                     _ => 0,
                 },
         );
-        let outcome = history.commit_revision_at_timestamp(
+        let selections = RevisionSelections {
+            window: TYPIST,
+            before: state.selection.clone(),
+            after: post.clone(),
+        };
+        let revision = history.commit_revision_at_timestamp(
             &txn,
             &state.doc,
+            Some(selections),
             history_coalescing,
             instant,
             window,
         );
         txn.apply(&mut state.doc);
         state.selection = post;
-        outcome
+        revision
+    }
+
+    #[test]
+    fn coalesce_breaks_between_windows() {
+        let mut history = History::default();
+        let window = std::time::Duration::from_secs(1);
+        let t0 = Instant::now();
+        let doc = Rope::from("");
+        let txn = Transaction::change(&doc, [(0, 0, Some("a".into()))].into_iter());
+        let by = |window: WindowId| RevisionSelections {
+            window,
+            before: Selection::point(0),
+            after: Selection::point(1),
+        };
+        history.commit_revision_at_timestamp(&txn, &doc, Some(by(TYPIST)), true, t0, window);
+        let doc = Rope::from("a");
+        let txn = Transaction::change(&doc, [(1, 1, Some("b".into()))].into_iter());
+
+        history.commit_revision_at_timestamp(&txn, &doc, Some(by(TYPIST + 1)), true, t0, window);
+
+        assert_eq!(history.current_revision().index(), 2, "a revision each");
+    }
+
+    #[test]
+    fn a_coalesced_revision_undoes_to_where_its_first_edit_started() {
+        let mut history = History::default();
+        let window = std::time::Duration::from_secs(1);
+        let t0 = Instant::now();
+        let mut doc = Rope::from("");
+        let mut type_at = |history: &mut History, at: usize, text: &str, instant: Instant| {
+            let txn = Transaction::change(&doc, [(at, at, Some(text.into()))].into_iter());
+            let selections = RevisionSelections {
+                window: TYPIST,
+                before: Selection::point(at),
+                after: Selection::point(at + 1),
+            };
+            history.commit_revision_at_timestamp(
+                &txn,
+                &doc,
+                Some(selections),
+                true,
+                instant,
+                window,
+            );
+            txn.apply(&mut doc);
+        };
+
+        type_at(&mut history, 0, "h", t0);
+        type_at(&mut history, 1, "i", t0 + std::time::Duration::from_millis(100));
+
+        assert_eq!(history.current_revision().index(), 1, "one revision");
+        let selections = history.selections(history.current_revision()).expect("recorded");
+        assert_eq!(selections.before, Selection::point(0), "before the first edit");
+        assert_eq!(selections.after, Selection::point(2), "after the last");
     }
 
     #[test]
@@ -791,7 +879,7 @@ mod test {
         let t = Instant::now();
 
         let del = Transaction::change(&state.doc, vec![(0, 1, None)].into_iter());
-        history.commit_revision_at_timestamp(&del, &state.doc, false, t, window);
+        history.commit_revision_at_timestamp(&del, &state.doc, None, false, t, window);
         del.apply(&mut state.doc);
         state.selection = Selection::point(1);
         assert_eq!(history.current_revision().index(), 1);

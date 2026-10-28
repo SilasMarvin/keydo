@@ -1,11 +1,10 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use parking_lot::RwLock;
 use ratatui::layout::Rect;
 
 use crate::context::ExecutionContext;
-use crate::history::RevisionId;
+use crate::history::RevisionSelections;
 use crate::mode::ModeId;
 use crate::runtime::GlobalRuntime;
 use crate::selection::Selection;
@@ -55,16 +54,9 @@ impl EditorMovement for NoopEditorMovement {
 pub struct Editor {
     pub document: Document,
     pub movement: Box<dyn EditorMovement>,
-    selection_history: HashMap<RevisionId, RevisionSelections>,
     coalesce_state: Option<CoalesceState>,
     /// The window this editor is in, named on every edit it applies.
     window: WindowId,
-}
-
-#[derive(Clone)]
-struct RevisionSelections {
-    undo: Selection,
-    redo: Selection,
 }
 
 /// Cursor state at the end of the most recent edit whose intent was coalescable.
@@ -87,7 +79,6 @@ impl Editor {
         Self {
             document: DocumentBuilder::new(buffer, layouts).build(),
             movement,
-            selection_history: HashMap::new(),
             coalesce_state: None,
             window,
         }
@@ -104,7 +95,7 @@ impl Editor {
             .selection(selection)
             .center_on_selection()
             .build();
-        Self { document, movement, selection_history: HashMap::new(), coalesce_state: None, window }
+        Self { document, movement, coalesce_state: None, window }
     }
 
     pub fn set_selection(&mut self, selection: Selection) {
@@ -151,10 +142,20 @@ impl Editor {
             state.epoch == buffer.history.mutation_epoch()
                 && state.last_coalesced_selection == *selection
         });
-        let Ok(committed) = buffer.commit(
+        if buffer.check(txn, edit.base_epoch).is_err() {
+            return false;
+        }
+        let after =
+            txn.selection().cloned().unwrap_or_else(|| selection.clone().map(txn.changes()));
+        let selections = RevisionSelections {
+            window: self.window,
+            before: selection.clone(),
+            after: after.clone(),
+        };
+        let Ok(epoch) = buffer.commit(
             txn,
             edit.base_epoch,
-            Some(self.window),
+            Some(selections),
             edit.typed_in,
             coalesce_intent && same_as_last,
             runtime.syntax_loader(),
@@ -162,40 +163,22 @@ impl Editor {
             return false;
         };
 
-        let undo_selection = selection.clone();
-        *selection =
-            txn.selection().cloned().unwrap_or_else(|| undo_selection.clone().map(txn.changes()));
-        let redo_selection = selection.clone();
-        match self.selection_history.entry(committed.revision) {
-            std::collections::hash_map::Entry::Occupied(mut entry) => {
-                entry.get_mut().redo = redo_selection.clone();
-            }
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(RevisionSelections {
-                    undo: undo_selection,
-                    redo: redo_selection.clone(),
-                });
-            }
-        }
-
-        self.coalesce_state = coalesce_intent.then_some(CoalesceState {
-            epoch: committed.epoch,
-            last_coalesced_selection: redo_selection,
-        });
+        *selection = after;
+        self.coalesce_state = coalesce_intent
+            .then(|| CoalesceState { epoch, last_coalesced_selection: selection.clone() });
         true
     }
 
     /// Undo the most recent edit. Returns `false` at the history root.
     pub fn undo(&mut self, runtime: &GlobalRuntime) -> bool {
         let (mut buffer, selection) = self.document.buffer_and_selection_mut();
-        let Some((undone, changes)) = buffer.undo(self.window, runtime.syntax_loader()) else {
+        let Some(step) = buffer.undo(self.window, runtime.syntax_loader()) else {
             return false;
         };
-        *selection = self
-            .selection_history
-            .get(&undone)
-            .map(|selections| selections.undo.clone())
-            .unwrap_or_else(|| selection.clone().map(&changes));
+        *selection = match step.selection {
+            Some((window, own)) if window == self.window => own,
+            _ => selection.clone().map(&step.changes),
+        };
         self.coalesce_state = None;
         true
     }
@@ -203,14 +186,13 @@ impl Editor {
     /// Redo the most recently undone edit. Returns `false` at the history head.
     pub fn redo(&mut self, runtime: &GlobalRuntime) -> bool {
         let (mut buffer, selection) = self.document.buffer_and_selection_mut();
-        let Some((redone, changes)) = buffer.redo(self.window, runtime.syntax_loader()) else {
+        let Some(step) = buffer.redo(self.window, runtime.syntax_loader()) else {
             return false;
         };
-        *selection = self
-            .selection_history
-            .get(&redone)
-            .map(|selections| selections.redo.clone())
-            .unwrap_or_else(|| selection.clone().map(&changes));
+        *selection = match step.selection {
+            Some((window, own)) if window == self.window => own,
+            _ => selection.clone().map(&step.changes),
+        };
         self.coalesce_state = None;
         true
     }
@@ -356,6 +338,7 @@ mod tests {
 
     /// The window every test editor is in.
     const WINDOW: WindowId = 7;
+    const OTHER_WINDOW: WindowId = 8;
 
     struct BlockCursorMovement;
 
@@ -400,6 +383,7 @@ mod tests {
         )
     }
 
+    /// Two editors on one buffer, each in a window of its own.
     fn editor_pair_with(text: &str) -> (Editor, Editor) {
         let buffer = Arc::new(RwLock::new(Buffer::from_rope_with_source(
             BufferSource::Memory { name: "undo-redo-shared-test".into() },
@@ -412,7 +396,8 @@ mod tests {
             Arc::default(),
             WINDOW,
         );
-        let right = Editor::new(buffer, NoopEditorMovementFactory.create(), Arc::default(), WINDOW);
+        let right =
+            Editor::new(buffer, NoopEditorMovementFactory.create(), Arc::default(), OTHER_WINDOW);
         (left, right)
     }
 
@@ -422,6 +407,10 @@ mod tests {
 
     fn rope(editor: &Editor) -> Rope {
         editor.document.buffer.read().rope.clone()
+    }
+
+    fn cursor(editor: &Editor) -> usize {
+        editor.document.selection().primary().cursor(rope(editor).slice(..))
     }
 
     /// What the buffer will tell plugins about the edits applied so far.
@@ -1020,6 +1009,79 @@ mod tests {
             5,
             "where the cursor was before this editor's own edit"
         );
+    }
+
+    /// A window replacing its editor, as a jump does, keeps the cursor history of the old one.
+    #[test]
+    fn a_new_editor_in_the_same_window_restores_the_cursor_on_undo_and_redo() {
+        let mut editor = editor_with("hello");
+        editor.set_selection(Selection::point(5));
+        let txn = insert_txn(&rope(&editor), &Selection::point(5), " world");
+        assert!(apply(&mut editor, txn));
+        let mut replacement = Editor::new(
+            Arc::clone(&editor.document.buffer),
+            NoopEditorMovementFactory.create(),
+            Arc::default(),
+            WINDOW,
+        );
+        drop(editor);
+
+        replacement.set_selection(Selection::point(0));
+        assert!(replacement.undo(test_runtime()));
+        assert_eq!(cursor(&replacement), 5, "where the edit was made");
+        replacement.set_selection(Selection::point(0));
+        assert!(replacement.redo(test_runtime()));
+        assert_eq!(cursor(&replacement), 11, "where the edit left it");
+    }
+
+    #[test]
+    fn a_new_editor_maps_past_a_buffer_edit_then_restores_its_windows_own() {
+        let mut editor = editor_with("hello");
+        editor.set_selection(Selection::point(5));
+        let txn = insert_txn(&rope(&editor), &Selection::point(5), " world");
+        assert!(apply(&mut editor, txn));
+        let mut replacement = Editor::new(
+            Arc::clone(&editor.document.buffer),
+            NoopEditorMovementFactory.create(),
+            Arc::default(),
+            WINDOW,
+        );
+        drop(editor);
+        replacement.set_selection(Selection::point(2));
+        buffer_insert(&mut replacement, 0, "X");
+
+        assert!(replacement.undo(test_runtime()));
+        assert_eq!(cursor(&replacement), 2, "the buffer's edit is mapped through");
+        assert!(replacement.undo(test_runtime()));
+        assert_eq!(cursor(&replacement), 5, "the window's own edit is restored");
+    }
+
+    #[test]
+    fn an_edit_that_does_not_fit_is_rejected_whatever_the_cursor() {
+        let mut editor = editor_with("hello world");
+        editor.set_selection(Selection::point(10));
+        let elsewhere = Transaction::change(&Rope::from("ab"), [(0, 1, None)].into_iter());
+
+        assert!(!apply(&mut editor, elsewhere));
+        assert_eq!(rope(&editor).to_string(), "hello world");
+    }
+
+    #[test]
+    fn a_stale_edit_is_rejected_after_the_cursor_moves_past_its_text() {
+        let mut editor = editor_with("ab");
+        let planned = {
+            let buffer = editor.document.buffer.read();
+            PreparedEdit::new(
+                insert_txn(&buffer.rope, &Selection::point(0), "X"),
+                buffer.history.mutation_epoch(),
+            )
+        };
+        editor.set_selection(Selection::point(2));
+        let typed = insert_txn(&rope(&editor), &Selection::point(2), "cdef");
+        assert!(apply(&mut editor, typed));
+
+        assert!(!editor.apply_prepared_edit(&planned, test_runtime()));
+        assert_eq!(rope(&editor).to_string(), "abcdef");
     }
 
     #[test]
