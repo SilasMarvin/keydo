@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use ropey::Rope;
 use url::Url;
 
 use crate::action::ActionRegistry;
@@ -295,19 +294,6 @@ fn already_open<C: ExecutionContext + ?Sized>(ctx: &mut C, url: &Url) -> Option<
     let path = url.to_file_path().ok()?;
     let held = *ctx.buffers().holding_file(&path).first()?;
     ctx.buffers().lease(held)
-}
-
-pub fn open_buffer_from_text<C: ExecutionContext + ?Sized>(
-    ctx: &mut C,
-    url: Url,
-    text: &str,
-) -> Result<BufferHandle, BufferBuilderError> {
-    let rope = Rope::from_str(text);
-    let buffer = Buffer::builder()
-        .with_loader(ctx.runtime().syntax_loader())
-        .from_rope(url.to_string(), rope)
-        .build()?;
-    insert_buffer(ctx, buffer, true)
 }
 
 pub fn insert_buffer<C: ExecutionContext + ?Sized>(

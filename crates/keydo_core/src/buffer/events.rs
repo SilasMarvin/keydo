@@ -10,7 +10,7 @@ impl KeydoEvent for OpenedBuffer {
     type Payload = BufferId;
 }
 
-/// A buffer's last handle has dropped; the store no longer has it.
+/// A buffer left the store: removed, or a while-held buffer's last handle dropped.
 pub struct ClosedBuffer;
 
 impl KeydoEvent for ClosedBuffer {

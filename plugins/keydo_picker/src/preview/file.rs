@@ -20,6 +20,7 @@ use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::selection::Selection;
+use keydo_core::syntax::Loader;
 use keydo_core::tui::widget::CurrentWidgetContext;
 use keydo_core::tui::widget::Renderable;
 use keydo_core::tui::widget::ViewContext;
@@ -95,7 +96,7 @@ fn preview_worker_loop(
         }
 
         let result =
-            load_preview(request.target, request.generation, &generation, runtime.as_ref());
+            load_preview(request.target, request.generation, &generation, runtime.syntax_loader());
         let Some(result) = result else {
             continue;
         };
@@ -119,7 +120,7 @@ fn load_preview(
     target: FileTarget,
     generation: u64,
     generation_token: &AtomicU64,
-    runtime: &GlobalRuntime,
+    loader: &Loader,
 ) -> Option<PreviewResult> {
     if generation_token.load(Ordering::Relaxed) != generation {
         return None;
@@ -136,8 +137,9 @@ fn load_preview(
     let local_center_line = target.center_line.map(|src_line| src_line - line_range.start);
 
     let buffer = match BufferCore::builder()
-        .with_loader(runtime.syntax_loader())
+        .with_loader(loader)
         .with_tag(tags::PREVIEW)
+        .while_held()
         .from_file(target.path.clone())
         .with_line_range(line_range)
         .with_max_bytes(PREVIEW_MAX_BYTES)
@@ -335,5 +337,25 @@ impl<T: PickerItem> Renderable for FilePreviewWidget<T> {
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use keydo_core::buffer::core::BufferLifetime;
+
+    use super::*;
+
+    #[test]
+    fn a_preview_buffer_is_built_while_held() {
+        let path = std::env::temp_dir().join(format!("keydo-preview-{}.rs", std::process::id()));
+        std::fs::write(&path, "fn main() {}\n").expect("write");
+        let target = FileTarget::new(path.clone(), None);
+
+        let result = load_preview(target, 0, &AtomicU64::new(0), &Loader::default());
+        std::fs::remove_file(&path).ok();
+
+        let buffer = result.and_then(|result| result.buffer).expect("a preview");
+        assert_eq!(buffer.lifetime(), BufferLifetime::WhileHeld);
     }
 }

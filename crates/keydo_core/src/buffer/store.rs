@@ -3,15 +3,19 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ahash::AHashMap;
-use ahash::AHashSet;
 use parking_lot::RwLock;
+use snafu::OptionExt;
+use snafu::Snafu;
 
 use super::Buffer;
 use super::BufferId;
 use super::BufferMap;
+use super::core::BufferLifetime;
 use super::core::BufferSource;
 use super::core::FileLoad;
 
+/// The open buffers. A buffer stays until [`BufferStore::remove`] removes it, or, built
+/// [`while_held`](super::core::BufferBuilder::while_held), until its last [`BufferHandle`] drops.
 pub struct BufferStore {
     buffers: RwLock<BufferMap>,
     leases: RwLock<LeaseRegistry>,
@@ -29,9 +33,11 @@ impl BufferStore {
 
     pub fn insert(self: &Arc<Self>, buffer: Buffer) -> BufferHandle {
         let id = buffer.id;
+        let lifetime = buffer.lifetime();
+        let mut leases = self.leases.write();
         self.buffers.write().insert(id, Arc::new(RwLock::new(buffer)));
-        let lease_id = self.leases.write().acquire(id);
-        BufferHandle { id, lease_id, owner: Arc::clone(self) }
+        leases.register(id, lifetime);
+        BufferHandle { id, owner: Arc::clone(self) }
     }
 
     pub fn get(&self, id: BufferId) -> Option<Arc<RwLock<Buffer>>> {
@@ -43,11 +49,7 @@ impl BufferStore {
     }
 
     pub fn lease(self: &Arc<Self>, id: BufferId) -> Option<BufferHandle> {
-        if !self.contains(id) {
-            return None;
-        }
-        let lease_id = self.leases.write().acquire(id);
-        Some(BufferHandle { id, lease_id, owner: Arc::clone(self) })
+        self.leases.write().acquire(id).then(|| BufferHandle { id, owner: Arc::clone(self) })
     }
 
     pub fn values(&self) -> Vec<Arc<RwLock<Buffer>>> {
@@ -96,12 +98,16 @@ impl BufferStore {
         self.buffers.read().contains_key(&id)
     }
 
-    pub fn remove(&self, id: BufferId) {
-        let existed = self.buffers.write().remove(&id).is_some();
-        self.leases.write().remove_all(id);
-        if existed {
+    /// Removes the buffer, failing while any handle to it is held: a window showing it holds one.
+    pub fn remove(&self, id: BufferId) -> Result<(), RemoveBufferError> {
+        let _removed = {
+            // Held across the removal, so no handle can be taken in between.
+            let mut leases = self.leases.write();
+            leases.unregister(id)?;
             self.closed.write().push(id);
-        }
+            self.buffers.write().remove(&id)
+        };
+        Ok(())
     }
 
     /// Takes the buffers closed since the last call.
@@ -121,51 +127,77 @@ impl Default for BufferStore {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct LeaseId(u64);
+/// Why [`BufferStore::remove`] failed.
+#[derive(Debug, Snafu, PartialEq, Eq)]
+pub enum RemoveBufferError {
+    #[snafu(display("buffer {buffer_id} is not open"))]
+    NotOpen { buffer_id: BufferId },
+    #[snafu(display("buffer {buffer_id} is still held by {handles} handles"))]
+    InUse { buffer_id: BufferId, handles: usize },
+}
 
+/// Every open buffer's lifetime and how many handles are held on it.
 struct LeaseRegistry {
-    leases: AHashMap<BufferId, AHashSet<LeaseId>>,
+    buffers: AHashMap<BufferId, Leases>,
+}
+
+struct Leases {
+    lifetime: BufferLifetime,
+    handles: usize,
 }
 
 impl LeaseRegistry {
     fn new() -> Self {
-        Self { leases: AHashMap::new() }
+        Self { buffers: AHashMap::new() }
     }
 
-    fn acquire(&mut self, buffer_id: BufferId) -> LeaseId {
-        let lease_id = LeaseId(rand::random());
-        self.leases.entry(buffer_id).or_default().insert(lease_id);
-        lease_id
+    /// Records a new buffer and the first handle on it.
+    fn register(&mut self, buffer_id: BufferId, lifetime: BufferLifetime) {
+        self.buffers.insert(buffer_id, Leases { lifetime, handles: 1 });
     }
 
-    fn release(&mut self, buffer_id: BufferId, lease_id: LeaseId) -> bool {
-        let Some(set) = self.leases.get_mut(&buffer_id) else {
+    /// Counts a new handle on `buffer_id`. Returns `false` when it is not open.
+    fn acquire(&mut self, buffer_id: BufferId) -> bool {
+        let Some(leases) = self.buffers.get_mut(&buffer_id) else {
             return false;
         };
-        set.remove(&lease_id);
-        if set.is_empty() {
-            self.leases.remove(&buffer_id);
-            return true;
-        }
-        false
+        leases.handles += 1;
+        true
     }
 
-    fn remove_all(&mut self, buffer_id: BufferId) {
-        self.leases.remove(&buffer_id);
+    /// Releases a handle. Returns whether the buffer goes with it.
+    fn release(&mut self, buffer_id: BufferId) -> bool {
+        let Some(leases) = self.buffers.get_mut(&buffer_id) else {
+            return false;
+        };
+        leases.handles -= 1;
+        let unheld = leases.handles == 0 && leases.lifetime == BufferLifetime::WhileHeld;
+        if unheld {
+            self.buffers.remove(&buffer_id);
+        }
+        unheld
+    }
+
+    fn unregister(&mut self, buffer_id: BufferId) -> Result<(), RemoveBufferError> {
+        let handles = self.buffers.get(&buffer_id).context(NotOpenSnafu { buffer_id })?.handles;
+        if handles > 0 {
+            return InUseSnafu { buffer_id, handles }.fail();
+        }
+        self.buffers.remove(&buffer_id);
+        Ok(())
     }
 }
 
 pub struct BufferHandle {
     id: BufferId,
-    lease_id: LeaseId,
     owner: Arc<BufferStore>,
 }
 
 impl Clone for BufferHandle {
     fn clone(&self) -> Self {
-        let lease_id = self.owner.leases.write().acquire(self.id);
-        Self { id: self.id, lease_id, owner: Arc::clone(&self.owner) }
+        let open = self.owner.leases.write().acquire(self.id);
+        assert!(open, "a held buffer cannot be removed");
+        Self { id: self.id, owner: Arc::clone(&self.owner) }
     }
 }
 
@@ -177,13 +209,15 @@ impl BufferHandle {
 
 impl Drop for BufferHandle {
     fn drop(&mut self) {
-        let should_remove = {
+        // Freed once the locks are released, so dropping a large buffer does not stall the store.
+        let _removed = {
             let mut leases = self.owner.leases.write();
-            leases.release(self.id, self.lease_id)
-        };
-        if should_remove && self.owner.buffers.write().remove(&self.id).is_some() {
+            if !leases.release(self.id) {
+                return;
+            }
             self.owner.closed.write().push(self.id);
-        }
+            self.owner.buffers.write().remove(&self.id)
+        };
     }
 }
 
@@ -278,9 +312,9 @@ mod tests {
     #[test]
     fn a_closed_buffer_no_longer_holds_its_file() {
         let store = store();
-        let held = store.insert(file("/work/foo.rs"));
+        let id = store.insert(file("/work/foo.rs")).id();
 
-        drop(held);
+        store.remove(id).expect("removed");
 
         assert!(store.holding_file(Path::new("/work/foo.rs")).is_empty());
     }
@@ -316,15 +350,29 @@ mod tests {
         let store = store();
         let scratch = store.insert(buffer());
         let gone = store.insert(file("/work/foo.rs")).id();
-        store.remove(gone);
+        store.remove(gone).expect("removed");
 
         assert!(store.retarget(&[scratch.id(), gone], Path::new("/work/bar.rs")).is_empty());
     }
 
     #[test]
-    fn a_buffer_closes_when_its_last_handle_drops() {
+    fn a_buffer_stays_open_when_its_last_handle_drops() {
         let store = store();
         let handle = store.insert(buffer());
+        let id = handle.id();
+
+        drop(handle.clone());
+        drop(handle);
+
+        assert!(store.contains(id), "kept until removed");
+        assert!(store.take_closed().is_empty());
+    }
+
+    #[test]
+    fn a_buffer_built_while_held_closes_with_its_last_handle() {
+        let store = store();
+        let held = Buffer::builder().while_held().from_rope("preview", Rope::new()).build();
+        let handle = store.insert(held.expect("buffer"));
         let id = handle.id();
         let second = handle.clone();
 
@@ -332,6 +380,7 @@ mod tests {
         assert!(store.take_closed().is_empty(), "one of two holders let go");
 
         drop(second);
+        assert!(!store.contains(id));
         assert_eq!(store.take_closed(), [id]);
     }
 
@@ -339,22 +388,40 @@ mod tests {
     fn draining_twice_reports_a_close_once() {
         let store = store();
         let id = store.insert(buffer()).id();
+        store.remove(id).expect("removed");
 
         assert_eq!(store.take_closed(), [id]);
         assert!(store.take_closed().is_empty());
     }
 
     #[test]
-    fn removing_a_buffer_closes_it_exactly_once() {
+    fn a_held_buffer_cannot_be_removed() {
         let store = store();
         let handle = store.insert(buffer());
         let id = handle.id();
 
-        store.remove(id);
-        store.remove(id);
+        assert_eq!(store.remove(id), Err(RemoveBufferError::InUse { buffer_id: id, handles: 1 }));
+        assert!(store.contains(id));
+        assert!(store.take_closed().is_empty());
+    }
+
+    #[test]
+    fn removing_a_buffer_closes_it_exactly_once() {
+        let store = store();
+        let id = store.insert(buffer()).id();
+
+        assert_eq!(store.remove(id), Ok(()));
+        assert_eq!(store.remove(id), Err(RemoveBufferError::NotOpen { buffer_id: id }));
 
         assert_eq!(store.take_closed(), [id]);
-        drop(handle);
-        assert!(store.take_closed().is_empty());
+    }
+
+    #[test]
+    fn a_removed_buffer_cannot_be_leased() {
+        let store = store();
+        let id = store.insert(buffer()).id();
+        store.remove(id).expect("removed");
+
+        assert!(store.lease(id).is_none());
     }
 }

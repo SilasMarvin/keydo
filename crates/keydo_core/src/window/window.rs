@@ -2491,6 +2491,30 @@ mod tests {
         assert_eq!(editor_mut(&mut window).document.selection(), &Selection::point(11));
     }
 
+    /// Edit a file, open another in the same window, then go back: the edit is still there.
+    #[test]
+    fn a_file_switched_away_from_keeps_its_buffer_and_edits() {
+        let (dir, path) = scratch_file("fn main() {}\n");
+        let other = dir.path().join("other.rs");
+        std::fs::write(&other, "fn other() {}\n").expect("write");
+        let sink = Arc::new(CountingSink::default());
+        let mut window = make_window();
+        let edited = open(&mut window, &sink, &path, 1);
+        edit(editor_mut(&mut window), 0, 0, Some("// unsaved\n"));
+        let epoch = env_buffer(&edited).read().history.mutation_epoch();
+        let edited_id = edited.id();
+        drop(edited);
+
+        drop(open(&mut window, &sink, &other, 1));
+        let again = open(&mut window, &sink, &path, 1);
+
+        assert_eq!(again.id(), edited_id, "the same buffer");
+        let buffer = env_buffer(&again);
+        let buffer = buffer.read();
+        assert!(buffer.rope.to_string().starts_with("// unsaved"));
+        assert_eq!(buffer.history.mutation_epoch(), epoch, "and its history");
+    }
+
     fn env_buffer(handle: &BufferHandle) -> Arc<RwLock<crate::buffer::core::Buffer>> {
         test_env().buffers.get_from_handle(handle)
     }

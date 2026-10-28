@@ -1965,6 +1965,31 @@ mod tests {
             .collect()
     }
 
+    fn closed(dispatched: &mut mpsc::UnboundedReceiver<ServerMsg>) -> Vec<BufferId> {
+        std::iter::from_fn(|| dispatched.try_recv().ok())
+            .filter_map(|msg| match msg {
+                ServerMsg::Dispatch { message: DispatchMessage::Event(event) }
+                    if event.event_type == TypeId::of::<ClosedBuffer>() =>
+                {
+                    event.payload.downcast_ref::<BufferId>().copied()
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_removed_buffer_is_announced_closed_once() {
+        let (mut runner, mut dispatched) = test_runner();
+        let id = memory_buffer(&runner, "hello").id();
+
+        runner.env.buffers.remove(id).expect("no handle is held");
+        runner.flush_buffer_events();
+        runner.flush_buffer_events();
+
+        assert_eq!(closed(&mut dispatched), [id]);
+    }
+
     #[tokio::test]
     async fn an_edit_is_followed_before_a_window_settles() {
         let (mut runner, _dispatched) = test_runner();
