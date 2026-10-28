@@ -31,7 +31,7 @@ pub struct SaveAll;
 impl KeydoAction for SaveAll {
     const ID: &'static str = "keydo_core_actions.save_all";
     const TITLE: &'static str = "Save All";
-    const DESCRIPTION: &'static str = "Save all open buffers.";
+    const DESCRIPTION: &'static str = "Save every open file with unsaved changes.";
     const CATEGORY: &'static str = "Core";
     type Params = ();
     type Target = PluginTarget<CoreActionsPlugin>;
@@ -56,7 +56,13 @@ fn save_all(
     let dispatch = ctx.dispatch().clone();
     let buffers = ctx.buffers().values();
     for buffer in buffers {
-        save::save_buffer(buffer, dispatch.clone());
+        let unsaved = {
+            let guard = buffer.read();
+            guard.holds_whole_file() && guard.is_modified()
+        };
+        if unsaved {
+            save::save_buffer(buffer, dispatch.clone());
+        }
     }
     Ok(PluginActionOutcome::Done)
 }

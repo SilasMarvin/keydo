@@ -408,6 +408,11 @@ impl Buffer {
         self.history.is_modified()
     }
 
+    /// Whether the buffer holds a whole file, so saving it cannot drop the file's other text.
+    pub fn holds_whole_file(&self) -> bool {
+        matches!(self.source, BufferSource::File { load: FileLoad::Complete, .. })
+    }
+
     pub(crate) fn saving(&self) -> Arc<tokio::sync::Mutex<()>> {
         Arc::clone(&self.saving)
     }
