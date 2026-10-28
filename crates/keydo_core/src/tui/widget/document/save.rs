@@ -9,8 +9,11 @@ use snafu::ResultExt;
 use snafu::Snafu;
 
 use crate::buffer::core::Buffer;
+use crate::buffer::core::BufferSource;
 use crate::buffer::events::SavedBuffer;
 use crate::dispatch::DispatchBus;
+use crate::notification::Notification;
+use crate::notification::UserNotification;
 
 const BUF_SIZE: usize = 8192;
 
@@ -120,35 +123,40 @@ pub enum SaveBufferError {
 }
 
 pub fn save_buffer(buffer: Arc<RwLock<Buffer>>, dispatch: DispatchBus) {
-    let (buffer_id, path, text, last_saved_time, encoding, has_bom) = {
-        let guard = buffer.read();
-        (
-            guard.id,
-            match &guard.source {
-                crate::buffer::core::BufferSource::File { path, .. } => Some(path.clone()),
-                crate::buffer::core::BufferSource::Memory { .. } => None,
-            },
-            guard.rope.clone(),
-            guard.last_saved_time,
-            guard.encoding,
-            guard.has_bom,
-        )
-    };
-
+    let saving = buffer.read().saving();
     tokio::spawn(async move {
-        let Some(path) = path else {
-            tracing::warn!("Skipping save for non-file buffer {buffer_id}");
-            return;
+        let _saving = saving.lock().await;
+        // Taken under the lock, so a later save always writes later text.
+        let (buffer_id, path, text, revision, last_saved_time, encoding, has_bom) = {
+            let mut guard = buffer.write();
+            let BufferSource::File { path, .. } = &guard.source else {
+                tracing::warn!("Skipping save for non-file buffer {}", guard.id);
+                return;
+            };
+            let path = path.clone();
+            (
+                guard.id,
+                path,
+                guard.rope.clone(),
+                guard.history.seal_current(),
+                guard.last_saved_time,
+                guard.encoding,
+                guard.has_bom,
+            )
         };
         match save_buffer_impl(path, text, last_saved_time, encoding, has_bom, false).await {
             Ok(save_time) => {
                 let mut guard = buffer.write();
                 guard.exists = true;
                 guard.last_saved_time = Some(save_time);
+                guard.history.mark_saved(revision);
                 dispatch.dispatch_event::<SavedBuffer>(buffer_id);
             }
             Err(err) => {
                 tracing::error!("Failed to save buffer {buffer_id}: {err:#}");
+                dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
+                    "Save failed: {err}"
+                )));
             }
         }
     });
@@ -356,7 +364,7 @@ async fn to_writer<W: tokio::io::AsyncWriteExt + Unpin + ?Sized>(
 }
 
 #[cfg(test)]
-mod line_break_roundtrip_tests {
+mod tests {
     use std::io::Write as _;
 
     use super::*;
@@ -385,6 +393,68 @@ mod line_break_roundtrip_tests {
             EXOTIC,
             "rope contents must equal the file byte-for-byte"
         );
+    }
+
+    #[test]
+    fn a_save_leaves_the_buffer_unmodified() {
+        let rt =
+            tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let (mut buffer, _path, _dir) = load(b"a\n");
+        let changes = crate::transaction::Transaction::change(
+            &buffer.rope,
+            [(0, 0, Some("b".into()))].into_iter(),
+        );
+        let base = buffer.history.mutation_epoch();
+        buffer.apply(changes.changes(), base, &crate::syntax::Loader::default()).expect("edit");
+        assert!(buffer.is_modified());
+        let buffer = Arc::new(RwLock::new(buffer));
+        let dispatch = DispatchBus::new(Arc::new(crate::test::runtime::NoopDispatchSink));
+
+        let saved = rt.block_on(async {
+            save_buffer(Arc::clone(&buffer), dispatch);
+            let settled = async {
+                while buffer.read().is_modified() {
+                    tokio::task::yield_now().await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(5), settled).await
+        });
+
+        assert!(saved.is_ok(), "the save finished and cleared the flag");
+    }
+
+    #[test]
+    fn a_save_waits_for_the_one_before_it() {
+        let rt =
+            tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let (mut buffer, path, _dir) = load(b"a\n");
+        let txn = crate::transaction::Transaction::change(
+            &buffer.rope,
+            [(0, 0, Some("b".into()))].into_iter(),
+        );
+        let base = buffer.history.mutation_epoch();
+        buffer.apply(txn.changes(), base, &crate::syntax::Loader::default()).expect("edit");
+        let saving = buffer.saving();
+        let buffer = Arc::new(RwLock::new(buffer));
+        let dispatch = DispatchBus::new(Arc::new(crate::test::runtime::NoopDispatchSink));
+
+        rt.block_on(async {
+            let earlier = saving.lock().await;
+            save_buffer(Arc::clone(&buffer), dispatch);
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(std::fs::read(&path).expect("read"), b"a\n", "nothing written yet");
+            drop(earlier);
+            let settled = async {
+                while buffer.read().is_modified() {
+                    tokio::task::yield_now().await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(5), settled).await.expect("saved");
+        });
+
+        assert_eq!(std::fs::read(&path).expect("read"), b"ba\n");
     }
 
     #[test]

@@ -8,6 +8,8 @@ mod windows;
 pub use buffers::FilePosition;
 pub use buffers::OpenFile;
 pub use buffers::OpenFileArgs;
+pub use buffers::ShowBuffer;
+pub use buffers::ShowBufferArgs;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;

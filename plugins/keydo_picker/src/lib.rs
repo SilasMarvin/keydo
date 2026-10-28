@@ -36,6 +36,9 @@ use parking_lot::Mutex;
 use unicode_width::UnicodeWidthChar;
 use unicode_width::UnicodeWidthStr;
 
+/// How long [`PickerWidget::replace_items`] waits for the new items to be matched.
+const REPLACE_MATCH_TIMEOUT_MS: u64 = 10;
+
 pub mod matcher;
 pub mod preview;
 
@@ -358,6 +361,29 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         Ok(())
     }
 
+    /// Replaces every item, keeping selected the item with the same `key`, or else the same row.
+    pub fn replace_items<K: PartialEq>(
+        &mut self,
+        items: impl IntoIterator<Item = T>,
+        key: impl Fn(&T) -> K,
+    ) {
+        let selected = self.selected_item().map(|item| key(&item));
+        self.injector = PickerInjector { inner: self.matcher.restart() };
+        for item in items {
+            self.injector.push(item);
+        }
+        // Matched now, so no frame or action sees the list empty.
+        self.matcher.tick(REPLACE_MATCH_TIMEOUT_MS);
+        let snapshot = self.matcher.snapshot();
+        let count = snapshot.matched_item_count();
+        let found = selected.and_then(|selected| {
+            (0..count).find(|&i| snapshot.get_item(i).is_some_and(|item| key(&item) == selected))
+        });
+        self.selected_index = found.unwrap_or(self.selected_index.min(count.saturating_sub(1)));
+        drop(snapshot);
+        self.dispatch.dispatch_event::<PickerRefresh>(());
+    }
+
     pub fn selected_item(&self) -> Option<T> {
         let snapshot = self.matcher.snapshot();
         let count = snapshot.matched_item_count();
@@ -604,3 +630,6 @@ impl<T: PickerItem, M: PickerMatcher<T>> Focusable for PickerWidget<M, T> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

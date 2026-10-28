@@ -5,6 +5,7 @@ use std::time::Duration;
 use keydo::Error;
 use keydo::Keydo;
 use keydo::LoggingConfig;
+use keydo_buffer_list::BufferListPlugin;
 use keydo_buffer_search::BufferSearchPlugin;
 use keydo_command_palette::CommandPalettePlugin;
 use keydo_core::buffer::core::BufferSource;
@@ -91,6 +92,7 @@ fn build_editor() -> Result<Keydo, Error> {
 
     let file_search = FileSearchPlugin::new();
     builder.add_plugin(file_search)?;
+    builder.add_plugin(BufferListPlugin::new())?;
 
     let live_grep = LiveGrepPlugin::new();
     builder.add_plugin(live_grep)?;
@@ -187,6 +189,7 @@ fn build_editor() -> Result<Keydo, Error> {
         .keys("Leader e");
 
     layer.bind::<EditorNormal>().action::<keydo_file_search::OpenFileSearch>().keys("Leader f");
+    layer.bind::<EditorNormal>().action::<keydo_buffer_list::OpenBufferList>().keys("Leader b");
     layer.bind::<EditorNormal>().action::<keydo_live_grep::OpenLiveGrep>().keys("Leader /");
     layer.bind::<EditorNormal>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
 

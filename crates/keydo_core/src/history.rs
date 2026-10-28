@@ -49,6 +49,8 @@ impl RevisionId {
 ///
 /// A revision made by a window keeps that window's selection from before and after it.
 ///
+/// The buffer is modified while the current revision is not the one last saved.
+///
 /// Limitations:
 ///  * Because delete transactions currently don't store the text that they delete, we also store an
 ///    inversion of the transaction.
@@ -58,6 +60,7 @@ impl RevisionId {
 pub struct History {
     revisions: Vec<Revision>,
     current: usize,
+    saved: RevisionId,
     mutation_epoch: u64,
 }
 
@@ -73,6 +76,8 @@ struct Revision {
     /// undo is itself an edit: the inversion deletes what the transaction inserted.
     mark_salvage: RevisionSalvage,
     selections: Option<RevisionSelections>,
+    /// A save took this revision's text, so no later edit may coalesce into it.
+    sealed: bool,
 }
 
 /// The selection of the window that made a revision, from just before and just after it.
@@ -94,8 +99,10 @@ impl Default for History {
                 timestamp: Instant::now(),
                 mark_salvage: RevisionSalvage::default(),
                 selections: None,
+                sealed: false,
             }],
             current: 0,
+            saved: RevisionId::ROOT,
             mutation_epoch: 0,
         }
     }
@@ -165,6 +172,7 @@ impl History {
             timestamp,
             mark_salvage: RevisionSalvage::default(),
             selections,
+            sealed: false,
         });
         self.current = new_index;
         self.mutation_epoch = self.mutation_epoch.saturating_add(1);
@@ -189,7 +197,7 @@ impl History {
         if !same_window {
             return false;
         }
-        if last.last_child.is_some() {
+        if last.last_child.is_some() || last.sealed {
             return false;
         }
         if timestamp.saturating_duration_since(last.timestamp) > coalesce_window {
@@ -236,6 +244,22 @@ impl History {
     #[inline]
     pub(crate) fn current_revision(&self) -> RevisionId {
         RevisionId(self.current)
+    }
+
+    /// Seals the current revision for a save of its text, and returns it.
+    pub(crate) fn seal_current(&mut self) -> RevisionId {
+        self.revisions[self.current].sealed = true;
+        RevisionId(self.current)
+    }
+
+    /// Records `revision` as the text on disk.
+    pub(crate) fn mark_saved(&mut self, revision: RevisionId) {
+        self.saved = revision;
+    }
+
+    #[inline]
+    pub(crate) fn is_modified(&self) -> bool {
+        self.current != self.saved.0
     }
 
     #[inline]
@@ -911,6 +935,59 @@ mod test {
         );
         assert_eq!(history.current_revision().index(), 2);
         assert_eq!("ab", state.doc);
+    }
+
+    #[test]
+    fn undoing_back_to_the_saved_revision_leaves_the_buffer_unmodified() {
+        let mut history = History::default();
+        let mut state = State { doc: Rope::from(""), selection: Selection::point(0) };
+        let window = std::time::Duration::ZERO;
+        let t = Instant::now();
+        assert!(!history.is_modified(), "a fresh history matches what was loaded");
+
+        commit_change(&mut history, &mut state, (0, 0, Some("a".into())), t, window, false);
+        let saved = history.seal_current();
+        history.mark_saved(saved);
+        assert!(!history.is_modified());
+
+        commit_change(&mut history, &mut state, (1, 1, Some("b".into())), t, window, false);
+        assert!(history.is_modified());
+
+        history.commit_undo();
+        assert!(!history.is_modified());
+        history.commit_undo();
+        assert!(history.is_modified(), "the loaded text is no longer what is on disk");
+    }
+
+    #[test]
+    fn typing_after_a_save_starts_a_new_revision() {
+        let mut history = History::default();
+        let mut state = State { doc: Rope::from(""), selection: Selection::point(0) };
+        let window = std::time::Duration::from_secs(1);
+        let t = Instant::now();
+
+        commit_change(&mut history, &mut state, (0, 0, Some("a".into())), t, window, true);
+        let saved = history.seal_current();
+        history.mark_saved(saved);
+        commit_change(&mut history, &mut state, (1, 1, Some("b".into())), t, window, true);
+
+        assert_eq!(history.current_revision().index(), 2);
+        assert!(history.is_modified());
+    }
+
+    #[test]
+    fn an_edit_made_while_a_save_runs_leaves_the_buffer_modified() {
+        let mut history = History::default();
+        let mut state = State { doc: Rope::from(""), selection: Selection::point(0) };
+        let window = std::time::Duration::from_secs(1);
+        let t = Instant::now();
+
+        commit_change(&mut history, &mut state, (0, 0, Some("a".into())), t, window, true);
+        let saving = history.seal_current();
+        commit_change(&mut history, &mut state, (1, 1, Some("b".into())), t, window, true);
+        history.mark_saved(saving);
+
+        assert!(history.is_modified());
     }
 
     #[test]

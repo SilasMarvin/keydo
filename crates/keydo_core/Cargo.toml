@@ -15,7 +15,7 @@ regex.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
 snafu.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util", "process", "rt", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "process", "rt", "sync", "time"] }
 url.workspace = true
 rand.workspace = true
 ratatui = { workspace = true, features = ["unstable-widget-ref", "unstable-rendered-line-info"] }
