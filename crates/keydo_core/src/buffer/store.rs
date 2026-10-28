@@ -1,3 +1,5 @@
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use ahash::AHashMap;
@@ -8,6 +10,7 @@ use super::Buffer;
 use super::BufferId;
 use super::BufferMap;
 use super::core::BufferSource;
+use super::core::FileLoad;
 
 pub struct BufferStore {
     buffers: RwLock<BufferMap>,
@@ -70,6 +73,25 @@ impl BufferStore {
             .collect()
     }
 
+    /// Every buffer holding all of the file at `path`, matched with symlinks resolved. Opening a
+    /// file reuses its buffer, so there is at most one. A partial load, such as a picker's
+    /// preview, holds only a slice of the file, so it does not count.
+    pub fn holding_file(&self, path: &Path) -> Vec<BufferId> {
+        let wanted = canonical(path);
+        self.buffers
+            .read()
+            .values()
+            .filter_map(|buffer| {
+                let buffer = buffer.read();
+                let BufferSource::File { path: held, load: FileLoad::Complete } = &buffer.source
+                else {
+                    return None;
+                };
+                (canonical(held) == wanted).then_some(buffer.id)
+            })
+            .collect()
+    }
+
     pub fn contains(&self, id: BufferId) -> bool {
         self.buffers.read().contains_key(&id)
     }
@@ -86,6 +108,11 @@ impl BufferStore {
     pub fn take_closed(&self) -> Vec<BufferId> {
         std::mem::take(&mut *self.closed.write())
     }
+}
+
+/// `path` with its symlinks resolved, or as it stands when it names nothing on disk.
+pub fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 impl Default for BufferStore {
@@ -193,6 +220,69 @@ mod tests {
             BufferSource::File { path, .. } => path.clone(),
             BufferSource::Memory { .. } => panic!("a file buffer"),
         }
+    }
+
+    fn partial(path: &str) -> Buffer {
+        Buffer::from_rope_with_source(
+            BufferSource::File {
+                path: PathBuf::from(path),
+                load: FileLoad::Partial { line_range: 0..10, truncated: false },
+            },
+            Rope::new(),
+            None,
+        )
+    }
+
+    /// A fresh directory under the system temp dir.
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("keydo-store-{name}-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        dir
+    }
+
+    #[test]
+    fn a_file_is_found_by_the_buffer_holding_it() {
+        let store = store();
+        let held = store.insert(file("/work/foo.rs"));
+        let _other = store.insert(file("/work/other.rs"));
+
+        assert_eq!(store.holding_file(Path::new("/work/foo.rs")), [held.id()]);
+        assert!(store.holding_file(Path::new("/work/missing.rs")).is_empty());
+    }
+
+    #[test]
+    fn a_partial_load_and_a_scratch_buffer_do_not_hold_a_file() {
+        let store = store();
+        let _partial = store.insert(partial("/work/foo.rs"));
+        let _scratch = store.insert(buffer());
+
+        assert!(store.holding_file(Path::new("/work/foo.rs")).is_empty());
+    }
+
+    #[test]
+    fn a_file_reached_through_a_link_or_a_dot_is_the_same_file() {
+        let dir = scratch("same-file");
+        let real = dir.join("foo.rs");
+        std::fs::write(&real, "fn main() {}\n").expect("write");
+        let link = dir.join("link.rs");
+        std::os::unix::fs::symlink(&real, &link).expect("symlink");
+        let store = store();
+        let held = store.insert(file(real.to_str().expect("utf-8")));
+
+        assert_eq!(store.holding_file(&link), [held.id()], "through a symlink");
+        assert_eq!(store.holding_file(&dir.join(".").join("foo.rs")), [held.id()], "through a dot");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_closed_buffer_no_longer_holds_its_file() {
+        let store = store();
+        let held = store.insert(file("/work/foo.rs"));
+
+        drop(held);
+
+        assert!(store.holding_file(Path::new("/work/foo.rs")).is_empty());
     }
 
     #[test]

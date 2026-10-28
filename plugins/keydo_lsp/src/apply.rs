@@ -13,9 +13,8 @@ use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferSource;
 use keydo_core::buffer::core::EditRejected;
-use keydo_core::buffer::core::FileLoad;
 use keydo_core::buffer::store::BufferStore;
-use keydo_core::buffer::tags;
+use keydo_core::buffer::store::canonical;
 use keydo_core::context::ExecutionContext;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
@@ -146,26 +145,7 @@ pub(crate) fn merged(changes: &[Change]) -> Vec<Change> {
 /// Every open buffer holding all of `path`. A picker's preview holds a slice of the file, so
 /// the file counts as closed and is written on disk.
 pub(crate) fn open_buffers(buffers: &BufferStore, path: &Path) -> Vec<BufferId> {
-    let wanted = canonical(path);
-    buffers
-        .values()
-        .iter()
-        .filter_map(|buffer| {
-            let buffer = buffer.read();
-            let BufferSource::File { path: open, load } = &buffer.source else {
-                return None;
-            };
-            if buffer.has_tag(tags::PREVIEW) || !matches!(load, FileLoad::Complete) {
-                return None;
-            }
-            (canonical(open) == wanted).then_some(buffer.id)
-        })
-        .collect()
-}
-
-/// `path` with its symlinks resolved, or as it stands when it names nothing on disk.
-pub(crate) fn canonical(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    buffers.holding_file(path)
 }
 
 /// The buffer a request was sent from, and the mutation epoch it was at when it went out.
