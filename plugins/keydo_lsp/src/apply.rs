@@ -144,19 +144,6 @@ pub(crate) fn merged(changes: &[Change]) -> Vec<Change> {
 
 /// Every open buffer holding all of `path`. A picker's preview holds a slice of the file, so
 /// the file counts as closed and is written on disk.
-/// The buffers holding the file at `path`, or any file inside it when it is a directory.
-fn buffers_under(buffers: &BufferStore, path: &Path) -> Vec<BufferId> {
-    buffers
-        .values()
-        .iter()
-        .filter_map(|buffer| {
-            let buffer = buffer.read();
-            let BufferSource::File { path: held, .. } = &buffer.source else { return None };
-            canonical(held).starts_with(path).then_some(buffer.id)
-        })
-        .collect()
-}
-
 pub(crate) fn open_buffers(buffers: &BufferStore, path: &Path) -> Vec<BufferId> {
     buffers.holding_file(path)
 }
@@ -356,16 +343,16 @@ pub(crate) fn create(path: &Path, overwrite: bool, ignore_if_exists: bool) -> an
         .map_err(|err| anyhow::anyhow!("could not create {}: {err}", path.display()))
 }
 
-/// Moves a file.
+/// Moves a file, returning whether it moved.
 pub(crate) fn rename(
     from: &Path,
     to: &Path,
     overwrite: bool,
     ignore_if_exists: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     if to.exists() && !overwrite {
         if ignore_if_exists {
-            return Ok(());
+            return Ok(false);
         }
         anyhow::bail!("{} is already there", to.display());
     }
@@ -373,7 +360,7 @@ pub(crate) fn rename(
         std::fs::create_dir_all(parent)
             .map_err(|err| anyhow::anyhow!("could not make {}: {err}", parent.display()))?;
     }
-    std::fs::rename(from, to).map_err(|err| {
+    std::fs::rename(from, to).map(|()| true).map_err(|err| {
         anyhow::anyhow!("could not move {} to {}: {err}", from.display(), to.display())
     })
 }
@@ -524,15 +511,29 @@ impl LspPlugin {
                 Change::Rename { from, to, overwrite, ignore_if_exists } => {
                     // Resolved before the move: afterwards there is nothing at `from` to find.
                     let from = canonical(from);
+                    let moving = buffers.under(&from);
+                    let replaced = buffers.under(to).into_iter().any(|(buffer_id, _)| {
+                        !moving.iter().any(|(moved, _)| *moved == buffer_id)
+                            && buffers
+                                .get(buffer_id)
+                                .is_some_and(|held| held.read().holds_whole_file())
+                    });
+                    // A buffer holding `to` would end up sharing its file with a moved one.
+                    if replaced && (*overwrite || !to.exists()) {
+                        failed
+                            .push(format!("{} is open, so nothing is moved onto it", to.display()));
+                        continue;
+                    }
                     match rename(&from, to, *overwrite, *ignore_if_exists) {
-                        Ok(()) => self.reopen_renamed(&from, to, buffers, dispatch),
+                        Ok(true) => self.reopen_renamed(to, &moving, buffers, dispatch),
+                        Ok(false) => {}
                         Err(err) => failed.push(err.to_string()),
                     }
                 }
                 Change::Delete { path, recursive, ignore_if_not_exists } => {
                     // Resolved before the delete: afterwards there is nothing there to find.
                     let path = canonical(path);
-                    let held = buffers_under(buffers, &path);
+                    let held = buffers.under(&path).into_iter().map(|(id, _)| id).collect();
                     match delete(&path, *recursive, *ignore_if_not_exists) {
                         Ok(()) => self.close_deleted(&path, held, buffers),
                         Err(err) => failed.push(err.to_string()),
@@ -584,21 +585,29 @@ impl LspPlugin {
         self.diagnostics.forget_file(&path);
     }
 
-    /// Tells the servers a renamed file closed under its old name and opened under its new one.
+    /// Points `moving` at their paths under `to` and reopens each tracked one.
     pub(crate) fn reopen_renamed(
         &mut self,
-        from: &Path,
         to: &Path,
+        moving: &[(BufferId, PathBuf)],
         buffers: &BufferStore,
         dispatch: &DispatchBus,
     ) {
-        // Asked of this plugin's own tracking: `canonicalize` needs a file still on disk.
         let to = canonical(to);
-        let holding = self.buffers_for_path(from);
-        for (buffer_id, buffer) in buffers.retarget(&holding, &to) {
+        let moves: Vec<(BufferId, PathBuf)> = moving
+            .iter()
+            .map(|(buffer_id, inside)| {
+                let moved =
+                    if inside.as_os_str().is_empty() { to.clone() } else { to.join(inside) };
+                (*buffer_id, moved)
+            })
+            .collect();
+        for (retarget, buffer) in buffers.retarget(&moves) {
+            let buffer_id = retarget.buffer_id;
+            let to = &retarget.to;
             let Some(tracked) = self.tracked.get_mut(&buffer_id) else { continue };
             let was = std::mem::replace(&mut tracked.path, to.clone());
-            let old_uri = std::mem::replace(&mut tracked.uri, uri::from_path(&to));
+            let old_uri = std::mem::replace(&mut tracked.uri, uri::from_path(to));
             // The record of what the servers hold moves with the name. Left behind, the old
             // path's entry is unreachable and the new one has none, so the next edit finds
             // nothing to describe a change against and resends the whole document.
@@ -606,7 +615,7 @@ impl LspPlugin {
                 self.sent.insert(to.clone(), held);
             }
             // What the servers hold: an edit the buffer already has may still be queued for them.
-            let (version, text) = match self.sent.get(&to) {
+            let (version, text) = match self.sent.get(to) {
                 Some(held) => (held.version, held.text.clone()),
                 None => {
                     let buffer = buffer.read();
@@ -838,7 +847,7 @@ mod tests {
         std::fs::write(&from, "from\n").expect("write");
         std::fs::write(&to, "keep me\n").expect("write");
 
-        rename(&from, &to, false, true).expect("forgiven");
+        assert!(!rename(&from, &to, false, true).expect("forgiven"), "nothing moved");
 
         assert_eq!(std::fs::read_to_string(&to).expect("read"), "keep me\n");
         assert!(from.exists(), "and the file stayed where it was");
@@ -1310,6 +1319,96 @@ mod tests {
 
         assert!(!path.exists());
         assert!(!ctx.buffers.contains(buffer_id), "nothing is left holding a file that is gone");
+    }
+
+    #[test]
+    fn a_rename_onto_a_file_that_is_there_leaves_its_buffers_alone() {
+        let dir = tempfile::tempdir().expect("scratch dir");
+        let from = dir.path().join("a.rs");
+        let to = dir.path().join("b.rs");
+        std::fs::write(&from, "from\n").expect("write");
+        std::fs::write(&to, "keep me\n").expect("write");
+        let mut ctx = Ctx::new();
+        let buffer_id = ctx.open(&from);
+
+        let rename =
+            Change::Rename { from: from.clone(), to, overwrite: false, ignore_if_exists: true };
+        ctx.put(None, vec![rename]).expect("forgiven");
+
+        assert_eq!(ctx.buffers.holding_file(&from), [buffer_id], "it still saves to its own file");
+        assert!(ctx.buffers.take_retargeted().is_empty());
+    }
+
+    #[test]
+    fn a_rename_onto_an_open_file_is_refused() {
+        let dir = tempfile::tempdir().expect("scratch dir");
+        let from = dir.path().join("a.rs");
+        let to = dir.path().join("b.rs");
+        std::fs::write(&from, "from\n").expect("write");
+        std::fs::write(&to, "keep me\n").expect("write");
+        let mut ctx = Ctx::new();
+        let moving = ctx.open(&from);
+        let held = ctx.open(&to);
+
+        let rename = Change::Rename {
+            from: from.clone(),
+            to: to.clone(),
+            overwrite: true,
+            ignore_if_exists: false,
+        };
+        let refused = ctx.put(None, vec![rename]);
+
+        assert!(refused.is_err());
+        assert!(from.exists(), "nothing moved");
+        assert_eq!(std::fs::read_to_string(&to).expect("read"), "keep me\n");
+        assert_eq!(ctx.buffers.holding_file(&from), [moving]);
+        assert_eq!(ctx.buffers.holding_file(&to), [held]);
+        assert!(ctx.buffers.take_retargeted().is_empty());
+    }
+
+    #[test]
+    fn a_preview_of_a_file_does_not_stop_a_rename_onto_it() {
+        let dir = tempfile::tempdir().expect("scratch dir");
+        let from = dir.path().join("a.rs");
+        let to = dir.path().join("b.rs");
+        std::fs::write(&from, "from\n").expect("write");
+        std::fs::write(&to, "a\nb\n").expect("write");
+        let mut ctx = Ctx::new();
+        let moving = ctx.open(&from);
+        let preview = Buffer::builder().from_file(to.clone()).with_line_range(0..1).build();
+        ctx.buffers.insert(preview.expect("a preview"));
+
+        let rename =
+            Change::Rename { from, to: to.clone(), overwrite: true, ignore_if_exists: false };
+        ctx.put(None, vec![rename]).expect("moved");
+
+        assert_eq!(ctx.buffers.holding_file(&to), [moving]);
+    }
+
+    #[test]
+    fn a_directory_renamed_through_a_symlink_takes_its_buffers_along() {
+        let dir = tempfile::tempdir().expect("scratch dir");
+        let real = dir.path().join("real");
+        std::fs::create_dir_all(real.join("src")).expect("mkdir");
+        std::fs::write(real.join("src/main.rs"), "let count = 1;\n").expect("write");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).expect("a symlink");
+        let mut ctx = Ctx::new();
+        let buffer_id = ctx.open(&link.join("src/main.rs"));
+
+        let rename = Change::Rename {
+            from: link.join("src"),
+            to: link.join("lib"),
+            overwrite: false,
+            ignore_if_exists: false,
+        };
+        ctx.put(None, vec![rename]).expect("moved");
+
+        let moved = real.join("lib/main.rs").canonicalize().expect("it is there now");
+        assert_eq!(ctx.buffers.holding_file(&moved), [buffer_id]);
+        let retargeted = ctx.buffers.take_retargeted();
+        assert_eq!(retargeted.iter().map(|moved| moved.buffer_id).collect::<Vec<_>>(), [buffer_id]);
+        assert_eq!(retargeted[0].to, moved);
     }
 
     #[test]
