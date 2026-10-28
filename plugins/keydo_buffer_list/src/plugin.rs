@@ -2,10 +2,8 @@ use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::buffer::events::ClosedBuffer;
-use keydo_core::buffer::events::EditedBuffer;
+use keydo_core::buffer::events::ModifiedChanged;
 use keydo_core::buffer::events::OpenedBuffer;
-use keydo_core::buffer::events::RefreshedBuffer;
-use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::context::ExecutionContext;
@@ -78,9 +76,7 @@ impl BufferListPlugin {
         window.on::<PickerRefresh>().target_focus(handle).call(BufferListPicker::on_refresh);
         window.on::<OpenedBuffer>().target_focus(handle).call(relist);
         window.on::<ClosedBuffer>().target_focus(handle).call(relist);
-        window.on::<EditedBuffer>().target_focus(handle).call(relist);
-        window.on::<SavedBuffer>().target_focus(handle).call(relist);
-        window.on::<RefreshedBuffer>().target_focus(handle).call(relist);
+        window.on::<ModifiedChanged>().target_focus(handle).call(relist);
         Ok(PluginActionOutcome::Done)
     }
 }

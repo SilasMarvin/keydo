@@ -125,6 +125,14 @@ pub fn file_name_text(ctx: &ViewContext<'_>) -> Option<String> {
     Some(name)
 }
 
+/// Whether the focused buffer has unsaved changes. The raw datum behind [`modified`].
+pub fn modified_flag(ctx: &ViewContext<'_>) -> bool {
+    ctx.window()
+        .active_buffer_id()
+        .and_then(|buffer_id| ctx.buffers().get(buffer_id))
+        .is_some_and(|buffer| buffer.read().is_modified())
+}
+
 /// The keys typed so far in a multi-key sequence, empty when idle
 pub fn pending_keys_text(ctx: &ViewContext<'_>) -> String {
     ctx.window().pending_keys().to_string()
@@ -138,6 +146,11 @@ pub fn mode() -> Segment {
 /// The builtin file-name indicator for the focused buffer, unstyled.
 pub fn file_name() -> Segment {
     Segment::new(|ctx| file_name_text(ctx).map(Line::from))
+}
+
+/// The builtin unsaved-changes marker, ` [+]`, unstyled — nothing when saved.
+pub fn modified() -> Segment {
+    Segment::new(|ctx| modified_flag(ctx).then(|| Line::from(" [+]")))
 }
 
 /// The builtin pending-keys indicator, unstyled — nothing when idle.
@@ -336,9 +349,14 @@ impl StatusLinePlugin {
 }
 
 impl Default for StatusLinePlugin {
-    /// The sane default: mode and file name on the left, pending keys on the right.
+    /// The sane default: mode, file name and unsaved marker left, pending keys right.
     fn default() -> Self {
-        Self::new().left(mode()).left(" | ").left(file_name()).right(pending_keys())
+        Self::new()
+            .left(mode())
+            .left(" | ")
+            .left(file_name())
+            .left(modified())
+            .right(pending_keys())
     }
 }
 

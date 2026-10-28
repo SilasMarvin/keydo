@@ -136,6 +136,8 @@ pub struct Buffer {
     lifetime: BufferLifetime,
     /// Held across a save, so saves of this buffer reach the disk in the order they take its text.
     saving: Arc<tokio::sync::Mutex<()>>,
+    /// What the last [`ModifiedChanged`](super::events::ModifiedChanged) said about this buffer.
+    announced_modified: bool,
 }
 
 /// How long a [`BufferStore`](super::store::BufferStore) keeps a buffer.
@@ -359,6 +361,7 @@ impl<'a> BufferBuilder<'a, FileSource> {
             pending_edits: Vec::new(),
             lifetime: self.lifetime,
             saving: Arc::default(),
+            announced_modified: false,
         })
     }
 }
@@ -394,6 +397,7 @@ impl<'a> BufferBuilder<'a, MemorySource> {
             pending_edits: Vec::new(),
             lifetime: self.lifetime,
             saving: Arc::default(),
+            announced_modified: false,
         })
     }
 }
@@ -457,6 +461,7 @@ impl Buffer {
             pending_edits: Vec::new(),
             lifetime: BufferLifetime::default(),
             saving: Arc::default(),
+            announced_modified: false,
         }
     }
 
@@ -600,6 +605,15 @@ impl Buffer {
     /// Drain and return the queued edits, oldest first.
     pub fn take_pending_edits(&mut self) -> Vec<super::events::BufferEdit> {
         std::mem::take(&mut self.pending_edits)
+    }
+
+    /// Whether the buffer is now modified, when that differs from what was last announced.
+    pub fn take_modified_change(&mut self) -> Option<bool> {
+        let modified = self.is_modified();
+        (modified != self.announced_modified).then(|| {
+            self.announced_modified = modified;
+            modified
+        })
     }
 
     pub fn insert_tag(&mut self, tag: &'static str) {
@@ -1164,6 +1178,23 @@ mod tests {
         let base = buffer.history.mutation_epoch();
         buffer.apply(&change(&buffer.rope, 0, 0, Some("b")), base, &Loader::default()).unwrap();
         assert!(buffer.is_modified());
+    }
+
+    #[test]
+    fn a_modified_change_is_taken_once_per_flip() {
+        let mut buffer =
+            Buffer::builder().from_rope("scratch", Rope::from("x")).build().expect("build");
+        assert_eq!(buffer.take_modified_change(), None, "a new buffer is unmodified");
+
+        let base = buffer.history.mutation_epoch();
+        buffer.apply(&change(&buffer.rope, 0, 0, Some("a")), base, &Loader::default()).unwrap();
+        let base = buffer.history.mutation_epoch();
+        buffer.apply(&change(&buffer.rope, 0, 0, Some("b")), base, &Loader::default()).unwrap();
+        assert_eq!(buffer.take_modified_change(), Some(true));
+        assert_eq!(buffer.take_modified_change(), None, "already taken");
+
+        while buffer.undo(1, &Loader::default()).is_some() {}
+        assert_eq!(buffer.take_modified_change(), Some(false));
     }
 
     #[test]

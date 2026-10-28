@@ -85,7 +85,7 @@ fn name(buffer: &Buffer, root: &Path) -> String {
     }
 }
 
-/// Lists the open buffers again, for any event that changes which are open or modified.
+/// Lists the open buffers again, for an event that changes which are open or modified.
 pub(crate) fn relist<P>(
     picker: &mut BufferListPicker,
     _: &P,

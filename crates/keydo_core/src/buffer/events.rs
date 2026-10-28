@@ -41,6 +41,20 @@ impl KeydoEvent for RefreshedBuffer {
     type Payload = BufferId;
 }
 
+/// A buffer gained or lost unsaved changes, carried by [`ModifiedChanged`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModifiedChange {
+    pub buffer_id: BufferId,
+    pub modified: bool,
+}
+
+/// Fired when an edit, undo, save or reload changes whether a buffer is modified.
+pub struct ModifiedChanged;
+
+impl KeydoEvent for ModifiedChanged {
+    type Payload = ModifiedChange;
+}
+
 /// One applied transaction, carried by [`EditedBuffer`].
 #[derive(Clone)]
 pub struct BufferEdit {

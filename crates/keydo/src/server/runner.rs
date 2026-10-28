@@ -16,6 +16,8 @@ use keydo_core::buffer::core::BufferBuilderError;
 use keydo_core::buffer::events::BufferEdit;
 use keydo_core::buffer::events::ClosedBuffer;
 use keydo_core::buffer::events::EditedBuffer;
+use keydo_core::buffer::events::ModifiedChange;
+use keydo_core::buffer::events::ModifiedChanged;
 use keydo_core::buffer::events::OpenedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::context::ExecutionContextFactory;
@@ -1237,6 +1239,15 @@ impl ServerRunner {
         for edit in self.unannounced.drain(..) {
             bus.dispatch_event::<EditedBuffer>(edit);
         }
+        for buffer in self.env.buffers.values() {
+            let mut buffer = buffer.write();
+            if let Some(modified) = buffer.take_modified_change() {
+                bus.dispatch_event::<ModifiedChanged>(ModifiedChange {
+                    buffer_id: buffer.id,
+                    modified,
+                });
+            }
+        }
         for buffer_id in self.env.buffers.take_closed() {
             bus.dispatch_event::<ClosedBuffer>(buffer_id);
         }
@@ -1420,6 +1431,7 @@ mod tests {
     use keydo_core::config::GlobalConfig;
     use keydo_core::config::ThemeConfig;
     use keydo_core::context::ExecutionContext;
+    use keydo_core::event::KeydoEvent;
     use keydo_core::extensions::GlobalExtensions;
     use keydo_core::keymap::Binding;
     use keydo_core::keymap::KeySequence;
@@ -1965,13 +1977,18 @@ mod tests {
             .collect()
     }
 
-    fn closed(dispatched: &mut mpsc::UnboundedReceiver<ServerMsg>) -> Vec<BufferId> {
+    fn announced<E: KeydoEvent>(
+        dispatched: &mut mpsc::UnboundedReceiver<ServerMsg>,
+    ) -> Vec<E::Payload>
+    where
+        E::Payload: Clone,
+    {
         std::iter::from_fn(|| dispatched.try_recv().ok())
             .filter_map(|msg| match msg {
                 ServerMsg::Dispatch { message: DispatchMessage::Event(event) }
-                    if event.event_type == TypeId::of::<ClosedBuffer>() =>
+                    if event.event_type == TypeId::of::<E>() =>
                 {
-                    event.payload.downcast_ref::<BufferId>().copied()
+                    event.payload.downcast_ref::<E::Payload>().cloned()
                 }
                 _ => None,
             })
@@ -1987,7 +2004,23 @@ mod tests {
         runner.flush_buffer_events();
         runner.flush_buffer_events();
 
-        assert_eq!(closed(&mut dispatched), [id]);
+        assert_eq!(announced::<ClosedBuffer>(&mut dispatched), [id]);
+    }
+
+    #[tokio::test]
+    async fn a_buffer_becoming_modified_is_announced_once() {
+        let (mut runner, mut dispatched) = test_runner();
+        let handle = memory_buffer(&runner, "hello");
+
+        buffer_edit(&runner, &handle, 0, 0, "a");
+        runner.flush_buffer_events();
+        buffer_edit(&runner, &handle, 0, 0, "b");
+        runner.flush_buffer_events();
+
+        assert_eq!(
+            announced::<ModifiedChanged>(&mut dispatched),
+            [ModifiedChange { buffer_id: handle.id(), modified: true }]
+        );
     }
 
     #[tokio::test]
