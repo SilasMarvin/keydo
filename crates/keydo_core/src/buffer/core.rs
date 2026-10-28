@@ -133,6 +133,17 @@ pub struct Buffer {
     extensions: Extensions,
     /// Edits applied since the last drain, awaiting broadcast as `EditedBuffer` events.
     pending_edits: Vec<super::events::BufferEdit>,
+    lifetime: BufferLifetime,
+}
+
+/// How long a [`BufferStore`](super::store::BufferStore) keeps a buffer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BufferLifetime {
+    /// Until something removes it.
+    #[default]
+    UntilRemoved,
+    /// Until its last handle drops.
+    WhileHeld,
 }
 
 impl Extensible for Buffer {
@@ -181,6 +192,7 @@ pub struct MemorySource {
 pub struct BufferBuilder<'a, S> {
     loader: Option<&'a Loader>,
     tags: AHashSet<&'static str>,
+    lifetime: BufferLifetime,
     source: S,
 }
 
@@ -192,13 +204,19 @@ impl<'a> Default for BufferBuilder<'a, UnsetSource> {
 
 impl<'a> BufferBuilder<'a, UnsetSource> {
     pub fn new() -> Self {
-        Self { loader: None, tags: AHashSet::new(), source: UnsetSource }
+        Self {
+            loader: None,
+            tags: AHashSet::new(),
+            lifetime: BufferLifetime::default(),
+            source: UnsetSource,
+        }
     }
 
     pub fn from_file(self, path: PathBuf) -> BufferBuilder<'a, FileSource> {
         BufferBuilder {
             loader: self.loader,
             tags: self.tags,
+            lifetime: self.lifetime,
             source: FileSource { path, load: FileLoad::Complete, max_bytes: None },
         }
     }
@@ -215,6 +233,7 @@ impl<'a> BufferBuilder<'a, UnsetSource> {
         BufferBuilder {
             loader: self.loader,
             tags: self.tags,
+            lifetime: self.lifetime,
             source: MemorySource { name: name.into(), rope, language: None },
         }
     }
@@ -223,6 +242,7 @@ impl<'a> BufferBuilder<'a, UnsetSource> {
         BufferBuilder {
             loader: self.loader,
             tags: self.tags,
+            lifetime: self.lifetime,
             source: MemorySource { name: name.into(), rope: Rope::new(), language: None },
         }
     }
@@ -243,6 +263,12 @@ impl<'a, S> BufferBuilder<'a, S> {
 
     pub fn with_tag(mut self, tag: &'static str) -> Self {
         self.tags.insert(tag);
+        self
+    }
+
+    /// The store drops this buffer with its last handle instead of keeping it until removed.
+    pub fn while_held(mut self) -> Self {
+        self.lifetime = BufferLifetime::WhileHeld;
         self
     }
 }
@@ -329,6 +355,7 @@ impl<'a> BufferBuilder<'a, FileSource> {
             extensions: Extensions::new(),
             marks: MarkStore::new(),
             pending_edits: Vec::new(),
+            lifetime: self.lifetime,
         })
     }
 }
@@ -362,6 +389,7 @@ impl<'a> BufferBuilder<'a, MemorySource> {
             extensions: Extensions::new(),
             marks: MarkStore::new(),
             pending_edits: Vec::new(),
+            lifetime: self.lifetime,
         })
     }
 }
@@ -369,6 +397,10 @@ impl<'a> BufferBuilder<'a, MemorySource> {
 impl Buffer {
     pub fn builder<'a>() -> BufferBuilder<'a, UnsetSource> {
         BufferBuilder::new()
+    }
+
+    pub fn lifetime(&self) -> BufferLifetime {
+        self.lifetime
     }
 
     pub fn line_number_offset(&self) -> usize {
@@ -410,6 +442,7 @@ impl Buffer {
             extensions: Extensions::new(),
             marks: MarkStore::new(),
             pending_edits: Vec::new(),
+            lifetime: BufferLifetime::default(),
         }
     }
 
@@ -869,7 +902,6 @@ fn append_line_range_segment(
 #[cfg(test)]
 mod tests {
     use std::io::Write;
-    use std::sync::Arc;
 
     use ropey::Rope;
     use tempfile::NamedTempFile;
@@ -880,7 +912,6 @@ mod tests {
     use super::BufferSource;
     use super::EditRejected;
     use super::FileLoad;
-    use crate::buffer::store::BufferStore;
     use crate::mark::MarkNamespace;
     use crate::syntax::Loader;
     use crate::transaction::ChangeSet;
@@ -979,22 +1010,6 @@ mod tests {
         assert_eq!(buffer.history.mutation_epoch(), base);
         assert!(buffer.history.at_root());
         assert!(buffer.take_pending_edits().is_empty());
-    }
-
-    #[test]
-    fn buffer_removed_after_last_handle_drop() {
-        let store = Arc::new(BufferStore::new());
-        let buffer = Buffer::builder()
-            .from_rope("buffer-store-test", Rope::from_str("hello"))
-            .build()
-            .expect("memory buffer build");
-
-        let handle = store.insert(buffer);
-        let id = handle.id();
-        assert!(store.contains(id));
-
-        drop(handle);
-        assert!(!store.contains(id));
     }
 
     #[test]

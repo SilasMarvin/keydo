@@ -283,7 +283,6 @@ mod tests {
     use std::sync::Arc;
 
     use keydo_core::buffer::core::Buffer;
-    use keydo_core::buffer::store::BufferHandle;
     use keydo_core::config::EditorConfig;
     use keydo_core::extensions::Extensions;
     use keydo_core::mark::store::MarkStore;
@@ -345,7 +344,6 @@ mod tests {
         plugin: LspPlugin,
         buffers: Arc<BufferStore>,
         buffer_id: BufferId,
-        _handle: BufferHandle,
     }
 
     fn fixture(servers: &[ServerKey]) -> Fixture {
@@ -355,14 +353,14 @@ mod tests {
             .build()
             .expect("buffer");
         let buffer_id = buffer.id;
-        let handle = buffers.insert(buffer);
+        buffers.insert(buffer);
         let mut plugin = LspPlugin::default();
         track(&mut plugin, buffer_id, "/work/a.rs", servers.to_vec());
         for server in servers {
             let caps = Capabilities { inlay_hint: true, ..Capabilities::default() };
             plugin.capabilities.insert(server.clone(), caps);
         }
-        Fixture { plugin, buffers, buffer_id, _handle: handle }
+        Fixture { plugin, buffers, buffer_id }
     }
 
     impl Fixture {

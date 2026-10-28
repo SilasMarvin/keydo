@@ -144,6 +144,19 @@ pub(crate) fn merged(changes: &[Change]) -> Vec<Change> {
 
 /// Every open buffer holding all of `path`. A picker's preview holds a slice of the file, so
 /// the file counts as closed and is written on disk.
+/// The buffers holding the file at `path`, or any file inside it when it is a directory.
+fn buffers_under(buffers: &BufferStore, path: &Path) -> Vec<BufferId> {
+    buffers
+        .values()
+        .iter()
+        .filter_map(|buffer| {
+            let buffer = buffer.read();
+            let BufferSource::File { path: held, .. } = &buffer.source else { return None };
+            canonical(held).starts_with(path).then_some(buffer.id)
+        })
+        .collect()
+}
+
 pub(crate) fn open_buffers(buffers: &BufferStore, path: &Path) -> Vec<BufferId> {
     buffers.holding_file(path)
 }
@@ -519,8 +532,9 @@ impl LspPlugin {
                 Change::Delete { path, recursive, ignore_if_not_exists } => {
                     // Resolved before the delete: afterwards there is nothing there to find.
                     let path = canonical(path);
+                    let held = buffers_under(buffers, &path);
                     match delete(&path, *recursive, *ignore_if_not_exists) {
-                        Ok(()) => self.close_deleted(&path),
+                        Ok(()) => self.close_deleted(&path, held, buffers),
                         Err(err) => failed.push(err.to_string()),
                     }
                 }
@@ -540,13 +554,31 @@ impl LspPlugin {
         Ok(produced)
     }
 
-    /// Tells the servers a file gone from disk is closed, and drops what was said about it.
-    pub(crate) fn close_deleted(&mut self, path: &Path) {
+    /// Removes the buffers `held` that a deleted file or directory leaves behind, and closes the
+    /// ones a window still shows with the servers.
+    pub(crate) fn close_deleted(
+        &mut self,
+        path: &Path,
+        held: Vec<BufferId>,
+        buffers: &BufferStore,
+    ) {
         let path = canonical(path);
-        for buffer_id in self.buffers_for_path(&path) {
-            let Some(tracked) = self.tracked.remove(&buffer_id) else { continue };
-            for attached in tracked.servers {
-                self.servers.notify(&attached, Notice::DidClose { uri: tracked.uri.clone() });
+        let mut holding: Vec<BufferId> = self
+            .tracked
+            .iter()
+            .filter(|(_, tracked)| tracked.path.starts_with(&path))
+            .map(|(id, _)| *id)
+            .collect();
+        holding.extend(held);
+        holding.sort_unstable();
+        holding.dedup();
+        for buffer_id in holding {
+            // A removed buffer is closed with the servers when its `ClosedBuffer` arrives.
+            if let Err(err) = buffers.remove(buffer_id) {
+                tracing::debug!(buffer_id, "deleted file's buffer kept: {err}");
+                if let Err(err) = self.on_buffer_closed(&buffer_id) {
+                    tracing::error!(buffer_id, "closing a deleted file's buffer: {err}");
+                }
             }
         }
         self.diagnostics.forget_file(&path);
@@ -1134,7 +1166,6 @@ mod tests {
 
     use keydo_core::buffer::core::Buffer;
     use keydo_core::buffer::core::FileLoad;
-    use keydo_core::buffer::store::BufferHandle;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
     use serde_json::json;
@@ -1160,8 +1191,6 @@ mod tests {
         buffers: Arc<BufferStore>,
         dispatch: DispatchBus,
         reported: Arc<Reported>,
-        // Dropping a handle releases the buffer, so the store's contents live as long as this.
-        open: Vec<BufferHandle>,
     }
 
     impl Ctx {
@@ -1171,7 +1200,6 @@ mod tests {
                 buffers: Arc::new(BufferStore::new()),
                 dispatch: DispatchBus::new(reported.clone()),
                 reported,
-                open: Vec::new(),
             }
         }
 
@@ -1183,7 +1211,7 @@ mod tests {
                 None,
             );
             let id = buffer.id;
-            self.open.push(self.buffers.insert(buffer));
+            self.buffers.insert(buffer);
             id
         }
 
@@ -1266,6 +1294,63 @@ mod tests {
             reported[0]
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_deleted_files_buffer_leaves_the_store() {
+        let dir = tempfile::tempdir().expect("scratch dir");
+        let path = dir.path().join("gone.rs");
+        std::fs::write(&path, "let count = 1;\n").expect("write");
+        let mut ctx = Ctx::new();
+        let buffer_id = ctx.open(&path);
+
+        let delete =
+            Change::Delete { path: path.clone(), recursive: false, ignore_if_not_exists: false };
+        ctx.put(None, vec![delete]).expect("deleted");
+
+        assert!(!path.exists());
+        assert!(!ctx.buffers.contains(buffer_id), "nothing is left holding a file that is gone");
+    }
+
+    #[test]
+    fn a_deleted_directory_takes_the_buffers_inside_it() {
+        let dir = tempfile::tempdir().expect("scratch dir");
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).expect("mkdir");
+        let file = sub.join("inside.rs");
+        std::fs::write(&file, "let count = 1;\n").expect("write");
+        let mut ctx = Ctx::new();
+        let buffer_id = ctx.open(&file);
+
+        let delete = Change::Delete { path: sub, recursive: true, ignore_if_not_exists: false };
+        ctx.put(None, vec![delete]).expect("deleted");
+
+        assert!(!ctx.buffers.contains(buffer_id));
+    }
+
+    #[test]
+    fn a_deleted_files_buffer_closes_with_the_servers_on_its_close_unless_a_window_shows_it() {
+        let dir = tempfile::tempdir().expect("scratch dir");
+        let (gone, shown) = (dir.path().join("gone.rs"), dir.path().join("shown.rs"));
+        for path in [&gone, &shown] {
+            std::fs::write(path, "let count = 1;\n").expect("write");
+        }
+        let mut ctx = Ctx::new();
+        let (gone_id, shown_id) = (ctx.open(&gone), ctx.open(&shown));
+        let _window = ctx.buffers.lease(shown_id).expect("open");
+        let mut plugin = LspPlugin::default();
+        for (id, path) in [(gone_id, &gone), (shown_id, &shown)] {
+            let path = canonical(path);
+            crate::tests::track(&mut plugin, id, path.to_str().expect("utf-8"), Vec::new());
+        }
+
+        plugin.close_deleted(&gone, vec![gone_id], &ctx.buffers);
+        plugin.close_deleted(&shown, vec![shown_id], &ctx.buffers);
+
+        assert!(!ctx.buffers.contains(gone_id));
+        assert!(plugin.tracked.contains_key(&gone_id), "left for its `ClosedBuffer` to close");
+        assert!(ctx.buffers.contains(shown_id), "a window still shows it");
+        assert!(!plugin.tracked.contains_key(&shown_id), "so it is closed here");
     }
 
     #[test]
@@ -1474,7 +1559,7 @@ mod tests {
             None,
         );
         let preview_id = preview.id;
-        ctx.open.push(ctx.buffers.insert(preview));
+        ctx.buffers.insert(preview);
 
         let answers = answers(
             &mut ctx,
