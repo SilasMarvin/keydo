@@ -123,7 +123,19 @@ pub enum SaveBufferError {
 }
 
 pub fn save_buffer(buffer: Arc<RwLock<Buffer>>, dispatch: DispatchBus) {
-    let saving = buffer.read().saving();
+    let saving = {
+        let guard = buffer.read();
+        if let BufferSource::File { path, .. } = &guard.source
+            && !guard.holds_whole_file()
+        {
+            dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
+                "Save refused: {} holds only part of the file",
+                path.display()
+            )));
+            return;
+        }
+        guard.saving()
+    };
     tokio::spawn(async move {
         let _saving = saving.lock().await;
         // Taken under the lock, so a later save always writes later text.
@@ -421,6 +433,33 @@ mod tests {
         });
 
         assert!(saved.is_ok(), "the save finished and cleared the flag");
+    }
+
+    #[test]
+    fn a_save_of_part_of_a_file_leaves_the_file_alone() {
+        let rt =
+            tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let (_, path, _dir) = load(b"a\nb\nc\n");
+        let mut buffer =
+            Buffer::builder().from_file(path.clone()).with_line_range(0..1).build().expect("load");
+        let txn = crate::transaction::Transaction::change(
+            &buffer.rope,
+            [(0, 0, Some("x".into()))].into_iter(),
+        );
+        let base = buffer.history.mutation_epoch();
+        buffer.apply(txn.changes(), base, &crate::syntax::Loader::default()).expect("edit");
+        let buffer = Arc::new(RwLock::new(buffer));
+        let dispatch = DispatchBus::new(Arc::new(crate::test::runtime::NoopDispatchSink));
+
+        rt.block_on(async {
+            save_buffer(Arc::clone(&buffer), dispatch);
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+        });
+
+        assert_eq!(std::fs::read(&path).expect("read"), b"a\nb\nc\n");
+        assert!(buffer.read().is_modified());
     }
 
     #[test]
