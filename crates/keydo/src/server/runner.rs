@@ -482,26 +482,7 @@ impl ServerRunner {
                 }
             }
 
-            // Settled as well as repainted: written into from elsewhere, it has had no settle pass.
-            // A settle can write into another window, so this repeats until nothing is left.
-            for _ in 0..SETTLE_PASSES {
-                let written_to: Vec<WindowId> = self.written_to.drain().collect();
-                if written_to.is_empty() {
-                    break;
-                }
-                for window_id in written_to {
-                    if self.windows.contains_key(&window_id) {
-                        self.settle_widgets(window_id);
-                        render_windows.insert(window_id);
-                    }
-                }
-            }
-            let unsettled: Vec<WindowId> = self.written_to.drain().collect();
-            if !unsettled.is_empty() {
-                tracing::warn!(windows = ?unsettled, "settles still writing across windows");
-                render_windows
-                    .extend(unsettled.into_iter().filter(|id| self.windows.contains_key(id)));
-            }
+            render_windows.extend(self.settle_written());
 
             for window_id in render_windows {
                 if let Err(err) = self.push_render(window_id).await {
@@ -604,6 +585,31 @@ impl ServerRunner {
             self.written_to.remove(&window_id);
         }
         tracing::warn!(window_id, "settles still writing after {SETTLE_PASSES} passes");
+    }
+
+    /// Settles and announces until no window is left written into, returning the windows to
+    /// repaint.
+    fn settle_written(&mut self) -> HashSet<WindowId> {
+        let mut repaint = HashSet::new();
+        for _ in 0..SETTLE_PASSES {
+            let written_to: Vec<WindowId> = self.written_to.drain().collect();
+            if written_to.is_empty() {
+                return repaint;
+            }
+            for window_id in written_to {
+                if self.windows.contains_key(&window_id) {
+                    self.settle_widgets(window_id);
+                    repaint.insert(window_id);
+                }
+            }
+            self.flush_buffer_events();
+        }
+        let unsettled: Vec<WindowId> = self.written_to.drain().collect();
+        if !unsettled.is_empty() {
+            tracing::warn!(windows = ?unsettled, "settles still writing across windows");
+            repaint.extend(unsettled.into_iter().filter(|id| self.windows.contains_key(id)));
+        }
+        repaint
     }
 
     fn handle_client_event(
@@ -1464,6 +1470,7 @@ mod tests {
     use keydo_core::tui::widget::widget_claim;
     use keydo_core::window::WindowOp;
     use keydo_core::window::WindowView;
+    use parking_lot::RwLock;
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
     use ropey::Rope;
@@ -2092,6 +2099,62 @@ mod tests {
         runner.settle_widgets(window_id);
 
         assert_eq!(settles.load(Ordering::SeqCst), SETTLE_PASSES);
+    }
+
+    /// Types `x` into its buffer on its first settle.
+    struct Typist {
+        buffer: Arc<RwLock<keydo_core::buffer::core::Buffer>>,
+        typed: bool,
+    }
+
+    impl Renderable for Typist {
+        fn render(
+            &mut self,
+            _area: Rect,
+            _buf: &mut Buffer,
+            _ctx: &ViewContext,
+            _current: CurrentWidgetContext,
+        ) {
+        }
+        fn settle(&mut self, _ctx: &mut dyn ExecutionContext, _current: CurrentWidgetContext) {
+            if std::mem::replace(&mut self.typed, true) {
+                return;
+            }
+            let mut buffer = self.buffer.write();
+            let epoch = buffer.history.mutation_epoch();
+            let changes = Transaction::change(&buffer.rope, [(0, 0, Some("x".into()))].into_iter());
+            buffer.apply(changes.changes(), epoch, &Loader::default()).expect("applies");
+        }
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn Any {
+            self
+        }
+    }
+
+    #[tokio::test]
+    async fn an_edit_made_by_a_settle_is_announced_before_the_runner_waits() {
+        let (mut runner, mut dispatched) = test_runner();
+        let handle = memory_buffer(&runner, "hello");
+        let typing = open_window_on(&mut runner, handle.clone());
+        let following = open_window_on(&mut runner, handle.clone());
+        let typist = Typist { buffer: runner.env.buffers.get_from_handle(&handle), typed: false };
+        runner.windows.get_mut(&typing).expect("open").window.add_docked_widget_with_id(
+            9191,
+            DockedEntry::RenderOnly(RenderOnlyEntry::new(Box::new(typist))),
+            DockPosition::Bottom,
+            1,
+            50,
+        );
+        runner.written_to.insert(typing);
+
+        let repaint = runner.settle_written();
+
+        let edits = announced::<EditedBuffer>(&mut dispatched);
+        assert_eq!(edits.iter().map(|edit| edit.buffer_id).collect::<Vec<_>>(), [handle.id()]);
+        assert!(repaint.contains(&following), "the window following the edit is settled too");
+        assert_eq!(cursor(&runner, following), 1);
     }
 
     /// Draws nothing; something for a settle to remove.
