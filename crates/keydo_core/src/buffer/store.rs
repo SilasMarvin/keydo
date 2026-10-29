@@ -13,6 +13,7 @@ use super::BufferMap;
 use super::core::BufferLifetime;
 use super::core::BufferSource;
 use super::core::FileLoad;
+use super::events::Retarget;
 
 /// The open buffers. A buffer stays until [`BufferStore::remove`] removes it, or, built
 /// [`while_held`](super::core::BufferBuilder::while_held), until its last [`BufferHandle`] drops.
@@ -20,6 +21,7 @@ pub struct BufferStore {
     buffers: RwLock<BufferMap>,
     leases: RwLock<LeaseRegistry>,
     closed: RwLock<Vec<BufferId>>,
+    retargeted: RwLock<Vec<Retarget>>,
 }
 
 impl BufferStore {
@@ -28,6 +30,7 @@ impl BufferStore {
             buffers: RwLock::new(BufferMap::default()),
             leases: RwLock::new(LeaseRegistry::new()),
             closed: RwLock::new(Vec::new()),
+            retargeted: RwLock::new(Vec::new()),
         }
     }
 
@@ -56,21 +59,42 @@ impl BufferStore {
         self.buffers.read().values().cloned().collect()
     }
 
-    /// Points each of `ids` at `to`, skipping those with no file, and returns the ones that moved.
-    pub fn retarget(
-        &self,
-        ids: &[BufferId],
-        to: &std::path::Path,
-    ) -> Vec<(BufferId, Arc<RwLock<Buffer>>)> {
+    /// Points each file buffer at its new path and returns the ones that moved.
+    pub fn retarget(&self, moves: &[(BufferId, PathBuf)]) -> Vec<(Retarget, Arc<RwLock<Buffer>>)> {
         let buffers = self.buffers.read();
-        ids.iter()
-            .filter_map(|id| {
+        let moved: Vec<_> = moves
+            .iter()
+            .filter_map(|(id, to)| {
                 let buffer = buffers.get(id)?;
                 let mut guard = buffer.write();
-                let BufferSource::File { load, .. } = &guard.source else { return None };
-                guard.source = BufferSource::File { path: to.to_path_buf(), load: load.clone() };
+                let BufferSource::File { path, load } = &guard.source else { return None };
+                let from = path.clone();
+                guard.source = BufferSource::File { path: to.clone(), load: load.clone() };
                 drop(guard);
-                Some((*id, Arc::clone(buffer)))
+                Some((Retarget { buffer_id: *id, from, to: to.clone() }, Arc::clone(buffer)))
+            })
+            .collect();
+        let mut retargeted = self.retargeted.write();
+        for (retarget, _) in &moved {
+            match retargeted.iter_mut().find(|queued| queued.buffer_id == retarget.buffer_id) {
+                Some(queued) => queued.to.clone_from(&retarget.to),
+                None => retargeted.push(retarget.clone()),
+            }
+        }
+        moved
+    }
+
+    /// Every buffer whose file is `path` or inside it, with its path inside; asked while it exists.
+    pub fn under(&self, path: &Path) -> Vec<(BufferId, PathBuf)> {
+        let wanted = canonical(path);
+        self.buffers
+            .read()
+            .values()
+            .filter_map(|buffer| {
+                let buffer = buffer.read();
+                let BufferSource::File { path: held, .. } = &buffer.source else { return None };
+                let inside = canonical(held).strip_prefix(&wanted).ok()?.to_path_buf();
+                Some((buffer.id, inside))
             })
             .collect()
     }
@@ -113,6 +137,14 @@ impl BufferStore {
     /// Takes the buffers closed since the last call.
     pub fn take_closed(&self) -> Vec<BufferId> {
         std::mem::take(&mut *self.closed.write())
+    }
+
+    /// Takes the open buffers pointed at a new path since the last call, one move each.
+    pub fn take_retargeted(&self) -> Vec<Retarget> {
+        let mut retargeted = std::mem::take(&mut *self.retargeted.write());
+        let buffers = self.buffers.read();
+        retargeted.retain(|moved| moved.from != moved.to && buffers.contains_key(&moved.buffer_id));
+        retargeted
     }
 }
 
@@ -326,12 +358,63 @@ mod tests {
         let two = store.insert(file("/work/foo.rs"));
         let elsewhere = store.insert(file("/work/other.rs"));
 
-        let moved = store.retarget(&[one.id(), two.id()], Path::new("/work/bar.rs"));
+        let to = PathBuf::from("/work/bar.rs");
+        let moved = store.retarget(&[(one.id(), to.clone()), (two.id(), to)]);
 
-        assert_eq!(moved.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [one.id(), two.id()]);
+        let ids: Vec<BufferId> = moved.iter().map(|(retarget, _)| retarget.buffer_id).collect();
+        assert_eq!(ids, [one.id(), two.id()]);
         assert_eq!(path_of(&store, one.id()), Path::new("/work/bar.rs"));
         assert_eq!(path_of(&store, two.id()), Path::new("/work/bar.rs"));
         assert_eq!(path_of(&store, elsewhere.id()), Path::new("/work/other.rs"));
+    }
+
+    #[test]
+    fn a_moved_buffer_is_announced_once() {
+        let store = store();
+        let handle = store.insert(file("/work/foo.rs"));
+
+        store.retarget(&[(handle.id(), PathBuf::from("/work/bar.rs"))]);
+        store.retarget(&[(handle.id(), PathBuf::from("/work/baz.rs"))]);
+
+        let moved = Retarget {
+            buffer_id: handle.id(),
+            from: PathBuf::from("/work/foo.rs"),
+            to: PathBuf::from("/work/baz.rs"),
+        };
+        assert_eq!(store.take_retargeted(), [moved]);
+        assert!(store.take_retargeted().is_empty());
+    }
+
+    #[test]
+    fn a_move_undone_or_closed_before_it_is_taken_is_not_announced() {
+        let store = store();
+        let back = store.insert(file("/work/foo.rs"));
+        let closed = store.insert(file("/work/other.rs")).id();
+
+        store
+            .retarget(&[(back.id(), PathBuf::from("/work/bar.rs")), (closed, "/work/x.rs".into())]);
+        store.retarget(&[(back.id(), PathBuf::from("/work/foo.rs"))]);
+        store.remove(closed).expect("removed");
+
+        assert!(store.take_retargeted().is_empty());
+    }
+
+    #[test]
+    fn the_buffers_under_a_directory_are_every_file_inside_it() {
+        let store = store();
+        let inside = store.insert(file("/work/src/foo.rs"));
+        let deeper = store.insert(file("/work/src/nested/bar.rs"));
+        let _beside = store.insert(file("/work/srcs/baz.rs"));
+        let _scratch = store.insert(buffer());
+
+        let mut under = store.under(Path::new("/work/src"));
+        under.sort_unstable();
+        let mut expected =
+            vec![(inside.id(), PathBuf::from("foo.rs")), (deeper.id(), "nested/bar.rs".into())];
+        expected.sort_unstable();
+
+        assert_eq!(under, expected);
+        assert_eq!(store.under(Path::new("/work/src/foo.rs")), [(inside.id(), PathBuf::new())]);
     }
 
     #[test]
@@ -339,7 +422,7 @@ mod tests {
         let store = store();
         let handle = store.insert(file("/work/foo.rs"));
 
-        let moved = store.retarget(&[handle.id()], Path::new("/work/bar.rs"));
+        let moved = store.retarget(&[(handle.id(), PathBuf::from("/work/bar.rs"))]);
 
         let (_, buffer) = moved.first().expect("it moved");
         assert!(!buffer.is_locked(), "handed back unlocked");
@@ -352,7 +435,9 @@ mod tests {
         let gone = store.insert(file("/work/foo.rs")).id();
         store.remove(gone).expect("removed");
 
-        assert!(store.retarget(&[scratch.id(), gone], Path::new("/work/bar.rs")).is_empty());
+        let to = PathBuf::from("/work/bar.rs");
+        assert!(store.retarget(&[(scratch.id(), to.clone()), (gone, to)]).is_empty());
+        assert!(store.take_retargeted().is_empty(), "nothing moved, so nothing to announce");
     }
 
     #[test]

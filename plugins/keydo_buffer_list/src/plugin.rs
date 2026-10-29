@@ -4,6 +4,7 @@ use keydo_core::action::PluginActionResult;
 use keydo_core::buffer::events::ClosedBuffer;
 use keydo_core::buffer::events::ModifiedChanged;
 use keydo_core::buffer::events::OpenedBuffer;
+use keydo_core::buffer::events::RetargetedBuffer;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::context::ExecutionContext;
@@ -77,6 +78,7 @@ impl BufferListPlugin {
         window.on::<OpenedBuffer>().target_focus(handle).call(relist);
         window.on::<ClosedBuffer>().target_focus(handle).call(relist);
         window.on::<ModifiedChanged>().target_focus(handle).call(relist);
+        window.on::<RetargetedBuffer>().target_focus(handle).call(relist);
         Ok(PluginActionOutcome::Done)
     }
 }

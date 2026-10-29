@@ -19,6 +19,7 @@ use keydo_core::buffer::events::EditedBuffer;
 use keydo_core::buffer::events::ModifiedChange;
 use keydo_core::buffer::events::ModifiedChanged;
 use keydo_core::buffer::events::OpenedBuffer;
+use keydo_core::buffer::events::RetargetedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::context::ExecutionContextFactory;
 use keydo_core::context::ExecutionContextInner;
@@ -1254,6 +1255,9 @@ impl ServerRunner {
                 });
             }
         }
+        for retarget in self.env.buffers.take_retargeted() {
+            bus.dispatch_event::<RetargetedBuffer>(retarget);
+        }
         for buffer_id in self.env.buffers.take_closed() {
             bus.dispatch_event::<ClosedBuffer>(buffer_id);
         }
@@ -1431,6 +1435,9 @@ mod tests {
     use keydo_core::action::WidgetActionIn;
     use keydo_core::action::WidgetTarget;
     use keydo_core::buffer::core::BufferBuilder;
+    use keydo_core::buffer::core::BufferSource;
+    use keydo_core::buffer::core::FileLoad;
+    use keydo_core::buffer::events::Retarget;
     use keydo_core::buffer::store::BufferHandle;
     use keydo_core::buffer::store::BufferStore;
     use keydo_core::config::EditorConfig;
@@ -2012,6 +2019,32 @@ mod tests {
         runner.flush_buffer_events();
 
         assert_eq!(announced::<ClosedBuffer>(&mut dispatched), [id]);
+    }
+
+    #[tokio::test]
+    async fn a_retargeted_buffer_is_announced_once() {
+        let (mut runner, mut dispatched) = test_runner();
+        let handle = memory_buffer(&runner, "");
+        let file = keydo_core::buffer::core::Buffer::from_rope_with_source(
+            BufferSource::File { path: PathBuf::from("/work/a.rs"), load: FileLoad::Complete },
+            Rope::new(),
+            None,
+        );
+        let moved = runner.env.buffers.insert(file);
+
+        runner.env.buffers.retarget(&[
+            (handle.id(), PathBuf::from("/work/scratch.rs")),
+            (moved.id(), PathBuf::from("/work/b.rs")),
+        ]);
+        runner.flush_buffer_events();
+        runner.flush_buffer_events();
+
+        let retarget = Retarget {
+            buffer_id: moved.id(),
+            from: PathBuf::from("/work/a.rs"),
+            to: PathBuf::from("/work/b.rs"),
+        };
+        assert_eq!(announced::<RetargetedBuffer>(&mut dispatched), [retarget]);
     }
 
     #[tokio::test]

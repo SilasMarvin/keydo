@@ -1325,8 +1325,10 @@ mod tests {
         plugin.sent.insert(canonical_from.clone(), held.clone());
 
         let to = real.join("bar.rs");
+        let moving = buffers.under(&canonical_from);
         std::fs::rename(&canonical_from, &to).expect("the rename");
-        plugin.reopen_renamed(&canonical_from, &to, &buffers, &DispatchBus::new(Arc::new(Silent)));
+        let dispatch = DispatchBus::new(Arc::new(Silent));
+        plugin.reopen_renamed(&to, &moving, &buffers, &dispatch);
 
         let canonical_to = to.canonicalize().expect("it exists now");
         assert_eq!(
@@ -1432,9 +1434,10 @@ mod tests {
         let mut received = plugin.servers.connect(key("rust-analyzer"));
         track(&mut plugin, buffer_id, "/work/foo.rs", vec![key("rust-analyzer")]);
 
+        let moving = buffers.under(Path::new("/work/foo.rs"));
         plugin.reopen_renamed(
-            Path::new("/work/foo.rs"),
             Path::new("/work/bar.rs"),
+            &moving,
             &buffers,
             &DispatchBus::new(Arc::new(Silent)),
         );
@@ -1459,6 +1462,58 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_renamed_directory_moves_every_buffer_inside_it() {
+        let buffers = Arc::new(BufferStore::new());
+        let file = |path: &str| {
+            buffers.insert(Buffer::from_rope_with_source(
+                BufferSource::File { path: PathBuf::from(path), load: FileLoad::Complete },
+                Rope::from_str("fn main() {}\n"),
+                None,
+            ))
+        };
+        let code = file("/work/src/main.rs");
+        let notes = file("/work/src/docs/notes.txt");
+        let beside = file("/work/srcs/other.rs");
+
+        let mut plugin = LspPlugin::default();
+        let mut received = plugin.servers.connect(key("rust-analyzer"));
+        track(&mut plugin, code.id(), "/work/src/main.rs", vec![key("rust-analyzer")]);
+
+        let moving = buffers.under(Path::new("/work/src"));
+        plugin.reopen_renamed(
+            Path::new("/work/lib"),
+            &moving,
+            &buffers,
+            &DispatchBus::new(Arc::new(Silent)),
+        );
+
+        let path_of = |buffer_id| match &buffers.get(buffer_id).expect("open").read().source {
+            BufferSource::File { path, .. } => path.clone(),
+            BufferSource::Memory { .. } => unreachable!("a file buffer"),
+        };
+        assert_eq!(path_of(code.id()), PathBuf::from("/work/lib/main.rs"));
+        assert_eq!(path_of(notes.id()), PathBuf::from("/work/lib/docs/notes.txt"), "no server");
+        assert_eq!(path_of(beside.id()), PathBuf::from("/work/srcs/other.rs"));
+        assert_eq!(plugin.tracked[&code.id()].path, PathBuf::from("/work/lib/main.rs"));
+        let uris: Vec<_> = notices(&mut received)
+            .into_iter()
+            .map(|notice| match notice {
+                Notice::DidClose { uri } | Notice::DidOpen { uri, .. } => uri,
+                other => panic!("not a close or open: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            uris,
+            [
+                uri::from_path(Path::new("/work/src/main.rs")),
+                uri::from_path(Path::new("/work/lib/main.rs")),
+            ],
+            "the tracked file closed and reopened"
+        );
+        assert_eq!(buffers.take_retargeted().len(), 2, "both moves are announced");
     }
 }
 

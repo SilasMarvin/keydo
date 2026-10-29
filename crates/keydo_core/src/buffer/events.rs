@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use super::BufferId;
 use crate::event::KeydoEvent;
 use crate::mode::ModeId;
@@ -15,6 +17,23 @@ pub struct ClosedBuffer;
 
 impl KeydoEvent for ClosedBuffer {
     type Payload = BufferId;
+}
+
+/// A buffer pointed at a new path, carried by [`RetargetedBuffer`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Retarget {
+    pub buffer_id: BufferId,
+    /// As the buffer held it.
+    pub from: PathBuf,
+    /// As the move named it.
+    pub to: PathBuf,
+}
+
+/// A buffer now holds a different path: its file, or a directory above it, was renamed.
+pub struct RetargetedBuffer;
+
+impl KeydoEvent for RetargetedBuffer {
+    type Payload = Retarget;
 }
 
 pub struct FocusedBuffer;
