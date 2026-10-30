@@ -328,7 +328,6 @@ pub fn client(root: &std::path::Path, initialization_options: Option<Value>) -> 
                 // `resolveProvider` is not asked for: a hint is a few characters, and a round trip
                 // per hint to learn what it says would cost more than saying it.
                 "inlayHint": { "dynamicRegistration": false },
-                // `snippetSupport` is not claimed: nothing here jumps between a snippet's holes.
                 "completion": {
                     "dynamicRegistration": false,
                     // The `use` line an auto-import brings is fetched on accept; rust-analyzer
@@ -336,7 +335,7 @@ pub fn client(root: &std::path::Path, initialization_options: Option<Value>) -> 
                     // `documentation` is fetched for the chosen item and shown beside the list.
                     // `detail` is not claimed: the list shows it.
                     "completionItem": {
-                        "snippetSupport": false,
+                        "snippetSupport": true,
                         "resolveSupport": { "properties": ["additionalTextEdits", "documentation"] },
                     },
                     "contextSupport": false,

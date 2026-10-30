@@ -1490,6 +1490,7 @@ mod tests {
 mod sync_tests {
     use std::fs;
 
+    use keydo_core::action::ActionInvocation;
     use keydo_core::buffer::core::Buffer;
     use keydo_core::config::EditorConfig;
     use keydo_core::context::RuntimeEnv;
@@ -1592,6 +1593,11 @@ mod sync_tests {
 
         fn text(&self) -> String {
             self.stage.env().buffers.get_from_handle(self.stage.buffer()).read().rope.to_string()
+        }
+
+        /// The actions dispatched to the window since last asked.
+        pub(crate) fn actions(&self) -> Vec<ActionInvocation> {
+            self.recorder.take_actions()
         }
 
         fn notices(&mut self) -> Vec<Notice> {

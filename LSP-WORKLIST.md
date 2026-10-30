@@ -84,8 +84,8 @@ what needs it; items here name those by TODO number.
   (TODO 21), and the panel closes when the server answers that the cursor left the call.
 - [x] 21. Done: hover keeps the server's whole answer in an overlay on the editor, in its own
   `HoverPopup` mode, and keydo_helix_movement binds Ctrl+d and Ctrl+u to scroll it.
-- [ ] 22. Snippets in completion, once TODO 22 lands them in core: claim `snippetSupport`, hand
-  the item's text to core, and remove `completion::filled_in`.
+- [x] 22. Done: `snippetSupport` is claimed, a snippet item's text goes to
+  `snippet::session::insert` through `ApplyEdits`, and `completion::filled_in` is gone.
 - [x] 28. Done: the chosen item's documentation is drawn beside the list, as it came or asked
   for with `completionItem/resolve` the first time the item is chosen, the window's last such
   question taken back.

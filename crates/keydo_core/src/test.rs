@@ -194,6 +194,8 @@ pub mod runtime {
     use ratatui::buffer::Buffer as Cells;
     use ratatui::layout::Rect;
 
+    use crate::action::ActionInvocation;
+    use crate::action::ActionRegistry;
     use crate::action::ActionRegistryBuilder;
     use crate::buffer::core::Buffer;
     use crate::buffer::events::BufferEdit;
@@ -263,9 +265,7 @@ pub mod runtime {
             buffers: Arc::default(),
             config,
             runtime: Arc::clone(runtime),
-            actions: Arc::new(
-                ActionRegistryBuilder::new().finish().expect("empty action registry"),
-            ),
+            actions: Arc::new(widget_actions()),
             keymaps: Arc::new(KeymapRegistry::default()),
             gutters: Arc::default(),
             decorations: Arc::default(),
@@ -285,23 +285,40 @@ pub mod runtime {
         fn dispatch(&self, _message: DispatchMessage) {}
     }
 
-    /// Keeps every event dispatched to it, in order, for a test to hand on.
+    /// Keeps every event and window action dispatched to it, in order, for a test to hand on.
     #[derive(Default)]
-    pub struct Recorder(Mutex<Vec<Event>>);
+    pub struct Recorder {
+        events: Mutex<Vec<Event>>,
+        actions: Mutex<Vec<ActionInvocation>>,
+    }
 
     impl Recorder {
         /// The events dispatched since last asked, oldest first.
         pub fn take(&self) -> Vec<Event> {
-            mem::take(&mut self.0.lock())
+            mem::take(&mut self.events.lock())
+        }
+
+        /// The actions dispatched to windows since last asked, oldest first.
+        pub fn take_actions(&self) -> Vec<ActionInvocation> {
+            mem::take(&mut self.actions.lock())
         }
     }
 
     impl DispatchSink for Recorder {
         fn dispatch(&self, message: DispatchMessage) {
-            if let DispatchMessage::Event(event) = message {
-                self.0.lock().push(event);
+            match message {
+                DispatchMessage::Event(event) => self.events.lock().push(event),
+                DispatchMessage::Action { invocation, .. } => self.actions.lock().push(invocation),
+                DispatchMessage::ServerAction { .. } | DispatchMessage::Redraw => {}
             }
         }
+    }
+
+    /// The widget actions the binary declares, registered as the editor registers them.
+    fn widget_actions() -> ActionRegistry {
+        let mut actions = ActionRegistryBuilder::new();
+        actions.register_inventory_widget_actions().expect("the widget actions register");
+        actions.finish().expect("an action registry")
     }
 
     /// The stage's window, for a handler run with no window of its own.
