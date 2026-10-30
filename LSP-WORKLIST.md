@@ -107,6 +107,5 @@ what needs it; items here name those by TODO number.
 
 - [x] 25. Fixed: `a_diagnostic_whose_text_was_deleted_is_not_counted` deletes the text through
   `Buffer::apply` and counts what the buffer holds, so it fails without `invalidate: true`.
-- [ ] 26. Untested: diagnostic marks surviving edits, and document sync. `on_buffer_opened`,
-  `_edited` and `_saved` are wired in `lib.rs` and no test drives them. Plugin-level tests of
-  widget decisions wait on TODO 17.
+- [x] 26. Done: `sync_tests` in `lib.rs` drive `on_buffer_opened`, `_edited` and `_saved` through a
+  `Stage` over a real file, and a published diagnostic is followed through edits to its text.
