@@ -575,8 +575,8 @@ impl ServerRunner {
     fn settle_widgets(&mut self, window_id: WindowId) {
         let dispatch = self.bus();
         for _ in 0..SETTLE_PASSES {
-            // A settle clamps against the current text, so it must see the edits followed first.
-            self.follow_edits();
+            // A settle clamps against the current text, and anything it fires follows the edits.
+            self.announce_edits();
             // Out of the map so the factory's window lookup cannot alias it.
             let Some(mut window_state) = self.windows.remove(&window_id) else { return };
             let ops = {
@@ -1276,14 +1276,20 @@ impl ServerRunner {
         }
     }
 
-    /// Follows what the buffers have done since the last drain, dispatches it, and watches the
-    /// files they now hold.
-    fn flush_buffer_events(&mut self) {
+    /// Follows the buffers' new edits and dispatches them.
+    fn announce_edits(&mut self) {
         self.follow_edits();
         let bus = self.bus();
         for edit in self.unannounced.drain(..) {
             bus.dispatch_event::<EditedBuffer>(edit);
         }
+    }
+
+    /// Follows what the buffers have done since the last drain, dispatches it, and watches the
+    /// files they now hold.
+    fn flush_buffer_events(&mut self) {
+        self.announce_edits();
+        let bus = self.bus();
         for buffer in self.env.buffers.values() {
             let mut buffer = buffer.write();
             if let Some(modified) = buffer.take_modified_change() {
@@ -1512,6 +1518,7 @@ mod tests {
     use keydo_core::tui::widget::Renderable;
     use keydo_core::tui::widget::ViewContext;
     use keydo_core::tui::widget::editor::Editor;
+    use keydo_core::tui::widget::editor::events::SelectionChanged;
     use keydo_core::tui::widget::widget_claim;
     use keydo_core::window::WindowOp;
     use keydo_core::window::WindowView;
@@ -2523,6 +2530,38 @@ mod tests {
 
         assert!(repaint, "repainted");
         assert_eq!(settles.load(Ordering::SeqCst), 1, "after settling");
+    }
+
+    #[tokio::test]
+    async fn an_edit_is_announced_before_anything_a_settle_against_it_fires() {
+        let (mut runner, mut dispatched) = test_runner();
+        let handle = memory_buffer(&runner, "hello");
+        let window = open_window_on(&mut runner, handle.clone());
+        runner.settle_widgets(window);
+        while dispatched.try_recv().is_ok() {}
+        let buffer = runner.env.buffers.get_from_handle(&handle);
+        {
+            let mut buffer = buffer.write();
+            let change = Transaction::change(&buffer.rope, [(0, 0, Some("ab".into()))].into_iter());
+            let epoch = buffer.history.mutation_epoch();
+            let loader = runner.env.runtime.syntax_loader();
+            buffer.apply(change.changes(), epoch, loader).expect("applies");
+        }
+
+        runner.settle_widgets(window);
+
+        let fired: Vec<TypeId> = std::iter::from_fn(|| dispatched.try_recv().ok())
+            .filter_map(|msg| match msg {
+                ServerMsg::Dispatch { message: DispatchMessage::Event(event) } => {
+                    Some(event.event_type)
+                }
+                _ => None,
+            })
+            .collect();
+        let edited = fired.iter().position(|kind| *kind == TypeId::of::<EditedBuffer>());
+        let moved = fired.iter().position(|kind| *kind == TypeId::of::<SelectionChanged>());
+        let in_order = matches!((edited, moved), (Some(edited), Some(moved)) if edited < moved);
+        assert!(in_order, "the edit first: {fired:?}");
     }
 
     /// Draws nothing; something for a settle to remove.
