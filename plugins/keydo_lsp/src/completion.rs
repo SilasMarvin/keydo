@@ -206,6 +206,8 @@ pub(crate) struct Item {
     /// The span `text` replaces, when the server said; `None` means the name at the cursor.
     pub range: Option<Range>,
     pub text: String,
+    /// `text` is a snippet, with tabstops to fill in.
+    pub snippet: bool,
     /// Edits elsewhere in the file that go with it — the `use` line for a name being imported.
     pub additional: Vec<TextEdit>,
     /// The server left `additional` out, to send when the item is resolved.
@@ -269,9 +271,7 @@ fn item_of(value: &Value, server: &Arc<ServerKey>, resolves: bool) -> Option<Ite
         .or_else(|| Some(value.get("insertText")?.as_str()?.to_string()))
         .unwrap_or_else(|| label.clone());
 
-    // Nothing here jumps between holes, so a snippet goes in with its defaults.
     let snippet = value.get("insertTextFormat").and_then(Value::as_u64) == Some(2);
-    let text = if snippet { filled_in(&text) } else { text };
 
     // An item whose extra edits cannot all be read is not offered, rather than applied in part.
     let sent = value.get("additionalTextEdits").and_then(Value::as_array);
@@ -297,6 +297,7 @@ fn item_of(value: &Value, server: &Arc<ServerKey>, resolves: bool) -> Option<Ite
         filter,
         range,
         text,
+        snippet,
         additional,
         edits_left_out,
         documentation,
@@ -493,61 +494,6 @@ fn cursor_in_window(ctx: &mut dyn ExecutionContext) -> Option<(BufferId, usize)>
     let buffer = ctx.buffers().get(buffer_id)?;
     let guard = buffer.read();
     Some((buffer_id, selection.primary().cursor(guard.rope.slice(..))))
-}
-
-/// A snippet with its placeholders replaced by their defaults.
-///
-/// `$0`, `$1`, `${1}` and `${1:name}` are the forms in the wild; the last keeps `name`. A `\$`
-/// is an escaped dollar and stays one.
-fn filled_in(snippet: &str) -> String {
-    let mut out = String::with_capacity(snippet.len());
-    let mut chars = snippet.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\\' && chars.peek() == Some(&'$') {
-            out.push('$');
-            chars.next();
-            continue;
-        }
-        if ch != '$' {
-            out.push(ch);
-            continue;
-        }
-        match chars.peek() {
-            // `$1`, `$0`: a hole with no default, so nothing goes in it.
-            Some(digit) if digit.is_ascii_digit() => {
-                while chars.peek().is_some_and(char::is_ascii_digit) {
-                    chars.next();
-                }
-            }
-            Some('{') => {
-                chars.next();
-                let mut inner = String::new();
-                let mut depth = 1;
-                for ch in chars.by_ref() {
-                    match ch {
-                        '{' => depth += 1,
-                        '}' => {
-                            depth -= 1;
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                    if depth > 0 {
-                        inner.push(ch);
-                    }
-                }
-                // `1:name` keeps `name`; a bare `1` keeps nothing.
-                if let Some((_, default)) = inner.split_once(':') {
-                    out.push_str(default);
-                }
-            }
-            // A dollar that is not a placeholder is a dollar.
-            _ => out.push('$'),
-        }
-    }
-    out
 }
 
 /// Takes the selected completion.
@@ -975,6 +921,7 @@ impl LspPlugin {
             buffer_id: now.buffer_id,
             base_epoch: now.epoch,
             edits: serde_json::to_string(&edits)?,
+            snippet: false,
         })?;
         if let Some(invocation) = request.resolve(ctx.action_registry())? {
             ctx.dispatch().dispatch_action_to(resolved.window_id, invocation);
@@ -1016,6 +963,7 @@ impl LspPlugin {
             buffer_id: now.buffer_id,
             base_epoch: now.epoch,
             edits: serde_json::to_string(&edits)?,
+            snippet: item.snippet,
         })?;
         if let Some(invocation) = request.resolve(ctx.action_registry())? {
             ctx.dispatch().dispatch_action_to(window_id, invocation);
@@ -1061,7 +1009,10 @@ fn open_list(
 
 #[cfg(test)]
 mod tests {
+    use keydo_core::action::ParsedActionParams;
     use keydo_core::buffer::events::BufferEdit;
+    use keydo_core::buffer::events::OpenedBuffer;
+    use keydo_core::keymap::ParamsSource;
     use keydo_core::transaction::Transaction;
     use keydo_core::tui::widget::editor::Editor;
     use ropey::Rope;
@@ -1179,6 +1130,7 @@ mod tests {
             detail: None,
             range: Some(range(at(3, 4), at(3, 7))),
             text: "println".into(),
+            snippet: false,
             additional: vec![
                 TextEdit { range: range(at(0, 0), at(0, 0)), new_text: "use io;\n".into() },
                 TextEdit { range: range(at(3, 9), at(3, 9)), new_text: "!".into() },
@@ -1375,29 +1327,18 @@ mod tests {
         assert!(item.additional[0].new_text.contains("HashMap"));
     }
 
-    /// A snippet goes in as its template with the defaults kept.
     #[test]
-    fn a_snippet_goes_in_with_its_defaults_filled_in() {
+    fn a_snippet_is_kept_whole_for_the_editor_to_fill_in() {
         let result = json!([{
             "label": "map",
             "insertText": "map(|${1:x}| $0)",
             "insertTextFormat": 2,
         }]);
 
-        assert_eq!(items_of(&result, &offering_server(), false)[0].text, "map(|x| )");
-    }
+        let item = &items_of(&result, &offering_server(), false)[0];
 
-    #[test]
-    fn a_placeholder_with_no_default_leaves_nothing_behind() {
-        assert_eq!(filled_in("if $1 {\n    $0\n}"), "if  {\n    \n}");
-        assert_eq!(filled_in("${1}call()"), "call()");
-    }
-
-    /// An escaped dollar is a dollar, and one that is not a placeholder is too.
-    #[test]
-    fn a_dollar_that_is_not_a_placeholder_survives() {
-        assert_eq!(filled_in("cost: \\$5"), "cost: $5");
-        assert_eq!(filled_in("a $ b"), "a $ b");
+        assert_eq!(item.text, "map(|${1:x}| $0)");
+        assert!(item.snippet);
     }
 
     /// Only a snippet is read as one. A plain item containing a dollar is text.
@@ -1428,6 +1369,7 @@ mod tests {
                 detail: None,
                 range: None,
                 text: (*label).into(),
+                snippet: false,
                 additional: Vec::new(),
                 edits_left_out: false,
                 documentation: None,
@@ -1633,6 +1575,7 @@ mod tests {
                 detail: None,
                 range: None,
                 text: (*label).into(),
+                snippet: false,
                 additional: Vec::new(),
                 edits_left_out: false,
                 documentation: None,
@@ -1681,6 +1624,47 @@ mod tests {
             let (_, list) = window.iter_focus::<panel::CompletionPanel>().next()?;
             list.documentation().map(str::to_string)
         })
+    }
+
+    #[tokio::test]
+    async fn accepting_a_snippet_hands_the_editor_its_text_as_a_snippet() {
+        let mut serving = Serving::new("fn main() {}\n");
+        serving.deliver::<OpenedBuffer>(serving.buffer_id());
+        let item = Item {
+            snippet: true,
+            text: "push(${1:value})".into(),
+            resolve: None,
+            ..labelled(&["push"]).remove(0)
+        };
+        let item = Item { server: Arc::new(serving.server.clone()), ..item };
+        let asked = Asked { buffer_id: serving.buffer_id(), epoch: 0 };
+        let bucket = panel::Bucket {
+            server: Arc::clone(&item.server),
+            order: 0,
+            items: vec![item].into(),
+            asked,
+        };
+        serving.stage.handle(|ctx| {
+            let mut window = ctx.current_window().expect("a window");
+            let editor = window.focused_widget().typed::<Editor>().expect("the editor");
+            let list = panel::CompletionPanel::new(bucket, 0, "");
+            window.add_floating_overlay::<CompletionList, _>(editor, list, COMPLETION_Z);
+        });
+
+        let plugin = serving.plugged.plugin();
+        serving.stage.handle(|ctx| plugin.accept_completion(&(), ctx)).expect("accepted");
+
+        let snippets: Vec<bool> = serving
+            .actions()
+            .iter()
+            .filter_map(|invocation| match &invocation.params {
+                ParamsSource::Static(params) => params
+                    .downcast_ref::<ParsedActionParams<apply::ApplyEditsArgs>>()
+                    .map(|args| args.params.snippet),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(snippets, [true]);
     }
 
     #[tokio::test]
@@ -2128,6 +2112,7 @@ pub mod panel {
                     detail: None,
                     range: None,
                     text: (*label).into(),
+                    snippet: false,
                     additional: Vec::new(),
                     edits_left_out: false,
                     documentation: None,
