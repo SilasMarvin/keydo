@@ -57,7 +57,7 @@
 
 22. Snippets, as a core feature. rust-analyzer sends call arguments (`init_logging(${1:mode})$0`) only to a client that claims `completionItem.snippetSupport`, and its assists use snippet text edits too; keydo claims neither, so accepting a function inserts the bare name, and `completion::filled_in` flattens any snippet a server sends anyway. What it takes: a parser for the LSP snippet grammar (tabstops, placeholders, choices, variables, nesting); tabstops held as marks so they move with edits, and mirrored tabstops as multiple cursors; a session that is an overlay on the editor in insert mode, binding Tab and Shift+Tab to move between tabstops and ending when insert does; and an entry point for inserting a snippet as an edit. Completion's side is LSP-WORKLIST 22. Its own PR
 
-23. No panic isolation on the runner task: a panic in any handler, provider or widget unwinds it and the editor freezes silently. Each language server's session task is guarded; the runner that drives every plugin is not. `catch_unwind` around a unit of work, reporting the panic and dropping what it was doing, would keep the editor alive
+23. Dropped: panic isolation on the runner task is not wanted
 
 24. Closed: the end-of-message settle loop (`ServerRunner::settle_written`) flushes buffer events after each pass, so an edit a settle makes is announced before the runner waits for the next message, and windows following it settle in the same loop
 
