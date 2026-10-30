@@ -24,6 +24,13 @@
 "ui.virtual.indent-guide" = "indent-guide"
 "ui.virtual.inlay-hint" = { fg = "comment", modifiers = ["italic"] }
 
+"ui.menu.selected" = { bg = "selection-primary" }
+"ui.menu.scroll" = "comment"
+"ui.menu.match" = { fg = "misc", modifiers = ["bold"] }
+"ui.popup.border" = "linenr"
+"ui.popup.heading" = { fg = "fg-bright", modifiers = ["bold"] }
+"ui.popup.active" = { modifiers = ["bold", "underlined"], underline = { color = "fg-bright" } }
+
 "ui.splash.header" = { fg = "keyword", modifiers = ["bold"] }
 "ui.splash.positive" = { fg = "string", modifiers = ["bold"] }
 

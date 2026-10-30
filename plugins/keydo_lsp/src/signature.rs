@@ -33,10 +33,6 @@ use crate::wire::capabilities::Feature;
 use crate::wire::decode;
 use crate::wire::markup::documentation_text;
 
-/// How much of a server's prose to keep under the signature. A signature is one line and the
-/// documentation under it is a reminder, not the manual.
-const MAX_DOC_LINES: usize = 3;
-
 /// A server answered a signature help request.
 pub struct SignatureResolved;
 
@@ -66,7 +62,10 @@ pub struct Signature {
     /// Absent when the server did not say which parameter is active, or named one that is not
     /// in the label it sent.
     pub active: Option<(usize, usize)>,
+    /// What it does, as markdown.
     pub documentation: Option<String>,
+    /// The language the label is written in, which is the buffer's.
+    pub language: Option<String>,
 }
 
 /// The signature to show out of a `textDocument/signatureHelp` answer.
@@ -91,7 +90,7 @@ pub fn from_wire(result: Value) -> Option<Signature> {
         Some(ActiveParameter::Null) | None => None,
     };
     let documentation = signature.documentation.as_ref().and_then(documentation_of);
-    Some(Signature { label: signature.label, active, documentation })
+    Some(Signature { label: signature.label, active, documentation, language: None })
 }
 
 /// Whether what was just typed ends a call's opening, as this server spells it.
@@ -173,13 +172,11 @@ fn utf16_to_byte(text: &str, offset: usize) -> Option<usize> {
     (units == offset).then_some(text.len())
 }
 
-/// The prose under a signature, trimmed to a reminder.
+/// The prose under a signature, as markdown.
 fn documentation_of(documentation: &Documentation) -> Option<String> {
     let text = documentation_text(documentation);
-    // Servers send markdown whatever the client asked for, and a fence or a blank run would
-    // otherwise spend the whole budget; `hover` already cuts prose down for a panel.
-    let text = crate::hover::trim(text, Some(MAX_DOC_LINES));
-    (!text.is_empty()).then_some(text)
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 /// The text an edit inserted, when it inserted exactly one run of it.
@@ -292,9 +289,14 @@ impl LspPlugin {
         if !self.hear_signature(resolved) {
             return Ok(());
         }
-        let Some(mut window) = ctx.window(resolved.window_id) else { return Ok(()) };
         let (buffer_id, typed_in) = (resolved.buffer_id, resolved.typed_in);
-        let signature = resolved.signature.clone();
+        let language = ctx.buffers().get(buffer_id).and_then(|buffer| {
+            let buffer = buffer.read();
+            buffer.language.as_ref().map(|language| language.config.name.clone())
+        });
+        let Some(mut window) = ctx.window(resolved.window_id) else { return Ok(()) };
+        let signature =
+            resolved.signature.clone().map(|signature| Signature { language, ..signature });
         window.with_render(handle, move |panel| panel.show(signature, buffer_id, typed_in));
         Ok(())
     }
@@ -590,21 +592,17 @@ mod tests {
     }
 
     #[test]
-    fn documentation_is_trimmed_to_a_reminder() {
+    fn documentation_is_kept_as_markdown_for_the_panel_to_cut() {
         let result = json!({
             "signatures": [{
                 "label": "f()",
-                "documentation": "one\ntwo\nthree\nfour\nfive",
+                "documentation": { "kind": "markdown", "value": "one\n\n`two`\n\nthree\n" },
             }],
         });
 
         let signature = from_wire(result).expect("a signature");
 
-        assert_eq!(
-            signature.documentation.as_deref(),
-            Some("one\ntwo\nthree\n…"),
-            "and says it was cut"
-        );
+        assert_eq!(signature.documentation.as_deref(), Some("one\n\n`two`\n\nthree"));
     }
 
     /// A stage over `text` at `at`, its server offering signature help, showing one if `shown`.
@@ -713,23 +711,27 @@ pub mod panel {
     use keydo_core::mode::ModeId;
     use keydo_core::plugin::deps::ratatui::buffer::Buffer;
     use keydo_core::plugin::deps::ratatui::layout::Rect;
+    use keydo_core::plugin::deps::ratatui::style::Modifier;
+    use keydo_core::plugin::deps::ratatui::style::Style;
     use keydo_core::plugin::deps::ratatui::text::Line;
     use keydo_core::plugin::deps::ratatui::text::Span;
-    use keydo_core::plugin::deps::ratatui::widgets::Block;
-    use keydo_core::plugin::deps::ratatui::widgets::BorderType;
-    use keydo_core::plugin::deps::ratatui::widgets::Borders;
-    use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
-    use keydo_core::plugin::deps::ratatui::widgets::Widget;
-    use keydo_core::plugin::deps::ratatui::widgets::Wrap;
     use keydo_core::tui::widget::CurrentWidgetContext;
+    use keydo_core::tui::widget::FloatPlacement;
+    use keydo_core::tui::widget::FloatSpace;
     use keydo_core::tui::widget::Floatable;
     use keydo_core::tui::widget::Renderable;
     use keydo_core::tui::widget::ViewContext;
 
     use super::Signature;
+    use crate::ui::docs;
+    use crate::ui::docs::Docs;
+    use crate::ui::markdown::Header;
     use crate::ui::panel;
+    use crate::ui::panel::Side;
 
     const WIDTH: u16 = 72;
+    /// Rows of documentation under the signature: a reminder, not the manual.
+    const DOC_ROWS: u16 = 3;
 
     #[derive(Default)]
     pub struct SignaturePanel {
@@ -737,6 +739,9 @@ pub mod panel {
         /// The buffer and mode the answer was asked in, so [`Self::settle`] can tell when it
         /// stopped being about what is on screen.
         asked_in: Option<(BufferId, ModeId)>,
+        /// The label shown and the column its text was first drawn from, so typing the
+        /// arguments does not slide it along.
+        anchor: Option<(String, u16)>,
     }
 
     impl SignaturePanel {
@@ -765,43 +770,75 @@ pub mod panel {
             self.signature = signature.filter(|_| self.asked_in.is_some());
         }
 
-        /// The signature as one line, with the argument being typed picked out.
-        fn line(signature: &Signature, ctx: &ViewContext) -> Line<'static> {
-            let theme = ctx.runtime().theme();
-            let plain = theme.get("ui.notification.text");
-            let Some((start, end)) = signature.active else {
-                return Line::from(Span::styled(signature.label.clone(), plain));
-            };
-            let label = &signature.label;
-            Line::from(vec![
-                Span::styled(label[..start].to_string(), plain),
-                Span::styled(label[start..end].to_string(), theme.get("ui.notification.info")),
-                Span::styled(label[end..].to_string(), plain),
-            ])
-        }
-
-        /// What [`render`](Renderable::render) will draw, as plain text, for measuring it.
-        fn body(signature: &Signature) -> String {
-            match &signature.documentation {
-                Some(documentation) => format!("{}\n{documentation}", signature.label),
-                None => signature.label.clone(),
+        /// The signature over its documentation.
+        fn docs(signature: &Signature) -> Docs<'_> {
+            let language = signature.language.as_deref();
+            Docs {
+                header: Some(Header { code: signature.label.trim(), language }),
+                markdown: signature.documentation.as_deref().unwrap_or_default(),
             }
         }
 
-        fn height(&self, full: Rect) -> u16 {
-            let Some(signature) = &self.signature else {
-                return 0;
-            };
-            let inner = panel::inner_width(full, WIDTH);
-            if inner == 0 {
-                return 0;
-            }
-            let lines = Paragraph::new(Self::body(signature))
-                .wrap(Wrap { trim: false })
-                .line_count(inner)
-                .max(1) as u16;
-            panel::bordered_height(full, lines)
+        /// Over the line being typed, its text from the column the signature first showed at.
+        fn area(&mut self, space: FloatSpace<'_>) -> Rect {
+            let (width, height) = self.size(space.full);
+            let label = self.signature.as_ref().map(|signature| signature.label.as_str());
+            let at = space.cursor.map(|cursor| {
+                let (column, line) = panel::framed_at(cursor, space.full.x);
+                match (&self.anchor, label) {
+                    (Some((held, column)), Some(label)) if held == label => (*column, line),
+                    _ => {
+                        self.anchor = label.map(|label| (label.to_string(), column));
+                        (column, line)
+                    }
+                }
+            });
+            panel::beside(space, at, width, height, Side::Above)
         }
+
+        /// As wide as its longest line, and as tall as the signature and a few rows of what it
+        /// does, within `full`.
+        fn size(&self, full: Rect) -> (u16, u16) {
+            let Some(docs) =
+                self.signature.as_ref().map(Self::docs).filter(|docs| !docs.is_empty())
+            else {
+                return (0, 0);
+            };
+            let width = docs.wanted_width().min(WIDTH).min(full.width);
+            let room = full.height.saturating_sub(panel::BOTTOM_MARGIN);
+            (width, docs.height_under_header(width, DOC_ROWS).min(room))
+        }
+    }
+
+    /// `lines` with the bytes `start..end` of the text they spell, a line apart, drawn in `style`
+    /// too.
+    fn picked_out(
+        lines: Vec<Line<'static>>,
+        (start, end): (usize, usize),
+        style: Style,
+    ) -> Vec<Line<'static>> {
+        let mut at = 0;
+        let mut picked = Vec::new();
+        for line in lines {
+            let mut spans = Vec::new();
+            for span in line.spans {
+                let (from, to) = (at, at + span.content.len());
+                at = to;
+                let (low, high) = (start.clamp(from, to) - from, end.clamp(from, to) - from);
+                let text = span.content.as_ref();
+                for (part, stands_out) in
+                    [(&text[..low], false), (&text[low..high], true), (&text[high..], false)]
+                {
+                    if !part.is_empty() {
+                        let style = if stands_out { span.style.patch(style) } else { span.style };
+                        spans.push(Span::styled(part.to_string(), style));
+                    }
+                }
+            }
+            at += 1;
+            picked.push(Line::from(spans));
+        }
+        picked
     }
 
     impl Renderable for SignaturePanel {
@@ -831,24 +868,31 @@ pub mod panel {
             let Some(signature) = &self.signature else {
                 return;
             };
+            let docs = Self::docs(signature);
             let theme = ctx.runtime().theme();
-            let block = Block::default()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .border_style(theme.get("ui.notification.info"));
-            let inner = block.inner(area);
-            block.render(area, buf);
-
-            let mut lines = vec![Self::line(signature, ctx)];
-            if let Some(documentation) = &signature.documentation {
-                for line in documentation.lines() {
-                    lines.push(Line::from(Span::styled(
-                        line.to_string(),
-                        theme.get("ui.notification.text"),
-                    )));
+            let base = docs::highlighter(ctx);
+            let stands_out = theme.try_get_exact("ui.popup.active").unwrap_or_else(|| {
+                Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            });
+            let label = signature.label.trim();
+            // Offsets into the label, which the header holds trimmed.
+            let lead = signature.label.len() - signature.label.trim_start().len();
+            let active = signature
+                .active
+                .map(|(start, end)| (start.saturating_sub(lead), end.saturating_sub(lead)));
+            let highlight = |language: Option<&str>, code: &str| {
+                if code != label {
+                    return base(language, code);
                 }
-            }
-            Paragraph::new(lines).wrap(Wrap { trim: false }).render(inner, buf);
+                let lines = base(language, code).unwrap_or_else(|| {
+                    code.lines().map(|line| Line::raw(line.to_string())).collect()
+                });
+                Some(match active {
+                    Some(active) => picked_out(lines, active, stands_out),
+                    None => lines,
+                })
+            };
+            docs.render(area, buf, theme, &highlight, None);
         }
 
         fn as_any(&self) -> &dyn std::any::Any {
@@ -861,11 +905,8 @@ pub mod panel {
     }
 
     impl Floatable for SignaturePanel {
-        /// Bottom left, where this editor puts what it has to say about the cursor. Hover
-        /// takes the same corner and draws over this one when both are up, which needs the
-        /// two to be placed against the cursor rather than docked: LSP-WORKLIST 19.
-        fn floating_area(&self, full: Rect) -> Rect {
-            panel::bottom_left(full, WIDTH, self.height(full))
+        fn place(&mut self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+            FloatPlacement::whole(self.area(space))
         }
     }
 
@@ -877,17 +918,33 @@ pub mod panel {
             Rect { x: 0, y: 0, width: 120, height: 40 }
         }
 
+        #[test]
+        fn a_panel_sits_over_the_line_being_typed() {
+            let mut panel = SignaturePanel::new();
+            panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
+
+            let area = panel.area(FloatSpace {
+                full: full(),
+                cursor: Some((8, 20)),
+                beneath: &[],
+                host: None,
+            });
+
+            assert_eq!((area.x, area.y + area.height), (8 - panel::BORDER - panel::PADDING, 20));
+        }
+
         fn signature() -> Signature {
             Signature {
                 label: "fn compute(first: i32, second: i32) -> i32".into(),
                 active: Some((11, 21)),
                 documentation: None,
+                language: None,
             }
         }
 
         #[test]
         fn an_empty_panel_takes_no_room() {
-            assert_eq!(SignaturePanel::new().floating_area(full()).height, 0);
+            assert_eq!(SignaturePanel::new().area(panel::unanchored(full())).height, 0);
         }
 
         #[test]
@@ -895,7 +952,7 @@ pub mod panel {
             let mut panel = SignaturePanel::new();
             panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
 
-            let area = panel.floating_area(full());
+            let area = panel.area(panel::unanchored(full()));
 
             assert_eq!(area.x, 0);
             assert_eq!(area.y + area.height, full().height - panel::BOTTOM_MARGIN);
@@ -908,7 +965,7 @@ pub mod panel {
             panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
             panel.show(None, 1, Some(ModeId::new("test.insert")));
 
-            assert_eq!(panel.floating_area(full()).height, 0);
+            assert_eq!(panel.area(panel::unanchored(full())).height, 0);
         }
 
         #[test]
@@ -923,7 +980,8 @@ pub mod panel {
             );
 
             assert!(
-                documented.floating_area(full()).height > bare.floating_area(full()).height,
+                documented.area(panel::unanchored(full())).height
+                    > bare.area(panel::unanchored(full())).height,
                 "the prose needs a line of its own"
             );
         }
@@ -944,7 +1002,7 @@ pub mod panel {
             panel.show(Some(signature()), 1, None);
 
             assert_eq!(panel.asked_in, Some((1, ModeId::new("test.insert"))));
-            assert!(panel.floating_area(full()).height > 0);
+            assert!(panel.area(panel::unanchored(full())).height > 0);
         }
 
         #[test]
@@ -953,7 +1011,7 @@ pub mod panel {
             panel.show(Some(signature()), 1, None);
 
             assert_eq!(panel.asked_in, None);
-            assert_eq!(panel.floating_area(full()).height, 0);
+            assert_eq!(panel.area(panel::unanchored(full())).height, 0);
         }
     }
 }

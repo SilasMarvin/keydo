@@ -85,6 +85,12 @@ This is why the status line's percentage tracks the cursor rather than the scrol
 viewport indicator needs this ordering addressed first — either by rendering the main widget before
 docked widgets, or by hoisting view-position computation out of render.
 
+A floating widget is placed and rendered in one detach: `Floatable::place` runs first, told the
+cursor, its host and where the floats below it drew, and returns a `FloatPlacement`; the window then
+blanks the placement's parts and renders the widget into its area straight after, so layout kept in
+`place` is current in `render`. A hidden placement is not blanked, rendered, hit by the mouse, or
+reported to the floats above it.
+
 ## 1) High-level render pipeline (editor)
 
 **Entry points**

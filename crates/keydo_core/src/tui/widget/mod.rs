@@ -187,8 +187,60 @@ impl DockedWidget {
     }
 }
 
+/// Where a floating widget can go.
+#[derive(Clone, Copy)]
+pub struct FloatSpace<'a> {
+    /// The whole window.
+    pub full: Rect,
+    /// The cursor drawn beneath the floating widgets, when one is.
+    pub cursor: Option<(u16, u16)>,
+    /// Where the floating widgets drawn before this one drew, lowest first.
+    pub beneath: &'a [Rect],
+    /// The widget this one is attached to, when it is.
+    pub host: Option<&'a dyn Focusable>,
+}
+
+/// Where a floating widget goes this frame: the area it renders into and the parts it draws in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FloatPlacement {
+    area: Rect,
+    parts: Vec<Rect>,
+}
+
+impl FloatPlacement {
+    /// All of `area`.
+    pub fn whole(area: Rect) -> Self {
+        Self::of_parts([area])
+    }
+
+    /// Only `parts`, rendering into the area that spans them.
+    pub fn of_parts(parts: impl IntoIterator<Item = Rect>) -> Self {
+        let parts: Vec<Rect> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+        let area = parts.iter().copied().reduce(Rect::union).unwrap_or_default();
+        Self { area, parts }
+    }
+
+    /// Nowhere: nothing is blanked, drawn or hit this frame.
+    pub fn hidden() -> Self {
+        Self { area: Rect::default(), parts: Vec::new() }
+    }
+
+    pub fn area(&self) -> Rect {
+        self.area
+    }
+
+    pub fn parts(&self) -> &[Rect] {
+        &self.parts
+    }
+
+    pub fn is_hidden(&self) -> bool {
+        self.area.is_empty()
+    }
+}
+
 pub trait Floatable: Renderable {
-    fn floating_area(&self, full: Rect) -> Rect;
+    /// Where it goes this frame; unless hidden, it renders into the area straight after.
+    fn place(&mut self, space: FloatSpace<'_>, ctx: &ViewContext) -> FloatPlacement;
 }
 
 pub trait FloatableFocusable: Focusable + Floatable {}
@@ -247,7 +299,7 @@ pub enum FocusEntryRef<'a> {
     Floating(&'a FloatingFocusEntry),
 }
 
-impl FocusEntryRef<'_> {
+impl<'a> FocusEntryRef<'a> {
     pub fn widget_type(&self) -> TypeId {
         match self {
             FocusEntryRef::Standard(entry) => entry.widget_type,
@@ -262,8 +314,8 @@ impl FocusEntryRef<'_> {
         }
     }
 
-    pub fn widget(&self) -> &dyn Focusable {
-        match self {
+    pub fn widget(&self) -> &'a dyn Focusable {
+        match *self {
             FocusEntryRef::Standard(entry) => &*entry.widget,
             FocusEntryRef::Floating(entry) => &*entry.widget,
         }
@@ -493,10 +545,10 @@ impl FloatingEntry {
         }
     }
 
-    pub fn floating_area(&self, full: Rect) -> Rect {
+    pub(crate) fn place(&mut self, space: FloatSpace<'_>, ctx: &ViewContext) -> FloatPlacement {
         match self {
-            FloatingEntry::RenderOnly(entry) => entry.widget.floating_area(full),
-            FloatingEntry::Focus(entry) => entry.widget.floating_area(full),
+            FloatingEntry::RenderOnly(entry) => entry.widget.place(space, ctx),
+            FloatingEntry::Focus(entry) => entry.widget.place(space, ctx),
         }
     }
 }

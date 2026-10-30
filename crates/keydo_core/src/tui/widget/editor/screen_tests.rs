@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use parking_lot::Mutex;
 use parking_lot::RwLock;
 use ratatui::buffer::Buffer as TuiBuffer;
 use ratatui::layout::Rect;
@@ -18,14 +19,25 @@ use crate::config::EditorConfig;
 use crate::config::GlobalConfig;
 use crate::config::SoftWrapConfig;
 use crate::context::RuntimeEnv;
+use crate::mode::ModeId;
 use crate::movement::Direction;
 use crate::movement::Movement;
 use crate::selection::Selection;
 use crate::test::runtime::NoopDispatchSink;
 use crate::theme::ThemedStyle;
+use crate::tui::widget::CurrentWidgetContext;
+use crate::tui::widget::FloatPlacement;
+use crate::tui::widget::FloatSpace;
+use crate::tui::widget::Floatable;
+use crate::tui::widget::FloatingEntry;
+use crate::tui::widget::FloatingFocusEntry;
+use crate::tui::widget::FloatingRenderOnlyEntry;
 use crate::tui::widget::FocusEntry;
+use crate::tui::widget::Focusable;
+use crate::tui::widget::Renderable;
 use crate::tui::widget::ViewContext;
 use crate::tui::widget::ViewEnv;
+use crate::tui::widget::WidgetId;
 use crate::tui::widget::document::ViewAlign;
 use crate::tui::widget::document::decoration::DecorationContext;
 use crate::tui::widget::document::decoration::DecorationProvider;
@@ -202,6 +214,84 @@ impl Screen {
         let editor = self.editor();
         let buffer = editor.document.buffer.read();
         editor.document.selection().primary().cursor(buffer.rope.slice(..))
+    }
+}
+
+/// The cursor and the rects beneath that a floating widget was told of.
+type Told = Arc<Mutex<Option<(Option<(u16, u16)>, Vec<Rect>)>>>;
+
+/// Takes `rect`, draws nothing, and keeps what it was told.
+struct Placed {
+    rect: Rect,
+    told: Told,
+    /// The parts it draws in, when not its whole rect.
+    parts: Option<Vec<Rect>>,
+}
+
+impl Renderable for Placed {
+    fn render(
+        &mut self,
+        _area: Rect,
+        _buf: &mut TuiBuffer,
+        _ctx: &ViewContext,
+        _current: CurrentWidgetContext,
+    ) {
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl Focusable for Placed {}
+
+impl Floatable for Placed {
+    fn place(&mut self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+        *self.told.lock() = Some((space.cursor, space.beneath.to_vec()));
+        match &self.parts {
+            Some(parts) => FloatPlacement::of_parts(parts.clone()),
+            None => FloatPlacement::whole(self.rect),
+        }
+    }
+}
+
+/// Takes the top row, and marks the cell two right of the cursor it was placed against.
+#[derive(Default)]
+struct Marker {
+    /// Where its placement put the mark.
+    mark: Option<(u16, u16)>,
+}
+
+impl Renderable for Marker {
+    fn render(
+        &mut self,
+        _area: Rect,
+        buf: &mut TuiBuffer,
+        _ctx: &ViewContext,
+        _current: CurrentWidgetContext,
+    ) {
+        if let Some(mark) = self.mark.take() {
+            buf[mark].set_symbol("*");
+        }
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl Floatable for Marker {
+    fn place(&mut self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+        self.mark = space.cursor.map(|(x, _)| (x + 2, 0));
+        FloatPlacement::whole(Rect::new(0, 0, space.full.width, 1))
     }
 }
 
@@ -712,4 +802,183 @@ fn a_view_aligned_row_stays_at_the_left_edge_when_the_text_scrolls() {
 
     assert!(!frame.rows[0].starts_with('a'), "the view has to scroll for this to test anything");
     assert_eq!(frame.rows[1], "a message", "the row is where the reader is looking");
+}
+
+/// Floats a `Placed` taking `rect` at `z_index`, and hands back what it is told.
+fn float(screen: &mut Screen, rect: Rect, z_index: u8) -> Told {
+    float_in_parts(screen, rect, None, z_index).1
+}
+
+/// As [`float`], drawing in `parts` of `rect` when given; hands back its id too.
+fn float_in_parts(
+    screen: &mut Screen,
+    rect: Rect,
+    parts: Option<Vec<Rect>>,
+    z_index: u8,
+) -> (WidgetId, Told) {
+    let told = Arc::new(Mutex::new(None));
+    let placed = Placed { rect, told: Arc::clone(&told), parts };
+    let float = FloatingFocusEntry::new(Box::new(placed), ModeId::new("test.placed"));
+    let id = rand::random();
+    screen.window.add_floating_widget_with_id(id, FloatingEntry::Focus(float), z_index);
+    (id, told)
+}
+
+#[test]
+fn a_floating_widget_is_placed_against_the_cursor_drawn_beneath_it() {
+    let mut screen = Screen::new("let a = run();\n", EditorConfig::default(), (40, 10));
+    screen.editor().set_selection(Selection::point(8));
+    let told = float(&mut screen, Rect::default(), 1);
+
+    let frame = screen.draw();
+
+    assert_eq!(frame.cursor, Some((8, 0)));
+    assert_eq!(told.lock().as_ref().map(|(cursor, _)| *cursor), Some(frame.cursor));
+}
+
+#[test]
+fn a_floating_widget_is_told_where_those_beneath_it_went() {
+    let mut screen = Screen::new("text\n", EditorConfig::default(), (40, 10));
+    let low = Rect::new(0, 2, 10, 3);
+    let _lowest = float(&mut screen, low, 1);
+    let told = float(&mut screen, Rect::new(0, 6, 10, 2), 2);
+
+    screen.draw();
+
+    assert_eq!(told.lock().as_ref().map(|(_, beneath)| beneath.clone()), Some(vec![low]));
+}
+
+#[test]
+fn the_editor_tells_where_it_drew_a_character_past_inline_text() {
+    let text = "let a = run();\n";
+    let mut screen =
+        Screen::new(text, EditorConfig::default(), (40, 10)).laid_out(text_before(5, ": u32"));
+
+    screen.draw();
+
+    let document = &screen.editor().document;
+    assert_eq!(document.cell_of(4), Some((4, 0).into()), "before the hint");
+    assert_eq!(document.cell_of(8), Some((13, 0).into()), "`r`, after the hint");
+}
+
+#[test]
+fn the_editor_tells_where_it_drew_a_character_on_a_wrapped_row() {
+    let mut screen = Screen::new("0123456789 abcdefghij\n", soft_wrap(), (16, 6));
+
+    let frame = screen.draw();
+
+    let cell = screen.editor().document.cell_of(16).expect("drawn");
+    assert_eq!(cell.y, 1, "on the second row");
+    assert_eq!(frame.rows[1].chars().nth(usize::from(cell.x)), Some('f'));
+}
+
+#[test]
+fn the_editor_tells_of_no_cell_for_a_character_scrolled_out_of_view() {
+    let mut screen = Screen::new(&numbered_lines(30), EditorConfig::default(), (20, 5));
+
+    screen.draw();
+
+    assert!(screen.editor().document.cell_of(0).is_some());
+    assert_eq!(screen.editor().document.cell_of(numbered_lines(29).len()), None);
+}
+
+#[test]
+fn a_floating_widgets_area_is_blanked_before_it_draws() {
+    let mut screen = Screen::new("let a = run();\n", EditorConfig::default(), (40, 10));
+    float(&mut screen, Rect::new(0, 0, 3, 1), 1);
+
+    assert_eq!(screen.draw().rows[0], "    a = run();");
+}
+
+#[test]
+fn only_the_parts_a_floating_widget_draws_in_are_blanked() {
+    let mut screen = Screen::new("let a = run();\n", EditorConfig::default(), (40, 10));
+    let parts = vec![Rect::new(0, 0, 3, 1), Rect::new(8, 0, 2, 1)];
+    float_in_parts(&mut screen, Rect::new(0, 0, 10, 1), Some(parts), 1);
+
+    assert_eq!(screen.draw().rows[0], "    a =   n();");
+}
+
+#[test]
+fn what_a_floating_widget_works_out_placing_itself_is_there_when_it_draws() {
+    let mut screen = Screen::new("let a = run();\n", EditorConfig::default(), (40, 10));
+    screen.editor().set_selection(Selection::point(8));
+    let float = FloatingRenderOnlyEntry::new(Box::new(Marker::default()));
+    screen.window.add_floating_widget_with_id(rand::random(), FloatingEntry::RenderOnly(float), 1);
+
+    let frame = screen.draw();
+
+    assert_eq!(frame.rows[0].chars().nth(10), Some('*'), "two right of the cursor at 8");
+}
+
+/// Placed nowhere, yet draws a mark at the top left whenever it is rendered.
+struct Nowhere;
+
+impl Renderable for Nowhere {
+    fn render(
+        &mut self,
+        _area: Rect,
+        buf: &mut TuiBuffer,
+        _ctx: &ViewContext,
+        _current: CurrentWidgetContext,
+    ) {
+        buf[(0, 0)].set_symbol("#");
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl Focusable for Nowhere {}
+
+impl Floatable for Nowhere {
+    fn place(&mut self, _space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+        FloatPlacement::hidden()
+    }
+}
+
+#[test]
+fn a_floating_widget_placed_nowhere_is_not_blanked_rendered_hit_or_kept_clear_of() {
+    let mut screen = Screen::new("let a = run();\n", EditorConfig::default(), (40, 10));
+    let id = rand::random();
+    let nowhere = FloatingFocusEntry::new(Box::new(Nowhere), ModeId::new("test.nowhere"));
+    screen.window.add_floating_widget_with_id(id, FloatingEntry::Focus(nowhere), 1);
+    let above = float(&mut screen, Rect::new(0, 5, 10, 1), 2);
+
+    let frame = screen.draw();
+
+    assert!(frame.rows[0].starts_with("let a"), "neither blanked nor drawn over");
+    assert_ne!(screen.window.widget_at(1, 0).map(|widget| widget.id.widget_id()), Some(id));
+    let beneath = above.lock().as_ref().map(|(_, beneath)| beneath.clone());
+    assert_eq!(beneath, Some(Vec::new()), "nothing beneath the float above it");
+}
+
+#[test]
+fn the_mouse_reaches_past_a_floating_widget_where_it_draws_nothing() {
+    let mut screen = Screen::new("let a = run();\n", EditorConfig::default(), (40, 10));
+    let parts = vec![Rect::new(0, 0, 3, 1)];
+    let (id, _) = float_in_parts(&mut screen, Rect::new(0, 0, 10, 3), Some(parts), 1);
+    screen.draw();
+
+    let at = |x, y| screen.window.widget_at(x, y).map(|widget| widget.id.widget_id());
+
+    assert_eq!(at(1, 0), Some(id));
+    assert_eq!(at(5, 2), Some(screen.window.main_widget_info().id.widget_id()));
+}
+
+#[test]
+fn only_the_parts_a_floating_widget_draws_in_are_kept_clear_of() {
+    let mut screen = Screen::new("text\n", EditorConfig::default(), (40, 10));
+    let parts = vec![Rect::new(0, 2, 4, 1), Rect::new(6, 2, 4, 5)];
+    float_in_parts(&mut screen, Rect::new(0, 2, 10, 5), Some(parts.clone()), 1);
+    let told = float(&mut screen, Rect::new(0, 8, 10, 1), 2);
+
+    screen.draw();
+
+    assert_eq!(told.lock().as_ref().map(|(_, beneath)| beneath.clone()), Some(parts));
 }

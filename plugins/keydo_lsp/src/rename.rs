@@ -35,6 +35,8 @@ use keydo_core::register_mode;
 use keydo_core::register_widget_action_in;
 use keydo_core::term::TerminalInput;
 use keydo_core::tui::widget::CurrentWidgetContext;
+use keydo_core::tui::widget::FloatPlacement;
+use keydo_core::tui::widget::FloatSpace;
 use keydo_core::tui::widget::Floatable;
 use keydo_core::tui::widget::Focusable;
 use keydo_core::tui::widget::Renderable;
@@ -160,8 +162,8 @@ impl Focusable for RenamePrompt {
 }
 
 impl Floatable for RenamePrompt {
-    fn floating_area(&self, full: Rect) -> Rect {
-        centered(full)
+    fn place(&mut self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+        FloatPlacement::whole(centered(space.full))
     }
 }
 

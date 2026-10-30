@@ -88,6 +88,8 @@ pub struct Document {
     selection: Selection,
     extensions: Extensions,
     layouts: Arc<GlobalLayoutRegistry>,
+    /// The cell the last render drew each grapheme of the text in, by its first char.
+    cells: Vec<(usize, ratatui::layout::Position)>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -134,11 +136,18 @@ impl Document {
             selection: Selection::point(0),
             extensions: Extensions::new(),
             layouts,
+            cells: Vec::new(),
         }
     }
 
     pub fn save_buffer(&self, dispatch: DispatchBus) {
         save::save_buffer(Arc::clone(&self.buffer), dispatch);
+    }
+
+    /// Where the last render drew the grapheme starting at `char_idx`, if it was on screen.
+    pub fn cell_of(&self, char_idx: usize) -> Option<ratatui::layout::Position> {
+        let at = self.cells.binary_search_by_key(&char_idx, |&(start, _)| start).ok()?;
+        Some(self.cells[at].1)
     }
 
     pub fn selection(&self) -> &Selection {
@@ -268,6 +277,8 @@ impl Document {
         render_ctx: &ViewContext,
         cursor_style: Option<CursorStyle>,
     ) {
+        let mut cells = std::mem::take(&mut self.cells);
+        cells.clear();
         let config = render_ctx.config();
         let theme = render_ctx.runtime().theme();
         let loader = render_ctx.runtime().syntax_loader();
@@ -363,7 +374,7 @@ impl Document {
             line_number_offset,
             mode: render_ctx.window().focused_widget().mode,
         };
-        self.state.cursor_cell = self.render_text(
+        self.render_text(
             text_renderer,
             doc,
             &layout,
@@ -376,7 +387,11 @@ impl Document {
             gutter_width,
             cursor_style,
             &mut gutter_frame,
+            &mut cells,
         );
+        debug_assert!(cells.is_sorted_by_key(|&(start, _)| start), "drawn in text order");
+        self.cells = cells;
+        self.state.cursor_cell = self.cell_of(cursor);
     }
 
     fn cursor_char(&self, doc: RopeSlice<'_>) -> usize {
@@ -398,7 +413,8 @@ impl Document {
         gutter_width: u16,
         cursor_style: Option<CursorStyle>,
         gutter_frame: &mut GutterFrame<'_>,
-    ) -> Option<ratatui::layout::Position> {
+        cells: &mut Vec<(usize, ratatui::layout::Position)>,
+    ) {
         let view_pos = self.state.view_position;
         let text_fmt = layout.format();
         let row_off =
@@ -438,7 +454,6 @@ impl Document {
         let mut last_line_indent_level = 0;
         let mut cursor_found = false;
         let mut pending_has_cursor = false;
-        let mut cursor_cell = None;
         // Inline text is drawn a grapheme at a time, each run in one style.
         let mut resolved: Option<(ThemedStyle, Style)> = None;
         let viewport_end = text_renderer.offset.row + text_renderer.viewport.height as usize;
@@ -559,8 +574,8 @@ impl Document {
             };
 
             let is_virtual = grapheme.is_virtual();
-            if !is_virtual && grapheme.char_idx == cursor_char && cursor_cell.is_none() {
-                cursor_cell = text_renderer.cell_at(grapheme.visual_pos);
+            if !is_virtual && let Some(cell) = text_renderer.cell_at(grapheme.visual_pos) {
+                cells.push((grapheme.char_idx, cell));
             }
             text_renderer.draw_grapheme(
                 grapheme.raw,
@@ -606,7 +621,6 @@ impl Document {
         }
         text_renderer.draw_indent_guides(last_line_indent_level, last_line_pos.visual_line);
         layout.draw_virtual_lines(&mut text_renderer, last_line_pos, theme);
-        cursor_cell
     }
 }
 

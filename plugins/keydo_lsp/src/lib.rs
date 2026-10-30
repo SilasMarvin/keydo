@@ -2545,8 +2545,12 @@ mod ask_tests {
 
     /// `server`'s answer to the question asked under `asked_id`, naming a call.
     fn signature_from(server: &ServerKey, asked_id: i64) -> ResolvedSignature {
-        let signature =
-            signature::Signature { label: "max(a, b)".into(), active: None, documentation: None };
+        let signature = signature::Signature {
+            label: "max(a, b)".into(),
+            active: None,
+            documentation: None,
+            language: None,
+        };
         ResolvedSignature {
             window_id: 1,
             asked_id,

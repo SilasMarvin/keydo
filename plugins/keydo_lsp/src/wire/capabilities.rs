@@ -358,9 +358,8 @@ pub fn client(root: &Path, initialization_options: Option<Value>) -> InitializeP
             did_save: Some(true),
             ..Default::default()
         }),
-        // The panel does not render markdown.
         hover: Some(HoverClientCapabilities {
-            content_format: Some(vec![MarkupKind::PlainText]),
+            content_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),
             ..Default::default()
         }),
         diagnostic: Some(DiagnosticClientCapabilities {
@@ -403,7 +402,7 @@ pub fn client(root: &Path, initialization_options: Option<Value>) -> InitializeP
         signature_help: Some(SignatureHelpClientCapabilities {
             dynamic_registration: Some(false),
             signature_information: Some(ClientSignatureInformationOptions {
-                documentation_format: Some(vec![MarkupKind::PlainText]),
+                documentation_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),
                 parameter_information: Some(ClientSignatureParameterInformationOptions {
                     label_offset_support: Some(true),
                 }),
@@ -422,6 +421,8 @@ pub fn client(root: &Path, initialization_options: Option<Value>) -> InitializeP
             // Fetched for the chosen item: an auto-import's `use` line and the docs beside it.
             completion_item: Some(ClientCompletionItemOptions {
                 snippet_support: Some(true),
+                documentation_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),
+                label_details_support: Some(true),
                 resolve_support: Some(ClientCompletionItemResolveOptions {
                     properties: vec![
                         "additionalTextEdits".to_string(),

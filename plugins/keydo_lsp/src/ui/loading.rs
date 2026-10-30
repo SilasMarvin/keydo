@@ -21,6 +21,8 @@ use keydo_core::plugin::deps::ratatui::widgets::Borders;
 use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::tui::widget::CurrentWidgetContext;
+use keydo_core::tui::widget::FloatPlacement;
+use keydo_core::tui::widget::FloatSpace;
 use keydo_core::tui::widget::Floatable;
 use keydo_core::tui::widget::Renderable;
 use keydo_core::tui::widget::ViewContext;
@@ -64,11 +66,14 @@ struct Row {
 }
 
 #[derive(Default)]
-pub struct LoadingWidget;
+pub struct LoadingWidget {
+    /// The servers its placement found getting ready, which it draws.
+    shown: Vec<Row>,
+}
 
 impl LoadingWidget {
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
 
     /// The servers still getting ready, by name.
@@ -220,10 +225,7 @@ impl Renderable for LoadingWidget {
         ctx: &ViewContext,
         _current_widget_context: CurrentWidgetContext,
     ) {
-        let rows = Self::rows();
-        if !shows(ctx.window().main_ref::<Editor>().is_some(), rows.len()) {
-            return;
-        }
+        let rows = std::mem::take(&mut self.shown);
         let theme = ctx.runtime().theme();
         let accent = theme.get("ui.notification.info");
         let text_style = theme.get("ui.notification.text");
@@ -280,8 +282,14 @@ fn area_for(rows: usize, full: Rect) -> Rect {
 }
 
 impl Floatable for LoadingWidget {
-    fn floating_area(&self, full: Rect) -> Rect {
-        area_for(Self::rows().len(), full)
+    fn place(&mut self, space: FloatSpace<'_>, ctx: &ViewContext) -> FloatPlacement {
+        let rows = Self::rows();
+        if !shows(ctx.window().main_ref::<Editor>().is_some(), rows.len()) {
+            return FloatPlacement::hidden();
+        }
+        let area = area_for(rows.len(), space.full);
+        self.shown = rows;
+        FloatPlacement::whole(area)
     }
 }
 

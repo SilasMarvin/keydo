@@ -23,6 +23,8 @@ use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::plugin::deps::ratatui::widgets::Wrap;
 use keydo_core::tui::widget::CurrentWidgetContext;
+use keydo_core::tui::widget::FloatPlacement;
+use keydo_core::tui::widget::FloatSpace;
 use keydo_core::tui::widget::Floatable;
 use keydo_core::tui::widget::Renderable;
 use keydo_core::tui::widget::ViewContext;
@@ -40,6 +42,8 @@ struct ToastEntry {
 
 struct ToastWidget {
     notifications: VecDeque<ToastEntry>,
+    /// The heights of the newest toasts its placement fit, which it draws.
+    shown: Vec<u16>,
     duration: Duration,
     max_visible: usize,
     refresh_generation: Arc<AtomicU64>,
@@ -49,6 +53,7 @@ impl ToastWidget {
     fn new(duration: Duration, max_visible: usize) -> Self {
         Self {
             notifications: VecDeque::new(),
+            shown: Vec::new(),
             duration,
             max_visible,
             refresh_generation: Arc::new(AtomicU64::new(0)),
@@ -114,37 +119,14 @@ impl Renderable for ToastWidget {
         ctx: &ViewContext,
         _current_widget_context: CurrentWidgetContext,
     ) {
-        self.prune_expired();
-        let mut heights = Vec::new();
-        let mut total_height = 0u16;
-        let max_visible = self.notifications.len().min(self.max_visible);
-        let mut entries = Vec::new();
+        let shown = std::mem::take(&mut self.shown);
+        let constraints = shown.iter().copied().map(Constraint::Length);
+        let rects =
+            Layout::default().direction(Direction::Vertical).constraints(constraints).split(area);
 
-        for entry in self.notifications.iter().take(max_visible) {
-            let inner_width = area.width.saturating_sub(2);
-            if inner_width == 0 {
-                break;
-            }
+        for (entry, rect) in self.notifications.iter().zip(rects.iter()) {
+            let level = entry.level;
             let paragraph = Paragraph::new(entry.message.as_str()).wrap(Wrap { trim: false });
-            let lines = paragraph.line_count(inner_width).max(1);
-            let height = (lines as u16).saturating_add(2);
-            if total_height.saturating_add(height) > area.height {
-                break;
-            }
-            heights.push(height);
-            entries.push((entry.level, paragraph));
-            total_height = total_height.saturating_add(height);
-        }
-
-        if heights.is_empty() || entries.is_empty() {
-            return;
-        }
-
-        let constraints = heights.iter().copied().map(Constraint::Length).collect::<Vec<_>>();
-        let layout = Layout::default().direction(Direction::Vertical).constraints(constraints);
-        let rects = layout.split(area);
-
-        for ((level, paragraph), rect) in entries.into_iter().zip(rects.iter()) {
             let title = match level {
                 NotificationLevel::Info => "Info",
                 NotificationLevel::Warning => "Warning",
@@ -178,34 +160,27 @@ impl Renderable for ToastWidget {
 }
 
 impl Floatable for ToastWidget {
-    fn floating_area(&self, full: Rect) -> Rect {
+    /// Top right, as tall as the toasts still up that fit.
+    fn place(&mut self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+        self.prune_expired();
+        let full = space.full;
         let width = full.width.min(TOAST_WIDTH);
-        let x = full.x + full.width.saturating_sub(width);
-        let y = full.y;
-        if width == 0 {
-            return Rect { x, y, width, height: 0 };
-        }
         let inner_width = width.saturating_sub(2);
-        if inner_width == 0 {
-            return Rect { x, y, width, height: 0 };
-        }
-
-        let now = Instant::now();
         let mut total_height = 0u16;
-        let max_visible = self.notifications.len().min(self.max_visible);
-        for entry in
-            self.notifications.iter().filter(|entry| entry.expires_at > now).take(max_visible)
-        {
+        self.shown.clear();
+        let fitting = if inner_width == 0 { 0 } else { self.max_visible };
+        for entry in self.notifications.iter().take(fitting) {
             let paragraph = Paragraph::new(entry.message.as_str()).wrap(Wrap { trim: false });
             let lines = paragraph.line_count(inner_width).max(1);
             let height = (lines as u16).saturating_add(2);
             if total_height.saturating_add(height) > full.height {
                 break;
             }
+            self.shown.push(height);
             total_height = total_height.saturating_add(height);
         }
-
-        Rect { x, y, width, height: total_height }
+        let x = full.x + full.width.saturating_sub(width);
+        FloatPlacement::whole(Rect { x, y: full.y, width, height: total_height })
     }
 }
 
