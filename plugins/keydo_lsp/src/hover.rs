@@ -258,6 +258,16 @@ pub(crate) mod panel {
 
     #[cfg(test)]
     mod tests {
+        use std::sync::Arc;
+
+        use keydo_core::buffer::core::Buffer as TextBuffer;
+        use keydo_core::config::EditorConfig;
+        use keydo_core::selection::Selection;
+        use keydo_core::test::runtime;
+        use keydo_core::test::runtime::NoopDispatchSink;
+        use keydo_core::test::runtime::Stage;
+        use ropey::Rope;
+
         use super::*;
 
         fn full() -> Rect {
@@ -289,6 +299,39 @@ pub(crate) mod panel {
                 "this window stopped showing a document"
             );
             assert!(!still_describes(None, None), "nothing was asked");
+        }
+
+        fn showing(stage: &mut Stage, text: &str) -> bool {
+            stage.draw().iter().any(|row| row.contains(text))
+        }
+
+        #[test]
+        fn the_panel_closes_once_the_cursor_moves_off_what_it_describes() {
+            let text = TextBuffer::builder()
+                .from_rope("hover", Rope::from_str("hello world\n"))
+                .build()
+                .expect("buffer");
+            let env = runtime::env(EditorConfig::default());
+            let mut stage = Stage::new(env, text, Arc::new(NoopDispatchSink));
+            let buffer = stage.buffer().clone();
+            let panel = stage.handle(|ctx| {
+                ctx.current_window()
+                    .expect("a window")
+                    .add_floating_render_only(HoverPanel::new(), 245)
+            });
+            stage.handle(|ctx| {
+                let asked_at = (buffer.id(), 0);
+                let mut window = ctx.current_window().expect("a window");
+                window.with_render(panel, move |panel| panel.show("fn hello()".into(), asked_at));
+            });
+            assert!(showing(&mut stage, "fn hello()"), "still on what it describes");
+
+            stage.handle(|ctx| {
+                let mut window = ctx.current_window().expect("a window");
+                window.set_active_buffer_with_selection(buffer.clone(), Selection::point(6));
+            });
+
+            assert!(!showing(&mut stage, "fn hello()"));
         }
 
         #[test]

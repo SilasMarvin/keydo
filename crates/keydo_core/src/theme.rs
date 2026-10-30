@@ -30,13 +30,16 @@ pub static BASE16_DEFAULT_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
 /// The theme a fresh config uses. Embedded so it loads before runtime assets are installed.
 pub const NOCTIS_BORDO: &str = "noctis_bordo";
 
+/// The theme built into the binary alongside [`NOCTIS_BORDO`].
+pub const BASE16_DEFAULT: &str = "base16_default";
+
 pub static NOCTIS_BORDO_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
     let bytes = include_bytes!("../../../runtime/themes/noctis_bordo.toml");
     toml::from_str(str::from_utf8(bytes).unwrap()).expect("Failed to parse noctis_bordo theme")
 });
 
 pub static BASE16_DEFAULT_THEME: LazyLock<Theme> = LazyLock::new(|| Theme {
-    name: "base16_default".into(),
+    name: BASE16_DEFAULT.into(),
     ..Theme::from(BASE16_DEFAULT_THEME_DATA.clone())
 });
 
@@ -138,7 +141,7 @@ impl Loader {
 
             let parent_theme_toml = match parent_theme_name {
                 // load default themes's toml from const.
-                "base16_default" => BASE16_DEFAULT_THEME_DATA.clone(),
+                BASE16_DEFAULT => BASE16_DEFAULT_THEME_DATA.clone(),
                 _ => self.load_theme(parent_theme_name, visited_paths)?,
             };
 
@@ -287,6 +290,11 @@ impl ThemeManager {
         }
 
         Ok(Self { theme: Arc::new(theme) })
+    }
+
+    /// The base16 theme built into keydo.
+    pub fn base16() -> Self {
+        Self { theme: Arc::new(BASE16_DEFAULT_THEME.clone()) }
     }
 
     pub fn theme(&self) -> &Arc<Theme> {

@@ -8,6 +8,9 @@ mod pending_keys;
 #[allow(clippy::module_inception)]
 mod window;
 
+/// How many settle passes run in a row before a settle that never stops writing is given up on.
+pub const SETTLE_PASSES: usize = 4;
+
 pub use commands::ReachFn;
 pub use commands::WindowOp;
 pub use cursor::CursorRenderInfo;

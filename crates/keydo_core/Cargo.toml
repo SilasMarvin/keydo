@@ -49,6 +49,10 @@ imara-diff = "0.2.0"
 tantivy = { version = "0.25", features = ["mmap", "zstd-compression"] }
 tree-house = { version = "0.3.0", default-features = false }
 
+[features]
+# Exposes `test::runtime`, a runtime and window for plugins to drive in their tests.
+test-support = []
+
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
