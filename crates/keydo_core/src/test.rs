@@ -204,6 +204,7 @@ pub(crate) mod runtime {
     use crate::server::LoggingInfo;
     use crate::server::ServerSnapshot;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
+    use crate::watch::FileWatcher;
 
     /// A runtime with no plugins registered. Loads the theme and language config from disk.
     pub(crate) fn env(editor: EditorConfig) -> RuntimeEnv {
@@ -236,6 +237,7 @@ pub(crate) mod runtime {
                 0,
                 LoggingInfo::new(PathBuf::new(), String::new()),
             ),
+            watcher: FileWatcher::new().expect("file watcher"),
         }
     }
 

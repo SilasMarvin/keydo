@@ -18,6 +18,7 @@ use keydo_core::multiplexer::MultiplexerError;
 use keydo_core::plugin::MissingPluginOwner;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::runtime::GlobalRuntimeError;
+use keydo_core::watch::FileWatcher;
 use keydo_loader::config;
 use keydo_server_common::KeydoServer;
 use keydo_server_common::get_socket_path;
@@ -64,6 +65,13 @@ pub enum Error {
 
     #[snafu(display("Could not start the server's runner"))]
     StartingRunner {
+        #[snafu(implicit)]
+        location: snafu::Location,
+        source: std::io::Error,
+    },
+
+    #[snafu(display("Could not start watching files"))]
+    StartingWatcher {
         #[snafu(implicit)]
         location: snafu::Location,
         source: std::io::Error,
@@ -237,6 +245,7 @@ impl Keydo {
             layouts: self.layouts,
             globals: GlobalExtensions::new(),
             server_snapshot: ServerSnapshot::new(args.server, self.logging),
+            watcher: FileWatcher::new().context(StartingWatcherSnafu)?,
         };
         let runner = ServerRunner::new(env, self.plugins, runner_tx.clone(), self.splash_factory)
             .context(StartingRunnerSnafu)?;

@@ -3,6 +3,7 @@
 pub mod config;
 pub mod session;
 pub mod status;
+mod watched;
 
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -12,6 +13,7 @@ use std::sync::PoisonError;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
 use keydo_core::notification::UserNotification;
+use keydo_core::watch::FileWatcher;
 use ropey::Rope;
 use serde_json::Value;
 use serde_json::json;
@@ -265,6 +267,7 @@ impl Servers {
         key: &ServerKey,
         config: &ServerConfig,
         dispatch: &DispatchBus,
+        watcher: &FileWatcher,
     ) -> Result<bool, StartError> {
         // A closed channel is a session that has ended.
         if self.running.get(key).is_some_and(|sender| !sender.is_closed()) {
@@ -303,6 +306,7 @@ impl Servers {
             connection,
             outbound_rx,
             dispatch.clone(),
+            watcher.clone(),
             config.initialization_options(),
         );
         server_states().set(key.clone(), id, State::Starting);
@@ -438,6 +442,10 @@ mod tests {
         DispatchBus::new(Arc::new(Silent))
     }
 
+    fn watcher() -> FileWatcher {
+        FileWatcher::new().expect("file watcher")
+    }
+
     /// Every notification shown to the user.
     #[derive(Default)]
     struct Shown(std::sync::Mutex<Vec<String>>);
@@ -571,7 +579,7 @@ mod tests {
             roots: Vec::new(),
         };
         let key = ServerKey { name: "missing".into(), root: PathBuf::from(".") };
-        let result = servers.ensure_started(&key, &config, &bus());
+        let result = servers.ensure_started(&key, &config, &bus(), &watcher());
         assert!(matches!(result, Err(StartError::Spawn { .. })));
         assert!(servers.is_empty(), "a server that failed to spawn is not recorded as running");
     }
@@ -588,8 +596,9 @@ mod tests {
         };
         let key = ServerKey { name: "cat".into(), root: PathBuf::from(".") };
 
-        assert!(servers.ensure_started(&key, &config, &bus()).expect("first start"));
-        assert!(!servers.ensure_started(&key, &config, &bus()).expect("second start"));
+        let watcher = watcher();
+        assert!(servers.ensure_started(&key, &config, &bus(), &watcher).expect("first start"));
+        assert!(!servers.ensure_started(&key, &config, &bus(), &watcher).expect("second start"));
         assert_eq!(servers.len(), 1);
         assert!(servers.is_running(&key));
     }

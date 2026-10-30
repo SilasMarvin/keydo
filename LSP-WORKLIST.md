@@ -94,11 +94,9 @@ what needs it; items here name those by TODO number.
   moves (Helix's way) and a panel next to the list to draw it in.
 - [ ] 23. Make `keydo_lsp` configurable: how hover is shown, icons, where errors and info appear
   (top right or underline).
-- [ ] 8. Waits on file watching in keydo. Claim `workspace.didChangeWatchedFiles`
-  dynamic registration, keep the globs each server registers, and send every matching change on
-  disk, our own writes included (a rename or code action writing a closed file). Claiming it
-  without a watcher is worse than nothing: rust-analyzer then stops watching for itself. Until
-  then servers that rely on the client (gopls, likely pyright) see no on-disk change at all.
+- [x] 8. Done: the client claims `workspace.didChangeWatchedFiles` and watches each pattern a
+  server registers through `keydo_core::watch`, leaving out what VS Code leaves out, and sends
+  the changes that match (`servers/watched.rs`).
 
 ## Comments
 
