@@ -19,7 +19,6 @@ trait AnyMarkTree: Send + Sync {
     fn restore(&mut self, salvage: &[SalvageEntry]);
     fn get(&self, id: MarkId) -> Option<Mark>;
     fn len(&self) -> usize;
-    fn clear(&mut self);
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }
@@ -39,10 +38,6 @@ impl<P: Send + Sync + 'static> AnyMarkTree for MarkTree<P> {
 
     fn len(&self) -> usize {
         MarkTree::len(self)
-    }
-
-    fn clear(&mut self) {
-        MarkTree::clear(self);
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -129,14 +124,6 @@ impl MarkStore {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
-    }
-
-    /// Drop every mark in every namespace. A rope replaced wholesale leaves no changeset to
-    /// map marks through, so they cannot be carried across it.
-    pub(crate) fn clear_all(&mut self) {
-        for namespace in self.namespaces.values_mut() {
-            namespace.tree.clear();
-        }
     }
 
     /// Map every mark through `changes`, returning salvage for the marks whose mapping was
@@ -290,18 +277,6 @@ mod tests {
 
         assert_eq!(store.resolve(diagnostic).unwrap().range, Range { start: 8, end: 10 });
         assert_eq!(store.resolve(bookmark).unwrap().range, Range { start: 9, end: 9 });
-    }
-
-    #[test]
-    fn clear_all_drops_every_mark_but_keeps_the_namespaces() {
-        let mut store = MarkStore::new();
-        store.get_mut::<Diagnostics>().insert(Range { start: 0, end: 1 }, 0);
-        store.get_mut::<Bookmarks>().insert(Range { start: 0, end: 1 }, "x".to_string());
-        assert_eq!(store.len(), 2);
-
-        store.clear_all();
-        assert_eq!(store.len(), 0);
-        assert_eq!(store.namespaces().count(), 2);
     }
 
     #[test]

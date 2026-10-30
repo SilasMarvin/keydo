@@ -896,11 +896,6 @@ impl LspPlugin {
         self.edited_by.entry(edit.buffer_id).or_default().insert(edit.window, edit.version);
     }
 
-    /// Records a reload from disk, which no window made and which announces no edit.
-    pub(crate) fn note_reload(&mut self, buffer_id: BufferId, epoch: u64) {
-        self.edited_by.entry(buffer_id).or_default().insert(None, epoch);
-    }
-
     /// Whether anything but `window_id`'s own editing changed the buffer since `asked`. The
     /// item's positions only survive this window's typing, which happens at the cursor.
     fn edited_elsewhere(&self, asked: Asked, window_id: WindowId) -> bool {
@@ -1011,11 +1006,6 @@ mod tests {
         let mut plugin = plugin_completing(1);
         plugin.note_author(&authored(Some(2), 5));
         assert!(plugin.edited_elsewhere(asked, 3), "another window's edit since");
-
-        let mut plugin = plugin_completing(1);
-        plugin.note_author(&authored(Some(3), 6));
-        plugin.note_reload(1, 7);
-        assert!(plugin.edited_elsewhere(asked, 3), "a reload from disk since");
     }
 
     #[test]

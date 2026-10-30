@@ -65,4 +65,4 @@
 
 26. Closed: each revision in a buffer's history keeps the selection of the window that made it, from before and after the edit, and undo and redo hand it back. The editor restores it when it is in that window and maps its own selection through the change otherwise, so a jump that builds a new editor no longer loses where undo puts the cursor
 
-27. A buffer kept open while no window shows it is never reloaded, so a file changed on disk meanwhile (a `git checkout`, a formatter run from a shell) shows its old text when it is opened again. Saving it is refused by the mtime check in `tui/widget/document/save.rs`, so nothing is lost, but the view is stale until it is refreshed
+27. Closed: the server watches the directory of every file an open buffer holds whole (`server/watch.rs`) and reloads a buffer without unsaved changes when its file changes, shown or not, as one undoable edit. A buffer with unsaved changes keeps them and warns once

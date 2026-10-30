@@ -36,7 +36,6 @@ use keydo_core::buffer::events::BufferEdit;
 use keydo_core::buffer::events::ClosedBuffer;
 use keydo_core::buffer::events::EditedBuffer;
 use keydo_core::buffer::events::OpenedBuffer;
-use keydo_core::buffer::events::RefreshedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::buffer::store::BufferStore;
 use keydo_core::context::ExecutionContext;
@@ -612,44 +611,6 @@ impl LspPlugin {
         self.capabilities.get(attached).map_or(Sync::Full, |caps| caps.sync)
     }
 
-    /// Tells the servers what a buffer now holds after it was reloaded from disk.
-    fn on_buffer_refreshed(
-        &mut self,
-        buffer_id: &BufferId,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
-        let Some(buffer_arc) = ctx.buffers().get(*buffer_id) else {
-            return Ok(());
-        };
-        self.note_reload(*buffer_id, buffer_arc.read().history.mutation_epoch());
-        let Some(tracked) = self.tracked.get(buffer_id) else {
-            return Ok(());
-        };
-        let path = tracked.path.clone();
-        let (version, text) = {
-            let buffer = buffer_arc.read();
-            (document_version(buffer.history.mutation_epoch()), buffer.rope.clone())
-        };
-        // Whole document, whatever the server asked for: a reload is not an edit and there is
-        // no changeset describing it. What was on screen came from somewhere else entirely.
-        let notice = Notice::DidChange {
-            uri: tracked.uri.clone(),
-            version,
-            text: text.clone(),
-            changes: None,
-        };
-        for attached in tracked.servers.clone() {
-            self.servers.notify(&attached, notice.clone());
-        }
-        self.sent.insert(path.clone(), Held { text, version });
-        // The refresh cleared every mark, and a server seeing the same text republishes nothing.
-        for (provider, diagnostics) in self.diagnostics.stored(&path) {
-            diagnostic::apply(&mut buffer_arc.write(), provider, diagnostics);
-        }
-        self.ask_when_settled(*buffer_id, ctx);
-        Ok(())
-    }
-
     /// Tells the servers the file was saved.
     fn on_buffer_saved(
         &mut self,
@@ -1022,7 +983,6 @@ impl Plugin for LspPlugin {
         registrar.on::<ClosedBuffer>().call(Self::on_buffer_closed);
         registrar.on::<EditedBuffer>().call(Self::on_buffer_edited);
         registrar.on::<SavedBuffer>().call(Self::on_buffer_saved);
-        registrar.on::<RefreshedBuffer>().call(Self::on_buffer_refreshed);
 
         registrar.on::<ServerStatusChanged>().call(Self::on_status_changed);
         registrar.on::<CapabilitiesLearned>().call(Self::on_server_capabilities);

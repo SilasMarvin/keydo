@@ -4,6 +4,7 @@ pub mod chars;
 pub mod command;
 pub mod config;
 pub mod context;
+pub mod diff;
 pub mod dispatch;
 pub mod event;
 pub mod extensions;

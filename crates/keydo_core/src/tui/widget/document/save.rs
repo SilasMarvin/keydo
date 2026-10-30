@@ -1,6 +1,5 @@
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use encoding_rs as encoding;
 use parking_lot::RwLock;
@@ -10,6 +9,7 @@ use snafu::Snafu;
 
 use crate::buffer::core::Buffer;
 use crate::buffer::core::BufferSource;
+use crate::buffer::disk::FileStamp;
 use crate::buffer::events::SavedBuffer;
 use crate::dispatch::DispatchBus;
 use crate::notification::Notification;
@@ -139,7 +139,7 @@ pub fn save_buffer(buffer: Arc<RwLock<Buffer>>, dispatch: DispatchBus) {
     tokio::spawn(async move {
         let _saving = saving.lock().await;
         // Taken under the lock, so a later save always writes later text.
-        let (buffer_id, path, text, revision, last_saved_time, encoding, has_bom) = {
+        let (buffer_id, path, text, revision, saved_stamp, encoding, has_bom) = {
             let mut guard = buffer.write();
             let BufferSource::File { path, .. } = &guard.source else {
                 tracing::warn!("Skipping save for non-file buffer {}", guard.id);
@@ -151,16 +151,16 @@ pub fn save_buffer(buffer: Arc<RwLock<Buffer>>, dispatch: DispatchBus) {
                 path,
                 guard.rope.clone(),
                 guard.history.seal_current(),
-                guard.last_saved_time,
+                guard.saved_stamp,
                 guard.encoding,
                 guard.has_bom,
             )
         };
-        match save_buffer_impl(path, text, last_saved_time, encoding, has_bom, false).await {
-            Ok(save_time) => {
+        match save_buffer_impl(path, text, saved_stamp, encoding, has_bom, false).await {
+            Ok(stamp) => {
                 let mut guard = buffer.write();
                 guard.exists = true;
-                guard.last_saved_time = Some(save_time);
+                guard.saved_stamp = stamp;
                 guard.history.mark_saved(revision);
                 dispatch.dispatch_event::<SavedBuffer>(buffer_id);
             }
@@ -177,11 +177,11 @@ pub fn save_buffer(buffer: Arc<RwLock<Buffer>>, dispatch: DispatchBus) {
 async fn save_buffer_impl(
     path: PathBuf,
     text: Rope,
-    last_saved_time: Option<SystemTime>,
+    saved_stamp: Option<FileStamp>,
     encoding: &'static encoding::Encoding,
     has_bom: bool,
     force: bool,
-) -> Result<SystemTime, SaveBufferError> {
+) -> Result<Option<FileStamp>, SaveBufferError> {
     let mut path = path;
 
     if let Ok(canon) = tokio::fs::canonicalize(&path).await {
@@ -210,8 +210,7 @@ async fn save_buffer_impl(
 
     if !force
         && let Ok(metadata) = tokio::fs::metadata(&write_path).await
-        && let Ok(mtime) = metadata.modified()
-        && last_saved_time.is_some_and(|saved| saved < mtime)
+        && saved_stamp.is_some_and(|saved| FileStamp::of(&metadata) != Some(saved))
     {
         return ModifiedExternallySnafu { path: write_path.clone() }.fail();
     }
@@ -310,12 +309,7 @@ async fn save_buffer_impl(
 
     write_result?;
 
-    let save_time = match tokio::fs::metadata(&write_path).await {
-        Ok(metadata) => metadata.modified().unwrap_or_else(|_| SystemTime::now()),
-        Err(_) => SystemTime::now(),
-    };
-
-    Ok(save_time)
+    Ok(tokio::fs::metadata(&write_path).await.ok().as_ref().and_then(FileStamp::of))
 }
 
 fn apply_bom(encoding: &'static encoding::Encoding, out: &mut [u8]) -> usize {
@@ -460,6 +454,29 @@ mod tests {
 
         assert_eq!(std::fs::read(&path).expect("read"), b"a\nb\nc\n");
         assert!(buffer.read().is_modified());
+    }
+
+    #[test]
+    fn a_save_over_a_rewrite_in_the_same_clock_tick_is_refused() {
+        let rt =
+            tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let (buffer, path, _dir) = load(b"a\n");
+        let loaded = std::fs::metadata(&path).and_then(|meta| meta.modified()).expect("mtime");
+        std::fs::write(&path, b"longer\n").expect("rewrite");
+        let file = std::fs::File::options().write(true).open(&path).expect("open");
+        file.set_modified(loaded).expect("same tick");
+
+        let saved = rt.block_on(save_buffer_impl(
+            path.clone(),
+            Rope::from_str("b\n"),
+            buffer.saved_stamp,
+            buffer.encoding,
+            buffer.has_bom,
+            false,
+        ));
+
+        assert!(matches!(saved, Err(SaveBufferError::ModifiedExternally { .. })), "{saved:?}");
+        assert_eq!(std::fs::read(&path).expect("read"), b"longer\n", "the rewrite survives");
     }
 
     #[test]

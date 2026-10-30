@@ -8,6 +8,7 @@ use std::sync::mpsc::Sender;
 
 use keydo_core::buffer::core::Buffer as BufferCore;
 use keydo_core::buffer::core::BufferBuilderError;
+use keydo_core::buffer::disk::FileReadError;
 use keydo_core::buffer::store::BufferHandle;
 use keydo_core::buffer::tags;
 use keydo_core::context::ExecutionContext;
@@ -146,7 +147,7 @@ fn load_preview(
         .build()
     {
         Ok(buffer) => buffer,
-        Err(BufferBuilderError::BinaryFile { .. }) => {
+        Err(BufferBuilderError::ReadingFile { source: FileReadError::Binary { .. }, .. }) => {
             return Some(PreviewResult {
                 generation,
                 buffer: None,

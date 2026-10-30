@@ -3,7 +3,9 @@ use std::path::{self};
 
 use clap::Parser;
 use crossterm::event::DisableBracketedPaste;
+use crossterm::event::DisableFocusChange;
 use crossterm::event::EnableBracketedPaste;
+use crossterm::event::EnableFocusChange;
 use crossterm::event::KeyboardEnhancementFlags;
 use crossterm::event::PopKeyboardEnhancementFlags;
 use crossterm::event::PushKeyboardEnhancementFlags;
@@ -404,6 +406,7 @@ impl Drop for TuiGuard {
             std::io::stdout(),
             Print("\x1b[?2026l"),
             DisableBracketedPaste,
+            DisableFocusChange,
             PopKeyboardEnhancementFlags
         );
         // NOTE: ratatui::restore() handles:
@@ -421,6 +424,7 @@ fn enable_tui() -> Result<TuiGuard, Error> {
     execute!(
         std::io::stdout(),
         EnableBracketedPaste,
+        EnableFocusChange,
         PushKeyboardEnhancementFlags(
             KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
                 | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS

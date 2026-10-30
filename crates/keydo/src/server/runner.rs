@@ -1,6 +1,7 @@
 use std::any::TypeId;
 use std::collections::HashSet;
 use std::collections::VecDeque;
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -13,6 +14,7 @@ use keydo_core::action::WidgetDispatch;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferBuilder;
 use keydo_core::buffer::core::BufferBuilderError;
+use keydo_core::buffer::disk::DiskCheck;
 use keydo_core::buffer::events::BufferEdit;
 use keydo_core::buffer::events::ClosedBuffer;
 use keydo_core::buffer::events::EditedBuffer;
@@ -77,6 +79,7 @@ use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::oneshot;
 use tokio_serde::formats::MessagePack;
 
+use crate::server::watch::FileWatcher;
 use crate::server::workspace_cache::WorkspaceCache;
 
 #[derive(Debug, Snafu)]
@@ -199,7 +202,7 @@ enum RunnerError {
     #[snafu(display("Failed to connect to callback socket {path:?}: {source:?}"))]
     ConnectClient {
         path: PathBuf,
-        source: std::io::Error,
+        source: io::Error,
         #[snafu(implicit)]
         location: Location,
     },
@@ -246,6 +249,11 @@ pub enum ServerMsg {
     },
     Dispatch {
         message: DispatchMessage,
+    },
+    /// What the file watcher found on disk for a buffer, to act on here on the main loop.
+    Disk {
+        buffer_id: BufferId,
+        check: DiskCheck,
     },
 }
 
@@ -311,6 +319,7 @@ pub struct ServerRunner {
     written_to: HashSet<WindowId>,
     /// Edits drained from their buffers and followed, not yet dispatched as `EditedBuffer`.
     unannounced: Vec<BufferEdit>,
+    watcher: FileWatcher,
 }
 
 impl ServerRunner {
@@ -322,19 +331,22 @@ impl ServerRunner {
     pub fn new(
         env: RuntimeEnv,
         plugins: PluginRegistry,
-        dispatch_sink: Arc<dyn DispatchSink>,
+        tx: mpsc::UnboundedSender<ServerMsg>,
         splash_factory: Option<crate::SplashFactory>,
-    ) -> Self {
-        Self {
+    ) -> io::Result<Self> {
+        let watcher = FileWatcher::new(Arc::clone(&env.buffers), tx.clone())?;
+        let dispatch_sink: Arc<dyn DispatchSink> = Arc::new(RunnerDispatchSink::new(tx));
+        Ok(Self {
             env,
             plugins,
             windows: Windows::default(),
             written_to: HashSet::new(),
             unannounced: Vec::new(),
+            watcher,
             dispatch_sink,
             splash_factory,
             workspace_cache: WorkspaceCache::new(),
-        }
+        })
     }
 
     pub async fn run(mut self, mut rx: mpsc::UnboundedReceiver<ServerMsg>) {
@@ -480,6 +492,7 @@ impl ServerRunner {
                         }
                         self.flush_buffer_events();
                     }
+                    ServerMsg::Disk { buffer_id, check } => self.settle_disk(buffer_id, check),
                 }
             }
 
@@ -680,6 +693,9 @@ impl ServerRunner {
         term_event: CrosstermEvent,
     ) -> Result<(), RunnerError> {
         let dispatch = self.bus();
+        if let CrosstermEvent::FocusGained = term_event {
+            self.watcher.sweep();
+        }
         if let CrosstermEvent::Resize(width, height) = term_event {
             let window_state =
                 self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
@@ -1215,6 +1231,14 @@ impl ServerRunner {
         DispatchBus::new(self.dispatch_sink.clone())
     }
 
+    /// Acts on what the file watcher found for a buffer, and follows any reload it made.
+    fn settle_disk(&mut self, buffer_id: BufferId, check: DiskCheck) {
+        let bus = self.bus();
+        let loader = self.env.runtime.syntax_loader();
+        self.watcher.settle(buffer_id, check, &self.env.buffers, loader, &bus);
+        self.flush_buffer_events();
+    }
+
     /// Drops a window and announces it once; a window already removed is not announced again.
     fn close_window(&mut self, window_id: WindowId) {
         if self.windows.remove(&window_id).is_none() {
@@ -1239,7 +1263,8 @@ impl ServerRunner {
         }
     }
 
-    /// Follows what the buffers have done since the last drain, then dispatches it.
+    /// Follows what the buffers have done since the last drain, dispatches it, and watches the
+    /// files they now hold.
     fn flush_buffer_events(&mut self) {
         self.follow_edits();
         let bus = self.bus();
@@ -1261,6 +1286,7 @@ impl ServerRunner {
         for buffer_id in self.env.buffers.take_closed() {
             bus.dispatch_event::<ClosedBuffer>(buffer_id);
         }
+        self.watcher.follow(&self.env.buffers);
     }
 
     /// Every window shows notifications.
@@ -1416,13 +1442,18 @@ impl DispatchSink for RunnerDispatchSink {
 #[cfg(test)]
 mod tests {
     use std::any::Any;
+    use std::fs;
     use std::num::NonZeroUsize;
+    use std::path::Path;
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::Mutex;
     use std::sync::OnceLock;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
+    use std::thread;
+    use std::time::Duration;
+    use std::time::SystemTime;
 
     use crossterm::event::KeyCode;
     use crossterm::event::KeyEvent;
@@ -1437,9 +1468,15 @@ mod tests {
     use keydo_core::buffer::core::BufferBuilder;
     use keydo_core::buffer::core::BufferSource;
     use keydo_core::buffer::core::FileLoad;
+    use keydo_core::buffer::disk::Basis;
+    use keydo_core::buffer::disk::DiskChange;
+    use keydo_core::buffer::disk::FileStamp;
+    use keydo_core::buffer::disk::check_disk;
+    use keydo_core::buffer::events::RefreshedBuffer;
     use keydo_core::buffer::events::Retarget;
     use keydo_core::buffer::store::BufferHandle;
     use keydo_core::buffer::store::BufferStore;
+    use keydo_core::buffer::store::canonical;
     use keydo_core::config::EditorConfig;
     use keydo_core::config::GlobalConfig;
     use keydo_core::config::ThemeConfig;
@@ -1477,6 +1514,7 @@ mod tests {
     use keydo_core::tui::widget::widget_claim;
     use keydo_core::window::WindowOp;
     use keydo_core::window::WindowView;
+    use notify_debouncer_mini::DebouncedEventKind;
     use parking_lot::RwLock;
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
@@ -1523,10 +1561,9 @@ mod tests {
     /// A runner with no windows, and the channel its dispatches land on.
     fn test_runner() -> (ServerRunner, mpsc::UnboundedReceiver<ServerMsg>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let sink = Arc::new(RunnerDispatchSink::new(tx));
         let actions = ActionRegistryBuilder::new().finish().expect("action registry");
         let plugins = PluginRegistry::new(Vec::new(), &actions).expect("no plugins");
-        let runner = ServerRunner::new(test_env(), plugins, sink, None);
+        let runner = ServerRunner::new(test_env(), plugins, tx, None).expect("runner");
         (runner, rx)
     }
 
@@ -2045,6 +2082,312 @@ mod tests {
             to: PathBuf::from("/work/b.rs"),
         };
         assert_eq!(announced::<RetargetedBuffer>(&mut dispatched), [retarget]);
+    }
+
+    fn file_buffer(runner: &ServerRunner, path: &Path) -> BufferHandle {
+        let buffer = BufferBuilder::new().from_file(path.to_path_buf()).build().expect("buffer");
+        runner.env.buffers.insert(buffer)
+    }
+
+    #[tokio::test]
+    async fn the_directory_of_each_open_file_is_watched_until_it_closes() {
+        let (mut runner, _dispatched) = test_runner();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("watched.txt");
+        fs::write(&path, "one\n").expect("write");
+        let handle = file_buffer(&runner, &path);
+
+        runner.flush_buffer_events();
+        let watched = canonical(dir.path());
+        assert!(runner.watcher.watches(&watched));
+
+        let id = handle.id();
+        drop(handle);
+        runner.env.buffers.remove(id).expect("removed");
+        runner.flush_buffer_events();
+        assert!(!runner.watcher.watches(&watched));
+    }
+
+    /// The next thing the file watcher found, as the main loop would receive it, unwarned.
+    async fn next_disk_change(
+        dispatched: &mut mpsc::UnboundedReceiver<ServerMsg>,
+    ) -> (BufferId, DiskCheck) {
+        let found = async {
+            loop {
+                match dispatched.recv().await.expect("the runner's channel is open") {
+                    ServerMsg::Disk { buffer_id, check } => return (buffer_id, check),
+                    ServerMsg::Dispatch { message: DispatchMessage::Event(event) } => {
+                        let warning = TypeId::of::<UserNotification>();
+                        assert_ne!(event.event_type, warning, "warned before the watcher found it");
+                    }
+                    _ => continue,
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), found).await.expect("the watcher saw it")
+    }
+
+    #[tokio::test]
+    async fn a_file_changed_on_disk_is_reloaded_into_its_buffer() {
+        let (mut runner, mut dispatched) = test_runner();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("watched.txt");
+        fs::write(&path, "one\n").expect("write");
+        let handle = file_buffer(&runner, &path);
+        runner.flush_buffer_events();
+
+        fs::write(&path, "three\n").expect("change it on disk");
+        let (buffer_id, check) = next_disk_change(&mut dispatched).await;
+        runner.settle_disk(buffer_id, check);
+
+        let buffer = runner.env.buffers.get_from_handle(&handle);
+        assert_eq!(buffer.read().rope, "three\n");
+        assert!(!buffer.read().is_modified());
+        assert_eq!(announced::<RefreshedBuffer>(&mut dispatched), [handle.id()]);
+    }
+
+    #[tokio::test]
+    async fn a_conflict_is_warned_about_once() {
+        let (mut runner, mut dispatched) = test_runner();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("watched.txt");
+        fs::write(&path, "one\n").expect("write");
+        let handle = file_buffer(&runner, &path);
+        runner.flush_buffer_events();
+        buffer_edit(&runner, &handle, 0, 0, "x");
+        let stamp = FileStamp { modified: SystemTime::UNIX_EPOCH, len: 9 };
+
+        runner.settle_disk(handle.id(), found(&runner, &handle, DiskChange::Conflicted { stamp }));
+        runner.settle_disk(handle.id(), found(&runner, &handle, DiskChange::Conflicted { stamp }));
+
+        assert_eq!(announced::<UserNotification>(&mut dispatched).len(), 1);
+    }
+
+    /// `change` as the watcher would find it in `handle`'s buffer now.
+    fn found(runner: &ServerRunner, handle: &BufferHandle, change: DiskChange) -> DiskCheck {
+        let basis = Basis::of(&runner.env.buffers.get_from_handle(handle).read()).expect("a file");
+        DiskCheck { basis, change }
+    }
+
+    /// What the watcher sent the main loop so far.
+    fn disk_changes(
+        dispatched: &mut mpsc::UnboundedReceiver<ServerMsg>,
+    ) -> Vec<(BufferId, DiskCheck)> {
+        std::iter::from_fn(|| dispatched.try_recv().ok())
+            .filter_map(|msg| match msg {
+                ServerMsg::Disk { buffer_id, check } => Some((buffer_id, check)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn only_a_settled_change_to_an_open_file_is_looked_at() {
+        let (mut runner, mut dispatched) = test_runner();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("watched.txt");
+        fs::write(&path, "one\n").expect("write");
+        let handle = file_buffer(&runner, &path);
+        runner.flush_buffer_events();
+        fs::write(&path, "twenty\n").expect("change it on disk");
+
+        runner.watcher.notice(&path, DebouncedEventKind::AnyContinuous);
+        runner.watcher.notice(&dir.path().join("other.txt"), DebouncedEventKind::Any);
+        assert!(disk_changes(&mut dispatched).is_empty(), "still being written, or not open");
+
+        runner.watcher.notice(&path, DebouncedEventKind::Any);
+        let changes = disk_changes(&mut dispatched);
+        assert!(matches!(
+            changes[..],
+            [(id, DiskCheck { change: DiskChange::Changed(_), .. })] if id == handle.id()
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_reload_that_lost_to_typing_warns_instead() {
+        let (mut runner, mut dispatched) = test_runner();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("watched.txt");
+        fs::write(&path, "one\n").expect("write");
+        let handle = file_buffer(&runner, &path);
+        runner.flush_buffer_events();
+        fs::write(&path, "twenty\n").expect("change it on disk");
+        runner.watcher.notice(&path, DebouncedEventKind::Any);
+        buffer_edit(&runner, &handle, 0, 0, "x");
+
+        for (buffer_id, check) in disk_changes(&mut dispatched) {
+            runner.settle_disk(buffer_id, check);
+        }
+
+        let buffer = runner.env.buffers.get_from_handle(&handle);
+        assert_eq!(buffer.read().rope, "xone\n");
+        assert_eq!(announced::<UserNotification>(&mut dispatched).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn coming_back_to_the_editor_looks_at_every_open_file_again() {
+        let (mut runner, mut dispatched) = test_runner();
+        let window_id = open_window(&mut runner);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("unwatched.txt");
+        fs::write(&path, "one\n").expect("write");
+        // Never followed, so no watcher sees the change.
+        let handle = file_buffer(&runner, &path);
+        fs::write(&path, "three\n").expect("change it on disk");
+
+        runner.handle_term(window_id, CrosstermEvent::FocusGained).expect("routed");
+
+        let (buffer_id, check) = next_disk_change(&mut dispatched).await;
+        assert_eq!(buffer_id, handle.id());
+        assert!(matches!(check.change, DiskChange::Changed(_)));
+    }
+
+    /// What a look at `handle`'s file finds now, taken off the runtime as the watcher takes it.
+    fn looked(runner: &ServerRunner, handle: &BufferHandle) -> DiskCheck {
+        let buffer = runner.env.buffers.get_from_handle(handle);
+        thread::scope(|scope| scope.spawn(|| check_disk(&buffer)).join())
+            .expect("looked")
+            .expect("readable")
+            .expect("changed")
+    }
+
+    /// An unwatched file changed twice on disk, each change looked at before either settles.
+    fn changed_twice(runner: &ServerRunner, dir: &Path) -> (BufferHandle, [DiskCheck; 2]) {
+        let path = dir.join("unwatched.txt");
+        fs::write(&path, "one\n").expect("write");
+        let handle = file_buffer(runner, &path);
+        fs::write(&path, "twenty\n").expect("change it on disk");
+        let first = looked(runner, &handle);
+        fs::write(&path, "three hundred\n").expect("change it again");
+        let second = looked(runner, &handle);
+        (handle, [first, second])
+    }
+
+    #[tokio::test]
+    async fn changes_settled_in_order_end_on_the_newest_text() {
+        let (mut runner, mut dispatched) = test_runner();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (handle, checks) = changed_twice(&runner, dir.path());
+
+        for check in checks {
+            runner.settle_disk(handle.id(), check);
+        }
+        let (buffer_id, check) = next_disk_change(&mut dispatched).await;
+        runner.settle_disk(buffer_id, check);
+
+        let buffer = runner.env.buffers.get_from_handle(&handle);
+        assert_eq!(buffer.read().rope, "three hundred\n");
+    }
+
+    #[tokio::test]
+    async fn changes_settled_out_of_order_end_on_the_newest_text() {
+        let (mut runner, _dispatched) = test_runner();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (handle, checks) = changed_twice(&runner, dir.path());
+
+        for check in checks.into_iter().rev() {
+            runner.settle_disk(handle.id(), check);
+        }
+
+        let buffer = runner.env.buffers.get_from_handle(&handle);
+        assert_eq!(buffer.read().rope, "three hundred\n");
+    }
+
+    #[tokio::test]
+    async fn a_change_seen_twice_is_not_a_conflict_with_typing_after_it() {
+        let (mut runner, mut dispatched) = test_runner();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("unwatched.txt");
+        fs::write(&path, "one\n").expect("write");
+        let handle = file_buffer(&runner, &path);
+        fs::write(&path, "twenty\n").expect("change it on disk");
+        let (first, again) = (looked(&runner, &handle), looked(&runner, &handle));
+
+        runner.settle_disk(handle.id(), first);
+        buffer_edit(&runner, &handle, 0, 0, "x");
+        runner.settle_disk(handle.id(), again);
+
+        let buffer = runner.env.buffers.get_from_handle(&handle);
+        assert_eq!(buffer.read().rope, "xtwenty\n");
+        assert!(announced::<UserNotification>(&mut dispatched).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_conflict_with_no_unsaved_changes_left_reloads_instead() {
+        let (mut runner, mut dispatched) = test_runner();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("unwatched.txt");
+        fs::write(&path, "one\n").expect("write");
+        let handle = file_buffer(&runner, &path);
+        fs::write(&path, "twenty\n").expect("change it on disk");
+        let stamp = FileStamp::of(&fs::metadata(&path).expect("stat")).expect("stamped");
+
+        runner.settle_disk(handle.id(), found(&runner, &handle, DiskChange::Conflicted { stamp }));
+        let (buffer_id, check) = next_disk_change(&mut dispatched).await;
+        runner.settle_disk(buffer_id, check);
+
+        let buffer = runner.env.buffers.get_from_handle(&handle);
+        assert_eq!(buffer.read().rope, "twenty\n");
+        assert!(announced::<UserNotification>(&mut dispatched).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_deletion_seen_where_a_buffer_used_to_be_is_not_reported() {
+        let (mut runner, mut dispatched) = test_runner();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (from, to) = (dir.path().join("a.txt"), dir.path().join("b.txt"));
+        fs::write(&from, "one\n").expect("write");
+        let handle = file_buffer(&runner, &from);
+        let missing = found(&runner, &handle, DiskChange::Missing);
+        fs::rename(&from, &to).expect("rename");
+        runner.env.buffers.retarget(&[(handle.id(), to)]);
+
+        runner.settle_disk(handle.id(), missing);
+
+        assert!(runner.env.buffers.get_from_handle(&handle).read().exists);
+        assert!(announced::<UserNotification>(&mut dispatched).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_moved_file_is_watched_in_its_new_directory() {
+        let (mut runner, _dispatched) = test_runner();
+        let root = tempfile::tempdir().expect("tempdir");
+        let (from, to) = (root.path().join("from"), root.path().join("to"));
+        fs::create_dir(&from).expect("from");
+        fs::create_dir(&to).expect("to");
+        let handle = file_buffer(&runner, &from.join("a.txt"));
+        runner.flush_buffer_events();
+        assert!(runner.watcher.watches(&canonical(&from)));
+
+        runner.env.buffers.retarget(&[(handle.id(), to.join("a.txt"))]);
+        runner.flush_buffer_events();
+
+        assert!(runner.watcher.watches(&canonical(&to)));
+        assert!(!runner.watcher.watches(&canonical(&from)));
+    }
+
+    #[tokio::test]
+    async fn a_deleted_directory_is_watched_again_once_it_is_back() {
+        let (mut runner, _dispatched) = test_runner();
+        let root = tempfile::tempdir().expect("tempdir");
+        // Opened through the temp dir as named, which on macOS is behind a symlink.
+        let named = root.path().join("sub");
+        fs::create_dir(&named).expect("sub");
+        fs::write(named.join("a.txt"), "one\n").expect("write");
+        let sub = canonical(&named);
+        let handle = file_buffer(&runner, &named.join("a.txt"));
+        runner.flush_buffer_events();
+        assert!(runner.watcher.watches(&sub));
+
+        fs::remove_dir_all(&sub).expect("delete");
+        runner.settle_disk(handle.id(), found(&runner, &handle, DiskChange::Missing));
+        assert!(!runner.watcher.watches(&sub));
+        runner.flush_buffer_events();
+        assert!(!runner.watcher.watches(&sub), "nothing to watch yet");
+
+        fs::create_dir(&sub).expect("back");
+        runner.flush_buffer_events();
+        assert!(runner.watcher.watches(&sub));
     }
 
     #[tokio::test]

@@ -1,4 +1,5 @@
 pub mod core;
+pub mod disk;
 pub mod events;
 pub mod store;
 

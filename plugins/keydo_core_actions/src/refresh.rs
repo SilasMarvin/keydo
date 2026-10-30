@@ -19,7 +19,7 @@ impl KeydoAction for RefreshBuffer {
     const ID: &'static str = "keydo_core_actions.refresh_buffer";
     const TITLE: &'static str = "Refresh Buffer";
     const DESCRIPTION: &'static str =
-        "Reload the currently focused editor buffer from disk, discarding local edits.";
+        "Reload the focused buffer from disk. Undo brings back what it replaced.";
     const CATEGORY: &'static str = "Core";
     type Params = ();
     type Target = WidgetTarget<Editor>;
@@ -33,7 +33,7 @@ impl KeydoAction for RefreshAll {
     const ID: &'static str = "keydo_core_actions.refresh_all";
     const TITLE: &'static str = "Refresh All";
     const DESCRIPTION: &'static str =
-        "Reload every open file-backed buffer from disk, discarding local edits.";
+        "Reload every open file from disk. Undo brings back what each replaced.";
     const CATEGORY: &'static str = "Core";
     type Params = ();
     type Target = PluginTarget<CoreActionsPlugin>;
