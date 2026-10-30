@@ -80,9 +80,8 @@ what needs it; items here name those by TODO number.
   are identical and the later one covers the other. VS Code anchors these to the cursor and lets
   its layout place them; Helix keeps them on separate layers. Anchoring to the cursor is the fix,
   and it touches `hover.rs`, `signature.rs` and `completion.rs` alike.
-- [ ] 20. The signature panel does not close when the cursor leaves a call without leaving the
-  mode (arrow keys in insert, a click). Its settle sees the move but cannot tell where the call
-  ends; only the server knows. Needs TODO 21, a cursor-moved event to re-ask on.
+- [x] 20. Done: a move while a signature shows asks its server again on `SelectionChanged`
+  (TODO 21), and the panel closes when the server answers that the cursor left the call.
 - [ ] 21. Hover cannot be scrolled. It is a render-only panel whose text is cut to 12 lines
   (`hover.rs`). Make it an overlay on the editor in normal mode with Ctrl+d and Ctrl+u bound, as
   Helix's popup does, and keep the full text.

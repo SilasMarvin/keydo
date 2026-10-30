@@ -190,6 +190,7 @@ pub mod runtime {
     use std::sync::Arc;
     use std::sync::OnceLock;
 
+    use parking_lot::Mutex;
     use ratatui::buffer::Buffer as Cells;
     use ratatui::layout::Rect;
 
@@ -216,6 +217,7 @@ pub mod runtime {
     use crate::event::Event;
     use crate::event::KeydoEvent;
     use crate::extensions::GlobalExtensions;
+    use crate::input::TextIntent;
     use crate::keymap::KeymapRegistry;
     use crate::keymap::default_leader_sequence;
     use crate::multiplexer::CommandTemplate;
@@ -228,8 +230,11 @@ pub mod runtime {
     use crate::server::LoggingInfo;
     use crate::server::ServerSnapshot;
     use crate::theme::BASE16_DEFAULT;
+    use crate::transaction::Transaction;
     use crate::tui::widget::ViewEnv;
+    use crate::tui::widget::editor::Editor;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
+    use crate::tui::widget::editor::movement::EditorView;
     use crate::window::SETTLE_PASSES;
     use crate::window::Window;
     use crate::window::WindowId;
@@ -275,6 +280,25 @@ pub mod runtime {
 
     impl DispatchSink for NoopDispatchSink {
         fn dispatch(&self, _message: DispatchMessage) {}
+    }
+
+    /// Keeps every event dispatched to it, in order, for a test to hand on.
+    #[derive(Default)]
+    pub struct Recorder(Mutex<Vec<Event>>);
+
+    impl Recorder {
+        /// The events dispatched since last asked, oldest first.
+        pub fn take(&self) -> Vec<Event> {
+            mem::take(&mut self.0.lock())
+        }
+    }
+
+    impl DispatchSink for Recorder {
+        fn dispatch(&self, message: DispatchMessage) {
+            if let DispatchMessage::Event(event) = message {
+                self.0.lock().push(event);
+            }
+        }
     }
 
     /// The stage's window, for a handler run with no window of its own.
@@ -414,14 +438,17 @@ pub mod runtime {
             result
         }
 
-        /// Hands `payload` to `plugged`'s handlers for `E`, in the window it is addressed to or
-        /// none.
+        /// Hands `payload` to `plugged`'s handlers for `E`, as [`Self::deliver_event`] does.
         pub fn deliver<E: KeydoEvent, P: Plugin>(
             &mut self,
             plugged: &mut Plugged<P>,
             payload: E::Payload,
         ) {
-            let event = Event::new::<E>(payload);
+            self.deliver_event(plugged, Event::new::<E>(payload));
+        }
+
+        /// Hands `event` to `plugged`'s handlers for it, in the window it is addressed to or none.
+        pub fn deliver_event<P: Plugin>(&mut self, plugged: &mut Plugged<P>, event: Event) {
             let run = |ctx: &mut dyn ExecutionContext| {
                 plugged
                     .wrapper
@@ -434,10 +461,37 @@ pub mod runtime {
             }
         }
 
-        /// Follows the buffers' edits and settles the window until its settles queue nothing.
+        /// Types `text` into the editor as a movement would, then settles.
+        pub fn type_text(&mut self, text: &str) {
+            let mode = self.window.focused_widget().mode;
+            let id = self.window.main_widget_info().id.widget_id();
+            let runtime = Arc::clone(&self.env.runtime);
+            let editor = self
+                .window
+                .widget_any_mut(id)
+                .and_then(|widget| widget.downcast_mut::<Editor>())
+                .expect("the window shows an editor");
+            let edit = {
+                let buffer = editor.document.buffer.read();
+                let selection = editor.document.selection();
+                let view = EditorView {
+                    rope: &buffer.rope,
+                    selection,
+                    line_ending: buffer.line_ending,
+                    epoch: buffer.history.mutation_epoch(),
+                    mode,
+                };
+                let typed = Transaction::insert(&buffer.rope, selection, text.into());
+                view.prepare(typed, &TextIntent::Insert(text.into()))
+            };
+            assert!(editor.apply_prepared_edit(&edit, &runtime), "the editor takes what is typed");
+            self.settle();
+        }
+
+        /// Announces the buffers' edits, then settles the window until its settles queue nothing.
         pub fn settle(&mut self) {
             for _ in 0..SETTLE_PASSES {
-                self.follow_edits();
+                self.announce_edits();
                 let ops = {
                     let factory =
                         ExecutionContextFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
@@ -478,10 +532,7 @@ pub mod runtime {
 
         /// Announces what the buffers have done, as the runner does after each unit of work.
         fn flush(&mut self) {
-            self.follow_edits();
-            for edit in self.unannounced.drain(..) {
-                self.dispatch.dispatch_event::<EditedBuffer>(edit);
-            }
+            self.announce_edits();
             for buffer in self.env.buffers.values() {
                 let mut buffer = buffer.write();
                 if let Some(modified) = buffer.take_modified_change() {
@@ -494,6 +545,13 @@ pub mod runtime {
             }
             for buffer_id in self.env.buffers.take_closed() {
                 self.dispatch.dispatch_event::<ClosedBuffer>(buffer_id);
+            }
+        }
+
+        fn announce_edits(&mut self) {
+            self.follow_edits();
+            for edit in self.unannounced.drain(..) {
+                self.dispatch.dispatch_event::<EditedBuffer>(edit);
             }
         }
 
@@ -534,8 +592,8 @@ pub mod runtime {
                 Rope::from_str("abc\n"),
                 None,
             );
-            let mut stage =
-                Stage::new(env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink));
+            let recorder = Arc::new(Recorder::default());
+            let mut stage = Stage::new(env(EditorConfig::default()), buffer, recorder.clone());
             let text = stage.env().buffers.get_from_handle(stage.buffer());
             {
                 let mut text = text.write();
@@ -548,12 +606,14 @@ pub mod runtime {
 
             stage.settle();
 
-            assert_eq!(stage.edits().len(), 1, "followed, and not yet announced");
             let selection = stage.handle(|ctx| {
                 let window = ctx.current_window().expect("a window");
                 window.main_ref::<Editor>().map(|editor| editor.document.selection().clone())
             });
             assert_eq!(selection, Some(Selection::point(2)), "moved past the text put before it");
+            let announced =
+                recorder.take().iter().filter(|event| event.payload.is::<BufferEdit>()).count();
+            assert_eq!(announced, 1, "and announced as the runner announces it");
         }
     }
 }
