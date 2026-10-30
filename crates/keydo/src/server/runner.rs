@@ -49,6 +49,7 @@ use keydo_core::window::ActiveWidget;
 use keydo_core::window::FocusId;
 use keydo_core::window::KeyOutcome;
 use keydo_core::window::PendingKeysSnapshot;
+use keydo_core::window::SETTLE_PASSES;
 use keydo_core::window::Window;
 use keydo_core::window::WindowClosed;
 use keydo_core::window::WindowCommandError;
@@ -56,6 +57,7 @@ use keydo_core::window::WindowEventDispatchError;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOp;
 use keydo_core::window::WindowOpened;
+use keydo_core::workspace::WorkspaceCache;
 use keydo_server_common::BufferCellUpdate;
 use keydo_server_common::ClientEvent;
 use keydo_server_common::InitRequest;
@@ -80,7 +82,6 @@ use tokio::sync::oneshot;
 use tokio_serde::formats::MessagePack;
 
 use crate::server::watch::FileWatcher;
-use crate::server::workspace_cache::WorkspaceCache;
 
 #[derive(Debug, Snafu)]
 enum RunnerError {
@@ -296,9 +297,6 @@ impl Windows {
         self.0.iter_mut().map(|(id, state)| (*id, state))
     }
 }
-
-/// How many settle passes run in a row before a settle that never stops writing is given up on.
-const SETTLE_PASSES: usize = 4;
 
 pub struct WindowState {
     pub window: Window,
@@ -1448,7 +1446,6 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::Mutex;
-    use std::sync::OnceLock;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
     use std::thread;
@@ -1475,29 +1472,20 @@ mod tests {
     use keydo_core::buffer::events::RefreshedBuffer;
     use keydo_core::buffer::events::Retarget;
     use keydo_core::buffer::store::BufferHandle;
-    use keydo_core::buffer::store::BufferStore;
     use keydo_core::buffer::store::canonical;
     use keydo_core::config::EditorConfig;
-    use keydo_core::config::GlobalConfig;
-    use keydo_core::config::ThemeConfig;
     use keydo_core::context::ExecutionContext;
     use keydo_core::event::KeydoEvent;
-    use keydo_core::extensions::GlobalExtensions;
     use keydo_core::keymap::Binding;
     use keydo_core::keymap::KeySequence;
     use keydo_core::keymap::KeymapRegistry;
     use keydo_core::keymap::KeymapTrie;
     use keydo_core::keymap::LayerId;
     use keydo_core::keymap::ParamsSource;
-    use keydo_core::keymap::default_leader_sequence;
-    use keydo_core::multiplexer::CommandTemplate;
-    use keydo_core::multiplexer::MultiplexerConfig;
     use keydo_core::register_mode;
-    use keydo_core::runtime::GlobalRuntime;
-    use keydo_core::server::LoggingInfo;
-    use keydo_core::server::ServerSnapshot;
     use keydo_core::syntax::Loader;
     use keydo_core::term::TerminalInput;
+    use keydo_core::test::runtime;
     use keydo_core::transaction::Transaction;
     use keydo_core::tui::widget::CurrentWidgetContext;
     use keydo_core::tui::widget::DockPosition;
@@ -1507,10 +1495,7 @@ mod tests {
     use keydo_core::tui::widget::RenderOnlyEntry;
     use keydo_core::tui::widget::Renderable;
     use keydo_core::tui::widget::ViewContext;
-    use keydo_core::tui::widget::document::decoration::GlobalDecorationRegistry;
-    use keydo_core::tui::widget::document::gutter::GlobalGutterRegistry;
     use keydo_core::tui::widget::editor::Editor;
-    use keydo_core::tui::widget::editor::NoopEditorMovementFactory;
     use keydo_core::tui::widget::widget_claim;
     use keydo_core::window::WindowOp;
     use keydo_core::window::WindowView;
@@ -1522,40 +1507,8 @@ mod tests {
 
     use super::*;
 
-    /// Built once: `GlobalRuntime::new` reads the theme and language config from disk.
     fn test_env() -> RuntimeEnv {
-        static CONFIG: OnceLock<(Arc<GlobalConfig>, Arc<GlobalRuntime>)> = OnceLock::new();
-        let (config, runtime) = CONFIG.get_or_init(|| {
-            let multiplexer = MultiplexerConfig::new(
-                CommandTemplate { program: "true", args: &["{script}"] },
-                CommandTemplate { program: "true", args: &["{script}"] },
-            )
-            .expect("test multiplexer config");
-            let config = Arc::new(GlobalConfig {
-                editor_movement: Arc::new(NoopEditorMovementFactory),
-                editor: EditorConfig::default(),
-                leader: default_leader_sequence(),
-                multiplexer,
-                theme: ThemeConfig::default(),
-            });
-            let runtime = Arc::new(GlobalRuntime::new(&config).expect("test runtime"));
-            (config, runtime)
-        });
-        RuntimeEnv {
-            buffers: Arc::new(BufferStore::default()),
-            config: Arc::clone(config),
-            runtime: Arc::clone(runtime),
-            actions: Arc::new(ActionRegistryBuilder::new().finish().expect("action registry")),
-            keymaps: Arc::new(KeymapRegistry::default()),
-            gutters: Arc::new(GlobalGutterRegistry::default()),
-            decorations: Arc::new(GlobalDecorationRegistry::default()),
-            globals: GlobalExtensions::new(),
-            server_snapshot: ServerSnapshot::new(
-                0,
-                LoggingInfo::new(PathBuf::new(), String::new()),
-            ),
-            layouts: Arc::default(),
-        }
+        runtime::env(EditorConfig::default())
     }
 
     /// A runner with no windows, and the channel its dispatches land on.

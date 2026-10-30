@@ -182,17 +182,35 @@ pub fn plain<R: Into<Rope>>(s: R, selection: &Selection) -> String {
     out
 }
 
-/// A runtime for tests to draw against.
-#[cfg(test)]
-pub(crate) mod runtime {
+/// A runtime, and a window over one buffer, for tests in keydo_core and in plugins to drive.
+#[cfg(any(test, feature = "test-support"))]
+pub mod runtime {
+    use std::mem;
     use std::path::PathBuf;
     use std::sync::Arc;
+    use std::sync::OnceLock;
+
+    use ratatui::buffer::Buffer as Cells;
+    use ratatui::layout::Rect;
 
     use crate::action::ActionRegistryBuilder;
+    use crate::buffer::core::Buffer;
+    use crate::buffer::events::BufferEdit;
+    use crate::buffer::events::ClosedBuffer;
+    use crate::buffer::events::EditedBuffer;
+    use crate::buffer::events::ModifiedChange;
+    use crate::buffer::events::ModifiedChanged;
+    use crate::buffer::events::RetargetedBuffer;
+    use crate::buffer::store::BufferHandle;
     use crate::config::EditorConfig;
     use crate::config::GlobalConfig;
     use crate::config::ThemeConfig;
+    use crate::context::ExecutionContext;
+    use crate::context::ExecutionContextFactory;
+    use crate::context::ExecutionContextInner;
     use crate::context::RuntimeEnv;
+    use crate::context::WindowLookup;
+    use crate::dispatch::DispatchBus;
     use crate::dispatch::DispatchMessage;
     use crate::dispatch::DispatchSink;
     use crate::extensions::GlobalExtensions;
@@ -203,10 +221,18 @@ pub(crate) mod runtime {
     use crate::runtime::GlobalRuntime;
     use crate::server::LoggingInfo;
     use crate::server::ServerSnapshot;
+    use crate::theme::BASE16_DEFAULT;
+    use crate::tui::widget::ViewEnv;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
+    use crate::window::SETTLE_PASSES;
+    use crate::window::Window;
+    use crate::window::WindowId;
+    use crate::window::WindowOp;
+    use crate::workspace::WorkspaceCache;
 
-    /// A runtime with no plugins registered. Loads the theme and language config from disk.
-    pub(crate) fn env(editor: EditorConfig) -> RuntimeEnv {
+    /// A runtime with no plugins, on keydo's own languages and theme, built once per process.
+    pub fn env(editor: EditorConfig) -> RuntimeEnv {
+        static RUNTIME: OnceLock<Arc<GlobalRuntime>> = OnceLock::new();
         let multiplexer = MultiplexerConfig::new(
             CommandTemplate { program: "true", args: &["{script}"] },
             CommandTemplate { program: "true", args: &["{script}"] },
@@ -217,13 +243,13 @@ pub(crate) mod runtime {
             editor,
             leader: default_leader_sequence(),
             multiplexer,
-            theme: ThemeConfig::default(),
+            theme: ThemeConfig::new(BASE16_DEFAULT),
         });
-        let runtime = Arc::new(GlobalRuntime::new(&config).expect("test runtime"));
+        let runtime = RUNTIME.get_or_init(|| Arc::new(GlobalRuntime::built_in().expect("runtime")));
         RuntimeEnv {
             buffers: Arc::default(),
             config,
-            runtime,
+            runtime: Arc::clone(runtime),
             actions: Arc::new(
                 ActionRegistryBuilder::new().finish().expect("empty action registry"),
             ),
@@ -239,10 +265,243 @@ pub(crate) mod runtime {
         }
     }
 
-    pub(crate) struct NoopDispatchSink;
+    pub struct NoopDispatchSink;
 
     impl DispatchSink for NoopDispatchSink {
         fn dispatch(&self, _message: DispatchMessage) {}
+    }
+
+    /// The stage's window, for a handler run with no window of its own.
+    struct Only<'a>(&'a Window);
+
+    impl WindowLookup for Only<'_> {
+        fn window(&self, window_id: WindowId) -> Option<&Window> {
+            (self.0.id == window_id).then_some(self.0)
+        }
+    }
+
+    /// The runtime holds no window but the stage's own.
+    struct NoOtherWindows;
+
+    impl WindowLookup for NoOtherWindows {
+        fn window(&self, _window_id: WindowId) -> Option<&Window> {
+            None
+        }
+    }
+
+    /// One window over one buffer, driven the way the runner drives it.
+    pub struct Stage {
+        env: RuntimeEnv,
+        window: Window,
+        buffer: BufferHandle,
+        dispatch: DispatchBus,
+        workspace: WorkspaceCache,
+        /// Edits followed but not yet handed out by [`Stage::edits`].
+        unannounced: Vec<BufferEdit>,
+    }
+
+    impl Stage {
+        /// An 80 by 24 window showing `buffer`, its dispatches handed to `sink`.
+        pub fn new(env: RuntimeEnv, buffer: Buffer, sink: Arc<dyn DispatchSink>) -> Self {
+            let buffer = env.buffers.insert(buffer);
+            let shown = env.buffers.get_from_handle(&buffer);
+            let window = Window::new_with_active_buffer(
+                80,
+                24,
+                shown,
+                buffer.clone(),
+                Arc::clone(&sink),
+                None,
+                None,
+                &env,
+            );
+            Self {
+                env,
+                window,
+                buffer,
+                dispatch: DispatchBus::new(sink),
+                workspace: WorkspaceCache::rooted_at(std::env::temp_dir()),
+                unannounced: Vec::new(),
+            }
+        }
+
+        /// The stage with `cwd` as where a handler with no file is rooted; a temp dir otherwise.
+        pub fn rooted_at(mut self, cwd: impl Into<PathBuf>) -> Self {
+            self.workspace = WorkspaceCache::rooted_at(cwd.into());
+            self
+        }
+
+        pub fn env(&self) -> &RuntimeEnv {
+            &self.env
+        }
+
+        pub fn window(&self) -> &Window {
+            &self.window
+        }
+
+        pub fn buffer(&self) -> &BufferHandle {
+            &self.buffer
+        }
+
+        /// Runs `handler` for the window, then applies, settles and flushes as the runner does.
+        pub fn handle<R>(&mut self, handler: impl FnOnce(&mut dyn ExecutionContext) -> R) -> R {
+            let (result, ops) = {
+                let factory =
+                    ExecutionContextFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
+                let workspace =
+                    self.workspace.snapshot(self.window.active_buffer_id, &self.env.buffers);
+                factory.with_window(&self.window, &workspace, |ctx| handler(ctx))
+            };
+            self.apply(ops);
+            self.settle();
+            self.flush();
+            result
+        }
+
+        /// Runs `handler` with no current window, as an event addressed to no window runs.
+        pub fn handle_windowless<R>(
+            &mut self,
+            handler: impl FnOnce(&mut dyn ExecutionContext) -> R,
+        ) -> R {
+            let (result, ops) = {
+                let workspace = self.workspace.snapshot(None, &self.env.buffers);
+                let lookup = Only(&self.window);
+                let mut ctx = ExecutionContextInner::new_windowless(
+                    &self.env,
+                    &self.dispatch,
+                    &workspace,
+                    &lookup,
+                );
+                let result = handler(&mut ctx);
+                (result, ctx.into_ops())
+            };
+            self.apply(ops);
+            self.settle();
+            self.flush();
+            result
+        }
+
+        /// Follows the buffers' edits and settles the window until its settles queue nothing.
+        pub fn settle(&mut self) {
+            for _ in 0..SETTLE_PASSES {
+                self.follow_edits();
+                let ops = {
+                    let factory =
+                        ExecutionContextFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
+                    let workspace =
+                        self.workspace.snapshot(self.window.active_buffer_id, &self.env.buffers);
+                    self.window.settle_widgets(&factory, &workspace)
+                };
+                if ops.is_empty() {
+                    return;
+                }
+                self.apply(ops);
+            }
+            tracing::warn!("settles still writing after {SETTLE_PASSES} passes");
+        }
+
+        /// Takes the edits followed but not yet announced.
+        pub fn edits(&mut self) -> Vec<BufferEdit> {
+            self.follow_edits();
+            mem::take(&mut self.unannounced)
+        }
+
+        /// Draws the window, one string per row with its trailing blanks trimmed.
+        pub fn draw(&mut self) -> Vec<String> {
+            let area = Rect::new(0, 0, self.window.width, self.window.height);
+            let view = ViewEnv {
+                env: &self.env,
+                workspace: self.workspace.snapshot(self.window.active_buffer_id, &self.env.buffers),
+            };
+            let mut cells = Cells::empty(area);
+            self.window.render(&view, &mut cells, area);
+            (0..area.height)
+                .map(|y| {
+                    let row: String = (0..area.width).map(|x| cells[(x, y)].symbol()).collect();
+                    row.trim_end().to_string()
+                })
+                .collect()
+        }
+
+        /// Announces what the buffers have done, as the runner does after each unit of work.
+        fn flush(&mut self) {
+            self.follow_edits();
+            for edit in self.unannounced.drain(..) {
+                self.dispatch.dispatch_event::<EditedBuffer>(edit);
+            }
+            for buffer in self.env.buffers.values() {
+                let mut buffer = buffer.write();
+                if let Some(modified) = buffer.take_modified_change() {
+                    let change = ModifiedChange { buffer_id: buffer.id, modified };
+                    self.dispatch.dispatch_event::<ModifiedChanged>(change);
+                }
+            }
+            for retarget in self.env.buffers.take_retargeted() {
+                self.dispatch.dispatch_event::<RetargetedBuffer>(retarget);
+            }
+            for buffer_id in self.env.buffers.take_closed() {
+                self.dispatch.dispatch_event::<ClosedBuffer>(buffer_id);
+            }
+        }
+
+        fn follow_edits(&mut self) {
+            for buffer in self.env.buffers.values() {
+                let edits = buffer.write().take_pending_edits();
+                for edit in &edits {
+                    self.window.follow_edit(edit);
+                }
+                self.unannounced.extend(edits);
+            }
+        }
+
+        fn apply(&mut self, ops: Vec<(WindowId, WindowOp)>) {
+            let id = self.window.id;
+            let ops = ops.into_iter().filter(|(window, _)| *window == id).map(|(_, op)| op);
+            if let Err(err) = self.window.apply_window_ops(ops.collect(), &self.env, &self.dispatch)
+            {
+                tracing::error!("window op failed: {err}");
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use ropey::Rope;
+
+        use super::*;
+        use crate::buffer::core::BufferSource;
+        use crate::selection::Selection;
+        use crate::transaction::Transaction;
+        use crate::tui::widget::editor::Editor;
+
+        #[test]
+        fn a_settle_follows_an_edit_no_window_made_before_the_widgets_settle() {
+            let buffer = Buffer::from_rope_with_source(
+                BufferSource::Memory { name: "stage".into() },
+                Rope::from_str("abc\n"),
+                None,
+            );
+            let mut stage =
+                Stage::new(env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink));
+            let text = stage.env().buffers.get_from_handle(stage.buffer());
+            {
+                let mut text = text.write();
+                let change =
+                    Transaction::change(&text.rope, [(0, 0, Some("xx".into()))].into_iter());
+                let epoch = text.history.mutation_epoch();
+                let loader = stage.env().runtime.syntax_loader();
+                text.apply(change.changes(), epoch, loader).expect("applies");
+            }
+
+            stage.settle();
+
+            assert_eq!(stage.edits().len(), 1, "followed, and not yet announced");
+            let selection = stage.handle(|ctx| {
+                let window = ctx.current_window().expect("a window");
+                window.main_ref::<Editor>().map(|editor| editor.document.selection().clone())
+            });
+            assert_eq!(selection, Some(Selection::point(2)), "moved past the text put before it");
+        }
     }
 }
 

@@ -31,4 +31,5 @@ notify-debouncer-mini = "0.7.0"
 reqwest = "0.12.24"
 
 [dev-dependencies]
+keydo_core = { path = "../keydo_core", features = ["test-support"] }
 tempfile = "3"
