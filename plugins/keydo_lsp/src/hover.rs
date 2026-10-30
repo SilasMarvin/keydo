@@ -16,7 +16,6 @@ use keydo_core::register_widget_action_in;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::ActiveHandle;
 use keydo_core::window::WindowId;
-use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
 
@@ -25,6 +24,7 @@ use crate::LspPlugin;
 use crate::servers::status::ServerKey;
 use crate::ui::panel::HOVER_Z;
 use crate::wire::capabilities::Feature;
+use crate::wire::markup::markup_text;
 
 const MAX_LINE: usize = 200;
 
@@ -46,32 +46,9 @@ pub(crate) struct ResolvedHover {
     pub gathered: Gathered<Option<String>>,
 }
 
-/// The `MarkupContent` wire shape.
-#[derive(Debug, Deserialize)]
-struct Markup {
-    value: String,
-}
-
 /// The prose out of a `textDocument/hover` answer.
 pub(crate) fn contents_of(result: &Value) -> Option<String> {
-    let contents = result.get("contents")?;
-    let text = match contents {
-        Value::String(text) => text.clone(),
-        Value::Object(_) => {
-            // Either MarkupContent or the deprecated `{ language, value }`; both have `value`.
-            Markup::deserialize(contents).ok()?.value
-        }
-        Value::Array(items) => items
-            .iter()
-            .filter_map(|item| match item {
-                Value::String(text) => Some(text.clone()),
-                Value::Object(_) => Markup::deserialize(item).ok().map(|markup| markup.value),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => return None,
-    };
+    let text = markup_text(result.get("contents")?)?;
     // Kept whole: the panel scrolls.
     let text = trim(&text, None);
     (!text.is_empty()).then_some(text)

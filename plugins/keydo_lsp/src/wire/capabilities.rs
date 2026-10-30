@@ -329,8 +329,8 @@ pub fn client(root: &std::path::Path, initialization_options: Option<Value>) -> 
                     "dynamicRegistration": false,
                     // The `use` line an auto-import brings is fetched on accept; rust-analyzer
                     // offers names from outside the file's imports only to a client that can.
-                    // `documentation` is not shown yet; claiming it is what makes rust-analyzer
-                    // say it resolves items at all. `detail` is not claimed: the list shows it.
+                    // `documentation` is fetched for the chosen item and shown beside the list.
+                    // `detail` is not claimed: the list shows it.
                     "completionItem": {
                         "snippetSupport": false,
                         "resolveSupport": { "properties": ["additionalTextEdits", "documentation"] },

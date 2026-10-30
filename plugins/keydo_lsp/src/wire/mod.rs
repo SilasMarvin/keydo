@@ -2,6 +2,7 @@
 
 pub mod capabilities;
 pub mod jsonrpc;
+pub mod markup;
 pub mod position;
 pub mod progress;
 pub mod sync;

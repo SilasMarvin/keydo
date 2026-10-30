@@ -48,16 +48,22 @@ use serde_json::json;
 
 use crate::LspPlugin;
 use crate::apply;
+use crate::hover::trim;
+use crate::servers::RequestFailed;
 use crate::servers::status::ServerKey;
 use crate::signature::typed;
 use crate::ui::panel::COMPLETION_Z;
 use crate::wire::capabilities::Capabilities;
 use crate::wire::capabilities::Feature;
+use crate::wire::markup::markup_text;
 use crate::wire::position::Position;
 use crate::wire::position::Range;
 use crate::wire::position::TextEdit;
 use crate::wire::position::char_to_position;
 use crate::wire::workspace::text_edits;
+
+/// Lines of an item's documentation kept, so the `…` of one cut short fits beside the list.
+const DOC_LINES: usize = panel::MAX_ROWS - 1;
 
 /// The list's own mode, whose few bindings lie over the editor's while the list is up.
 pub struct CompletionList;
@@ -69,6 +75,43 @@ register_mode! {
         const DESCRIPTION: &'static str = "Choosing from a completion list.";
         type Widget = panel::CompletionPanel;
     }
+}
+
+/// The list chose an item whose documentation its server sends on request.
+pub(crate) struct CompletionDocsWanted;
+
+impl KeydoEvent for CompletionDocsWanted {
+    type Payload = WantedDocs;
+}
+
+pub(crate) struct WantedDocs {
+    pub window_id: WindowId,
+    pub key: ItemKey,
+    /// The item as the server sent it, handed back to it.
+    pub item: Arc<Value>,
+}
+
+/// A server answered for an item's documentation.
+pub(crate) struct CompletionDocsResolved;
+
+impl KeydoEvent for CompletionDocsResolved {
+    type Payload = ResolvedDocs;
+}
+
+pub(crate) struct ResolvedDocs {
+    pub window_id: WindowId,
+    pub asked_id: i64,
+    pub key: ItemKey,
+    pub documentation: Option<String>,
+}
+
+/// An item as its documentation is kept: refilling the list for the same name keeps all three.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ItemKey {
+    pub server: Arc<ServerKey>,
+    pub label: String,
+    /// Tells apart same-label items, such as overloads.
+    pub detail: Option<String>,
 }
 
 /// One server answered a completion request.
@@ -165,11 +208,21 @@ pub(crate) struct Item {
     pub text: String,
     /// Edits elsewhere in the file that go with it — the `use` line for a name being imported.
     pub additional: Vec<TextEdit>,
-    /// The item as the server sent it, to hand back to `completionItem/resolve` on accept when
-    /// the server left `additional` out to send on request.
+    /// The server left `additional` out, to send when the item is resolved.
+    pub edits_left_out: bool,
+    /// What it is, in the server's prose, shown beside the list while it is chosen.
+    pub documentation: Option<String>,
+    /// The item as sent, handed back to `completionItem/resolve` for what the server left out.
     pub resolve: Option<Arc<Value>>,
     /// The server's pick for what is most likely wanted, shown first among the good matches.
     pub preselect: bool,
+}
+
+impl Item {
+    pub(crate) fn key(&self) -> ItemKey {
+        let (label, detail) = (self.label.clone(), self.detail.clone());
+        ItemKey { server: Arc::clone(&self.server), label, detail }
+    }
 }
 
 /// The items out of a `textDocument/completion` answer: `CompletionItem[] | CompletionList | null`,
@@ -226,8 +279,11 @@ fn item_of(value: &Value, server: &Arc<ServerKey>, resolves: bool) -> Option<Ite
         Some(edits) => text_edits(edits).ok()?,
         None => Vec::new(),
     };
+    let documentation = value.get("documentation").and_then(documentation_of);
+    let edits_left_out = sent.is_none();
     // Only what was left out is worth asking for.
-    let resolve = (resolves && sent.is_none()).then(|| Arc::new(value.clone()));
+    let resolve =
+        (resolves && (edits_left_out || documentation.is_none())).then(|| Arc::new(value.clone()));
 
     let filter = value
         .get("filterText")
@@ -242,9 +298,22 @@ fn item_of(value: &Value, server: &Arc<ServerKey>, resolves: bool) -> Option<Ite
         range,
         text,
         additional,
+        edits_left_out,
+        documentation,
         resolve,
         preselect: value.get("preselect").and_then(Value::as_bool).unwrap_or(false),
     })
+}
+
+/// The item as its server sent it, when it left its extra edits out to send on request.
+fn imports_left_out(item: &Item) -> Option<Arc<Value>> {
+    item.resolve.clone().filter(|_| item.edits_left_out)
+}
+
+/// An item's documentation, cut to what fits beside the list.
+fn documentation_of(documentation: &Value) -> Option<String> {
+    let text = trim(&markup_text(documentation)?, Some(DOC_LINES));
+    (!text.is_empty()).then_some(text)
 }
 
 /// How well an item fits the letters typed. Ranks across servers as Helix does: a weak match
@@ -738,6 +807,7 @@ impl LspPlugin {
     /// Takes this window's list down and withdraws its outstanding question.
     fn close_completion(&mut self, window_id: WindowId, ctx: &mut dyn ExecutionContext) {
         self.withdraw(|feature, asked_by| feature == Feature::Completion && *asked_by == window_id);
+        self.withdraw_docs(window_id);
         if let Some(list) = open_list(window_id, ctx)
             && let Some(mut window) = ctx.window(window_id)
         {
@@ -768,11 +838,72 @@ impl LspPlugin {
         // The name goes in now; what the server left out follows when it answers, so nothing
         // typed meanwhile is lost.
         if let (Some(resolve), Some(accepted), Some(name_start)) =
-            (item.resolve, accepted, name_start)
+            (imports_left_out(&item), accepted, name_start)
         {
             self.resolve_imports(window_id, &item.server, resolve, accepted, name_start, ctx);
         }
         Ok(PluginActionOutcome::Done)
+    }
+
+    /// Asks the chosen item's server for its documentation, taking back the window's last ask.
+    pub(crate) fn on_completion_docs_wanted(
+        &mut self,
+        wanted: &WantedDocs,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginResult {
+        let window_id = wanted.window_id;
+        self.withdraw_docs(window_id);
+        let dispatch = ctx.dispatch().clone();
+        let key = wanted.key.clone();
+        let id = self.servers.next_request_id();
+        self.in_flight_documentation.insert(window_id, (ServerKey::clone(&key.server), id));
+        self.servers.request(
+            &wanted.key.server,
+            id,
+            "completionItem/resolve",
+            Value::clone(&wanted.item),
+            Box::new(move |answer| {
+                let documentation = match answer {
+                    Ok(result) => result.get("documentation").and_then(documentation_of),
+                    // Taken back for another item; this one is asked again if chosen again.
+                    Err(RequestFailed::Cancelled) => return,
+                    Err(failure) => {
+                        tracing::debug!(server = %key.server.name, "no documentation: {failure}");
+                        None
+                    }
+                };
+                let resolved = ResolvedDocs { window_id, asked_id: id, key, documentation };
+                dispatch.dispatch_event::<CompletionDocsResolved>(resolved);
+            }),
+        );
+        Ok(())
+    }
+
+    /// Hands a server's answer about an item's documentation to the list, if it is still up.
+    pub(crate) fn on_completion_docs_resolved(
+        &mut self,
+        resolved: &ResolvedDocs,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginResult {
+        let window_id = resolved.window_id;
+        // Only the window's latest question: an older answer may be about another name's list.
+        let answered = self.in_flight_documentation.get(&window_id).map(|(_, id)| *id);
+        if answered != Some(resolved.asked_id) {
+            return Ok(());
+        }
+        self.in_flight_documentation.remove(&window_id);
+        let Some(list) = open_list(window_id, ctx) else { return Ok(()) };
+        let Some(mut window) = ctx.window(window_id) else { return Ok(()) };
+        let (key, documentation) = (resolved.key.clone(), resolved.documentation.clone());
+        window.with_focus(list, move |list| list.document(key, documentation));
+        Ok(())
+    }
+
+    /// Takes back `window_id`'s question about an item's documentation, if one is out.
+    pub(crate) fn withdraw_docs(&mut self, window_id: WindowId) {
+        if let Some((server, id)) = self.in_flight_documentation.remove(&window_id) {
+            self.servers.cancel(&server, id);
+        }
     }
 
     /// Asks `server` for the extra edits an item it offered, `resolve`, left out.
@@ -932,10 +1063,15 @@ fn open_list(
 mod tests {
     use keydo_core::buffer::events::BufferEdit;
     use keydo_core::transaction::Transaction;
+    use keydo_core::tui::widget::editor::Editor;
     use ropey::Rope;
     use serde_json::json;
 
     use super::*;
+    use crate::servers::OnAnswer;
+    use crate::servers::Outbound;
+    use crate::sync_tests::Serving;
+    use crate::tests;
 
     fn completing_server() -> crate::servers::status::ServerKey {
         crate::servers::status::ServerKey {
@@ -1047,6 +1183,8 @@ mod tests {
                 TextEdit { range: range(at(0, 0), at(0, 0)), new_text: "use io;\n".into() },
                 TextEdit { range: range(at(3, 9), at(3, 9)), new_text: "!".into() },
             ],
+            edits_left_out: false,
+            documentation: None,
             resolve: None,
             preselect: false,
         }
@@ -1128,6 +1266,47 @@ mod tests {
         assert_eq!(items[0].label, "push");
         assert_eq!(items[0].text, "push");
         assert_eq!(items[0].detail.as_deref(), Some("fn(&mut self, value: T)"));
+    }
+
+    #[test]
+    fn an_items_documentation_is_read_as_plain_or_markup() {
+        let result = json!([
+            { "label": "push", "documentation": "Appends.", "additionalTextEdits": [] },
+            {
+                "label": "pop",
+                "documentation": { "kind": "markdown", "value": "Removes the last." },
+                "additionalTextEdits": [],
+            },
+        ]);
+
+        let items = items_of(&result, &offering_server(), true);
+
+        let documentation = |label: &str| {
+            let item = items.iter().find(|item| item.label == label).expect("offered");
+            item.documentation.clone()
+        };
+        assert_eq!(documentation("push").as_deref(), Some("Appends."));
+        assert_eq!(documentation("pop").as_deref(), Some("Removes the last."));
+        assert!(items.iter().all(|item| item.resolve.is_none()), "nothing left to ask for");
+    }
+
+    #[test]
+    fn an_item_whose_extra_edits_are_null_has_them_resolved_on_accept() {
+        let result = json!([{ "label": "HashMap", "additionalTextEdits": null }]);
+
+        let items = items_of(&result, &offering_server(), true);
+
+        assert!(imports_left_out(&items[0]).is_some());
+    }
+
+    #[test]
+    fn an_item_without_documentation_is_kept_to_ask_for_it() {
+        let result = json!([{ "label": "push", "additionalTextEdits": [] }]);
+
+        let items = items_of(&result, &offering_server(), true);
+
+        assert!(items[0].resolve.is_some(), "its documentation is left to ask for");
+        assert!(items_of(&result, &offering_server(), false)[0].resolve.is_none());
     }
 
     #[test]
@@ -1250,6 +1429,8 @@ mod tests {
                 range: None,
                 text: (*label).into(),
                 additional: Vec::new(),
+                edits_left_out: false,
+                documentation: None,
                 resolve: None,
                 preselect: false,
             })
@@ -1386,8 +1567,8 @@ mod tests {
         let items = items_of(&result, &server, true);
 
         assert_eq!(items[0].server, server, "resolved by the server that sent it");
-        assert_eq!(items[0].resolve, Some(Arc::new(sent)), "sent back as it came");
-        assert_eq!(items[1].resolve, None, "it sent its extra edits, even if none");
+        assert_eq!(imports_left_out(&items[0]), Some(Arc::new(sent)), "sent back as it came");
+        assert_eq!(imports_left_out(&items[1]), None, "it sent its extra edits, even if none");
     }
 
     #[test]
@@ -1439,10 +1620,160 @@ mod tests {
 
         assert_eq!(items_of(&result, &offering_server(), false)[0].text, "value");
     }
+
+    /// A list of `labels` from the stage's server, none of them documented, open over the editor.
+    fn listing(serving: &mut Serving, labels: &[&str]) {
+        let server = Arc::new(serving.server.clone());
+        let items: Vec<Item> = labels
+            .iter()
+            .map(|label| Item {
+                server: Arc::clone(&server),
+                label: (*label).into(),
+                filter: (*label).into(),
+                detail: None,
+                range: None,
+                text: (*label).into(),
+                additional: Vec::new(),
+                edits_left_out: false,
+                documentation: None,
+                resolve: Some(Arc::new(json!({ "label": label }))),
+                preselect: false,
+            })
+            .collect();
+        let asked = Asked { buffer_id: serving.buffer_id(), epoch: 0 };
+        let bucket = panel::Bucket { server, order: 0, items: items.into(), asked };
+        serving.stage.handle(|ctx| {
+            let mut window = ctx.current_window().expect("a window");
+            let editor = window.focused_widget().typed::<Editor>().expect("the editor");
+            let list = panel::CompletionPanel::new(bucket, 0, "");
+            window.add_floating_overlay::<CompletionList, _>(editor, list, COMPLETION_Z);
+        });
+        serving.pump();
+    }
+
+    /// Moves the open list's choice by `by` rows, and hands the plugin what that fired.
+    fn choose(serving: &mut Serving, by: isize) {
+        serving.stage.handle(|ctx| {
+            let list = open_list(ctx.current_window_id().expect("a window"), ctx).expect("a list");
+            ctx.current_window().expect("a window").with_focus(list, move |list| list.step(by));
+        });
+        serving.pump();
+    }
+
+    /// The resolve requests and cancels sent, as the items asked about and the ids taken back.
+    fn traffic(serving: &mut Serving) -> (Vec<(String, OnAnswer)>, Vec<i64>) {
+        let (mut asked, mut cancelled) = (Vec::new(), Vec::new());
+        for outbound in tests::sent(&mut serving.received) {
+            match outbound {
+                Outbound::Request { method: "completionItem/resolve", params, reply, .. } => {
+                    asked.push((params["label"].as_str().expect("a label").to_string(), reply));
+                }
+                Outbound::Cancel { id } => cancelled.push(id),
+                _ => {}
+            }
+        }
+        (asked, cancelled)
+    }
+
+    fn shown(serving: &mut Serving) -> Option<String> {
+        serving.stage.handle(|ctx| {
+            let window = ctx.current_window().expect("a window");
+            let (_, list) = window.iter_focus::<panel::CompletionPanel>().next()?;
+            list.documentation().map(str::to_string)
+        })
+    }
+
+    #[tokio::test]
+    async fn the_chosen_item_is_asked_about_and_its_answer_shown_beside_the_list() {
+        let mut serving = Serving::new("fn main() {}\n");
+        listing(&mut serving, &["push", "pop"]);
+
+        let (mut asked, _) = traffic(&mut serving);
+        let (label, reply) = asked.pop().expect("a question");
+        assert_eq!(label, "push", "the first row");
+        reply(Ok(json!({ "label": "push", "documentation": "Appends." })));
+        serving.pump();
+
+        assert_eq!(shown(&mut serving).as_deref(), Some("Appends."));
+    }
+
+    #[tokio::test]
+    async fn choosing_another_item_takes_back_the_question_and_coming_back_asks_again() {
+        let mut serving = Serving::new("fn main() {}\n");
+        listing(&mut serving, &["push", "pop"]);
+        let (first, _) = traffic(&mut serving);
+
+        choose(&mut serving, 1);
+        let (second, cancelled) = traffic(&mut serving);
+        assert_eq!(cancelled.len(), 1, "the first question taken back");
+        assert_eq!(second.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(), ["pop"]);
+        for (_, reply) in first {
+            reply(Err(RequestFailed::Cancelled));
+        }
+        serving.pump();
+        choose(&mut serving, -1);
+
+        let (third, _) = traffic(&mut serving);
+        assert_eq!(third.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(), ["push"]);
+    }
+
+    #[test]
+    fn documentation_is_kept_apart_for_items_that_share_a_label() {
+        let overloads: Vec<Item> = ["fn(i32)", "fn(&str)"]
+            .into_iter()
+            .map(|detail| Item {
+                detail: Some(detail.into()),
+                resolve: Some(Arc::new(json!({ "label": "new", "detail": detail }))),
+                ..labelled(&["new"]).remove(0)
+            })
+            .collect();
+        let asked = Asked { buffer_id: 1, epoch: 0 };
+        let bucket =
+            panel::Bucket { server: offering_server(), order: 0, items: overloads.into(), asked };
+        let mut list = panel::CompletionPanel::new(bucket, 0, "");
+        let (key, _) = list.take_question().expect("asked");
+
+        list.document(key, Some("From a number.".into()));
+        list.step(1);
+
+        assert_eq!(list.documentation(), None);
+        assert!(list.take_question().is_some(), "the other overload is asked about");
+    }
+
+    #[tokio::test]
+    async fn closing_the_list_takes_back_the_question_about_its_item() {
+        let mut serving = Serving::new("fn main() {}\n");
+        listing(&mut serving, &["push"]);
+        let (_, _) = traffic(&mut serving);
+        let window_id = serving.stage.window().id;
+
+        let plugin = serving.plugged.plugin();
+        serving.stage.handle(|ctx| plugin.close_completion(window_id, ctx));
+
+        let (_, cancelled) = traffic(&mut serving);
+        assert_eq!(cancelled.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_answer_to_a_question_taken_back_is_not_shown() {
+        let mut serving = Serving::new("fn main() {}\n");
+        listing(&mut serving, &["push", "pop"]);
+        let (mut first, _) = traffic(&mut serving);
+        choose(&mut serving, 1);
+        let _second = traffic(&mut serving);
+
+        let (_, reply) = first.pop().expect("the first question");
+        reply(Ok(json!({ "label": "push", "documentation": "Appends." })));
+        serving.pump();
+        choose(&mut serving, -1);
+
+        assert_eq!(shown(&mut serving), None, "push's answer came after it was taken back");
+    }
 }
 
 /// The floating list the items are shown in.
 pub mod panel {
+    use std::collections::HashMap;
     use std::sync::Arc;
 
     use keydo_core::action::WidgetActionOutcome;
@@ -1458,6 +1789,7 @@ pub mod panel {
     use keydo_core::plugin::deps::ratatui::widgets::Borders;
     use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
     use keydo_core::plugin::deps::ratatui::widgets::Widget;
+    use keydo_core::plugin::deps::ratatui::widgets::Wrap;
     use keydo_core::tui::widget::CurrentWidget;
     use keydo_core::tui::widget::CurrentWidgetContext;
     use keydo_core::tui::widget::Floatable;
@@ -1465,9 +1797,13 @@ pub mod panel {
     use keydo_core::tui::widget::Renderable;
     use keydo_core::tui::widget::ViewContext;
     use keydo_core::tui::widget::WidgetId;
+    use serde_json::Value;
 
     use super::Asked;
+    use super::CompletionDocsWanted;
     use super::Item;
+    use super::ItemKey;
+    use super::WantedDocs;
     use super::matching;
     use super::reselect;
     use super::still_completing;
@@ -1475,8 +1811,9 @@ pub mod panel {
     use crate::ui::panel;
 
     const WIDTH: u16 = 60;
+    const DOC_WIDTH: u16 = 50;
     /// Enough to choose from without covering the code being written.
-    const MAX_ROWS: usize = 10;
+    pub(super) const MAX_ROWS: usize = 10;
 
     /// The offers for the name being typed, and which one is chosen.
     pub struct CompletionPanel {
@@ -1488,6 +1825,10 @@ pub mod panel {
         selected: usize,
         /// Where the name being completed starts; the list closes once the cursor leaves it.
         start: usize,
+        /// What servers answered for the documentation of this name's items.
+        documented: HashMap<ItemKey, Option<String>>,
+        /// The item whose documentation is being asked for.
+        asking: Option<ItemKey>,
     }
 
     /// One server's latest offers.
@@ -1505,7 +1846,14 @@ pub mod panel {
     impl CompletionPanel {
         /// A list of `bucket`'s offers for the name at `start`, narrowed to `typed`.
         pub(crate) fn new(bucket: Bucket, start: usize, typed: &str) -> Self {
-            let mut list = Self { buckets: Vec::new(), rows: Vec::new(), selected: 0, start };
+            let mut list = Self {
+                buckets: Vec::new(),
+                rows: Vec::new(),
+                selected: 0,
+                start,
+                documented: HashMap::new(),
+                asking: None,
+            };
             list.show(bucket, start, typed);
             list
         }
@@ -1520,6 +1868,8 @@ pub mod panel {
                 .map(|&(bucket, index)| (Arc::clone(&self.buckets[bucket].items), index));
             if start != self.start {
                 self.buckets.clear();
+                self.documented.clear();
+                self.asking = None;
                 self.start = start;
             }
             self.buckets.retain(|kept| kept.server != bucket.server);
@@ -1552,6 +1902,38 @@ pub mod panel {
 
         fn item(&self, (bucket, index): (usize, usize)) -> &Item {
             &self.buckets[bucket].items[index]
+        }
+
+        /// The chosen item's documentation, as it came or as its server sent it on request.
+        pub(crate) fn documentation(&self) -> Option<&str> {
+            let (item, _) = self.chosen()?;
+            if let Some(documentation) = &item.documentation {
+                return Some(documentation);
+            }
+            self.documented.get(&item.key())?.as_deref()
+        }
+
+        /// Keeps what a server answered for the documentation of the item `key`.
+        pub(crate) fn document(&mut self, key: ItemKey, documentation: Option<String>) {
+            if self.asking.as_ref() == Some(&key) {
+                self.asking = None;
+            }
+            self.documented.insert(key, documentation);
+        }
+
+        /// The chosen item and the item as sent, if its documentation is unanswered and unasked.
+        pub(crate) fn take_question(&mut self) -> Option<(ItemKey, Arc<Value>)> {
+            let (item, _) = self.chosen()?;
+            if item.documentation.is_some() {
+                return None;
+            }
+            let sent = Arc::clone(item.resolve.as_ref()?);
+            let key = item.key();
+            if self.documented.contains_key(&key) || self.asking.as_ref() == Some(&key) {
+                return None;
+            }
+            self.asking = Some(key.clone());
+            Some((key, sent))
         }
 
         /// Whether nothing offered matches the name as typed.
@@ -1587,7 +1969,7 @@ pub mod panel {
         }
 
         /// Moves the selection, wrapping at either end.
-        fn step(&mut self, by: isize) {
+        pub(crate) fn step(&mut self, by: isize) {
             let len = self.rows.len() as isize;
             if len > 0 {
                 self.selected = (self.selected as isize + by).rem_euclid(len) as usize;
@@ -1603,16 +1985,32 @@ pub mod panel {
             (shown, selected - first)
         }
 
+        /// The documentation to draw beside the list, if there is room for both in `full`.
+        fn beside(&self, full: Rect) -> Option<&str> {
+            (full.width >= WIDTH + DOC_WIDTH).then(|| self.documentation()).flatten()
+        }
+
         fn height(&self, full: Rect) -> u16 {
-            panel::bordered_height(full, MAX_ROWS.min(self.rows.len()) as u16)
+            let rows = MAX_ROWS.min(self.rows.len()) as u16;
+            let documentation = self.beside(full).map_or(0, |text| {
+                let inner = panel::inner_width(full, DOC_WIDTH);
+                let lines = Paragraph::new(text).wrap(Wrap { trim: false }).line_count(inner);
+                u16::try_from(lines.min(MAX_ROWS)).unwrap_or(u16::MAX)
+            });
+            panel::bordered_height(full, rows.max(documentation))
         }
     }
 
     impl Renderable for CompletionPanel {
-        /// Removes itself once nothing offered matches or the cursor leaves the name. An empty
-        /// list would still take the keys bound in its mode.
+        /// Asks for the chosen item's documentation; gone once nothing matches or the name is left.
         fn settle(&mut self, ctx: &mut dyn ExecutionContext, current: CurrentWidgetContext) {
             if !self.is_empty() && still_completing(ctx, self.start) {
+                if let (Some(window_id), Some((key, item))) =
+                    (ctx.current_window_id(), self.take_question())
+                {
+                    let wanted = WantedDocs { window_id, key, item };
+                    ctx.dispatch().dispatch_event::<CompletionDocsWanted>(wanted);
+                }
                 return;
             }
             if let CurrentWidget::Focus(this) = current.widget
@@ -1633,14 +2031,30 @@ pub mod panel {
                 return;
             }
             let theme = ctx.runtime().theme();
-            let block = Block::default()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .border_style(theme.get("ui.notification.info"));
-            let inner = block.inner(area);
-            block.render(area, buf);
-
+            let block = || {
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .border_style(theme.get("ui.notification.info"))
+            };
             let plain = theme.get("ui.notification.text");
+            let list_area = match self.beside(area) {
+                Some(documentation) => {
+                    let list = Rect { width: WIDTH, ..area };
+                    let docs = Rect { x: area.x + WIDTH, width: area.width - WIDTH, ..area };
+                    let inner = block().inner(docs);
+                    block().render(docs, buf);
+                    Paragraph::new(documentation)
+                        .wrap(Wrap { trim: false })
+                        .style(plain)
+                        .render(inner, buf);
+                    list
+                }
+                None => area,
+            };
+            let inner = block().inner(list_area);
+            block().render(list_area, buf);
+
             let chosen = theme.try_get("ui.selection").unwrap_or_else(|| Style::new().reversed());
             let dim = theme.try_get("ui.virtual").unwrap_or(plain);
             let (rows, cursor) = self.window();
@@ -1674,7 +2088,8 @@ pub mod panel {
     impl Floatable for CompletionPanel {
         /// Bottom left: a floating widget gets the frame, not the cursor position.
         fn floating_area(&self, full: Rect) -> Rect {
-            panel::bottom_left(full, WIDTH, self.height(full))
+            let width = if self.beside(full).is_some() { WIDTH + DOC_WIDTH } else { WIDTH };
+            panel::bottom_left(full, width, self.height(full))
         }
     }
 
@@ -1714,6 +2129,8 @@ pub mod panel {
                     range: None,
                     text: (*label).into(),
                     additional: Vec::new(),
+                    edits_left_out: false,
+                    documentation: None,
                     resolve: None,
                     preselect: false,
                 })
@@ -1805,6 +2222,98 @@ pub mod panel {
             panel.show(bucket(1, offers(1, &["lens"]), 2), 4, "le");
 
             assert_eq!(rows(&panel), ["len", "lens"]);
+        }
+
+        /// A list of `count` items whose server sends their documentation on request.
+        fn undocumented(count: usize) -> CompletionPanel {
+            CompletionPanel::new(bucket(0, sent_on_request(count), 0), 0, "")
+        }
+
+        fn sent_on_request(count: usize) -> Vec<Item> {
+            items(count)
+                .into_iter()
+                .map(|item| {
+                    let sent = Arc::new(serde_json::json!({ "label": item.label }));
+                    Item { resolve: Some(sent), ..item }
+                })
+                .collect()
+        }
+
+        /// The label the list asks about next, if it asks.
+        fn asks_about(list: &mut CompletionPanel) -> Option<String> {
+            list.take_question().map(|(key, _)| key.label)
+        }
+
+        #[test]
+        fn an_item_is_asked_about_while_unanswered_and_not_already_being_asked() {
+            let mut list = undocumented(3);
+
+            assert_eq!(asks_about(&mut list).as_deref(), Some("item0"));
+            assert_eq!(asks_about(&mut list), None, "already being asked");
+            list.step(1);
+            assert_eq!(asks_about(&mut list).as_deref(), Some("item1"));
+            list.step(-1);
+
+            assert_eq!(
+                asks_about(&mut list).as_deref(),
+                Some("item0"),
+                "its question was taken back"
+            );
+        }
+
+        #[test]
+        fn an_item_answered_for_is_not_asked_about_again() {
+            let mut list = undocumented(2);
+            let (key, _) = list.take_question().expect("asked");
+            list.document(key, None);
+
+            assert_eq!(asks_about(&mut list), None, "answered, if with nothing");
+        }
+
+        #[test]
+        fn an_item_that_came_with_its_documentation_is_not_asked_about() {
+            let documented = items(1)
+                .into_iter()
+                .map(|item| Item { documentation: Some("Doc.".into()), ..item });
+            let mut list = CompletionPanel::new(bucket(0, documented.collect(), 0), 0, "");
+
+            assert!(list.take_question().is_none());
+            assert_eq!(list.documentation(), Some("Doc."));
+        }
+
+        #[test]
+        fn documentation_sent_on_request_shows_only_while_its_item_is_chosen() {
+            let mut list = undocumented(2);
+            let (key, _) = list.take_question().expect("asked");
+
+            list.document(key, Some("Adds things up.".into()));
+            assert_eq!(list.documentation(), Some("Adds things up."));
+            list.step(1);
+
+            assert_eq!(list.documentation(), None);
+        }
+
+        #[test]
+        fn documentation_outlives_the_list_being_refilled_for_the_same_name() {
+            let mut list = undocumented(2);
+            let (key, _) = list.take_question().expect("asked");
+            list.document(key, Some("Adds things up.".into()));
+
+            list.show(bucket(0, sent_on_request(2), 1), 0, "item");
+
+            assert_eq!(list.documentation(), Some("Adds things up."));
+            assert_eq!(asks_about(&mut list), None);
+        }
+
+        #[test]
+        fn documentation_sits_beside_the_list_only_when_both_fit() {
+            let mut list = undocumented(2);
+            let (key, _) = list.take_question().expect("asked");
+            list.document(key, Some("Adds things up.".into()));
+
+            assert_eq!(list.floating_area(full()).width, WIDTH + DOC_WIDTH);
+            let cramped = Rect { width: WIDTH + DOC_WIDTH - 1, ..full() };
+            assert_eq!(list.floating_area(cramped).width, WIDTH);
         }
 
         /// After a `.`, what was offered for the word before it is about another name.
