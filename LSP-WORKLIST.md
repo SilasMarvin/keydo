@@ -110,6 +110,5 @@ what needs it; items here name those by TODO number.
 - [ ] 25. Tests that do not discriminate:
   `a_diagnostic_whose_text_was_deleted_is_not_counted` fabricates `MarkFlags::INVALID` instead of
   deleting text, and `invalidate: true` in the diagnostics mark options has no coverage.
-- [ ] 26. Untested: diagnostic marks surviving edits, and document sync. `on_buffer_opened`,
-  `_edited` and `_saved` are wired in `lib.rs` and no test drives them. Plugin-level tests of
-  widget decisions wait on TODO 17.
+- [x] 26. Done: `sync_tests` in `lib.rs` drive `on_buffer_opened`, `_edited` and `_saved` through a
+  `Stage` over a real file, and a published diagnostic is followed through edits to its text.

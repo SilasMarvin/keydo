@@ -213,11 +213,17 @@ pub mod runtime {
     use crate::dispatch::DispatchBus;
     use crate::dispatch::DispatchMessage;
     use crate::dispatch::DispatchSink;
+    use crate::event::Event;
+    use crate::event::KeydoEvent;
     use crate::extensions::GlobalExtensions;
     use crate::keymap::KeymapRegistry;
     use crate::keymap::default_leader_sequence;
     use crate::multiplexer::CommandTemplate;
     use crate::multiplexer::MultiplexerConfig;
+    use crate::plugin::Plugin;
+    use crate::plugin::PluginRegistrar;
+    use crate::plugin::PluginWrapper;
+    use crate::plugin::RunnablePlugin;
     use crate::runtime::GlobalRuntime;
     use crate::server::LoggingInfo;
     use crate::server::ServerSnapshot;
@@ -286,6 +292,33 @@ pub mod runtime {
     impl WindowLookup for NoOtherWindows {
         fn window(&self, _window_id: WindowId) -> Option<&Window> {
             None
+        }
+    }
+
+    /// A plugin set up the way the editor sets it up, its events handed to what it registered.
+    pub struct Plugged<P: Plugin> {
+        wrapper: PluginWrapper<P>,
+    }
+
+    impl<P: Plugin> Plugged<P> {
+        pub fn new(plugin: P, env: &RuntimeEnv) -> Self {
+            let mut actions = ActionRegistryBuilder::new();
+            actions.register_inventory_widget_actions().expect("the widget actions register");
+            let mut keymaps = KeymapRegistry::default();
+            let registrar = PluginRegistrar::<P>::new(
+                env.config.as_ref(),
+                &mut actions,
+                &mut keymaps,
+                Arc::clone(&env.gutters),
+                Arc::clone(&env.decorations),
+                Arc::clone(&env.layouts),
+            );
+            let wrapper = PluginWrapper::set_up(plugin, registrar).expect("the plugin sets up");
+            Self { wrapper }
+        }
+
+        pub fn plugin(&mut self) -> &mut P {
+            &mut self.wrapper.instance
         }
     }
 
@@ -379,6 +412,26 @@ pub mod runtime {
             self.settle();
             self.flush();
             result
+        }
+
+        /// Hands `payload` to `plugged`'s handlers for `E`, in the window it is addressed to or
+        /// none.
+        pub fn deliver<E: KeydoEvent, P: Plugin>(
+            &mut self,
+            plugged: &mut Plugged<P>,
+            payload: E::Payload,
+        ) {
+            let event = Event::new::<E>(payload);
+            let run = |ctx: &mut dyn ExecutionContext| {
+                plugged
+                    .wrapper
+                    .handle_event(event.event_type, &*event.payload, ctx)
+                    .expect("the plugin handles the event");
+            };
+            match event.addressed_to() {
+                Some(_) => self.handle(run),
+                None => self.handle_windowless(run),
+            }
         }
 
         /// Follows the buffers' edits and settles the window until its settles queue nothing.

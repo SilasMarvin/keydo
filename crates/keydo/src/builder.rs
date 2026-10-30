@@ -98,7 +98,7 @@ impl KeydoBuilder {
 
     /// Each plugin type may be added at most once; a second call with the same `P` returns
     /// [`Error::DuplicatePluginType`].
-    pub fn add_plugin<P: Plugin>(&mut self, mut plugin: P) -> Result<&mut Self, Error> {
+    pub fn add_plugin<P: Plugin>(&mut self, plugin: P) -> Result<&mut Self, Error> {
         let type_id = TypeId::of::<P>();
         if !self.seen_plugin_types.insert(type_id) {
             return Err(Error::DuplicatePluginType { type_id, location: snafu::location!() });
@@ -114,8 +114,7 @@ impl KeydoBuilder {
 
         let plugin_name = std::any::type_name::<P>();
 
-        // 1. Create a registrar for this specific plugin type
-        let mut registrar = PluginRegistrar::<P>::new(
+        let registrar = PluginRegistrar::<P>::new(
             self.config.as_ref(),
             &mut self.actions,
             &mut self.keymaps,
@@ -124,23 +123,8 @@ impl KeydoBuilder {
             Arc::clone(&self.layouts),
         );
 
-        // 1a. Register plugin actions collected via inventory before plugin setup so keymaps can
-        // bind them.
-        registrar
-            .register_inventory_actions()
+        let wrapper = PluginWrapper::set_up(plugin, registrar)
             .with_context(|_| PluginSetupSnafu { plugin_name })?;
-
-        // 2. Let the plugin register its hooks
-        plugin.setup(&mut registrar).with_context(|_| PluginSetupSnafu { plugin_name })?;
-
-        // 3. Wrap the plugin + listeners together
-        let wrapper = PluginWrapper {
-            instance: plugin,
-            listeners: registrar.listeners,
-            action_handlers: registrar.action_handlers,
-        };
-
-        // 4. Store the type-erased wrapper.
         self.plugins.push(Box::new(wrapper));
         Ok(self)
     }
