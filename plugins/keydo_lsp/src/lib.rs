@@ -74,7 +74,6 @@ use crate::format::FormattingResolved;
 use crate::goto::DefinitionResolved;
 use crate::goto::ParkedLocations;
 use crate::hover::HoverResolved;
-use crate::hover::panel::HoverPanel;
 use crate::inlay::HintsResolved;
 use crate::inlay::HintsStale;
 use crate::references::ReferencesResolved;
@@ -98,6 +97,7 @@ use crate::signature::panel::SignaturePanel;
 use crate::symbol::DocumentSymbolsResolved;
 use crate::ui::loading;
 use crate::ui::loading::LoadingWidget;
+use crate::ui::panel;
 use crate::ui::picker::Parked;
 use crate::wire::capabilities::Capabilities;
 use crate::wire::capabilities::Feature;
@@ -182,9 +182,7 @@ pub struct LspPlugin {
     workspace_symbol_results: symbol::Results,
     /// Numbers the next project search.
     next_search: u64,
-    /// One entry per open window.
-    hover_panels: HashMap<WindowId, RenderHandle<HoverPanel>>,
-    /// The same, for the signature of the call being typed into.
+    /// Each open window's panel for the signature of the call being typed into.
     signature_panels: HashMap<WindowId, RenderHandle<SignaturePanel>>,
     /// Windows currently showing a signature, and the server that answered. An open panel
     /// keeps asking it as the arguments are typed, which moves the highlight along and closes
@@ -894,7 +892,6 @@ impl LspPlugin {
 
     /// Drops everything held for a closed window.
     fn on_window_closed(&mut self, window_id: &WindowId) -> PluginResult {
-        self.hover_panels.remove(window_id);
         // Nobody is left to take the answers this window was waiting on.
         self.withdraw(|_, asked_by| asked_by == window_id);
         self.gathers.retain(|(_, asked_by), _| asked_by != window_id);
@@ -940,7 +937,7 @@ impl LspPlugin {
         Ok(())
     }
 
-    /// Puts this window's loading indicator and hover panel in place.
+    /// Puts this window's loading indicator and signature panel in place.
     fn on_window_opened(
         &mut self,
         window_id: &WindowId,
@@ -950,13 +947,8 @@ impl LspPlugin {
             tracing::error!(window_id, "no window to mount the LSP panels into");
             return Ok(());
         };
-        window.add_floating_render_only(LoadingWidget::new(), 240);
-
-        let hover = window.add_floating_render_only(HoverPanel::new(), 245);
-        self.hover_panels.insert(*window_id, hover);
-        // Under hover: if both somehow have something to say about one spot, the thing the
-        // user explicitly asked for is the one that should be readable.
-        let signature = window.add_floating_render_only(SignaturePanel::new(), 244);
+        window.add_floating_render_only(LoadingWidget::new(), panel::LOADING_Z);
+        let signature = window.add_floating_render_only(SignaturePanel::new(), panel::SIGNATURE_Z);
         self.signature_panels.insert(*window_id, signature);
         Ok(())
     }

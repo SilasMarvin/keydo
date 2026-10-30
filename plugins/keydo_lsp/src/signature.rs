@@ -154,7 +154,7 @@ fn documentation_of(signature: &Value) -> Option<String> {
     let text = documentation.as_str().or_else(|| documentation.get("value")?.as_str())?;
     // Servers send markdown whatever the client asked for, and a fence or a blank run would
     // otherwise spend the whole budget; `hover` already cuts prose down for a panel.
-    let text = crate::hover::trim(text, MAX_DOC_LINES);
+    let text = crate::hover::trim(text, Some(MAX_DOC_LINES));
     (!text.is_empty()).then_some(text)
 }
 

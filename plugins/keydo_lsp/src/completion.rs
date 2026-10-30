@@ -50,6 +50,7 @@ use crate::LspPlugin;
 use crate::apply;
 use crate::servers::status::ServerKey;
 use crate::signature::typed;
+use crate::ui::panel::COMPLETION_Z;
 use crate::wire::capabilities::Capabilities;
 use crate::wire::capabilities::Feature;
 use crate::wire::position::Position;
@@ -706,7 +707,7 @@ impl LspPlugin {
             }
             // Core drops the mount if the editor has left the mode it was typing in.
             Landing::Mount(anchor, list) => {
-                window.add_floating_overlay::<CompletionList, _>(anchor, list, 246);
+                window.add_floating_overlay::<CompletionList, _>(anchor, list, COMPLETION_Z);
             }
         }
         Ok(())
