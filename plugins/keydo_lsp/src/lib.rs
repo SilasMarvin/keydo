@@ -50,6 +50,7 @@ use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::anyhow;
 use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::editor::Editor;
+use keydo_core::tui::widget::editor::events::SelectionChanged;
 use keydo_core::window::RenderHandle;
 use keydo_core::window::WindowClosed;
 use keydo_core::window::WindowId;
@@ -189,6 +190,8 @@ pub struct LspPlugin {
     /// keeps asking it as the arguments are typed, which moves the highlight along and closes
     /// it at the end of a call.
     showing_signature: HashMap<WindowId, ServerKey>,
+    /// Where each window last asked for a signature: the buffer, its version and the cursor.
+    signature_asked_at: HashMap<WindowId, (BufferId, u64, usize)>,
     /// What each running server said it can do.
     capabilities: HashMap<ServerKey, Capabilities>,
     /// Servers already reported as unable to start, so one missing binary is said once.
@@ -574,6 +577,10 @@ impl LspPlugin {
     ) {
         let Some(at) = self.selected(window_id, buffer_id, ctx) else { return };
         let Some(tracked) = self.tracked.get(&buffer_id) else { return };
+        if let Some(buffer) = ctx.buffers().get(buffer_id) {
+            let version = buffer.read().history.mutation_epoch();
+            self.signature_asked_at.insert(window_id, (buffer_id, version, at.offset));
+        }
         let params = json!({
             "textDocument": { "uri": tracked.uri },
             "position": at.position,
@@ -893,6 +900,7 @@ impl LspPlugin {
         self.gathers.retain(|(_, asked_by), _| asked_by != window_id);
         self.signature_panels.remove(window_id);
         self.showing_signature.remove(window_id);
+        self.signature_asked_at.remove(window_id);
         Ok(())
     }
 
@@ -989,6 +997,7 @@ impl Plugin for LspPlugin {
 
         registrar.on::<HoverResolved>().call(Self::on_hover_resolved);
         registrar.on::<SignatureResolved>().call(Self::on_signature_resolved);
+        registrar.on::<SelectionChanged>().call(Self::on_selection_changed);
         registrar.on::<DefinitionResolved>().call(Self::on_definition_resolved);
         registrar.on::<ReferencesResolved>().call(Self::on_references_resolved);
         registrar.on::<FormattingResolved>().call(Self::on_formatting_resolved);
@@ -1486,8 +1495,8 @@ mod sync_tests {
     use keydo_core::context::RuntimeEnv;
     use keydo_core::event::KeydoEvent;
     use keydo_core::test::runtime;
-    use keydo_core::test::runtime::NoopDispatchSink;
     use keydo_core::test::runtime::Plugged;
+    use keydo_core::test::runtime::Recorder;
     use keydo_core::test::runtime::Stage;
     use keydo_core::transaction::Transaction;
     use tempfile::TempDir;
@@ -1499,17 +1508,18 @@ mod sync_tests {
     use crate::servers::Outbound;
 
     /// A plugin serving Rust through one fake server, and a stage over a file of its own.
-    struct Serving {
-        plugged: Plugged<LspPlugin>,
-        server: ServerKey,
-        received: UnboundedReceiver<Outbound>,
-        stage: Stage,
+    pub(crate) struct Serving {
+        pub(crate) plugged: Plugged<LspPlugin>,
+        pub(crate) server: ServerKey,
+        pub(crate) received: UnboundedReceiver<Outbound>,
+        pub(crate) stage: Stage,
         path: PathBuf,
+        recorder: Arc<Recorder>,
         _dir: TempDir,
     }
 
     impl Serving {
-        fn new(text: &str) -> Self {
+        pub(crate) fn new(text: &str) -> Self {
             let dir = tempfile::tempdir().expect("tempdir");
             let root = dir.path().canonicalize().expect("a canonical root");
             let path = root.join("main.rs");
@@ -1529,8 +1539,9 @@ mod sync_tests {
             let server = ServerKey { name: "fake".into(), root: root.clone() };
             let received = plugin.servers.connect(server.clone());
             let buffer = Self::buffer(&env, &path);
-            let stage = Stage::new(env, buffer, Arc::new(NoopDispatchSink)).rooted_at(root);
-            Self { plugged, server, received, stage, path, _dir: dir }
+            let recorder = Arc::new(Recorder::default());
+            let stage = Stage::new(env, buffer, recorder.clone()).rooted_at(root);
+            Self { plugged, server, received, stage, path, recorder, _dir: dir }
         }
 
         fn buffer(env: &RuntimeEnv, path: &Path) -> Buffer {
@@ -1541,12 +1552,26 @@ mod sync_tests {
                 .expect("a buffer")
         }
 
-        fn buffer_id(&self) -> BufferId {
+        pub(crate) fn buffer_id(&self) -> BufferId {
             self.stage.buffer().id()
         }
 
-        fn deliver<E: KeydoEvent>(&mut self, payload: E::Payload) {
+        pub(crate) fn deliver<E: KeydoEvent>(&mut self, payload: E::Payload) {
             self.stage.deliver::<E, _>(&mut self.plugged, payload);
+        }
+
+        /// Hands the plugin every event dispatched so far, and what those dispatch, in order.
+        pub(crate) fn pump(&mut self) {
+            for _ in 0..100 {
+                let events = self.recorder.take();
+                if events.is_empty() {
+                    return;
+                }
+                for event in events {
+                    self.stage.deliver_event(&mut self.plugged, event);
+                }
+            }
+            panic!("the plugin's events still dispatch more after 100 rounds");
         }
 
         /// Makes `edits` with no window as author, then hands them over at once, as after a batch.

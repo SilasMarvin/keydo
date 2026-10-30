@@ -182,13 +182,7 @@ impl LspPlugin {
         ctx: &mut dyn ExecutionContext,
     ) {
         let Some(window_id) = edit.window else { return };
-        let open = self.signature_panels.get(&window_id).is_some_and(|&handle| {
-            ctx.window(window_id)
-                .and_then(|window| {
-                    window.read_render(handle).map(|panel| panel.is_about(edit.buffer_id))
-                })
-                .unwrap_or(false)
-        });
+        let open = self.signature_open(window_id, edit.buffer_id, ctx);
         let Some(server) = self.signature_server(edit, open) else { return };
         let shows_it = ctx
             .window(window_id)
@@ -197,6 +191,43 @@ impl LspPlugin {
         if shows_it {
             self.ask_signature_help(window_id, edit.buffer_id, edit.typed_in, server, ctx);
         }
+    }
+
+    /// Asks a showing signature's server again when the cursor moves, so it follows or closes.
+    pub(crate) fn on_selection_changed(
+        &mut self,
+        change: &SelectionChange,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginResult {
+        let (window_id, buffer_id) = (change.window, change.buffer_id);
+        // Typing asks with each key, about the text and cursor as they are now.
+        let now = ctx.buffers().get(buffer_id).map(|buffer| buffer.read().history.mutation_epoch());
+        let cursor = self.selected(window_id, buffer_id, ctx).map(|at| at.offset);
+        if let (Some(now), Some(cursor)) = (now, cursor)
+            && self.signature_asked_at.get(&window_id) == Some(&(buffer_id, now, cursor))
+        {
+            return Ok(());
+        }
+        let open = self.signature_open(window_id, buffer_id, ctx);
+        let showing = self.showing_signature.get(&window_id).filter(|showing| {
+            self.tracked.get(&buffer_id).is_some_and(|tracked| tracked.servers.contains(showing))
+        });
+        let Some(server) = showing.filter(|_| open).cloned() else { return Ok(()) };
+        self.ask_signature_help(window_id, buffer_id, None, server, ctx);
+        Ok(())
+    }
+
+    /// Whether `window_id`'s signature panel is showing a signature about `buffer_id`.
+    fn signature_open(
+        &self,
+        window_id: WindowId,
+        buffer_id: BufferId,
+        ctx: &mut dyn ExecutionContext,
+    ) -> bool {
+        let Some(&handle) = self.signature_panels.get(&window_id) else { return false };
+        ctx.window(window_id)
+            .and_then(|window| window.read_render(handle).map(|panel| panel.is_about(buffer_id)))
+            .unwrap_or(false)
     }
 
     /// The server to ask about the call `edit` was typed into, or `None` to ask nothing. `open`
@@ -261,9 +292,17 @@ impl LspPlugin {
 
 #[cfg(test)]
 mod tests {
+    use keydo_core::buffer::events::OpenedBuffer;
+    use keydo_core::selection::Selection;
+    use keydo_core::tui::widget::editor::Editor;
+    use keydo_core::window::WindowOpened;
     use serde_json::json;
 
     use super::*;
+    use crate::servers::Notice;
+    use crate::servers::Outbound;
+    use crate::sync_tests::Serving;
+    use crate::tests;
 
     fn answer(active: u64) -> Value {
         json!({
@@ -530,6 +569,104 @@ mod tests {
             "and says it was cut"
         );
     }
+
+    /// A stage over `text` at `at`, its server offering signature help, showing one if `shown`.
+    fn signing(text: &str, at: usize, shown: bool) -> Serving {
+        let mut serving = Serving::new(text);
+        let caps = Capabilities { signature_help: true, ..Capabilities::default() };
+        serving.plugged.plugin().capabilities.insert(serving.server.clone(), caps);
+        let window_id = serving.stage.window().id;
+        serving.deliver::<OpenedBuffer>(serving.buffer_id());
+        serving.deliver::<WindowOpened>(window_id);
+        move_to(&mut serving, at);
+        if shown {
+            let handle = serving.plugged.plugin().signature_panels[&window_id];
+            let (buffer_id, signature) = (serving.buffer_id(), from_wire(&answer(0)));
+            serving.stage.handle(|ctx| {
+                let mut window = ctx.current_window().expect("a window");
+                let mode = window.focused_widget().mode;
+                window
+                    .with_render(handle, move |panel| panel.show(signature, buffer_id, Some(mode)));
+            });
+            let server = serving.server.clone();
+            serving.plugged.plugin().showing_signature.insert(window_id, server);
+        }
+        let _opened = tests::sent(&mut serving.received);
+        serving
+    }
+
+    /// Moves the editor's cursor to `at`, and hands the plugin what that fired.
+    fn move_to(serving: &mut Serving, at: usize) {
+        serving.stage.handle(|ctx| {
+            let mut window = ctx.current_window().expect("a window");
+            let editor = window.focused_widget().typed::<Editor>().expect("the editor").handle;
+            window.with_focus(editor, move |editor| editor.set_selection(Selection::point(at)));
+        });
+        serving.pump();
+    }
+
+    fn asks_for_signatures(outbound: &Outbound) -> bool {
+        match outbound {
+            Outbound::Request { method, .. } => *method == "textDocument/signatureHelp",
+            _ => false,
+        }
+    }
+
+    fn signature_questions(serving: &mut Serving) -> usize {
+        tests::sent(&mut serving.received).iter().filter(|it| asks_for_signatures(it)).count()
+    }
+
+    #[tokio::test]
+    async fn moving_the_cursor_while_a_signature_shows_asks_the_server_again() {
+        let mut serving = signing("fn main() {\n    compute(1, 2);\n}\n", 24, true);
+
+        move_to(&mut serving, 25);
+
+        assert_eq!(signature_questions(&mut serving), 1);
+    }
+
+    #[tokio::test]
+    async fn moving_the_cursor_with_no_signature_showing_asks_nothing() {
+        let mut serving = signing("fn main() {\n    compute(1, 2);\n}\n", 24, false);
+
+        move_to(&mut serving, 25);
+
+        assert_eq!(signature_questions(&mut serving), 0);
+    }
+
+    #[tokio::test]
+    async fn two_keys_handled_in_one_batch_ask_once_each_about_the_text_the_server_has() {
+        let mut serving = signing("fn main() {\n    compute(1, );\n}\n", 27, true);
+
+        serving.stage.type_text("2");
+        serving.stage.type_text("3");
+        serving.pump();
+
+        let sent = tests::sent(&mut serving.received);
+        let asked: Vec<usize> =
+            (0..sent.len()).filter(|at| asks_for_signatures(&sent[*at])).collect();
+        let changed =
+            sent.iter().rposition(|it| matches!(it, Outbound::Notice(Notice::DidChange { .. })));
+        assert_eq!(asked.len(), 2, "one question per key, none for the moves they made");
+        let last = asked.last().copied();
+        assert!(changed.is_some_and(|changed| last > Some(changed)), "the one that stands, after");
+    }
+
+    #[tokio::test]
+    async fn a_key_typed_in_a_call_asks_once_and_after_the_server_has_the_key() {
+        let mut serving = signing("fn main() {\n    compute(1, );\n}\n", 27, true);
+
+        serving.stage.type_text("2");
+        serving.pump();
+
+        let sent = tests::sent(&mut serving.received);
+        let asked: Vec<usize> =
+            (0..sent.len()).filter(|at| asks_for_signatures(&sent[*at])).collect();
+        let changed =
+            sent.iter().position(|it| matches!(it, Outbound::Notice(Notice::DidChange { .. })));
+        assert_eq!(asked.len(), 1, "one question for the key and the move it made");
+        assert!(changed.is_some_and(|changed| changed < asked[0]), "asked about text it holds");
+    }
 }
 
 /// The floating panel a signature is shown in.
@@ -631,13 +768,7 @@ pub mod panel {
     }
 
     impl Renderable for SignaturePanel {
-        /// Closes itself once it is no longer about what the window is doing.
-        ///
-        /// The mode is compared rather than named: which mode inserts text belongs to
-        /// whichever movement plugin is loaded, and a signature asked for while typing is not
-        /// about a window that has since left that mode. Moving out of the call without leaving
-        /// the mode is not caught: the panel cannot tell where the call ends, so it waits on the
-        /// server's answer.
+        /// Closes itself once the window has left the buffer or the mode it was asked in.
         fn settle(&mut self, ctx: &mut dyn ExecutionContext, _current: CurrentWidgetContext) {
             let Some((buffer_id, mode)) = self.asked_in else {
                 return;
@@ -795,6 +926,7 @@ use keydo_core::context::ExecutionContext;
 use keydo_core::plugin::PluginResult;
 use keydo_core::transaction::ChangeSet;
 use keydo_core::transaction::Operation;
+use keydo_core::tui::widget::editor::events::SelectionChange;
 
 use crate::LspPlugin;
 use crate::wire::capabilities::Feature;

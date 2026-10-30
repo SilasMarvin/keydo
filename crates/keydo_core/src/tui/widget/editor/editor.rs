@@ -3,6 +3,7 @@ use std::sync::Arc;
 use parking_lot::RwLock;
 use ratatui::layout::Rect;
 
+use crate::buffer::BufferId;
 use crate::context::ExecutionContext;
 use crate::history::RevisionSelections;
 use crate::mode::ModeId;
@@ -18,6 +19,8 @@ use crate::tui::widget::cursor::Cursor;
 use crate::tui::widget::document::Document;
 use crate::tui::widget::document::builder::DocumentBuilder;
 use crate::tui::widget::document::layout::GlobalLayoutRegistry;
+use crate::tui::widget::editor::events::SelectionChange;
+use crate::tui::widget::editor::events::SelectionChanged;
 use crate::tui::widget::editor::movement::EditorInputContext;
 use crate::tui::widget::editor::movement::EditorMovement;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
@@ -57,6 +60,8 @@ pub struct Editor {
     coalesce_state: Option<CoalesceState>,
     /// The window this editor is in, named on every edit it applies.
     window: WindowId,
+    /// Where the selection was when it last settled, against which buffer.
+    settled: Option<(BufferId, Selection)>,
 }
 
 /// Cursor state at the end of the most recent edit whose intent was coalescable.
@@ -81,6 +86,7 @@ impl Editor {
             movement,
             coalesce_state: None,
             window,
+            settled: None,
         }
     }
 
@@ -95,7 +101,7 @@ impl Editor {
             .selection(selection)
             .center_on_selection()
             .build();
-        Self { document, movement, coalesce_state: None, window }
+        Self { document, movement, coalesce_state: None, window, settled: None }
     }
 
     pub fn set_selection(&mut self, selection: Selection) {
@@ -196,6 +202,26 @@ impl Editor {
         self.coalesce_state = None;
         true
     }
+
+    /// Tells whoever listens where the selection went, if it moved since the last settle.
+    fn announce_selection(&mut self, ctx: &mut dyn ExecutionContext) {
+        let (buffer_id, version) = {
+            let buffer = self.document.buffer.read();
+            (buffer.id, buffer.history.mutation_epoch())
+        };
+        let now = (buffer_id, self.document.selection().clone());
+        if self.settled.as_ref() == Some(&now) {
+            return;
+        }
+        let (buffer_id, selection) = now.clone();
+        self.settled = Some(now);
+        ctx.dispatch().dispatch_event::<SelectionChanged>(SelectionChange {
+            window: self.window,
+            buffer_id,
+            selection,
+            version,
+        });
+    }
 }
 
 impl Renderable for Editor {
@@ -225,6 +251,7 @@ impl Renderable for Editor {
         if let Some(mode) = current_widget_context.widget.get_mode() {
             self.normalize_selection(&mode);
         }
+        self.announce_selection(ctx);
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -275,6 +302,7 @@ impl Focusable for Editor {
 
 #[cfg(test)]
 mod tests {
+    use std::any::TypeId;
     use std::sync::Arc;
     use std::sync::OnceLock;
 
@@ -285,9 +313,11 @@ mod tests {
     use crate::buffer::core::Buffer;
     use crate::buffer::core::BufferSource;
     use crate::buffer::events::BufferEdit;
+    use crate::buffer::events::EditedBuffer;
     use crate::config::EditorConfig;
     use crate::config::GlobalConfig;
     use crate::config::ThemeConfig;
+    use crate::event::Event;
     use crate::input::TextIntent;
     use crate::keymap::default_leader_sequence;
     use crate::mode::ModeId;
@@ -296,12 +326,61 @@ mod tests {
     use crate::runtime::GlobalRuntime;
     use crate::selection::Selection;
     use crate::syntax::Loader;
+    use crate::test::runtime;
+    use crate::test::runtime::Recorder;
+    use crate::test::runtime::Stage;
     use crate::transaction::Transaction;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
+    use crate::tui::widget::editor::events::SelectionChange;
     use crate::tui::widget::editor::movement::EditorMovementFactory;
     use crate::tui::widget::editor::movement::EditorView;
     use crate::tui::widget::editor::movement::PreparedEdit;
     use crate::window::WindowId;
+
+    /// The selection changes among `events`, as each selection and the version it is against.
+    fn moves(events: Vec<Event>) -> Vec<(Selection, u64)> {
+        events
+            .iter()
+            .filter_map(|event| event.payload.downcast_ref::<SelectionChange>())
+            .map(|change| (change.selection.clone(), change.version))
+            .collect()
+    }
+
+    #[test]
+    fn an_editor_says_where_its_selection_went_once_per_move() {
+        let text = Buffer::from_rope_with_source(
+            BufferSource::Memory { name: "moves".into() },
+            Rope::from_str("hello world\n"),
+            None,
+        );
+        let recorder = Arc::new(Recorder::default());
+        let mut stage = Stage::new(runtime::env(EditorConfig::default()), text, recorder.clone());
+        let buffer = stage.buffer().clone();
+
+        stage.settle();
+        assert_eq!(moves(recorder.take()), [(Selection::point(0), 0)], "a new editor says where");
+        stage.settle();
+        assert_eq!(moves(recorder.take()), [], "nothing moved");
+
+        stage.type_text("ab");
+        assert_eq!(moves(recorder.take()), [(Selection::point(2), 1)], "typing moved it");
+
+        let shared = stage.env().buffers.get_from_handle(&buffer);
+        {
+            let mut shared = shared.write();
+            let change = Transaction::change(&shared.rope, [(0, 0, Some("x".into()))].into_iter());
+            let epoch = shared.history.mutation_epoch();
+            shared
+                .apply(change.changes(), epoch, stage.env().runtime.syntax_loader())
+                .expect("applies");
+        }
+        stage.settle();
+        let events = recorder.take();
+        let edited =
+            events.iter().position(|event| event.event_type == TypeId::of::<EditedBuffer>());
+        assert_eq!(edited, Some(0), "the edit is announced before the move it made");
+        assert_eq!(moves(events), [(Selection::point(3), 2)], "and the editor followed it");
+    }
 
     fn test_runtime() -> &'static GlobalRuntime {
         static RUNTIME: OnceLock<GlobalRuntime> = OnceLock::new();
