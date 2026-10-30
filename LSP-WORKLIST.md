@@ -82,9 +82,8 @@ what needs it; items here name those by TODO number.
   and it touches `hover.rs`, `signature.rs` and `completion.rs` alike.
 - [x] 20. Done: a move while a signature shows asks its server again on `SelectionChanged`
   (TODO 21), and the panel closes when the server answers that the cursor left the call.
-- [ ] 21. Hover cannot be scrolled. It is a render-only panel whose text is cut to 12 lines
-  (`hover.rs`). Make it an overlay on the editor in normal mode with Ctrl+d and Ctrl+u bound, as
-  Helix's popup does, and keep the full text.
+- [x] 21. Done: hover keeps the server's whole answer in an overlay on the editor, in its own
+  `HoverPopup` mode, and keydo_helix_movement binds Ctrl+d and Ctrl+u to scroll it.
 - [ ] 22. Snippets in completion, once TODO 22 lands them in core: claim `snippetSupport`, hand
   the item's text to core, and remove `completion::filled_in`.
 - [ ] 28. Show the selected completion item's documentation beside the list, as VS Code, Helix,
