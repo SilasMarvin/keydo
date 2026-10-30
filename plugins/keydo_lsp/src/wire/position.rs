@@ -73,7 +73,8 @@ pub fn char_to_position(text: RopeSlice, char_idx: usize) -> Position {
 ///
 /// A `\r` at the very end of `text` is left as a bare line break, which is what it is on its
 /// own. An edit that splits a `\r\n` is the one case that cannot be said in LSP's
-/// coordinates at all; [`sync`](crate::wire::sync) widens such a change rather than sending one.
+/// coordinates at all; [`sync::incremental`](crate::wire::sync::incremental) returns `None` for
+/// such a change, and the caller sends the whole document.
 pub fn traverse(pos: Position, text: RopeSlice) -> Position {
     let Position { mut line, mut character } = pos;
     let mut chars = text.chars().peekable();

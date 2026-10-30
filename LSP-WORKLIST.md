@@ -102,14 +102,13 @@ what needs it; items here name those by TODO number.
 
 ## Comments
 
-- [ ] 24. `wire::position` says `sync` widens a change it cannot express. Nothing widens; it
-  returns `None` and the caller resends the whole document.
+- [x] 24. Fixed: `wire::position` says `sync::incremental` returns `None` for a change it
+  cannot express, and that the caller then sends the whole document.
 
 ## Tests
 
-- [ ] 25. Tests that do not discriminate:
-  `a_diagnostic_whose_text_was_deleted_is_not_counted` fabricates `MarkFlags::INVALID` instead of
-  deleting text, and `invalidate: true` in the diagnostics mark options has no coverage.
+- [x] 25. Fixed: `a_diagnostic_whose_text_was_deleted_is_not_counted` deletes the text through
+  `Buffer::apply` and counts what the buffer holds, so it fails without `invalidate: true`.
 - [ ] 26. Untested: diagnostic marks surviving edits, and document sync. `on_buffer_opened`,
   `_edited` and `_saved` are wired in `lib.rs` and no test drives them. Plugin-level tests of
   widget decisions wait on TODO 17.
