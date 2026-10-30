@@ -86,10 +86,9 @@ what needs it; items here name those by TODO number.
   `HoverPopup` mode, and keydo_helix_movement binds Ctrl+d and Ctrl+u to scroll it.
 - [ ] 22. Snippets in completion, once TODO 22 lands them in core: claim `snippetSupport`, hand
   the item's text to core, and remove `completion::filled_in`.
-- [ ] 28. Show the selected completion item's documentation beside the list, as VS Code, Helix,
-  Zed and JetBrains do. rust-analyzer leaves documentation out of the list for a client that
-  says it will fetch it later, so this means asking `completionItem/resolve` as the selection
-  moves (Helix's way) and a panel next to the list to draw it in.
+- [x] 28. Done: the chosen item's documentation is drawn beside the list, as it came or asked
+  for with `completionItem/resolve` the first time the item is chosen, the window's last such
+  question taken back.
 - [ ] 23. Make `keydo_lsp` configurable: how hover is shown, icons, where errors and info appear
   (top right or underline).
 - [x] 8. Done: the client claims `workspace.didChangeWatchedFiles` and watches each pattern a

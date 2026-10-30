@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use crate::servers::status::ServerKey;
 use crate::wire::capabilities::Capabilities;
+use crate::wire::markup::markup_text;
 
 /// How much of a server's prose to keep under the signature. A signature is one line and the
 /// documentation under it is a reminder, not the manual.
@@ -150,11 +151,10 @@ fn utf16_to_byte(text: &str, offset: usize) -> Option<usize> {
 
 /// The prose under a signature, trimmed to a reminder.
 fn documentation_of(signature: &Value) -> Option<String> {
-    let documentation = signature.get("documentation")?;
-    let text = documentation.as_str().or_else(|| documentation.get("value")?.as_str())?;
+    let text = markup_text(signature.get("documentation")?)?;
     // Servers send markdown whatever the client asked for, and a fence or a blank run would
     // otherwise spend the whole budget; `hover` already cuts prose down for a panel.
-    let text = crate::hover::trim(text, Some(MAX_DOC_LINES));
+    let text = crate::hover::trim(&text, Some(MAX_DOC_LINES));
     (!text.is_empty()).then_some(text)
 }
 
