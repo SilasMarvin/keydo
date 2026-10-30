@@ -1117,7 +1117,7 @@ mod tests {
         out
     }
 
-    fn notices(received: &mut UnboundedReceiver<Outbound>) -> Vec<Notice> {
+    pub(super) fn notices(received: &mut UnboundedReceiver<Outbound>) -> Vec<Notice> {
         sent(received)
             .into_iter()
             .filter_map(|outbound| match outbound {
@@ -1178,7 +1178,7 @@ mod tests {
     }
 
     /// Applies incremental `contentChanges` to a server's copy of a document.
-    fn replay(server: &mut Rope, changes: &[Value]) {
+    pub(super) fn replay(server: &mut Rope, changes: &[Value]) {
         for change in changes {
             let at = |field: &str| {
                 let position = &change["range"][field];
@@ -1474,6 +1474,204 @@ mod tests {
             "the tracked file closed and reopened"
         );
         assert_eq!(buffers.take_retargeted().len(), 2, "both moves are announced");
+    }
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use std::fs;
+
+    use keydo_core::buffer::core::Buffer;
+    use keydo_core::config::EditorConfig;
+    use keydo_core::context::RuntimeEnv;
+    use keydo_core::event::KeydoEvent;
+    use keydo_core::test::runtime;
+    use keydo_core::test::runtime::NoopDispatchSink;
+    use keydo_core::test::runtime::Plugged;
+    use keydo_core::test::runtime::Stage;
+    use keydo_core::transaction::Transaction;
+    use tempfile::TempDir;
+    use tokio::sync::mpsc::UnboundedReceiver;
+
+    use super::*;
+    use crate::diagnostic::Diagnostics;
+    use crate::diagnostic::PublishedDiagnostics;
+    use crate::servers::Outbound;
+
+    /// A plugin serving Rust through one fake server, and a stage over a file of its own.
+    struct Serving {
+        plugged: Plugged<LspPlugin>,
+        server: ServerKey,
+        received: UnboundedReceiver<Outbound>,
+        stage: Stage,
+        path: PathBuf,
+        _dir: TempDir,
+    }
+
+    impl Serving {
+        fn new(text: &str) -> Self {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path().canonicalize().expect("a canonical root");
+            let path = root.join("main.rs");
+            fs::write(&path, text).expect("write");
+            let env = runtime::env(EditorConfig::default());
+            let mut plugged = Plugged::new(LspPlugin::default(), &env);
+            let languages = r#"
+                [[language]]
+                name = "rust"
+                language-servers = ["fake"]
+
+                [language-server.fake]
+                command = "keydo-fake-server"
+            "#;
+            let plugin = plugged.plugin();
+            plugin.config = Config::from_toml(&toml::from_str(languages).expect("toml"));
+            let server = ServerKey { name: "fake".into(), root: root.clone() };
+            let received = plugin.servers.connect(server.clone());
+            let buffer = Self::buffer(&env, &path);
+            let stage = Stage::new(env, buffer, Arc::new(NoopDispatchSink)).rooted_at(root);
+            Self { plugged, server, received, stage, path, _dir: dir }
+        }
+
+        fn buffer(env: &RuntimeEnv, path: &Path) -> Buffer {
+            Buffer::builder()
+                .with_loader(env.runtime.syntax_loader())
+                .from_file(path.to_path_buf())
+                .build()
+                .expect("a buffer")
+        }
+
+        fn buffer_id(&self) -> BufferId {
+            self.stage.buffer().id()
+        }
+
+        fn deliver<E: KeydoEvent>(&mut self, payload: E::Payload) {
+            self.stage.deliver::<E, _>(&mut self.plugged, payload);
+        }
+
+        /// Makes `edits` with no window as author, then hands them over at once, as after a batch.
+        fn edit(&mut self, edits: &[(usize, usize, &str)]) {
+            let buffer = self.stage.env().buffers.get_from_handle(self.stage.buffer());
+            for &(from, to, text) in edits {
+                let mut buffer = buffer.write();
+                let change =
+                    Transaction::change(&buffer.rope, [(from, to, Some(text.into()))].into_iter());
+                let epoch = buffer.history.mutation_epoch();
+                let loader = self.stage.env().runtime.syntax_loader();
+                buffer.apply(change.changes(), epoch, loader).expect("the edit applies");
+            }
+            for edit in self.stage.edits() {
+                self.deliver::<EditedBuffer>(edit);
+            }
+        }
+
+        fn text(&self) -> String {
+            self.stage.env().buffers.get_from_handle(self.stage.buffer()).read().rope.to_string()
+        }
+
+        fn notices(&mut self) -> Vec<Notice> {
+            tests::notices(&mut self.received)
+        }
+    }
+
+    #[tokio::test]
+    async fn opening_a_file_tells_its_server_what_the_buffer_holds() {
+        let mut serving = Serving::new("fn main() {}\n");
+
+        serving.deliver::<OpenedBuffer>(serving.buffer_id());
+
+        let notices = serving.notices();
+        let [Notice::DidOpen { uri, language_id, text, .. }] = notices.as_slice() else {
+            panic!("one didOpen");
+        };
+        assert_eq!(*uri, uri::from_path(&serving.path));
+        assert_eq!(language_id, "rust");
+        assert_eq!(text.to_string(), "fn main() {}\n");
+    }
+
+    #[tokio::test]
+    async fn a_second_buffer_on_a_file_the_server_holds_is_tracked_and_not_announced_again() {
+        let mut serving = Serving::new("fn main() {}\n");
+        serving.deliver::<OpenedBuffer>(serving.buffer_id());
+        let _opened = serving.notices();
+
+        let second = Serving::buffer(serving.stage.env(), &serving.path);
+        let second = serving.stage.env().buffers.insert(second).id();
+        serving.deliver::<OpenedBuffer>(second);
+
+        assert_eq!(serving.notices(), []);
+        assert!(
+            serving.plugged.plugin().tracked.contains_key(&second),
+            "it is followed all the same"
+        );
+    }
+
+    #[tokio::test]
+    async fn edits_bring_a_server_taking_edits_to_what_the_buffer_holds() {
+        let mut serving = Serving::new("fn main() {\n    let a = 1;\n}\n");
+        let caps = Capabilities { sync: Sync::Incremental, ..Capabilities::default() };
+        serving.plugged.plugin().capabilities.insert(serving.server.clone(), caps);
+        serving.deliver::<OpenedBuffer>(serving.buffer_id());
+        let notices = serving.notices();
+        let [Notice::DidOpen { text, version: opened, .. }] = notices.as_slice() else {
+            panic!("one didOpen");
+        };
+        let (mut server, mut version) = (text.clone(), *opened);
+
+        serving.edit(&[(0, 0, "// top\n"), (20, 30, "let b = 22"), (5, 22, "")]);
+
+        let changed = serving.notices();
+        assert_eq!(changed.len(), 3, "one change per edit");
+        for notice in changed {
+            let Notice::DidChange { changes: Some(changes), version: changed, .. } = notice else {
+                panic!("a server taking edits is sent edits");
+            };
+            assert!(changed > version, "each edit is a newer version");
+            version = changed;
+            tests::replay(&mut server, &changes);
+        }
+        assert_eq!(server.to_string(), serving.text());
+    }
+
+    #[tokio::test]
+    async fn saving_a_file_tells_its_server() {
+        let mut serving = Serving::new("fn main() {}\n");
+        serving.deliver::<OpenedBuffer>(serving.buffer_id());
+        let _opened = serving.notices();
+
+        serving.deliver::<SavedBuffer>(serving.buffer_id());
+
+        assert_eq!(serving.notices(), [Notice::DidSave { uri: uri::from_path(&serving.path) }]);
+    }
+
+    #[tokio::test]
+    async fn a_diagnostic_keeps_to_its_text_when_text_goes_in_against_either_end() {
+        let mut serving = Serving::new("fn main() {\n    bad();\n}\n");
+        serving.deliver::<OpenedBuffer>(serving.buffer_id());
+        let reported = serde_json::from_value(json!({
+            "range": {
+                "start": { "line": 1, "character": 4 },
+                "end": { "line": 1, "character": 7 },
+            },
+            "message": "cannot find function `bad`",
+        }));
+        let published = PublishedDiagnostics {
+            server: serving.server.clone(),
+            path: serving.path.clone(),
+            diagnostics: vec![reported.expect("a diagnostic")],
+            version: None,
+        };
+        serving.deliver::<DiagnosticsPublished>(published);
+
+        serving.edit(&[(0, 0, "// top\n"), (23, 23, "x"), (27, 27, "y")]);
+
+        assert!(serving.text().contains("xbady"), "both went in against it");
+        let buffer = serving.stage.env().buffers.get_from_handle(serving.stage.buffer());
+        let buffer = buffer.read();
+        let marks = buffer.marks.get::<Diagnostics>().expect("diagnostic marks");
+        let [mark] = marks.iter().collect::<Vec<_>>()[..] else { panic!("one diagnostic") };
+        assert!(mark.is_valid());
+        assert_eq!(buffer.rope.slice(mark.range.start..mark.range.end).to_string(), "bad");
     }
 }
 
