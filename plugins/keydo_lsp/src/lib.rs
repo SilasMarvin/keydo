@@ -61,6 +61,8 @@ use serde_json::json;
 
 use crate::code_action::CodeActionsResolved;
 use crate::code_action::ParkedActions;
+use crate::completion::CompletionDocsResolved;
+use crate::completion::CompletionDocsWanted;
 use crate::completion::CompletionImportsResolved;
 use crate::completion::CompletionResolved;
 use crate::diagnostic::Counts;
@@ -164,6 +166,8 @@ pub struct LspPlugin {
     /// The same for pulled diagnostics, keyed by buffer. Left in place when the buffer closes:
     /// the answer is still stored for the path, and folding it clears the entry.
     in_flight_diagnostics: HashMap<(ServerKey, BufferId), i64>,
+    /// Each window's question for the documentation of the item its completion list chose.
+    in_flight_documentation: HashMap<WindowId, (ServerKey, i64)>,
     /// Per buffer, the latest version each author's edits produced; `None` is an edit no window
     /// made. Tells a window's own typing apart from anyone else's edits.
     edited_by: HashMap<BufferId, HashMap<Option<WindowId>, u64>>,
@@ -465,6 +469,7 @@ impl LspPlugin {
         self.in_flight_workspace_symbols.retain(|(_, server), _| server != attached);
         self.in_flight_hints.retain(|(server, _), _| server != attached);
         self.in_flight_diagnostics.retain(|(server, _), _| server != attached);
+        self.in_flight_documentation.retain(|_, (server, _)| server != attached);
     }
 
     /// Tells a server that has just started about the documents that were already open.
@@ -898,6 +903,7 @@ impl LspPlugin {
         self.signature_panels.remove(window_id);
         self.showing_signature.remove(window_id);
         self.signature_asked_at.remove(window_id);
+        self.withdraw_docs(*window_id);
         Ok(())
     }
 
@@ -989,6 +995,8 @@ impl Plugin for LspPlugin {
 
         registrar.on::<HoverResolved>().call(Self::on_hover_resolved);
         registrar.on::<SignatureResolved>().call(Self::on_signature_resolved);
+        registrar.on::<CompletionDocsWanted>().call(Self::on_completion_docs_wanted);
+        registrar.on::<CompletionDocsResolved>().call(Self::on_completion_docs_resolved);
         registrar.on::<SelectionChanged>().call(Self::on_selection_changed);
         registrar.on::<DefinitionResolved>().call(Self::on_definition_resolved);
         registrar.on::<ReferencesResolved>().call(Self::on_references_resolved);
