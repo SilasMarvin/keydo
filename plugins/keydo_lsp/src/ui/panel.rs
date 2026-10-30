@@ -2,6 +2,12 @@
 
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 
+/// Where the panels stack, lowest first: what the user asked for covers what came unasked.
+pub(crate) const LOADING_Z: u8 = 240;
+pub(crate) const SIGNATURE_Z: u8 = 244;
+pub(crate) const HOVER_Z: u8 = 245;
+pub(crate) const COMPLETION_Z: u8 = 246;
+
 /// Clear of the status line.
 pub(crate) const BOTTOM_MARGIN: u16 = 1;
 

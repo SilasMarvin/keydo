@@ -174,6 +174,9 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     use keydo_lsp::format::Format;
     use keydo_lsp::goto::GotoDefinition;
     use keydo_lsp::hover::Hover;
+    use keydo_lsp::hover::HoverPopup;
+    use keydo_lsp::hover::ScrollHoverDown;
+    use keydo_lsp::hover::ScrollHoverUp;
     use keydo_lsp::references::FindReferences;
     use keydo_lsp::rename::Rename;
     use keydo_lsp::symbol::DocumentSymbols;
@@ -496,6 +499,10 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
         layer.bind::<CompletionList>().action::<PrevCompletion>().keys(prev);
     }
     layer.bind::<CompletionList>().action::<CancelCompletion>().keys("Ctrl+e");
+
+    // The hover panel, over the mode it was asked in; any other key goes to the editor.
+    layer.bind::<HoverPopup>().action::<ScrollHoverDown>().keys("Ctrl+d");
+    layer.bind::<HoverPopup>().action::<ScrollHoverUp>().keys("Ctrl+u");
 }
 
 #[cfg(test)]
