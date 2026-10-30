@@ -1,4 +1,6 @@
+use crate::config::EditorConfig;
 use crate::config::GlobalConfig;
+use crate::input::TextInsertConfig;
 use crate::input::TextIntent;
 use crate::line_ending::LineEnding;
 use crate::mode::ModeId;
@@ -84,6 +86,8 @@ pub struct EditorView<'a> {
     pub(crate) epoch: u64,
     /// The mode the editor is handling input in.
     pub(crate) mode: ModeId,
+    /// Text typed now replaces each selected range, as over a snippet's placeholder.
+    pub(crate) replaces_selection: bool,
 }
 
 impl<'a> EditorView<'a> {
@@ -92,6 +96,11 @@ impl<'a> EditorView<'a> {
     /// this view's mode.
     ///
     /// This is the only way to construct a `PreparedEdit` from outside the crate.
+    /// How text goes in here under `editor`, replacing the selection when it is armed to be.
+    pub fn insert_config(&self, editor: &EditorConfig) -> TextInsertConfig {
+        TextInsertConfig { replace_selection: self.replaces_selection, ..editor.into() }
+    }
+
     pub fn prepare(&self, txn: Transaction, intent: &TextIntent) -> PreparedEdit {
         let mut edit = PreparedEdit::new(txn, self.epoch)
             .allow_history_coalescing(intent.coalesces_with_history());

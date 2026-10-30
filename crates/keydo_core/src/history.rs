@@ -246,6 +246,15 @@ impl History {
         RevisionId(self.current)
     }
 
+    /// Whether the current revision is `revision` or one made after it on the same line of edits.
+    pub(crate) fn descends_from(&self, revision: RevisionId) -> bool {
+        let mut at = self.current;
+        while at > revision.0 {
+            at = self.revisions[at].parent.0;
+        }
+        at == revision.0
+    }
+
     /// Seals the current revision for a save of its text, and returns it.
     pub(crate) fn seal_current(&mut self) -> RevisionId {
         self.revisions[self.current].sealed = true;
