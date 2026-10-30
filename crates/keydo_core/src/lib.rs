@@ -26,6 +26,7 @@ pub mod position;
 pub mod runtime;
 pub mod selection;
 pub mod server;
+pub mod snippet;
 pub mod syntax;
 pub mod term;
 pub mod test;

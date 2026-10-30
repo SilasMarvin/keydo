@@ -10,6 +10,7 @@ use crate::mode::ModeId;
 use crate::runtime::GlobalRuntime;
 use crate::selection::Selection;
 use crate::term::TerminalInput;
+use crate::transaction::ChangeSet;
 use crate::transaction::Transaction;
 use crate::tui::widget::CurrentWidgetContext;
 use crate::tui::widget::Focusable;
@@ -60,6 +61,8 @@ pub struct Editor {
     coalesce_state: Option<CoalesceState>,
     /// The window this editor is in, named on every edit it applies.
     window: WindowId,
+    /// A selection the next text typed replaces, while it is still the selection.
+    replacing: Option<Selection>,
     /// Where the selection was when it last settled, against which buffer.
     settled: Option<(BufferId, Selection)>,
 }
@@ -86,6 +89,7 @@ impl Editor {
             movement,
             coalesce_state: None,
             window,
+            replacing: None,
             settled: None,
         }
     }
@@ -101,12 +105,39 @@ impl Editor {
             .selection(selection)
             .center_on_selection()
             .build();
-        Self { document, movement, coalesce_state: None, window, settled: None }
+        Self { document, movement, coalesce_state: None, window, replacing: None, settled: None }
     }
 
     pub fn set_selection(&mut self, selection: Selection) {
         self.coalesce_state = None;
+        self.replacing = None;
         self.document.set_selection(selection);
+    }
+
+    /// Selects `selection` so the next key typed replaces its text, as a placeholder is typed over.
+    pub fn select_to_replace(&mut self, selection: Selection) {
+        self.set_selection(selection.clone());
+        // Cursors alone have nothing to replace, and a key there acts as it would anyway.
+        if selection.iter().any(|range| range.from() < range.to()) {
+            self.replacing = Some(selection);
+        }
+    }
+
+    /// Whether input typed now replaces the selection, which [`Self::select_to_replace`] armed.
+    pub(crate) fn replaces_selection(&self) -> bool {
+        self.replacing.as_ref() == Some(self.document.selection())
+    }
+
+    /// Applies an edit a movement made from input; the selection to replace is spent on it.
+    pub(crate) fn apply_input(&mut self, edit: &PreparedEdit, runtime: &GlobalRuntime) -> bool {
+        self.replacing = None;
+        self.apply_prepared_edit(edit, runtime)
+    }
+
+    /// Moves the selection, and the selection armed to replace, through an edit made elsewhere.
+    pub(crate) fn follow(&mut self, changes: &ChangeSet) {
+        self.replacing = self.replacing.take().map(|armed| armed.map(changes));
+        self.document.follow(changes);
     }
 
     /// Re-establish `mode`'s selection invariants, delegating the rule to the
@@ -170,6 +201,7 @@ impl Editor {
         };
 
         *selection = after;
+        self.replacing = self.replacing.take().map(|armed| armed.map(txn.changes()));
         self.coalesce_state = coalesce_intent
             .then(|| CoalesceState { epoch, last_coalesced_selection: selection.clone() });
         true
@@ -283,6 +315,7 @@ impl Focusable for Editor {
                 line_ending: buffer_guard.line_ending,
                 epoch: buffer_guard.history.mutation_epoch(),
                 mode,
+                replaces_selection: self.replaces_selection(),
             };
             let input_ctx = EditorInputContext::new(ctx.config().as_ref(), mode);
             self.movement.handle_input(input, view, &input_ctx)
@@ -291,7 +324,7 @@ impl Focusable for Editor {
 
         match outcome {
             MovementOutcome::Edit(edit) => {
-                let _ = self.apply_prepared_edit(&edit, ctx.runtime());
+                let _ = self.apply_input(&edit, ctx.runtime());
             }
             MovementOutcome::Move(selection) => {
                 self.set_selection(selection);
@@ -308,6 +341,7 @@ mod tests {
 
     use parking_lot::RwLock;
     use ropey::Rope;
+    use smallvec::SmallVec;
 
     use super::Editor;
     use crate::buffer::core::Buffer;
@@ -324,6 +358,7 @@ mod tests {
     use crate::multiplexer::CommandTemplate;
     use crate::multiplexer::MultiplexerConfig;
     use crate::runtime::GlobalRuntime;
+    use crate::selection::Range;
     use crate::selection::Selection;
     use crate::syntax::Loader;
     use crate::test::runtime;
@@ -512,6 +547,7 @@ mod tests {
                 line_ending: buffer.line_ending,
                 epoch: buffer.history.mutation_epoch(),
                 mode: ModeId::new("test.insert"),
+                replaces_selection: false,
             };
             view.prepare(txn, &TextIntent::Insert("a".into()))
         };
@@ -522,6 +558,83 @@ mod tests {
         assert_eq!(announced.len(), 1);
         assert_eq!(announced[0].window, Some(WINDOW));
         assert_eq!(announced[0].typed_in, Some(ModeId::new("test.insert")), "and in which mode");
+    }
+
+    /// The edit `intent` makes, the way a movement prepares one in insert mode.
+    fn typed(editor: &Editor, intent: TextIntent) -> PreparedEdit {
+        let buffer = editor.document.buffer.read();
+        let selection = editor.document.selection();
+        let view = EditorView {
+            rope: &buffer.rope,
+            selection,
+            line_ending: buffer.line_ending,
+            epoch: buffer.history.mutation_epoch(),
+            mode: ModeId::new("test.insert"),
+            replaces_selection: editor.replaces_selection(),
+        };
+        let insert = view.insert_config(&EditorConfig::default());
+        let txn = intent.to_transaction(&buffer.rope, selection, insert).expect("an edit");
+        view.prepare(txn, &intent)
+    }
+
+    fn type_in(editor: &mut Editor, text: &str) {
+        let edit = typed(editor, TextIntent::Insert(text.into()));
+        assert!(editor.apply_input(&edit, test_runtime()));
+    }
+
+    fn mirrors() -> Selection {
+        Selection::new(SmallVec::from_slice(&[Range::new(4, 9), Range::new(12, 17)]), 0)
+    }
+
+    #[test]
+    fn text_typed_into_a_selection_to_replace_replaces_each_range() {
+        let mut editor = editor_with("let first = first;\n");
+        editor.select_to_replace(mirrors());
+
+        type_in(&mut editor, "n");
+        type_in(&mut editor, "x");
+
+        assert_eq!(rope(&editor).to_string(), "let nx = nx;\n", "only the first key replaces");
+        let cursors: Vec<usize> =
+            editor.document.selection().iter().map(|range| range.head).collect();
+        assert_eq!(cursors, [6, 11]);
+    }
+
+    #[test]
+    fn a_deletion_on_a_selection_to_replace_deletes_each_range() {
+        let mut editor = editor_with("let first = first;\n");
+        editor.select_to_replace(mirrors());
+
+        let edit = typed(&editor, TextIntent::Backspace);
+        assert!(editor.apply_input(&edit, test_runtime()));
+
+        assert_eq!(rope(&editor).to_string(), "let  = ;\n");
+    }
+
+    #[test]
+    fn a_selection_to_replace_moves_with_an_edit_before_it() {
+        let mut editor = editor_with("let first;\n");
+        editor.select_to_replace(Selection::single(4, 9));
+        let import = {
+            let buffer = editor.document.buffer.read();
+            Transaction::change(&buffer.rope, [(0, 0, Some("use x;\n".into()))].into_iter())
+        };
+        assert!(apply(&mut editor, import));
+
+        type_in(&mut editor, "n");
+
+        assert_eq!(rope(&editor).to_string(), "use x;\nlet n;\n");
+    }
+
+    #[test]
+    fn a_selection_to_replace_that_was_moved_off_is_typed_into_as_usual() {
+        let mut editor = editor_with("let first;\n");
+        editor.select_to_replace(Selection::single(4, 9));
+        editor.set_selection(Selection::point(10));
+
+        type_in(&mut editor, "x");
+
+        assert_eq!(rope(&editor).to_string(), "let first;x\n");
     }
 
     #[test]

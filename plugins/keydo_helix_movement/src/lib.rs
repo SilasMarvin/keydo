@@ -103,8 +103,8 @@ impl EditorMovement for HelixMovement {
         }
 
         let intent = self.mapper.map(input)?;
-        let txn =
-            intent.to_transaction(view.rope, view.selection, (&ctx.config().editor).into())?;
+        let insert = view.insert_config(&ctx.config().editor);
+        let txn = intent.to_transaction(view.rope, view.selection, insert)?;
         Some(MovementOutcome::Edit(view.prepare(txn, &intent)))
     }
 
@@ -165,6 +165,9 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     use keydo_clipboard::ReplaceWithYanked;
     use keydo_clipboard::Yank;
     use keydo_clipboard::YankToSystemClipboard;
+    use keydo_core::snippet::session::NextTabstop;
+    use keydo_core::snippet::session::PrevTabstop;
+    use keydo_core::snippet::session::SnippetMode;
     use keydo_jump_list::actions::JumpBackward;
     use keydo_jump_list::actions::JumpForward;
     use keydo_jump_list::actions::SaveSelection;
@@ -518,6 +521,10 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     // The hover panel, over the mode it was asked in; any other key goes to the editor.
     layer.bind::<HoverPopup>().action::<ScrollHoverDown>().keys("Ctrl+d");
     layer.bind::<HoverPopup>().action::<ScrollHoverUp>().keys("Ctrl+u");
+
+    // A snippet's tabstops; a completion list mounted later lies over these, so Tab picks from it.
+    layer.bind::<SnippetMode>().action::<NextTabstop>().keys("Tab");
+    layer.bind::<SnippetMode>().action::<PrevTabstop>().keys("Shift+Tab");
 }
 
 #[cfg(test)]

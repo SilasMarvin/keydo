@@ -230,7 +230,6 @@ pub mod runtime {
     use crate::server::LoggingInfo;
     use crate::server::ServerSnapshot;
     use crate::theme::BASE16_DEFAULT;
-    use crate::transaction::Transaction;
     use crate::tui::widget::Focusable;
     use crate::tui::widget::ViewEnv;
     use crate::tui::widget::WidgetId;
@@ -419,6 +418,30 @@ pub mod runtime {
             result
         }
 
+        /// Runs `run` on widget `widget_id` as a widget action runs; `None` if it is gone.
+        pub fn act_on<R>(
+            &mut self,
+            widget_id: WidgetId,
+            run: impl FnOnce(&mut dyn Focusable, &mut dyn ExecutionContext) -> R,
+        ) -> Option<R> {
+            let (result, ops) = {
+                let factory =
+                    ExecutionContextFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
+                let workspace =
+                    self.workspace.snapshot(self.window.active_buffer_id, &self.env.buffers);
+                factory.with_focus_widget(
+                    &mut self.window,
+                    widget_id,
+                    &workspace,
+                    |widget, ctx| run(widget, ctx),
+                )?
+            };
+            self.apply(ops);
+            self.settle();
+            self.flush();
+            Some(result)
+        }
+
         /// Runs `handler` with no current window, as an event addressed to no window runs.
         pub fn handle_windowless<R>(
             &mut self,
@@ -490,8 +513,13 @@ pub mod runtime {
             }
         }
 
-        /// Types `text` into the editor as a movement would, then settles.
+        /// Types `text` into the editor; see [`Self::input`].
         pub fn type_text(&mut self, text: &str) {
+            self.input(TextIntent::Insert(text.into()));
+        }
+
+        /// Hands the editor `intent` as a movement would, then settles.
+        pub fn input(&mut self, intent: TextIntent) {
             let mode = self.window.focused_widget().mode;
             let id = self.window.main_widget_info().id.widget_id();
             let runtime = Arc::clone(&self.env.runtime);
@@ -509,11 +537,15 @@ pub mod runtime {
                     line_ending: buffer.line_ending,
                     epoch: buffer.history.mutation_epoch(),
                     mode,
+                    replaces_selection: editor.replaces_selection(),
                 };
-                let typed = Transaction::insert(&buffer.rope, selection, text.into());
-                view.prepare(typed, &TextIntent::Insert(text.into()))
+                let config = view.insert_config(&self.env.config.editor);
+                let Some(typed) = intent.to_transaction(&buffer.rope, selection, config) else {
+                    return;
+                };
+                view.prepare(typed, &intent)
             };
-            assert!(editor.apply_prepared_edit(&edit, &runtime), "the editor takes what is typed");
+            assert!(editor.apply_input(&edit, &runtime), "the editor takes what is typed");
             self.settle();
         }
 
