@@ -168,6 +168,7 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     use keydo_jump_list::actions::JumpBackward;
     use keydo_jump_list::actions::JumpForward;
     use keydo_jump_list::actions::SaveSelection;
+    use keydo_jump_list::picker::OpenJumpList;
     use keydo_lsp::code_action::CodeActions;
     use keydo_lsp::completion::AcceptCompletion;
     use keydo_lsp::completion::CancelCompletion;
@@ -230,6 +231,7 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<JumpForward>().keys("Ctrl+i");
     layer.bind::<EditorNormal>().action::<JumpForward>().keys("Tab");
     layer.bind::<EditorNormal>().action::<SaveSelection>().keys("Ctrl+s");
+    layer.bind::<EditorNormal>().action::<OpenJumpList>().keys("Leader j");
 
     // Goto: textual (non-visual) line movement.
     layer.bind::<EditorNormal>().action::<MoveLineDown>().keys("g j");

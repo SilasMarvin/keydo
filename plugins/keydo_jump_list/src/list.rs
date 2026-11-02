@@ -1,6 +1,9 @@
 //! A window's jump list, kept in the window's extensions.
 
 use std::collections::VecDeque;
+use std::fmt;
+use std::num::ParseIntError;
+use std::str::FromStr;
 
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::store::BufferStore;
@@ -8,6 +11,8 @@ use keydo_core::mark::MarkId;
 use keydo_core::movement::Direction;
 use keydo_core::selection::Range;
 use keydo_core::selection::Selection;
+use serde::Deserialize;
+use serde::Serialize;
 use smallvec::SmallVec;
 
 use crate::Jumps;
@@ -16,9 +21,28 @@ use crate::Location;
 /// Most jumps a window keeps before it forgets the oldest.
 pub const CAPACITY: usize = 30;
 
+/// Names a jump in its window's list, where no other jump ever gets it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct JumpId(u64);
+
+impl fmt::Display for JumpId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl FromStr for JumpId {
+    type Err = ParseIntError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        s.parse().map(Self)
+    }
+}
+
 /// A place a window jumped away from: a selection, held as marks so it follows edits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Jump {
+    id: JumpId,
     buffer: BufferId,
     ranges: Vec<(MarkId, Direction)>,
     primary: usize,
@@ -26,7 +50,11 @@ pub struct Jump {
 
 impl Jump {
     pub(crate) fn new(buffer: BufferId, ranges: Vec<(MarkId, Direction)>, primary: usize) -> Self {
-        Self { buffer, ranges, primary }
+        Self { id: JumpId::default(), buffer, ranges, primary }
+    }
+
+    pub fn id(&self) -> JumpId {
+        self.id
     }
 
     pub fn buffer(&self) -> BufferId {
@@ -60,6 +88,7 @@ pub struct JumpList {
     jumps: VecDeque<Jump>,
     /// `jumps.len()` while the window is past the newest jump.
     current: usize,
+    next_id: u64,
 }
 
 impl JumpList {
@@ -84,6 +113,11 @@ impl JumpList {
         self.jumps.get(index)
     }
 
+    /// The index of the jump `id` names, or `None` once it has left the list.
+    pub fn position(&self, id: JumpId) -> Option<usize> {
+        self.jumps.iter().position(|jump| jump.id == id)
+    }
+
     pub(crate) fn newest(&self) -> Option<&Jump> {
         self.jumps.back()
     }
@@ -103,8 +137,11 @@ impl JumpList {
         dropped
     }
 
-    /// Appends `jump` and moves past it, handing back the oldest jumps it pushed out.
-    pub(crate) fn push(&mut self, jump: Jump) -> Vec<Jump> {
+    /// Appends `jump` under a fresh id and moves past it, handing back the oldest jumps it pushed
+    /// out.
+    pub(crate) fn push(&mut self, mut jump: Jump) -> Vec<Jump> {
+        jump.id = JumpId(self.next_id);
+        self.next_id += 1;
         self.jumps.push_back(jump);
         let over = self.jumps.len().saturating_sub(CAPACITY);
         let evicted = self.jumps.drain(..over).collect();
@@ -156,6 +193,18 @@ mod tests {
     }
 
     #[test]
+    fn every_pushed_jump_gets_its_own_id() {
+        let mut list = JumpList::default();
+        list.push(jump(1));
+        list.push(jump(1));
+        let ids: Vec<JumpId> = list.jumps().map(Jump::id).collect();
+
+        assert_ne!(ids[0], ids[1]);
+        assert_eq!(list.position(ids[1]), Some(1));
+        assert_eq!(ids[1].to_string().parse(), Ok(ids[1]));
+    }
+
+    #[test]
     fn the_oldest_jump_goes_once_the_list_is_full() {
         let mut list = JumpList::default();
         for buffer in 0..CAPACITY as BufferId {
@@ -164,9 +213,9 @@ mod tests {
 
         let evicted = list.push(jump(99));
 
-        assert_eq!(evicted, [jump(0)]);
+        assert_eq!(evicted.iter().map(Jump::buffer).collect::<Vec<_>>(), [0]);
         assert_eq!(list.len(), CAPACITY);
-        assert_eq!(list.newest(), Some(&jump(99)));
+        assert_eq!(list.newest().map(Jump::buffer), Some(99));
     }
 
     #[test]
@@ -179,7 +228,7 @@ mod tests {
 
         let dropped = list.truncate_forward();
 
-        assert_eq!(dropped, [jump(2), jump(3), jump(4)]);
+        assert_eq!(dropped.iter().map(Jump::buffer).collect::<Vec<_>>(), [2, 3, 4]);
         assert_eq!(buffers(&list), [1]);
         assert!(list.at_head());
     }
@@ -196,6 +245,6 @@ mod tests {
 
         assert_eq!(dropped.len(), 2);
         assert_eq!(buffers(&list), [2, 3]);
-        assert_eq!(list.get(list.current()), Some(&jump(3)));
+        assert_eq!(list.get(list.current()).map(Jump::buffer), Some(3));
     }
 }

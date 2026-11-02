@@ -7,6 +7,9 @@ license = "MPL-2.0"
 [dependencies]
 keydo_core = { path = "../../crates/keydo_core" }
 keydo_stdx = { path = "../../crates/keydo_stdx" }
+keydo_picker = { path = "../keydo_picker" }
+clap = { version = "4.5.53", features = ["derive"] }
+serde = { version = "1.0.228", features = ["derive"] }
 smallvec = "1.15.1"
 
 [dev-dependencies]

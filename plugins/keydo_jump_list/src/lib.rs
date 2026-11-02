@@ -5,12 +5,14 @@
 
 pub mod actions;
 pub mod list;
+pub mod picker;
 
 use std::sync::Arc;
 
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::store::BufferStore;
 use keydo_core::context::ExecutionContext;
+use keydo_core::keymap::LayerId;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
@@ -23,10 +25,16 @@ use keydo_core::window::WindowView;
 use keydo_stdx::range::Range as MarkRange;
 
 use crate::list::Jump;
+use crate::list::JumpId;
 use crate::list::JumpList;
+use crate::picker::CancelJumpList;
+use crate::picker::JumpListMode;
+use crate::picker::NextJumpListMatch;
+use crate::picker::PickJump;
+use crate::picker::PrevJumpListMatch;
 
 /// A selection in a buffer.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Location {
     pub buffer: BufferId,
     pub selection: Selection,
@@ -139,6 +147,32 @@ pub fn forward(ctx: &mut dyn ExecutionContext, count: usize) -> Option<Location>
     Some(to)
 }
 
+/// Goes to the jump `id` names, returning where it is, or `None` once it has left the list.
+///
+/// The window is then at that jump, so [`backward`] and [`forward`] carry on from it. From past
+/// the newest jump, `here` is recorded first so [`forward`] can come back to it.
+pub fn go_to(ctx: &mut dyn ExecutionContext, here: Location, id: JumpId) -> Option<Location> {
+    let buffers = Arc::clone(ctx.buffers());
+    let window_id = ctx.current_window_id()?;
+    let window = ctx.current_window()?;
+    purge(&window, &buffers);
+
+    let (index, at_head) = {
+        let extensions = window.read_extensions()?;
+        let list = extensions.get::<JumpList>()?;
+        (list.position(id)?, list.at_head())
+    };
+    let to = jump_at(&window, index)?.resolve(&buffers)?;
+    if at_head {
+        record(&window, &buffers, window_id, here);
+    }
+    let mut extensions = window.write_extensions()?;
+    let list = extensions.get_or_default::<JumpList>();
+    // Recording `here` can push the oldest jump out; the window is then before every jump.
+    list.set_current(list.position(id).unwrap_or(0));
+    Some(to)
+}
+
 /// Pushes `from`, returning how many old jumps that pushed out of the front of the list.
 fn record(
     window: &WindowView<'_>,
@@ -228,6 +262,12 @@ pub struct JumpListPlugin;
 impl Plugin for JumpListPlugin {
     fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
         registrar.on::<WindowClosed>().call(forget_window);
+        let layer =
+            registrar.keymaps_mut().push_layer(LayerId::new("keydo_jump_list.defaults"), 10);
+        layer.bind::<JumpListMode>().action::<PickJump>().keys("Enter");
+        layer.bind::<JumpListMode>().action::<NextJumpListMatch>().keys("Down");
+        layer.bind::<JumpListMode>().action::<PrevJumpListMatch>().keys("Up");
+        layer.bind::<JumpListMode>().action::<CancelJumpList>().keys("Esc");
         Ok(())
     }
 }

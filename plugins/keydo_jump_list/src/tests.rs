@@ -1,6 +1,8 @@
+use std::path::Path;
 use std::sync::Arc;
 
 use keydo_core::Tendril;
+use keydo_core::action::ParsedActionParams;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::core::BufferSource;
@@ -18,11 +20,15 @@ use keydo_core::tui::widget::editor::Editor;
 use ropey::Rope;
 use smallvec::smallvec;
 
+use crate::JumpListPlugin;
 use crate::Jumps;
 use crate::Location;
 use crate::forget_window;
 use crate::list::CAPACITY;
+use crate::list::JumpId;
 use crate::list::JumpList;
+use crate::picker::GoToJumpArgs;
+use crate::picker::items;
 
 fn memory(name: &str, text: &str) -> Buffer {
     Buffer::from_rope_with_source(
@@ -64,6 +70,18 @@ fn list<R>(stage: &Stage, read: impl FnOnce(&JumpList) -> R) -> R {
     read(
         stage.window().read_extensions().expect("unlocked").get::<JumpList>().expect("a jump list"),
     )
+}
+
+fn id_at(stage: &Stage, index: usize) -> JumpId {
+    list(stage, |list| list.get(index).expect("a jump there").id())
+}
+
+fn go_to(stage: &mut Stage, here: Location, id: JumpId) -> Option<Location> {
+    stage.handle(|ctx| crate::go_to(ctx, here, id))
+}
+
+fn selection(stage: &mut Stage) -> Selection {
+    stage.act(|editor: &mut Editor, _, _| editor.document.selection().clone())
 }
 
 fn insert(stage: &Stage, buffer: BufferId, pos: usize, text: &str) {
@@ -311,4 +329,95 @@ fn a_goto_onto_the_character_under_the_cursor_records_nothing() {
     });
 
     assert!(stage.window().read_extensions().expect("unlocked").get::<JumpList>().is_none());
+}
+
+#[test]
+fn going_to_a_jump_from_past_the_newest_records_here_to_come_back_to() {
+    let mut stage = stage("one\ntwo\nthree\n");
+    let shown = stage.buffer().id();
+    push(&mut stage, at(shown, 4));
+    push(&mut stage, at(shown, 10));
+    let oldest = id_at(&stage, 0);
+
+    assert_eq!(go_to(&mut stage, at(shown, 12), oldest), Some(at(shown, 4)));
+    assert_eq!(list(&stage, |list| (list.len(), list.current())), (3, 0));
+    assert_eq!(forward(&mut stage, 2), Some(at(shown, 12)));
+}
+
+#[test]
+fn going_to_a_jump_mid_list_moves_there_without_recording() {
+    let mut stage = stage("one\ntwo\nthree\n");
+    let shown = stage.buffer().id();
+    push(&mut stage, at(shown, 4));
+    push(&mut stage, at(shown, 10));
+    back(&mut stage, at(shown, 12), 2);
+    let newest = id_at(&stage, 2);
+
+    assert_eq!(go_to(&mut stage, at(shown, 4), newest), Some(at(shown, 12)));
+    assert_eq!(list(&stage, |list| (list.len(), list.current())), (3, 2));
+    assert_eq!(back(&mut stage, at(shown, 12), 1), Some(at(shown, 10)));
+}
+
+#[test]
+fn going_to_a_jump_no_longer_listed_does_nothing() {
+    let mut stage = stage("one\ntwo\n");
+    let shown = stage.buffer().id();
+    push(&mut stage, at(shown, 4));
+
+    assert_eq!(go_to(&mut stage, at(shown, 0), "99".parse().expect("an id")), None);
+    assert_eq!(list(&stage, |list| (list.len(), list.current())), (1, 1));
+}
+
+#[test]
+fn the_picker_lists_jumps_newest_first_marking_where_the_window_is() {
+    let mut stage = stage("one\n  two\nthree\n");
+    let shown = stage.buffer().id();
+    push(&mut stage, at(shown, 0));
+    push(&mut stage, at(shown, 6));
+    back(&mut stage, at(shown, 10), 1);
+
+    let (jumps, current) =
+        list(&stage, |list| (list.jumps().cloned().collect::<Vec<_>>(), list.current()));
+    let listed = items(&jumps, current, &stage.env().buffers, Path::new("/"));
+    let rows: Vec<_> = listed
+        .iter()
+        .map(|item| {
+            (item.location.clone(), item.current, item.name.as_str(), item.line, item.column)
+        })
+        .collect();
+
+    assert_eq!(
+        rows,
+        [
+            (at(shown, 10), false, "shown", 3, 1),
+            (at(shown, 6), true, "shown", 2, 3),
+            (at(shown, 0), false, "shown", 1, 1),
+        ]
+    );
+    assert_eq!(listed[1].text, "two");
+}
+
+#[test]
+fn picking_a_jump_in_the_shown_buffer_moves_the_editor_there() {
+    let mut stage = stage("one\ntwo\nthree\n");
+    let shown = stage.buffer().id();
+    push(&mut stage, at(shown, 4));
+    let params = ParsedActionParams::new(GoToJumpArgs { jump: id_at(&stage, 0) });
+
+    stage.handle(|ctx| JumpListPlugin.go_to_jump(&params, ctx)).expect("the jump goes");
+
+    assert_eq!(selection(&mut stage), Selection::point(4));
+}
+
+#[test]
+fn picking_a_jump_in_another_buffer_shows_it() {
+    let mut stage = stage("one\ntwo\n");
+    let other = open(&stage, "alpha\nbeta\n").id();
+    push(&mut stage, at(other, 6));
+    let params = ParsedActionParams::new(GoToJumpArgs { jump: id_at(&stage, 0) });
+
+    stage.handle(|ctx| JumpListPlugin.go_to_jump(&params, ctx)).expect("the jump goes");
+
+    assert_eq!(stage.window().active_buffer_id, Some(other));
+    assert_eq!(selection(&mut stage), Selection::point(6));
 }
