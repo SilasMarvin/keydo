@@ -46,6 +46,8 @@ impl Location {
     }
 
     /// Whether both select the same text, a point being the character its block cursor covers.
+    ///
+    /// Reads the buffer, so the caller must not hold a write guard on it.
     pub fn same_place(&self, other: &Self, buffers: &BufferStore) -> bool {
         if self.buffer != other.buffer
             || self.selection.primary_index() != other.selection.primary_index()
