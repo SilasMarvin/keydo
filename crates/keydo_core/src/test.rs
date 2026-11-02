@@ -231,7 +231,9 @@ pub mod runtime {
     use crate::server::ServerSnapshot;
     use crate::theme::BASE16_DEFAULT;
     use crate::transaction::Transaction;
+    use crate::tui::widget::Focusable;
     use crate::tui::widget::ViewEnv;
+    use crate::tui::widget::WidgetId;
     use crate::tui::widget::editor::Editor;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
     use crate::tui::widget::editor::movement::EditorView;
@@ -431,6 +433,31 @@ pub mod runtime {
                 );
                 let result = handler(&mut ctx);
                 (result, ctx.into_ops())
+            };
+            self.apply(ops);
+            self.settle();
+            self.flush();
+            result
+        }
+
+        /// Runs `handler` on the focused widget as a widget action runs, then applies, settles and
+        /// flushes as the runner does.
+        pub fn act<W: Focusable, R>(
+            &mut self,
+            handler: impl FnOnce(&mut W, WidgetId, &mut dyn ExecutionContext) -> R,
+        ) -> R {
+            let widget_id = self.window.focused_widget().id.widget_id();
+            let (result, ops) = {
+                let factory =
+                    ExecutionContextFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
+                let workspace =
+                    self.workspace.snapshot(self.window.active_buffer_id, &self.env.buffers);
+                factory
+                    .with_focus_widget(&mut self.window, widget_id, &workspace, |widget, ctx| {
+                        let widget = widget.as_any_mut().downcast_mut::<W>().expect("a focused W");
+                        handler(widget, widget_id, ctx)
+                    })
+                    .expect("a focusable widget in focus")
             };
             self.apply(ops);
             self.settle();
