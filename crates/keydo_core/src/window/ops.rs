@@ -1,12 +1,15 @@
 use std::any::TypeId;
 use std::marker::PhantomData;
 
+use parking_lot::RwLockReadGuard;
+use parking_lot::RwLockWriteGuard;
 use snafu::location;
 
 use super::pending_keys::PendingKeysSnapshot;
 use crate::buffer::BufferId;
 use crate::buffer::store::BufferHandle;
 use crate::event::KeydoEvent;
+use crate::extensions::Extensions;
 use crate::mode::ModeId;
 use crate::selection::Selection;
 use crate::tui::widget::DockPosition;
@@ -126,6 +129,17 @@ impl<'a> WindowView<'a> {
 
     pub fn pending_keys(&self) -> PendingKeysSnapshot {
         self.window.pending_keys()
+    }
+
+    /// See [`Window::read_extensions`].
+    pub fn read_extensions(&self) -> Option<RwLockReadGuard<'_, Extensions>> {
+        self.window.read_extensions()
+    }
+
+    /// See [`Window::write_extensions`]. Writes land at once, unlike the queued ops on
+    /// [`WindowContext`].
+    pub fn write_extensions(&self) -> Option<RwLockWriteGuard<'_, Extensions>> {
+        self.window.write_extensions()
     }
 
     /// The window's `(width, height)` in cells.
