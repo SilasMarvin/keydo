@@ -682,11 +682,13 @@ pub fn counts_for(ctx: &ViewContext<'_>) -> Counts {
     else {
         return Counts::default();
     };
-    let buffer = buffer_arc.read();
+    counts_in(&buffer_arc.read())
+}
+
+fn counts_in(buffer: &Buffer) -> Counts {
     let Some(tree) = buffer.marks.get::<Diagnostics>() else {
         return Counts::default();
     };
-
     counts_of(tree.iter().filter_map(|mark| Some((mark, tree.payload(mark.id)?))))
 }
 
@@ -710,9 +712,8 @@ fn counts_of<'a>(diagnostics: impl IntoIterator<Item = (Mark, &'a Diagnostic)>) 
 #[cfg(test)]
 mod tests {
     use keydo_core::buffer::core::Buffer;
-    use keydo_core::mark::Mark;
-    use keydo_core::mark::MarkFlags;
-    use keydo_stdx::range::Range as CharRange;
+    use keydo_core::syntax::Loader;
+    use keydo_core::transaction::Transaction;
     use ropey::Rope;
 
     use super::*;
@@ -725,26 +726,34 @@ mod tests {
         serde_json::from_value(json).expect("a diagnostic")
     }
 
+    /// An error over the first `len` characters of `line`.
+    fn on_line(line: u32, len: u32) -> WireDiagnostic {
+        wire(serde_json::json!({
+            "range": { "start": { "line": line, "character": 0 },
+                       "end": { "line": line, "character": len } },
+            "severity": 1,
+            "message": "boom",
+        }))
+    }
+
     #[test]
     fn a_diagnostic_whose_text_was_deleted_is_not_counted() {
-        let mut buffer =
-            Buffer::builder().from_rope("test", Rope::from_str("one\n")).build().expect("buffer");
-        let tree = buffer.marks.get_mut::<Diagnostics>();
-        tree.insert(
-            CharRange { start: 0, end: 3 },
-            Diagnostic {
-                severity: Severity::Error,
-                message: "boom".into(),
-                reporter: Reporter::pushed_by(named("rust-analyzer")),
-                origin: None,
-            },
+        let mut buffer = Buffer::builder()
+            .from_rope("test", Rope::from_str("one\ntwo\n"))
+            .build()
+            .expect("buffer");
+        apply(
+            &mut buffer,
+            &Reporter::pushed_by(named("rust-analyzer")),
+            &[on_line(0, 3), on_line(1, 3)],
         );
-        let live = tree.iter().next().expect("the mark that was just inserted");
-        let diagnostic = tree.payload(live.id).expect("its payload");
-        let deleted = Mark { flags: MarkFlags::INVALID, ..live };
+        assert_eq!(counts_in(&buffer).errors, 2);
 
-        assert_eq!(counts_of([(live, diagnostic)]).errors, 1);
-        assert_eq!(counts_of([(deleted, diagnostic)]).errors, 0);
+        let deleted = Transaction::change(&buffer.rope, [(0, 4, None)].into_iter());
+        let base = buffer.history.mutation_epoch();
+        buffer.apply(deleted.changes(), base, &Loader::default()).expect("edit");
+
+        assert_eq!(counts_in(&buffer).errors, 1);
     }
 
     #[test]
