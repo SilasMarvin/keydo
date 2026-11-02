@@ -1,5 +1,6 @@
 //! Renaming a symbol everywhere it appears.
 
+use gen_lsp_types::Position;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
@@ -43,7 +44,6 @@ use crate::LspPlugin;
 use crate::apply::Origin;
 use crate::apply::ResolvedEdit;
 use crate::wire::capabilities::Feature;
-use crate::wire::position::Position;
 use crate::wire::workspace;
 
 const WIDTH: u16 = 48;
@@ -513,7 +513,7 @@ mod tests {
         let notification = event.payload.downcast_ref::<Notification>().expect("a notification");
         assert_eq!(
             notification.message,
-            "Rename failed: the server sent an edit keydo could not read"
+            "Rename failed: the server sent a workspace edit keydo could not read"
         );
     }
 

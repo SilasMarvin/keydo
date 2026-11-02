@@ -1,23 +1,10 @@
 //! Between LSP positions, counted in UTF-16 code units, and keydo char offsets.
 
+use gen_lsp_types::Position;
+use gen_lsp_types::Range;
 use keydo_core::line_ending::LineEnding;
 use ropey::RopeSlice;
 use serde::Deserialize;
-use serde::Serialize;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Position {
-    /// 0-based.
-    pub line: usize,
-    /// Offset within the line in UTF-16 code units.
-    pub character: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Range {
-    pub start: Position,
-    pub end: Position,
-}
 
 /// A file and a place in it.
 #[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
@@ -30,24 +17,25 @@ pub struct Location {
 
 /// A 1-based column, exact only for ASCII; use [`column_in`] when the text is in hand.
 pub fn approximate_column(position: Position) -> usize {
-    position.character + 1
+    position.character as usize + 1
 }
 
 /// The same column, converted exactly against the text.
 pub fn column_in(text: RopeSlice, position: Position) -> usize {
     match position_to_char(text, position) {
-        Some(char_idx) => char_idx - text.line_to_char(position.line) + 1,
+        Some(char_idx) => char_idx - text.line_to_char(position.line as usize) + 1,
         None => approximate_column(position),
     }
 }
 
 /// The char offset of `pos`, clamped to the line end, or `None` if the line does not exist.
 pub fn position_to_char(text: RopeSlice, pos: Position) -> Option<usize> {
-    if pos.line >= text.len_lines() {
+    let line = pos.line as usize;
+    if line >= text.len_lines() {
         return None;
     }
-    let line_start = text.line_to_char(pos.line);
-    let column = pos.character.min(line_len_utf16(text, pos.line));
+    let line_start = text.line_to_char(line);
+    let column = (pos.character as usize).min(line_len_utf16(text, line));
     Some(text.utf16_cu_to_char(text.char_to_utf16_cu(line_start) + column))
 }
 
@@ -57,7 +45,12 @@ pub fn char_to_position(text: RopeSlice, char_idx: usize) -> Position {
     let line = text.char_to_line(char_idx);
     let line_start = text.line_to_char(line);
     let character = text.char_to_utf16_cu(char_idx) - text.char_to_utf16_cu(line_start);
-    Position { line, character }
+    Position { line: units(line), character: units(character) }
+}
+
+/// A count as the protocol carries it, stopping at the largest it can say rather than wrapping.
+fn units(count: usize) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
 }
 
 /// Where you end up after reading `text` starting from `pos`.
@@ -83,10 +76,10 @@ pub fn traverse(pos: Position, text: RopeSlice) -> Position {
             if ch == '\r' && chars.peek() == Some(&'\n') {
                 chars.next();
             }
-            line += 1;
+            line = line.saturating_add(1);
             character = 0;
         } else {
-            character += ch.len_utf16();
+            character = character.saturating_add(ch.len_utf16() as u32);
         }
     }
     Position { line, character }
@@ -117,21 +110,13 @@ pub fn range_to_chars(text: RopeSlice, range: Range) -> Option<std::ops::Range<u
     Some(start..end.max(start))
 }
 
-/// One replacement, in the server's coordinates.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TextEdit {
-    pub range: Range,
-    #[serde(rename = "newText")]
-    pub new_text: String,
-}
-
 #[cfg(test)]
 mod tests {
     use ropey::Rope;
 
     use super::*;
 
-    fn pos(line: usize, character: usize) -> Position {
+    fn pos(line: u32, character: u32) -> Position {
         Position { line, character }
     }
 

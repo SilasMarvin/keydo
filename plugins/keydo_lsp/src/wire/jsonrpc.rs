@@ -1,5 +1,7 @@
 //! JSON-RPC 2.0 envelopes, in the subset the language server protocol uses.
 
+use gen_lsp_types::Notification;
+use gen_lsp_types::Request;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
@@ -70,6 +72,26 @@ impl Message {
     pub fn err(id: RequestId, error: ResponseError) -> Self {
         Self::Response { id, result: Err(error) }
     }
+
+    /// Asks `R` under `id`.
+    pub fn ask<R: Request>(id: impl Into<RequestId>, params: R::Params) -> Self {
+        Self::request(id, R::METHOD.as_str(), to_wire(params))
+    }
+
+    /// Tells `N`.
+    pub fn tell<N: Notification>(params: N::Params) -> Self {
+        Self::notification(N::METHOD.as_str(), to_wire(params))
+    }
+
+    /// Answers the `R` asked under `id`.
+    pub fn answer<R: Request>(id: RequestId, result: R::Result) -> Self {
+        Self::ok(id, to_wire(result))
+    }
+}
+
+/// A protocol value as JSON; the protocol's types have no shape JSON cannot hold.
+fn to_wire(value: impl Serialize) -> Value {
+    serde_json::to_value(value).expect("protocol types serialize")
 }
 
 #[derive(Debug, Deserialize)]
@@ -143,6 +165,9 @@ impl<'de> Deserialize<'de> for Message {
 
 #[cfg(test)]
 mod tests {
+    use gen_lsp_types::InitializedNotification;
+    use gen_lsp_types::InitializedParams;
+    use gen_lsp_types::ShutdownRequest;
     use serde_json::json;
 
     use super::*;
@@ -166,6 +191,18 @@ mod tests {
         for case in cases {
             assert_eq!(round_trip(&case), case);
         }
+    }
+
+    #[test]
+    fn a_typed_message_goes_out_under_its_types_method() {
+        let asked = Message::ask::<ShutdownRequest>(2, ());
+        let told = Message::tell::<InitializedNotification>(InitializedParams {});
+
+        let answered = Message::answer::<ShutdownRequest>(RequestId::Number(2), ());
+
+        assert_eq!(asked, Message::request(2, "shutdown", Value::Null));
+        assert_eq!(told, Message::notification("initialized", json!({})));
+        assert_eq!(answered, Message::ok(RequestId::Number(2), Value::Null));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Formatting a document with a server's own formatter.
 
+use gen_lsp_types::TextEdit;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginActionOutcome;
@@ -23,7 +24,6 @@ use crate::apply::ApplyEdits;
 use crate::apply::ApplyEditsArgs;
 use crate::apply::Origin;
 use crate::wire::capabilities::Feature;
-use crate::wire::position::TextEdit;
 use crate::wire::workspace::Unusable;
 use crate::wire::workspace::text_edits;
 
@@ -161,18 +161,19 @@ mod tests {
     use std::sync::Arc;
     use std::sync::Mutex;
 
+    use gen_lsp_types::Position;
+    use gen_lsp_types::Range;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
     use serde_json::json;
 
     use super::*;
-    use crate::wire::position;
 
-    fn edit(line: usize, from: usize, to: usize, text: &str) -> TextEdit {
+    fn edit(line: u32, from: u32, to: u32, text: &str) -> TextEdit {
         TextEdit {
-            range: position::Range {
-                start: position::Position { line, character: from },
-                end: position::Position { line, character: to },
+            range: Range {
+                start: Position { line, character: from },
+                end: Position { line, character: to },
             },
             new_text: text.to_string(),
         }

@@ -10,13 +10,29 @@ use std::process::Stdio;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 
+use gen_lsp_types::ApplyWorkspaceEditRequest;
+use gen_lsp_types::ApplyWorkspaceEditResult;
+use gen_lsp_types::DidChangeTextDocumentNotification;
+use gen_lsp_types::DidChangeTextDocumentParams;
+use gen_lsp_types::DidCloseTextDocumentNotification;
+use gen_lsp_types::DidCloseTextDocumentParams;
+use gen_lsp_types::DidOpenTextDocumentNotification;
+use gen_lsp_types::DidOpenTextDocumentParams;
+use gen_lsp_types::DidSaveTextDocumentNotification;
+use gen_lsp_types::DidSaveTextDocumentParams;
+use gen_lsp_types::LanguageKind;
+use gen_lsp_types::TextDocumentContentChangePartial;
+use gen_lsp_types::TextDocumentContentChangeWholeDocument;
+use gen_lsp_types::TextDocumentIdentifier;
+use gen_lsp_types::TextDocumentItem;
+use gen_lsp_types::Uri;
+use gen_lsp_types::VersionedTextDocumentIdentifier;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
 use keydo_core::notification::UserNotification;
 use keydo_core::watch::FileWatcher;
 use ropey::Rope;
 use serde_json::Value;
-use serde_json::json;
 use snafu::Snafu;
 use tokio::process::Command;
 use tokio::sync::mpsc;
@@ -59,16 +75,16 @@ pub enum Notice {
     DidOpen {
         uri: String,
         language_id: String,
-        version: i64,
+        version: i32,
         text: Rope,
     },
     /// What a document now holds, and — when the server asked to be told in edits rather than
     /// in full — the edits that got it there.
     DidChange {
         uri: String,
-        version: i64,
+        version: i32,
         text: Rope,
-        changes: Option<Vec<Value>>,
+        changes: Option<Vec<TextDocumentContentChangePartial>>,
     },
     DidSave {
         uri: String,
@@ -81,35 +97,44 @@ pub enum Notice {
 impl Notice {
     pub(crate) fn into_message(self) -> Message {
         match self {
-            Self::DidOpen { uri, language_id, version, text } => Message::notification(
-                "textDocument/didOpen",
-                json!({
-                    "textDocument": {
-                        "uri": uri,
-                        "languageId": language_id,
-                        "version": version,
-                        "text": text.to_string(),
-                    }
-                }),
-            ),
+            Self::DidOpen { uri, language_id, version, text } => {
+                Message::tell::<DidOpenTextDocumentNotification>(DidOpenTextDocumentParams {
+                    text_document: TextDocumentItem {
+                        uri: Uri(uri),
+                        language_id: LanguageKind::from(language_id),
+                        version,
+                        text: text.to_string(),
+                    },
+                })
+            }
             // The whole document only when there are no edits to send in its place, which is
             // the one place the text becomes a string at all.
-            Self::DidChange { uri, version, text, changes } => Message::notification(
-                "textDocument/didChange",
-                json!({
-                    "textDocument": { "uri": uri, "version": version },
-                    "contentChanges": changes
-                        .unwrap_or_else(|| vec![json!({ "text": text.to_string() })]),
-                }),
-            ),
-            Self::DidSave { uri } => Message::notification(
-                "textDocument/didSave",
-                json!({ "textDocument": { "uri": uri } }),
-            ),
-            Self::DidClose { uri } => Message::notification(
-                "textDocument/didClose",
-                json!({ "textDocument": { "uri": uri } }),
-            ),
+            Self::DidChange { uri, version, text, changes } => {
+                let content_changes = match changes {
+                    Some(changes) => changes.into_iter().map(Into::into).collect(),
+                    None => vec![
+                        TextDocumentContentChangeWholeDocument { text: text.to_string() }.into(),
+                    ],
+                };
+                Message::tell::<DidChangeTextDocumentNotification>(DidChangeTextDocumentParams {
+                    text_document: VersionedTextDocumentIdentifier {
+                        version,
+                        text_document_identifier: TextDocumentIdentifier { uri: Uri(uri) },
+                    },
+                    content_changes,
+                })
+            }
+            Self::DidSave { uri } => {
+                Message::tell::<DidSaveTextDocumentNotification>(DidSaveTextDocumentParams {
+                    text_document: TextDocumentIdentifier { uri: Uri(uri) },
+                    text: None,
+                })
+            }
+            Self::DidClose { uri } => {
+                Message::tell::<DidCloseTextDocumentNotification>(DidCloseTextDocumentParams {
+                    text_document: TextDocumentIdentifier { uri: Uri(uri) },
+                })
+            }
         }
     }
 }
@@ -191,12 +216,13 @@ impl EditReply {
     pub(crate) fn answer(&self, outcome: Result<(), String>) {
         let taken = self.unanswered.lock().unwrap_or_else(PoisonError::into_inner).take();
         let Some((id, outgoing)) = taken else { return };
-        let result = match outcome {
-            Ok(()) => json!({ "applied": true }),
-            Err(reason) => json!({ "applied": false, "failureReason": reason }),
+        let result = ApplyWorkspaceEditResult {
+            applied: outcome.is_ok(),
+            failure_reason: outcome.err(),
+            failed_change: None,
         };
         // A server that has gone away is owed nothing.
-        let _ = outgoing.send(Message::ok(id, result));
+        let _ = outgoing.send(Message::answer::<ApplyWorkspaceEditRequest>(id, result));
     }
 }
 
@@ -425,9 +451,12 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
+    use gen_lsp_types::Position;
+    use gen_lsp_types::Range;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
     use keydo_core::notification::Notification;
+    use serde_json::json;
 
     use super::*;
 
@@ -613,13 +642,11 @@ mod tests {
             uri: "file:///a.rs".into(),
             version: 7,
             text: whole.as_str().into(),
-            changes: Some(vec![json!({
-                "range": {
-                    "start": { "line": 0, "character": 3 },
-                    "end": { "line": 0, "character": 3 },
-                },
-                "text": "x",
-            })]),
+            changes: Some(vec![TextDocumentContentChangePartial {
+                range: Range { start: Position::new(0, 3), end: Position::new(0, 3) },
+                text: "x".to_string(),
+                ..Default::default()
+            }]),
         };
 
         let Message::Notification { method, params } = notice.into_message() else {

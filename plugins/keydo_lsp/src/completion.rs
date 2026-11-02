@@ -13,6 +13,9 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use gen_lsp_types::Position;
+use gen_lsp_types::Range;
+use gen_lsp_types::TextEdit;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginActionOutcome;
@@ -56,9 +59,6 @@ use crate::ui::panel::COMPLETION_Z;
 use crate::wire::capabilities::Capabilities;
 use crate::wire::capabilities::Feature;
 use crate::wire::markup::markup_text;
-use crate::wire::position::Position;
-use crate::wire::position::Range;
-use crate::wire::position::TextEdit;
 use crate::wire::position::char_to_position;
 use crate::wire::workspace::text_edits;
 
@@ -1113,7 +1113,7 @@ mod tests {
         );
     }
 
-    fn at(line: usize, character: usize) -> Position {
+    fn at(line: u32, character: u32) -> Position {
         Position { line, character }
     }
 

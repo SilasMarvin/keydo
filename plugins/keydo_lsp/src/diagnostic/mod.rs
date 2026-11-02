@@ -8,6 +8,8 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 
+use gen_lsp_types::Position;
+use gen_lsp_types::Range;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::context::ExecutionContext;
@@ -27,9 +29,9 @@ use serde_json::Value;
 use crate::LspPlugin;
 use crate::servers::RequestFailed;
 use crate::servers::status::ServerKey;
+use crate::wire::decode;
 use crate::wire::document_version;
 use crate::wire::position;
-use crate::wire::position::Range;
 
 /// LSP `DiagnosticSeverity`. Ordered worst-first, so `min` picks how a line is reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -133,7 +135,7 @@ pub struct PublishDiagnosticsParams {
     pub diagnostics: Vec<WireDiagnostic>,
     /// The version these were computed against, when the server echoes it.
     #[serde(default)]
-    pub version: Option<i64>,
+    pub version: Option<i32>,
 }
 
 /// Which stream a set of diagnostics arrived on: a server, and the channel it used.
@@ -231,7 +233,7 @@ pub struct PublishedDiagnostics {
     pub path: PathBuf,
     pub diagnostics: Vec<WireDiagnostic>,
     /// What the server had when it computed these, if it said.
-    pub version: Option<i64>,
+    pub version: Option<i32>,
 }
 
 impl KeydoEvent for DiagnosticsPublished {
@@ -244,21 +246,7 @@ where
     D: serde::Deserializer<'de>,
 {
     let items = Vec::<Value>::deserialize(deserializer)?;
-    Ok(readable(items))
-}
-
-/// The diagnostics in `items` this client understands.
-pub fn readable(items: Vec<Value>) -> Vec<WireDiagnostic> {
-    items
-        .into_iter()
-        .filter_map(|item| match serde_json::from_value::<WireDiagnostic>(item) {
-            Ok(diagnostic) => Some(diagnostic),
-            Err(source) => {
-                tracing::debug!("skipping an unreadable diagnostic: {source}");
-                None
-            }
-        })
-        .collect()
+    Ok(decode::items(Value::Array(items)))
 }
 
 /// A server said what it knows may have gone out of date, so it should be asked again.
@@ -286,7 +274,7 @@ pub struct ReportedDiagnostics {
     /// The request this answers; only the latest pull per server and buffer is folded.
     pub id: i64,
     /// The buffer's mutation epoch when the request went out.
-    pub asked_at_epoch: i64,
+    pub asked_at_epoch: i32,
     pub report: Report,
 }
 
@@ -304,10 +292,10 @@ impl Report {
             Some("unchanged") => Some(Self::Unchanged { result_id: result_id? }),
             // `full` is the default when a server omits the kind.
             _ => {
-                let Some(Value::Array(items)) = result.get("items") else {
+                let items @ Value::Array(_) = result.get("items")? else {
                     return None;
                 };
-                Some(Self::Full { result_id, diagnostics: readable(items.clone()) })
+                Some(Self::Full { result_id, diagnostics: decode::items(items.clone()) })
             }
         }
     }
@@ -343,11 +331,11 @@ impl Tracker {
     }
 
     /// The diagnostics held for `path` that touch `range`, in the shape the server sent them.
-    pub fn over(&self, path: &Path, range: position::Range) -> Vec<WireDiagnostic> {
+    pub fn over(&self, path: &Path, range: Range) -> Vec<WireDiagnostic> {
         let Some(streams) = self.published.get(path) else {
             return Vec::new();
         };
-        let at = |position: position::Position| (position.line, position.character);
+        let at = |position: Position| (position.line, position.character);
         streams
             .values()
             .flatten()
@@ -630,7 +618,7 @@ impl LspPlugin {
 }
 
 /// Whether a publish describes text the buffer no longer has; one with no version is believed.
-pub fn is_stale(buffer: &Buffer, published: Option<i64>) -> bool {
+pub fn is_stale(buffer: &Buffer, published: Option<i32>) -> bool {
     let Some(published) = published else {
         return false;
     };
@@ -826,11 +814,11 @@ mod tests {
 
 #[cfg(test)]
 mod apply_tests {
+    use gen_lsp_types::Position;
     use keydo_core::buffer::core::Buffer;
     use ropey::Rope;
 
     use super::*;
-    use crate::wire::position::Position;
 
     fn named(name: &str) -> ServerKey {
         ServerKey { name: name.into(), root: PathBuf::from("/w") }
@@ -840,7 +828,7 @@ mod apply_tests {
         Buffer::builder().from_rope("test", Rope::from_str(text)).build().expect("buffer")
     }
 
-    fn wire(line: usize, message: &str) -> WireDiagnostic {
+    fn wire(line: u32, message: &str) -> WireDiagnostic {
         WireDiagnostic {
             range: Range {
                 start: Position { line, character: 0 },
@@ -990,7 +978,7 @@ mod readable_tests {
         // Severity 0 is not a severity; 1 and 2 are error and warning.
         let items = vec![item("first", 1), item("nonsense", 0), item("third", 2)];
 
-        let kept = readable(items);
+        let kept: Vec<WireDiagnostic> = decode::items(Value::Array(items));
 
         let messages: Vec<&str> = kept.iter().map(|d| d.message.as_str()).collect();
         assert_eq!(messages, ["first", "third"]);
@@ -1074,13 +1062,13 @@ mod report_tests {
 
 #[cfg(test)]
 mod report_folding_tests {
+    use gen_lsp_types::Position;
     use keydo_core::buffer::core::Buffer;
     use ropey::Rope;
 
     use super::*;
     use crate::tests::key;
     use crate::tests::track;
-    use crate::wire::position::Position;
 
     const PATH: &str = "/work/a.rs";
     const BUFFER: BufferId = 1;
@@ -1120,7 +1108,7 @@ mod report_folding_tests {
         plugin
     }
 
-    fn reported(asked_at: i64, report: Report) -> ReportedDiagnostics {
+    fn reported(asked_at: i32, report: Report) -> ReportedDiagnostics {
         ReportedDiagnostics {
             reporter: Reporter::pulled_from(key("rust-analyzer"), None),
             path: PathBuf::from(PATH),
@@ -1284,14 +1272,15 @@ mod report_folding_tests {
 
 #[cfg(test)]
 mod tracker_tests {
+    use gen_lsp_types::Position;
+
     use super::*;
-    use crate::wire::position::Position;
 
     fn named(name: &str) -> ServerKey {
         ServerKey { name: name.into(), root: PathBuf::from("/w") }
     }
 
-    fn at(line: usize, from: usize, to: usize) -> Range {
+    fn at(line: u32, from: u32, to: u32) -> Range {
         Range { start: Position { line, character: from }, end: Position { line, character: to } }
     }
 
@@ -1328,7 +1317,7 @@ mod tracker_tests {
     }
 
     /// A range that runs from one line to another.
-    fn span(from: (usize, usize), to: (usize, usize)) -> Range {
+    fn span(from: (u32, u32), to: (u32, u32)) -> Range {
         Range {
             start: Position { line: from.0, character: from.1 },
             end: Position { line: to.0, character: to.1 },

@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 
+use gen_lsp_types::Position;
+use gen_lsp_types::TextEdit;
 use keydo_core::Tendril;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
@@ -45,7 +47,6 @@ use crate::servers::EditReply;
 use crate::servers::Notice;
 use crate::wire::document_version;
 use crate::wire::position;
-use crate::wire::position::TextEdit;
 use crate::wire::uri;
 use crate::wire::workspace::Change;
 use crate::wire::workspace::WorkspaceEdit;
@@ -110,7 +111,7 @@ pub(crate) fn write_edited(path: &Path, text: &str) -> anyhow::Result<()> {
 
 /// One change list with each file's edits gathered into a single set.
 pub(crate) fn merged(changes: &[Change]) -> Vec<Change> {
-    let flush = |gathered: &mut Vec<(PathBuf, Option<i64>, Vec<TextEdit>)>,
+    let flush = |gathered: &mut Vec<(PathBuf, Option<i32>, Vec<TextEdit>)>,
                  out: &mut Vec<Change>| {
         out.extend(gathered.drain(..).map(|(path, version, edits)| Change::Edits {
             path,
@@ -121,7 +122,7 @@ pub(crate) fn merged(changes: &[Change]) -> Vec<Change> {
 
     let mut out: Vec<Change> = Vec::with_capacity(changes.len());
     // Each file's edits so far, in the order the files were first named.
-    let mut gathered: Vec<(PathBuf, Option<i64>, Vec<TextEdit>)> = Vec::new();
+    let mut gathered: Vec<(PathBuf, Option<i32>, Vec<TextEdit>)> = Vec::new();
     for change in changes {
         match change {
             Change::Edits { path, version, edits } => {
@@ -308,8 +309,9 @@ fn whole_document_cursor(
     }
     let was = position::char_to_position(rope.slice(..), cursor);
     let replaced = Rope::from_str(replacement.as_deref().unwrap_or(""));
-    let line = was.line.min(replaced.len_lines().saturating_sub(1));
-    position::position_to_char(replaced.slice(..), position::Position { line, ..was })
+    let last = u32::try_from(replaced.len_lines().saturating_sub(1)).unwrap_or(u32::MAX);
+    let line = was.line.min(last);
+    position::position_to_char(replaced.slice(..), Position { line, ..was })
 }
 
 fn apply_edits(
@@ -678,6 +680,8 @@ impl LspPlugin {
 
 #[cfg(test)]
 mod tests {
+    use gen_lsp_types::Position;
+    use gen_lsp_types::Range;
     use keydo_core::config::EditorConfig;
     use keydo_core::snippet::session::SnippetSession;
     use keydo_core::test::runtime;
@@ -685,10 +689,8 @@ mod tests {
     use keydo_core::test::runtime::Stage;
 
     use super::*;
-    use crate::wire::position::Position;
-    use crate::wire::position::Range;
 
-    fn edit(line: usize, from: usize, to: usize, text: &str) -> TextEdit {
+    fn edit(line: u32, from: u32, to: u32, text: &str) -> TextEdit {
         TextEdit {
             range: Range {
                 start: Position { line, character: from },

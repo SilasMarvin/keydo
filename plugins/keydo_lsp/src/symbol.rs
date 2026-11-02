@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
 
+use gen_lsp_types::Range;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
@@ -47,7 +48,6 @@ use crate::ui::picker;
 use crate::ui::picker::Located;
 use crate::wire::capabilities::Feature;
 use crate::wire::position::Location;
-use crate::wire::position::Range;
 use crate::wire::position::approximate_column;
 use crate::wire::position::column_in;
 use crate::wire::uri;
@@ -260,9 +260,9 @@ fn flatten(node: &WireDocumentSymbol, path: &Path, text: RopeSlice, into: &mut V
         name: node.name.clone(),
         kind: Kind(node.kind),
         path: path.to_path_buf(),
-        line: start.line + 1,
+        line: start.line as usize + 1,
         column: column_in(text, start),
-        spans: whole.start.line + 1..=whole.end.line + 1,
+        spans: whole.start.line as usize + 1..=whole.end.line as usize + 1,
         // Same file for every row.
         shown: String::new(),
     });
@@ -288,9 +288,9 @@ pub(crate) fn in_workspace(result: &Value) -> Vec<Symbol> {
                 name: wire.name,
                 kind: Kind(wire.kind),
                 path,
-                line: start.line + 1,
+                line: start.line as usize + 1,
                 column: approximate_column(start),
-                spans: start.line + 1..=whole.end.line + 1,
+                spans: start.line as usize + 1..=whole.end.line as usize + 1,
                 shown: String::new(),
             })
         })

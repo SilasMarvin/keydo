@@ -27,6 +27,9 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 
+use gen_lsp_types::Position;
+use gen_lsp_types::Range;
+use gen_lsp_types::TextDocumentContentChangePartial;
 use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::buffer::BufferId;
@@ -123,16 +126,16 @@ struct Selected {
     /// The cursor as a char offset.
     offset: usize,
     /// The cursor in LSP coordinates: 0-based line, column in UTF-16 code units.
-    position: position::Position,
+    position: Position,
     /// The whole selection.
-    range: position::Range,
+    range: Range,
 }
 
 /// A document as the servers were last told it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Held {
     text: Rope,
-    version: i64,
+    version: i32,
 }
 
 /// What one feature does with one server's answer.
@@ -545,7 +548,7 @@ impl LspPlugin {
         // Built once and only if somebody wants it: two servers on one buffer that both take
         // edits should not convert the same changeset twice, and one that takes the whole
         // document should not pay for a conversion nobody sends.
-        let mut edits: Option<Option<Vec<Value>>> = None;
+        let mut edits: Option<Option<Vec<TextDocumentContentChangePartial>>> = None;
         for attached in servers {
             let changes = match self.sync_kind(&attached) {
                 // Told nothing, because it asked for nothing.
@@ -830,7 +833,7 @@ impl LspPlugin {
         Some(Selected {
             offset,
             position: position::char_to_position(text, offset),
-            range: position::Range {
+            range: Range {
                 start: position::char_to_position(text, primary.from()),
                 end: position::char_to_position(text, primary.to()),
             },
@@ -1071,6 +1074,7 @@ impl Plugin for LspPlugin {
 
 #[cfg(test)]
 mod tests {
+    use gen_lsp_types::TextEdit;
     use keydo_core::buffer::core::Buffer;
     use keydo_core::buffer::core::FileLoad;
     use keydo_core::dispatch::DispatchMessage;
@@ -1084,7 +1088,6 @@ mod tests {
     use super::*;
     use crate::apply::ResolvedEdit;
     use crate::servers::Outbound;
-    use crate::wire::position::TextEdit;
     use crate::wire::workspace::Change;
     use crate::wire::workspace::WorkspaceEdit;
 
@@ -1187,22 +1190,15 @@ mod tests {
     }
 
     /// Applies incremental `contentChanges` to a server's copy of a document.
-    pub(super) fn replay(server: &mut Rope, changes: &[Value]) {
+    pub(super) fn replay(server: &mut Rope, changes: &[TextDocumentContentChangePartial]) {
         for change in changes {
-            let at = |field: &str| {
-                let position = &change["range"][field];
-                position::position_to_char(
-                    server.slice(..),
-                    position::Position {
-                        line: position["line"].as_u64().expect("a line") as usize,
-                        character: position["character"].as_u64().expect("a column") as usize,
-                    },
-                )
-                .expect("a position the server can find")
+            let at = |position: Position| {
+                position::position_to_char(server.slice(..), position)
+                    .expect("a position the server can find")
             };
-            let (from, to) = (at("start"), at("end"));
+            let (from, to) = (at(change.range.start), at(change.range.end));
             server.remove(from..to);
-            server.insert(from, change["text"].as_str().expect("text"));
+            server.insert(from, &change.text);
         }
     }
 
@@ -1350,9 +1346,8 @@ mod tests {
         track(&mut plugin, buffer_id, from.to_str().expect("utf-8"), vec![key("rust-analyzer")]);
         plugin.sent.insert(from.clone(), Held { text: start.clone(), version: 0 });
 
-        let at = position::Position { line: 0, character: 4 };
-        let insert =
-            TextEdit { range: position::Range { start: at, end: at }, new_text: "mut ".into() };
+        let at = Position { line: 0, character: 4 };
+        let insert = TextEdit { range: Range { start: at, end: at }, new_text: "mut ".into() };
         let resolved = ResolvedEdit {
             edit: WorkspaceEdit {
                 changes: vec![
@@ -2335,7 +2330,7 @@ mod ask_tests {
             asked: Asked { buffer_id: 1, epoch: 0 },
             cursor: 0,
         };
-        let position = position::Position { line: 0, character: 0 };
+        let position = Position { line: 0, character: 0 };
         plugin.ask_completion_at(dispatch, 1, position, trigger_of(text), question);
     }
 

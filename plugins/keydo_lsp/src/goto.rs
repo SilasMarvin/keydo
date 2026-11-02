@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use gen_lsp_types::Range;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginActionOutcome;
@@ -27,7 +28,6 @@ use crate::LspPlugin;
 use crate::servers::status::ServerKey;
 use crate::wire::capabilities::Feature;
 use crate::wire::position::Location;
-use crate::wire::position::Range;
 use crate::wire::position::approximate_column;
 use crate::wire::uri;
 
@@ -78,7 +78,7 @@ fn one_of(item: &Value) -> Option<Target> {
     let link = LocationLink::deserialize(item).ok()?;
     Some(Target {
         path: uri::to_path(&link.target_uri)?,
-        line: link.target_selection_range.start.line + 1,
+        line: link.target_selection_range.start.line as usize + 1,
         column: approximate_column(link.target_selection_range.start),
     })
 }
@@ -101,7 +101,7 @@ fn target_of(location: &Location) -> Option<Target> {
     let start = location.range?.start;
     Some(Target {
         path: uri::to_path(&location.uri)?,
-        line: start.line + 1,
+        line: start.line as usize + 1,
         column: approximate_column(start),
     })
 }

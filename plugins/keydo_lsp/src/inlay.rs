@@ -3,6 +3,7 @@
 //! A hint is inline text, so it is a layout that every movement measures, and it is held in a
 //! mark so it moves with the text until the next answer replaces it.
 
+use gen_lsp_types::Position;
 use keydo_core::Tendril;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::store::BufferStore;
@@ -24,7 +25,6 @@ use crate::LspPlugin;
 use crate::servers::status::ServerKey;
 use crate::wire::capabilities::Feature;
 use crate::wire::position;
-use crate::wire::position::Position;
 
 /// A server said the hints it gave may be out of date, as after an edit to another file.
 pub struct HintsStale;
@@ -378,7 +378,7 @@ mod tests {
                 columns
                     .iter()
                     .map(|column| Hint {
-                        position: Position { line: 0, character: *column as usize },
+                        position: Position { line: 0, character: *column },
                         text: server.name.clone(),
                         stays_with: Assoc::After,
                     })
