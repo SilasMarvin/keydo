@@ -18,6 +18,7 @@ use keydo_picker::PickerConfig;
 use keydo_picker::PickerRefresh;
 use keydo_picker::PickerWidget;
 use keydo_picker::preview::buffer::BufferPreviewWidget;
+use keydo_picker::preview::buffer::BufferTarget;
 
 use crate::actions::BufferListMode;
 use crate::actions::CancelBufferList;
@@ -54,7 +55,9 @@ impl BufferListPlugin {
     }
 
     pub fn show(&mut self, _payload: &(), ctx: &mut dyn ExecutionContext) -> PluginActionResult {
-        let preview = BufferPreviewWidget::new(Box::new(|item: &BufferListItem| item.buffer_id));
+        let preview = BufferPreviewWidget::new(Box::new(|item: &BufferListItem| {
+            BufferTarget::new(item.buffer_id, None)
+        }));
         let config = PickerConfig {
             title: "Buffers".into(),
             placeholder: "Filter buffers…".into(),
