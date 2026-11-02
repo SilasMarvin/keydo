@@ -32,6 +32,7 @@ pub mod test;
 pub mod theme;
 pub mod transaction;
 pub mod tui;
+pub mod watch;
 pub mod whitespace;
 pub mod window;
 pub mod workspace;

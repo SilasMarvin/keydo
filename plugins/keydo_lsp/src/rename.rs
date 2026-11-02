@@ -371,6 +371,7 @@ mod tests {
     use keydo_core::runtime::GlobalRuntime;
     use keydo_core::server::ServerSnapshot;
     use keydo_core::tui::widget::document::layout::GlobalLayoutRegistry;
+    use keydo_core::watch::FileWatcher;
     use keydo_core::window::WindowContext;
     use keydo_core::window::WindowId;
     use keydo_core::workspace::WorkspaceSnapshot;
@@ -457,6 +458,10 @@ mod tests {
 
         fn layouts(&self) -> &Arc<GlobalLayoutRegistry> {
             unimplemented!("the prompt reads no layouts")
+        }
+
+        fn watcher(&self) -> &FileWatcher {
+            unimplemented!("the prompt watches no files")
         }
 
         fn current_window_id(&self) -> Option<WindowId> {

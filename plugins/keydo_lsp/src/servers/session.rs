@@ -7,6 +7,7 @@ use std::time::Duration;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
+use keydo_core::watch::FileWatcher;
 use ropey::Rope;
 use serde::Deserialize;
 use serde_json::Value;
@@ -35,6 +36,9 @@ use crate::servers::status::ServerStatusChanged;
 use crate::servers::status::SessionId;
 use crate::servers::status::State;
 use crate::servers::status::server_states;
+use crate::servers::watched;
+use crate::servers::watched::Rescans;
+use crate::servers::watched::Watched;
 use crate::wire::capabilities;
 use crate::wire::capabilities::Capabilities;
 use crate::wire::capabilities::Sync;
@@ -44,6 +48,8 @@ use crate::wire::jsonrpc::ResponseError;
 use crate::wire::progress::ProgressParams;
 use crate::wire::progress::ProgressToken;
 use crate::wire::progress::WorkDone;
+use crate::wire::registration::RegistrationParams;
+use crate::wire::registration::UnregistrationParams;
 use crate::wire::transport;
 use crate::wire::uri;
 use crate::wire::workspace::WorkspaceEdit;
@@ -91,6 +97,11 @@ pub(crate) struct Session {
     documents: HashMap<String, OpenDocument>,
     /// The server's own settings, sent once with the handshake.
     initialization_options: Option<Value>,
+    watcher: FileWatcher,
+    /// Looks at watched files again; started with the first watch.
+    rescans: Option<Rescans>,
+    /// The files watched for the server, by the id it registered them under.
+    watched: HashMap<String, Vec<Watched>>,
 }
 
 /// One document the server has been told about.
@@ -157,6 +168,7 @@ impl Session {
         connection: transport::Transport,
         outgoing_queue: mpsc::UnboundedReceiver<Outbound>,
         dispatch: DispatchBus,
+        watcher: FileWatcher,
         initialization_options: Option<Value>,
     ) -> Self {
         Self {
@@ -179,6 +191,9 @@ impl Session {
             quiescent: false,
             progress: Vec::new(),
             documents: HashMap::new(),
+            watcher,
+            rescans: None,
+            watched: HashMap::new(),
         }
     }
 
@@ -439,6 +454,20 @@ impl Session {
                     }
                 }
             }
+            Message::Request { id, method, params } if method == "client/registerCapability" => {
+                let answer = match self.register(params) {
+                    Ok(()) => Message::ok(id, Value::Null),
+                    Err(message) => {
+                        tracing::warn!(server = %self.key.name, "registration refused: {message}");
+                        Message::err(id, ResponseError { code: -32602, message, data: None })
+                    }
+                };
+                let _ = self.outgoing.send(answer);
+            }
+            Message::Request { id, method, params } if method == "client/unregisterCapability" => {
+                self.unregister(params);
+                let _ = self.outgoing.send(Message::ok(id, Value::Null));
+            }
             Message::Request { id, method, .. } if method == "window/workDoneProgress/create" => {
                 // Consent to the server opening a progress stream.
                 let _ = self.outgoing.send(Message::ok(id, Value::Null));
@@ -488,6 +517,45 @@ impl Session {
             }
         }
         ControlFlow::Continue(())
+    }
+
+    /// Starts what a server registered that this client acts on: watching files for it.
+    fn register(&mut self, params: Value) -> Result<(), String> {
+        let params: RegistrationParams =
+            serde_json::from_value(params).map_err(|err| err.to_string())?;
+        // Every registration is watched before any is kept, so a refused request keeps none.
+        let mut registered = Vec::new();
+        for registration in params.registrations {
+            if registration.method != watched::METHOD {
+                tracing::debug!(server = %self.key.name, "not registered: {}", registration.method);
+                continue;
+            }
+            let rescans = self.rescans.get_or_insert_with(Rescans::start);
+            let options = registration.register_options;
+            let watches =
+                watched::watch(&self.watcher, rescans, &self.key.root, options, &self.outgoing)?;
+            registered.push((registration.id, watches));
+        }
+        for (id, watches) in registered {
+            // Released, not stopped, so changes heard before the new watches are in place are told.
+            for replaced in self.watched.insert(id, watches).into_iter().flatten() {
+                replaced.release();
+            }
+        }
+        Ok(())
+    }
+
+    fn unregister(&mut self, params: Value) {
+        match serde_json::from_value::<UnregistrationParams>(params) {
+            Ok(params) => {
+                for unregistration in params.unregisterations {
+                    self.watched.remove(&unregistration.id);
+                }
+            }
+            Err(err) => {
+                tracing::warn!(server = %self.key.name, "unreadable unregisterCapability: {err}");
+            }
+        }
     }
 
     /// Hands one publish over to the main loop. Positions stay in LSP coordinates.
@@ -618,6 +686,8 @@ fn did_open(uri: &str, document: &OpenDocument) -> Message {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::Path;
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::Mutex;
@@ -626,6 +696,8 @@ mod tests {
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
     use keydo_core::event::Event;
+    use keydo_core::watch::WatchEvent;
+    use keydo_core::watch::WatchSpec;
 
     use super::*;
     use crate::servers::Answer;
@@ -662,6 +734,7 @@ mod tests {
         from_session: mpsc::UnboundedReceiver<Message>,
         events: Arc<Collector>,
         key: ServerKey,
+        watcher: FileWatcher,
     }
 
     /// A harness whose session has completed the handshake, so requests go straight out.
@@ -700,9 +773,19 @@ mod tests {
 
         let key = ServerKey { name: name.to_string(), root: PathBuf::from(root) };
         let connection = transport::Transport { outgoing, incoming };
-        let session =
-            Session::new(key.clone(), SessionId(1), connection, notices, dispatch, options);
-        (session, Harness { outbound: notices_tx, to_session, from_session, events, key })
+        let watcher = FileWatcher::new().expect("file watcher");
+        let session = Session::new(
+            key.clone(),
+            SessionId(1),
+            connection,
+            notices,
+            dispatch,
+            watcher.clone(),
+            options,
+        );
+        let harness =
+            Harness { outbound: notices_tx, to_session, from_session, events, key, watcher };
+        (session, harness)
     }
 
     /// Waits for the session to reach `predicate`, so a test never races the task.
@@ -1864,5 +1947,140 @@ mod tests {
             .expect("session alive");
         assert!(told(&harness.events, &harness.key.name, running).await.is_empty());
         assert!(matches!(settled(&landed).await, Err(RequestFailed::Cancelled)));
+    }
+
+    /// The answer to request `id`, past any notification sent before it.
+    async fn answer_to(harness: &mut Harness, id: i64) -> Message {
+        loop {
+            let message = next(harness).await;
+            if let Message::Response { id: answered, .. } = &message
+                && *answered == RequestId::Number(id)
+            {
+                return message;
+            }
+        }
+    }
+
+    /// Registers watching `pattern` under `base` as `registration`, once it is in place.
+    async fn register_watching(harness: &mut Harness, id: i64, registration: &str, base: &Path) {
+        let params = json!({ "registrations": [{
+            "id": registration,
+            "method": "workspace/didChangeWatchedFiles",
+            "registerOptions": { "watchers": [
+                { "globPattern": { "baseUri": uri::from_path(base), "pattern": "**/*.rs" } },
+            ] },
+        }] });
+        let request = Message::request(id, "client/registerCapability", params);
+        harness.to_session.send(request).expect("session alive");
+        assert_eq!(answer_to(harness, id).await, Message::ok(RequestId::Number(id), Value::Null));
+        // In place once a later watch is: the watcher takes what it is asked in order.
+        let (ready, in_place) = std::sync::mpsc::channel();
+        let _later = harness.watcher.watch(WatchSpec::directory(base), move |event| {
+            if event == WatchEvent::Ready {
+                let _ = ready.send(());
+            }
+        });
+        in_place.recv_timeout(Duration::from_secs(10)).expect("the watch is in place");
+    }
+
+    /// The URIs in the next change notification the session sends.
+    async fn next_watched(harness: &mut Harness) -> Vec<String> {
+        loop {
+            if let Message::Notification { method, params } = next(harness).await
+                && method == watched::METHOD
+            {
+                let changes = params["changes"].as_array().expect("changes").clone();
+                return changes
+                    .iter()
+                    .map(|change| change["uri"].as_str().expect("a uri").to_string())
+                    .collect();
+            }
+        }
+    }
+
+    /// Every URI the session tells the server changed, until it tells it `uri` did.
+    async fn told_until(harness: &mut Harness, uri: &str) -> Vec<String> {
+        let mut told = Vec::new();
+        while !told.iter().any(|told| told == uri) {
+            told.extend(next_watched(harness).await);
+        }
+        told
+    }
+
+    #[tokio::test]
+    async fn files_a_server_registered_for_are_watched_for_it_until_it_unregisters() {
+        let mut harness = handshaken("watched-test", "/watched").await;
+        let (dropped, kept) =
+            (tempfile::tempdir().expect("tempdir"), tempfile::tempdir().expect("tempdir"));
+        register_watching(&mut harness, 40, "dropped", dropped.path()).await;
+
+        fs::create_dir(dropped.path().join("src")).expect("mkdir");
+        fs::write(dropped.path().join("src/a.rs"), "fn a() {}").expect("write");
+        fs::write(dropped.path().join("b.txt"), "b").expect("write");
+        let a = uri::from_path(&dropped.path().join("src/a.rs"));
+        let told = told_until(&mut harness, &a).await;
+        assert!(told.iter().all(|uri| *uri == a), "{told:?}");
+
+        let params =
+            json!({ "unregisterations": [{ "id": "dropped", "method": watched::METHOD }] });
+        let request = Message::request(41, "client/unregisterCapability", params);
+        harness.to_session.send(request).expect("session alive");
+        assert_eq!(
+            answer_to(&mut harness, 41).await,
+            Message::ok(RequestId::Number(41), Value::Null)
+        );
+        register_watching(&mut harness, 42, "kept", kept.path()).await;
+        fs::write(dropped.path().join("c.rs"), "fn c() {}").expect("write");
+        fs::write(kept.path().join("d.rs"), "fn d() {}").expect("write");
+
+        let told = told_until(&mut harness, &uri::from_path(&kept.path().join("d.rs"))).await;
+        assert!(!told.contains(&uri::from_path(&dropped.path().join("c.rs"))), "{told:?}");
+    }
+
+    #[tokio::test]
+    async fn a_request_with_a_registration_that_cannot_be_read_is_refused_whole() {
+        let mut harness = handshaken("unwatchable-test", "/unwatchable").await;
+        let (refused, kept) =
+            (tempfile::tempdir().expect("tempdir"), tempfile::tempdir().expect("tempdir"));
+        let params = json!({ "registrations": [
+            {
+                "id": "readable",
+                "method": "workspace/didChangeWatchedFiles",
+                "registerOptions": { "watchers": [{ "globPattern": {
+                    "baseUri": uri::from_path(refused.path()),
+                    "pattern": "*.rs",
+                } }] },
+            },
+            {
+                "id": "unreadable",
+                "method": "workspace/didChangeWatchedFiles",
+                "registerOptions": { "watchers": [{ "globPattern": "[" }] },
+            },
+        ] });
+        let request = Message::request(43, "client/registerCapability", params);
+        harness.to_session.send(request).expect("session alive");
+
+        let Message::Response { result, .. } = answer_to(&mut harness, 43).await else {
+            panic!("answered")
+        };
+        assert_eq!(result.map_err(|error| error.code), Err(-32602));
+        register_watching(&mut harness, 44, "kept", kept.path()).await;
+        fs::write(refused.path().join("a.rs"), "fn a() {}").expect("write");
+        fs::write(kept.path().join("b.rs"), "fn b() {}").expect("write");
+
+        let told = told_until(&mut harness, &uri::from_path(&kept.path().join("b.rs"))).await;
+        assert!(!told.contains(&uri::from_path(&refused.path().join("a.rs"))), "{told:?}");
+    }
+
+    #[tokio::test]
+    async fn the_server_is_told_files_can_be_watched_for_it() {
+        let mut harness = harness();
+        let Message::Request { params, .. } = next(&mut harness).await else {
+            panic!("initialize is a request");
+        };
+
+        let watched = &params["capabilities"]["workspace"]["didChangeWatchedFiles"];
+        assert_eq!(watched["dynamicRegistration"], true);
+        assert_eq!(watched["relativePatternSupport"], true);
     }
 }

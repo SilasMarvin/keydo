@@ -22,6 +22,7 @@ use crate::tui::widget::WidgetId;
 use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
 use crate::tui::widget::document::gutter::GlobalGutterRegistry;
 use crate::tui::widget::document::layout::GlobalLayoutRegistry;
+use crate::watch::FileWatcher;
 use crate::window::TakenWidget;
 use crate::window::Window;
 use crate::window::WindowContext;
@@ -45,6 +46,7 @@ pub trait ExecutionContext {
     fn workspace(&self) -> &WorkspaceSnapshot<'_>;
     fn globals(&self) -> &GlobalExtensions;
     fn layouts(&self) -> &Arc<GlobalLayoutRegistry>;
+    fn watcher(&self) -> &FileWatcher;
 
     /// The window this handler ran for, or `None` when it ran for no one window.
     fn current_window_id(&self) -> Option<WindowId>;
@@ -77,6 +79,7 @@ pub struct RuntimeEnv {
     pub layouts: Arc<GlobalLayoutRegistry>,
     pub globals: GlobalExtensions,
     pub server_snapshot: ServerSnapshot,
+    pub watcher: FileWatcher,
 }
 
 /// The concrete context the runtime constructs and hands to handlers.
@@ -234,6 +237,10 @@ impl ExecutionContext for ExecutionContextInner<'_> {
 
     fn layouts(&self) -> &Arc<GlobalLayoutRegistry> {
         &self.env.layouts
+    }
+
+    fn watcher(&self) -> &FileWatcher {
+        &self.env.watcher
     }
 
     fn dispatch(&self) -> &DispatchBus {

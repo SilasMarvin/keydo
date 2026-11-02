@@ -4,6 +4,7 @@ pub mod capabilities;
 pub mod jsonrpc;
 pub mod position;
 pub mod progress;
+pub mod registration;
 pub mod sync;
 pub mod transport;
 pub mod uri;

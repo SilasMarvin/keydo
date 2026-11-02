@@ -275,6 +275,10 @@ pub fn client(root: &std::path::Path, initialization_options: Option<Value>) -> 
                 "symbol": { "dynamicRegistration": false },
                 "applyEdit": true,
                 "executeCommand": { "dynamicRegistration": false },
+                "didChangeWatchedFiles": {
+                    "dynamicRegistration": true,
+                    "relativePatternSupport": true,
+                },
                 "workspaceEdit": {
                     "documentChanges": true,
                     "resourceOperations": ["create", "rename", "delete"],

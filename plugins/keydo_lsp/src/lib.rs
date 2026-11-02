@@ -367,7 +367,7 @@ impl LspPlugin {
         let mut started = Vec::new();
         for (name, server) in configured {
             let attached = ServerKey { name, root: server.root_for(&path, &editor_root) };
-            match self.servers.ensure_started(&attached, &server, ctx.dispatch()) {
+            match self.servers.ensure_started(&attached, &server, ctx.dispatch(), ctx.watcher()) {
                 Ok(true) => {
                     tracing::info!(
                         server = %attached.name,
