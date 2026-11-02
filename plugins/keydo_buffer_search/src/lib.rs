@@ -55,6 +55,7 @@ use keydo_core::tui::widget::input_line::InputLine;
 use keydo_core::window::FocusHandle;
 use keydo_helix_movement::EditorNormal;
 use keydo_helix_movement::EditorSelect;
+use keydo_jump_list::Location;
 
 mod engine;
 
@@ -264,6 +265,11 @@ impl SearchPrompt {
         _payload: &(),
         ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) -> WidgetActionResult<Self> {
+        if matches!(self.status, PromptStatus::Match { .. } | PromptStatus::Selections(_)) {
+            let origin =
+                Location { buffer: self.buffer_id, selection: self.origin_selection.clone() };
+            keydo_jump_list::push(ctx, origin);
+        }
         // Only navigation writes the search register; transforms don't.
         if let PromptMode::Search(direction) = self.mode {
             let pattern = self.input.text();
@@ -669,7 +675,51 @@ impl Plugin for BufferSearchPlugin {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use keydo_core::buffer::core::Buffer;
+    use keydo_core::buffer::core::BufferSource;
+    use keydo_core::config::EditorConfig;
+    use keydo_core::test::runtime;
+    use keydo_core::test::runtime::NoopDispatchSink;
+    use keydo_core::test::runtime::Stage;
+    use keydo_jump_list::list::JumpList;
+    use ropey::Rope;
+
     use super::*;
+
+    /// Searches "one two one" for `pattern` and presses Enter, returning how many jumps that made.
+    fn jumps_after_searching(pattern: &str) -> usize {
+        let buffer = Buffer::from_rope_with_source(
+            BufferSource::Memory { name: "searched".into() },
+            Rope::from_str("one two one\n"),
+            None,
+        );
+        let mut stage =
+            Stage::new(runtime::env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink));
+        stage.act(|editor: &mut Editor, _, ctx| {
+            open(editor, ctx, PromptMode::Search(Direction::Forward)).expect("the prompt opens")
+        });
+        stage.act(|prompt: &mut SearchPrompt, widget_id, ctx| {
+            prompt.input.set_text(pattern);
+            prompt.run(ctx);
+            prompt.commit(widget_id, &(), ctx).expect("the search commits")
+        });
+        let extensions = stage.window().read_extensions().expect("unlocked");
+        extensions.get::<JumpList>().map_or(0, JumpList::len)
+    }
+
+    #[test]
+    fn a_search_that_matches_records_a_jump() {
+        assert_eq!(jumps_after_searching("two"), 1);
+    }
+
+    #[test]
+    fn a_search_that_goes_nowhere_records_nothing() {
+        assert_eq!(jumps_after_searching(""), 0);
+        assert_eq!(jumps_after_searching("("), 0);
+        assert_eq!(jumps_after_searching("three"), 0);
+    }
 
     #[test]
     fn word_bounded_wraps_only_word_adjacent_ends() {

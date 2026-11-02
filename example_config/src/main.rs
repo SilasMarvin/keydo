@@ -38,6 +38,7 @@ use keydo_helix_movement::EditorInsert;
 use keydo_helix_movement::EditorNormal;
 use keydo_helix_movement::HelixMovementFactory;
 use keydo_helix_movement::HelixMovementPlugin;
+use keydo_jump_list::JumpListPlugin;
 use keydo_line_numbers::LineNumberConfig;
 use keydo_line_numbers::LineNumberPlugin;
 use keydo_line_numbers::RelativeConfig;
@@ -79,6 +80,7 @@ fn build_editor() -> Result<Keydo, Error> {
     builder.add_plugin(CoreActionsPlugin::new())?;
 
     builder.add_plugin(HelixMovementPlugin)?;
+    builder.add_plugin(JumpListPlugin)?;
 
     // Helix-style buffer search. Installs its own default layer binding `/`, `?`
     // (open the search prompt) and `n`/`N` (next/prev match; extend in select
