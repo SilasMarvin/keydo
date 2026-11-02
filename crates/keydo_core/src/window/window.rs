@@ -442,6 +442,7 @@ impl Window {
         }
     }
 
+    /// Hands `event` to this window's widgets; `Ok(true)` when one of them took it.
     pub fn dispatch_widget_event(
         &mut self,
         event: &Event,
@@ -449,12 +450,14 @@ impl Window {
         dispatch: &DispatchBus,
         workspace_snapshot: &WorkspaceSnapshot<'_>,
         lookup: &dyn WindowLookup,
-    ) -> (Result<(), WindowEventDispatchError>, Vec<(WindowId, WindowOp)>) {
+    ) -> (Result<bool, WindowEventDispatchError>, Vec<(WindowId, WindowOp)>) {
         let factory = ExecutionContextFactory::new(env, dispatch, lookup);
 
         let mut all_ops: Vec<(WindowId, WindowOp)> = Vec::new();
-        self.dispatch_input(event, &factory, workspace_snapshot, &mut all_ops);
-        let dispatched = self.dispatch_listeners(event, &factory, workspace_snapshot, &mut all_ops);
+        let took_input = self.dispatch_input(event, &factory, workspace_snapshot, &mut all_ops);
+        let dispatched = self
+            .dispatch_listeners(event, &factory, workspace_snapshot, &mut all_ops)
+            .map(|heard| took_input || heard);
 
         // Some of these are for other windows, and a failing listener's writes still stand.
         (dispatched, all_ops)
@@ -466,44 +469,50 @@ impl Window {
         factory: &ExecutionContextFactory<'_>,
         workspace: &WorkspaceSnapshot<'_>,
         all_ops: &mut Vec<(WindowId, WindowOp)>,
-    ) {
+    ) -> bool {
         if event.event_type != TypeId::of::<TerminalEvent>() {
-            return;
+            return false;
         }
         let Some(input_event) = event.payload.downcast_ref::<TerminalInputEvent>() else {
-            return;
+            return false;
         };
         debug_assert_eq!(input_event.window_id, self.id, "input routed to the wrong window");
         let term_event = &input_event.input;
-        let Some(input) = map_terminal_input(term_event) else { return };
-        let Some(target) = self.input_target(&input) else { return };
+        let Some(input) = map_terminal_input(term_event) else { return false };
+        let Some(target) = self.input_target(&input) else { return false };
 
         let dispatched =
             factory.with_focus_widget(self, target.widget_id(), workspace, |widget, ctx| {
                 widget.handle_input(&input, ctx);
             });
         match dispatched {
-            Some(((), ops)) => all_ops.extend(ops),
+            Some(((), ops)) => {
+                all_ops.extend(ops);
+                true
+            }
             // `input_target` only ever names a focusable widget, so a miss here
             // means the focus stack or a widget rect is stale.
-            None => tracing::error!(
-                widget_id = target.widget_id(),
-                "input target resolved to no focusable widget"
-            ),
+            None => {
+                tracing::error!(
+                    widget_id = target.widget_id(),
+                    "input target resolved to no focusable widget"
+                );
+                false
+            }
         }
     }
 
     /// Listener phase: run every listener registered for `event`'s type, pushing
-    /// the ops each queues onto `all_ops`.
+    /// the ops each queues onto `all_ops`. `Ok(true)` when any listener ran.
     fn dispatch_listeners(
         &mut self,
         event: &Event,
         factory: &ExecutionContextFactory<'_>,
         workspace: &WorkspaceSnapshot<'_>,
         all_ops: &mut Vec<(WindowId, WindowOp)>,
-    ) -> Result<(), WindowEventDispatchError> {
+    ) -> Result<bool, WindowEventDispatchError> {
         let Some(listeners) = self.listeners.remove(&event.event_type) else {
-            return Ok(());
+            return Ok(false);
         };
         let result = self.run_listeners(&listeners, event, factory, workspace, all_ops);
         self.listeners.insert(event.event_type, listeners);
@@ -517,7 +526,8 @@ impl Window {
         factory: &ExecutionContextFactory<'_>,
         workspace: &WorkspaceSnapshot<'_>,
         all_ops: &mut Vec<(WindowId, WindowOp)>,
-    ) -> Result<(), WindowEventDispatchError> {
+    ) -> Result<bool, WindowEventDispatchError> {
+        let mut heard = false;
         for (widget_id, _, listener) in listeners {
             let Some((outcome, ops)) =
                 factory.with_widget(self, *widget_id, workspace, |taken, ctx| {
@@ -533,10 +543,11 @@ impl Window {
             else {
                 continue;
             };
+            heard = true;
             all_ops.extend(ops);
             outcome.context(ListenerSnafu)?;
         }
-        Ok(())
+        Ok(heard)
     }
 
     pub fn apply_window_ops(
@@ -2227,7 +2238,7 @@ mod tests {
             &workspace,
             &NoWindows,
         );
-        dispatched.expect("no handler failed");
+        assert!(dispatched.expect("no handler failed"), "the main widget took the key");
         apply_own(&mut window, ops, env, &dispatch);
         assert_eq!(window.iter_render::<Counter>().count(), 1, "the input handler's op applied");
     }

@@ -445,10 +445,7 @@ impl ServerRunner {
                                 let span =
                                     tracing::info_span!("window_event", window_id = window_id);
                                 let _guard = span.enter();
-                                let dispatch = self.bus();
-                                if let Err(err) = self.process_event(window_id, &event, &dispatch) {
-                                    tracing::error!("Dispatch error for window {window_id}: {err}");
-                                } else if self.windows.contains_key(&window_id) {
+                                if self.deliver_addressed(window_id, &event) {
                                     render_windows.insert(window_id);
                                 }
                             }
@@ -823,15 +820,34 @@ impl ServerRunner {
     ) -> Result<(), RunnerError> {
         let result = self.deliver_event(window_id, event, dispatch);
         self.settle_widgets(window_id);
-        result
+        result.map(|_| ())
     }
 
+    /// Delivers an event to the window it is addressed to; true when that window needs a repaint.
+    fn deliver_addressed(&mut self, window_id: WindowId, event: &Event) -> bool {
+        let dispatch = self.bus();
+        let delivered = self.deliver_event(window_id, event, &dispatch);
+        // A window no widget took the event in and no handler wrote into is left as it was.
+        let touched = !matches!(delivered, Ok(false)) || self.written_to.contains(&window_id);
+        if touched {
+            self.settle_widgets(window_id);
+        }
+        match delivered {
+            Ok(_) => touched && self.windows.contains_key(&window_id),
+            Err(err) => {
+                tracing::error!("Dispatch error for window {window_id}: {err}");
+                false
+            }
+        }
+    }
+
+    /// Runs plugins' handlers and then the window's widgets; `Ok(true)` when a widget took it.
     fn deliver_event(
         &mut self,
         window_id: WindowId,
         event: &Event,
         dispatch: &DispatchBus,
-    ) -> Result<(), RunnerError> {
+    ) -> Result<bool, RunnerError> {
         self.update_workspace_cache_for_event(event);
         let window_state =
             self.windows.get(&window_id).context(UnknownWindowSnafu { window_id })?;
@@ -889,9 +905,7 @@ impl ServerRunner {
         let (dispatched, ops) = dispatched;
         self.windows.insert(window_id, window_state);
         self.apply_queued_ops(ops).ok();
-        dispatched.context(WidgetEventSnafu)?;
-
-        Ok(())
+        dispatched.context(WidgetEventSnafu)
     }
 
     fn update_workspace_cache_for_event(&mut self, event: &Event) {
@@ -1492,6 +1506,7 @@ mod tests {
     use keydo_core::keymap::default_leader_sequence;
     use keydo_core::multiplexer::CommandTemplate;
     use keydo_core::multiplexer::MultiplexerConfig;
+    use keydo_core::plugin::PluginResult;
     use keydo_core::register_mode;
     use keydo_core::runtime::GlobalRuntime;
     use keydo_core::server::LoggingInfo;
@@ -2531,6 +2546,67 @@ mod tests {
         assert_eq!(edits.iter().map(|edit| edit.buffer_id).collect::<Vec<_>>(), [handle.id()]);
         assert!(repaint.contains(&following), "the window following the edit is settled too");
         assert_eq!(cursor(&runner, following), 1);
+    }
+
+    /// Addressed to the window it names, and about nothing.
+    struct Knock;
+
+    impl KeydoEvent for Knock {
+        type Payload = WindowId;
+
+        fn addressed_to(window_id: &WindowId) -> Option<WindowId> {
+            Some(*window_id)
+        }
+    }
+
+    #[tokio::test]
+    async fn an_addressed_event_nothing_takes_leaves_its_window_alone() {
+        let (mut runner, _dispatched) = test_runner();
+        let window_id = open_window(&mut runner);
+        let settles = dock_settler(&mut runner, window_id, 4242, 0);
+
+        let repaint = runner.deliver_addressed(window_id, &Event::new::<Knock>(window_id));
+
+        assert!(!repaint, "nothing to repaint");
+        assert_eq!(settles.load(Ordering::SeqCst), 0, "and nothing settled");
+    }
+
+    #[tokio::test]
+    async fn an_addressed_event_a_widget_takes_settles_and_repaints_its_window() {
+        let (mut runner, _dispatched) = test_runner();
+        let window_id = open_window(&mut runner);
+        let editor = runner.windows.get(&window_id).expect("open").window.main_widget_id();
+        let listen = BindingInvocation::Inline(Arc::new(move |ctx| {
+            let mut window = ctx.current_window().expect("a window");
+            window
+                .on::<Knock>()
+                .target_focus_raw::<Editor>(editor)
+                .call(|_: &mut Editor, _: &WindowId| -> PluginResult { Ok(()) });
+            Ok(())
+        }));
+        let bus = runner.bus();
+        runner.run_keybind(window_id, listen, &bus).expect("the listener registers");
+        let settles = dock_settler(&mut runner, window_id, 4242, 0);
+
+        let repaint = runner.deliver_addressed(window_id, &Event::new::<Knock>(window_id));
+
+        assert!(repaint, "repainted");
+        assert_eq!(settles.load(Ordering::SeqCst), 1, "after settling");
+    }
+
+    #[tokio::test]
+    async fn an_addressed_event_settles_and_repaints_a_window_already_written_into() {
+        let (mut runner, _dispatched) = test_runner();
+        let handle = memory_buffer(&runner, "hello");
+        let window_id = open_window_on(&mut runner, handle.clone());
+        let settles = dock_settler(&mut runner, window_id, 4242, 0);
+        buffer_edit(&runner, &handle, 0, 0, "x");
+        runner.follow_edits();
+
+        let repaint = runner.deliver_addressed(window_id, &Event::new::<Knock>(window_id));
+
+        assert!(repaint, "repainted");
+        assert_eq!(settles.load(Ordering::SeqCst), 1, "after settling");
     }
 
     /// Draws nothing; something for a settle to remove.
