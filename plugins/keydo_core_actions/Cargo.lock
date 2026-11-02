@@ -1199,8 +1199,19 @@ version = "0.0.1"
 dependencies = [
  "clap",
  "keydo_core",
+ "keydo_jump_list",
+ "ropey",
  "serde",
  "url",
+]
+
+[[package]]
+name = "keydo_jump_list"
+version = "0.0.1"
+dependencies = [
+ "keydo_core",
+ "keydo_stdx",
+ "smallvec",
 ]
 
 [[package]]
