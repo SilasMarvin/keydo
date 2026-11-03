@@ -3,6 +3,9 @@
 //! A hint is inline text, so it is a layout that every movement measures, and it is held in a
 //! mark so it moves with the text until the next answer replaces it.
 
+use gen_lsp_types::InlayHint;
+use gen_lsp_types::InlayHintKind;
+use gen_lsp_types::Label;
 use gen_lsp_types::Position;
 use keydo_core::Tendril;
 use keydo_core::buffer::BufferId;
@@ -24,6 +27,7 @@ use serde_json::Value;
 use crate::LspPlugin;
 use crate::servers::status::ServerKey;
 use crate::wire::capabilities::Feature;
+use crate::wire::decode;
 use crate::wire::position;
 
 /// A server said the hints it gave may be out of date, as after an edit to another file.
@@ -83,38 +87,28 @@ impl MarkNamespace for Hints {
 }
 
 /// The hints out of a `textDocument/inlayHint` answer; a label in parts is read as their text.
-pub fn from_wire(result: &Value) -> Vec<Hint> {
-    let Some(items) = result.as_array() else {
-        return Vec::new();
-    };
-    items.iter().filter_map(hint_of).collect()
+pub fn from_wire(result: Value) -> Vec<Hint> {
+    decode::items(result).into_iter().filter_map(hint_of).collect()
 }
 
-fn hint_of(item: &Value) -> Option<Hint> {
-    let position = serde_json::from_value::<Position>(item.get("position")?.clone()).ok()?;
-    let label = item.get("label")?;
-    let text = match label {
-        Value::String(text) => text.clone(),
-        Value::Array(parts) => parts
-            .iter()
-            .filter_map(|part| Some(part.get("value")?.as_str()?.to_string()))
-            .collect::<Vec<_>>()
-            .join(""),
-        _ => return None,
+fn hint_of(hint: InlayHint) -> Option<Hint> {
+    let text = match hint.label {
+        Label::String(text) => text,
+        Label::InlayHintLabelPartList(parts) => parts.into_iter().map(|part| part.value).collect(),
     };
-    let text = text.trim().to_string();
+    let text = text.trim();
     if text.is_empty() {
         return None;
     }
-    let pad = |flag: &str| item.get(flag).and_then(Value::as_bool).unwrap_or(false);
-    let (left, right) = (pad("paddingLeft"), pad("paddingRight"));
-    // Kind 2 is a parameter; with no kind, a hint padded only on the right reads like one.
-    let parameter = match item.get("kind").and_then(Value::as_u64) {
-        Some(kind) => kind == 2,
+    let left = hint.padding_left.unwrap_or(false);
+    let right = hint.padding_right.unwrap_or(false);
+    // With no kind, a hint padded only on the right reads like a parameter.
+    let parameter = match hint.kind {
+        Some(kind) => kind == InlayHintKind::Parameter,
         None => right && !left,
     };
     Some(Hint {
-        position,
+        position: hint.position,
         text: format!("{}{text}{}", if left { " " } else { "" }, if right { " " } else { "" }),
         stays_with: if parameter { Assoc::Before } else { Assoc::After },
     })
@@ -174,7 +168,7 @@ impl LspPlugin {
                         server,
                         id: asked_id,
                         asked_at,
-                        hints: answer.ok().map(|result| from_wire(&result)),
+                        hints: answer.ok().map(from_wire),
                     });
                 }),
             );
@@ -524,7 +518,7 @@ mod tests {
             { "position": at(0, 9), "label": "count:", "paddingRight": true },
         ]);
 
-        let hints = from_wire(&result);
+        let hints = from_wire(result);
 
         assert_eq!(hints[0].stays_with, Assoc::After, "a type goes with the name before it");
         assert_eq!(hints[1].stays_with, Assoc::Before);
@@ -538,7 +532,7 @@ mod tests {
             { "position": at(4, 2), "label": "count:", "kind": 2, "paddingRight": true },
         ]);
 
-        let hints = from_wire(&result);
+        let hints = from_wire(result);
 
         assert_eq!(hints.len(), 2);
         assert_eq!(hints[0].text, ": i32");
@@ -552,12 +546,18 @@ mod tests {
             "position": at(1, 1),
             "label": [
                 { "value": ": " },
-                { "value": "Vec", "location": { "uri": "file:///v.rs" } },
+                {
+                    "value": "Vec",
+                    "location": {
+                        "uri": "file:///v.rs",
+                        "range": { "start": at(4, 11), "end": at(4, 14) },
+                    },
+                },
                 { "value": "<i32>" },
             ],
         }]);
 
-        assert_eq!(from_wire(&result)[0].text, ": Vec<i32>");
+        assert_eq!(from_wire(result)[0].text, ": Vec<i32>");
     }
 
     #[test]
@@ -569,7 +569,7 @@ mod tests {
             "paddingRight": true,
         }]);
 
-        assert_eq!(from_wire(&result)[0].text, " x ");
+        assert_eq!(from_wire(result)[0].text, " x ");
     }
 
     #[test]
@@ -580,13 +580,13 @@ mod tests {
             { "position": at(0, 2), "label": [] },
         ]);
 
-        assert!(from_wire(&result).is_empty());
+        assert!(from_wire(result).is_empty());
     }
 
     #[test]
     fn a_server_with_nothing_to_add_is_not_an_error() {
-        assert!(from_wire(&Value::Null).is_empty());
-        assert!(from_wire(&json!([])).is_empty());
+        assert!(from_wire(Value::Null).is_empty());
+        assert!(from_wire(json!([])).is_empty());
     }
 
     /// One unreadable hint does not cost the rest.
@@ -599,7 +599,7 @@ mod tests {
             { "position": at(3, 0), "label": ": bool" },
         ]);
 
-        let hints = from_wire(&result);
+        let hints = from_wire(result);
 
         assert_eq!(hints.len(), 2);
         assert_eq!(hints[1].text, ": bool");
