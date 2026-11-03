@@ -13,6 +13,7 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use gen_lsp_types::Documentation;
 use gen_lsp_types::Position;
 use gen_lsp_types::Range;
 use gen_lsp_types::TextEdit;
@@ -46,6 +47,7 @@ use nucleo::pattern::AtomKind;
 use nucleo::pattern::CaseMatching;
 use nucleo::pattern::Normalization;
 use ropey::RopeSlice;
+use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
 
@@ -58,7 +60,7 @@ use crate::signature::typed;
 use crate::ui::panel::COMPLETION_Z;
 use crate::wire::capabilities::Capabilities;
 use crate::wire::capabilities::Feature;
-use crate::wire::markup::markup_text;
+use crate::wire::markup::documentation_text;
 use crate::wire::position::char_to_position;
 use crate::wire::workspace::text_edits;
 
@@ -313,7 +315,8 @@ fn imports_left_out(item: &Item) -> Option<Arc<Value>> {
 
 /// An item's documentation, cut to what fits beside the list.
 fn documentation_of(documentation: &Value) -> Option<String> {
-    let text = trim(&markup_text(documentation)?, Some(DOC_LINES));
+    let documentation = Documentation::deserialize(documentation).ok()?;
+    let text = trim(documentation_text(&documentation), Some(DOC_LINES));
     (!text.is_empty()).then_some(text)
 }
 

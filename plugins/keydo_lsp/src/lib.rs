@@ -610,7 +610,7 @@ impl LspPlugin {
                         asked_id,
                         server,
                         buffer_id,
-                        signature: signature::from_wire(&result),
+                        signature: signature::from_wire(result),
                         typed_in,
                     });
                 })
@@ -1990,7 +1990,7 @@ mod ask_tests {
                 1,
                 Feature::Hover,
                 Value::Null,
-                |_, result| hover::contents_of(&result),
+                |_, result| hover::contents_of(result),
                 move |gathered| into.lock().expect("not poisoned").push(gathered),
             )
             .expect("asked");

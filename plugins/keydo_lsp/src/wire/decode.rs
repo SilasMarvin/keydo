@@ -6,6 +6,16 @@ use serde::de::DeserializeOwned;
 use serde_json::Map;
 use serde_json::Value;
 
+/// `value` as a `T`, or `None` for `null` and for what does not read.
+pub fn read<T: DeserializeOwned>(value: Value) -> Option<T> {
+    if value.is_null() {
+        return None;
+    }
+    serde_json::from_value(value)
+        .inspect_err(|err| tracing::warn!("dropped an unreadable {}: {err}", type_name::<T>()))
+        .ok()
+}
+
 /// Each item of the list `value` that reads as a `T`, dropping the others; nothing for a non-list.
 pub fn items<T: DeserializeOwned>(value: Value) -> Vec<T> {
     let Value::Array(items) = value else { return Vec::new() };
@@ -69,6 +79,16 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn null_and_what_does_not_read_are_nothing() {
+        assert_eq!(
+            read::<Position>(json!({ "line": 1, "character": 2 })),
+            Some(Position::new(1, 2))
+        );
+        assert_eq!(read::<Position>(Value::Null), None);
+        assert_eq!(read::<Position>(json!({ "line": "one" })), None);
+    }
 
     #[test]
     fn an_unreadable_item_is_dropped_and_the_rest_kept() {
