@@ -1199,8 +1199,22 @@ version = "0.0.1"
 dependencies = [
  "clap",
  "keydo_core",
+ "keydo_jump_list",
+ "ropey",
  "serde",
  "url",
+]
+
+[[package]]
+name = "keydo_jump_list"
+version = "0.0.1"
+dependencies = [
+ "clap",
+ "keydo_core",
+ "keydo_picker",
+ "keydo_stdx",
+ "serde",
+ "smallvec",
 ]
 
 [[package]]
@@ -1217,6 +1231,17 @@ dependencies = [
  "toml",
  "tracing",
  "tree-house",
+]
+
+[[package]]
+name = "keydo_picker"
+version = "0.0.1"
+dependencies = [
+ "keydo_core",
+ "nucleo",
+ "parking_lot",
+ "tracing",
+ "unicode-width",
 ]
 
 [[package]]
@@ -1515,6 +1540,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "nucleo"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5262af4c94921c2646c5ac6ff7900c2af9cbb08dc26a797e18130a7019c039d4"
+dependencies = [
+ "nucleo-matcher",
+ "parking_lot",
+ "rayon",
+]
+
+[[package]]
+name = "nucleo-matcher"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf33f538733d1a5a3494b836ba913207f14d9d4a1d3cd67030c5061bdd2cac85"
+dependencies = [
+ "memchr",
+ "unicode-segmentation",
 ]
 
 [[package]]

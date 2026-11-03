@@ -165,6 +165,10 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     use keydo_clipboard::ReplaceWithYanked;
     use keydo_clipboard::Yank;
     use keydo_clipboard::YankToSystemClipboard;
+    use keydo_jump_list::actions::JumpBackward;
+    use keydo_jump_list::actions::JumpForward;
+    use keydo_jump_list::actions::SaveSelection;
+    use keydo_jump_list::picker::OpenJumpList;
     use keydo_lsp::code_action::CodeActions;
     use keydo_lsp::completion::AcceptCompletion;
     use keydo_lsp::completion::CancelCompletion;
@@ -221,6 +225,13 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<GotoLastLine>().keys("g e");
     layer.bind::<EditorNormal>().action::<GotoLine>().keys("G");
     layer.bind::<EditorNormal>().action::<GotoColumn>().keys("g |");
+
+    // Jump list. Tab is Ctrl+i to a terminal that cannot tell them apart.
+    layer.bind::<EditorNormal>().action::<JumpBackward>().keys("Ctrl+o");
+    layer.bind::<EditorNormal>().action::<JumpForward>().keys("Ctrl+i");
+    layer.bind::<EditorNormal>().action::<JumpForward>().keys("Tab");
+    layer.bind::<EditorNormal>().action::<SaveSelection>().keys("Ctrl+s");
+    layer.bind::<EditorNormal>().action::<OpenJumpList>().keys("Leader j");
 
     // Goto: textual (non-visual) line movement.
     layer.bind::<EditorNormal>().action::<MoveLineDown>().keys("g j");
@@ -393,6 +404,10 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorSelect>().action::<ExtendLastLine>().keys("g e");
     layer.bind::<EditorSelect>().action::<ExtendLine>().keys("G");
     layer.bind::<EditorSelect>().action::<ExtendColumn>().keys("g |");
+    layer.bind::<EditorSelect>().action::<JumpBackward>().keys("Ctrl+o");
+    layer.bind::<EditorSelect>().action::<JumpForward>().keys("Ctrl+i");
+    layer.bind::<EditorSelect>().action::<JumpForward>().keys("Tab");
+    layer.bind::<EditorSelect>().action::<SaveSelection>().keys("Ctrl+s");
     layer.bind::<EditorSelect>().action::<ExtendLineDown>().keys("g j");
     layer.bind::<EditorSelect>().action::<ExtendLineUp>().keys("g k");
     layer.bind::<EditorSelect>().action::<ExtendWindowTop>().keys("g t");

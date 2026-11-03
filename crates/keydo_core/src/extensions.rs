@@ -9,8 +9,9 @@
 //! the bag is co-located on the owner of each: a per-view widget
 //! ([`Document`](crate::tui::widget::document::Document)), the shared per-buffer
 //! [`Buffer`](crate::buffer::core::Buffer), and the per-window [`Window`](crate::window::Window).
-//! Each such owner implements [`Extensible`]; co-locating ties the state's lifetime to its owner
-//! (it drops when the owner drops) and keeps borrows natural.
+//! Co-locating ties the state's lifetime to its owner (it drops when the owner drops). Document
+//! and buffer implement [`Extensible`]; a window's bag sits behind a lock, since handlers only
+//! ever hold `&Window`.
 
 use std::any::Any;
 use std::any::TypeId;
@@ -70,9 +71,8 @@ impl std::fmt::Debug for Extensions {
     }
 }
 
-/// An owner that carries an [`Extensions`] bag at its scope. Implemented by the owner of each
-/// distinct plugin-state lifetime — per-view, per-buffer, per-window. Plugins reach the bag of
-/// whichever scope fits their state's lifetime.
+/// An owner that carries an [`Extensions`] bag at its scope. Plugins reach the bag of whichever
+/// scope fits their state's lifetime.
 pub trait Extensible {
     fn extensions(&self) -> &Extensions;
     fn extensions_mut(&mut self) -> &mut Extensions;
