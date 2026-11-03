@@ -48,11 +48,10 @@ impl std::fmt::Display for Unusable {
 
 impl WorkspaceEdit {
     /// Reads an edit as a server sent it, from only the parts acted on; nothing is no changes.
-    pub fn from_wire(result: &Value) -> Result<Self, Unusable> {
-        let Value::Object(fields) = result else {
+    pub fn from_wire(result: Value) -> Result<Self, Unusable> {
+        let Value::Object(mut acted_on) = result else {
             return Ok(Self::default());
         };
-        let mut acted_on = fields.clone();
         acted_on.remove("changeAnnotations");
         acted_on.remove("metadata");
         if acted_on.contains_key("documentChanges") {
@@ -188,7 +187,7 @@ mod tests {
     fn the_flat_changes_map_is_read() {
         let wire = json!({ "changes": { "file:///w/a.rs": [edit(0, 3, 6, "renamed")] } });
 
-        let parsed = WorkspaceEdit::from_wire(&wire).expect("usable");
+        let parsed = WorkspaceEdit::from_wire(wire).expect("usable");
 
         assert_eq!(edits_for(&parsed, "/w/a.rs")[0].new_text, "renamed");
     }
@@ -203,7 +202,7 @@ mod tests {
             }
         });
 
-        let parsed = WorkspaceEdit::from_wire(&wire).expect("usable");
+        let parsed = WorkspaceEdit::from_wire(wire).expect("usable");
 
         let paths: Vec<_> = parsed
             .changes
@@ -231,7 +230,7 @@ mod tests {
             ]
         });
 
-        let parsed = WorkspaceEdit::from_wire(&wire).expect("usable");
+        let parsed = WorkspaceEdit::from_wire(wire).expect("usable");
 
         let read: Vec<_> = parsed
             .changes
@@ -265,7 +264,7 @@ mod tests {
             }],
         });
 
-        let parsed = WorkspaceEdit::from_wire(&wire).expect("usable");
+        let parsed = WorkspaceEdit::from_wire(wire).expect("usable");
 
         assert_eq!(parsed.changes.len(), 1);
         assert!(!edits_for(&parsed, "/w/new.rs").is_empty());
@@ -283,7 +282,7 @@ mod tests {
             ]
         });
 
-        let parsed = WorkspaceEdit::from_wire(&wire).expect("usable");
+        let parsed = WorkspaceEdit::from_wire(wire).expect("usable");
 
         assert_eq!(
             parsed.changes,
@@ -322,7 +321,7 @@ mod tests {
             ]
         });
 
-        let parsed = WorkspaceEdit::from_wire(&wire).expect("usable");
+        let parsed = WorkspaceEdit::from_wire(wire).expect("usable");
 
         assert!(matches!(parsed.changes[0], Change::Create { .. }), "{:?}", parsed.changes[0]);
         assert!(matches!(parsed.changes[1], Change::Edits { .. }), "{:?}", parsed.changes[1]);
@@ -351,7 +350,7 @@ mod tests {
             ]
         });
 
-        let parsed = WorkspaceEdit::from_wire(&wire).expect("usable");
+        let parsed = WorkspaceEdit::from_wire(wire).expect("usable");
 
         assert_eq!(parsed.changes.len(), 2, "kept apart here, and gathered when they are applied");
     }
@@ -362,7 +361,7 @@ mod tests {
         unreadable["newText"] = Value::Null;
         let wire = json!({ "changes": { "file:///w/a.rs": [unreadable, edit(1, 0, 1, "fine")] } });
 
-        let refused = WorkspaceEdit::from_wire(&wire).expect_err("unreadable");
+        let refused = WorkspaceEdit::from_wire(wire).expect_err("unreadable");
 
         assert_eq!(refused, Unusable::Unreadable("a workspace edit keydo could not read"));
         assert_eq!(refused.to_string(), "the server sent a workspace edit keydo could not read");
@@ -383,21 +382,21 @@ mod tests {
             ]
         });
 
-        let refused = WorkspaceEdit::from_wire(&wire).expect_err("unreadable");
+        let refused = WorkspaceEdit::from_wire(wire).expect_err("unreadable");
 
         assert_eq!(refused, Unusable::Unreadable("a workspace edit keydo could not read"));
     }
 
     #[test]
     fn an_empty_answer_is_no_changes_rather_than_an_error() {
-        assert!(WorkspaceEdit::from_wire(&Value::Null).expect("usable").is_empty());
+        assert!(WorkspaceEdit::from_wire(Value::Null).expect("usable").is_empty());
     }
 
     #[test]
     fn a_uri_that_is_not_a_file_is_refused() {
         let wire = json!({ "changes": { "untitled:Untitled-1": [edit(0, 0, 1, "x")] } });
 
-        let refused = WorkspaceEdit::from_wire(&wire).expect_err("not a file");
+        let refused = WorkspaceEdit::from_wire(wire).expect_err("not a file");
 
         assert_eq!(refused, Unusable::NotAFile("untitled:Untitled-1".into()));
         assert_eq!(
@@ -410,7 +409,7 @@ mod tests {
     fn a_change_that_cannot_be_read_refuses_the_whole_edit() {
         let wire = json!({ "documentChanges": [{ "kind": "rename", "oldUri": 7 }] });
 
-        let refused = WorkspaceEdit::from_wire(&wire).expect_err("unreadable");
+        let refused = WorkspaceEdit::from_wire(wire).expect_err("unreadable");
 
         assert_eq!(refused, Unusable::Unreadable("a workspace edit keydo could not read"));
     }
@@ -427,7 +426,7 @@ mod tests {
             "changeAnnotations": { "rename": { "label": "Rename" } },
         });
 
-        let parsed = WorkspaceEdit::from_wire(&wire).expect("usable");
+        let parsed = WorkspaceEdit::from_wire(wire).expect("usable");
 
         assert_eq!(edits_for(&parsed, "/w/a.rs")[0].new_text, "renamed");
     }
@@ -443,7 +442,7 @@ mod tests {
             "changeAnnotations": { "rename": { "needsConfirmation": "no label" } },
         });
 
-        let parsed = WorkspaceEdit::from_wire(&wire).expect("usable");
+        let parsed = WorkspaceEdit::from_wire(wire).expect("usable");
 
         assert_eq!(edits_for(&parsed, "/w/a.rs")[0].new_text, "renamed");
     }
@@ -461,7 +460,7 @@ mod tests {
             }],
         });
 
-        let refused = WorkspaceEdit::from_wire(&wire).expect_err("a snippet");
+        let refused = WorkspaceEdit::from_wire(wire).expect_err("a snippet");
 
         assert_eq!(refused, Unusable::Unreadable("a snippet edit"));
     }

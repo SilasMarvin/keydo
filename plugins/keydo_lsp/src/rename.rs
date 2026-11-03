@@ -324,7 +324,7 @@ impl LspPlugin {
             Feature::Rename.method(),
             params,
             Box::new(move |answer| match answer {
-                Ok(result) => deliver(&dispatch, origin, &result),
+                Ok(result) => deliver(&dispatch, origin, result),
                 Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
             }),
         );
@@ -333,7 +333,7 @@ impl LspPlugin {
 }
 
 /// Sends a rename's edit on to be applied, or tells the user why it cannot be.
-fn deliver(dispatch: &DispatchBus, origin: Origin, result: &Value) {
+fn deliver(dispatch: &DispatchBus, origin: Origin, result: Value) {
     match workspace::WorkspaceEdit::from_wire(result) {
         Ok(edit) if edit.is_empty() => {
             dispatch
@@ -504,7 +504,7 @@ mod tests {
             "changes": { "file:///w/a.rs": [good.clone(), { "range": 7, "newText": "x" }, good] }
         });
 
-        deliver(&bus.dispatch, Origin { buffer_id: 1, epoch: 0 }, &result);
+        deliver(&bus.dispatch, Origin { buffer_id: 1, epoch: 0 }, result);
 
         let messages = bus.recorder.messages.lock().expect("an unpoisoned recorder");
         let [DispatchMessage::Event(event)] = messages.as_slice() else {

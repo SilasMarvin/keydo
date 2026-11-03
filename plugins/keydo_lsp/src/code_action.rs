@@ -4,6 +4,11 @@ use std::any::Any;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
+use gen_lsp_types::CodeAction;
+use gen_lsp_types::CodeActionKind;
+use gen_lsp_types::CodeActionResponse;
+use gen_lsp_types::Command;
+use gen_lsp_types::ExecuteCommandParams;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
@@ -48,6 +53,7 @@ use crate::servers::RequestFailed;
 use crate::servers::status::ServerKey;
 use crate::ui::picker;
 use crate::wire::capabilities::Feature;
+use crate::wire::decode;
 use crate::wire::workspace::WorkspaceEdit;
 
 /// A server that does not resolve answers `codeAction/resolve` with this.
@@ -79,7 +85,7 @@ pub(crate) struct Resolution {
     pub server: ServerKey,
     pub origin: Origin,
     pub edit: Option<WorkspaceEdit>,
-    pub command: Option<Value>,
+    pub command: Option<Command>,
 }
 
 /// One thing a server offered to do.
@@ -91,11 +97,10 @@ pub(crate) struct Offered {
     /// Absent when the server is waiting to be asked.
     pub edit: Option<WorkspaceEdit>,
     /// A command to run afterwards, or instead.
-    pub command: Option<Value>,
-    /// Carries `data`, so the server can fill in the rest.
-    pub resolvable: bool,
-    /// The action exactly as the server sent it.
-    pub raw: Value,
+    pub command: Option<Command>,
+    /// The action as the server sent it, handed back to `codeAction/resolve` to fill in; only
+    /// one carrying `data` can be.
+    pub resolve: Option<CodeAction>,
     /// Where it sorts among every server's offers, higher first.
     pub priority: Priority,
 }
@@ -103,20 +108,29 @@ pub(crate) struct Offered {
 /// What a resolved action asks for, with `offered` standing in for a command the answer left
 /// out; `Err` says why it cannot be done.
 pub(crate) fn resolution_of(
-    result: &Value,
-    offered: Option<&Value>,
-) -> Result<(Option<WorkspaceEdit>, Option<Value>), String> {
-    let edit = match result.get("edit").filter(|edit| !edit.is_null()) {
+    result: Value,
+    offered: Option<&Command>,
+) -> Result<(Option<WorkspaceEdit>, Option<Command>), String> {
+    let (resolved, edit) = without_edit(result);
+    let resolved: CodeAction =
+        decode::read(resolved).ok_or("it came back as something keydo could not read")?;
+    let edit = match edit {
         Some(edit) => WorkspaceEdit::from_wire(edit)
             .map_err(|unusable| format!("its edit cannot be read: {unusable}"))?,
         None => WorkspaceEdit::default(),
     };
     let edit = Some(edit).filter(|edit| !edit.is_empty());
-    let command = result.get("command").filter(|command| command.is_object()).or(offered).cloned();
+    let command = resolved.command.or_else(|| offered.cloned());
     if edit.is_none() && command.is_none() {
         return Err("the server gave it nothing to do".into());
     }
     Ok((edit, command))
+}
+
+/// `action` less its edit, and the edit, so it is read the way every workspace edit is.
+fn without_edit(mut action: Value) -> (Value, Option<Value>) {
+    let edit = action.as_object_mut().and_then(|fields| fields.remove("edit"));
+    (action, edit.filter(|edit| !edit.is_null()))
 }
 
 /// A row in the picker.
@@ -164,47 +178,46 @@ pub(crate) fn choices(batch: u64, offered: &[Offered]) -> Vec<Choice> {
 }
 
 /// Every action `server` offered.
-pub(crate) fn offered_from(server: &ServerKey, result: &Value) -> Vec<Offered> {
-    let Some(items) = result.as_array() else {
+pub(crate) fn offered_from(server: &ServerKey, result: Value) -> Vec<Offered> {
+    let Value::Array(items) = result else {
         return Vec::new();
     };
-    items
-        .iter()
-        .filter_map(|item| {
-            let wire = WireAction::deserialize(item).ok()?;
-            // A bare `Command`: the item is the thing to run, and there is nothing else to it.
-            if wire.command.as_ref().is_some_and(Value::is_string) {
-                return Some(Offered {
-                    server: server.clone(),
-                    title: wire.title,
-                    edit: None,
-                    command: Some(item.clone()),
-                    resolvable: false,
-                    raw: item.clone(),
-                    // No kind to sort by: level with an action that gave none, as in Helix.
-                    priority: Priority::default(),
-                });
-            }
-            if wire.disabled.is_some() {
-                return None;
-            }
-            let priority = priority(&wire);
-            // An edit naming something we cannot open takes its action with it.
-            let edit = match wire.edit {
-                Some(edit) => Some(WorkspaceEdit::from_wire(&edit).ok().filter(|e| !e.is_empty())?),
-                None => None,
-            };
-            Some(Offered {
+    items.into_iter().filter_map(|item| offer_of(server, item)).collect()
+}
+
+fn offer_of(server: &ServerKey, item: Value) -> Option<Offered> {
+    let (item, edit) = without_edit(item);
+    let action = match decode::item(item)? {
+        // A bare `Command`: the item is the thing to run, and there is nothing else to it.
+        CodeActionResponse::Command(command) => {
+            return Some(Offered {
                 server: server.clone(),
-                title: wire.title,
-                edit,
-                command: wire.command,
-                resolvable: wire.data.is_some(),
-                raw: item.clone(),
-                priority,
-            })
-        })
-        .collect()
+                title: command.title.clone(),
+                edit: None,
+                command: Some(command),
+                resolve: None,
+                // No kind to sort by: level with an action that gave none, as in Helix.
+                priority: Priority::default(),
+            });
+        }
+        CodeActionResponse::CodeAction(action) => action,
+    };
+    if action.disabled.is_some() {
+        return None;
+    }
+    // An edit naming something we cannot open takes its action with it.
+    let edit = match edit {
+        Some(edit) => Some(WorkspaceEdit::from_wire(edit).ok().filter(|e| !e.is_empty())?),
+        None => None,
+    };
+    Some(Offered {
+        server: server.clone(),
+        title: action.title.clone(),
+        edit,
+        command: action.command.clone(),
+        priority: priority(&action),
+        resolve: action.data.is_some().then_some(action),
+    })
 }
 
 /// Where an action sorts, compared field by field; higher sorts first.
@@ -216,8 +229,8 @@ pub(crate) struct Priority {
     preferred: bool,
 }
 
-fn priority(wire: &WireAction) -> Priority {
-    let mut kind = wire.kind.as_deref().unwrap_or_default().split('.');
+fn priority(action: &CodeAction) -> Priority {
+    let mut kind = action.kind.as_ref().map_or("", CodeActionKind::as_str).split('.');
     let category = match (kind.next(), kind.next()) {
         (Some("quickfix"), _) => 7,
         (Some("refactor"), Some("extract")) => 6,
@@ -230,12 +243,8 @@ fn priority(wire: &WireAction) -> Priority {
     };
     Priority {
         category,
-        fixes_a_diagnostic: wire
-            .diagnostics
-            .as_ref()
-            .and_then(Value::as_array)
-            .is_some_and(|diagnostics| !diagnostics.is_empty()),
-        preferred: wire.is_preferred == Some(true),
+        fixes_a_diagnostic: action.diagnostics.as_ref().is_some_and(|fixed| !fixed.is_empty()),
+        preferred: action.is_preferred == Some(true),
     }
 }
 
@@ -258,7 +267,7 @@ pub(crate) enum Step {
 /// The step `chosen` needs, given whether its server resolves actions.
 pub(crate) fn next_step(chosen: &Offered, resolves: bool) -> Step {
     match (&chosen.edit, &chosen.command) {
-        (None, _) if chosen.resolvable && resolves => Step::Resolve,
+        (None, _) if chosen.resolve.is_some() && resolves => Step::Resolve,
         (None, None) => Step::Refuse,
         _ => Step::Perform,
     }
@@ -267,8 +276,7 @@ pub(crate) fn next_step(chosen: &Offered, resolves: bool) -> Step {
 /// A command waiting for the edit it follows to reach the server first.
 pub(crate) struct PendingCommand {
     pub server: ServerKey,
-    pub name: String,
-    pub arguments: Vec<Value>,
+    pub command: Command,
     /// The version the edit produced in each open buffer, until the server is told of it.
     pub awaiting: HashMap<BufferId, u64>,
 }
@@ -289,38 +297,6 @@ impl PendingCommand {
         }
         if self.awaiting.is_empty() { Heard::Ready } else { Heard::Waiting }
     }
-}
-
-/// The name and arguments to send, out of a `Command`.
-pub(crate) fn command_of(command: &Value) -> Option<(String, Vec<Value>)> {
-    let name = command.get("command")?.as_str()?.to_string();
-    let arguments = command.get("arguments").and_then(Value::as_array).cloned().unwrap_or_default();
-    Some((name, arguments))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireAction {
-    title: String,
-    #[serde(default)]
-    kind: Option<String>,
-    /// The diagnostics it fixes.
-    #[serde(default)]
-    diagnostics: Option<Value>,
-    #[serde(default)]
-    is_preferred: Option<bool>,
-    /// Absent until resolved, on every server that defers.
-    #[serde(default)]
-    edit: Option<Value>,
-    /// A string on a `Command`, an object on a `CodeAction` that also runs one.
-    #[serde(default)]
-    command: Option<Value>,
-    /// Handed back to `codeAction/resolve` to fill the action in.
-    #[serde(default)]
-    data: Option<Value>,
-    /// Present when the server is saying this one cannot be applied here.
-    #[serde(default)]
-    disabled: Option<Value>,
 }
 
 pub(crate) type CodeActionsWidget = PickerWidget<NucleoMatcher<Choice>, Choice>;
@@ -564,7 +540,7 @@ impl LspPlugin {
             buffer_id,
             Feature::CodeAction,
             params,
-            |server, result| offered_from(server, &result),
+            offered_from,
             move |gathered| {
                 dispatch.dispatch_event::<CodeActionsResolved>(ResolvedCodeActions {
                     window_id,
@@ -673,10 +649,11 @@ impl LspPlugin {
         attached: &ServerKey,
         origin: Origin,
         edit: Option<WorkspaceEdit>,
-        command: Option<Value>,
+        command: Option<Command>,
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
-        let to_run = self.to_run(attached, edit.is_some(), command.as_ref())?;
+        let runs = self.runs(attached, edit.is_some(), command.as_ref())?;
+        let to_run = command.filter(|_| runs);
         let awaiting = match edit {
             // A command follows an edit that was made. Why the edit failed has been reported;
             // that the command was skipped because of it has not.
@@ -686,7 +663,8 @@ impl LspPlugin {
                 match self.put_edit(&resolved, ctx.buffers(), ctx.dispatch(), loader) {
                     Ok(awaiting) => awaiting,
                     Err(_) => {
-                        if let Some((name, _)) = &to_run {
+                        if let Some(command) = &to_run {
+                            let name = &command.command;
                             refuse(ctx.dispatch(), format!("{name} was not run: its edit failed"));
                         }
                         return Ok(());
@@ -695,12 +673,13 @@ impl LspPlugin {
             }
             None => HashMap::new(),
         };
-        let Some((name, arguments)) = to_run else { return Ok(()) };
-        let pending = PendingCommand { server: attached.clone(), name, arguments, awaiting };
+        let Some(command) = to_run else { return Ok(()) };
+        let pending = PendingCommand { server: attached.clone(), command, awaiting };
         if pending.awaiting.is_empty() {
             self.send_command(pending, ctx.dispatch());
         } else if let Some(replaced) = self.pending_command.replace(pending) {
-            tracing::warn!(command = %replaced.name, "dropped: another action was chosen first");
+            let name = &replaced.command.command;
+            tracing::warn!(command = %name, "dropped: another action was chosen first");
         }
         Ok(())
     }
@@ -716,8 +695,8 @@ impl LspPlugin {
     }
 
     fn send_command(&mut self, pending: PendingCommand, dispatch: &DispatchBus) {
-        let PendingCommand { server, name, arguments, .. } = pending;
-        tracing::info!(server = %server.name, "running command {name}");
+        let PendingCommand { server, command, .. } = pending;
+        tracing::info!(server = %server.name, "running command {}", command.command);
         let dispatch = dispatch.clone();
         let server_name = server.name.clone();
         let id = self.servers.next_request_id();
@@ -725,7 +704,11 @@ impl LspPlugin {
             &server,
             id,
             Feature::ExecuteCommand.method(),
-            json!({ "command": name, "arguments": arguments }),
+            json!(ExecuteCommandParams {
+                command: command.command,
+                arguments: command.arguments,
+                ..ExecuteCommandParams::default()
+            }),
             Box::new(move |answer| match answer {
                 Ok(_) => {}
                 Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
@@ -757,34 +740,36 @@ impl LspPlugin {
             Step::Resolve => true,
             Step::Refuse => false,
             Step::Perform => {
-                self.to_run(server, chosen.edit.is_some(), chosen.command.as_ref()).is_ok()
+                self.runs(server, chosen.edit.is_some(), chosen.command.as_ref()).is_ok()
             }
         }
     }
 
-    /// The command to send `attached` after an action's edit, or why the action cannot be done.
+    /// Whether to send `attached` an action's command after its edit, or why the action cannot
+    /// be done.
     ///
     /// A command the server cannot run fails the action only when there is no edit: with one,
     /// the edit was the action and the command a flourish on top of it.
-    pub(crate) fn to_run(
+    pub(crate) fn runs(
         &self,
         attached: &ServerKey,
         edited: bool,
-        command: Option<&Value>,
-    ) -> anyhow::Result<Option<(String, Vec<Value>)>> {
-        let Some(command) = command else { return Ok(None) };
-        let runnable = command_of(command).filter(|(name, _)| {
-            self.server_offers(attached, Feature::ExecuteCommand)
-                && self.capabilities.get(attached).is_some_and(|caps| caps.commands.contains(name))
-        });
-        match runnable {
-            Some(run) => Ok(Some(run)),
-            None if edited => {
-                tracing::debug!(server = %attached.name, "skipping a command it cannot run");
-                Ok(None)
-            }
-            None => Err(anyhow::anyhow!("{} cannot run this action's command", attached.name)),
+        command: Option<&Command>,
+    ) -> anyhow::Result<bool> {
+        let Some(command) = command else { return Ok(false) };
+        let runnable = self.server_offers(attached, Feature::ExecuteCommand)
+            && self
+                .capabilities
+                .get(attached)
+                .is_some_and(|caps| caps.commands.contains(&command.command));
+        if runnable {
+            return Ok(true);
         }
+        if edited {
+            tracing::debug!(server = %attached.name, "skipping a command it cannot run");
+            return Ok(false);
+        }
+        Err(anyhow::anyhow!("{} cannot run this action's command", attached.name))
     }
 
     /// Asks the server that offered the chosen action to fill in its edit, and applies it.
@@ -794,6 +779,8 @@ impl LspPlugin {
         chosen: Offered,
         dispatch: &DispatchBus,
     ) -> PluginActionResult {
+        // `next_step` resolves only an action that carries what to resolve it by.
+        let Some(action) = chosen.resolve else { return Ok(PluginActionOutcome::Done) };
         let dispatch = dispatch.clone();
         let title = chosen.title.clone();
         let server_name = chosen.server.name.clone();
@@ -804,10 +791,10 @@ impl LspPlugin {
             &chosen.server,
             id,
             "codeAction/resolve",
-            chosen.raw,
+            json!(action),
             Box::new(move |answer| {
                 let resolution = match answer {
-                    Ok(result) => resolution_of(&result, offered.as_ref()),
+                    Ok(result) => resolution_of(result, offered.as_ref()),
                     // A server that cannot resolve still leaves the command it offered.
                     Err(RequestFailed::Server { code: METHOD_NOT_FOUND, .. }) => offered
                         .clone()
@@ -852,6 +839,21 @@ mod tests {
         ServerKey { name: name.into(), root: "/w".into() }
     }
 
+    fn command(name: &str) -> Command {
+        Command { title: "Run".into(), command: name.into(), ..Command::default() }
+    }
+
+    /// A diagnostic an action can say it fixes.
+    fn unused() -> Value {
+        json!({
+            "range": {
+                "start": { "line": 0, "character": 0 },
+                "end": { "line": 0, "character": 1 },
+            },
+            "message": "unused import",
+        })
+    }
+
     fn wire_edit(uri: &str) -> Value {
         json!({
             "changes": {
@@ -870,7 +872,7 @@ mod tests {
             { "title": "Import `HashMap`", "kind": "quickfix", "edit": wire_edit("file:///w/a.rs") },
         ]);
 
-        let offered = offered_from(&server("stub"), &result);
+        let offered = offered_from(&server("stub"), result);
 
         assert_eq!(offered.len(), 1);
         assert_eq!(offered[0].title, "Import `HashMap`");
@@ -885,7 +887,7 @@ mod tests {
             "data": { "id": "auto_import:QuickFix:0", "version": 3 },
         }]);
 
-        let offered = offered_from(&server("stub"), &result);
+        let offered = offered_from(&server("stub"), result);
 
         assert_eq!(offered.len(), 1);
         assert!(offered[0].edit.is_none(), "nothing to apply yet");
@@ -899,16 +901,16 @@ mod tests {
             "data": { "id": "auto_import:QuickFix:0", "codeActionParams": { "nested": true } },
         });
 
-        let offered = offered_from(&server("stub"), &json!([action.clone()]));
+        let offered = offered_from(&server("stub"), json!([action.clone()]));
 
-        assert_eq!(offered[0].raw, action);
+        assert_eq!(json!(offered[0].resolve), action);
     }
 
     #[test]
     fn a_resolved_action_gives_up_its_edit() {
         let answer = json!({ "title": "Import `HashMap`", "edit": wire_edit("file:///w/a.rs") });
 
-        let (edit, command) = resolution_of(&answer, None).expect("doable");
+        let (edit, command) = resolution_of(answer, None).expect("doable");
 
         assert_eq!(edit.expect("an edit").changes.len(), 1);
         assert!(command.is_none());
@@ -921,12 +923,12 @@ mod tests {
             "command": { "title": "Run", "command": "stub.run", "arguments": [1, "two"] },
         });
 
-        let (edit, command) = resolution_of(&answer, None).expect("doable");
+        let (edit, command) = resolution_of(answer, None).expect("doable");
 
         assert!(edit.is_none());
-        let (name, arguments) = command_of(&command.expect("a command")).expect("readable");
-        assert_eq!(name, "stub.run");
-        assert_eq!(arguments, vec![json!(1), json!("two")]);
+        let command = command.expect("a command");
+        assert_eq!(command.command, "stub.run");
+        assert_eq!(command.arguments, Some(vec![json!(1), json!("two")]));
     }
 
     #[test]
@@ -934,10 +936,10 @@ mod tests {
         let answer = json!({
             "title": "Both",
             "edit": wire_edit("file:///w/a.rs"),
-            "command": { "command": "stub.after" },
+            "command": { "title": "Run", "command": "stub.after" },
         });
 
-        let (edit, command) = resolution_of(&answer, None).expect("doable");
+        let (edit, command) = resolution_of(answer, None).expect("doable");
 
         assert!(edit.is_some());
         assert!(command.is_some());
@@ -945,10 +947,10 @@ mod tests {
 
     #[test]
     fn a_resolve_that_leaves_the_command_out_keeps_the_one_offered() {
-        let offered = json!({ "command": "stub.offered" });
+        let offered = command("stub.offered");
 
         let (edit, command) =
-            resolution_of(&json!({ "title": "x" }), Some(&offered)).expect("doable");
+            resolution_of(json!({ "title": "x" }), Some(&offered)).expect("doable");
 
         assert!(edit.is_none());
         assert_eq!(command, Some(offered));
@@ -956,19 +958,25 @@ mod tests {
 
     #[test]
     fn a_resolve_with_nothing_to_do_or_an_unreadable_edit_says_why() {
-        let nothing = resolution_of(&json!({ "title": "x", "edit": {} }), None);
+        let nothing = resolution_of(json!({ "title": "x", "edit": {} }), None);
         let elsewhere = json!({ "documentChanges": [{ "kind": "create", "uri": "untitled:x" }] });
-        let unreadable = resolution_of(&json!({ "title": "x", "edit": elsewhere }), None);
+        let unreadable = resolution_of(json!({ "title": "x", "edit": elsewhere }), None);
 
         assert!(nothing.is_err(), "an edit that changes nothing is nothing to do");
         assert!(unreadable.expect_err("refused").contains("cannot be read"));
     }
 
+    #[test]
+    fn a_resolve_answer_that_is_not_a_code_action_is_refused() {
+        let unreadable = resolution_of(json!({ "title": 7 }), Some(&command("stub.offered")));
+
+        assert!(unreadable.expect_err("refused").contains("could not read"));
+    }
+
     fn pending(produced: &[(BufferId, u64)]) -> PendingCommand {
         PendingCommand {
             server: ServerKey { name: "stub".into(), root: "/w".into() },
-            name: "stub.after".into(),
-            arguments: Vec::new(),
+            command: command("stub.after"),
             awaiting: produced.iter().copied().collect(),
         }
     }
@@ -999,7 +1007,7 @@ mod tests {
             { "title": "third", "edit": wire_edit("file:///w/c.rs") },
         ]);
 
-        let titles: Vec<String> = offered_from(&server("stub"), &result)
+        let titles: Vec<String> = offered_from(&server("stub"), result)
             .into_iter()
             .map(|offered| offered.title)
             .collect();
@@ -1018,13 +1026,13 @@ mod tests {
             },
         ]);
 
-        let offered = offered_from(&server("stub"), &result);
+        let offered = offered_from(&server("stub"), result);
 
         assert_eq!(offered.len(), 2);
         assert!(offered[0].edit.is_none(), "a bare command has no edit of its own");
-        let (name, arguments) =
-            command_of(offered[0].command.as_ref().expect("a command")).expect("readable");
-        assert_eq!((name.as_str(), arguments.len()), ("stub.runSingle", 1));
+        let command = offered[0].command.as_ref().expect("a command");
+        assert_eq!(command.command, "stub.runSingle");
+        assert_eq!(command.arguments.as_ref().map(Vec::len), Some(1));
         assert!(offered[1].edit.is_some(), "and the action keeps its edit");
         assert!(offered[1].command.is_some(), "and the command it also runs");
     }
@@ -1033,22 +1041,22 @@ mod tests {
     fn an_action_with_a_command_and_something_to_resolve_is_still_offered() {
         let result = json!([{
             "title": "Extract into function",
-            "command": { "command": "rust-analyzer.rename" },
+            "command": { "title": "Run", "command": "rust-analyzer.rename" },
             "data": { "id": "extract_function:0" },
         }]);
 
-        assert_eq!(offered_from(&server("stub"), &result).len(), 1);
+        assert_eq!(offered_from(&server("stub"), result).len(), 1);
     }
 
     fn offered(action: Value) -> Offered {
-        offered_from(&server("stub"), &json!([action])).pop().expect("offered")
+        offered_from(&server("stub"), json!([action])).pop().expect("offered")
     }
 
     #[test]
     fn an_action_with_a_command_and_something_to_resolve_is_resolved_first() {
         let chosen = offered(json!({
             "title": "Extract into function",
-            "command": { "command": "stub.rename" },
+            "command": { "title": "Run", "command": "stub.rename" },
             "data": { "id": "extract_function:0" },
         }));
 
@@ -1072,7 +1080,9 @@ mod tests {
 
     #[test]
     fn an_action_that_only_runs_a_command_is_offered_and_not_resolved() {
-        let chosen = offered(json!({ "title": "Organize", "command": { "command": "stub.org" } }));
+        let chosen = offered(
+            json!({ "title": "Organize", "command": { "title": "Run", "command": "stub.org" } }),
+        );
 
         assert!(chosen.command.is_some());
         assert_eq!(next_step(&chosen, true), Step::Perform, "there is nothing to fill in");
@@ -1081,8 +1091,12 @@ mod tests {
     #[test]
     fn an_action_the_server_could_not_carry_out_is_not_offered() {
         let (plugin, _) = running(true);
-        let runs = offered(json!({ "title": "a", "command": { "command": "stub.known" } }));
-        let cannot = offered(json!({ "title": "b", "command": { "command": "stub.unknown" } }));
+        let runs = offered(
+            json!({ "title": "a", "command": { "title": "Run", "command": "stub.known" } }),
+        );
+        let cannot = offered(
+            json!({ "title": "b", "command": { "title": "Run", "command": "stub.unknown" } }),
+        );
 
         assert!(plugin.can_do(&runs));
         assert!(!plugin.can_do(&cannot));
@@ -1104,30 +1118,24 @@ mod tests {
     #[test]
     fn a_command_the_server_runs_is_sent() {
         let (plugin, server) = running(true);
-        let command = json!({ "command": "stub.known", "arguments": [1] });
+        let known = Command { arguments: Some(vec![json!(1)]), ..command("stub.known") };
 
-        let to_run = plugin.to_run(&server, false, Some(&command)).expect("runnable");
-
-        assert_eq!(to_run, Some(("stub.known".to_string(), vec![json!(1)])));
+        assert!(plugin.runs(&server, false, Some(&known)).expect("runnable"));
     }
 
     #[test]
     fn an_action_that_is_only_a_command_the_server_cannot_run_fails_out_loud() {
         let (plugin, server) = running(true);
-        let unknown = json!({ "command": "stub.unknown" });
-        let unreadable = json!({ "title": "no name" });
+        let unknown = command("stub.unknown");
 
-        assert!(plugin.to_run(&server, false, Some(&unknown)).is_err());
-        assert!(plugin.to_run(&server, false, Some(&unreadable)).is_err());
-        assert!(running(false).0.to_run(&server, false, Some(&unknown)).is_err());
+        assert!(plugin.runs(&server, false, Some(&unknown)).is_err());
+        assert!(running(false).0.runs(&server, false, Some(&unknown)).is_err());
     }
 
     #[test]
     fn a_command_the_server_cannot_run_is_skipped_when_the_edit_was_the_action() {
         let (plugin, server) = running(false);
-        let command = json!({ "command": "stub.known" });
-
-        assert_eq!(plugin.to_run(&server, true, Some(&command)).expect("fine"), None);
+        assert!(!plugin.runs(&server, true, Some(&command("stub.known"))).expect("fine"));
     }
 
     /// A plugin whose servers each resolve actions, and run `stub.known` when `runs` says so.
@@ -1162,13 +1170,18 @@ mod tests {
             { "title": "ruff fix", "kind": "quickfix", "edit": edit },
             { "title": "ruff extract", "kind": "refactor.extract", "edit": edit },
             { "title": "ruff preferred", "kind": "quickfix", "isPreferred": true, "edit": edit },
-            { "title": "ruff fixes one", "kind": "quickfix", "diagnostics": [{}], "edit": edit },
+            {
+                "title": "ruff fixes one",
+                "kind": "quickfix",
+                "diagnostics": [unused()],
+                "edit": edit,
+            },
             { "title": "ruff no kind", "edit": edit },
             { "title": "ruff run", "command": "stub.known" },
         ]);
         let answers = [
-            (server("pyright"), offered_from(&server("pyright"), &first)),
-            (server("ruff"), offered_from(&server("ruff"), &second)),
+            (server("pyright"), offered_from(&server("pyright"), first)),
+            (server("ruff"), offered_from(&server("ruff"), second)),
         ];
 
         assert_eq!(
@@ -1198,7 +1211,7 @@ mod tests {
             { "title": "extract", "kind": "refactor.extract", "edit": edit },
             { "title": "fix", "kind": "quickfix", "edit": edit },
         ]);
-        let answers = [(server("pyright"), offered_from(&server("pyright"), &answer))];
+        let answers = [(server("pyright"), offered_from(&server("pyright"), answer))];
 
         assert_eq!(
             titles(&plugin.merged(&answers)),
@@ -1210,10 +1223,13 @@ mod tests {
     #[test]
     fn each_offer_is_kept_or_dropped_by_what_its_own_server_can_do() {
         let plugin = serving(&[("pyright", false), ("ruff", true)]);
-        let action = json!([{ "title": "Organize", "command": { "command": "stub.known" } }]);
+        let action = json!([{
+            "title": "Organize",
+            "command": { "title": "Run", "command": "stub.known" },
+        }]);
         let answers = [
-            (server("pyright"), offered_from(&server("pyright"), &action)),
-            (server("ruff"), offered_from(&server("ruff"), &action)),
+            (server("pyright"), offered_from(&server("pyright"), action.clone())),
+            (server("ruff"), offered_from(&server("ruff"), action)),
         ];
 
         let merged = plugin.merged(&answers);
@@ -1225,10 +1241,10 @@ mod tests {
     #[test]
     fn the_server_is_named_only_when_more_than_one_offered_something() {
         let action = json!([{ "title": "Organize", "edit": wire_edit("file:///w/a.py") }]);
-        let mut offered = offered_from(&server("pyright"), &action);
+        let mut offered = offered_from(&server("pyright"), action.clone());
         let alone: Vec<Option<String>> =
             choices(1, &offered).into_iter().map(|choice| choice.server).collect();
-        offered.extend(offered_from(&server("ruff"), &action));
+        offered.extend(offered_from(&server("ruff"), action));
         let together: Vec<Option<String>> =
             choices(1, &offered).into_iter().map(|choice| choice.server).collect();
 
@@ -1257,7 +1273,7 @@ mod tests {
         let action = json!([{ "title": "Extract", "kind": "refactor.extract", "data": 1 }]);
         let answers = [
             (server("pyright"), Vec::new()),
-            (server("ruff"), offered_from(&server("ruff"), &action)),
+            (server("ruff"), offered_from(&server("ruff"), action)),
         ];
         let chosen = plugin.merged(&answers).pop().expect("offered");
         let resolved = Arc::new(Resolved::default());
@@ -1272,7 +1288,9 @@ mod tests {
             panic!("ruff was asked to resolve it");
         };
         assert_eq!(method, "codeAction/resolve");
-        reply(Ok(json!({ "title": "Extract", "command": { "command": "stub.known" } })));
+        reply(Ok(
+            json!({ "title": "Extract", "command": { "title": "Run", "command": "stub.known" } }),
+        ));
         assert_eq!(*resolved.0.lock().expect("not poisoned"), [server("ruff")]);
     }
 
@@ -1284,7 +1302,7 @@ mod tests {
             "disabled": { "reason": "Selection is not a valid expression" },
         }]);
 
-        assert!(offered_from(&server("stub"), &result).is_empty());
+        assert!(offered_from(&server("stub"), result).is_empty());
     }
 
     #[test]
@@ -1294,7 +1312,7 @@ mod tests {
             { "title": "Import `HashMap`", "edit": wire_edit("file:///w/a.rs") },
         ]);
 
-        let titles: Vec<String> = offered_from(&server("stub"), &result)
+        let titles: Vec<String> = offered_from(&server("stub"), result)
             .into_iter()
             .map(|offered| offered.title)
             .collect();
@@ -1309,7 +1327,22 @@ mod tests {
             { "title": "Import `HashMap`", "edit": wire_edit("file:///w/a.rs") },
         ]);
 
-        let titles: Vec<String> = offered_from(&server("stub"), &result)
+        let titles: Vec<String> = offered_from(&server("stub"), result)
+            .into_iter()
+            .map(|offered| offered.title)
+            .collect();
+
+        assert_eq!(titles, ["Import `HashMap`"]);
+    }
+
+    #[test]
+    fn an_action_off_the_spec_is_dropped_and_the_rest_offered() {
+        let result = json!([
+            { "title": "Kind is a number", "kind": 7, "edit": wire_edit("file:///w/a.rs") },
+            { "title": "Import `HashMap`", "edit": wire_edit("file:///w/a.rs") },
+        ]);
+
+        let titles: Vec<String> = offered_from(&server("stub"), result)
             .into_iter()
             .map(|offered| offered.title)
             .collect();
@@ -1319,7 +1352,7 @@ mod tests {
 
     #[test]
     fn nothing_offered_is_not_a_failure() {
-        assert!(offered_from(&server("stub"), &Value::Null).is_empty());
-        assert!(offered_from(&server("stub"), &json!([])).is_empty());
+        assert!(offered_from(&server("stub"), Value::Null).is_empty());
+        assert!(offered_from(&server("stub"), json!([])).is_empty());
     }
 }

@@ -468,7 +468,7 @@ impl Session {
     }
 
     /// Answers what the server asked; an unanswered request blocks the server.
-    fn answer(&mut self, id: RequestId, method: &str, params: Value) {
+    fn answer(&mut self, id: RequestId, method: &str, mut params: Value) {
         let answer = match LspRequestMethod::from(method) {
             LspRequestMethod::WorkspaceDiagnosticRefresh => {
                 // "Ask me again": what the server has may have changed unseen.
@@ -484,7 +484,7 @@ impl Session {
                 return;
             }
             LspRequestMethod::WorkspaceApplyEdit => {
-                let edit = match params.get("edit") {
+                let edit = match params.get_mut("edit").map(Value::take) {
                     Some(edit) => WorkspaceEdit::from_wire(edit).map_err(|err| err.to_string()),
                     None => Err("the request carried no edit".to_string()),
                 };
