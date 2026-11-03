@@ -141,17 +141,6 @@ fn path_of(uri: Uri) -> Result<PathBuf, Unusable> {
     uri::to_path(&uri.0).ok_or(Unusable::NotAFile(uri.0))
 }
 
-/// Every one of `items` as a `TextEdit`; one that does not parse refuses them all.
-pub(crate) fn text_edits(items: &[Value]) -> Result<Vec<TextEdit>, Unusable> {
-    items
-        .iter()
-        .map(|item| {
-            TextEdit::deserialize(item)
-                .map_err(|_| Unusable::Unreadable("an edit keydo could not read"))
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use gen_lsp_types::Position;

@@ -25,7 +25,6 @@ use crate::apply::ApplyEditsArgs;
 use crate::apply::Origin;
 use crate::wire::capabilities::Feature;
 use crate::wire::workspace::Unusable;
-use crate::wire::workspace::text_edits;
 
 /// A server answered a formatting request.
 pub(crate) struct FormattingResolved;
@@ -40,17 +39,19 @@ pub(crate) struct ResolvedFormatting {
     pub(crate) edits: Vec<TextEdit>,
 }
 
-/// The edits out of a `textDocument/formatting` answer; `null` is none to make.
-pub(crate) fn edits_of(result: &Value) -> Result<Vec<TextEdit>, Unusable> {
-    match result {
-        Value::Null => Ok(Vec::new()),
-        Value::Array(items) => text_edits(items),
-        _ => Err(Unusable::Unreadable("a formatting answer keydo could not read")),
-    }
+/// The edits out of a `textDocument/formatting` answer, `null` being none to make. One that
+/// does not read refuses them all, rather than formatting in part.
+pub(crate) fn edits_of(result: Value) -> Result<Vec<TextEdit>, Unusable> {
+    serde_json::from_value::<Option<Vec<TextEdit>>>(result).map(Option::unwrap_or_default).map_err(
+        |err| {
+            tracing::warn!("unreadable formatting answer: {err}");
+            Unusable::Unreadable("a formatting answer keydo could not read")
+        },
+    )
 }
 
 /// Sends a formatting answer on to the window that asked, or tells the user why it cannot be.
-fn deliver(dispatch: &DispatchBus, window_id: WindowId, origin: Origin, result: &Value) {
+fn deliver(dispatch: &DispatchBus, window_id: WindowId, origin: Origin, result: Value) {
     match edits_of(result) {
         Ok(edits) if edits.is_empty() => {}
         Ok(edits) => {
@@ -130,7 +131,7 @@ impl LspPlugin {
             Feature::Formatting.method(),
             params,
             Box::new(move |answer| match answer {
-                Ok(result) => deliver(&dispatch, window_id, origin, &result),
+                Ok(result) => deliver(&dispatch, window_id, origin, result),
                 Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
             }),
         );
@@ -197,7 +198,7 @@ mod tests {
         }
     }
 
-    fn delivered(result: &Value) -> Arc<Delivered> {
+    fn delivered(result: Value) -> Arc<Delivered> {
         let sink = Arc::new(Delivered::default());
         let dispatch = DispatchBus::new(Arc::clone(&sink) as Arc<dyn DispatchSink>);
         deliver(&dispatch, 1, Origin { buffer_id: 1, epoch: 0 }, result);
@@ -216,14 +217,14 @@ mod tests {
 
     #[test]
     fn a_server_that_declines_parses_to_no_edits() {
-        assert_eq!(edits_of(&Value::Null), Ok(Vec::new()));
-        assert_eq!(edits_of(&json!([])), Ok(Vec::new()));
+        assert_eq!(edits_of(Value::Null), Ok(Vec::new()));
+        assert_eq!(edits_of(json!([])), Ok(Vec::new()));
     }
 
     #[test]
     fn a_server_that_declines_is_neither_applied_nor_reported() {
         for result in [Value::Null, json!([])] {
-            let sink = delivered(&result);
+            let sink = delivered(result.clone());
 
             assert!(sink.edits.lock().expect("not poisoned").is_empty(), "{result}");
             assert!(sink.shown.lock().expect("not poisoned").is_empty(), "{result}");
@@ -234,18 +235,18 @@ mod tests {
     fn one_unreadable_edit_applies_none_and_says_why() {
         let result = json!([wire_edit(0, "a"), { "range": 7, "newText": "b" }, wire_edit(2, "c")]);
 
-        let sink = delivered(&result);
+        let sink = delivered(result);
 
         assert!(sink.edits.lock().expect("not poisoned").is_empty());
         assert_eq!(
             *sink.shown.lock().expect("not poisoned"),
-            ["Formatting failed: the server sent an edit keydo could not read"]
+            ["Formatting failed: the server sent a formatting answer keydo could not read"]
         );
     }
 
     #[test]
     fn a_readable_answer_is_sent_on_unreported() {
-        let sink = delivered(&json!([wire_edit(0, "a")]));
+        let sink = delivered(json!([wire_edit(0, "a")]));
 
         assert_eq!(*sink.edits.lock().expect("not poisoned"), [vec![edit(0, 0, 1, "a")]]);
         assert!(sink.shown.lock().expect("not poisoned").is_empty());
@@ -261,7 +262,7 @@ mod tests {
             "newText": " ",
         }]);
 
-        assert_eq!(edits_of(&result), Ok(vec![edit(0, 2, 4, " ")]));
+        assert_eq!(edits_of(result), Ok(vec![edit(0, 2, 4, " ")]));
     }
 
     #[test]
