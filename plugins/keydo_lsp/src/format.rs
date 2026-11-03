@@ -1,6 +1,10 @@
 //! Formatting a document with a server's own formatter.
 
+use gen_lsp_types::DocumentFormattingParams;
+use gen_lsp_types::DocumentFormattingRequest;
+use gen_lsp_types::FormattingOptions;
 use gen_lsp_types::TextEdit;
+use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginActionOutcome;
@@ -17,13 +21,12 @@ use keydo_core::plugin::PluginResult;
 use keydo_core::register_action;
 use keydo_core::window::WindowId;
 use serde_json::Value;
-use serde_json::json;
 
 use crate::LspPlugin;
 use crate::apply::ApplyEdits;
 use crate::apply::ApplyEditsArgs;
 use crate::apply::Origin;
-use crate::wire::capabilities::Feature;
+use crate::wire::capabilities::FeatureRequest;
 use crate::wire::workspace::Unusable;
 
 /// A server answered a formatting request.
@@ -70,11 +73,12 @@ fn deliver(dispatch: &DispatchBus, window_id: WindowId, origin: Origin, result: 
 }
 
 /// The `FormattingOptions` to ask with, out of the editor's own indent settings.
-fn options_of(editor: &EditorConfig) -> Value {
-    json!({
-        "tabSize": editor.indent_width as u64,
-        "insertSpaces": !matches!(editor.indent_style, IndentStyle::Tabs),
-    })
+fn options_of(editor: &EditorConfig) -> FormattingOptions {
+    FormattingOptions {
+        tab_size: u32::from(editor.indent_width),
+        insert_spaces: !matches!(editor.indent_style, IndentStyle::Tabs),
+        ..FormattingOptions::default()
+    }
 }
 
 /// Asks the server to format, and applies what comes back.
@@ -111,25 +115,28 @@ impl LspPlugin {
             return Ok(PluginActionOutcome::Done);
         };
 
-        let uri = tracked.uri.clone();
+        let text_document = tracked.document();
         let dispatch = ctx.dispatch().clone();
         // One formatter only.
         let Some(attached) = tracked
             .servers
             .iter()
-            .find(|attached| self.server_offers(attached, Feature::Formatting))
+            .find(|attached| self.server_offers(attached, DocumentFormattingRequest::FEATURE))
             .cloned()
         else {
-            return Err(crate::nobody_offers(Feature::Formatting));
+            return Err(crate::nobody_offers(DocumentFormattingRequest::FEATURE));
         };
-        let params = json!({ "textDocument": { "uri": uri }, "options": options });
+        let params = DocumentFormattingParams {
+            text_document,
+            options,
+            work_done_progress_params: WorkDoneProgressParams::default(),
+        };
         let server_name = attached.name.clone();
         let id = self.servers.next_request_id();
-        self.servers.request(
+        self.servers.request::<DocumentFormattingRequest>(
             &attached,
             id,
-            Feature::Formatting.method(),
-            params,
+            &params,
             Box::new(move |answer| match answer {
                 Ok(result) => deliver(&dispatch, window_id, origin, result),
                 Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
@@ -270,7 +277,7 @@ mod tests {
         let editor =
             EditorConfig { indent_style: IndentStyle::Tabs, indent_width: 8, ..Default::default() };
 
-        assert_eq!(options_of(&editor), json!({ "tabSize": 8, "insertSpaces": false }));
+        assert_eq!(json!(options_of(&editor)), json!({ "tabSize": 8, "insertSpaces": false }));
     }
 
     #[test]
@@ -281,6 +288,6 @@ mod tests {
             ..Default::default()
         };
 
-        assert_eq!(options_of(&editor), json!({ "tabSize": 2, "insertSpaces": true }));
+        assert_eq!(json!(options_of(&editor)), json!({ "tabSize": 2, "insertSpaces": true }));
     }
 }

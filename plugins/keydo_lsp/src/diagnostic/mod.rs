@@ -10,10 +10,14 @@ use std::path::PathBuf;
 
 use gen_lsp_types::Code;
 use gen_lsp_types::DiagnosticSeverity;
+use gen_lsp_types::DocumentDiagnosticParams;
+use gen_lsp_types::DocumentDiagnosticRequest;
 use gen_lsp_types::FullDocumentDiagnosticReport;
+use gen_lsp_types::PartialResultParams;
 use gen_lsp_types::Position;
 use gen_lsp_types::Range;
 use gen_lsp_types::UnchangedDocumentDiagnosticReport;
+use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::context::ExecutionContext;
@@ -420,7 +424,7 @@ impl LspPlugin {
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return;
         };
-        let uri = tracked.uri.clone();
+        let text_document = tracked.document();
         let path = tracked.path.clone();
         let servers = tracked.servers.clone();
         let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
@@ -435,10 +439,16 @@ impl LspPlugin {
             };
             let reporter =
                 Reporter::pulled_from(attached.clone(), caps.diagnostic_identifier.clone());
-            let mut params = serde_json::json!({ "textDocument": { "uri": uri } });
-            if let Some(previous) = self.diagnostics.result_id(&attached, &path) {
-                params["previousResultId"] = Value::String(previous.to_string());
-            }
+            let params = DocumentDiagnosticParams {
+                text_document: text_document.clone(),
+                identifier: caps.diagnostic_identifier.clone(),
+                previous_result_id: self
+                    .diagnostics
+                    .result_id(&attached, &path)
+                    .map(str::to_string),
+                work_done_progress_params: WorkDoneProgressParams::default(),
+                partial_result_params: PartialResultParams::default(),
+            };
             let dispatch = dispatch.clone();
             let server = attached.name.clone();
             let path = path.clone();
@@ -448,11 +458,10 @@ impl LspPlugin {
             }
             let id = self.servers.next_request_id();
             self.in_flight_diagnostics.insert(asking, id);
-            self.servers.request(
+            self.servers.request::<DocumentDiagnosticRequest>(
                 &attached,
                 id,
-                "textDocument/diagnostic",
-                params,
+                &params,
                 Box::new(move |answer| {
                     let result = match answer {
                         Ok(result) => result,
@@ -1374,5 +1383,40 @@ mod tracker_tests {
         assert_eq!(tracker.stored(Path::new("/w/a.rs")).count(), 0);
         assert_eq!(tracker.result_id(&server, Path::new("/w/a.rs")), None);
         assert_eq!(tracker.result_id(&server, Path::new("/w/b.rs")), Some("r2"));
+    }
+}
+
+#[cfg(test)]
+mod pull_tests {
+    use keydo_core::buffer::events::OpenedBuffer;
+
+    use crate::servers::Outbound;
+    use crate::sync_tests::Serving;
+    use crate::wire::capabilities::Capabilities;
+
+    #[test]
+    fn a_pull_names_the_registered_identifier_and_the_last_result() {
+        let mut serving = Serving::new("fn main() {}\n");
+        let (server, buffer_id) = (serving.server.clone(), serving.buffer_id());
+        let caps = Capabilities {
+            pull_diagnostics: true,
+            diagnostic_identifier: Some("rust-analyzer".into()),
+            ..Capabilities::default()
+        };
+        serving.plugged.plugin().capabilities.insert(server.clone(), caps);
+        serving.deliver::<OpenedBuffer>(buffer_id);
+        while serving.received.try_recv().is_ok() {}
+        let plugin = serving.plugged.plugin();
+        let path = plugin.tracked[&buffer_id].path.clone();
+        plugin.diagnostics.compared_against(&server, &path, Some("r1"));
+
+        serving.stage.handle(|ctx| plugin.pull_diagnostics(buffer_id, ctx));
+
+        let Ok(Outbound::Request { method, params, .. }) = serving.received.try_recv() else {
+            panic!("a pull went out");
+        };
+        assert_eq!(method, "textDocument/diagnostic");
+        assert_eq!(params["identifier"], "rust-analyzer");
+        assert_eq!(params["previousResultId"], "r1");
     }
 }

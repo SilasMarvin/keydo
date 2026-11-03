@@ -15,11 +15,16 @@ use std::sync::Arc;
 
 use gen_lsp_types::CompletionItem;
 use gen_lsp_types::CompletionItemTextEdit;
+use gen_lsp_types::CompletionParams;
+use gen_lsp_types::CompletionRequest;
+use gen_lsp_types::CompletionResolveRequest;
 use gen_lsp_types::Documentation;
 use gen_lsp_types::InsertTextFormat;
+use gen_lsp_types::PartialResultParams;
 use gen_lsp_types::Position;
 use gen_lsp_types::Range;
 use gen_lsp_types::TextEdit;
+use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginActionOutcome;
@@ -51,7 +56,6 @@ use nucleo::pattern::CaseMatching;
 use nucleo::pattern::Normalization;
 use ropey::RopeSlice;
 use serde_json::Value;
-use serde_json::json;
 
 use crate::LspPlugin;
 use crate::apply;
@@ -624,10 +628,12 @@ impl LspPlugin {
         question: Question,
     ) {
         let Some(tracked) = self.tracked.get(&buffer_id) else { return };
-        let params = json!({
-            "textDocument": { "uri": tracked.uri },
-            "position": position,
-        });
+        let params = CompletionParams {
+            context: None,
+            text_document_position_params: tracked.at(position),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
+        };
         let resolvers: HashSet<ServerKey> = self
             .capabilities
             .iter()
@@ -636,10 +642,9 @@ impl LspPlugin {
             .collect();
         // Asked as the user types, so "nobody here offers that" and "the server has gone" are
         // ordinary rather than worth a toast on each keystroke.
-        let _ = self.ask_each(
+        let _ = self.ask_each::<CompletionRequest>(
             question.window_id,
             buffer_id,
-            Feature::Completion,
             |_, caps| completes_after(caps, trigger),
             params,
             |attached, asked_id| {
@@ -791,11 +796,10 @@ impl LspPlugin {
         let key = wanted.key.clone();
         let id = self.servers.next_request_id();
         self.in_flight_documentation.insert(window_id, (ServerKey::clone(&key.server), id));
-        self.servers.request(
+        self.servers.request::<CompletionResolveRequest>(
             &wanted.key.server,
             id,
-            "completionItem/resolve",
-            json!(*wanted.item),
+            &wanted.item,
             Box::new(move |answer| {
                 let documentation = match answer {
                     Ok(result) => decode::read::<CompletionItem>(result)
@@ -854,11 +858,10 @@ impl LspPlugin {
         let dispatch = ctx.dispatch().clone();
         let server_name = server.name.clone();
         let id = self.servers.next_request_id();
-        self.servers.request(
+        self.servers.request::<CompletionResolveRequest>(
             server,
             id,
-            "completionItem/resolve",
-            json!(*resolve),
+            &resolve,
             Box::new(move |answer| {
                 let result = match answer {
                     Ok(result) => result,

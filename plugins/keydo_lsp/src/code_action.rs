@@ -5,10 +5,17 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 
 use gen_lsp_types::CodeAction;
+use gen_lsp_types::CodeActionContext;
 use gen_lsp_types::CodeActionKind;
+use gen_lsp_types::CodeActionParams;
+use gen_lsp_types::CodeActionRequest;
+use gen_lsp_types::CodeActionResolveRequest;
 use gen_lsp_types::CodeActionResponse;
 use gen_lsp_types::Command;
 use gen_lsp_types::ExecuteCommandParams;
+use gen_lsp_types::ExecuteCommandRequest;
+use gen_lsp_types::PartialResultParams;
+use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
@@ -43,7 +50,6 @@ use keydo_picker::PickerWidget;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
-use serde_json::json;
 
 use crate::Gathered;
 use crate::LspPlugin;
@@ -53,6 +59,7 @@ use crate::servers::RequestFailed;
 use crate::servers::status::ServerKey;
 use crate::ui::picker;
 use crate::wire::capabilities::Feature;
+use crate::wire::capabilities::FeatureRequest;
 use crate::wire::decode;
 use crate::wire::workspace::WorkspaceEdit;
 
@@ -526,19 +533,21 @@ impl LspPlugin {
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return Ok(PluginActionOutcome::Done);
         };
-        let uri = tracked.uri.clone();
-        let path = tracked.path.clone();
-        // A quickfix is a fix *for* a diagnostic: without them the server offers no fixes.
-        let params = json!({
-            "textDocument": { "uri": uri },
-            "range": at.range,
-            "context": { "diagnostics": self.diagnostics.over(&path, at.range) },
-        });
+        let params = CodeActionParams {
+            text_document: tracked.document(),
+            range: at.range,
+            // A quickfix is a fix *for* a diagnostic: without them the server offers no fixes.
+            context: CodeActionContext {
+                diagnostics: self.diagnostics.over(&tracked.path, at.range),
+                ..CodeActionContext::default()
+            },
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
+        };
         let dispatch = ctx.dispatch().clone();
-        self.ask_all(
+        self.ask_all::<CodeActionRequest, _>(
             window_id,
             buffer_id,
-            Feature::CodeAction,
             params,
             offered_from,
             move |gathered| {
@@ -700,15 +709,15 @@ impl LspPlugin {
         let dispatch = dispatch.clone();
         let server_name = server.name.clone();
         let id = self.servers.next_request_id();
-        self.servers.request(
+        let params = ExecuteCommandParams {
+            command: command.command,
+            arguments: command.arguments,
+            ..ExecuteCommandParams::default()
+        };
+        self.servers.request::<ExecuteCommandRequest>(
             &server,
             id,
-            Feature::ExecuteCommand.method(),
-            json!(ExecuteCommandParams {
-                command: command.command,
-                arguments: command.arguments,
-                ..ExecuteCommandParams::default()
-            }),
+            &params,
             Box::new(move |answer| match answer {
                 Ok(_) => {}
                 Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
@@ -757,7 +766,7 @@ impl LspPlugin {
         command: Option<&Command>,
     ) -> anyhow::Result<bool> {
         let Some(command) = command else { return Ok(false) };
-        let runnable = self.server_offers(attached, Feature::ExecuteCommand)
+        let runnable = self.server_offers(attached, ExecuteCommandRequest::FEATURE)
             && self
                 .capabilities
                 .get(attached)
@@ -787,11 +796,10 @@ impl LspPlugin {
         let id = self.servers.next_request_id();
         let asked = chosen.server.clone();
         let offered = chosen.command.clone();
-        self.servers.request(
+        self.servers.request::<CodeActionResolveRequest>(
             &chosen.server,
             id,
-            "codeAction/resolve",
-            json!(action),
+            &action,
             Box::new(move |answer| {
                 let resolution = match answer {
                     Ok(result) => resolution_of(result, offered.as_ref()),

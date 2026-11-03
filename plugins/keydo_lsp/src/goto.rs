@@ -3,8 +3,12 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use gen_lsp_types::DefinitionParams;
+use gen_lsp_types::DefinitionRequest;
 use gen_lsp_types::Location;
 use gen_lsp_types::LocationLink;
+use gen_lsp_types::PartialResultParams;
+use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginActionOutcome;
@@ -22,7 +26,6 @@ use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
 use serde::Deserialize;
 use serde_json::Value;
-use serde_json::json;
 
 use crate::Gathered;
 use crate::LspPlugin;
@@ -135,15 +138,15 @@ impl LspPlugin {
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return Ok(PluginActionOutcome::Done);
         };
-        let params = json!({
-            "textDocument": { "uri": tracked.uri },
-            "position": at.position,
-        });
+        let params = DefinitionParams {
+            text_document_position_params: tracked.at(at.position),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
+        };
         let dispatch = ctx.dispatch().clone();
-        self.ask_all(
+        self.ask_all::<DefinitionRequest, _>(
             window_id,
             buffer_id,
-            Feature::Definition,
             params,
             |_, result| all_targets(result),
             move |gathered| {

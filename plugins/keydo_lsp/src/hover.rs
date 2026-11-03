@@ -1,5 +1,8 @@
 //! What a server says about the symbol under the cursor.
 
+use gen_lsp_types::HoverParams;
+use gen_lsp_types::HoverRequest;
+use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
@@ -17,7 +20,6 @@ use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::ActiveHandle;
 use keydo_core::window::WindowId;
 use serde_json::Value;
-use serde_json::json;
 
 use crate::Gathered;
 use crate::LspPlugin;
@@ -492,15 +494,14 @@ impl LspPlugin {
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return Ok(PluginActionOutcome::Done);
         };
-        let params = json!({
-            "textDocument": { "uri": tracked.uri },
-            "position": at.position,
-        });
+        let params = HoverParams {
+            text_document_position_params: tracked.at(at.position),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+        };
         let dispatch = ctx.dispatch().clone();
-        self.ask_all(
+        self.ask_all::<HoverRequest, _>(
             window_id,
             buffer_id,
-            Feature::Hover,
             params,
             |_, result| contents_of(result),
             move |gathered| {

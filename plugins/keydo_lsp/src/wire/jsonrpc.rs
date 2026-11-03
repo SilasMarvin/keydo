@@ -90,7 +90,7 @@ impl Message {
 }
 
 /// A protocol value as JSON; the protocol's types have no shape JSON cannot hold.
-fn to_wire(value: impl Serialize) -> Value {
+pub(crate) fn to_wire(value: impl Serialize) -> Value {
     serde_json::to_value(value).expect("protocol types serialize")
 }
 

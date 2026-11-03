@@ -5,8 +5,11 @@
 
 use gen_lsp_types::InlayHint;
 use gen_lsp_types::InlayHintKind;
+use gen_lsp_types::InlayHintParams;
+use gen_lsp_types::InlayHintRequest;
 use gen_lsp_types::Label;
 use gen_lsp_types::Position;
+use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::Tendril;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::store::BufferStore;
@@ -26,7 +29,7 @@ use serde_json::Value;
 
 use crate::LspPlugin;
 use crate::servers::status::ServerKey;
-use crate::wire::capabilities::Feature;
+use crate::wire::capabilities::FeatureRequest;
 use crate::wire::decode;
 use crate::wire::position;
 
@@ -137,10 +140,10 @@ impl LspPlugin {
             let text = buffer.rope.slice(..);
             (position::char_to_position(text, text.len_chars()), buffer.history.mutation_epoch())
         };
-        let uri = tracked.uri.clone();
+        let text_document = tracked.document();
         let servers = tracked.servers.clone();
         for attached in servers {
-            if !self.server_offers(&attached, Feature::InlayHint) {
+            if !self.server_offers(&attached, InlayHintRequest::FEATURE) {
                 continue;
             }
             if let Some(previous) = self.in_flight_hints.remove(&(attached.clone(), buffer_id)) {
@@ -149,18 +152,15 @@ impl LspPlugin {
             let asked_id = self.servers.next_request_id();
             let dispatch = dispatch.clone();
             let server = attached.clone();
-            let params = serde_json::json!({
-                "textDocument": { "uri": uri },
-                "range": {
-                    "start": { "line": 0, "character": 0 },
-                    "end": { "line": end.line, "character": end.character },
-                },
-            });
-            self.servers.request(
+            let params = InlayHintParams {
+                text_document: text_document.clone(),
+                range: gen_lsp_types::Range { start: Position::new(0, 0), end },
+                work_done_progress_params: WorkDoneProgressParams::default(),
+            };
+            self.servers.request::<InlayHintRequest>(
                 &attached,
                 asked_id,
-                Feature::InlayHint.method(),
-                params,
+                &params,
                 // Dispatched even on failure, so the request stops counting as in flight.
                 Box::new(move |answer| {
                     dispatch.dispatch_event::<HintsResolved>(ResolvedHints {

@@ -21,6 +21,7 @@ use gen_lsp_types::DidOpenTextDocumentParams;
 use gen_lsp_types::DidSaveTextDocumentNotification;
 use gen_lsp_types::DidSaveTextDocumentParams;
 use gen_lsp_types::LanguageKind;
+use gen_lsp_types::Request;
 use gen_lsp_types::TextDocumentContentChangePartial;
 use gen_lsp_types::TextDocumentContentChangeWholeDocument;
 use gen_lsp_types::TextDocumentIdentifier;
@@ -48,6 +49,7 @@ use crate::servers::status::SessionId;
 use crate::servers::status::State;
 use crate::servers::status::server_states;
 use crate::wire::capabilities::Capabilities;
+use crate::wire::jsonrpc;
 use crate::wire::jsonrpc::Message;
 use crate::wire::jsonrpc::RequestId;
 use crate::wire::transport;
@@ -372,15 +374,16 @@ impl Servers {
         self.next_id + SHUTDOWN_ID
     }
 
-    /// Asks a running server something under `id`; `reply` runs exactly once.
-    pub fn request(
+    /// Asks a running server `R` under `id`; `reply` runs exactly once.
+    pub fn request<R: Request>(
         &mut self,
         key: &ServerKey,
         id: i64,
-        method: &'static str,
-        params: Value,
+        params: &R::Params,
         reply: OnAnswer,
     ) {
+        let method = R::METHOD.as_str();
+        let params = jsonrpc::to_wire(params);
         // Lost without an answer (a session that panicked, a request that reached a session as
         // it ended), the reply is still owed one.
         let owed = Owed { method, reply: Some(reply) };
@@ -451,8 +454,12 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
+    use gen_lsp_types::HoverParams;
+    use gen_lsp_types::HoverRequest;
     use gen_lsp_types::Position;
     use gen_lsp_types::Range;
+    use gen_lsp_types::TextDocumentPositionParams;
+    use gen_lsp_types::WorkDoneProgressParams;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
     use keydo_core::notification::Notification;
@@ -499,12 +506,24 @@ mod tests {
         ServerKey { name: name.into(), root: PathBuf::from("/owed") }
     }
 
+    /// A hover question, to have something to ask.
+    fn hover() -> HoverParams {
+        let at = TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri: Uri("file:///owed/a.rs".into()) },
+            position: Position::new(0, 0),
+        };
+        HoverParams {
+            text_document_position_params: at,
+            work_done_progress_params: WorkDoneProgressParams::default(),
+        }
+    }
+
     #[test]
     fn a_request_dropped_by_its_session_is_answered_disconnected() {
         let mut servers = Servers::default();
         let received = servers.connect(key("gone"));
         let (answers, reply) = answers();
-        servers.request(&key("gone"), 7, "textDocument/hover", Value::Null, reply);
+        servers.request::<HoverRequest>(&key("gone"), 7, &hover(), reply);
 
         // The session ends with the request still in its queue.
         drop(received);
@@ -521,7 +540,7 @@ mod tests {
         let mut servers = Servers::default();
         let mut received = servers.connect(key("here"));
         let (answers, reply) = answers();
-        servers.request(&key("here"), 7, "textDocument/hover", Value::Null, reply);
+        servers.request::<HoverRequest>(&key("here"), 7, &hover(), reply);
 
         let Ok(Outbound::Request { reply, .. }) = received.try_recv() else { panic!("sent") };
         reply(Ok(Value::Null));
@@ -533,7 +552,7 @@ mod tests {
     fn a_request_to_a_server_that_is_not_running_is_answered_disconnected() {
         let mut servers = Servers::default();
         let (answers, reply) = answers();
-        servers.request(&key("never"), 7, "textDocument/hover", Value::Null, reply);
+        servers.request::<HoverRequest>(&key("never"), 7, &hover(), reply);
 
         let answers = answers.lock().expect("not poisoned");
         assert!(
@@ -581,11 +600,10 @@ mod tests {
         let answered = Arc::new(std::sync::Mutex::new(None));
         let into = Arc::clone(&answered);
 
-        servers.request(
+        servers.request::<HoverRequest>(
             &ServerKey { name: "never-started".into(), root: PathBuf::from("/work") },
             1,
-            "textDocument/hover",
-            serde_json::Value::Null,
+            &hover(),
             Box::new(move |reply| {
                 *into.lock().expect("not poisoned") = Some(reply);
             }),

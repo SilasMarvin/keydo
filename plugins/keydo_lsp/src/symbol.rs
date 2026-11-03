@@ -12,9 +12,15 @@ use std::sync::MutexGuard;
 use std::sync::PoisonError;
 
 use gen_lsp_types::DocumentSymbol;
+use gen_lsp_types::DocumentSymbolParams;
+use gen_lsp_types::DocumentSymbolRequest;
+use gen_lsp_types::PartialResultParams;
 use gen_lsp_types::SymbolKind;
+use gen_lsp_types::WorkDoneProgressParams;
 use gen_lsp_types::WorkspaceSymbol;
 use gen_lsp_types::WorkspaceSymbolLocation;
+use gen_lsp_types::WorkspaceSymbolParams;
+use gen_lsp_types::WorkspaceSymbolRequest;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
@@ -41,7 +47,6 @@ use keydo_picker::PickerWidget;
 use keydo_picker::QueryChangeCallback;
 use ropey::RopeSlice;
 use serde_json::Value;
-use serde_json::json;
 
 use crate::Gathered;
 use crate::LspPlugin;
@@ -49,6 +54,7 @@ use crate::servers::status::ServerKey;
 use crate::ui::picker;
 use crate::ui::picker::Located;
 use crate::wire::capabilities::Feature;
+use crate::wire::capabilities::FeatureRequest;
 use crate::wire::decode;
 use crate::wire::position::approximate_column;
 use crate::wire::position::column_in;
@@ -576,14 +582,17 @@ impl LspPlugin {
             return Ok(PluginActionOutcome::Done);
         };
         let path = tracked.path.clone();
-        let params = json!({ "textDocument": { "uri": tracked.uri } });
+        let params = DocumentSymbolParams {
+            text_document: tracked.document(),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
+        };
         let dispatch = ctx.dispatch().clone();
         // Converting the answer's UTF-16 columns needs the text.
         let buffers = Arc::clone(ctx.buffers());
-        self.ask_all(
+        self.ask_all::<DocumentSymbolRequest, _>(
             window_id,
             buffer_id,
-            Feature::DocumentSymbol,
             params,
             move |_, result| {
                 let buffer = buffers.get(buffer_id)?;
@@ -656,8 +665,8 @@ impl LspPlugin {
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
     ) -> PluginActionResult {
-        if !self.any_server_offers(Feature::WorkspaceSymbol) {
-            return Err(crate::nobody_offers(Feature::WorkspaceSymbol));
+        if !self.any_server_offers(WorkspaceSymbolRequest::FEATURE) {
+            return Err(crate::nobody_offers(WorkspaceSymbolRequest::FEATURE));
         }
         self.next_search += 1;
         spawn_workspace_float(ctx, self.next_search)
@@ -683,7 +692,7 @@ impl LspPlugin {
         let servers: Vec<ServerKey> = self
             .capabilities
             .iter()
-            .filter(|(_, caps)| Feature::WorkspaceSymbol.offered_by(caps))
+            .filter(|(_, caps)| WorkspaceSymbolRequest::FEATURE.offered_by(caps))
             .map(|(attached, _)| attached.clone())
             .collect();
         // A closed picker took its slot with it.
@@ -700,13 +709,15 @@ impl LspPlugin {
             let server_name = attached.name.clone();
             let root = root.clone();
             let (batch, generation) = (query.batch, query.generation);
-            let params = json!({ "query": query.text });
+            let params = WorkspaceSymbolParams {
+                query: query.text.clone(),
+                ..WorkspaceSymbolParams::default()
+            };
             let asked_id = self.servers.next_request_id();
-            self.servers.request(
+            self.servers.request::<WorkspaceSymbolRequest>(
                 &attached,
                 asked_id,
-                Feature::WorkspaceSymbol.method(),
-                params,
+                &params,
                 Box::new(move |answer| {
                     let result = match answer {
                         Ok(result) => result,

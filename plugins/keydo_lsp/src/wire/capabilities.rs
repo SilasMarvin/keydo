@@ -255,9 +255,10 @@ impl Capabilities {
     }
 }
 
-/// Spells `Feature` and `Feature::ALL` from one list, so the roster cannot fall behind.
+/// Spells `Feature`, `Feature::ALL` and each feature's request from one list, so the roster
+/// cannot fall behind.
 macro_rules! features {
-    ($($variant:ident),+ $(,)?) => {
+    ($($variant:ident => $request:ty),+ $(,)?) => {
         /// A feature this client asks servers for.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum Feature {
@@ -269,22 +270,31 @@ macro_rules! features {
             #[allow(dead_code, reason = "the roster the tests walk, so no feature goes unchecked")]
             pub const ALL: &[Self] = &[$(Self::$variant),+];
         }
+
+        $(impl FeatureRequest for $request {
+            const FEATURE: Feature = Feature::$variant;
+        })+
     };
 }
 
+/// The one request that asks a server for a feature.
+pub trait FeatureRequest: Request {
+    const FEATURE: Feature;
+}
+
 features![
-    Hover,
-    Definition,
-    References,
-    Formatting,
-    Rename,
-    CodeAction,
-    DocumentSymbol,
-    WorkspaceSymbol,
-    SignatureHelp,
-    Completion,
-    InlayHint,
-    ExecuteCommand,
+    Hover => HoverRequest,
+    Definition => DefinitionRequest,
+    References => ReferencesRequest,
+    Formatting => DocumentFormattingRequest,
+    Rename => RenameRequest,
+    CodeAction => CodeActionRequest,
+    DocumentSymbol => DocumentSymbolRequest,
+    WorkspaceSymbol => WorkspaceSymbolRequest,
+    SignatureHelp => SignatureHelpRequest,
+    Completion => CompletionRequest,
+    InlayHint => InlayHintRequest,
+    ExecuteCommand => ExecuteCommandRequest,
 ];
 
 impl Feature {
@@ -302,24 +312,6 @@ impl Feature {
             Self::Completion => capabilities.completion,
             Self::InlayHint => capabilities.inlay_hint,
             Self::ExecuteCommand => capabilities.execute_command,
-        }
-    }
-
-    /// The one request that asks for this feature.
-    pub fn method(self) -> &'static str {
-        match self {
-            Self::Hover => HoverRequest::METHOD.as_str(),
-            Self::Definition => DefinitionRequest::METHOD.as_str(),
-            Self::References => ReferencesRequest::METHOD.as_str(),
-            Self::Formatting => DocumentFormattingRequest::METHOD.as_str(),
-            Self::Rename => RenameRequest::METHOD.as_str(),
-            Self::CodeAction => CodeActionRequest::METHOD.as_str(),
-            Self::DocumentSymbol => DocumentSymbolRequest::METHOD.as_str(),
-            Self::WorkspaceSymbol => WorkspaceSymbolRequest::METHOD.as_str(),
-            Self::SignatureHelp => SignatureHelpRequest::METHOD.as_str(),
-            Self::Completion => CompletionRequest::METHOD.as_str(),
-            Self::InlayHint => InlayHintRequest::METHOD.as_str(),
-            Self::ExecuteCommand => ExecuteCommandRequest::METHOD.as_str(),
         }
     }
 
@@ -705,34 +697,25 @@ mod tests {
     }
 
     #[test]
-    fn every_feature_asks_for_itself() {
+    fn every_feature_is_asked_by_its_own_request() {
         let wiring = [
-            (Feature::Hover, "textDocument/hover"),
-            (Feature::Definition, "textDocument/definition"),
-            (Feature::References, "textDocument/references"),
-            (Feature::Formatting, "textDocument/formatting"),
-            (Feature::Rename, "textDocument/rename"),
-            (Feature::CodeAction, "textDocument/codeAction"),
-            (Feature::DocumentSymbol, "textDocument/documentSymbol"),
-            (Feature::WorkspaceSymbol, "workspace/symbol"),
-            (Feature::SignatureHelp, "textDocument/signatureHelp"),
-            (Feature::Completion, "textDocument/completion"),
-            (Feature::InlayHint, "textDocument/inlayHint"),
-            (Feature::ExecuteCommand, "workspace/executeCommand"),
+            (HoverRequest::FEATURE, Feature::Hover),
+            (DefinitionRequest::FEATURE, Feature::Definition),
+            (ReferencesRequest::FEATURE, Feature::References),
+            (DocumentFormattingRequest::FEATURE, Feature::Formatting),
+            (RenameRequest::FEATURE, Feature::Rename),
+            (CodeActionRequest::FEATURE, Feature::CodeAction),
+            (DocumentSymbolRequest::FEATURE, Feature::DocumentSymbol),
+            (WorkspaceSymbolRequest::FEATURE, Feature::WorkspaceSymbol),
+            (SignatureHelpRequest::FEATURE, Feature::SignatureHelp),
+            (CompletionRequest::FEATURE, Feature::Completion),
+            (InlayHintRequest::FEATURE, Feature::InlayHint),
+            (ExecuteCommandRequest::FEATURE, Feature::ExecuteCommand),
         ];
 
         assert_eq!(wiring.len(), Feature::ALL.len(), "every feature belongs in this table");
-
-        for &feature in Feature::ALL {
-            let method = keyed(&wiring, feature);
-            assert_eq!(feature.method(), method, "{} asks the wrong thing", feature.label());
-            // Two features sharing a method would land one's answer under the other's request.
-            let sharing: Vec<&str> = Feature::ALL
-                .iter()
-                .filter(|other| **other != feature && other.method() == feature.method())
-                .map(|other| other.label())
-                .collect();
-            assert!(sharing.is_empty(), "{} shares {method} with {sharing:?}", feature.label());
+        for (asked, feature) in wiring {
+            assert_eq!(asked, feature, "{} is asked by another feature's request", feature.label());
         }
     }
 }
