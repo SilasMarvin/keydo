@@ -13,6 +13,18 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use gen_lsp_types::CompletionItem;
+use gen_lsp_types::CompletionItemTextEdit;
+use gen_lsp_types::CompletionParams;
+use gen_lsp_types::CompletionRequest;
+use gen_lsp_types::CompletionResolveRequest;
+use gen_lsp_types::Documentation;
+use gen_lsp_types::InsertTextFormat;
+use gen_lsp_types::PartialResultParams;
+use gen_lsp_types::Position;
+use gen_lsp_types::Range;
+use gen_lsp_types::TextEdit;
+use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginActionOutcome;
@@ -44,7 +56,6 @@ use nucleo::pattern::CaseMatching;
 use nucleo::pattern::Normalization;
 use ropey::RopeSlice;
 use serde_json::Value;
-use serde_json::json;
 
 use crate::LspPlugin;
 use crate::apply;
@@ -55,12 +66,9 @@ use crate::signature::typed;
 use crate::ui::panel::COMPLETION_Z;
 use crate::wire::capabilities::Capabilities;
 use crate::wire::capabilities::Feature;
-use crate::wire::markup::markup_text;
-use crate::wire::position::Position;
-use crate::wire::position::Range;
-use crate::wire::position::TextEdit;
+use crate::wire::decode;
+use crate::wire::markup::documentation_text;
 use crate::wire::position::char_to_position;
-use crate::wire::workspace::text_edits;
 
 /// Lines of an item's documentation kept, so the `…` of one cut short fits beside the list.
 const DOC_LINES: usize = panel::MAX_ROWS - 1;
@@ -88,7 +96,7 @@ pub(crate) struct WantedDocs {
     pub window_id: WindowId,
     pub key: ItemKey,
     /// The item as the server sent it, handed back to it.
-    pub item: Arc<Value>,
+    pub item: Arc<CompletionItem>,
 }
 
 /// A server answered for an item's documentation.
@@ -158,13 +166,12 @@ pub(crate) struct ResolvedImports {
     pub edits: Vec<TextEdit>,
 }
 
-/// The extra edits a `completionItem/resolve` answer carries. Refused whole when any cannot be
-/// read, rather than applied in part.
-pub(crate) fn extra_edits_of(result: &Value) -> Result<Vec<TextEdit>, String> {
-    match result.get("additionalTextEdits").and_then(Value::as_array) {
-        Some(edits) => text_edits(edits).map_err(|_| "its edits could not be read".to_string()),
-        None => Ok(Vec::new()),
-    }
+/// The extra edits a `completionItem/resolve` answer carries. Refused whole when the item cannot
+/// be read, rather than applied in part.
+pub(crate) fn extra_edits_of(result: Value) -> Result<Vec<TextEdit>, String> {
+    let resolved: CompletionItem = decode::read(result)
+        .ok_or_else(|| "the item it sent back could not be read".to_string())?;
+    Ok(resolved.additional_text_edits.unwrap_or_default())
 }
 
 /// The edits that still land where the server meant once the name has gone in and the user may
@@ -215,7 +222,7 @@ pub(crate) struct Item {
     /// What it is, in the server's prose, shown beside the list while it is chosen.
     pub documentation: Option<String>,
     /// The item as sent, handed back to `completionItem/resolve` for what the server left out.
-    pub resolve: Option<Arc<Value>>,
+    pub resolve: Option<Arc<CompletionItem>>,
     /// The server's pick for what is most likely wanted, shown first among the good matches.
     pub preselect: bool,
 }
@@ -233,87 +240,73 @@ impl Item {
 /// `isIncomplete` needs no handling: every keystroke asks again.
 ///
 /// `server` answered; `resolves` is whether it said it fills items in on request.
-pub(crate) fn items_of(result: &Value, server: &Arc<ServerKey>, resolves: bool) -> Vec<Item> {
-    let items = match result {
-        Value::Array(items) => items,
-        Value::Object(list) => match list.get("items").and_then(Value::as_array) {
-            Some(items) => items,
-            None => return Vec::new(),
-        },
-        _ => return Vec::new(),
-    };
-    let mut ranked: Vec<(&str, Item)> = items
-        .iter()
-        .filter_map(|value| {
-            let item = item_of(value, server, resolves)?;
-            let sort = value.get("sortText").and_then(Value::as_str);
-            Some((sort.unwrap_or(value.get("label")?.as_str()?), item))
-        })
-        .collect();
-    ranked.sort_by_key(|&(sort, _)| sort);
-    ranked.into_iter().map(|(_, item)| item).collect()
+pub(crate) fn items_of(result: Value, server: &Arc<ServerKey>, resolves: bool) -> Vec<Item> {
+    let mut items: Vec<CompletionItem> = match result {
+        Value::Object(mut list) => decode::items(list.remove("items").unwrap_or_default()),
+        items => decode::items(items),
+    }
+    .unwrap_or_default();
+    items.sort_by(|left, right| sort_text(left).cmp(sort_text(right)));
+    items.into_iter().filter_map(|sent| item_of(sent, server, resolves)).collect()
 }
 
-fn item_of(value: &Value, server: &Arc<ServerKey>, resolves: bool) -> Option<Item> {
-    let label = value.get("label")?.as_str()?.trim().to_string();
+/// What an item ranks by: its `sortText`, or its label when it has none.
+fn sort_text(item: &CompletionItem) -> &str {
+    item.sort_text.as_deref().unwrap_or(&item.label)
+}
+
+fn item_of(sent: CompletionItem, server: &Arc<ServerKey>, resolves: bool) -> Option<Item> {
+    let label = sent.label.trim().to_string();
     if label.is_empty() {
         return None;
     }
-    // `textEdit` is a `TextEdit` (`range`) or an `InsertReplaceEdit`, whose `replace` spans the
-    // whole word.
-    let edit = value.get("textEdit");
-    let range = edit.and_then(|edit| {
-        let range = edit.get("range").or_else(|| edit.get("replace"))?;
-        serde_json::from_value::<Range>(range.clone()).ok()
-    });
-    let text = edit
-        .and_then(|edit| Some(edit.get("newText")?.as_str()?.to_string()))
-        .or_else(|| Some(value.get("insertText")?.as_str()?.to_string()))
-        .unwrap_or_else(|| label.clone());
-
-    let snippet = value.get("insertTextFormat").and_then(Value::as_u64) == Some(2);
-
-    // An item whose extra edits cannot all be read is not offered, rather than applied in part.
-    let sent = value.get("additionalTextEdits").and_then(Value::as_array);
-    let additional = match sent {
-        Some(edits) => text_edits(edits).ok()?,
-        None => Vec::new(),
-    };
-    let documentation = value.get("documentation").and_then(documentation_of);
-    let edits_left_out = sent.is_none();
+    let documentation = sent.documentation.as_ref().and_then(documentation_of);
+    let edits_left_out = sent.additional_text_edits.is_none();
     // Only what was left out is worth asking for.
     let resolve =
-        (resolves && (edits_left_out || documentation.is_none())).then(|| Arc::new(value.clone()));
-
-    let filter = value
-        .get("filterText")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| label.clone());
+        (resolves && (edits_left_out || documentation.is_none())).then(|| Arc::new(sent.clone()));
+    let CompletionItem {
+        text_edit,
+        insert_text,
+        insert_text_format,
+        filter_text,
+        detail,
+        preselect,
+        additional_text_edits,
+        ..
+    } = sent;
+    // An `InsertReplaceEdit`'s `replace` spans the whole word.
+    let (range, edit_text) = match text_edit {
+        Some(CompletionItemTextEdit::TextEdit(edit)) => (Some(edit.range), Some(edit.new_text)),
+        Some(CompletionItemTextEdit::InsertReplaceEdit(edit)) => {
+            (Some(edit.replace), Some(edit.new_text))
+        }
+        None => (None, None),
+    };
     Some(Item {
         server: Arc::clone(server),
-        detail: value.get("detail").and_then(Value::as_str).map(str::to_string),
+        text: edit_text.or(insert_text).unwrap_or_else(|| label.clone()),
+        snippet: insert_text_format == Some(InsertTextFormat::Snippet),
+        filter: filter_text.unwrap_or_else(|| label.clone()),
+        detail,
         label,
-        filter,
         range,
-        text,
-        snippet,
-        additional,
+        additional: additional_text_edits.unwrap_or_default(),
         edits_left_out,
         documentation,
         resolve,
-        preselect: value.get("preselect").and_then(Value::as_bool).unwrap_or(false),
+        preselect: preselect.unwrap_or(false),
     })
 }
 
 /// The item as its server sent it, when it left its extra edits out to send on request.
-fn imports_left_out(item: &Item) -> Option<Arc<Value>> {
+fn imports_left_out(item: &Item) -> Option<Arc<CompletionItem>> {
     item.resolve.clone().filter(|_| item.edits_left_out)
 }
 
 /// An item's documentation, cut to what fits beside the list.
-fn documentation_of(documentation: &Value) -> Option<String> {
-    let text = trim(&markup_text(documentation)?, Some(DOC_LINES));
+fn documentation_of(documentation: &Documentation) -> Option<String> {
+    let text = trim(documentation_text(documentation), Some(DOC_LINES));
     (!text.is_empty()).then_some(text)
 }
 
@@ -636,10 +629,12 @@ impl LspPlugin {
         question: Question,
     ) {
         let Some(tracked) = self.tracked.get(&buffer_id) else { return };
-        let params = json!({
-            "textDocument": { "uri": tracked.uri },
-            "position": position,
-        });
+        let params = CompletionParams {
+            context: None,
+            text_document_position_params: tracked.at(position),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
+        };
         let resolvers: HashSet<ServerKey> = self
             .capabilities
             .iter()
@@ -648,10 +643,9 @@ impl LspPlugin {
             .collect();
         // Asked as the user types, so "nobody here offers that" and "the server has gone" are
         // ordinary rather than worth a toast on each keystroke.
-        let _ = self.ask_each(
+        let _ = self.ask_each::<CompletionRequest>(
             question.window_id,
             buffer_id,
-            Feature::Completion,
             |_, caps| completes_after(caps, trigger),
             params,
             |attached, asked_id| {
@@ -660,7 +654,7 @@ impl LspPlugin {
                 let resolves = resolvers.contains(attached);
                 Box::new(move |reply| {
                     let items: Arc<[Item]> = match reply {
-                        Ok(result) => items_of(&result, &server, resolves).into(),
+                        Ok(result) => items_of(result, &server, resolves).into(),
                         // Logged, not toasted: a failing server would say so on every keystroke.
                         Err(failure) => {
                             tracing::debug!(server = %server.name, "no completions: {failure}");
@@ -803,14 +797,14 @@ impl LspPlugin {
         let key = wanted.key.clone();
         let id = self.servers.next_request_id();
         self.in_flight_documentation.insert(window_id, (ServerKey::clone(&key.server), id));
-        self.servers.request(
+        self.servers.request::<CompletionResolveRequest>(
             &wanted.key.server,
             id,
-            "completionItem/resolve",
-            Value::clone(&wanted.item),
+            &wanted.item,
             Box::new(move |answer| {
                 let documentation = match answer {
-                    Ok(result) => result.get("documentation").and_then(documentation_of),
+                    Ok(result) => decode::read::<CompletionItem>(result)
+                        .and_then(|resolved| documentation_of(&resolved.documentation?)),
                     // Taken back for another item; this one is asked again if chosen again.
                     Err(RequestFailed::Cancelled) => return,
                     Err(failure) => {
@@ -857,7 +851,7 @@ impl LspPlugin {
         &mut self,
         window_id: WindowId,
         server: &ServerKey,
-        resolve: Arc<Value>,
+        resolve: Arc<CompletionItem>,
         accepted: Asked,
         name_start: Position,
         ctx: &mut dyn ExecutionContext,
@@ -865,11 +859,10 @@ impl LspPlugin {
         let dispatch = ctx.dispatch().clone();
         let server_name = server.name.clone();
         let id = self.servers.next_request_id();
-        self.servers.request(
+        self.servers.request::<CompletionResolveRequest>(
             server,
             id,
-            "completionItem/resolve",
-            Value::clone(&resolve),
+            &resolve,
             Box::new(move |answer| {
                 let result = match answer {
                     Ok(result) => result,
@@ -879,7 +872,7 @@ impl LspPlugin {
                         return;
                     }
                 };
-                match extra_edits_of(&result) {
+                match extra_edits_of(result) {
                     Ok(edits) if edits.is_empty() => {}
                     Ok(edits) => {
                         dispatch.dispatch_event::<CompletionImportsResolved>(ResolvedImports {
@@ -1113,7 +1106,7 @@ mod tests {
         );
     }
 
-    fn at(line: usize, character: usize) -> Position {
+    fn at(line: u32, character: u32) -> Position {
         Position { line, character }
     }
 
@@ -1212,7 +1205,7 @@ mod tests {
             "insertText": "push",
         }]);
 
-        let items = items_of(&result, &offering_server(), false);
+        let items = items_of(result, &offering_server(), false);
 
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].label, "push");
@@ -1231,7 +1224,7 @@ mod tests {
             },
         ]);
 
-        let items = items_of(&result, &offering_server(), true);
+        let items = items_of(result, &offering_server(), true);
 
         let documentation = |label: &str| {
             let item = items.iter().find(|item| item.label == label).expect("offered");
@@ -1246,7 +1239,7 @@ mod tests {
     fn an_item_whose_extra_edits_are_null_has_them_resolved_on_accept() {
         let result = json!([{ "label": "HashMap", "additionalTextEdits": null }]);
 
-        let items = items_of(&result, &offering_server(), true);
+        let items = items_of(result, &offering_server(), true);
 
         assert!(imports_left_out(&items[0]).is_some());
     }
@@ -1255,10 +1248,10 @@ mod tests {
     fn an_item_without_documentation_is_kept_to_ask_for_it() {
         let result = json!([{ "label": "push", "additionalTextEdits": [] }]);
 
-        let items = items_of(&result, &offering_server(), true);
+        let items = items_of(result.clone(), &offering_server(), true);
 
         assert!(items[0].resolve.is_some(), "its documentation is left to ask for");
-        assert!(items_of(&result, &offering_server(), false)[0].resolve.is_none());
+        assert!(items_of(result, &offering_server(), false)[0].resolve.is_none());
     }
 
     #[test]
@@ -1272,7 +1265,7 @@ mod tests {
             { "label": "stdout", "additionalTextEdits": [good] },
         ]);
 
-        let labels: Vec<String> = items_of(&result, &offering_server(), false)
+        let labels: Vec<String> = items_of(result, &offering_server(), false)
             .into_iter()
             .map(|item| item.label)
             .collect();
@@ -1285,7 +1278,7 @@ mod tests {
     fn a_completion_list_is_read_like_an_array() {
         let result = json!({ "isIncomplete": true, "items": [{ "label": "one" }] });
 
-        assert_eq!(items_of(&result, &offering_server(), false)[0].label, "one");
+        assert_eq!(items_of(result, &offering_server(), false)[0].label, "one");
     }
 
     /// The range is what makes a completion replace the half-typed word rather than land next
@@ -1303,7 +1296,7 @@ mod tests {
             },
         }]);
 
-        let range = items_of(&result, &offering_server(), false)[0].range.expect("a range");
+        let range = items_of(result, &offering_server(), false)[0].range.expect("a range");
 
         assert_eq!((range.start.character, range.end.character), (4, 7));
     }
@@ -1321,7 +1314,7 @@ mod tests {
             }],
         }]);
 
-        let item = &items_of(&result, &offering_server(), false)[0];
+        let item = &items_of(result, &offering_server(), false)[0];
 
         assert_eq!(item.additional.len(), 1);
         assert!(item.additional[0].new_text.contains("HashMap"));
@@ -1335,7 +1328,7 @@ mod tests {
             "insertTextFormat": 2,
         }]);
 
-        let item = &items_of(&result, &offering_server(), false)[0];
+        let item = &items_of(result, &offering_server(), false)[0];
 
         assert_eq!(item.text, "map(|${1:x}| $0)");
         assert!(item.snippet);
@@ -1346,7 +1339,7 @@ mod tests {
     fn plain_text_is_not_read_as_a_snippet() {
         let result = json!([{ "label": "price", "insertText": "$total", "insertTextFormat": 1 }]);
 
-        assert_eq!(items_of(&result, &offering_server(), false)[0].text, "$total");
+        assert_eq!(items_of(result, &offering_server(), false)[0].text, "$total");
     }
 
     #[test]
@@ -1354,9 +1347,14 @@ mod tests {
         let result = json!([{ "label": "  " }, { "kind": 1 }, { "label": "real" }]);
 
         let labels: Vec<String> =
-            items_of(&result, &offering_server(), false).into_iter().map(|i| i.label).collect();
+            items_of(result, &offering_server(), false).into_iter().map(|i| i.label).collect();
 
         assert_eq!(labels, ["real"]);
+    }
+
+    /// An item as a server sent it, with nothing but its label.
+    fn sent(label: &str) -> CompletionItem {
+        CompletionItem { label: label.into(), ..CompletionItem::default() }
     }
 
     fn labelled(labels: &[&str]) -> Vec<Item> {
@@ -1429,7 +1427,7 @@ mod tests {
         ]);
 
         let labels: Vec<String> =
-            items_of(&result, &offering_server(), false).into_iter().map(|i| i.label).collect();
+            items_of(result, &offering_server(), false).into_iter().map(|i| i.label).collect();
 
         assert_eq!(labels, ["zebra", "mango", "apple", "banana"], "no sortText sorts by label");
     }
@@ -1438,7 +1436,7 @@ mod tests {
     fn a_preselected_item_says_so() {
         let result = json!([{ "label": "log", "preselect": true }, { "label": "lock" }]);
 
-        let items = items_of(&result, &offering_server(), false);
+        let items = items_of(result, &offering_server(), false);
 
         assert!(items.iter().find(|i| i.label == "log").expect("offered").preselect);
         assert!(!items.iter().find(|i| i.label == "lock").expect("offered").preselect);
@@ -1477,7 +1475,7 @@ mod tests {
     fn a_server_can_say_what_to_match_against() {
         let result = json!([{ "label": "into(as Into)", "filterText": "into" }]);
 
-        let items = items_of(&result, &offering_server(), false);
+        let items = items_of(result, &offering_server(), false);
 
         assert_eq!(matched(&items, "int"), ["into(as Into)"]);
     }
@@ -1492,10 +1490,10 @@ mod tests {
 
     #[test]
     fn nothing_to_offer_is_not_an_error() {
-        assert!(items_of(&Value::Null, &offering_server(), false).is_empty());
-        assert!(items_of(&json!([]), &offering_server(), false).is_empty());
+        assert!(items_of(Value::Null, &offering_server(), false).is_empty());
+        assert!(items_of(json!([]), &offering_server(), false).is_empty());
         assert!(
-            items_of(&json!({ "isIncomplete": false, "items": [] }), &offering_server(), false)
+            items_of(json!({ "isIncomplete": false, "items": [] }), &offering_server(), false)
                 .is_empty()
         );
     }
@@ -1503,13 +1501,14 @@ mod tests {
     #[test]
     fn an_item_that_left_its_extra_edits_out_is_resolved_by_the_server_that_sent_it() {
         let server = offering_server();
-        let sent = json!({ "label": "HashMap", "data": { "imports": ["std::collections"] } });
-        let result = json!([sent.clone(), { "label": "Vec", "additionalTextEdits": [] }]);
+        let offered = json!({ "label": "HashMap", "data": { "imports": ["std::collections"] } });
+        let result = json!([offered.clone(), { "label": "Vec", "additionalTextEdits": [] }]);
 
-        let items = items_of(&result, &server, true);
+        let items = items_of(result, &server, true);
 
         assert_eq!(items[0].server, server, "resolved by the server that sent it");
-        assert_eq!(imports_left_out(&items[0]), Some(Arc::new(sent)), "sent back as it came");
+        let sent_back = imports_left_out(&items[0]).map(|item| json!(*item));
+        assert_eq!(sent_back, Some(offered), "sent back as it came");
         assert_eq!(imports_left_out(&items[1]), None, "it sent its extra edits, even if none");
     }
 
@@ -1517,7 +1516,7 @@ mod tests {
     fn nothing_is_resolved_from_a_server_that_did_not_say_it_resolves() {
         let result = json!([{ "label": "HashMap", "data": { "imports": [] } }]);
 
-        assert_eq!(items_of(&result, &offering_server(), false)[0].resolve, None);
+        assert_eq!(items_of(result, &offering_server(), false)[0].resolve, None);
     }
 
     #[test]
@@ -1530,18 +1529,18 @@ mod tests {
             }],
         });
 
-        let edits = extra_edits_of(&answer).expect("readable");
+        let edits = extra_edits_of(answer).expect("readable");
 
         assert_eq!(edits.len(), 1);
         assert_eq!(edits[0].new_text, "use std::collections::HashMap;\n");
-        assert_eq!(extra_edits_of(&json!({ "label": "Vec" })), Ok(Vec::new()), "none to add");
+        assert_eq!(extra_edits_of(json!({ "label": "Vec" })), Ok(Vec::new()), "none to add");
     }
 
     #[test]
     fn a_resolve_answer_with_an_unreadable_extra_edit_is_refused() {
         let answer = json!({ "label": "HashMap", "additionalTextEdits": [{ "newText": "x" }] });
 
-        assert!(extra_edits_of(&answer).is_err());
+        assert!(extra_edits_of(answer).is_err());
     }
 
     #[test]
@@ -1560,7 +1559,7 @@ mod tests {
     fn an_item_with_no_insert_text_types_its_label() {
         let result = json!([{ "label": "value" }]);
 
-        assert_eq!(items_of(&result, &offering_server(), false)[0].text, "value");
+        assert_eq!(items_of(result, &offering_server(), false)[0].text, "value");
     }
 
     /// A list of `labels` from the stage's server, none of them documented, open over the editor.
@@ -1579,7 +1578,7 @@ mod tests {
                 additional: Vec::new(),
                 edits_left_out: false,
                 documentation: None,
-                resolve: Some(Arc::new(json!({ "label": label }))),
+                resolve: Some(Arc::new(sent(label))),
                 preselect: false,
             })
             .collect();
@@ -1707,7 +1706,10 @@ mod tests {
             .into_iter()
             .map(|detail| Item {
                 detail: Some(detail.into()),
-                resolve: Some(Arc::new(json!({ "label": "new", "detail": detail }))),
+                resolve: Some(Arc::new(CompletionItem {
+                    detail: Some(detail.into()),
+                    ..sent("new")
+                })),
                 ..labelled(&["new"]).remove(0)
             })
             .collect();
@@ -1760,6 +1762,7 @@ pub mod panel {
     use std::collections::HashMap;
     use std::sync::Arc;
 
+    use gen_lsp_types::CompletionItem;
     use keydo_core::action::WidgetActionOutcome;
     use keydo_core::action::WidgetActionResult;
     use keydo_core::context::ExecutionContext;
@@ -1781,7 +1784,6 @@ pub mod panel {
     use keydo_core::tui::widget::Renderable;
     use keydo_core::tui::widget::ViewContext;
     use keydo_core::tui::widget::WidgetId;
-    use serde_json::Value;
 
     use super::Asked;
     use super::CompletionDocsWanted;
@@ -1906,7 +1908,7 @@ pub mod panel {
         }
 
         /// The chosen item and the item as sent, if its documentation is unanswered and unasked.
-        pub(crate) fn take_question(&mut self) -> Option<(ItemKey, Arc<Value>)> {
+        pub(crate) fn take_question(&mut self) -> Option<(ItemKey, Arc<CompletionItem>)> {
             let (item, _) = self.chosen()?;
             if item.documentation.is_some() {
                 return None;
@@ -2218,8 +2220,9 @@ pub mod panel {
             items(count)
                 .into_iter()
                 .map(|item| {
-                    let sent = Arc::new(serde_json::json!({ "label": item.label }));
-                    Item { resolve: Some(sent), ..item }
+                    let sent =
+                        CompletionItem { label: item.label.clone(), ..CompletionItem::default() };
+                    Item { resolve: Some(Arc::new(sent)), ..item }
                 })
                 .collect()
         }

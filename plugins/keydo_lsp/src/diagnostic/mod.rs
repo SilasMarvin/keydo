@@ -1,5 +1,5 @@
-//! Diagnostics: the wire shapes, the mark namespace they live in, and the events that carry
-//! them from a server task to the main loop.
+//! Diagnostics: the mark namespace they live in, and the events that carry them from a server
+//! task to the main loop.
 
 pub mod decoration;
 
@@ -8,6 +8,16 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 
+use gen_lsp_types::Code;
+use gen_lsp_types::DiagnosticSeverity;
+use gen_lsp_types::DocumentDiagnosticParams;
+use gen_lsp_types::DocumentDiagnosticRequest;
+use gen_lsp_types::FullDocumentDiagnosticReport;
+use gen_lsp_types::PartialResultParams;
+use gen_lsp_types::Position;
+use gen_lsp_types::Range;
+use gen_lsp_types::UnchangedDocumentDiagnosticReport;
+use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::context::ExecutionContext;
@@ -19,21 +29,18 @@ use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::theme::Theme;
 use keydo_core::tui::widget::ViewContext;
-use serde::Deserialize;
-use serde::Serialize;
-use serde_json::Map;
 use serde_json::Value;
 
 use crate::LspPlugin;
 use crate::servers::RequestFailed;
 use crate::servers::status::ServerKey;
+use crate::wire::decode;
 use crate::wire::document_version;
+use crate::wire::markup::message_text;
 use crate::wire::position;
-use crate::wire::position::Range;
 
-/// LSP `DiagnosticSeverity`. Ordered worst-first, so `min` picks how a line is reported.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
-#[serde(try_from = "u8", into = "u8")]
+/// How bad a diagnostic is. Ordered worst-first, so `min` picks how a line is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
     Error,
     Warning,
@@ -42,6 +49,16 @@ pub enum Severity {
 }
 
 impl Severity {
+    /// A server's severity; one it left out or that is past the spec is shown as an error.
+    pub fn of(severity: Option<DiagnosticSeverity>) -> Self {
+        match severity {
+            Some(DiagnosticSeverity::Warning) => Self::Warning,
+            Some(DiagnosticSeverity::Information) => Self::Information,
+            Some(DiagnosticSeverity::Hint) => Self::Hint,
+            Some(DiagnosticSeverity::Error | DiagnosticSeverity::Custom(_)) | None => Self::Error,
+        }
+    }
+
     /// The theme scope for this severity's message, which themes set as a foreground. Its
     /// `diagnostic.*` scope is the squiggle's underline and would draw a message underlined.
     pub fn message_scope(self) -> &'static str {
@@ -88,54 +105,6 @@ impl From<Severity> for u8 {
     }
 }
 
-impl TryFrom<u8> for Severity {
-    type Error = String;
-
-    fn try_from(value: u8) -> Result<Self, String> {
-        match value {
-            1 => Ok(Self::Error),
-            2 => Ok(Self::Warning),
-            3 => Ok(Self::Information),
-            4 => Ok(Self::Hint),
-            other => Err(format!("{other} is not a diagnostic severity")),
-        }
-    }
-}
-
-/// One diagnostic as it arrives, positions still in LSP coordinates.
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WireDiagnostic {
-    pub range: Range,
-    /// Absent means "the client decides"; the spec's own fallback is an error.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub severity: Option<Severity>,
-    pub message: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
-    /// A number or a string; rendered, never matched on.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code: Option<Value>,
-    /// Everything else the server sent -- `data`, `tags`, `relatedInformation` and whatever a
-    /// later spec adds -- so a code action request hands the diagnostic back as it was
-    /// published. ruff keeps a diagnostic's fix in `data`, and offers no quick fix for one that
-    /// comes back without it.
-    #[serde(flatten)]
-    pub rest: Map<String, Value>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PublishDiagnosticsParams {
-    pub uri: String,
-    /// Read one at a time: an item the client cannot read must not discard the others.
-    #[serde(deserialize_with = "each_readable")]
-    pub diagnostics: Vec<WireDiagnostic>,
-    /// The version these were computed against, when the server echoes it.
-    #[serde(default)]
-    pub version: Option<i64>,
-}
-
 /// Which stream a set of diagnostics arrived on: a server, and the channel it used.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Reporter {
@@ -177,20 +146,20 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
-    pub fn from_wire(wire: WireDiagnostic, reporter: &Reporter) -> Self {
-        let code = wire.code.map(|code| match code {
-            Value::String(text) => text,
-            other => other.to_string(),
+    pub fn from_wire(wire: &gen_lsp_types::Diagnostic, reporter: &Reporter) -> Self {
+        let code = wire.code.as_ref().map(|code| match code {
+            Code::String(text) => text.clone(),
+            Code::Int(number) => number.to_string(),
         });
-        let origin = match (wire.source, code) {
+        let origin = match (wire.source.clone(), code) {
             (Some(source), Some(code)) => Some(format!("{source}({code})")),
             (Some(source), None) => Some(source),
             (None, Some(code)) => Some(code),
             (None, None) => None,
         };
         Self {
-            severity: wire.severity.unwrap_or(Severity::Error),
-            message: wire.message,
+            severity: Severity::of(wire.severity),
+            message: message_text(&wire.message).to_string(),
             reporter: reporter.clone(),
             origin,
         }
@@ -229,36 +198,13 @@ pub struct PublishedDiagnostics {
     /// A push names no channel of its own.
     pub server: ServerKey,
     pub path: PathBuf,
-    pub diagnostics: Vec<WireDiagnostic>,
+    pub diagnostics: Vec<gen_lsp_types::Diagnostic>,
     /// What the server had when it computed these, if it said.
-    pub version: Option<i64>,
+    pub version: Option<i32>,
 }
 
 impl KeydoEvent for DiagnosticsPublished {
     type Payload = PublishedDiagnostics;
-}
-
-/// Drops the items that cannot be read rather than failing the whole list.
-fn each_readable<'de, D>(deserializer: D) -> Result<Vec<WireDiagnostic>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let items = Vec::<Value>::deserialize(deserializer)?;
-    Ok(readable(items))
-}
-
-/// The diagnostics in `items` this client understands.
-pub fn readable(items: Vec<Value>) -> Vec<WireDiagnostic> {
-    items
-        .into_iter()
-        .filter_map(|item| match serde_json::from_value::<WireDiagnostic>(item) {
-            Ok(diagnostic) => Some(diagnostic),
-            Err(source) => {
-                tracing::debug!("skipping an unreadable diagnostic: {source}");
-                None
-            }
-        })
-        .collect()
 }
 
 /// A server said what it knows may have gone out of date, so it should be asked again.
@@ -286,28 +232,35 @@ pub struct ReportedDiagnostics {
     /// The request this answers; only the latest pull per server and buffer is folded.
     pub id: i64,
     /// The buffer's mutation epoch when the request went out.
-    pub asked_at_epoch: i64,
+    pub asked_at_epoch: i32,
     pub report: Report,
 }
 
 /// A `DocumentDiagnosticReport`, the answer to `textDocument/diagnostic`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Report {
-    Full { result_id: Option<String>, diagnostics: Vec<WireDiagnostic> },
+    Full { result_id: Option<String>, diagnostics: Vec<gen_lsp_types::Diagnostic> },
     Unchanged { result_id: String },
 }
 
 impl Report {
-    pub fn from_wire(result: &Value) -> Option<Self> {
-        let result_id = result.get("resultId").and_then(Value::as_str).map(ToString::to_string);
-        match result.get("kind").and_then(Value::as_str) {
-            Some("unchanged") => Some(Self::Unchanged { result_id: result_id? }),
-            // `full` is the default when a server omits the kind.
+    pub fn from_wire(result: Value) -> Option<Self> {
+        if result.is_null() {
+            return None;
+        }
+        match result.get("kind").and_then(Value::as_str).unwrap_or_default() {
+            "full" => {
+                let (report, diagnostics) =
+                    decode::with_items::<FullDocumentDiagnosticReport, _>(result, "items")?;
+                Some(Self::Full { result_id: report.result_id, diagnostics })
+            }
+            "unchanged" => {
+                let report: UnchangedDocumentDiagnosticReport = decode::read(result)?;
+                Some(Self::Unchanged { result_id: report.result_id })
+            }
             _ => {
-                let Some(Value::Array(items)) = result.get("items") else {
-                    return None;
-                };
-                Some(Self::Full { result_id, diagnostics: readable(items.clone()) })
+                tracing::warn!("unreadable diagnostic report: no known `kind`");
+                None
             }
         }
     }
@@ -324,7 +277,7 @@ impl Report {
 #[derive(Default, Debug)]
 pub struct Tracker {
     /// The last thing each stream said about a file.
-    published: HashMap<PathBuf, HashMap<Reporter, Vec<WireDiagnostic>>>,
+    published: HashMap<PathBuf, HashMap<Reporter, Vec<gen_lsp_types::Diagnostic>>>,
     /// Buffers waiting to be asked about: edited since the last quiet moment, opened before
     /// their server was ready, or holding an answer a later publish made stale.
     pulls_due: HashSet<BufferId>,
@@ -334,7 +287,10 @@ pub struct Tracker {
 
 impl Tracker {
     /// What every stream last said about `path`, for a buffer that opens it later.
-    pub fn stored(&self, path: &Path) -> impl Iterator<Item = (&Reporter, &[WireDiagnostic])> {
+    pub fn stored(
+        &self,
+        path: &Path,
+    ) -> impl Iterator<Item = (&Reporter, &[gen_lsp_types::Diagnostic])> {
         self.published
             .get(path)
             .into_iter()
@@ -342,12 +298,12 @@ impl Tracker {
             .map(|(reporter, diagnostics)| (reporter, diagnostics.as_slice()))
     }
 
-    /// The diagnostics held for `path` that touch `range`, in the shape the server sent them.
-    pub fn over(&self, path: &Path, range: position::Range) -> Vec<WireDiagnostic> {
+    /// The diagnostics held for `path` that touch `range`, to hand back to the server.
+    pub fn over(&self, path: &Path, range: Range) -> Vec<gen_lsp_types::Diagnostic> {
         let Some(streams) = self.published.get(path) else {
             return Vec::new();
         };
-        let at = |position: position::Position| (position.line, position.character);
+        let at = |position: Position| (position.line, position.character);
         streams
             .values()
             .flatten()
@@ -360,7 +316,12 @@ impl Tracker {
     }
 
     /// Replaces what `reporter` last said about `path`, leaving every other stream alone.
-    fn record(&mut self, path: &Path, reporter: &Reporter, diagnostics: &[WireDiagnostic]) {
+    fn record(
+        &mut self,
+        path: &Path,
+        reporter: &Reporter,
+        diagnostics: &[gen_lsp_types::Diagnostic],
+    ) {
         self.published
             .entry(path.to_path_buf())
             .or_default()
@@ -469,7 +430,7 @@ impl LspPlugin {
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return;
         };
-        let uri = tracked.uri.clone();
+        let text_document = tracked.document();
         let path = tracked.path.clone();
         let servers = tracked.servers.clone();
         let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
@@ -484,10 +445,16 @@ impl LspPlugin {
             };
             let reporter =
                 Reporter::pulled_from(attached.clone(), caps.diagnostic_identifier.clone());
-            let mut params = serde_json::json!({ "textDocument": { "uri": uri } });
-            if let Some(previous) = self.diagnostics.result_id(&attached, &path) {
-                params["previousResultId"] = Value::String(previous.to_string());
-            }
+            let params = DocumentDiagnosticParams {
+                text_document: text_document.clone(),
+                identifier: caps.diagnostic_identifier.clone(),
+                previous_result_id: self
+                    .diagnostics
+                    .result_id(&attached, &path)
+                    .map(str::to_string),
+                work_done_progress_params: WorkDoneProgressParams::default(),
+                partial_result_params: PartialResultParams::default(),
+            };
             let dispatch = dispatch.clone();
             let server = attached.name.clone();
             let path = path.clone();
@@ -497,11 +464,10 @@ impl LspPlugin {
             }
             let id = self.servers.next_request_id();
             self.in_flight_diagnostics.insert(asking, id);
-            self.servers.request(
+            self.servers.request::<DocumentDiagnosticRequest>(
                 &attached,
                 id,
-                "textDocument/diagnostic",
-                params,
+                &params,
                 Box::new(move |answer| {
                     let result = match answer {
                         Ok(result) => result,
@@ -517,7 +483,7 @@ impl LspPlugin {
                             return;
                         }
                     };
-                    let Some(report) = Report::from_wire(&result) else { return };
+                    let Some(report) = Report::from_wire(result) else { return };
                     dispatch.dispatch_event::<DiagnosticsReported>(ReportedDiagnostics {
                         reporter,
                         path,
@@ -566,7 +532,7 @@ impl LspPlugin {
         &mut self,
         reported: &'a ReportedDiagnostics,
         buffer: Option<&Buffer>,
-    ) -> Option<&'a [WireDiagnostic]> {
+    ) -> Option<&'a [gen_lsp_types::Diagnostic]> {
         let asking = (reported.reporter.server.clone(), reported.buffer_id);
         if self.in_flight_diagnostics.get(&asking) != Some(&reported.id) {
             // A later pull superseded this one; its answer is the one to fold.
@@ -630,7 +596,7 @@ impl LspPlugin {
 }
 
 /// Whether a publish describes text the buffer no longer has; one with no version is believed.
-pub fn is_stale(buffer: &Buffer, published: Option<i64>) -> bool {
+pub fn is_stale(buffer: &Buffer, published: Option<i32>) -> bool {
     let Some(published) = published else {
         return false;
     };
@@ -639,7 +605,11 @@ pub fn is_stale(buffer: &Buffer, published: Option<i64>) -> bool {
 
 /// Resolves `diagnostics` against the buffer's current text and replaces `reporter`'s marks
 /// with them, leaving every other stream's marks alone.
-pub fn apply(buffer: &mut Buffer, reporter: &Reporter, diagnostics: &[WireDiagnostic]) -> usize {
+pub fn apply(
+    buffer: &mut Buffer,
+    reporter: &Reporter,
+    diagnostics: &[gen_lsp_types::Diagnostic],
+) -> usize {
     let text = buffer.rope.slice(..);
     let resolved: Vec<_> = diagnostics
         .iter()
@@ -648,7 +618,7 @@ pub fn apply(buffer: &mut Buffer, reporter: &Reporter, diagnostics: &[WireDiagno
             Some((
                 // A mark's range is char offsets; the wire's `Range` is UTF-16 positions.
                 keydo_stdx::range::Range { start: chars.start, end: chars.end },
-                Diagnostic::from_wire(wire.clone(), reporter),
+                Diagnostic::from_wire(wire, reporter),
             ))
         })
         .collect();
@@ -722,12 +692,12 @@ mod tests {
         ServerKey { name: name.into(), root: PathBuf::from("/w") }
     }
 
-    fn wire(json: Value) -> WireDiagnostic {
+    fn wire(json: Value) -> gen_lsp_types::Diagnostic {
         serde_json::from_value(json).expect("a diagnostic")
     }
 
     /// An error over the first `len` characters of `line`.
-    fn on_line(line: u32, len: u32) -> WireDiagnostic {
+    fn on_line(line: u32, len: u32) -> gen_lsp_types::Diagnostic {
         wire(serde_json::json!({
             "range": { "start": { "line": line, "character": 0 },
                        "end": { "line": line, "character": len } },
@@ -758,13 +728,21 @@ mod tests {
 
     #[test]
     fn severity_maps_from_its_wire_number() {
-        let diagnostic = wire(serde_json::json!({
-            "range": { "start": { "line": 0, "character": 0 },
-                       "end": { "line": 0, "character": 1 } },
-            "severity": 2,
-            "message": "unused",
-        }));
-        assert_eq!(diagnostic.severity, Some(Severity::Warning));
+        for (number, severity) in [
+            (1, Severity::Error),
+            (2, Severity::Warning),
+            (3, Severity::Information),
+            (4, Severity::Hint),
+        ] {
+            let diagnostic = wire(serde_json::json!({
+                "range": { "start": { "line": 0, "character": 0 },
+                           "end": { "line": 0, "character": 1 } },
+                "severity": number,
+                "message": "unused",
+            }));
+            let shown = Diagnostic::from_wire(&diagnostic, &Reporter::pushed_by(named("x")));
+            assert_eq!(shown.severity, severity, "{number}");
+        }
     }
 
     #[test]
@@ -775,7 +753,7 @@ mod tests {
             "message": "boom",
         }));
         assert_eq!(
-            Diagnostic::from_wire(diagnostic, &Reporter::pushed_by(named("rust-analyzer")))
+            Diagnostic::from_wire(&diagnostic, &Reporter::pushed_by(named("rust-analyzer")))
                 .severity,
             Severity::Error
         );
@@ -791,7 +769,7 @@ mod tests {
             "code": "E0308",
         }));
         let diagnostic =
-            Diagnostic::from_wire(diagnostic, &Reporter::pushed_by(named("rust-analyzer")));
+            Diagnostic::from_wire(&diagnostic, &Reporter::pushed_by(named("rust-analyzer")));
         assert_eq!(diagnostic.origin.as_deref(), Some("rustc(E0308)"));
         assert_eq!(diagnostic.label(), "mismatched types [rustc(E0308)]");
     }
@@ -805,7 +783,7 @@ mod tests {
             "code": 42,
         }));
         assert_eq!(
-            Diagnostic::from_wire(diagnostic, &Reporter::pushed_by(named("x"))).origin.as_deref(),
+            Diagnostic::from_wire(&diagnostic, &Reporter::pushed_by(named("x"))).origin.as_deref(),
             Some("42")
         );
     }
@@ -818,7 +796,7 @@ mod tests {
             "message": "expected `i32`\n   found `&str`",
         }));
         assert_eq!(
-            Diagnostic::from_wire(diagnostic, &Reporter::pushed_by(named("x"))).label(),
+            Diagnostic::from_wire(&diagnostic, &Reporter::pushed_by(named("x"))).label(),
             "expected `i32`"
         );
     }
@@ -826,11 +804,12 @@ mod tests {
 
 #[cfg(test)]
 mod apply_tests {
+    use gen_lsp_types::Message;
+    use gen_lsp_types::Position;
     use keydo_core::buffer::core::Buffer;
     use ropey::Rope;
 
     use super::*;
-    use crate::wire::position::Position;
 
     fn named(name: &str) -> ServerKey {
         ServerKey { name: name.into(), root: PathBuf::from("/w") }
@@ -840,17 +819,15 @@ mod apply_tests {
         Buffer::builder().from_rope("test", Rope::from_str(text)).build().expect("buffer")
     }
 
-    fn wire(line: usize, message: &str) -> WireDiagnostic {
-        WireDiagnostic {
+    fn wire(line: u32, message: &str) -> gen_lsp_types::Diagnostic {
+        gen_lsp_types::Diagnostic {
             range: Range {
                 start: Position { line, character: 0 },
                 end: Position { line, character: 3 },
             },
-            severity: Some(Severity::Error),
-            message: message.to_string(),
-            source: None,
-            code: None,
-            rest: Map::new(),
+            severity: Some(DiagnosticSeverity::Error),
+            message: Message::String(message.to_string()),
+            ..gen_lsp_types::Diagnostic::default()
         }
     }
 
@@ -969,7 +946,8 @@ mod apply_tests {
 }
 
 #[cfg(test)]
-mod readable_tests {
+mod tolerance_tests {
+    use gen_lsp_types::PublishDiagnosticsParams;
     use serde_json::json;
 
     use super::*;
@@ -987,32 +965,49 @@ mod readable_tests {
 
     #[test]
     fn an_unreadable_diagnostic_does_not_discard_the_readable_ones() {
-        // Severity 0 is not a severity; 1 and 2 are error and warning.
-        let items = vec![item("first", 1), item("nonsense", 0), item("third", 2)];
+        let mut unreadable = item("nonsense", 1);
+        unreadable["severity"] = json!("bad");
+        let items = vec![item("first", 1), unreadable, item("third", 2)];
 
-        let kept = readable(items);
+        let kept: Vec<gen_lsp_types::Diagnostic> =
+            decode::items(Value::Array(items)).expect("a list");
 
-        let messages: Vec<&str> = kept.iter().map(|d| d.message.as_str()).collect();
+        let messages: Vec<&str> = kept.iter().map(|d| message_text(&d.message)).collect();
         assert_eq!(messages, ["first", "third"]);
     }
 
     #[test]
-    fn a_publish_reads_the_diagnostics_it_can() {
-        let params: PublishDiagnosticsParams = serde_json::from_value(json!({
-            "uri": "file:///w/a.rs",
-            "diagnostics": [item("kept", 1), item("dropped", 99)],
-        }))
-        .expect("the publish itself is readable");
+    fn a_severity_past_the_spec_is_shown_as_an_error() {
+        let wire: gen_lsp_types::Diagnostic = decode::item(item("odd", 99)).expect("readable");
 
-        assert_eq!(params.diagnostics.len(), 1);
-        assert_eq!(params.diagnostics[0].message, "kept");
+        let shown = Diagnostic::from_wire(
+            &wire,
+            &Reporter::pushed_by(ServerKey { name: "x".into(), root: PathBuf::from("/w") }),
+        );
+
+        assert_eq!(shown.severity, Severity::Error);
+    }
+
+    #[test]
+    fn a_publish_reads_the_diagnostics_it_can() {
+        let publish = json!({
+            "uri": "file:///w/a.rs",
+            "diagnostics": [item("kept", 1), { "message": "dropped" }],
+        });
+
+        let (params, diagnostics): (PublishDiagnosticsParams, Vec<gen_lsp_types::Diagnostic>) =
+            decode::with_items(publish, "diagnostics").expect("the publish itself is readable");
+
+        assert_eq!(params.uri.0, "file:///w/a.rs");
+        assert_eq!(diagnostics.len(), 1);
     }
 
     #[test]
     fn a_pulled_report_reads_the_diagnostics_it_can() {
-        let result = json!({ "kind": "full", "items": [item("kept", 1), item("dropped", 0)] });
+        let result =
+            json!({ "kind": "full", "items": [item("kept", 1), { "message": "dropped" }] });
 
-        let Some(Report::Full { diagnostics, .. }) = Report::from_wire(&result) else {
+        let Some(Report::Full { diagnostics, .. }) = Report::from_wire(result) else {
             panic!("expected a full report");
         };
 
@@ -1040,26 +1035,24 @@ mod report_tests {
     fn a_full_report_carries_its_diagnostics() {
         let result = json!({ "kind": "full", "resultId": "r1", "items": [item("bad")] });
 
-        let Some(Report::Full { result_id, diagnostics }) = Report::from_wire(&result) else {
+        let Some(Report::Full { result_id, diagnostics }) = Report::from_wire(result) else {
             panic!("expected a full report");
         };
         assert_eq!(result_id.as_deref(), Some("r1"));
         assert_eq!(diagnostics.len(), 1);
-        assert_eq!(diagnostics[0].message, "bad");
+        assert_eq!(message_text(&diagnostics[0].message), "bad");
     }
 
     #[test]
-    fn a_report_with_no_kind_is_full() {
-        let result = json!({ "items": [item("bad")] });
-
-        assert!(matches!(Report::from_wire(&result), Some(Report::Full { .. })));
+    fn a_report_with_no_kind_is_not_read() {
+        assert_eq!(Report::from_wire(json!({ "items": [item("bad")] })), None);
     }
 
     #[test]
     fn an_unchanged_report_carries_only_its_id() {
         let result = json!({ "kind": "unchanged", "resultId": "r2" });
 
-        let report = Report::from_wire(&result).expect("a report");
+        let report = Report::from_wire(result).expect("a report");
 
         assert_eq!(report, Report::Unchanged { result_id: "r2".into() });
         assert_eq!(report.result_id(), Some("r2"));
@@ -1067,20 +1060,22 @@ mod report_tests {
 
     #[test]
     fn something_that_is_not_a_report_is_not_read_as_one() {
-        assert_eq!(Report::from_wire(&Value::Null), None);
-        assert_eq!(Report::from_wire(&json!({ "kind": "unchanged" })), None);
+        assert_eq!(Report::from_wire(Value::Null), None);
+        assert_eq!(Report::from_wire(json!({ "kind": "unchanged" })), None);
+        assert_eq!(Report::from_wire(json!({ "kind": "full" })), None);
     }
 }
 
 #[cfg(test)]
 mod report_folding_tests {
+    use gen_lsp_types::Message;
+    use gen_lsp_types::Position;
     use keydo_core::buffer::core::Buffer;
     use ropey::Rope;
 
     use super::*;
     use crate::tests::key;
     use crate::tests::track;
-    use crate::wire::position::Position;
 
     const PATH: &str = "/work/a.rs";
     const BUFFER: BufferId = 1;
@@ -1091,17 +1086,15 @@ mod report_folding_tests {
         Buffer::builder().from_rope("test", Rope::from_str(text)).build().expect("buffer")
     }
 
-    fn wire(message: &str) -> WireDiagnostic {
-        WireDiagnostic {
+    fn wire(message: &str) -> gen_lsp_types::Diagnostic {
+        gen_lsp_types::Diagnostic {
             range: Range {
                 start: Position { line: 0, character: 0 },
                 end: Position { line: 0, character: 3 },
             },
-            severity: Some(Severity::Error),
-            message: message.to_string(),
-            source: None,
-            code: None,
-            rest: Map::new(),
+            severity: Some(DiagnosticSeverity::Error),
+            message: Message::String(message.to_string()),
+            ..gen_lsp_types::Diagnostic::default()
         }
     }
 
@@ -1120,7 +1113,7 @@ mod report_folding_tests {
         plugin
     }
 
-    fn reported(asked_at: i64, report: Report) -> ReportedDiagnostics {
+    fn reported(asked_at: i32, report: Report) -> ReportedDiagnostics {
         ReportedDiagnostics {
             reporter: Reporter::pulled_from(key("rust-analyzer"), None),
             path: PathBuf::from(PATH),
@@ -1148,17 +1141,18 @@ mod report_folding_tests {
         let mut messages: Vec<String> = plugin
             .diagnostics
             .stored(Path::new(PATH))
-            .flat_map(|(_, held)| held.iter().map(|diagnostic| diagnostic.message.clone()))
+            .flat_map(|(_, held)| held.iter().map(|diagnostic| message_text(&diagnostic.message)))
+            .map(str::to_string)
             .collect();
         messages.sort();
         messages
     }
 
-    fn drawn(diagnostics: Option<&[WireDiagnostic]>) -> Vec<&str> {
+    fn drawn(diagnostics: Option<&[gen_lsp_types::Diagnostic]>) -> Vec<&str> {
         diagnostics
             .unwrap_or_default()
             .iter()
-            .map(|diagnostic| diagnostic.message.as_str())
+            .map(|diagnostic| message_text(&diagnostic.message))
             .collect()
     }
 
@@ -1284,25 +1278,25 @@ mod report_folding_tests {
 
 #[cfg(test)]
 mod tracker_tests {
+    use gen_lsp_types::Message;
+    use gen_lsp_types::Position;
+
     use super::*;
-    use crate::wire::position::Position;
 
     fn named(name: &str) -> ServerKey {
         ServerKey { name: name.into(), root: PathBuf::from("/w") }
     }
 
-    fn at(line: usize, from: usize, to: usize) -> Range {
+    fn at(line: u32, from: u32, to: u32) -> Range {
         Range { start: Position { line, character: from }, end: Position { line, character: to } }
     }
 
-    fn wire(range: Range, message: &str) -> WireDiagnostic {
-        WireDiagnostic {
+    fn wire(range: Range, message: &str) -> gen_lsp_types::Diagnostic {
+        gen_lsp_types::Diagnostic {
             range,
-            severity: Some(Severity::Error),
-            message: message.to_string(),
-            source: None,
-            code: None,
-            rest: Map::new(),
+            severity: Some(DiagnosticSeverity::Error),
+            message: Message::String(message.to_string()),
+            ..gen_lsp_types::Diagnostic::default()
         }
     }
 
@@ -1322,20 +1316,21 @@ mod tracker_tests {
                 "message": "also here",
             }],
         });
-        let diagnostic: WireDiagnostic = serde_json::from_value(published.clone()).expect("read");
+        let diagnostic: gen_lsp_types::Diagnostic =
+            serde_json::from_value(published.clone()).expect("read");
 
         assert_eq!(serde_json::to_value(&diagnostic).expect("written"), published);
     }
 
     /// A range that runs from one line to another.
-    fn span(from: (usize, usize), to: (usize, usize)) -> Range {
+    fn span(from: (u32, u32), to: (u32, u32)) -> Range {
         Range {
             start: Position { line: from.0, character: from.1 },
             end: Position { line: to.0, character: to.1 },
         }
     }
 
-    fn holding(diagnostics: &[WireDiagnostic]) -> Tracker {
+    fn holding(diagnostics: &[gen_lsp_types::Diagnostic]) -> Tracker {
         let mut tracker = Tracker::default();
         tracker.record(Path::new("/w/a.rs"), &Reporter::pushed_by(named("rustc")), diagnostics);
         tracker
@@ -1345,7 +1340,7 @@ mod tracker_tests {
         tracker
             .over(Path::new("/w/a.rs"), range)
             .into_iter()
-            .map(|diagnostic| diagnostic.message)
+            .map(|diagnostic| message_text(&diagnostic.message).to_string())
             .collect()
     }
 
@@ -1395,5 +1390,40 @@ mod tracker_tests {
         assert_eq!(tracker.stored(Path::new("/w/a.rs")).count(), 0);
         assert_eq!(tracker.result_id(&server, Path::new("/w/a.rs")), None);
         assert_eq!(tracker.result_id(&server, Path::new("/w/b.rs")), Some("r2"));
+    }
+}
+
+#[cfg(test)]
+mod pull_tests {
+    use keydo_core::buffer::events::OpenedBuffer;
+
+    use crate::servers::Outbound;
+    use crate::sync_tests::Serving;
+    use crate::wire::capabilities::Capabilities;
+
+    #[test]
+    fn a_pull_names_the_registered_identifier_and_the_last_result() {
+        let mut serving = Serving::new("fn main() {}\n");
+        let (server, buffer_id) = (serving.server.clone(), serving.buffer_id());
+        let caps = Capabilities {
+            pull_diagnostics: true,
+            diagnostic_identifier: Some("rust-analyzer".into()),
+            ..Capabilities::default()
+        };
+        serving.plugged.plugin().capabilities.insert(server.clone(), caps);
+        serving.deliver::<OpenedBuffer>(buffer_id);
+        while serving.received.try_recv().is_ok() {}
+        let plugin = serving.plugged.plugin();
+        let path = plugin.tracked[&buffer_id].path.clone();
+        plugin.diagnostics.compared_against(&server, &path, Some("r1"));
+
+        serving.stage.handle(|ctx| plugin.pull_diagnostics(buffer_id, ctx));
+
+        let Ok(Outbound::Request { method, params, .. }) = serving.received.try_recv() else {
+            panic!("a pull went out");
+        };
+        assert_eq!(method, "textDocument/diagnostic");
+        assert_eq!(params["identifier"], "rust-analyzer");
+        assert_eq!(params["previousResultId"], "r1");
     }
 }

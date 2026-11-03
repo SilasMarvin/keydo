@@ -6,6 +6,11 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 
+use gen_lsp_types::PartialResultParams;
+use gen_lsp_types::ReferenceContext;
+use gen_lsp_types::ReferenceParams;
+use gen_lsp_types::ReferencesRequest;
+use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
@@ -28,7 +33,6 @@ use keydo_picker::PickerConfig;
 use keydo_picker::PickerItem;
 use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
-use serde_json::json;
 
 use crate::Gathered;
 use crate::LspPlugin;
@@ -289,19 +293,19 @@ impl LspPlugin {
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return Ok(PluginActionOutcome::Done);
         };
-        let params = json!({
-            "textDocument": { "uri": tracked.uri },
-            "position": at.position,
+        let params = ReferenceParams {
             // The declaration is one of the places the symbol is.
-            "context": { "includeDeclaration": true },
-        });
+            context: ReferenceContext { include_declaration: true },
+            text_document_position_params: tracked.at(at.position),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
+        };
         let dispatch = ctx.dispatch().clone();
-        self.ask_all(
+        self.ask_all::<ReferencesRequest, _>(
             window_id,
             buffer_id,
-            Feature::References,
             params,
-            |_, result| goto::all_targets(&result),
+            |_, result| goto::all_targets(result),
             move |gathered| {
                 dispatch.dispatch_event::<ReferencesResolved>(ResolvedReferences {
                     window_id,
