@@ -1,6 +1,7 @@
 //! Reading what a server sent into protocol types, keeping what reads of an answer partly off-spec.
 
 use std::any::type_name;
+use std::mem;
 
 use serde::de::DeserializeOwned;
 use serde_json::Map;
@@ -14,6 +15,20 @@ pub fn read<T: DeserializeOwned>(value: Value) -> Option<T> {
     serde_json::from_value(value)
         .inspect_err(|err| tracing::warn!("dropped an unreadable {}: {err}", type_name::<T>()))
         .ok()
+}
+
+/// `value` as a `T` whose list under `key` is left empty, and that list read item by item, so
+/// one item that does not read costs only itself.
+pub fn with_items<T: DeserializeOwned, I: DeserializeOwned>(
+    mut value: Value,
+    key: &str,
+) -> Option<(T, Vec<I>)> {
+    let list = value
+        .get_mut(key)
+        .filter(|list| list.is_array())
+        .map(|list| mem::replace(list, Value::Array(Vec::new())));
+    let whole = read(value)?;
+    Some((whole, list.map(items).unwrap_or_default()))
 }
 
 /// Each item of the list `value` that reads as a `T`, dropping the others; nothing for a non-list.
@@ -71,6 +86,8 @@ fn salvaged<T: DeserializeOwned>(key: &str, field: Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use gen_lsp_types::Position;
+    use gen_lsp_types::PublishDiagnosticsParams;
+    use gen_lsp_types::Range;
     use gen_lsp_types::ServerCapabilities;
     use gen_lsp_types::TextDocumentSync;
     use gen_lsp_types::TextDocumentSyncKind;
@@ -97,6 +114,32 @@ mod tests {
         ]));
 
         assert_eq!(positions, [Position::new(1, 2), Position::new(3, 4)]);
+    }
+
+    #[test]
+    fn a_list_inside_is_read_item_by_item() {
+        let (range, positions): (Range, Vec<Position>) = with_items(
+            json!({
+                "start": { "line": 0, "character": 0 },
+                "end": { "line": 0, "character": 1 },
+                "positions": [{ "line": 1, "character": 2 }, { "line": "one" }],
+            }),
+            "positions",
+        )
+        .expect("the rest reads");
+
+        assert_eq!(range.end, Position::new(0, 1));
+        assert_eq!(positions, [Position::new(1, 2)]);
+    }
+
+    #[test]
+    fn a_list_that_is_not_one_is_left_to_refuse_the_message() {
+        let read = with_items::<PublishDiagnosticsParams, Position>(
+            json!({ "uri": "file:///w/a.rs", "diagnostics": null }),
+            "diagnostics",
+        );
+
+        assert!(read.is_none(), "not read as a publish of nothing");
     }
 
     #[test]

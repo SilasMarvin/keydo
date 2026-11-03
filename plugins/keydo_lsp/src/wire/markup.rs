@@ -6,6 +6,7 @@ use gen_lsp_types::Contents;
 use gen_lsp_types::Documentation;
 #[allow(deprecated, reason = "servers still answer hovers in `MarkedString`")]
 use gen_lsp_types::MarkedString;
+use gen_lsp_types::Message;
 
 /// The text of a hover's contents, the deprecated `MarkedString` list joined a line apart.
 pub fn hover_text(contents: &Contents) -> Cow<'_, str> {
@@ -23,6 +24,14 @@ pub fn documentation_text(documentation: &Documentation) -> &str {
     match documentation {
         Documentation::String(text) => text,
         Documentation::MarkupContent(markup) => &markup.value,
+    }
+}
+
+/// The text of a diagnostic's message.
+pub fn message_text(message: &Message) -> &str {
+    match message {
+        Message::String(text) => text,
+        Message::MarkupContent(markup) => &markup.value,
     }
 }
 

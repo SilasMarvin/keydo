@@ -20,6 +20,7 @@ use gen_lsp_types::LspNotificationMethod;
 use gen_lsp_types::LspRequestMethod;
 use gen_lsp_types::ProgressParams;
 use gen_lsp_types::ProgressToken;
+use gen_lsp_types::PublishDiagnosticsParams;
 use gen_lsp_types::RegistrationParams;
 use gen_lsp_types::RegistrationRequest;
 use gen_lsp_types::Request;
@@ -40,7 +41,6 @@ use crate::apply::EditRequested;
 use crate::apply::ResolvedEdit;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::DiagnosticsStale;
-use crate::diagnostic::PublishDiagnosticsParams;
 use crate::diagnostic::PublishedDiagnostics;
 use crate::diagnostic::StaleDiagnostics;
 use crate::inlay::HintsStale;
@@ -64,6 +64,7 @@ use crate::servers::watched::Watched;
 use crate::wire::capabilities;
 use crate::wire::capabilities::Capabilities;
 use crate::wire::capabilities::Sync;
+use crate::wire::decode;
 use crate::wire::jsonrpc::Message;
 use crate::wire::jsonrpc::RequestId;
 use crate::wire::jsonrpc::ResponseError;
@@ -608,21 +609,21 @@ impl Session {
 
     /// Hands one publish over to the main loop. Positions stay in LSP coordinates.
     fn publish_diagnostics(&self, params: Value) {
-        let params: PublishDiagnosticsParams = match serde_json::from_value(params) {
-            Ok(params) => params,
-            Err(source) => {
-                tracing::error!(server = %self.key.name, "malformed publishDiagnostics: {source}");
-                return;
-            }
+        let Some((params, diagnostics)) =
+            decode::with_items::<PublishDiagnosticsParams, _>(params, "diagnostics")
+        else {
+            tracing::error!(server = %self.key.name, "malformed publishDiagnostics");
+            return;
         };
-        let Some(path) = uri::to_path(&params.uri) else {
-            tracing::debug!(server = %self.key.name, "diagnostics for a non-file uri: {}", params.uri);
+        let Some(path) = uri::to_path(&params.uri.0) else {
+            let uri = &params.uri.0;
+            tracing::debug!(server = %self.key.name, "diagnostics for a non-file uri: {uri}");
             return;
         };
         self.dispatch.dispatch_event::<DiagnosticsPublished>(PublishedDiagnostics {
             server: self.key.clone(),
             path,
-            diagnostics: params.diagnostics,
+            diagnostics,
             version: params.version,
         });
     }
@@ -1065,7 +1066,7 @@ mod tests {
         assert_eq!(published.0.name, "fake");
         assert_eq!(published.1, PathBuf::from("/work/a.rs"));
         assert_eq!(published.2, 1);
-        assert_eq!(published.3, "cannot find value `a`");
+        assert_eq!(published.3, gen_lsp_types::Message::String("cannot find value `a`".into()));
     }
 
     #[tokio::test]
