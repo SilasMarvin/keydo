@@ -19,16 +19,14 @@ pub fn read<T: DeserializeOwned>(value: Value) -> Option<T> {
 /// Each item of the list `value` that reads as a `T`, dropping the others; nothing for a non-list.
 pub fn items<T: DeserializeOwned>(value: Value) -> Vec<T> {
     let Value::Array(items) = value else { return Vec::new() };
-    items
-        .into_iter()
-        .filter_map(|item| {
-            serde_json::from_value(item)
-                .inspect_err(|err| {
-                    tracing::debug!("dropped an unreadable {}: {err}", type_name::<T>())
-                })
-                .ok()
-        })
-        .collect()
+    items.into_iter().filter_map(item).collect()
+}
+
+/// One item of a list as a `T`, or `None` when it does not read.
+pub fn item<T: DeserializeOwned>(value: Value) -> Option<T> {
+    serde_json::from_value(value)
+        .inspect_err(|err| tracing::debug!("dropped an unreadable {}: {err}", type_name::<T>()))
+        .ok()
 }
 
 /// `value` as a `T` whose fields are all optional, leaving out what of each field does not read.

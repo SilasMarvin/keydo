@@ -301,7 +301,7 @@ impl LspPlugin {
             buffer_id,
             Feature::References,
             params,
-            |_, result| goto::all_targets(&result),
+            |_, result| goto::all_targets(result),
             move |gathered| {
                 dispatch.dispatch_event::<ReferencesResolved>(ResolvedReferences {
                     window_id,

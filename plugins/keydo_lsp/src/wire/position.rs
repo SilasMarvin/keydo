@@ -4,16 +4,6 @@ use gen_lsp_types::Position;
 use gen_lsp_types::Range;
 use keydo_core::line_ending::LineEnding;
 use ropey::RopeSlice;
-use serde::Deserialize;
-
-/// A file and a place in it.
-#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
-pub struct Location {
-    pub uri: String,
-    /// Absent on a `WorkspaceSymbol` the server wants resolved before it will say where it is.
-    #[serde(default)]
-    pub range: Option<Range>,
-}
 
 /// A 1-based column, exact only for ASCII; use [`column_in`] when the text is in hand.
 pub fn approximate_column(position: Position) -> usize {
