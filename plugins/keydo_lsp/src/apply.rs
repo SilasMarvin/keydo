@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 
+use gen_lsp_types::Position;
+use gen_lsp_types::TextEdit;
 use keydo_core::Tendril;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
@@ -33,6 +35,8 @@ use keydo_core::syntax::Loader;
 use keydo_core::transaction::Transaction;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::editor::Editor;
+use keydo_snippet::Snippet;
+use keydo_snippet::session;
 use ropey::Rope;
 use ropey::RopeSlice;
 use serde::Deserialize;
@@ -43,7 +47,6 @@ use crate::servers::EditReply;
 use crate::servers::Notice;
 use crate::wire::document_version;
 use crate::wire::position;
-use crate::wire::position::TextEdit;
 use crate::wire::uri;
 use crate::wire::workspace::Change;
 use crate::wire::workspace::WorkspaceEdit;
@@ -108,7 +111,7 @@ pub(crate) fn write_edited(path: &Path, text: &str) -> anyhow::Result<()> {
 
 /// One change list with each file's edits gathered into a single set.
 pub(crate) fn merged(changes: &[Change]) -> Vec<Change> {
-    let flush = |gathered: &mut Vec<(PathBuf, Option<i64>, Vec<TextEdit>)>,
+    let flush = |gathered: &mut Vec<(PathBuf, Option<i32>, Vec<TextEdit>)>,
                  out: &mut Vec<Change>| {
         out.extend(gathered.drain(..).map(|(path, version, edits)| Change::Edits {
             path,
@@ -119,7 +122,7 @@ pub(crate) fn merged(changes: &[Change]) -> Vec<Change> {
 
     let mut out: Vec<Change> = Vec::with_capacity(changes.len());
     // Each file's edits so far, in the order the files were first named.
-    let mut gathered: Vec<(PathBuf, Option<i64>, Vec<TextEdit>)> = Vec::new();
+    let mut gathered: Vec<(PathBuf, Option<i32>, Vec<TextEdit>)> = Vec::new();
     for change in changes {
         match change {
             Change::Edits { path, version, edits } => {
@@ -181,6 +184,9 @@ pub(crate) struct ApplyEditsArgs {
     pub(crate) base_epoch: u64,
     /// The edits, as JSON: action params travel as a command line.
     pub(crate) edits: String,
+    /// The last edit's text is a snippet, whose tabstops are filled in once it is in.
+    #[arg(long)]
+    pub(crate) snippet: bool,
 }
 
 impl KeydoAction for ApplyEdits {
@@ -221,6 +227,12 @@ fn stale(path: &Path) -> String {
 /// What a buffer should do with a set of edits.
 enum Planned {
     Apply(Transaction),
+    /// Applied through a snippet session, the change at `at` inserting `snippet`.
+    Snippet {
+        changes: Vec<keydo_core::transaction::Change>,
+        at: usize,
+        snippet: Snippet,
+    },
     /// Another buffer's edits.
     NotMine,
     /// This buffer's edits, and nothing in them changes it.
@@ -254,9 +266,21 @@ fn plan(target: Target<'_>, args: &ApplyEditsArgs) -> Planned {
     if edits.is_empty() {
         return Planned::Unchanged;
     }
+    // Read before the edits are sorted, which loses which one it was.
+    let snippet = edits.last().filter(|_| args.snippet).and_then(|last| {
+        let range = position::range_to_chars(target.rope.slice(..), last.range)?;
+        Some((range, Snippet::parse(&last.new_text)))
+    });
     let Some(changes) = changes(target.rope.slice(..), target.line_ending, &edits) else {
         return Planned::Refused(format!("the server's edits do not fit {}", target.name()));
     };
+    // Sorting keeps edits over one range in order, so the snippet is the last over its own.
+    if let Some((range, snippet)) = snippet
+        && let Some(at) =
+            changes.iter().rposition(|(from, to, _)| (*from, *to) == (range.start, range.end))
+    {
+        return Planned::Snippet { changes, at, snippet };
+    }
     if changes
         .iter()
         .all(|(from, to, text)| from == to && text.as_ref().is_none_or(|t| t.is_empty()))
@@ -285,13 +309,14 @@ fn whole_document_cursor(
     }
     let was = position::char_to_position(rope.slice(..), cursor);
     let replaced = Rope::from_str(replacement.as_deref().unwrap_or(""));
-    let line = was.line.min(replaced.len_lines().saturating_sub(1));
-    position::position_to_char(replaced.slice(..), position::Position { line, ..was })
+    let last = u32::try_from(replaced.len_lines().saturating_sub(1)).unwrap_or(u32::MAX);
+    let line = was.line.min(last);
+    position::position_to_char(replaced.slice(..), Position { line, ..was })
 }
 
 fn apply_edits(
     editor: &mut Editor,
-    _widget_id: WidgetId,
+    widget_id: WidgetId,
     payload: &ParsedActionParams<ApplyEditsArgs>,
     ctx: &mut dyn ExecutionContext,
 ) -> WidgetActionResult<Editor> {
@@ -316,6 +341,11 @@ fn apply_edits(
         Planned::Apply(txn) => {
             if !editor.apply_change(txn, ctx.runtime()) {
                 tracing::debug!("the editor did not take the server's edits");
+            }
+        }
+        Planned::Snippet { changes, at, snippet } => {
+            if !session::insert(editor, widget_id, changes, at, &snippet, ctx) {
+                tracing::debug!("the editor did not take the server's snippet");
             }
         }
         Planned::NotMine | Planned::Unchanged | Planned::Stale => {}
@@ -650,11 +680,17 @@ impl LspPlugin {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::wire::position::Position;
-    use crate::wire::position::Range;
+    use gen_lsp_types::Position;
+    use gen_lsp_types::Range;
+    use keydo_core::config::EditorConfig;
+    use keydo_core::test::runtime;
+    use keydo_core::test::runtime::NoopDispatchSink;
+    use keydo_core::test::runtime::Stage;
+    use keydo_snippet::session::SnippetSession;
 
-    fn edit(line: usize, from: usize, to: usize, text: &str) -> TextEdit {
+    use super::*;
+
+    fn edit(line: u32, from: u32, to: u32, text: &str) -> TextEdit {
         TextEdit {
             range: Range {
                 start: Position { line, character: from },
@@ -948,6 +984,7 @@ mod tests {
             buffer_id: BUFFER,
             base_epoch: 3,
             edits: serde_json::to_string(edits).expect("serializable"),
+            snippet: false,
         }
     }
 
@@ -973,7 +1010,111 @@ mod tests {
                 panic!("expected an edit, got nothing to do")
             }
             Planned::Refused(message) => panic!("expected an edit, got: {message}"),
+            Planned::Snippet { .. } => panic!("expected a plain edit, got a snippet"),
         }
+    }
+
+    #[test]
+    fn a_snippet_is_planned_as_the_last_edit_wherever_it_sorts() {
+        let rope = Rope::from_str("f\nfn g() {}\n");
+        let edits = [edit(1, 0, 0, "use x;\n"), edit(0, 0, 1, "f(${1:a})")];
+        let args = ApplyEditsArgs { snippet: true, ..args(&edits) };
+
+        let Planned::Snippet { changes, at, .. } = plan(target(&rope, LineEnding::LF), &args)
+        else {
+            panic!("a snippet");
+        };
+
+        assert_eq!(at, 0, "sorted ahead of the edit sent before it");
+        assert_eq!((changes[at].0, changes[at].1), (0, 1));
+    }
+
+    fn snippet_stage(text: &str) -> Stage {
+        let text = Buffer::from_rope_with_source(
+            BufferSource::Memory { name: "snippet".into() },
+            Rope::from_str(text),
+            None,
+        );
+        Stage::new(runtime::env(EditorConfig::default()), text, Arc::new(NoopDispatchSink))
+    }
+
+    /// Applies `edits` like `ApplyEdits`, last a snippet if `snippet`; returns the primary range.
+    fn apply_through(stage: &mut Stage, edits: &[TextEdit], snippet: bool) -> (usize, usize) {
+        let buffer_id = stage.buffer().id();
+        let base_epoch =
+            stage.env().buffers.get_from_handle(stage.buffer()).read().history.mutation_epoch();
+        let edits = serde_json::to_string(edits).expect("json");
+        let args = ApplyEditsArgs { buffer_id, base_epoch, edits, snippet };
+        let editor_id = stage.window().main_widget_info().id.widget_id();
+        stage
+            .act_on(editor_id, |widget, ctx| {
+                let editor = widget.as_any_mut().downcast_mut::<Editor>().expect("the editor");
+                let applied = apply_edits(editor, editor_id, &ParsedActionParams::new(args), ctx);
+                assert!(applied.is_ok());
+                let primary = editor.document.selection().primary();
+                (primary.anchor, primary.head)
+            })
+            .expect("the editor")
+    }
+
+    fn staged_text(stage: &Stage) -> String {
+        stage.env().buffers.get_from_handle(stage.buffer()).read().rope.to_string()
+    }
+
+    #[test]
+    fn a_completion_snippet_goes_in_with_its_first_tabstop_selected() {
+        let mut stage = snippet_stage("f\n");
+
+        let selected = apply_through(&mut stage, &[edit(0, 0, 1, "f(${1:a}, ${2:b})$0")], true);
+
+        assert_eq!(staged_text(&stage), "f(a, b)\n");
+        assert_eq!(selected, (2, 3));
+        let sessions = stage.handle(|ctx| {
+            let window = ctx.current_window().expect("a window");
+            let editor = window.main_widget().typed::<Editor>().expect("the editor").handle;
+            window.attached::<SnippetSession>(editor).count()
+        });
+        assert_eq!(sessions, 1, "Tab moves on to `b`");
+    }
+
+    #[test]
+    fn an_import_sent_over_the_same_range_goes_in_ahead_of_the_snippet() {
+        let mut stage = snippet_stage("\n");
+        let edits = [edit(0, 0, 0, "use x;\n"), edit(0, 0, 0, "f(${1:a})")];
+
+        let selected = apply_through(&mut stage, &edits, true);
+
+        assert_eq!(staged_text(&stage), "use x;\nf(a)\n");
+        assert_eq!(selected, (9, 10));
+    }
+
+    #[test]
+    fn a_placeholder_is_still_typed_over_once_the_deferred_import_lands() {
+        let mut stage = snippet_stage("f\n");
+        apply_through(&mut stage, &[edit(0, 0, 1, "f(${1:a}, ${2:b})")], true);
+
+        apply_through(&mut stage, &[edit(0, 0, 0, "use x;\n")], false);
+        stage.type_text("v");
+
+        assert_eq!(staged_text(&stage), "use x;\nf(v, b)\n");
+    }
+
+    #[test]
+    fn a_snippet_takes_the_line_endings_of_its_buffer() {
+        let mut stage = snippet_stage("\r\n");
+
+        apply_through(&mut stage, &[edit(0, 0, 0, "if $1 {\n\t$0\n}")], true);
+
+        assert_eq!(staged_text(&stage), "if  {\r\n\t\r\n}\r\n");
+    }
+
+    #[test]
+    fn a_snippet_that_does_not_parse_goes_in_as_text() {
+        let mut stage = snippet_stage("f\n");
+
+        apply_through(&mut stage, &[edit(0, 0, 1, "f(${1:a")], true);
+
+        assert_eq!(staged_text(&stage), "f(${1:a\n");
     }
 
     #[test]
@@ -1020,8 +1161,12 @@ mod tests {
     #[test]
     fn edits_that_cannot_be_read_are_reported_rather_than_dropped() {
         let rope = Rope::from_str("abcdef\n");
-        let unreadable =
-            ApplyEditsArgs { buffer_id: BUFFER, base_epoch: 3, edits: "not json".to_string() };
+        let unreadable = ApplyEditsArgs {
+            buffer_id: BUFFER,
+            base_epoch: 3,
+            edits: "not json".to_string(),
+            snippet: false,
+        };
 
         let planned = plan(target(&rope, LineEnding::LF), &unreadable);
 

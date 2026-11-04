@@ -11,6 +11,16 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
 
+use gen_lsp_types::DocumentSymbol;
+use gen_lsp_types::DocumentSymbolParams;
+use gen_lsp_types::DocumentSymbolRequest;
+use gen_lsp_types::PartialResultParams;
+use gen_lsp_types::SymbolKind;
+use gen_lsp_types::WorkDoneProgressParams;
+use gen_lsp_types::WorkspaceSymbol;
+use gen_lsp_types::WorkspaceSymbolLocation;
+use gen_lsp_types::WorkspaceSymbolParams;
+use gen_lsp_types::WorkspaceSymbolRequest;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
@@ -36,9 +46,7 @@ use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
 use keydo_picker::QueryChangeCallback;
 use ropey::RopeSlice;
-use serde::Deserialize;
 use serde_json::Value;
-use serde_json::json;
 
 use crate::Gathered;
 use crate::LspPlugin;
@@ -46,8 +54,8 @@ use crate::servers::status::ServerKey;
 use crate::ui::picker;
 use crate::ui::picker::Located;
 use crate::wire::capabilities::Feature;
-use crate::wire::position::Location;
-use crate::wire::position::Range;
+use crate::wire::capabilities::FeatureRequest;
+use crate::wire::decode;
 use crate::wire::position::approximate_column;
 use crate::wire::position::column_in;
 use crate::wire::uri;
@@ -65,42 +73,36 @@ pub(crate) struct ResolvedSymbols {
     pub gathered: Gathered<Option<Vec<Symbol>>>,
 }
 
-/// `SymbolKind`, kept as the number on the wire.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Kind(u32);
-
-impl Kind {
-    /// The spec's own name for it.
-    fn label(self) -> &'static str {
-        match self.0 {
-            1 => "file",
-            2 => "module",
-            3 => "namespace",
-            4 => "package",
-            5 => "class",
-            6 => "method",
-            7 => "property",
-            8 => "field",
-            9 => "constructor",
-            10 => "enum",
-            11 => "interface",
-            12 => "function",
-            13 => "variable",
-            14 => "constant",
-            15 => "string",
-            16 => "number",
-            17 => "boolean",
-            18 => "array",
-            19 => "object",
-            20 => "key",
-            21 => "null",
-            22 => "variant",
-            23 => "struct",
-            24 => "event",
-            25 => "operator",
-            26 => "type param",
-            _ => "",
-        }
+/// The spec's own name for a symbol's kind, or nothing for one past the spec.
+fn kind_label(kind: SymbolKind) -> &'static str {
+    match kind {
+        SymbolKind::File => "file",
+        SymbolKind::Module => "module",
+        SymbolKind::Namespace => "namespace",
+        SymbolKind::Package => "package",
+        SymbolKind::Class => "class",
+        SymbolKind::Method => "method",
+        SymbolKind::Property => "property",
+        SymbolKind::Field => "field",
+        SymbolKind::Constructor => "constructor",
+        SymbolKind::Enum => "enum",
+        SymbolKind::Interface => "interface",
+        SymbolKind::Function => "function",
+        SymbolKind::Variable => "variable",
+        SymbolKind::Constant => "constant",
+        SymbolKind::String => "string",
+        SymbolKind::Number => "number",
+        SymbolKind::Boolean => "boolean",
+        SymbolKind::Array => "array",
+        SymbolKind::Object => "object",
+        SymbolKind::Key => "key",
+        SymbolKind::Null => "null",
+        SymbolKind::EnumMember => "variant",
+        SymbolKind::Struct => "struct",
+        SymbolKind::Event => "event",
+        SymbolKind::Operator => "operator",
+        SymbolKind::TypeParameter => "type param",
+        SymbolKind::Custom(_) => "",
     }
 }
 
@@ -108,7 +110,7 @@ impl Kind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Symbol {
     name: String,
-    kind: Kind,
+    kind: SymbolKind,
     /// Absolute.
     path: PathBuf,
     /// 1-based, where the name is, or where the declaration starts when the server said only
@@ -142,7 +144,7 @@ impl PickerItem for Symbol {
 
     fn render_row(&self) -> PickerRow {
         PickerRow::new()
-            .cell(self.kind.label().to_string())
+            .cell(kind_label(self.kind).to_string())
             .cell(self.name.clone())
             .cell(self.location())
     }
@@ -166,46 +168,18 @@ impl Located for Symbol {
     }
 }
 
-/// `DocumentSymbol`, the tree shape.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireDocumentSymbol {
-    name: String,
-    #[serde(default)]
-    kind: u32,
-    /// The whole declaration; a server that leaves it out is taken to mean just the name.
-    #[serde(default)]
-    range: Option<Range>,
-    selection_range: Range,
-    /// Left unread, so a malformed grandchild costs only itself.
-    #[serde(default)]
-    children: Option<Vec<Value>>,
-}
-
-/// `SymbolInformation` and the `WorkspaceSymbol` that replaced it: the flat shape.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireSymbolInformation {
-    name: String,
-    #[serde(default)]
-    kind: u32,
-    location: Location,
-}
-
 /// Everything in one file, flattened depth first.
-pub(crate) fn in_document(result: &Value, path: &Path, text: RopeSlice) -> Vec<Symbol> {
-    let Some(items) = result.as_array() else {
-        return Vec::new();
-    };
-    let tree = nodes(items);
-    if tree.is_empty() {
+pub(crate) fn in_document(result: Value, path: &Path, text: RopeSlice) -> Vec<Symbol> {
+    // `SymbolInformation[]`, the flat shape, places each symbol by a `location`.
+    let flat = result.get(0).is_some_and(|first| first.get("location").is_some());
+    if flat {
         return in_workspace(result);
     }
-    let mut flat = Vec::new();
-    for node in &tree {
-        flatten(node, path, text, &mut flat);
+    let mut symbols = Vec::new();
+    for node in &tree(result) {
+        flatten(node, path, text, &mut symbols);
     }
-    flat
+    symbols
 }
 
 /// Every server's symbols in file order, less any an earlier server already named: the same
@@ -248,49 +222,57 @@ fn overlap(a: &RangeInclusive<usize>, b: &RangeInclusive<usize>) -> bool {
     a.start() <= b.end() && b.start() <= a.end()
 }
 
-/// Every element that reads as a tree node, dropping the ones that do not.
-fn nodes(items: &[Value]) -> Vec<WireDocumentSymbol> {
-    items.iter().filter_map(|item| WireDocumentSymbol::deserialize(item).ok()).collect()
+/// Every node of `items` that reads as a `DocumentSymbol`; a malformed one costs only its subtree.
+fn tree(items: Value) -> Vec<DocumentSymbol> {
+    let Value::Array(items) = items else { return Vec::new() };
+    items
+        .into_iter()
+        .filter_map(|mut item| {
+            let children = item.as_object_mut()?.remove("children");
+            let node: DocumentSymbol = decode::item(item)?;
+            Some(DocumentSymbol { children: children.map(tree), ..node })
+        })
+        .collect()
 }
 
-fn flatten(node: &WireDocumentSymbol, path: &Path, text: RopeSlice, into: &mut Vec<Symbol>) {
+fn flatten(node: &DocumentSymbol, path: &Path, text: RopeSlice, into: &mut Vec<Symbol>) {
     let start = node.selection_range.start;
-    let whole = node.range.unwrap_or(node.selection_range);
+    let whole = node.range;
     into.push(Symbol {
         name: node.name.clone(),
-        kind: Kind(node.kind),
+        kind: node.kind,
         path: path.to_path_buf(),
-        line: start.line + 1,
+        line: start.line as usize + 1,
         column: column_in(text, start),
-        spans: whole.start.line + 1..=whole.end.line + 1,
+        spans: whole.start.line as usize + 1..=whole.end.line as usize + 1,
         // Same file for every row.
         shown: String::new(),
     });
-    for child in nodes(node.children.as_deref().unwrap_or_default()) {
-        flatten(&child, path, text, into);
+    for child in node.children.iter().flatten() {
+        flatten(child, path, text, into);
     }
 }
 
-/// Everything in the project matching a query.
-pub(crate) fn in_workspace(result: &Value) -> Vec<Symbol> {
-    let Some(items) = result.as_array() else {
-        return Vec::new();
-    };
-    items
-        .iter()
-        .filter_map(|item| {
-            let wire = WireSymbolInformation::deserialize(item).ok()?;
-            let path = uri::to_path(&wire.location.uri)?;
+/// Everything in the project matching a query, `SymbolInformation` read as a `WorkspaceSymbol`.
+pub(crate) fn in_workspace(result: Value) -> Vec<Symbol> {
+    decode::items::<WorkspaceSymbol>(result)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|symbol| {
             // A `WorkspaceSymbol` without a range wants resolving; nothing here resolves.
-            let whole = wire.location.range?;
+            let WorkspaceSymbolLocation::Location(location) = symbol.location else {
+                return None;
+            };
+            let path = uri::to_path(&location.uri.0)?;
+            let (whole, info) = (location.range, symbol.base_symbol_information);
             let start = whole.start;
             Some(Symbol {
-                name: wire.name,
-                kind: Kind(wire.kind),
+                name: info.name,
+                kind: info.kind,
                 path,
-                line: start.line + 1,
+                line: start.line as usize + 1,
                 column: approximate_column(start),
-                spans: start.line + 1..=whole.end.line + 1,
+                spans: start.line as usize + 1..=whole.end.line as usize + 1,
                 shown: String::new(),
             })
         })
@@ -599,19 +581,22 @@ impl LspPlugin {
             return Ok(PluginActionOutcome::Done);
         };
         let path = tracked.path.clone();
-        let params = json!({ "textDocument": { "uri": tracked.uri } });
+        let params = DocumentSymbolParams {
+            text_document: tracked.document(),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
+        };
         let dispatch = ctx.dispatch().clone();
         // Converting the answer's UTF-16 columns needs the text.
         let buffers = Arc::clone(ctx.buffers());
-        self.ask_all(
+        self.ask_all::<DocumentSymbolRequest, _>(
             window_id,
             buffer_id,
-            Feature::DocumentSymbol,
             params,
             move |_, result| {
                 let buffer = buffers.get(buffer_id)?;
                 let buffer = buffer.read();
-                Some(in_document(&result, &path, buffer.rope.slice(..)))
+                Some(in_document(result, &path, buffer.rope.slice(..)))
             },
             move |gathered| {
                 dispatch.dispatch_event::<DocumentSymbolsResolved>(ResolvedSymbols {
@@ -679,8 +664,8 @@ impl LspPlugin {
         _payload: &(),
         ctx: &mut dyn ExecutionContext,
     ) -> PluginActionResult {
-        if !self.any_server_offers(Feature::WorkspaceSymbol) {
-            return Err(crate::nobody_offers(Feature::WorkspaceSymbol));
+        if !self.any_server_offers(WorkspaceSymbolRequest::FEATURE) {
+            return Err(crate::nobody_offers(WorkspaceSymbolRequest::FEATURE));
         }
         self.next_search += 1;
         spawn_workspace_float(ctx, self.next_search)
@@ -706,7 +691,7 @@ impl LspPlugin {
         let servers: Vec<ServerKey> = self
             .capabilities
             .iter()
-            .filter(|(_, caps)| Feature::WorkspaceSymbol.offered_by(caps))
+            .filter(|(_, caps)| WorkspaceSymbolRequest::FEATURE.offered_by(caps))
             .map(|(attached, _)| attached.clone())
             .collect();
         // A closed picker took its slot with it.
@@ -723,13 +708,15 @@ impl LspPlugin {
             let server_name = attached.name.clone();
             let root = root.clone();
             let (batch, generation) = (query.batch, query.generation);
-            let params = json!({ "query": query.text });
+            let params = WorkspaceSymbolParams {
+                query: query.text.clone(),
+                ..WorkspaceSymbolParams::default()
+            };
             let asked_id = self.servers.next_request_id();
-            self.servers.request(
+            self.servers.request::<WorkspaceSymbolRequest>(
                 &attached,
                 asked_id,
-                Feature::WorkspaceSymbol.method(),
-                params,
+                &params,
                 Box::new(move |answer| {
                     let result = match answer {
                         Ok(result) => result,
@@ -741,7 +728,7 @@ impl LspPlugin {
                     let Some(injector) = injector_for(&results, batch, generation) else {
                         return;
                     };
-                    for found in relative_to(&root, in_workspace(&result)) {
+                    for found in relative_to(&root, in_workspace(result)) {
                         injector.push(found);
                     }
                 }),
@@ -779,7 +766,7 @@ mod tests {
     fn declared(name: &str, line: usize, column: usize, spans: RangeInclusive<usize>) -> Symbol {
         Symbol {
             name: name.into(),
-            kind: Kind(12),
+            kind: SymbolKind::Function,
             path: PathBuf::from("/w/a.py"),
             line,
             column,
@@ -892,33 +879,39 @@ mod tests {
         ]);
         let rope = ascii();
 
-        let symbols = in_document(&result, Path::new("/w/src/main.rs"), rope.slice(..));
+        let symbols = in_document(result, Path::new("/w/src/main.rs"), rope.slice(..));
 
         assert_eq!(
             symbols.iter().map(|symbol| symbol.name.as_str()).collect::<Vec<_>>(),
             ["inner", "Config", "name", "main"]
         );
-        assert_eq!(symbols[1].kind.label(), "struct");
+        assert_eq!(kind_label(symbols[1].kind), "struct");
         assert_eq!((symbols[1].line, symbols[1].column), (2, 16), "the name, not the whole item");
     }
 
     #[test]
     fn a_malformed_node_does_not_cost_the_rest_of_the_file() {
         let result = json!([
-            { "name": "first", "kind": 12, "selectionRange": range(0, 0) },
-            { "name": "kind_is_not_a_number", "kind": "struct", "selectionRange": range(1, 0) },
+            { "name": "first", "kind": 12, "range": range(0, 0), "selectionRange": range(0, 0) },
+            {
+                "name": "kind_is_not_a_number", "kind": "struct",
+                "range": range(1, 0), "selectionRange": range(1, 0),
+            },
             { "name": "no_selection_range", "kind": 12, "range": range(2, 0) },
             {
-                "name": "parent", "kind": 2, "selectionRange": range(3, 0),
+                "name": "parent", "kind": 2, "range": range(3, 0), "selectionRange": range(3, 0),
                 "children": [
                     { "name": "broken_child", "kind": 12 },
-                    { "name": "good_child", "kind": 12, "selectionRange": range(4, 0) },
+                    {
+                        "name": "good_child", "kind": 12,
+                        "range": range(4, 0), "selectionRange": range(4, 0),
+                    },
                 ],
             },
         ]);
         let rope = ascii();
 
-        let symbols = in_document(&result, Path::new("/w/a.rs"), rope.slice(..));
+        let symbols = in_document(result, Path::new("/w/a.rs"), rope.slice(..));
 
         assert_eq!(
             symbols.iter().map(|symbol| symbol.name.as_str()).collect::<Vec<_>>(),
@@ -931,9 +924,11 @@ mod tests {
     fn a_document_column_is_converted_against_the_file() {
         let rope = Rope::from_str("let 🦀_count = 1;\n");
         // "let " is four units and the crab is two, so the underscore is unit 6 and char 5.
-        let result = json!([{ "name": "_count", "kind": 13, "selectionRange": range(0, 6) }]);
+        let result = json!([
+            { "name": "_count", "kind": 13, "range": range(0, 0), "selectionRange": range(0, 6) },
+        ]);
 
-        let symbols = in_document(&result, Path::new("/w/a.rs"), rope.slice(..));
+        let symbols = in_document(result, Path::new("/w/a.rs"), rope.slice(..));
 
         assert_eq!(symbols[0].column, 6, "the column the editor counts, not the one on the wire");
     }
@@ -945,7 +940,7 @@ mod tests {
         ]);
         let rope = ascii();
 
-        let symbols = in_document(&result, Path::new("/w/src/main.rs"), rope.slice(..));
+        let symbols = in_document(result, Path::new("/w/src/main.rs"), rope.slice(..));
 
         assert_eq!(symbols[0].location(), "10");
         assert_eq!(
@@ -964,7 +959,7 @@ mod tests {
         }]);
         let rope = ascii();
 
-        let symbols = in_document(&result, Path::new("/w/src/main.rs"), rope.slice(..));
+        let symbols = in_document(result, Path::new("/w/src/main.rs"), rope.slice(..));
 
         assert_eq!(symbols.len(), 1);
         assert_eq!(symbols[0].name, "main");
@@ -979,7 +974,7 @@ mod tests {
             "location": { "uri": "file:///w/src/inner.rs", "range": range(1, 15) },
         }]);
 
-        let symbols = relative_to(Path::new("/w"), in_workspace(&result));
+        let symbols = relative_to(Path::new("/w"), in_workspace(result));
 
         assert_eq!(symbols[0].location(), "src/inner.rs:2");
         assert_eq!(
@@ -999,7 +994,7 @@ mod tests {
             },
         ]);
 
-        let symbols = in_workspace(&result);
+        let symbols = in_workspace(result);
 
         assert_eq!(symbols.len(), 1);
         assert_eq!(symbols[0].name, "Config");
@@ -1011,7 +1006,7 @@ mod tests {
             { "name": "x", "kind": 13, "location": { "uri": "untitled:1", "range": range(0, 0) } },
         ]);
 
-        assert!(in_workspace(&result).is_empty());
+        assert!(in_workspace(result).is_empty());
     }
 
     #[test]
@@ -1022,7 +1017,7 @@ mod tests {
             "location": { "uri": "file:///deps/tokio/lib.rs", "range": range(4, 0) },
         }]);
 
-        let symbols = relative_to(Path::new("/w"), in_workspace(&result));
+        let symbols = relative_to(Path::new("/w"), in_workspace(result));
 
         assert_eq!(symbols[0].location(), "/deps/tokio/lib.rs:5");
     }
@@ -1031,8 +1026,8 @@ mod tests {
     fn nothing_found_is_not_a_failure() {
         let rope = ascii();
 
-        assert!(in_document(&Value::Null, Path::new("/w/a.rs"), rope.slice(..)).is_empty());
-        assert!(in_workspace(&json!([])).is_empty());
+        assert!(in_document(Value::Null, Path::new("/w/a.rs"), rope.slice(..)).is_empty());
+        assert!(in_workspace(json!([])).is_empty());
     }
 
     #[test]
@@ -1042,9 +1037,9 @@ mod tests {
               "range": range(0, 0) } },
         ]);
 
-        let symbols = in_workspace(&result);
+        let symbols = in_workspace(result);
 
         assert_eq!(symbols.len(), 1);
-        assert_eq!(symbols[0].kind.label(), "");
+        assert_eq!(kind_label(symbols[0].kind), "");
     }
 }

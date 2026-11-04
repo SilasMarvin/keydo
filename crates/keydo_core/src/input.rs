@@ -14,6 +14,7 @@ use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
 use crossterm::event::KeyModifiers;
 use ropey::Rope;
+use smallvec::SmallVec;
 
 use crate::Tendril;
 use crate::config::EditorConfig;
@@ -23,6 +24,7 @@ use crate::indent::IndentStyle;
 use crate::line_ending::LineEnding;
 use crate::line_ending::NATIVE_LINE_ENDING;
 use crate::line_ending::normalize_line_endings;
+use crate::selection::Range;
 use crate::selection::Selection;
 use crate::term::TerminalInput;
 use crate::transaction::Transaction;
@@ -33,11 +35,17 @@ pub struct TextInsertConfig {
     pub line_ending: LineEnding,
     /// Indent style
     pub indent_style: IndentStyle,
+    /// Typing replaces each selected range and a deletion deletes them, instead of at cursors.
+    pub replace_selection: bool,
 }
 
 impl From<&EditorConfig> for TextInsertConfig {
     fn from(config: &EditorConfig) -> Self {
-        Self { line_ending: NATIVE_LINE_ENDING, indent_style: config.indent_style }
+        Self {
+            line_ending: NATIVE_LINE_ENDING,
+            indent_style: config.indent_style,
+            replace_selection: false,
+        }
     }
 }
 
@@ -80,6 +88,9 @@ impl TextIntent {
         selection: &Selection,
         insert: TextInsertConfig,
     ) -> Option<Transaction> {
+        if insert.replace_selection {
+            return Some(replace_ranges(doc, selection, self.text(&insert)));
+        }
         match self {
             TextIntent::Insert(text) => Some(Transaction::insert(doc, selection, text.clone())),
             // Unlike `Insert`, this text came from outside the editor -- a terminal paste or the
@@ -102,6 +113,34 @@ impl TextIntent {
             TextIntent::Delete => plan_delete(doc, selection),
         }
     }
+
+    /// The text this intent puts in; `None` for a deletion.
+    fn text(&self, insert: &TextInsertConfig) -> Option<Tendril> {
+        match self {
+            TextIntent::Insert(text) => Some(text.clone()),
+            TextIntent::Paste(text) => {
+                Some(Tendril::from(normalize_line_endings(text, insert.line_ending).as_ref()))
+            }
+            TextIntent::Tab => Some(Tendril::from(insert.indent_style.as_str())),
+            TextIntent::Enter => Some(Tendril::from(insert.line_ending.as_str())),
+            TextIntent::Backspace | TextIntent::Delete => None,
+        }
+    }
+}
+
+/// Each range of `selection` replaced with `text`, or deleted, with a cursor after each.
+fn replace_ranges(doc: &Rope, selection: &Selection, text: Option<Tendril>) -> Transaction {
+    let inserted = text.as_ref().map_or(0, |text| text.chars().count());
+    let mut shift: isize = 0;
+    let mut cursors: SmallVec<[Range; 1]> = SmallVec::new();
+    for range in selection.iter() {
+        cursors.push(Range::point(range.from().saturating_add_signed(shift) + inserted));
+        shift += inserted as isize - (range.to() - range.from()) as isize;
+    }
+    Transaction::change_by_selection(doc, selection, |range| {
+        (range.from(), range.to(), text.clone())
+    })
+    .with_selection(Selection::new(cursors, selection.primary_index()))
 }
 
 #[derive(Clone)]

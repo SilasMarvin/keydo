@@ -185,15 +185,21 @@ pub fn plain<R: Into<Rope>>(s: R, selection: &Selection) -> String {
 /// A runtime, and a window over one buffer, for tests in keydo_core and in plugins to drive.
 #[cfg(any(test, feature = "test-support"))]
 pub mod runtime {
+    use std::any::TypeId;
     use std::mem;
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::OnceLock;
 
+    use parking_lot::Mutex;
     use ratatui::buffer::Buffer as Cells;
     use ratatui::layout::Rect;
 
+    use crate::action::ActionInvocation;
+    use crate::action::ActionRegistry;
     use crate::action::ActionRegistryBuilder;
+    use crate::attachment::Attachment;
+    use crate::attachment::AttachmentFlow;
     use crate::buffer::core::Buffer;
     use crate::buffer::events::BufferEdit;
     use crate::buffer::events::ClosedBuffer;
@@ -216,6 +222,7 @@ pub mod runtime {
     use crate::event::Event;
     use crate::event::KeydoEvent;
     use crate::extensions::GlobalExtensions;
+    use crate::input::TextIntent;
     use crate::keymap::KeymapRegistry;
     use crate::keymap::default_leader_sequence;
     use crate::multiplexer::CommandTemplate;
@@ -228,9 +235,14 @@ pub mod runtime {
     use crate::server::LoggingInfo;
     use crate::server::ServerSnapshot;
     use crate::theme::BASE16_DEFAULT;
+    use crate::tui::widget::Focusable;
     use crate::tui::widget::ViewEnv;
+    use crate::tui::widget::WidgetId;
+    use crate::tui::widget::editor::Editor;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
+    use crate::tui::widget::editor::movement::EditorView;
     use crate::watch::FileWatcher;
+    use crate::window::FocusId;
     use crate::window::SETTLE_PASSES;
     use crate::window::Window;
     use crate::window::WindowId;
@@ -257,9 +269,7 @@ pub mod runtime {
             buffers: Arc::default(),
             config,
             runtime: Arc::clone(runtime),
-            actions: Arc::new(
-                ActionRegistryBuilder::new().finish().expect("empty action registry"),
-            ),
+            actions: Arc::new(widget_actions()),
             keymaps: Arc::new(KeymapRegistry::default()),
             gutters: Arc::default(),
             decorations: Arc::default(),
@@ -277,6 +287,42 @@ pub mod runtime {
 
     impl DispatchSink for NoopDispatchSink {
         fn dispatch(&self, _message: DispatchMessage) {}
+    }
+
+    /// Keeps every event and window action dispatched to it, in order, for a test to read back.
+    #[derive(Default)]
+    pub struct Recorder {
+        events: Mutex<Vec<Event>>,
+        actions: Mutex<Vec<ActionInvocation>>,
+    }
+
+    impl Recorder {
+        /// The events dispatched since last asked, oldest first.
+        pub fn take(&self) -> Vec<Event> {
+            mem::take(&mut self.events.lock())
+        }
+
+        /// The actions dispatched to windows since last asked, oldest first.
+        pub fn take_actions(&self) -> Vec<ActionInvocation> {
+            mem::take(&mut self.actions.lock())
+        }
+    }
+
+    impl DispatchSink for Recorder {
+        fn dispatch(&self, message: DispatchMessage) {
+            match message {
+                DispatchMessage::Event(event) => self.events.lock().push(event),
+                DispatchMessage::Action { invocation, .. } => self.actions.lock().push(invocation),
+                DispatchMessage::ServerAction { .. } | DispatchMessage::Redraw => {}
+            }
+        }
+    }
+
+    /// The widget actions the binary declares, registered as the editor registers them.
+    fn widget_actions() -> ActionRegistry {
+        let mut actions = ActionRegistryBuilder::new();
+        actions.register_inventory_widget_actions().expect("the widget actions register");
+        actions.finish().expect("an action registry")
     }
 
     /// The stage's window, for a handler run with no window of its own.
@@ -331,7 +377,7 @@ pub mod runtime {
         buffer: BufferHandle,
         dispatch: DispatchBus,
         workspace: WorkspaceCache,
-        /// Edits followed but not yet handed out by [`Stage::edits`].
+        /// Edits followed but not yet announced or taken by [`Stage::edits`].
         unannounced: Vec<BufferEdit>,
     }
 
@@ -393,6 +439,68 @@ pub mod runtime {
             result
         }
 
+        /// Runs `run` on widget `widget_id` as a widget action runs; `None` if it is gone.
+        pub fn act_on<R>(
+            &mut self,
+            widget_id: WidgetId,
+            run: impl FnOnce(&mut dyn Focusable, &mut dyn ExecutionContext) -> R,
+        ) -> Option<R> {
+            let (result, ops) = {
+                let factory =
+                    ExecutionContextFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
+                let workspace =
+                    self.workspace.snapshot(self.window.active_buffer_id, &self.env.buffers);
+                factory.with_focus_widget(
+                    &mut self.window,
+                    widget_id,
+                    &workspace,
+                    |widget, ctx| run(widget, ctx),
+                )?
+            };
+            self.apply(ops);
+            self.settle();
+            self.flush();
+            Some(result)
+        }
+
+        /// Runs `run` on widget `widget_id`'s newest `A` and the widget, as an attachment action
+        /// runs; `false` if either is gone.
+        pub fn act_attached<A: Attachment>(
+            &mut self,
+            widget_id: WidgetId,
+            run: impl FnOnce(&mut A, &mut A::Widget, &mut dyn ExecutionContext) -> AttachmentFlow,
+        ) -> bool {
+            let attachment_type = TypeId::of::<A>();
+            let Some(id) =
+                self.window.newest_live_attachment(FocusId::new(widget_id), attachment_type)
+            else {
+                return false;
+            };
+            let (result, ops) = {
+                let factory =
+                    ExecutionContextFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
+                let workspace =
+                    self.workspace.snapshot(self.window.active_buffer_id, &self.env.buffers);
+                let dispatched = factory.with_attachment(
+                    &mut self.window,
+                    id,
+                    attachment_type,
+                    &workspace,
+                    |attachment, widget, ctx| {
+                        let attachment = attachment.downcast_mut::<A>().expect("an `A`");
+                        let widget = widget.as_any_mut().downcast_mut().expect("its widget");
+                        Ok(run(attachment, widget, ctx))
+                    },
+                );
+                let Some(dispatched) = dispatched else { return false };
+                dispatched
+            };
+            self.apply(ops);
+            self.settle();
+            self.flush();
+            result.is_ok()
+        }
+
         /// Runs `handler` with no current window, as an event addressed to no window runs.
         pub fn handle_windowless<R>(
             &mut self,
@@ -416,14 +524,17 @@ pub mod runtime {
             result
         }
 
-        /// Hands `payload` to `plugged`'s handlers for `E`, in the window it is addressed to or
-        /// none.
+        /// Hands `payload` to `plugged`'s handlers for `E`, as [`Self::deliver_event`] does.
         pub fn deliver<E: KeydoEvent, P: Plugin>(
             &mut self,
             plugged: &mut Plugged<P>,
             payload: E::Payload,
         ) {
-            let event = Event::new::<E>(payload);
+            self.deliver_event(plugged, Event::new::<E>(payload));
+        }
+
+        /// Hands `event` to `plugged`'s handlers for it, in the window it is addressed to or none.
+        pub fn deliver_event<P: Plugin>(&mut self, plugged: &mut Plugged<P>, event: Event) {
             let run = |ctx: &mut dyn ExecutionContext| {
                 plugged
                     .wrapper
@@ -436,10 +547,46 @@ pub mod runtime {
             }
         }
 
-        /// Follows the buffers' edits and settles the window until its settles queue nothing.
+        /// Types `text` into the editor; see [`Self::input`].
+        pub fn type_text(&mut self, text: &str) {
+            self.input(TextIntent::Insert(text.into()));
+        }
+
+        /// Hands the editor `intent` as a movement would, then settles.
+        pub fn input(&mut self, intent: TextIntent) {
+            let mode = self.window.focused_widget().mode;
+            let id = self.window.main_widget_info().id.widget_id();
+            let runtime = Arc::clone(&self.env.runtime);
+            let editor = self
+                .window
+                .widget_any_mut(id)
+                .and_then(|widget| widget.downcast_mut::<Editor>())
+                .expect("the window shows an editor");
+            let edit = {
+                let buffer = editor.document.buffer.read();
+                let selection = editor.document.selection();
+                let view = EditorView {
+                    rope: &buffer.rope,
+                    selection,
+                    line_ending: buffer.line_ending,
+                    epoch: buffer.history.mutation_epoch(),
+                    mode,
+                    replaces_selection: editor.replaces_selection(),
+                };
+                let config = view.insert_config(&self.env.config.editor);
+                let Some(typed) = intent.to_transaction(&buffer.rope, selection, config) else {
+                    return;
+                };
+                view.prepare(typed, &intent)
+            };
+            assert!(editor.apply_input(&edit, &runtime), "the editor takes what is typed");
+            self.settle();
+        }
+
+        /// Announces the buffers' edits, then settles the window until its settles queue nothing.
         pub fn settle(&mut self) {
             for _ in 0..SETTLE_PASSES {
-                self.follow_edits();
+                self.announce_edits();
                 let ops = {
                     let factory =
                         ExecutionContextFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
@@ -480,10 +627,7 @@ pub mod runtime {
 
         /// Announces what the buffers have done, as the runner does after each unit of work.
         fn flush(&mut self) {
-            self.follow_edits();
-            for edit in self.unannounced.drain(..) {
-                self.dispatch.dispatch_event::<EditedBuffer>(edit);
-            }
+            self.announce_edits();
             for buffer in self.env.buffers.values() {
                 let mut buffer = buffer.write();
                 if let Some(modified) = buffer.take_modified_change() {
@@ -496,6 +640,13 @@ pub mod runtime {
             }
             for buffer_id in self.env.buffers.take_closed() {
                 self.dispatch.dispatch_event::<ClosedBuffer>(buffer_id);
+            }
+        }
+
+        fn announce_edits(&mut self) {
+            self.follow_edits();
+            for edit in self.unannounced.drain(..) {
+                self.dispatch.dispatch_event::<EditedBuffer>(edit);
             }
         }
 
@@ -536,8 +687,8 @@ pub mod runtime {
                 Rope::from_str("abc\n"),
                 None,
             );
-            let mut stage =
-                Stage::new(env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink));
+            let recorder = Arc::new(Recorder::default());
+            let mut stage = Stage::new(env(EditorConfig::default()), buffer, recorder.clone());
             let text = stage.env().buffers.get_from_handle(stage.buffer());
             {
                 let mut text = text.write();
@@ -550,12 +701,14 @@ pub mod runtime {
 
             stage.settle();
 
-            assert_eq!(stage.edits().len(), 1, "followed, and not yet announced");
             let selection = stage.handle(|ctx| {
                 let window = ctx.current_window().expect("a window");
                 window.main_ref::<Editor>().map(|editor| editor.document.selection().clone())
             });
             assert_eq!(selection, Some(Selection::point(2)), "moved past the text put before it");
+            let announced =
+                recorder.take().iter().filter(|event| event.payload.is::<BufferEdit>()).count();
+            assert_eq!(announced, 1, "and announced as the runner announces it");
         }
     }
 }

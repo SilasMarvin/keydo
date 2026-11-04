@@ -12,6 +12,18 @@ use std::sync::PoisonError;
 use std::thread;
 use std::time::SystemTime;
 
+use gen_lsp_types::BaseUri;
+use gen_lsp_types::DidChangeWatchedFilesNotification;
+use gen_lsp_types::DidChangeWatchedFilesParams;
+use gen_lsp_types::DidChangeWatchedFilesRegistrationOptions;
+use gen_lsp_types::FileChangeType;
+use gen_lsp_types::FileEvent;
+use gen_lsp_types::GlobPattern;
+use gen_lsp_types::Notification;
+use gen_lsp_types::RelativePattern;
+use gen_lsp_types::Uri;
+use gen_lsp_types::WatchKind;
+use gen_lsp_types::WorkspaceFolder;
 use globset::Glob;
 use globset::GlobBuilder;
 use globset::GlobMatcher;
@@ -24,67 +36,34 @@ use keydo_core::watch::FileWatcher;
 use keydo_core::watch::Watch;
 use keydo_core::watch::WatchEvent;
 use keydo_core::watch::WatchSpec;
-use serde::Deserialize;
-use serde_json::Value;
-use serde_json::json;
 use tokio::sync::mpsc;
 
 use crate::wire::jsonrpc::Message;
 use crate::wire::uri;
 
-pub(crate) const METHOD: &str = "workspace/didChangeWatchedFiles";
+pub(crate) const METHOD: &str = DidChangeWatchedFilesNotification::METHOD.as_str();
 
 /// What VS Code's `files.watcherExclude` leaves unwatched by default: version control internals.
 const IGNORED: [&str; 3] = ["**/.git/objects/**", "**/.git/subtree-cache/**", "**/.hg/store/**"];
 
-#[derive(Deserialize)]
-struct Options {
-    watchers: Vec<FileSystemWatcher>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct FileSystemWatcher {
-    glob_pattern: GlobPattern,
-    /// A `WatchKind` bitmask; every kind when absent.
-    kind: Option<u8>,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum GlobPattern {
-    Plain(String),
-    #[serde(rename_all = "camelCase")]
-    Relative {
-        base_uri: BaseUri,
-        pattern: String,
-    },
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum BaseUri {
-    Uri(String),
-    WorkspaceFolder { uri: String },
-}
-
-const EVERY_KIND: u8 = 0b111;
+/// The `WatchKind` bitmask for every kind, which is what a watcher naming none asks for.
+const EVERY_KIND: u32 = 0b111;
 
 /// The `WatchKind` bit a server sets to hear about `kind`.
-fn watch_kind(kind: ChangeKind) -> u8 {
-    match kind {
-        ChangeKind::Created => 1,
-        ChangeKind::Changed => 2,
-        ChangeKind::Deleted => 4,
-    }
+fn watch_kind(kind: ChangeKind) -> u32 {
+    u32::from(match kind {
+        ChangeKind::Created => WatchKind::Create,
+        ChangeKind::Changed => WatchKind::Change,
+        ChangeKind::Deleted => WatchKind::Delete,
+    })
 }
 
 /// The `FileChangeType` a server is told `kind` as.
-fn file_change_type(kind: ChangeKind) -> u8 {
+fn file_change_type(kind: ChangeKind) -> FileChangeType {
     match kind {
-        ChangeKind::Created => 1,
-        ChangeKind::Changed => 2,
-        ChangeKind::Deleted => 3,
+        ChangeKind::Created => FileChangeType::Created,
+        ChangeKind::Changed => FileChangeType::Changed,
+        ChangeKind::Deleted => FileChangeType::Deleted,
     }
 }
 
@@ -94,7 +73,7 @@ struct Pattern {
     base: PathBuf,
     depth: Depth,
     glob: GlobMatcher,
-    kinds: u8,
+    kinds: u32,
 }
 
 impl Pattern {
@@ -110,20 +89,24 @@ impl Pattern {
 }
 
 /// Reads one registration's patterns; a plain pattern is under `root` unless it is absolute.
-fn patterns(root: &Path, options: Value) -> Result<Vec<Pattern>, String> {
-    let options: Options = serde_json::from_value(options).map_err(|err| err.to_string())?;
+fn patterns(
+    root: &Path,
+    options: DidChangeWatchedFilesRegistrationOptions,
+) -> Result<Vec<Pattern>, String> {
     options
         .watchers
         .into_iter()
         .map(|watcher| {
             let (base, pattern) = match watcher.glob_pattern {
-                GlobPattern::Plain(pattern) if pattern.starts_with('/') => {
+                GlobPattern::Pattern(pattern) if pattern.starts_with('/') => {
                     (PathBuf::from("/"), pattern.trim_start_matches('/').to_string())
                 }
-                GlobPattern::Plain(pattern) => (root.to_path_buf(), pattern),
-                GlobPattern::Relative { base_uri, pattern } => {
-                    let (BaseUri::Uri(base) | BaseUri::WorkspaceFolder { uri: base }) = base_uri;
-                    let base = uri::to_path(&base).ok_or(format!("not a file uri: {base}"))?;
+                GlobPattern::Pattern(pattern) => (root.to_path_buf(), pattern),
+                GlobPattern::RelativePattern(RelativePattern { base_uri, pattern }) => {
+                    let (BaseUri::Uri(base)
+                    | BaseUri::WorkspaceFolder(WorkspaceFolder { uri: base, .. })) = base_uri;
+                    let base =
+                        uri::to_path(&base.0).ok_or(format!("not a file uri: {}", base.0))?;
                     (base, pattern)
                 }
             };
@@ -142,7 +125,8 @@ fn patterns(root: &Path, options: Value) -> Result<Vec<Pattern>, String> {
             } else {
                 Depth::Directory
             };
-            Ok(Pattern { base, depth, glob, kinds: watcher.kind.unwrap_or(EVERY_KIND) })
+            let kinds = watcher.kind.map_or(EVERY_KIND, u32::from);
+            Ok(Pattern { base, depth, glob, kinds })
         })
         .collect()
 }
@@ -195,7 +179,7 @@ pub(crate) fn watch(
     watcher: &FileWatcher,
     rescans: &Rescans,
     root: &Path,
-    options: Value,
+    options: DidChangeWatchedFilesRegistrationOptions,
     outgoing: &mpsc::UnboundedSender<Message>,
 ) -> Result<Vec<Watched>, String> {
     let ignored = ignored();
@@ -446,24 +430,34 @@ fn differences(known: &Stamps, found: &Stamps) -> Vec<FileChange> {
 
 /// The notification telling a server which of `changes` its `patterns` ask for, if any do.
 fn told(patterns: &[Pattern], changes: &[FileChange]) -> Option<Message> {
-    let changes: Vec<Value> = changes
+    let changes: Vec<FileEvent> = changes
         .iter()
         .filter(|change| patterns.iter().any(|pattern| pattern.matches(&change.path, change.kind)))
-        .map(|change| {
-            json!({ "uri": uri::from_path(&change.path), "type": file_change_type(change.kind) })
+        .map(|change| FileEvent {
+            uri: Uri(uri::from_path(&change.path)),
+            kind: file_change_type(change.kind),
         })
         .collect();
-    (!changes.is_empty()).then(|| Message::notification(METHOD, json!({ "changes": changes })))
+    (!changes.is_empty()).then(|| {
+        Message::tell::<DidChangeWatchedFilesNotification>(DidChangeWatchedFilesParams { changes })
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
+    use serde_json::Value;
+    use serde_json::json;
+
     use super::*;
 
-    fn read(root: &str, options: Value) -> Vec<Pattern> {
-        patterns(Path::new(root), options).expect("readable")
+    fn options(options: Value) -> DidChangeWatchedFilesRegistrationOptions {
+        serde_json::from_value(options).expect("registration options")
+    }
+
+    fn read(root: &str, raw: Value) -> Vec<Pattern> {
+        patterns(Path::new(root), options(raw)).expect("readable")
     }
 
     fn change(path: &str, kind: ChangeKind) -> FileChange {
@@ -738,7 +732,7 @@ mod tests {
         let root = tempfile::tempdir().expect("tempdir");
         let (watcher, rescans) = (FileWatcher::new().expect("watcher"), Rescans::start());
         let (outgoing, _received) = mpsc::unbounded_channel();
-        let options = json!({ "watchers": [{ "globPattern": "*.rs" }] });
+        let options = options(json!({ "watchers": [{ "globPattern": "*.rs" }] }));
         let one_watch = || {
             let mut watches = watch(&watcher, &rescans, root.path(), options.clone(), &outgoing)
                 .expect("watched");
@@ -757,16 +751,18 @@ mod tests {
     #[test]
     fn a_pattern_over_the_whole_filesystem_is_refused() {
         assert!(
-            patterns(Path::new("/work"), json!({ "watchers": [{ "globPattern": "/**/x" }] }))
-                .is_err()
+            patterns(
+                Path::new("/work"),
+                options(json!({ "watchers": [{ "globPattern": "/**/x" }] }))
+            )
+            .is_err()
         );
     }
 
     #[test]
-    fn an_unreadable_registration_is_refused() {
+    fn an_unreadable_glob_is_refused() {
         let root = Path::new("/work");
 
-        assert!(patterns(root, json!({ "watchers": [{ "globPattern": "[" }] })).is_err());
-        assert!(patterns(root, json!({})).is_err());
+        assert!(patterns(root, options(json!({ "watchers": [{ "globPattern": "[" }] }))).is_err());
     }
 }

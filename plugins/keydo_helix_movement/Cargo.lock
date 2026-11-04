@@ -965,6 +965,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gen-lsp-types"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b64887ac3a8083427ae935a7296db876871582cd57eac077564f8bc18fa49116"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1582,6 +1592,7 @@ dependencies = [
  "keydo_core",
  "keydo_core_actions",
  "keydo_lsp",
+ "keydo_snippet",
  "ropey",
  "serde",
 ]
@@ -1606,11 +1617,13 @@ dependencies = [
 name = "keydo_lsp"
 version = "0.0.1"
 dependencies = [
+ "gen-lsp-types",
  "globset",
  "keydo_core",
  "keydo_core_actions",
  "keydo_loader",
  "keydo_picker",
+ "keydo_snippet",
  "keydo_stdx",
  "nucleo",
  "ropey",
@@ -1645,6 +1658,17 @@ dependencies = [
  "serde",
  "serde_json",
  "tarpc",
+]
+
+[[package]]
+name = "keydo_snippet"
+version = "0.0.1"
+dependencies = [
+ "keydo_core",
+ "keydo_stdx",
+ "parking_lot",
+ "ropey",
+ "smallvec",
 ]
 
 [[package]]

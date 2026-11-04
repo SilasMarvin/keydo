@@ -6,14 +6,15 @@
 //! change's start is therefore read off the new text and its end by walking the old text from
 //! there.
 
+use gen_lsp_types::Position;
+use gen_lsp_types::Range;
+use gen_lsp_types::TextDocumentContentChangePartial;
 use keydo_core::transaction::ChangeSet;
 use keydo_core::transaction::Operation;
 use ropey::Rope;
 use ropey::RopeSlice;
-use serde_json::Value;
-use serde_json::json;
 
-use crate::position;
+use crate::wire::position;
 
 /// The changes `changeset` made, as `TextDocumentContentChangeEvent`s.
 ///
@@ -23,7 +24,11 @@ use crate::position;
 /// `None` when an edit cuts a `\r\n` in half. LSP has no way to name a position between those
 /// two characters — they are one line break — so there is no range that says what happened,
 /// and the caller sends the whole document instead.
-pub fn incremental(old: &Rope, new: &Rope, changeset: &ChangeSet) -> Option<Vec<Value>> {
+pub fn incremental(
+    old: &Rope,
+    new: &Rope,
+    changeset: &ChangeSet,
+) -> Option<Vec<TextDocumentContentChangePartial>> {
     let old_text = old.slice(..);
     let new_text = new.slice(..);
     let mut operations = changeset.changes().iter().peekable();
@@ -87,14 +92,12 @@ fn splits_a_line_break(old: RopeSlice, from: usize, to: usize) -> bool {
     between(from) || between(to)
 }
 
-fn event(start: position::Position, end: position::Position, text: &str) -> Value {
-    json!({
-        "range": {
-            "start": { "line": start.line, "character": start.character },
-            "end": { "line": end.line, "character": end.character },
-        },
-        "text": text,
-    })
+fn event(start: Position, end: Position, text: &str) -> TextDocumentContentChangePartial {
+    TextDocumentContentChangePartial {
+        range: Range { start, end },
+        text: text.to_string(),
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]
@@ -106,7 +109,10 @@ mod tests {
     /// Applies `edits` to `before` and describes them the way the wire does.
     ///
     /// Each edit is `(from_char, to_char, text)`, which is what a transaction is built from.
-    fn changes(before: &str, edits: &[(usize, usize, &str)]) -> (Rope, Vec<Value>) {
+    fn changes(
+        before: &str,
+        edits: &[(usize, usize, &str)],
+    ) -> (Rope, Vec<TextDocumentContentChangePartial>) {
         let old = Rope::from_str(before);
         let transaction = Transaction::change(
             &old,
@@ -118,34 +124,26 @@ mod tests {
         (new, described)
     }
 
-    fn range(change: &Value) -> ((u64, u64), (u64, u64)) {
-        let start = &change["range"]["start"];
-        let end = &change["range"]["end"];
-        (
-            (start["line"].as_u64().expect("a line"), start["character"].as_u64().expect("a col")),
-            (end["line"].as_u64().expect("a line"), end["character"].as_u64().expect("a col")),
-        )
+    fn range(change: &TextDocumentContentChangePartial) -> ((u32, u32), (u32, u32)) {
+        let Range { start, end } = change.range;
+        ((start.line, start.character), (end.line, end.character))
     }
 
     /// Applying what we said we did, to what the server had, must give what we now have. This
     /// is the whole contract: anything else silently desynchronises the server from the buffer.
-    fn agrees(before: &str, edits: &[(usize, usize, &str)]) -> Vec<Value> {
+    fn agrees(
+        before: &str,
+        edits: &[(usize, usize, &str)],
+    ) -> Vec<TextDocumentContentChangePartial> {
         let (new, described) = changes(before, edits);
         let mut server = Rope::from_str(before);
         for change in &described {
-            let ((start_line, start_col), (end_line, end_col)) = range(change);
-            let start = position::position_to_char(
-                server.slice(..),
-                position::Position { line: start_line as usize, character: start_col as usize },
-            )
-            .expect("a start the server can find");
-            let end = position::position_to_char(
-                server.slice(..),
-                position::Position { line: end_line as usize, character: end_col as usize },
-            )
-            .expect("an end the server can find");
+            let start = position::position_to_char(server.slice(..), change.range.start)
+                .expect("a start the server can find");
+            let end = position::position_to_char(server.slice(..), change.range.end)
+                .expect("an end the server can find");
             server.remove(start..end);
-            server.insert(start, change["text"].as_str().expect("text"));
+            server.insert(start, &change.text);
         }
         assert_eq!(server.to_string(), new.to_string(), "the server ends up where the buffer is");
         described
@@ -157,7 +155,7 @@ mod tests {
 
         assert_eq!(described.len(), 1);
         assert_eq!(range(&described[0]), ((0, 3), (0, 3)), "an insert is an empty range");
-        assert_eq!(described[0]["text"], "x");
+        assert_eq!(described[0].text, "x");
     }
 
     #[test]
@@ -166,7 +164,7 @@ mod tests {
 
         assert_eq!(described.len(), 1);
         assert_eq!(range(&described[0]), ((0, 3), (0, 7)));
-        assert_eq!(described[0]["text"], "");
+        assert_eq!(described[0].text, "");
     }
 
     /// An insert and a delete at one place is one replacement. Sent as two changes the insert
@@ -177,7 +175,7 @@ mod tests {
 
         assert_eq!(described.len(), 1, "one replacement");
         assert_eq!(range(&described[0]), ((0, 3), (0, 7)));
-        assert_eq!(described[0]["text"], "run");
+        assert_eq!(described[0].text, "run");
     }
 
     /// The reason this is not just a list of `TextEdit`s: each change is applied to the
@@ -205,7 +203,7 @@ mod tests {
 
         assert_eq!(described.len(), 1);
         assert_eq!(range(&described[0]), ((0, 1), (0, 1)));
-        assert_eq!(described[0]["text"], "\n");
+        assert_eq!(described[0].text, "\n");
     }
 
     /// Columns are UTF-16 code units, so an emoji before the edit is two, not one and not four.
@@ -241,7 +239,7 @@ mod tests {
         let described = agrees("fn run() {}\n", &[(3, 6, "main")]);
 
         assert_eq!(described.len(), 1);
-        assert_eq!(described[0]["text"], "main");
+        assert_eq!(described[0].text, "main");
     }
 
     /// Two edits made before either was described: each is described against the text the one
@@ -267,17 +265,13 @@ mod tests {
 
         let mut server = start.clone();
         for change in described.iter().flatten() {
-            let ((start_line, start_col), (end_line, end_col)) = range(change);
-            let at = |line: u64, character: u64| {
-                position::position_to_char(
-                    server.slice(..),
-                    position::Position { line: line as usize, character: character as usize },
-                )
-                .expect("a position the server can find")
+            let at = |place: Position| {
+                position::position_to_char(server.slice(..), place)
+                    .expect("a position the server can find")
             };
-            let (from, to) = (at(start_line, start_col), at(end_line, end_col));
+            let (from, to) = (at(change.range.start), at(change.range.end));
             server.remove(from..to);
-            server.insert(from, change["text"].as_str().expect("text"));
+            server.insert(from, &change.text);
         }
 
         assert_eq!(server.to_string(), end.to_string(), "the server ends up where the buffer is");

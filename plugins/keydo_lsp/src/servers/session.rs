@@ -4,6 +4,30 @@ use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::time::Duration;
 
+use gen_lsp_types::ApplyWorkspaceEditRequest;
+use gen_lsp_types::ApplyWorkspaceEditResult;
+use gen_lsp_types::CancelNotification;
+use gen_lsp_types::CancelParams;
+use gen_lsp_types::DiagnosticRefreshRequest;
+use gen_lsp_types::DidChangeWatchedFilesRegistrationOptions;
+use gen_lsp_types::ExitNotification;
+use gen_lsp_types::Id;
+use gen_lsp_types::InitializeRequest;
+use gen_lsp_types::InitializedNotification;
+use gen_lsp_types::InitializedParams;
+use gen_lsp_types::InlayHintRefreshRequest;
+use gen_lsp_types::LspNotificationMethod;
+use gen_lsp_types::LspRequestMethod;
+use gen_lsp_types::ProgressParams;
+use gen_lsp_types::ProgressToken;
+use gen_lsp_types::PublishDiagnosticsParams;
+use gen_lsp_types::RegistrationParams;
+use gen_lsp_types::RegistrationRequest;
+use gen_lsp_types::Request;
+use gen_lsp_types::ShutdownRequest;
+use gen_lsp_types::UnregistrationParams;
+use gen_lsp_types::UnregistrationRequest;
+use gen_lsp_types::WorkDoneProgressCreateRequest;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
@@ -11,14 +35,12 @@ use keydo_core::watch::FileWatcher;
 use ropey::Rope;
 use serde::Deserialize;
 use serde_json::Value;
-use serde_json::json;
 use tokio::sync::mpsc;
 
 use crate::apply::EditRequested;
 use crate::apply::ResolvedEdit;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::DiagnosticsStale;
-use crate::diagnostic::PublishDiagnosticsParams;
 use crate::diagnostic::PublishedDiagnostics;
 use crate::diagnostic::StaleDiagnostics;
 use crate::inlay::HintsStale;
@@ -42,14 +64,14 @@ use crate::servers::watched::Watched;
 use crate::wire::capabilities;
 use crate::wire::capabilities::Capabilities;
 use crate::wire::capabilities::Sync;
+use crate::wire::decode;
+use crate::wire::jsonrpc::INVALID_PARAMS;
+use crate::wire::jsonrpc::METHOD_NOT_FOUND;
 use crate::wire::jsonrpc::Message;
 use crate::wire::jsonrpc::RequestId;
 use crate::wire::jsonrpc::ResponseError;
-use crate::wire::progress::ProgressParams;
-use crate::wire::progress::ProgressToken;
+use crate::wire::progress;
 use crate::wire::progress::WorkDone;
-use crate::wire::registration::RegistrationParams;
-use crate::wire::registration::UnregistrationParams;
 use crate::wire::transport;
 use crate::wire::uri;
 use crate::wire::workspace::WorkspaceEdit;
@@ -108,7 +130,7 @@ pub(crate) struct Session {
 #[derive(Clone)]
 struct OpenDocument {
     language_id: String,
-    version: i64,
+    version: i32,
     /// What the server was last told this holds, kept so it can be told again. A rope, so an
     /// incremental change updates it without building a string per keystroke.
     text: Rope,
@@ -116,6 +138,9 @@ struct OpenDocument {
 
 const INITIALIZE_ID: i64 = 1;
 pub(crate) const SHUTDOWN_ID: i64 = 2;
+
+/// rust-analyzer's own notification that says when loading is over.
+const SERVER_STATUS: &str = "experimental/serverStatus";
 
 /// How long a server asked to wind down gets to exit before it is killed.
 pub(crate) const WIND_DOWN: Duration = Duration::from_secs(2);
@@ -198,9 +223,8 @@ impl Session {
     }
 
     pub(crate) async fn run(mut self) -> Ended {
-        let request = Message::request(
+        let request = Message::ask::<InitializeRequest>(
             INITIALIZE_ID,
-            "initialize",
             capabilities::client(&self.key.root, self.initialization_options.clone()),
         );
         if self.outgoing.send(request).is_err() {
@@ -277,14 +301,16 @@ impl Session {
                 // The protocol asks for `shutdown`, an answer, then `exit`.
                 self.shutting_down = true;
                 self.wind_down_by = Some(tokio::time::Instant::now() + WIND_DOWN);
-                Message::request(SHUTDOWN_ID, "shutdown", Value::Null)
+                Message::ask::<ShutdownRequest>(SHUTDOWN_ID, ())
             }
             Outbound::Cancel { id } => {
                 // Stop matching the answer: the server may already have sent one.
                 if let Some((_, reply)) = self.pending.remove(&RequestId::Number(id)) {
                     reply(Err(RequestFailed::Cancelled));
                 }
-                Message::notification("$/cancelRequest", json!({ "id": id }))
+                // `Id::Int` holds an `i32`; ids count up from a handful and never pass it.
+                let Ok(id) = i32::try_from(id) else { return };
+                Message::tell::<CancelNotification>(CancelParams { id: Id::Int(id) })
             }
         };
         let _ = self.outgoing.send(message);
@@ -386,7 +412,7 @@ impl Session {
             {
                 match result {
                     Ok(result) => {
-                        self.capabilities = Capabilities::from_initialize(&result);
+                        self.capabilities = Capabilities::from_initialize(result);
                         self.dispatch.dispatch_event::<CapabilitiesLearned>(LearnedCapabilities {
                             server: self.key.clone(),
                             capabilities: self.capabilities.clone(),
@@ -399,7 +425,9 @@ impl Session {
                         // Ready until it says otherwise: a server that reports no progress
                         // (pyright, ruff) would otherwise never stop loading.
                         self.set_state(State::Ready);
-                        let _ = self.outgoing.send(Message::notification("initialized", json!({})));
+                        let _ = self
+                            .outgoing
+                            .send(Message::tell::<InitializedNotification>(InitializedParams {}));
                         self.handshaken = true;
                         self.handshake_by = None;
                         self.announce_documents();
@@ -419,90 +447,13 @@ impl Session {
                     }
                 }
             }
-            Message::Request { id, method, .. } if method == "workspace/diagnostic/refresh" => {
-                // "Ask me again": what the server has may have changed unseen.
-                let _ = self.outgoing.send(Message::ok(id, Value::Null));
-                self.dispatch.dispatch_event::<DiagnosticsStale>(StaleDiagnostics {
-                    server: self.key.clone(),
-                });
-            }
-            Message::Request { id, method, .. } if method == "workspace/inlayHint/refresh" => {
-                let _ = self.outgoing.send(Message::ok(id, Value::Null));
-                self.dispatch.dispatch_event::<HintsStale>(StaleHints { server: self.key.clone() });
-            }
-            Message::Request { id, method, params } if method == "workspace/applyEdit" => {
-                // Only an unreadable edit is answered here; the main loop answers the rest.
-                match params.get("edit").map(WorkspaceEdit::from_wire) {
-                    Some(Ok(edit)) => {
-                        let reply = EditReply::new(id, self.outgoing.clone());
-                        self.dispatch.dispatch_event::<EditRequested>(ResolvedEdit {
-                            edit,
-                            origin: None,
-                            reply: Some(reply),
-                        });
-                    }
-                    other => {
-                        let reason = match other {
-                            Some(Err(unusable)) => unusable.to_string(),
-                            _ => "the request carried no edit".to_string(),
-                        };
-                        tracing::warn!(server = %self.key.name, "refusing an applyEdit: {reason}");
-                        let _ = self.outgoing.send(Message::ok(
-                            id,
-                            json!({ "applied": false, "failureReason": reason }),
-                        ));
-                    }
-                }
-            }
-            Message::Request { id, method, params } if method == "client/registerCapability" => {
-                let answer = match self.register(params) {
-                    Ok(()) => Message::ok(id, Value::Null),
-                    Err(message) => {
-                        tracing::warn!(server = %self.key.name, "registration refused: {message}");
-                        Message::err(id, ResponseError { code: -32602, message, data: None })
-                    }
-                };
-                let _ = self.outgoing.send(answer);
-            }
-            Message::Request { id, method, params } if method == "client/unregisterCapability" => {
-                self.unregister(params);
-                let _ = self.outgoing.send(Message::ok(id, Value::Null));
-            }
-            Message::Request { id, method, .. } if method == "window/workDoneProgress/create" => {
-                // Consent to the server opening a progress stream.
-                let _ = self.outgoing.send(Message::ok(id, Value::Null));
-            }
-            Message::Request { id, method, .. } => {
-                // An unanswered request blocks the server.
-                tracing::debug!(server = %self.key.name, "unhandled server request: {method}");
-                let _ = self.outgoing.send(Message::err(
-                    id,
-                    ResponseError {
-                        code: -32601,
-                        message: format!("{method} is not handled"),
-                        data: None,
-                    },
-                ));
-            }
-            Message::Notification { method, params }
-                if method == "textDocument/publishDiagnostics" =>
-            {
-                self.publish_diagnostics(params);
-            }
-            Message::Notification { method, params } if method == "$/progress" => {
-                self.progress(params);
-            }
-            Message::Notification { method, params } if method == "experimental/serverStatus" => {
-                self.server_status(params);
-            }
-            Message::Notification { method, .. } => {
-                tracing::trace!(server = %self.key.name, "notification: {method}");
-            }
+            Message::Request { id, method, params } => self.answer(id, &method, params),
+            Message::Notification { method, params } => self.hear(&method, params),
             Message::Response { id, result } => {
                 // An answer names the id it was asked with. A server that renames it -- a string
                 // for the number we sent, say -- is answering a question nobody asked.
                 if id == RequestId::Number(SHUTDOWN_ID) && self.shutting_down {
-                    let _ = self.outgoing.send(Message::notification("exit", Value::Null));
+                    let _ = self.outgoing.send(Message::tell::<ExitNotification>(()));
                     return ControlFlow::Break(());
                 }
                 let Some((method, reply)) = self.pending.remove(&id) else {
@@ -519,10 +470,115 @@ impl Session {
         ControlFlow::Continue(())
     }
 
+    /// Answers what the server asked; an unanswered request blocks the server.
+    fn answer(&mut self, id: RequestId, method: &str, mut params: Value) {
+        let answer = match LspRequestMethod::from(method) {
+            LspRequestMethod::WorkspaceDiagnosticRefresh => {
+                // "Ask me again": what the server has may have changed unseen.
+                let _ = self.outgoing.send(Message::answer::<DiagnosticRefreshRequest>(id, ()));
+                self.dispatch.dispatch_event::<DiagnosticsStale>(StaleDiagnostics {
+                    server: self.key.clone(),
+                });
+                return;
+            }
+            LspRequestMethod::WorkspaceInlayHintRefresh => {
+                let _ = self.outgoing.send(Message::answer::<InlayHintRefreshRequest>(id, ()));
+                self.dispatch.dispatch_event::<HintsStale>(StaleHints { server: self.key.clone() });
+                return;
+            }
+            LspRequestMethod::WorkspaceApplyEdit => {
+                let edit = match params.get_mut("edit").map(Value::take) {
+                    Some(edit) => WorkspaceEdit::from_wire(edit).map_err(|err| err.to_string()),
+                    None => Err("the request carried no edit".to_string()),
+                };
+                match edit {
+                    // The main loop answers an edit it can read.
+                    Ok(edit) => {
+                        let reply = EditReply::new(id, self.outgoing.clone());
+                        self.dispatch.dispatch_event::<EditRequested>(ResolvedEdit {
+                            edit,
+                            origin: None,
+                            reply: Some(reply),
+                        });
+                        return;
+                    }
+                    Err(reason) => {
+                        tracing::warn!(server = %self.key.name, "refusing an applyEdit: {reason}");
+                        Message::answer::<ApplyWorkspaceEditRequest>(
+                            id,
+                            ApplyWorkspaceEditResult {
+                                applied: false,
+                                failure_reason: Some(reason),
+                                failed_change: None,
+                            },
+                        )
+                    }
+                }
+            }
+            LspRequestMethod::ClientRegisterCapability => {
+                match params_of::<RegistrationRequest>(params)
+                    .map_err(|err| err.to_string())
+                    .and_then(|params| self.register(params))
+                {
+                    Ok(()) => Message::answer::<RegistrationRequest>(id, ()),
+                    Err(message) => {
+                        tracing::warn!(server = %self.key.name, "registration refused: {message}");
+                        Message::err(
+                            id,
+                            ResponseError { code: INVALID_PARAMS, message, data: None },
+                        )
+                    }
+                }
+            }
+            LspRequestMethod::ClientUnregisterCapability => {
+                match params_of::<UnregistrationRequest>(params) {
+                    Ok(params) => {
+                        self.unregister(params);
+                        Message::answer::<UnregistrationRequest>(id, ())
+                    }
+                    Err(err) => {
+                        let message = err.to_string();
+                        tracing::warn!(server = %self.key.name, "unregistration refused: {message}");
+                        Message::err(
+                            id,
+                            ResponseError { code: INVALID_PARAMS, message, data: None },
+                        )
+                    }
+                }
+            }
+            // Consent to the server opening a progress stream.
+            LspRequestMethod::WindowWorkDoneProgressCreate => {
+                Message::answer::<WorkDoneProgressCreateRequest>(id, ())
+            }
+            _ => {
+                tracing::debug!(server = %self.key.name, "unhandled server request: {method}");
+                Message::err(
+                    id,
+                    ResponseError {
+                        code: METHOD_NOT_FOUND,
+                        message: format!("{method} is not handled"),
+                        data: None,
+                    },
+                )
+            }
+        };
+        let _ = self.outgoing.send(answer);
+    }
+
+    /// Acts on what the server told.
+    fn hear(&mut self, method: &str, params: Value) {
+        match LspNotificationMethod::from(method) {
+            LspNotificationMethod::TextDocumentPublishDiagnostics => {
+                self.publish_diagnostics(params)
+            }
+            LspNotificationMethod::Progress => self.progress(params),
+            LspNotificationMethod::Custom(SERVER_STATUS) => self.server_status(params),
+            _ => tracing::trace!(server = %self.key.name, "notification: {method}"),
+        }
+    }
+
     /// Starts what a server registered that this client acts on: watching files for it.
-    fn register(&mut self, params: Value) -> Result<(), String> {
-        let params: RegistrationParams =
-            serde_json::from_value(params).map_err(|err| err.to_string())?;
+    fn register(&mut self, params: RegistrationParams) -> Result<(), String> {
         // Every registration is watched before any is kept, so a refused request keeps none.
         let mut registered = Vec::new();
         for registration in params.registrations {
@@ -530,8 +586,10 @@ impl Session {
                 tracing::debug!(server = %self.key.name, "not registered: {}", registration.method);
                 continue;
             }
+            let options: DidChangeWatchedFilesRegistrationOptions =
+                serde_json::from_value(registration.register_options.unwrap_or_default())
+                    .map_err(|err| err.to_string())?;
             let rescans = self.rescans.get_or_insert_with(Rescans::start);
-            let options = registration.register_options;
             let watches =
                 watched::watch(&self.watcher, rescans, &self.key.root, options, &self.outgoing)?;
             registered.push((registration.id, watches));
@@ -545,36 +603,29 @@ impl Session {
         Ok(())
     }
 
-    fn unregister(&mut self, params: Value) {
-        match serde_json::from_value::<UnregistrationParams>(params) {
-            Ok(params) => {
-                for unregistration in params.unregisterations {
-                    self.watched.remove(&unregistration.id);
-                }
-            }
-            Err(err) => {
-                tracing::warn!(server = %self.key.name, "unreadable unregisterCapability: {err}");
-            }
+    fn unregister(&mut self, params: UnregistrationParams) {
+        for unregistration in params.unregisterations {
+            self.watched.remove(&unregistration.id);
         }
     }
 
     /// Hands one publish over to the main loop. Positions stay in LSP coordinates.
     fn publish_diagnostics(&self, params: Value) {
-        let params: PublishDiagnosticsParams = match serde_json::from_value(params) {
-            Ok(params) => params,
-            Err(source) => {
-                tracing::error!(server = %self.key.name, "malformed publishDiagnostics: {source}");
-                return;
-            }
+        let Some((params, diagnostics)) =
+            decode::with_items::<PublishDiagnosticsParams, _>(params, "diagnostics")
+        else {
+            tracing::error!(server = %self.key.name, "malformed publishDiagnostics");
+            return;
         };
-        let Some(path) = uri::to_path(&params.uri) else {
-            tracing::debug!(server = %self.key.name, "diagnostics for a non-file uri: {}", params.uri);
+        let Some(path) = uri::to_path(&params.uri.0) else {
+            let uri = &params.uri.0;
+            tracing::debug!(server = %self.key.name, "diagnostics for a non-file uri: {uri}");
             return;
         };
         self.dispatch.dispatch_event::<DiagnosticsPublished>(PublishedDiagnostics {
             server: self.key.clone(),
             path,
-            diagnostics: params.diagnostics,
+            diagnostics,
             version: params.version,
         });
     }
@@ -594,24 +645,24 @@ impl Session {
                 return;
             }
         };
-        let Some(work) = params.work_done() else {
+        let Some(work) = progress::work_done(&params) else {
             return;
         };
         let live = self.progress.iter().position(|(token, _)| *token == params.token);
         match work {
-            WorkDone::Begin { title, percentage } => {
-                let activity = Activity { title, percentage };
+            WorkDone::Begin(begin) => {
+                let activity = Activity { title: begin.title, percentage: begin.percentage };
                 match live {
                     Some(index) => self.progress[index].1 = activity,
                     None => self.progress.push((params.token, activity)),
                 }
             }
             // A report names no title; keep the one its own `begin` set.
-            WorkDone::Report { percentage } => {
+            WorkDone::Report(report) => {
                 let Some(index) = live else { return };
-                self.progress[index].1.percentage = percentage;
+                self.progress[index].1.percentage = report.percentage;
             }
-            WorkDone::End {} => {
+            WorkDone::End => {
                 let Some(index) = live else { return };
                 self.progress.remove(index);
             }
@@ -674,6 +725,11 @@ impl Session {
     }
 }
 
+/// What a server sent with `R`, read as the protocol spells it.
+fn params_of<R: Request>(params: Value) -> Result<R::Params, serde_json::Error> {
+    serde_json::from_value(params)
+}
+
 fn did_open(uri: &str, document: &OpenDocument) -> Message {
     Notice::DidOpen {
         uri: uri.to_string(),
@@ -698,6 +754,7 @@ mod tests {
     use keydo_core::event::Event;
     use keydo_core::watch::WatchEvent;
     use keydo_core::watch::WatchSpec;
+    use serde_json::json;
 
     use super::*;
     use crate::servers::Answer;
@@ -1006,7 +1063,7 @@ mod tests {
         assert_eq!(published.0.name, "fake");
         assert_eq!(published.1, PathBuf::from("/work/a.rs"));
         assert_eq!(published.2, 1);
-        assert_eq!(published.3, "cannot find value `a`");
+        assert_eq!(published.3, gen_lsp_types::Message::String("cannot find value `a`".into()));
     }
 
     #[tokio::test]
@@ -2035,6 +2092,21 @@ mod tests {
 
         let told = told_until(&mut harness, &uri::from_path(&kept.path().join("d.rs"))).await;
         assert!(!told.contains(&uri::from_path(&dropped.path().join("c.rs"))), "{told:?}");
+    }
+
+    #[tokio::test]
+    async fn an_unregistration_that_cannot_be_read_is_refused() {
+        let mut harness = handshaken("unreadable-unregister-test", "/unreadable-unregister").await;
+        // The spec spells it `unregisterations`.
+        let params = json!({ "unregistrations": [{ "id": "w1", "method": watched::METHOD }] });
+
+        let request = Message::request(43, "client/unregisterCapability", params);
+        harness.to_session.send(request).expect("session alive");
+
+        let Message::Response { result: Err(error), .. } = answer_to(&mut harness, 43).await else {
+            panic!("an unreadable unregistration is refused");
+        };
+        assert_eq!(error.code, INVALID_PARAMS);
     }
 
     #[tokio::test]

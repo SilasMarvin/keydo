@@ -1,8 +1,72 @@
 //! What each side says it can do.
 
+use std::path::Path;
+
+use gen_lsp_types::ClientCapabilities;
+use gen_lsp_types::ClientCodeActionKindOptions;
+use gen_lsp_types::ClientCodeActionLiteralOptions;
+use gen_lsp_types::ClientCodeActionResolveOptions;
+use gen_lsp_types::ClientCompletionItemOptions;
+use gen_lsp_types::ClientCompletionItemResolveOptions;
+use gen_lsp_types::ClientInfo;
+use gen_lsp_types::ClientSignatureInformationOptions;
+use gen_lsp_types::ClientSignatureParameterInformationOptions;
+use gen_lsp_types::CodeActionClientCapabilities;
+use gen_lsp_types::CodeActionKind;
+use gen_lsp_types::CodeActionProvider;
+use gen_lsp_types::CodeActionRequest;
+use gen_lsp_types::CompletionClientCapabilities;
+use gen_lsp_types::CompletionRequest;
+use gen_lsp_types::DefinitionClientCapabilities;
+use gen_lsp_types::DefinitionProvider;
+use gen_lsp_types::DefinitionRequest;
+use gen_lsp_types::DiagnosticClientCapabilities;
+use gen_lsp_types::DiagnosticProvider;
+use gen_lsp_types::DiagnosticWorkspaceClientCapabilities;
+use gen_lsp_types::DidChangeWatchedFilesClientCapabilities;
+use gen_lsp_types::DocumentFormattingClientCapabilities;
+use gen_lsp_types::DocumentFormattingProvider;
+use gen_lsp_types::DocumentFormattingRequest;
+use gen_lsp_types::DocumentSymbolClientCapabilities;
+use gen_lsp_types::DocumentSymbolProvider;
+use gen_lsp_types::DocumentSymbolRequest;
+use gen_lsp_types::ExecuteCommandClientCapabilities;
+use gen_lsp_types::ExecuteCommandRequest;
+use gen_lsp_types::HoverClientCapabilities;
+use gen_lsp_types::HoverProvider;
+use gen_lsp_types::HoverRequest;
+use gen_lsp_types::InitializeParams;
+use gen_lsp_types::InlayHintClientCapabilities;
+use gen_lsp_types::InlayHintProvider;
+use gen_lsp_types::InlayHintRequest;
+use gen_lsp_types::InlayHintWorkspaceClientCapabilities;
+use gen_lsp_types::MarkupKind;
+use gen_lsp_types::ReferenceClientCapabilities;
+use gen_lsp_types::ReferencesProvider;
+use gen_lsp_types::ReferencesRequest;
+use gen_lsp_types::RenameClientCapabilities;
+use gen_lsp_types::RenameProvider;
+use gen_lsp_types::RenameRequest;
+use gen_lsp_types::Request;
+use gen_lsp_types::ResourceOperationKind;
+use gen_lsp_types::ServerCapabilities;
+use gen_lsp_types::SignatureHelpClientCapabilities;
+use gen_lsp_types::SignatureHelpRequest;
+use gen_lsp_types::TextDocumentClientCapabilities;
+use gen_lsp_types::TextDocumentSync;
+use gen_lsp_types::TextDocumentSyncClientCapabilities;
+use gen_lsp_types::TextDocumentSyncKind;
+use gen_lsp_types::Uri;
+use gen_lsp_types::WindowClientCapabilities;
+use gen_lsp_types::WorkspaceClientCapabilities;
+use gen_lsp_types::WorkspaceEditClientCapabilities;
+use gen_lsp_types::WorkspaceSymbolClientCapabilities;
+use gen_lsp_types::WorkspaceSymbolProvider;
+use gen_lsp_types::WorkspaceSymbolRequest;
 use serde_json::Value;
 use serde_json::json;
 
+use crate::wire::decode;
 use crate::wire::uri;
 
 /// How the server wants document changes sent.
@@ -18,36 +82,27 @@ pub enum Sync {
 }
 
 impl Sync {
-    fn from_wire(value: Option<&Value>) -> Self {
-        // `textDocumentSync` is either the kind directly or an object with a `change` field.
-        let kind = match value {
-            Some(Value::Number(kind)) => kind.as_i64(),
-            Some(Value::Object(options)) => options.get("change").and_then(Value::as_i64),
-            _ => None,
-        };
+    fn of(kind: &TextDocumentSyncKind) -> Self {
         match kind {
-            Some(0) => Self::None,
-            Some(2) => Self::Incremental,
+            TextDocumentSyncKind::None => Self::None,
+            TextDocumentSyncKind::Incremental => Self::Incremental,
             // Unrecognised is treated as full.
-            _ => Self::Full,
+            TextDocumentSyncKind::Full | TextDocumentSyncKind::Custom(_) => Self::Full,
         }
     }
 }
 
-/// Whether the server wants to be told a document was opened or closed.
-///
-/// This is its own capability: a server can refuse every `didChange` and still need the
-/// `didOpen` that gives it the document in the first place.
-fn wants_open_close(value: Option<&Value>) -> bool {
-    match value {
+/// How the server wants changes sent, and whether it takes `didOpen` and `didClose` at all.
+fn document_sync(sync: Option<&TextDocumentSync>) -> (Sync, bool) {
+    match sync {
+        None => (Sync::Full, true),
         // A bare sync kind implies open and close; only `None` refuses outright.
-        Some(Value::Number(kind)) => kind.as_i64() != Some(0),
-        // Servers that send the options object routinely leave `openClose` out and still
-        // expect the notifications, so an absent key is a yes.
-        Some(Value::Object(options)) => {
-            options.get("openClose").and_then(Value::as_bool).unwrap_or(true)
-        }
-        _ => true,
+        Some(TextDocumentSync::Kind(kind)) => (Sync::of(kind), *kind != TextDocumentSyncKind::None),
+        // Servers routinely leave `openClose` out and still expect the notifications.
+        Some(TextDocumentSync::Options(options)) => (
+            options.change.as_ref().map_or(Sync::Full, Sync::of),
+            options.open_close.unwrap_or(true),
+        ),
     }
 }
 
@@ -117,69 +172,85 @@ impl Default for Capabilities {
     }
 }
 
-/// A list of strings out of a provider's options, empty when it named none.
-fn strings(capabilities: &Value, provider: &str, key: &str) -> Vec<String> {
-    capabilities
-        .get(provider)
-        .and_then(|options| options.get(key))
-        .and_then(Value::as_array)
-        .map(|values| values.iter().filter_map(Value::as_str).map(str::to_string).collect())
-        .unwrap_or_default()
-}
-
-/// True when a capability is present and not literally `false`.
-fn offered(capabilities: &Value, key: &str) -> bool {
-    !matches!(capabilities.get(key), None | Some(Value::Null) | Some(Value::Bool(false)))
+/// Whether a provider is present and not literally `false`.
+macro_rules! offered {
+    ($provider:expr, $either:ident) => {
+        !matches!($provider, None | Some($either::Bool(false)))
+    };
 }
 
 impl Capabilities {
-    /// Reads the `capabilities` object out of an `initialize` result.
-    pub fn from_initialize(result: &Value) -> Self {
-        let Some(capabilities) = result.get("capabilities") else {
+    /// Reads the `capabilities` object out of an `initialize` result, leaving out what does not
+    /// read.
+    pub fn from_initialize(mut result: Value) -> Self {
+        let Some(capabilities) = result.get_mut("capabilities").map(Value::take) else {
             return Self::default();
         };
+        Self::from_server(decode::pruned(capabilities))
+    }
+
+    fn from_server(capabilities: ServerCapabilities) -> Self {
+        let (sync, wants_open_close) = document_sync(capabilities.text_document_sync.as_ref());
+        let completion = capabilities.completion_provider;
+        let signature_help = capabilities.signature_help_provider;
+        let execute_command = capabilities.execute_command_provider;
         Self {
-            sync: Sync::from_wire(capabilities.get("textDocumentSync")),
-            wants_open_close: wants_open_close(capabilities.get("textDocumentSync")),
-            hover: offered(capabilities, "hoverProvider"),
-            definition: offered(capabilities, "definitionProvider"),
-            references: offered(capabilities, "referencesProvider"),
-            document_formatting: offered(capabilities, "documentFormattingProvider"),
-            rename: offered(capabilities, "renameProvider"),
-            code_action: offered(capabilities, "codeActionProvider"),
+            sync,
+            wants_open_close,
+            hover: offered!(capabilities.hover_provider, HoverProvider),
+            definition: offered!(capabilities.definition_provider, DefinitionProvider),
+            references: offered!(capabilities.references_provider, ReferencesProvider),
+            document_formatting: offered!(
+                capabilities.document_formatting_provider,
+                DocumentFormattingProvider
+            ),
+            rename: offered!(capabilities.rename_provider, RenameProvider),
+            code_action: offered!(capabilities.code_action_provider, CodeActionProvider),
             // Only stated inside the options object.
-            code_action_resolve: capabilities
-                .get("codeActionProvider")
-                .and_then(|provider| provider.get("resolveProvider"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            completion: offered(capabilities, "completionProvider"),
-            completion_resolve: capabilities
-                .get("completionProvider")
-                .and_then(|provider| provider.get("resolveProvider"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            completion_triggers: strings(capabilities, "completionProvider", "triggerCharacters"),
-            signature_help: offered(capabilities, "signatureHelpProvider"),
-            inlay_hint: offered(capabilities, "inlayHintProvider"),
-            signature_triggers: strings(capabilities, "signatureHelpProvider", "triggerCharacters"),
-            execute_command: offered(capabilities, "executeCommandProvider"),
-            commands: strings(capabilities, "executeCommandProvider", "commands"),
-            document_symbol: offered(capabilities, "documentSymbolProvider"),
-            workspace_symbol: offered(capabilities, "workspaceSymbolProvider"),
-            pull_diagnostics: offered(capabilities, "diagnosticProvider"),
-            diagnostic_identifier: capabilities
-                .get("diagnosticProvider")
-                .and_then(|provider| provider.get("identifier"))
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            code_action_resolve: matches!(
+                capabilities.code_action_provider,
+                Some(CodeActionProvider::CodeActionOptions(ref options))
+                    if options.resolve_provider == Some(true)
+            ),
+            completion: completion.is_some(),
+            completion_resolve: completion
+                .as_ref()
+                .is_some_and(|options| options.resolve_provider == Some(true)),
+            completion_triggers: completion
+                .and_then(|options| options.trigger_characters)
+                .unwrap_or_default(),
+            signature_help: signature_help.is_some(),
+            inlay_hint: offered!(capabilities.inlay_hint_provider, InlayHintProvider),
+            signature_triggers: signature_help
+                .and_then(|options| options.trigger_characters)
+                .unwrap_or_default(),
+            execute_command: execute_command.is_some(),
+            commands: execute_command.map(|options| options.commands).unwrap_or_default(),
+            document_symbol: offered!(
+                capabilities.document_symbol_provider,
+                DocumentSymbolProvider
+            ),
+            workspace_symbol: offered!(
+                capabilities.workspace_symbol_provider,
+                WorkspaceSymbolProvider
+            ),
+            pull_diagnostics: capabilities.diagnostic_provider.is_some(),
+            diagnostic_identifier: capabilities.diagnostic_provider.and_then(|provider| {
+                match provider {
+                    DiagnosticProvider::DiagnosticOptions(options) => options.identifier,
+                    DiagnosticProvider::DiagnosticRegistrationOptions(options) => {
+                        options.diagnostic_options.identifier
+                    }
+                }
+            }),
         }
     }
 }
 
-/// Spells `Feature` and `Feature::ALL` from one list, so the roster cannot fall behind.
+/// Spells `Feature`, `Feature::ALL` and each feature's request from one list, so the roster
+/// cannot fall behind.
 macro_rules! features {
-    ($($variant:ident),+ $(,)?) => {
+    ($($variant:ident => $request:ty),+ $(,)?) => {
         /// A feature this client asks servers for.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum Feature {
@@ -191,22 +262,31 @@ macro_rules! features {
             #[allow(dead_code, reason = "the roster the tests walk, so no feature goes unchecked")]
             pub const ALL: &[Self] = &[$(Self::$variant),+];
         }
+
+        $(impl FeatureRequest for $request {
+            const FEATURE: Feature = Feature::$variant;
+        })+
     };
 }
 
+/// The one request that asks a server for a feature.
+pub trait FeatureRequest: Request {
+    const FEATURE: Feature;
+}
+
 features![
-    Hover,
-    Definition,
-    References,
-    Formatting,
-    Rename,
-    CodeAction,
-    DocumentSymbol,
-    WorkspaceSymbol,
-    SignatureHelp,
-    Completion,
-    InlayHint,
-    ExecuteCommand,
+    Hover => HoverRequest,
+    Definition => DefinitionRequest,
+    References => ReferencesRequest,
+    Formatting => DocumentFormattingRequest,
+    Rename => RenameRequest,
+    CodeAction => CodeActionRequest,
+    DocumentSymbol => DocumentSymbolRequest,
+    WorkspaceSymbol => WorkspaceSymbolRequest,
+    SignatureHelp => SignatureHelpRequest,
+    Completion => CompletionRequest,
+    InlayHint => InlayHintRequest,
+    ExecuteCommand => ExecuteCommandRequest,
 ];
 
 impl Feature {
@@ -224,24 +304,6 @@ impl Feature {
             Self::Completion => capabilities.completion,
             Self::InlayHint => capabilities.inlay_hint,
             Self::ExecuteCommand => capabilities.execute_command,
-        }
-    }
-
-    /// The one request that asks for this feature.
-    pub fn method(self) -> &'static str {
-        match self {
-            Self::Hover => "textDocument/hover",
-            Self::Definition => "textDocument/definition",
-            Self::References => "textDocument/references",
-            Self::Formatting => "textDocument/formatting",
-            Self::Rename => "textDocument/rename",
-            Self::CodeAction => "textDocument/codeAction",
-            Self::DocumentSymbol => "textDocument/documentSymbol",
-            Self::WorkspaceSymbol => "workspace/symbol",
-            Self::SignatureHelp => "textDocument/signatureHelp",
-            Self::Completion => "textDocument/completion",
-            Self::InlayHint => "textDocument/inlayHint",
-            Self::ExecuteCommand => "workspace/executeCommand",
         }
     }
 
@@ -264,94 +326,146 @@ impl Feature {
 }
 
 /// What this client tells a server it can do, in the `initialize` request.
-pub fn client(root: &std::path::Path, initialization_options: Option<Value>) -> Value {
-    let mut params = json!({
-        "processId": std::process::id(),
-        "rootUri": uri::from_path(root),
-        "capabilities": {
-            "workspace": {
-                "diagnostics": { "refreshSupport": true },
-                "inlayHint": { "refreshSupport": true },
-                "symbol": { "dynamicRegistration": false },
-                "applyEdit": true,
-                "executeCommand": { "dynamicRegistration": false },
-                "didChangeWatchedFiles": {
-                    "dynamicRegistration": true,
-                    "relativePatternSupport": true,
+pub fn client(root: &Path, initialization_options: Option<Value>) -> InitializeParams {
+    let workspace = WorkspaceClientCapabilities {
+        diagnostics: Some(DiagnosticWorkspaceClientCapabilities { refresh_support: Some(true) }),
+        inlay_hint: Some(InlayHintWorkspaceClientCapabilities { refresh_support: Some(true) }),
+        symbol: Some(WorkspaceSymbolClientCapabilities {
+            dynamic_registration: Some(false),
+            ..Default::default()
+        }),
+        apply_edit: Some(true),
+        execute_command: Some(ExecuteCommandClientCapabilities {
+            dynamic_registration: Some(false),
+        }),
+        did_change_watched_files: Some(DidChangeWatchedFilesClientCapabilities {
+            dynamic_registration: Some(true),
+            relative_pattern_support: Some(true),
+        }),
+        workspace_edit: Some(WorkspaceEditClientCapabilities {
+            document_changes: Some(true),
+            resource_operations: Some(vec![
+                ResourceOperationKind::Create,
+                ResourceOperationKind::Rename,
+                ResourceOperationKind::Delete,
+            ]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let text_document = TextDocumentClientCapabilities {
+        synchronization: Some(TextDocumentSyncClientCapabilities {
+            did_save: Some(true),
+            ..Default::default()
+        }),
+        // The panel does not render markdown.
+        hover: Some(HoverClientCapabilities {
+            content_format: Some(vec![MarkupKind::PlainText]),
+            ..Default::default()
+        }),
+        diagnostic: Some(DiagnosticClientCapabilities {
+            dynamic_registration: Some(false),
+            ..Default::default()
+        }),
+        rename: Some(RenameClientCapabilities {
+            dynamic_registration: Some(false),
+            prepare_support: Some(false),
+            ..Default::default()
+        }),
+        code_action: Some(CodeActionClientCapabilities {
+            dynamic_registration: Some(false),
+            code_action_literal_support: Some(ClientCodeActionLiteralOptions {
+                code_action_kind: ClientCodeActionKindOptions {
+                    value_set: vec![
+                        CodeActionKind::Empty,
+                        CodeActionKind::QuickFix,
+                        CodeActionKind::Refactor,
+                        CodeActionKind::RefactorExtract,
+                        CodeActionKind::RefactorInline,
+                        CodeActionKind::RefactorRewrite,
+                        CodeActionKind::Source,
+                        CodeActionKind::SourceOrganizeImports,
+                    ],
                 },
-                "workspaceEdit": {
-                    "documentChanges": true,
-                    "resourceOperations": ["create", "rename", "delete"],
-                },
-            },
-            "window": { "workDoneProgress": true },
-            "textDocument": {
-                "synchronization": { "didSave": true },
-                // The panel does not render markdown.
-                "hover": { "contentFormat": ["plaintext"] },
-                "diagnostic": { "dynamicRegistration": false },
-                "rename": { "dynamicRegistration": false, "prepareSupport": false },
-                "codeAction": {
-                    "dynamicRegistration": false,
-                    "codeActionLiteralSupport": {
-                        "codeActionKind": {
-                            "valueSet": [
-                                "",
-                                "quickfix",
-                                "refactor",
-                                "refactor.extract",
-                                "refactor.inline",
-                                "refactor.rewrite",
-                                "source",
-                                "source.organizeImports",
-                            ],
-                        },
-                    },
-                    "dataSupport": true,
-                    "resolveSupport": { "properties": ["edit"] },
-                },
-                "documentSymbol": {
-                    "dynamicRegistration": false,
-                    "hierarchicalDocumentSymbolSupport": true,
-                },
-                // `labelOffsetSupport` gets the active parameter as a span rather than as text
-                // to find in the signature; `activeParameterSupport` lets a signature name its
-                // own active parameter, so two overloads need not agree on the numbering.
-                "signatureHelp": {
-                    "dynamicRegistration": false,
-                    "signatureInformation": {
-                        "documentationFormat": ["plaintext"],
-                        "parameterInformation": { "labelOffsetSupport": true },
-                        "activeParameterSupport": true,
-                    },
-                },
-                // `resolveProvider` is not asked for: a hint is a few characters, and a round trip
-                // per hint to learn what it says would cost more than saying it.
-                "inlayHint": { "dynamicRegistration": false },
-                // `snippetSupport` is not claimed: nothing here jumps between a snippet's holes.
-                "completion": {
-                    "dynamicRegistration": false,
-                    // The `use` line an auto-import brings is fetched on accept; rust-analyzer
-                    // offers names from outside the file's imports only to a client that can.
-                    // `documentation` is not shown yet; claiming it is what makes rust-analyzer
-                    // say it resolves items at all. `detail` is not claimed: the list shows it.
-                    "completionItem": {
-                        "snippetSupport": false,
-                        "resolveSupport": { "properties": ["additionalTextEdits", "documentation"] },
-                    },
-                    "contextSupport": false,
-                },
-                "definition": { "dynamicRegistration": false },
-                "references": { "dynamicRegistration": false },
-                "formatting": { "dynamicRegistration": false },
-            },
+            }),
+            data_support: Some(true),
+            resolve_support: Some(ClientCodeActionResolveOptions {
+                properties: vec!["edit".to_string()],
+            }),
+            ..Default::default()
+        }),
+        document_symbol: Some(DocumentSymbolClientCapabilities {
+            dynamic_registration: Some(false),
+            hierarchical_document_symbol_support: Some(true),
+            ..Default::default()
+        }),
+        // Each signature may name its active parameter, as a span rather than text to search for.
+        signature_help: Some(SignatureHelpClientCapabilities {
+            dynamic_registration: Some(false),
+            signature_information: Some(ClientSignatureInformationOptions {
+                documentation_format: Some(vec![MarkupKind::PlainText]),
+                parameter_information: Some(ClientSignatureParameterInformationOptions {
+                    label_offset_support: Some(true),
+                }),
+                active_parameter_support: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        // No `resolveSupport`: a round trip per hint costs more than the hint says.
+        inlay_hint: Some(InlayHintClientCapabilities {
+            dynamic_registration: Some(false),
+            ..Default::default()
+        }),
+        completion: Some(CompletionClientCapabilities {
+            dynamic_registration: Some(false),
+            // Fetched for the chosen item: an auto-import's `use` line and the docs beside it.
+            completion_item: Some(ClientCompletionItemOptions {
+                snippet_support: Some(true),
+                resolve_support: Some(ClientCompletionItemResolveOptions {
+                    properties: vec![
+                        "additionalTextEdits".to_string(),
+                        "documentation".to_string(),
+                    ],
+                }),
+                ..Default::default()
+            }),
+            context_support: Some(false),
+            ..Default::default()
+        }),
+        definition: Some(DefinitionClientCapabilities {
+            dynamic_registration: Some(false),
+            ..Default::default()
+        }),
+        references: Some(ReferenceClientCapabilities { dynamic_registration: Some(false) }),
+        formatting: Some(DocumentFormattingClientCapabilities {
+            dynamic_registration: Some(false),
+        }),
+        ..Default::default()
+    };
+    let mut params = InitializeParams {
+        process_id: i32::try_from(std::process::id()).ok(),
+        capabilities: ClientCapabilities {
+            workspace: Some(workspace),
+            window: Some(WindowClientCapabilities {
+                work_done_progress: Some(true),
+                ..Default::default()
+            }),
+            text_document: Some(text_document),
             // rust-analyzer's experimental "done loading" notification.
-            "experimental": { "serverStatusNotification": true },
+            experimental: Some(json!({ "serverStatusNotification": true })),
+            ..Default::default()
         },
-        "clientInfo": { "name": "keydo" },
-    });
-    if let Some(options) = initialization_options {
-        params["initializationOptions"] = options;
+        client_info: Some(ClientInfo { name: "keydo".to_string(), version: None }),
+        initialization_options,
+        ..Default::default()
+    };
+    #[allow(
+        deprecated,
+        reason = "a client that does not claim `workspaceFolders` names its root in `rootUri`"
+    )]
+    {
+        params.root_uri = Some(Uri(uri::from_path(root)));
     }
     params
 }
@@ -372,12 +486,12 @@ mod tests {
 
     /// The capabilities a server sent under `textDocumentSync`.
     fn sync(value: Value) -> Capabilities {
-        Capabilities::from_initialize(&json!({ "capabilities": { "textDocumentSync": value } }))
+        Capabilities::from_initialize(json!({ "capabilities": { "textDocumentSync": value } }))
     }
 
     #[test]
     fn a_server_that_says_nothing_offers_nothing_but_still_takes_documents() {
-        let capabilities = Capabilities::from_initialize(&json!({}));
+        let capabilities = Capabilities::from_initialize(json!({}));
 
         assert_eq!(capabilities, Capabilities::default());
         assert_eq!(capabilities.sync, Sync::Full, "a silent server is still sent its documents");
@@ -386,7 +500,7 @@ mod tests {
 
     #[test]
     fn the_namespace_a_server_files_pulled_diagnostics_under_is_read() {
-        let capabilities = Capabilities::from_initialize(&json!({
+        let capabilities = Capabilities::from_initialize(json!({
             "capabilities": {
                 "diagnosticProvider": {
                     "identifier": "rust-analyzer",
@@ -402,8 +516,10 @@ mod tests {
 
     #[test]
     fn a_server_that_names_no_namespace_still_serves_diagnostics() {
-        let capabilities = Capabilities::from_initialize(&json!({
-            "capabilities": { "diagnosticProvider": { "workspaceDiagnostics": false } }
+        let capabilities = Capabilities::from_initialize(json!({
+            "capabilities": {
+                "diagnosticProvider": { "interFileDependencies": false, "workspaceDiagnostics": false }
+            }
         }));
 
         assert!(capabilities.pull_diagnostics);
@@ -412,7 +528,7 @@ mod tests {
 
     #[test]
     fn a_capability_counts_as_offered_whether_it_is_true_or_an_options_object() {
-        let capabilities = Capabilities::from_initialize(&json!({
+        let capabilities = Capabilities::from_initialize(json!({
             "capabilities": {
                 "hoverProvider": true,
                 "renameProvider": { "prepareProvider": true },
@@ -425,13 +541,13 @@ mod tests {
 
     #[test]
     fn whether_a_server_resolves_code_actions_is_read_from_the_options_object() {
-        let resolves = Capabilities::from_initialize(&json!({
+        let resolves = Capabilities::from_initialize(json!({
             "capabilities": { "codeActionProvider": { "resolveProvider": true } }
         }));
         assert!(resolves.code_action && resolves.code_action_resolve);
 
         for bare in [json!(true), json!({ "codeActionKinds": ["quickfix"] })] {
-            let read = Capabilities::from_initialize(&json!({
+            let read = Capabilities::from_initialize(json!({
                 "capabilities": { "codeActionProvider": bare }
             }));
             assert!(read.code_action, "{bare} still offers code actions");
@@ -441,12 +557,12 @@ mod tests {
 
     #[test]
     fn whether_a_server_resolves_completion_items_is_read_from_the_options_object() {
-        let resolves = Capabilities::from_initialize(&json!({
+        let resolves = Capabilities::from_initialize(json!({
             "capabilities": { "completionProvider": { "resolveProvider": true } }
         }));
         assert!(resolves.completion && resolves.completion_resolve);
 
-        let bare = Capabilities::from_initialize(&json!({
+        let bare = Capabilities::from_initialize(json!({
             "capabilities": { "completionProvider": { "triggerCharacters": ["."] } }
         }));
         assert!(bare.completion && !bare.completion_resolve);
@@ -454,7 +570,7 @@ mod tests {
 
     #[test]
     fn the_client_says_it_fetches_an_items_extra_edits_on_accept() {
-        let sent = client(std::path::Path::new("/work"), None);
+        let sent = serde_json::to_value(client(Path::new("/work"), None)).expect("serializes");
         let resolvable = &sent["capabilities"]["textDocument"]["completion"]["completionItem"]["resolveSupport"]
             ["properties"];
 
@@ -462,8 +578,24 @@ mod tests {
     }
 
     #[test]
+    fn a_capability_that_does_not_read_costs_only_itself() {
+        let capabilities = Capabilities::from_initialize(json!({
+            "capabilities": {
+                "hoverProvider": true,
+                "completionProvider": { "triggerCharacters": "." },
+                "diagnosticProvider": { "identifier": "rust-analyzer" },
+            }
+        }));
+
+        assert!(capabilities.hover);
+        assert!(capabilities.completion, "offered still");
+        assert!(capabilities.completion_triggers.is_empty(), "trigger characters are a list");
+        assert!(!capabilities.pull_diagnostics, "the spec requires both dependency flags");
+    }
+
+    #[test]
     fn a_capability_explicitly_refused_is_not_offered() {
-        let capabilities = Capabilities::from_initialize(&json!({
+        let capabilities = Capabilities::from_initialize(json!({
             "capabilities": { "hoverProvider": false, "definitionProvider": null }
         }));
 
@@ -476,7 +608,7 @@ mod tests {
     #[test]
     fn each_sync_kind_is_read_as_the_kind_it_is() {
         let read = |capabilities| {
-            Capabilities::from_initialize(&json!({
+            Capabilities::from_initialize(json!({
                 "capabilities": { "textDocumentSync": capabilities }
             }))
             .sync
@@ -530,13 +662,19 @@ mod tests {
             (Feature::InlayHint, "inlayHintProvider"),
             (Feature::ExecuteCommand, "executeCommandProvider"),
         ];
+        // The least each capability can be and still offer its feature.
+        let offering = |key: &str| match key {
+            "signatureHelpProvider" | "completionProvider" => json!({}),
+            "executeCommandProvider" => json!({ "commands": [] }),
+            _ => json!(true),
+        };
 
         assert_eq!(wiring.len(), Feature::ALL.len(), "every feature belongs in this table");
 
         for &feature in Feature::ALL {
             let key = keyed(&wiring, feature);
-            let only = Capabilities::from_initialize(&json!({
-                "capabilities": { key: true }
+            let only = Capabilities::from_initialize(json!({
+                "capabilities": { key: offering(key) }
             }));
             for &other in Feature::ALL {
                 assert_eq!(
@@ -550,34 +688,25 @@ mod tests {
     }
 
     #[test]
-    fn every_feature_asks_for_itself() {
+    fn every_feature_is_asked_by_its_own_request() {
         let wiring = [
-            (Feature::Hover, "textDocument/hover"),
-            (Feature::Definition, "textDocument/definition"),
-            (Feature::References, "textDocument/references"),
-            (Feature::Formatting, "textDocument/formatting"),
-            (Feature::Rename, "textDocument/rename"),
-            (Feature::CodeAction, "textDocument/codeAction"),
-            (Feature::DocumentSymbol, "textDocument/documentSymbol"),
-            (Feature::WorkspaceSymbol, "workspace/symbol"),
-            (Feature::SignatureHelp, "textDocument/signatureHelp"),
-            (Feature::Completion, "textDocument/completion"),
-            (Feature::InlayHint, "textDocument/inlayHint"),
-            (Feature::ExecuteCommand, "workspace/executeCommand"),
+            (HoverRequest::FEATURE, Feature::Hover),
+            (DefinitionRequest::FEATURE, Feature::Definition),
+            (ReferencesRequest::FEATURE, Feature::References),
+            (DocumentFormattingRequest::FEATURE, Feature::Formatting),
+            (RenameRequest::FEATURE, Feature::Rename),
+            (CodeActionRequest::FEATURE, Feature::CodeAction),
+            (DocumentSymbolRequest::FEATURE, Feature::DocumentSymbol),
+            (WorkspaceSymbolRequest::FEATURE, Feature::WorkspaceSymbol),
+            (SignatureHelpRequest::FEATURE, Feature::SignatureHelp),
+            (CompletionRequest::FEATURE, Feature::Completion),
+            (InlayHintRequest::FEATURE, Feature::InlayHint),
+            (ExecuteCommandRequest::FEATURE, Feature::ExecuteCommand),
         ];
 
         assert_eq!(wiring.len(), Feature::ALL.len(), "every feature belongs in this table");
-
-        for &feature in Feature::ALL {
-            let method = keyed(&wiring, feature);
-            assert_eq!(feature.method(), method, "{} asks the wrong thing", feature.label());
-            // Two features sharing a method would land one's answer under the other's request.
-            let sharing: Vec<&str> = Feature::ALL
-                .iter()
-                .filter(|other| **other != feature && other.method() == feature.method())
-                .map(|other| other.label())
-                .collect();
-            assert!(sharing.is_empty(), "{} shares {method} with {sharing:?}", feature.label());
+        for (asked, feature) in wiring {
+            assert_eq!(asked, feature, "{} is asked by another feature's request", feature.label());
         }
     }
 }

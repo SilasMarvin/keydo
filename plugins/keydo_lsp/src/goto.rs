@@ -3,6 +3,12 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use gen_lsp_types::DefinitionParams;
+use gen_lsp_types::DefinitionRequest;
+use gen_lsp_types::Location;
+use gen_lsp_types::LocationLink;
+use gen_lsp_types::PartialResultParams;
+use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginActionOutcome;
@@ -20,14 +26,12 @@ use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
 use serde::Deserialize;
 use serde_json::Value;
-use serde_json::json;
 
 use crate::Gathered;
 use crate::LspPlugin;
 use crate::servers::status::ServerKey;
 use crate::wire::capabilities::Feature;
-use crate::wire::position::Location;
-use crate::wire::position::Range;
+use crate::wire::decode;
 use crate::wire::position::approximate_column;
 use crate::wire::uri;
 
@@ -52,35 +56,21 @@ pub(crate) struct ResolvedDefinition {
     pub gathered: Gathered<Vec<Target>>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LocationLink {
-    target_uri: String,
-    target_selection_range: Range,
+/// One place a location answer points at, in either shape it may take.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Place {
+    Location(Location),
+    Link(LocationLink),
 }
 
 /// Every place an answer points at, in the order the server gave them.
-pub(crate) fn all_targets(result: &Value) -> Vec<Target> {
-    if let Ok(location) = Location::deserialize(result) {
-        return target_of(&location).into_iter().collect();
-    }
-    let Some(items) = result.as_array() else {
-        return Vec::new();
+pub(crate) fn all_targets(result: Value) -> Vec<Target> {
+    let places: Vec<Place> = match result {
+        items @ Value::Array(_) => decode::items(items).unwrap_or_default(),
+        place => decode::read(place).into_iter().collect(),
     };
-    items.iter().filter_map(one_of).collect()
-}
-
-/// One element of the array, read as either shape.
-fn one_of(item: &Value) -> Option<Target> {
-    if let Ok(location) = Location::deserialize(item) {
-        return target_of(&location);
-    }
-    let link = LocationLink::deserialize(item).ok()?;
-    Some(Target {
-        path: uri::to_path(&link.target_uri)?,
-        line: link.target_selection_range.start.line + 1,
-        column: approximate_column(link.target_selection_range.start),
-    })
+    places.iter().filter_map(target_of).collect()
 }
 
 /// Every server's targets in turn, less any on a line an earlier server already named: two
@@ -97,11 +87,14 @@ fn merged(answers: &[(ServerKey, Vec<Target>)]) -> Vec<Target> {
     merged
 }
 
-fn target_of(location: &Location) -> Option<Target> {
-    let start = location.range?.start;
+fn target_of(place: &Place) -> Option<Target> {
+    let (uri, start) = match place {
+        Place::Location(location) => (&location.uri, location.range.start),
+        Place::Link(link) => (&link.target_uri, link.target_selection_range.start),
+    };
     Some(Target {
-        path: uri::to_path(&location.uri)?,
-        line: start.line + 1,
+        path: uri::to_path(&uri.0)?,
+        line: start.line as usize + 1,
         column: approximate_column(start),
     })
 }
@@ -145,17 +138,17 @@ impl LspPlugin {
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return Ok(PluginActionOutcome::Done);
         };
-        let params = json!({
-            "textDocument": { "uri": tracked.uri },
-            "position": at.position,
-        });
+        let params = DefinitionParams {
+            text_document_position_params: tracked.at(at.position),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
+        };
         let dispatch = ctx.dispatch().clone();
-        self.ask_all(
+        self.ask_all::<DefinitionRequest, _>(
             window_id,
             buffer_id,
-            Feature::Definition,
             params,
-            |_, result| all_targets(&result),
+            |_, result| all_targets(result),
             move |gathered| {
                 dispatch.dispatch_event::<DefinitionResolved>(ResolvedDefinition {
                     window_id,
@@ -229,7 +222,7 @@ mod tests {
 
     #[test]
     fn a_single_location_is_read() {
-        let targets = all_targets(&location("file:///w/a.rs", 41, 8));
+        let targets = all_targets(location("file:///w/a.rs", 41, 8));
         let target = targets.first().expect("a target");
 
         assert_eq!(target.path, PathBuf::from("/w/a.rs"));
@@ -244,7 +237,7 @@ mod tests {
             location("file:///w/c.rs", 2, 1),
         ]);
 
-        let targets = all_targets(&many);
+        let targets = all_targets(many);
 
         assert_eq!(
             targets.iter().map(|target| (target.line, target.column)).collect::<Vec<_>>(),
@@ -260,7 +253,7 @@ mod tests {
             location("file:///w/c.rs", 2, 0),
         ]);
 
-        let targets = all_targets(&mixed);
+        let targets = all_targets(mixed);
 
         assert_eq!(targets.len(), 2, "the two real files survived");
     }
@@ -276,7 +269,7 @@ mod tests {
             location("file:///w/d.rs", 2, 0),
         ]);
 
-        let targets = all_targets(&mixed);
+        let targets = all_targets(mixed);
 
         assert_eq!(
             targets.iter().map(|target| target.path.clone()).collect::<Vec<_>>(),
@@ -290,6 +283,10 @@ mod tests {
             location("file:///w/a.rs", 0, 0),
             {
                 "targetUri": "file:///w/b.rs",
+                "targetRange": {
+                    "start": { "line": 3, "character": 0 },
+                    "end": { "line": 5, "character": 1 },
+                },
                 "targetSelectionRange": {
                     "start": { "line": 3, "character": 2 },
                     "end": { "line": 3, "character": 6 },
@@ -297,7 +294,7 @@ mod tests {
             },
         ]);
 
-        let targets = all_targets(&mixed);
+        let targets = all_targets(mixed);
 
         assert_eq!(
             targets.iter().map(|target| (target.path.clone(), target.line)).collect::<Vec<_>>(),
@@ -310,6 +307,10 @@ mod tests {
         let links = json!([
             {
                 "targetUri": "file:///w/a.rs",
+                "targetRange": {
+                    "start": { "line": 3, "character": 0 },
+                    "end": { "line": 5, "character": 1 },
+                },
                 "targetSelectionRange": {
                     "start": { "line": 3, "character": 2 },
                     "end": { "line": 3, "character": 6 },
@@ -317,6 +318,10 @@ mod tests {
             },
             {
                 "targetUri": "file:///w/b.rs",
+                "targetRange": {
+                    "start": { "line": 9, "character": 0 },
+                    "end": { "line": 9, "character": 4 },
+                },
                 "targetSelectionRange": {
                     "start": { "line": 9, "character": 0 },
                     "end": { "line": 9, "character": 4 },
@@ -324,7 +329,7 @@ mod tests {
             },
         ]);
 
-        assert_eq!(all_targets(&links).len(), 2);
+        assert_eq!(all_targets(links).len(), 2);
     }
 
     #[test]
@@ -341,7 +346,7 @@ mod tests {
             },
         }]);
 
-        let targets = all_targets(&result);
+        let targets = all_targets(result);
         let target = targets.first().expect("a target");
 
         assert_eq!(target.path, PathBuf::from("/w/c.rs"));
@@ -392,7 +397,7 @@ mod tests {
 
     #[test]
     fn nothing_found_is_no_targets() {
-        assert!(all_targets(&Value::Null).is_empty());
-        assert!(all_targets(&json!([])).is_empty());
+        assert!(all_targets(Value::Null).is_empty());
+        assert!(all_targets(json!([])).is_empty());
     }
 }

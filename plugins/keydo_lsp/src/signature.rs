@@ -9,14 +9,29 @@
 //! span arrives as a pair of UTF-16 offsets into the label, which is a third coordinate system
 //! for one screen's worth of text, so it becomes byte indices as soon as it is read.
 
+use gen_lsp_types::ActiveParameter;
+use gen_lsp_types::Documentation;
+use gen_lsp_types::ParameterInformation;
+use gen_lsp_types::ParameterInformationLabel;
+use gen_lsp_types::SignatureHelp;
 use keydo_core::buffer::BufferId;
+use keydo_core::buffer::events::BufferEdit;
+use keydo_core::context::ExecutionContext;
 use keydo_core::event::KeydoEvent;
 use keydo_core::mode::ModeId;
+use keydo_core::plugin::PluginResult;
+use keydo_core::transaction::ChangeSet;
+use keydo_core::transaction::Operation;
+use keydo_core::tui::widget::editor::events::SelectionChange;
 use keydo_core::window::WindowId;
 use serde_json::Value;
 
+use crate::LspPlugin;
 use crate::servers::status::ServerKey;
 use crate::wire::capabilities::Capabilities;
+use crate::wire::capabilities::Feature;
+use crate::wire::decode;
+use crate::wire::markup::documentation_text;
 
 /// How much of a server's prose to keep under the signature. A signature is one line and the
 /// documentation under it is a reminder, not the manual.
@@ -60,24 +75,23 @@ pub struct Signature {
 /// `activeParameter` on the signature or on the answer as a whole; the signature's own is the
 /// more specific and wins, which is what the spec says and what rust-analyzer relies on when
 /// two overloads number their parameters differently.
-pub fn from_wire(result: &Value) -> Option<Signature> {
-    let signatures = result.get("signatures")?.as_array()?;
-    let chosen = result.get("activeSignature").and_then(Value::as_u64).unwrap_or(0) as usize;
+pub fn from_wire(result: Value) -> Option<Signature> {
+    let help: SignatureHelp = decode::read(result)?;
+    let chosen = help.active_signature.unwrap_or(0) as usize;
     // A server naming a signature it did not send is a server we cannot follow; the first one
     // is the one it would have meant.
-    let signature = signatures.get(chosen).or_else(|| signatures.first())?;
+    let chosen = if chosen < help.signatures.len() { chosen } else { 0 };
+    let signature = help.signatures.into_iter().nth(chosen)?;
 
-    let label = signature.get("label")?.as_str()?.to_string();
-    let active_parameter = signature
-        .get("activeParameter")
-        .and_then(Value::as_u64)
-        .or_else(|| result.get("activeParameter").and_then(Value::as_u64))
-        .map(|index| index as usize);
-    let active = active_parameter
-        .and_then(|index| Some(span_of(signature.get("parameters")?.as_array()?, index, &label)))
-        .flatten();
-
-    Some(Signature { label, active, documentation: documentation_of(signature) })
+    let active = match signature.active_parameter.or(help.active_parameter) {
+        Some(ActiveParameter::Int(index)) => signature
+            .parameters
+            .as_deref()
+            .and_then(|parameters| span_of(parameters, index as usize, &signature.label)),
+        Some(ActiveParameter::Null) | None => None,
+    };
+    let documentation = signature.documentation.as_ref().and_then(documentation_of);
+    Some(Signature { label: signature.label, active, documentation })
 }
 
 /// Whether what was just typed ends a call's opening, as this server spells it.
@@ -103,14 +117,18 @@ pub(crate) fn still_wanted(
 /// the same text often appears earlier in the label than the parameter does, inside a
 /// callback type or an earlier parameter of the same type, and `int, int` spells both of its
 /// parameters the same way. Each search starts where the last parameter it could place ended.
-fn span_of(parameters: &[Value], index: usize, label: &str) -> Option<(usize, usize)> {
+fn span_of(
+    parameters: &[ParameterInformation],
+    index: usize,
+    label: &str,
+) -> Option<(usize, usize)> {
     // Past the opening bracket, so a return type spelled like a parameter cannot take its
     // place: clangd sends `int max(int, int)` with two labels that are both `int`.
     let mut from = label.find('(').map_or(0, |open| open + 1);
     let mut span = None;
     for parameter in parameters.iter().take(index + 1) {
         // A parameter that cannot be placed does not stop the walk, it just moves nothing on.
-        span = parameter.get("label").and_then(|value| placed(value, label, from));
+        span = placed(&parameter.label, label, from);
         if let Some((_, end)) = span {
             from = end;
         }
@@ -124,15 +142,22 @@ fn span_of(parameters: &[Value], index: usize, label: &str) -> Option<(usize, us
 /// `ParameterInformation.label` is either a pair of UTF-16 offsets into the label or the
 /// parameter's own text; the offsets are what a server sends once told the client reads them,
 /// and the text is what it falls back to. Both are in the wild.
-fn placed(value: &Value, label: &str, from: usize) -> Option<(usize, usize)> {
-    if let Some(text) = value.as_str() {
-        let start = from + label.get(from..)?.find(text)?;
-        return Some((start, start + text.len()));
+fn placed(
+    parameter: &ParameterInformationLabel,
+    label: &str,
+    from: usize,
+) -> Option<(usize, usize)> {
+    match parameter {
+        ParameterInformationLabel::String(text) => {
+            let start = from + label.get(from..)?.find(text.as_str())?;
+            Some((start, start + text.len()))
+        }
+        ParameterInformationLabel::Tuple((start, end)) => {
+            let start = utf16_to_byte(label, *start as usize)?;
+            let end = utf16_to_byte(label, *end as usize)?;
+            (start <= end).then_some((start, end))
+        }
     }
-    let offsets = value.as_array()?;
-    let start = utf16_to_byte(label, offsets.first()?.as_u64()? as usize)?;
-    let end = utf16_to_byte(label, offsets.get(1)?.as_u64()? as usize)?;
-    (start <= end).then_some((start, end))
 }
 
 /// A UTF-16 offset into `text` as a byte index. `None` when it lands past the end or inside a
@@ -149,12 +174,11 @@ fn utf16_to_byte(text: &str, offset: usize) -> Option<usize> {
 }
 
 /// The prose under a signature, trimmed to a reminder.
-fn documentation_of(signature: &Value) -> Option<String> {
-    let documentation = signature.get("documentation")?;
-    let text = documentation.as_str().or_else(|| documentation.get("value")?.as_str())?;
+fn documentation_of(documentation: &Documentation) -> Option<String> {
+    let text = documentation_text(documentation);
     // Servers send markdown whatever the client asked for, and a fence or a blank run would
     // otherwise spend the whole budget; `hover` already cuts prose down for a panel.
-    let text = crate::hover::trim(text, MAX_DOC_LINES);
+    let text = crate::hover::trim(text, Some(MAX_DOC_LINES));
     (!text.is_empty()).then_some(text)
 }
 
@@ -182,13 +206,7 @@ impl LspPlugin {
         ctx: &mut dyn ExecutionContext,
     ) {
         let Some(window_id) = edit.window else { return };
-        let open = self.signature_panels.get(&window_id).is_some_and(|&handle| {
-            ctx.window(window_id)
-                .and_then(|window| {
-                    window.read_render(handle).map(|panel| panel.is_about(edit.buffer_id))
-                })
-                .unwrap_or(false)
-        });
+        let open = self.signature_open(window_id, edit.buffer_id, ctx);
         let Some(server) = self.signature_server(edit, open) else { return };
         let shows_it = ctx
             .window(window_id)
@@ -197,6 +215,43 @@ impl LspPlugin {
         if shows_it {
             self.ask_signature_help(window_id, edit.buffer_id, edit.typed_in, server, ctx);
         }
+    }
+
+    /// Asks a showing signature's server again when the cursor moves, so it follows or closes.
+    pub(crate) fn on_selection_changed(
+        &mut self,
+        change: &SelectionChange,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginResult {
+        let (window_id, buffer_id) = (change.window, change.buffer_id);
+        // Typing asks with each key, about the text and cursor as they are now.
+        let now = ctx.buffers().get(buffer_id).map(|buffer| buffer.read().history.mutation_epoch());
+        let cursor = self.selected(window_id, buffer_id, ctx).map(|at| at.offset);
+        if let (Some(now), Some(cursor)) = (now, cursor)
+            && self.signature_asked_at.get(&window_id) == Some(&(buffer_id, now, cursor))
+        {
+            return Ok(());
+        }
+        let open = self.signature_open(window_id, buffer_id, ctx);
+        let showing = self.showing_signature.get(&window_id).filter(|showing| {
+            self.tracked.get(&buffer_id).is_some_and(|tracked| tracked.servers.contains(showing))
+        });
+        let Some(server) = showing.filter(|_| open).cloned() else { return Ok(()) };
+        self.ask_signature_help(window_id, buffer_id, None, server, ctx);
+        Ok(())
+    }
+
+    /// Whether `window_id`'s signature panel is showing a signature about `buffer_id`.
+    fn signature_open(
+        &self,
+        window_id: WindowId,
+        buffer_id: BufferId,
+        ctx: &mut dyn ExecutionContext,
+    ) -> bool {
+        let Some(&handle) = self.signature_panels.get(&window_id) else { return false };
+        ctx.window(window_id)
+            .and_then(|window| window.read_render(handle).map(|panel| panel.is_about(buffer_id)))
+            .unwrap_or(false)
     }
 
     /// The server to ask about the call `edit` was typed into, or `None` to ask nothing. `open`
@@ -261,9 +316,17 @@ impl LspPlugin {
 
 #[cfg(test)]
 mod tests {
+    use keydo_core::buffer::events::OpenedBuffer;
+    use keydo_core::selection::Selection;
+    use keydo_core::tui::widget::editor::Editor;
+    use keydo_core::window::WindowOpened;
     use serde_json::json;
 
     use super::*;
+    use crate::servers::Notice;
+    use crate::servers::Outbound;
+    use crate::sync_tests::Serving;
+    use crate::tests;
 
     fn answer(active: u64) -> Value {
         json!({
@@ -284,7 +347,7 @@ mod tests {
 
     #[test]
     fn the_argument_being_typed_is_the_one_marked() {
-        let signature = from_wire(&answer(1)).expect("a signature");
+        let signature = from_wire(answer(1)).expect("a signature");
 
         assert!(signature.label.starts_with("fn compute("));
         let (start, end) = signature.active.expect("an active parameter");
@@ -294,8 +357,8 @@ mod tests {
 
     #[test]
     fn moving_to_the_next_argument_moves_the_span() {
-        let first = from_wire(&answer(0)).expect("a signature");
-        let third = from_wire(&answer(2)).expect("a signature");
+        let first = from_wire(answer(0)).expect("a signature");
+        let third = from_wire(answer(2)).expect("a signature");
 
         let (start, end) = first.active.expect("a span");
         assert_eq!(&first.label[start..end], "first: i32");
@@ -316,13 +379,26 @@ mod tests {
             "activeParameter": 0,
         });
 
-        let signature = from_wire(&result).expect("a signature");
+        let signature = from_wire(result).expect("a signature");
 
         let (start, end) = signature.active.expect("a span");
         assert_eq!(&signature.label[start..end], "b");
     }
 
-    /// The older spelling: the parameter names its own text rather than where it sits.
+    #[test]
+    fn a_signature_saying_no_parameter_is_active_overrides_the_answer() {
+        let result = json!({
+            "signatures": [{
+                "label": "f(a, b)",
+                "parameters": [{ "label": [2, 3] }, { "label": [5, 6] }],
+                "activeParameter": null,
+            }],
+            "activeParameter": 1,
+        });
+
+        assert_eq!(from_wire(result).expect("a signature").active, None);
+    }
+
     #[test]
     fn the_overload_the_server_chose_is_the_one_shown() {
         let result = json!({
@@ -330,7 +406,7 @@ mod tests {
             "activeSignature": 1,
         });
 
-        assert_eq!(from_wire(&result).expect("a signature").label, "f(a, b)");
+        assert_eq!(from_wire(result).expect("a signature").label, "f(a, b)");
     }
 
     #[test]
@@ -344,7 +420,7 @@ mod tests {
             "activeParameter": 0,
         });
 
-        assert_eq!(from_wire(&result).expect("a signature").active, None);
+        assert_eq!(from_wire(result).expect("a signature").active, None);
     }
 
     #[test]
@@ -359,7 +435,7 @@ mod tests {
             "activeParameter": 0,
         });
 
-        assert_eq!(from_wire(&result).expect("a signature").active, None);
+        assert_eq!(from_wire(result).expect("a signature").active, None);
     }
 
     #[test]
@@ -372,7 +448,7 @@ mod tests {
             "activeParameter": 0,
         });
 
-        assert_eq!(from_wire(&result).expect("a signature").active, None, "not a panic");
+        assert_eq!(from_wire(result).expect("a signature").active, None, "not a panic");
     }
 
     #[test]
@@ -424,7 +500,7 @@ mod tests {
             "activeParameter": 1,
         });
 
-        let signature = from_wire(&result).expect("a signature");
+        let signature = from_wire(result).expect("a signature");
 
         let (start, _) = signature.active.expect("a span");
         assert_eq!(start, 13, "the second int, not the first and not the return type");
@@ -442,7 +518,7 @@ mod tests {
             "activeParameter": 1,
         });
 
-        let signature = from_wire(&result).expect("a signature");
+        let signature = from_wire(result).expect("a signature");
 
         let (start, end) = signature.active.expect("a span");
         assert_eq!(start, 31, "the argument, not the one inside the callback type");
@@ -459,7 +535,7 @@ mod tests {
             "activeParameter": 1,
         });
 
-        let signature = from_wire(&result).expect("a signature");
+        let signature = from_wire(result).expect("a signature");
 
         let (start, end) = signature.active.expect("a span");
         assert_eq!(&signature.label[start..end], "beta");
@@ -476,7 +552,7 @@ mod tests {
             "activeParameter": 1,
         });
 
-        let signature = from_wire(&result).expect("a signature");
+        let signature = from_wire(result).expect("a signature");
 
         let (start, end) = signature.active.expect("a span");
         assert_eq!(&signature.label[start..end], "n: i32");
@@ -485,8 +561,8 @@ mod tests {
     /// The cursor left the call. Nothing to show, which is how the panel closes.
     #[test]
     fn nothing_in_a_call_is_nothing_to_show() {
-        assert!(from_wire(&Value::Null).is_none());
-        assert!(from_wire(&json!({ "signatures": [] })).is_none());
+        assert!(from_wire(Value::Null).is_none());
+        assert!(from_wire(json!({ "signatures": [] })).is_none());
     }
 
     /// A server that says nothing about which parameter is active still has a signature worth
@@ -495,7 +571,7 @@ mod tests {
     fn a_signature_with_no_active_parameter_is_still_a_signature() {
         let result = json!({ "signatures": [{ "label": "f(a, b)" }] });
 
-        let signature = from_wire(&result).expect("a signature");
+        let signature = from_wire(result).expect("a signature");
 
         assert_eq!(signature.label, "f(a, b)");
         assert_eq!(signature.active, None);
@@ -510,7 +586,7 @@ mod tests {
             "activeParameter": 0,
         });
 
-        assert_eq!(from_wire(&result).expect("a signature").active, None);
+        assert_eq!(from_wire(result).expect("a signature").active, None);
     }
 
     #[test]
@@ -522,13 +598,111 @@ mod tests {
             }],
         });
 
-        let signature = from_wire(&result).expect("a signature");
+        let signature = from_wire(result).expect("a signature");
 
         assert_eq!(
             signature.documentation.as_deref(),
             Some("one\ntwo\nthree\n…"),
             "and says it was cut"
         );
+    }
+
+    /// A stage over `text` at `at`, its server offering signature help, showing one if `shown`.
+    fn signing(text: &str, at: usize, shown: bool) -> Serving {
+        let mut serving = Serving::new(text);
+        let caps = Capabilities { signature_help: true, ..Capabilities::default() };
+        serving.plugged.plugin().capabilities.insert(serving.server.clone(), caps);
+        let window_id = serving.stage.window().id;
+        serving.deliver::<OpenedBuffer>(serving.buffer_id());
+        serving.deliver::<WindowOpened>(window_id);
+        move_to(&mut serving, at);
+        if shown {
+            let handle = serving.plugged.plugin().signature_panels[&window_id];
+            let (buffer_id, signature) = (serving.buffer_id(), from_wire(answer(0)));
+            serving.stage.handle(|ctx| {
+                let mut window = ctx.current_window().expect("a window");
+                let mode = window.focused_widget().mode;
+                window
+                    .with_render(handle, move |panel| panel.show(signature, buffer_id, Some(mode)));
+            });
+            let server = serving.server.clone();
+            serving.plugged.plugin().showing_signature.insert(window_id, server);
+        }
+        let _opened = tests::sent(&mut serving.received);
+        serving
+    }
+
+    /// Moves the editor's cursor to `at`, and hands the plugin what that fired.
+    fn move_to(serving: &mut Serving, at: usize) {
+        serving.stage.handle(|ctx| {
+            let mut window = ctx.current_window().expect("a window");
+            let editor = window.focused_widget().typed::<Editor>().expect("the editor").handle;
+            window.with_focus(editor, move |editor| editor.set_selection(Selection::point(at)));
+        });
+        serving.pump();
+    }
+
+    fn asks_for_signatures(outbound: &Outbound) -> bool {
+        match outbound {
+            Outbound::Request { method, .. } => *method == "textDocument/signatureHelp",
+            _ => false,
+        }
+    }
+
+    fn signature_questions(serving: &mut Serving) -> usize {
+        tests::sent(&mut serving.received).iter().filter(|it| asks_for_signatures(it)).count()
+    }
+
+    #[tokio::test]
+    async fn moving_the_cursor_while_a_signature_shows_asks_the_server_again() {
+        let mut serving = signing("fn main() {\n    compute(1, 2);\n}\n", 24, true);
+
+        move_to(&mut serving, 25);
+
+        assert_eq!(signature_questions(&mut serving), 1);
+    }
+
+    #[tokio::test]
+    async fn moving_the_cursor_with_no_signature_showing_asks_nothing() {
+        let mut serving = signing("fn main() {\n    compute(1, 2);\n}\n", 24, false);
+
+        move_to(&mut serving, 25);
+
+        assert_eq!(signature_questions(&mut serving), 0);
+    }
+
+    #[tokio::test]
+    async fn two_keys_handled_in_one_batch_ask_once_each_about_the_text_the_server_has() {
+        let mut serving = signing("fn main() {\n    compute(1, );\n}\n", 27, true);
+
+        serving.stage.type_text("2");
+        serving.stage.type_text("3");
+        serving.pump();
+
+        let sent = tests::sent(&mut serving.received);
+        let asked: Vec<usize> =
+            (0..sent.len()).filter(|at| asks_for_signatures(&sent[*at])).collect();
+        let changed =
+            sent.iter().rposition(|it| matches!(it, Outbound::Notice(Notice::DidChange { .. })));
+        assert_eq!(asked.len(), 2, "one question per key, none for the moves they made");
+        let last = asked.last().copied();
+        assert!(changed.is_some_and(|changed| last > Some(changed)), "the one that stands, after");
+    }
+
+    #[tokio::test]
+    async fn a_key_typed_in_a_call_asks_once_and_after_the_server_has_the_key() {
+        let mut serving = signing("fn main() {\n    compute(1, );\n}\n", 27, true);
+
+        serving.stage.type_text("2");
+        serving.pump();
+
+        let sent = tests::sent(&mut serving.received);
+        let asked: Vec<usize> =
+            (0..sent.len()).filter(|at| asks_for_signatures(&sent[*at])).collect();
+        let changed =
+            sent.iter().position(|it| matches!(it, Outbound::Notice(Notice::DidChange { .. })));
+        assert_eq!(asked.len(), 1, "one question for the key and the move it made");
+        assert!(changed.is_some_and(|changed| changed < asked[0]), "asked about text it holds");
     }
 }
 
@@ -631,13 +805,7 @@ pub mod panel {
     }
 
     impl Renderable for SignaturePanel {
-        /// Closes itself once it is no longer about what the window is doing.
-        ///
-        /// The mode is compared rather than named: which mode inserts text belongs to
-        /// whichever movement plugin is loaded, and a signature asked for while typing is not
-        /// about a window that has since left that mode. Moving out of the call without leaving
-        /// the mode is not caught: the panel cannot tell where the call ends, so it waits on the
-        /// server's answer.
+        /// Closes itself once the window has left the buffer or the mode it was asked in.
         fn settle(&mut self, ctx: &mut dyn ExecutionContext, _current: CurrentWidgetContext) {
             let Some((buffer_id, mode)) = self.asked_in else {
                 return;
@@ -789,12 +957,3 @@ pub mod panel {
         }
     }
 }
-
-use keydo_core::buffer::events::BufferEdit;
-use keydo_core::context::ExecutionContext;
-use keydo_core::plugin::PluginResult;
-use keydo_core::transaction::ChangeSet;
-use keydo_core::transaction::Operation;
-
-use crate::LspPlugin;
-use crate::wire::capabilities::Feature;
