@@ -42,10 +42,21 @@ pub struct GlobalRuntime {
 
 impl GlobalRuntime {
     pub fn new(config: &GlobalConfig) -> GlobalRuntimeResult<Self> {
-        let theme_manager = ThemeManager::new(config)?;
-        let config_value =
+        let languages =
             keydo_loader::config::user_lang_config().context(syntax::UserLangConfigSnafu)?;
-        let config: Configuration = config_value.try_into().context(LanguageConfigSnafu)?;
+        Self::from_parts(ThemeManager::new(config)?, languages)
+    }
+
+    /// Keydo's own languages and the base16 theme, rather than the user's.
+    pub fn built_in() -> GlobalRuntimeResult<Self> {
+        Self::from_parts(ThemeManager::base16(), keydo_loader::config::default_lang_config())
+    }
+
+    fn from_parts(
+        theme_manager: ThemeManager,
+        languages: toml::Value,
+    ) -> GlobalRuntimeResult<Self> {
+        let config: Configuration = languages.try_into().context(LanguageConfigSnafu)?;
         let mut syntax_loader = syntax::Loader::new(config).context(syntax::GlobsetSnafu)?;
         syntax_loader.set_scopes(theme_manager.theme().scopes().to_vec());
         Ok(Self { theme_manager, syntax_loader })
