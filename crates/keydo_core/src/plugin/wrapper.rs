@@ -13,6 +13,7 @@ use crate::context::ExecutionContext;
 use crate::plugin::ActionHandlerFn;
 use crate::plugin::EventListenerFn;
 use crate::plugin::PluginDispatchError;
+use crate::plugin::PluginRegistrar;
 
 /// A trait-object-safe interface for the engine to hold plugins.
 pub trait RunnablePlugin: Send + Sync + 'static {
@@ -41,6 +42,16 @@ pub struct PluginWrapper<P: crate::plugin::Plugin> {
     pub instance: P,
     pub listeners: HashMap<TypeId, Vec<EventListenerFn<P>>>,
     pub action_handlers: HashMap<ActionId, (std::any::TypeId, ActionHandlerFn<P>)>,
+}
+
+impl<P: crate::plugin::Plugin> PluginWrapper<P> {
+    /// `plugin` set up through `registrar`, its inventory actions registered before its setup.
+    pub fn set_up(mut plugin: P, mut registrar: PluginRegistrar<'_, P>) -> anyhow::Result<Self> {
+        registrar.register_inventory_actions()?;
+        plugin.setup(&mut registrar)?;
+        let PluginRegistrar { listeners, action_handlers, .. } = registrar;
+        Ok(Self { instance: plugin, listeners, action_handlers })
+    }
 }
 
 impl<P: crate::plugin::Plugin> RunnablePlugin for PluginWrapper<P> {
