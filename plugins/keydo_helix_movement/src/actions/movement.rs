@@ -193,9 +193,12 @@ editor_action!(
     "Go to File Start",
     "Move the cursor to the beginning of the file, or to line <count>.",
     "Movement",
-    |editor, ctx| match ctx.current_window().and_then(|window| window.pending_keys().count) {
-        Some(line) => editor.goto_line(line.get(), Movement::Move),
-        None => editor.goto_file_start(Movement::Move),
+    |editor, ctx| {
+        let count = ctx.current_window().and_then(|window| window.pending_keys().count);
+        keydo_jump_list::jump(ctx, editor, |editor| match count {
+            Some(line) => editor.goto_line(line.get(), Movement::Move),
+            None => editor.goto_file_start(Movement::Move),
+        })
     }
 );
 
@@ -205,7 +208,9 @@ editor_action!(
     "Go to Last Line",
     "Move the cursor to the last line of the file.",
     "Movement",
-    |editor, _ctx| editor.goto_last_line(Movement::Move)
+    |editor, ctx| {
+        keydo_jump_list::jump(ctx, editor, |editor| editor.goto_last_line(Movement::Move))
+    }
 );
 
 editor_action!(
@@ -214,9 +219,12 @@ editor_action!(
     "Go to Line",
     "Move the cursor to line <count>, or to the last line without a count.",
     "Movement",
-    |editor, ctx| match ctx.current_window().and_then(|window| window.pending_keys().count) {
-        Some(line) => editor.goto_line(line.get(), Movement::Move),
-        None => editor.goto_last_line(Movement::Move),
+    |editor, ctx| {
+        let count = ctx.current_window().and_then(|window| window.pending_keys().count);
+        keydo_jump_list::jump(ctx, editor, |editor| match count {
+            Some(line) => editor.goto_line(line.get(), Movement::Move),
+            None => editor.goto_last_line(Movement::Move),
+        })
     }
 );
 

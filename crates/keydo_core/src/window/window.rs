@@ -7,6 +7,8 @@ use ahash::RandomState;
 use indexmap::IndexMap;
 use nonempty::NonEmpty;
 use parking_lot::RwLock;
+use parking_lot::RwLockReadGuard;
+use parking_lot::RwLockWriteGuard;
 use ratatui::layout::Constraint;
 use ratatui::layout::Direction;
 use ratatui::layout::Layout;
@@ -45,7 +47,6 @@ use crate::dispatch::DispatchBus;
 use crate::dispatch::DispatchSink;
 use crate::event::Event;
 use crate::event::KeydoEvent;
-use crate::extensions::Extensible;
 use crate::extensions::Extensions;
 use crate::keymap::KeyChord;
 use crate::keymap::KeyScope;
@@ -286,25 +287,14 @@ pub struct Window {
     focus_stack: NonEmpty<FocusId>,
     pub widget_rects: IndexMap<WidgetId, Rect, RandomState>,
     dispatch_sink: Arc<dyn DispatchSink>,
-    /// Per-window plugin state, keyed by type (the natural scope for window-local
-    /// data like the jumplist). See [`Extensions`].
-    extensions: Extensions,
+    /// Per-window plugin state, keyed by type. Locked so handlers holding `&Window` can write it.
+    extensions: RwLock<Extensions>,
     /// The keys typed here that have not resolved into a binding, or that fired the running one.
     pending_keys: PendingKeys,
     /// Attachments on this window's widgets, oldest first.
     attachments: Vec<Attached>,
     /// States taken off their widgets whose `detached` has yet to run.
     detached_states: Vec<Box<dyn AnyAttachment>>,
-}
-
-impl Extensible for Window {
-    fn extensions(&self) -> &Extensions {
-        &self.extensions
-    }
-
-    fn extensions_mut(&mut self) -> &mut Extensions {
-        &mut self.extensions
-    }
 }
 
 impl Window {
@@ -334,7 +324,7 @@ impl Window {
             focus_stack: NonEmpty::new(focus_id),
             widget_rects: IndexMap::default(),
             dispatch_sink,
-            extensions: Extensions::new(),
+            extensions: RwLock::new(Extensions::new()),
             pending_keys: PendingKeys::default(),
             attachments: Vec::new(),
             detached_states: Vec::new(),
@@ -377,7 +367,7 @@ impl Window {
             focus_stack: NonEmpty::new(focus_id),
             widget_rects: IndexMap::default(),
             dispatch_sink,
-            extensions: Extensions::new(),
+            extensions: RwLock::new(Extensions::new()),
             pending_keys: PendingKeys::default(),
             attachments: Vec::new(),
             detached_states: Vec::new(),
@@ -1190,6 +1180,24 @@ impl Window {
     /// The keys in effect in this window. See [`PendingKeys::snapshot`].
     pub fn pending_keys(&self) -> PendingKeysSnapshot {
         self.pending_keys.snapshot()
+    }
+
+    /// The window's plugin state to read, or `None`, logged, while a writer holds it.
+    pub fn read_extensions(&self) -> Option<RwLockReadGuard<'_, Extensions>> {
+        let guard = self.extensions.try_read();
+        if guard.is_none() {
+            tracing::error!(window = self.id, "window extensions are already locked for writing");
+        }
+        guard
+    }
+
+    /// The window's plugin state to write, or `None`, logged, while anyone else holds it.
+    pub fn write_extensions(&self) -> Option<RwLockWriteGuard<'_, Extensions>> {
+        let guard = self.extensions.try_write();
+        if guard.is_none() {
+            tracing::error!(window = self.id, "window extensions are already locked");
+        }
+        guard
     }
 
     /// Feeds one chord to this window's keymap; `counts` is whether the mode takes count prefixes.

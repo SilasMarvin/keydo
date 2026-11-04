@@ -55,6 +55,7 @@ use keydo_core::tui::widget::input_line::InputLine;
 use keydo_core::window::FocusHandle;
 use keydo_helix_movement::EditorNormal;
 use keydo_helix_movement::EditorSelect;
+use keydo_jump_list::Location;
 
 mod engine;
 
@@ -141,6 +142,8 @@ pub struct SearchPrompt {
     origin_view: ViewPosition,
     mode: PromptMode,
     status: PromptStatus,
+    /// The selection the editor previews, or `None` while it shows the origin.
+    preview: Option<Selection>,
 }
 
 impl SearchPrompt {
@@ -162,6 +165,7 @@ impl SearchPrompt {
             origin_view,
             mode,
             status: PromptStatus::Empty,
+            preview: None,
         }
     }
 
@@ -170,6 +174,7 @@ impl SearchPrompt {
     /// always runs against the *original* selection, so the preview is stable
     /// as the pattern grows.
     fn run(&mut self, ctx: &mut dyn keydo_core::context::ExecutionContext) {
+        self.preview = None;
         let pattern = self.input.text();
         if pattern.is_empty() {
             self.status = PromptStatus::Empty;
@@ -233,6 +238,7 @@ impl SearchPrompt {
         self.status = status;
         match selection {
             Some(selection) => {
+                self.preview = Some(selection.clone());
                 if let Some(mut window) = ctx.current_window() {
                     window.with_focus(self.editor, move |e| e.set_selection(selection));
                 }
@@ -264,8 +270,16 @@ impl SearchPrompt {
         _payload: &(),
         ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) -> WidgetActionResult<Self> {
-        // Only navigation writes the search register; transforms don't.
+        // Only navigation writes the search register and jumps; transforms don't.
         if let PromptMode::Search(direction) = self.mode {
+            let origin =
+                Location { buffer: self.buffer_id, selection: self.origin_selection.clone() };
+            if let Some(selection) = self.preview.take() {
+                let to = Location { buffer: self.buffer_id, selection };
+                if !to.same_place(&origin, ctx.buffers()) {
+                    keydo_jump_list::push(ctx, origin);
+                }
+            }
             let pattern = self.input.text();
             if !pattern.is_empty()
                 && let Some(buffer) = ctx.buffers().get(self.buffer_id)
@@ -669,7 +683,60 @@ impl Plugin for BufferSearchPlugin {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use keydo_core::buffer::core::Buffer;
+    use keydo_core::buffer::core::BufferSource;
+    use keydo_core::config::EditorConfig;
+    use keydo_core::test::runtime;
+    use keydo_core::test::runtime::NoopDispatchSink;
+    use keydo_core::test::runtime::Stage;
+    use keydo_jump_list::list::JumpList;
+    use ropey::Rope;
+
     use super::*;
+
+    /// Runs `mode`'s prompt over "one two one" with `pattern` and presses Enter, returning how many
+    /// jumps that made.
+    fn jumps_after(mode: PromptMode, pattern: &str) -> usize {
+        let buffer = Buffer::from_rope_with_source(
+            BufferSource::Memory { name: "searched".into() },
+            Rope::from_str("one two one\n"),
+            None,
+        );
+        let mut stage =
+            Stage::new(runtime::env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink));
+        stage.act(|editor: &mut Editor, _, ctx| open(editor, ctx, mode).expect("the prompt opens"));
+        stage.act(|prompt: &mut SearchPrompt, widget_id, ctx| {
+            prompt.input.set_text(pattern);
+            prompt.run(ctx);
+            prompt.commit(widget_id, &(), ctx).expect("the search commits")
+        });
+        let extensions = stage.window().read_extensions().expect("unlocked");
+        extensions.get::<JumpList>().map_or(0, JumpList::len)
+    }
+
+    const SEARCH: PromptMode = PromptMode::Search(Direction::Forward);
+
+    #[test]
+    fn a_search_that_matches_records_a_jump() {
+        assert_eq!(jumps_after(SEARCH, "two"), 1);
+    }
+
+    #[test]
+    fn a_search_that_goes_nowhere_records_nothing() {
+        assert_eq!(jumps_after(SEARCH, ""), 0);
+        assert_eq!(jumps_after(SEARCH, "("), 0);
+        assert_eq!(jumps_after(SEARCH, "three"), 0);
+    }
+
+    #[test]
+    fn reshaping_the_selection_records_nothing() {
+        assert_eq!(jumps_after(PromptMode::Select, "o"), 0);
+        assert_eq!(jumps_after(PromptMode::Split, "o"), 0);
+        assert_eq!(jumps_after(PromptMode::Keep { remove: false }, "o"), 0);
+        assert_eq!(jumps_after(PromptMode::Keep { remove: true }, "x"), 0);
+    }
 
     #[test]
     fn word_bounded_wraps_only_word_adjacent_ends() {

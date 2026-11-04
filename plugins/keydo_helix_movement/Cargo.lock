@@ -1579,6 +1579,7 @@ version = "0.0.1"
 dependencies = [
  "clap",
  "keydo_core",
+ "keydo_jump_list",
  "serde",
  "url",
 ]
@@ -1591,10 +1592,23 @@ dependencies = [
  "keydo_clipboard",
  "keydo_core",
  "keydo_core_actions",
+ "keydo_jump_list",
  "keydo_lsp",
  "keydo_snippet",
  "ropey",
  "serde",
+]
+
+[[package]]
+name = "keydo_jump_list"
+version = "0.0.1"
+dependencies = [
+ "clap",
+ "keydo_core",
+ "keydo_picker",
+ "keydo_stdx",
+ "serde",
+ "smallvec",
 ]
 
 [[package]]

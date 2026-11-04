@@ -10,10 +10,12 @@ use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::buffer::BufferId;
+use keydo_core::context::ExecutionContext;
 use keydo_core::context::open_buffer_from_url_at;
 use keydo_core::plugin::deps::anyhow;
 use keydo_core::plugin::deps::anyhow::Context as _;
 use keydo_core::register_action;
+use keydo_jump_list::Location;
 use serde::Deserialize;
 use serde::Serialize;
 use url::Url;
@@ -87,7 +89,13 @@ fn open_file(
         Some(pos) => (Some(pos.line), pos.column),
         None => (None, None),
     };
-    open_buffer_from_url_at(ctx, url, line, column)?;
+    let here = main_location(ctx);
+    let handle = open_buffer_from_url_at(ctx, url, line, column)?;
+    if let Some(here) = here
+        && (here.buffer != handle.id() || line.is_some())
+    {
+        keydo_jump_list::push(ctx, here);
+    }
     Ok(PluginActionOutcome::Done)
 }
 
@@ -125,7 +133,73 @@ fn show_buffer(
         .buffers()
         .lease(buffer_id)
         .with_context(|| format!("Buffer {buffer_id} is not open"))?;
+    let here = main_location(ctx);
     let mut window = ctx.current_window().context("No window to show the buffer in")?;
     window.set_active_buffer(handle);
+    if let Some(here) = here
+        && here.buffer != buffer_id
+    {
+        keydo_jump_list::push(ctx, here);
+    }
     Ok(PluginActionOutcome::Done)
+}
+
+fn main_location(ctx: &mut dyn ExecutionContext) -> Option<Location> {
+    ctx.current_window().and_then(|window| Location::main(&window))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use keydo_core::buffer::core::Buffer;
+    use keydo_core::buffer::core::BufferSource;
+    use keydo_core::config::EditorConfig;
+    use keydo_core::test::runtime;
+    use keydo_core::test::runtime::NoopDispatchSink;
+    use keydo_core::test::runtime::Stage;
+    use keydo_jump_list::list::JumpList;
+    use ropey::Rope;
+
+    use super::*;
+
+    fn memory(name: &str) -> Buffer {
+        Buffer::from_rope_with_source(
+            BufferSource::Memory { name: name.into() },
+            Rope::from_str("text\n"),
+            None,
+        )
+    }
+
+    /// Shows `buffer_id` in a stage, returning how many jumps that made.
+    fn jumps_after_showing(stage: &mut Stage, buffer_id: BufferId) -> usize {
+        let params = ParsedActionParams::new(ShowBufferArgs { buffer_id });
+        stage.handle(|ctx| show_buffer(&params, ctx)).expect("the buffer shows");
+        let extensions = stage.window().read_extensions().expect("unlocked");
+        extensions.get::<JumpList>().map_or(0, JumpList::len)
+    }
+
+    fn stage() -> Stage {
+        Stage::new(
+            runtime::env(EditorConfig::default()),
+            memory("shown"),
+            Arc::new(NoopDispatchSink),
+        )
+    }
+
+    #[test]
+    fn showing_another_buffer_records_a_jump() {
+        let mut stage = stage();
+        let other = stage.env().buffers.insert(memory("other"));
+
+        assert_eq!(jumps_after_showing(&mut stage, other.id()), 1);
+    }
+
+    #[test]
+    fn showing_the_shown_buffer_records_nothing() {
+        let mut stage = stage();
+        let shown = stage.buffer().id();
+
+        assert_eq!(jumps_after_showing(&mut stage, shown), 0);
+    }
 }
