@@ -1,5 +1,8 @@
 //! What a server says about the symbol under the cursor.
 
+use gen_lsp_types::HoverParams;
+use gen_lsp_types::HoverRequest;
+use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
@@ -17,14 +20,14 @@ use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::ActiveHandle;
 use keydo_core::window::WindowId;
 use serde_json::Value;
-use serde_json::json;
 
 use crate::Gathered;
 use crate::LspPlugin;
 use crate::servers::status::ServerKey;
 use crate::ui::panel::HOVER_Z;
 use crate::wire::capabilities::Feature;
-use crate::wire::markup::markup_text;
+use crate::wire::decode;
+use crate::wire::markup::hover_text;
 
 const MAX_LINE: usize = 200;
 
@@ -47,10 +50,10 @@ pub(crate) struct ResolvedHover {
 }
 
 /// The prose out of a `textDocument/hover` answer.
-pub(crate) fn contents_of(result: &Value) -> Option<String> {
-    let text = markup_text(result.get("contents")?)?;
+pub(crate) fn contents_of(result: Value) -> Option<String> {
+    let hover: gen_lsp_types::Hover = decode::read(result)?;
     // Kept whole: the panel scrolls.
-    let text = trim(&text, None);
+    let text = trim(&hover_text(&hover.contents), None);
     (!text.is_empty()).then_some(text)
 }
 
@@ -491,17 +494,16 @@ impl LspPlugin {
         let Some(tracked) = self.tracked.get(&buffer_id) else {
             return Ok(PluginActionOutcome::Done);
         };
-        let params = json!({
-            "textDocument": { "uri": tracked.uri },
-            "position": at.position,
-        });
+        let params = HoverParams {
+            text_document_position_params: tracked.at(at.position),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+        };
         let dispatch = ctx.dispatch().clone();
-        self.ask_all(
+        self.ask_all::<HoverRequest, _>(
             window_id,
             buffer_id,
-            Feature::Hover,
             params,
-            |_, result| contents_of(&result),
+            |_, result| contents_of(result),
             move |gathered| {
                 dispatch.dispatch_event::<HoverResolved>(ResolvedHover {
                     window_id,
@@ -598,12 +600,12 @@ mod tests {
     fn markup_content_is_read() {
         let result = json!({ "contents": { "kind": "markdown", "value": "fn compute(n: i32)" } });
 
-        assert_eq!(contents_of(&result).as_deref(), Some("fn compute(n: i32)"));
+        assert_eq!(contents_of(result).as_deref(), Some("fn compute(n: i32)"));
     }
 
     #[test]
     fn a_bare_string_is_read() {
-        assert_eq!(contents_of(&json!({ "contents": "i32" })).as_deref(), Some("i32"));
+        assert_eq!(contents_of(json!({ "contents": "i32" })).as_deref(), Some("i32"));
     }
 
     #[test]
@@ -614,38 +616,38 @@ mod tests {
         ]});
 
         assert_eq!(
-            contents_of(&result).as_deref(),
+            contents_of(result).as_deref(),
             Some("fn compute(n: i32) -> i32\nDoubles its argument.")
         );
     }
 
     #[test]
     fn a_server_with_nothing_to_say_produces_nothing() {
-        assert_eq!(contents_of(&Value::Null), None);
-        assert_eq!(contents_of(&json!({ "contents": "" })), None);
-        assert_eq!(contents_of(&json!({ "contents": "   \n  \n" })), None);
-        assert_eq!(contents_of(&json!({ "contents": [] })), None);
+        assert_eq!(contents_of(Value::Null), None);
+        assert_eq!(contents_of(json!({ "contents": "" })), None);
+        assert_eq!(contents_of(json!({ "contents": "   \n  \n" })), None);
+        assert_eq!(contents_of(json!({ "contents": [] })), None);
     }
 
     #[test]
     fn contents_that_are_not_prose_at_all_are_nothing_to_show() {
-        assert_eq!(contents_of(&json!({ "contents": null })), None);
-        assert_eq!(contents_of(&json!({ "contents": 42 })), None);
-        assert_eq!(contents_of(&json!({ "contents": true })), None);
+        assert_eq!(contents_of(json!({ "contents": null })), None);
+        assert_eq!(contents_of(json!({ "contents": 42 })), None);
+        assert_eq!(contents_of(json!({ "contents": true })), None);
     }
 
     #[test]
     fn code_fences_are_dropped() {
         let result = json!({ "contents": "```rust\nfn compute(n: i32)\n```\nDoubles it." });
 
-        assert_eq!(contents_of(&result).as_deref(), Some("fn compute(n: i32)\nDoubles it."));
+        assert_eq!(contents_of(result).as_deref(), Some("fn compute(n: i32)\nDoubles it."));
     }
 
     #[test]
     fn a_long_answer_is_kept_whole() {
         let long = (0..100).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
 
-        let shown = contents_of(&json!({ "contents": long.clone() })).expect("some text");
+        let shown = contents_of(json!({ "contents": long.clone() })).expect("some text");
 
         assert_eq!(shown, long);
     }
@@ -663,7 +665,7 @@ mod tests {
     fn a_single_enormous_line_is_cut_too() {
         let wide = "x".repeat(10_000);
 
-        let shown = contents_of(&json!({ "contents": wide })).expect("some text");
+        let shown = contents_of(json!({ "contents": wide })).expect("some text");
 
         assert_eq!(shown.chars().count(), MAX_LINE);
         assert!(shown.ends_with('…'));
@@ -674,7 +676,7 @@ mod tests {
         let padded = format!("{}fn compute(n: i32)", "\n".repeat(100_000));
 
         assert_eq!(
-            contents_of(&json!({ "contents": padded })).as_deref(),
+            contents_of(json!({ "contents": padded })).as_deref(),
             Some("fn compute(n: i32)")
         );
     }

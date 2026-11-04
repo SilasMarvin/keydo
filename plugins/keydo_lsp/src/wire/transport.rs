@@ -326,10 +326,7 @@ mod tests {
 
         assert_eq!(
             String::from_utf8(written).expect("the frame is text"),
-            concat!(
-                "Content-Length: 47\r\n\r\n",
-                r#"{"jsonrpc":"2.0","method":"exit","params":null}"#
-            )
+            concat!("Content-Length: 33\r\n\r\n", r#"{"jsonrpc":"2.0","method":"exit"}"#)
         );
     }
 

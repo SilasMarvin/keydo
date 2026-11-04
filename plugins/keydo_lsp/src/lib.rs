@@ -27,6 +27,15 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 
+use gen_lsp_types::Position;
+use gen_lsp_types::Range;
+use gen_lsp_types::SignatureHelpParams;
+use gen_lsp_types::SignatureHelpRequest;
+use gen_lsp_types::TextDocumentContentChangePartial;
+use gen_lsp_types::TextDocumentIdentifier;
+use gen_lsp_types::TextDocumentPositionParams;
+use gen_lsp_types::Uri;
+use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::buffer::BufferId;
@@ -57,7 +66,6 @@ use keydo_core::window::WindowId;
 use keydo_core::window::WindowOpened;
 use ropey::Rope;
 use serde_json::Value;
-use serde_json::json;
 
 use crate::code_action::CodeActionsResolved;
 use crate::code_action::ParkedActions;
@@ -103,6 +111,7 @@ use crate::ui::panel;
 use crate::ui::picker::Parked;
 use crate::wire::capabilities::Capabilities;
 use crate::wire::capabilities::Feature;
+use crate::wire::capabilities::FeatureRequest;
 use crate::wire::capabilities::Sync;
 use crate::wire::document_version;
 use crate::wire::position;
@@ -118,21 +127,33 @@ struct TrackedBuffer {
     servers: Vec<ServerKey>,
 }
 
+impl TrackedBuffer {
+    /// The document, as a request names it.
+    fn document(&self) -> TextDocumentIdentifier {
+        TextDocumentIdentifier { uri: Uri(self.uri.clone()) }
+    }
+
+    /// `position` in the document, as a request names it.
+    fn at(&self, position: Position) -> TextDocumentPositionParams {
+        TextDocumentPositionParams { text_document: self.document(), position }
+    }
+}
+
 /// Where the primary selection is, in the shapes the requests want.
 struct Selected {
     /// The cursor as a char offset.
     offset: usize,
     /// The cursor in LSP coordinates: 0-based line, column in UTF-16 code units.
-    position: position::Position,
+    position: Position,
     /// The whole selection.
-    range: position::Range,
+    range: Range,
 }
 
 /// A document as the servers were last told it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Held {
     text: Rope,
-    version: i64,
+    version: i32,
 }
 
 /// What one feature does with one server's answer.
@@ -545,7 +566,7 @@ impl LspPlugin {
         // Built once and only if somebody wants it: two servers on one buffer that both take
         // edits should not convert the same changeset twice, and one that takes the whole
         // document should not pay for a conversion nobody sends.
-        let mut edits: Option<Option<Vec<Value>>> = None;
+        let mut edits: Option<Option<Vec<TextDocumentContentChangePartial>>> = None;
         for attached in servers {
             let changes = match self.sync_kind(&attached) {
                 // Told nothing, because it asked for nothing.
@@ -584,18 +605,18 @@ impl LspPlugin {
             let version = buffer.read().history.mutation_epoch();
             self.signature_asked_at.insert(window_id, (buffer_id, version, at.offset));
         }
-        let params = json!({
-            "textDocument": { "uri": tracked.uri },
-            "position": at.position,
-        });
+        let params = SignatureHelpParams {
+            context: None,
+            text_document_position_params: tracked.at(at.position),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+        };
         let dispatch = ctx.dispatch().clone();
         // Asked on every keystroke inside a call, so "nobody here offers that" and "the
         // server has gone" are ordinary here rather than worth a toast on each `(`.
-        let _ = self.ask_one(
+        let _ = self.ask_one::<SignatureHelpRequest>(
             &dispatch,
             window_id,
             buffer_id,
-            Feature::SignatureHelp,
             &server,
             params,
             |asked_id| {
@@ -607,7 +628,7 @@ impl LspPlugin {
                         asked_id,
                         server,
                         buffer_id,
-                        signature: signature::from_wire(&result),
+                        signature: signature::from_wire(result),
                         typed_in,
                     });
                 })
@@ -649,23 +670,20 @@ impl LspPlugin {
         Ok(())
     }
 
-    /// Asks `server` alone, if it is attached to `buffer_id` and offers `feature`. A failure is
-    /// reported to the user.
-    #[allow(clippy::too_many_arguments, reason = "a request's arguments and who to ask")]
-    fn ask_one(
+    /// Asks `server` alone `R`, if it is attached to `buffer_id` and offers the feature. A
+    /// failure is reported to the user.
+    fn ask_one<R: FeatureRequest>(
         &mut self,
         dispatch: &DispatchBus,
         window_id: WindowId,
         buffer_id: BufferId,
-        feature: Feature,
         server: &ServerKey,
-        params: Value,
+        params: R::Params,
         mut answer: impl FnMut(i64) -> OnResult,
     ) -> PluginActionResult {
-        self.ask_each(
+        self.ask_each::<R>(
             window_id,
             buffer_id,
-            feature,
             |attached, _| attached == server,
             params,
             |attached, asked_id| {
@@ -680,17 +698,17 @@ impl LspPlugin {
         )
     }
 
-    /// Asks every server attached to `buffer_id` that offers `feature` and that `which` accepts,
-    /// each reply going to `answer` as it arrives.
-    fn ask_each(
+    /// Asks `R` of every server attached to `buffer_id` that offers the feature and that `which`
+    /// accepts, each reply going to `answer` as it arrives.
+    fn ask_each<R: FeatureRequest>(
         &mut self,
         window_id: WindowId,
         buffer_id: BufferId,
-        feature: Feature,
         which: impl Fn(&ServerKey, &Capabilities) -> bool,
-        params: Value,
+        params: R::Params,
         mut answer: impl FnMut(&ServerKey, i64) -> OnAnswer,
     ) -> PluginActionResult {
+        let feature = R::FEATURE;
         // A window has one question of each kind out per server: asking again takes back every
         // server's last, including one not asked this time. Keyed by window, so a second pane
         // does not take back the first pane's question. Before anything that can fail, as in
@@ -718,23 +736,23 @@ impl LspPlugin {
             // The id stays until this window asks this feature again.
             self.in_flight.insert((attached.clone(), feature, window_id), asked_id);
             let reply = answer(&attached, asked_id);
-            self.servers.request(&attached, asked_id, feature.method(), params.clone(), reply);
+            self.servers.request::<R>(&attached, asked_id, &params, reply);
         }
         Ok(PluginActionOutcome::Done)
     }
 
-    /// Asks every server attached to `buffer_id` that offers `feature`, and hands `done` all
-    /// their answers once the last has replied. `read` turns one server's answer into what the
-    /// feature merges.
-    pub(crate) fn ask_all<T: Send + 'static>(
+    /// Asks `R` of every server attached to `buffer_id` that offers the feature, and hands `done`
+    /// all their answers once the last has replied. `read` turns one server's answer into what
+    /// the feature merges.
+    pub(crate) fn ask_all<R: FeatureRequest, T: Send + 'static>(
         &mut self,
         window_id: WindowId,
         buffer_id: BufferId,
-        feature: Feature,
-        params: Value,
+        params: R::Params,
         read: impl Fn(&ServerKey, Value) -> T + Send + std::marker::Sync + 'static,
         done: impl FnOnce(Gathered<T>) + Send + 'static,
     ) -> PluginActionResult {
+        let feature = R::FEATURE;
         // Before anything that can fail: a question that cannot be asked still replaces the last.
         self.supersede(feature, window_id);
         let Some(tracked) = self.tracked.get(&buffer_id) else {
@@ -772,11 +790,10 @@ impl LspPlugin {
             let pending = Arc::clone(&pending);
             let read = Arc::clone(&read);
             let server = attached.clone();
-            self.servers.request(
+            self.servers.request::<R>(
                 &attached,
                 asked_id,
-                feature.method(),
-                params.clone(),
+                &params,
                 Box::new(move |reply| {
                     let reply = reply.map(|result| read(&server, result));
                     Pending::record(&pending, index, reply);
@@ -830,7 +847,7 @@ impl LspPlugin {
         Some(Selected {
             offset,
             position: position::char_to_position(text, offset),
-            range: position::Range {
+            range: Range {
                 start: position::char_to_position(text, primary.from()),
                 end: position::char_to_position(text, primary.to()),
             },
@@ -1071,6 +1088,10 @@ impl Plugin for LspPlugin {
 
 #[cfg(test)]
 mod tests {
+    use gen_lsp_types::DefinitionParams;
+    use gen_lsp_types::HoverParams;
+    use gen_lsp_types::PartialResultParams;
+    use gen_lsp_types::TextEdit;
     use keydo_core::buffer::core::Buffer;
     use keydo_core::buffer::core::FileLoad;
     use keydo_core::dispatch::DispatchMessage;
@@ -1084,7 +1105,6 @@ mod tests {
     use super::*;
     use crate::apply::ResolvedEdit;
     use crate::servers::Outbound;
-    use crate::wire::position::TextEdit;
     use crate::wire::workspace::Change;
     use crate::wire::workspace::WorkspaceEdit;
 
@@ -1097,6 +1117,35 @@ mod tests {
 
     pub(super) fn silent() -> DispatchBus {
         DispatchBus::new(Arc::new(Silent))
+    }
+
+    /// The start of `/work/a.py`, where the tests' questions are asked.
+    fn at_start() -> TextDocumentPositionParams {
+        let text_document = TextDocumentIdentifier { uri: Uri("file:///work/a.py".into()) };
+        TextDocumentPositionParams { text_document, position: Position::new(0, 0) }
+    }
+
+    pub(super) fn signature_question() -> SignatureHelpParams {
+        SignatureHelpParams {
+            context: None,
+            text_document_position_params: at_start(),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+        }
+    }
+
+    pub(super) fn hover_question() -> HoverParams {
+        HoverParams {
+            text_document_position_params: at_start(),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+        }
+    }
+
+    pub(super) fn definition_question() -> DefinitionParams {
+        DefinitionParams {
+            text_document_position_params: at_start(),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
+        }
     }
 
     pub(super) fn key(name: &str) -> ServerKey {
@@ -1187,22 +1236,15 @@ mod tests {
     }
 
     /// Applies incremental `contentChanges` to a server's copy of a document.
-    pub(super) fn replay(server: &mut Rope, changes: &[Value]) {
+    pub(super) fn replay(server: &mut Rope, changes: &[TextDocumentContentChangePartial]) {
         for change in changes {
-            let at = |field: &str| {
-                let position = &change["range"][field];
-                position::position_to_char(
-                    server.slice(..),
-                    position::Position {
-                        line: position["line"].as_u64().expect("a line") as usize,
-                        character: position["character"].as_u64().expect("a column") as usize,
-                    },
-                )
-                .expect("a position the server can find")
+            let at = |position: Position| {
+                position::position_to_char(server.slice(..), position)
+                    .expect("a position the server can find")
             };
-            let (from, to) = (at("start"), at("end"));
+            let (from, to) = (at(change.range.start), at(change.range.end));
             server.remove(from..to);
-            server.insert(from, change["text"].as_str().expect("text"));
+            server.insert(from, &change.text);
         }
     }
 
@@ -1350,9 +1392,8 @@ mod tests {
         track(&mut plugin, buffer_id, from.to_str().expect("utf-8"), vec![key("rust-analyzer")]);
         plugin.sent.insert(from.clone(), Held { text: start.clone(), version: 0 });
 
-        let at = position::Position { line: 0, character: 4 };
-        let insert =
-            TextEdit { range: position::Range { start: at, end: at }, new_text: "mut ".into() };
+        let at = Position { line: 0, character: 4 };
+        let insert = TextEdit { range: Range { start: at, end: at }, new_text: "mut ".into() };
         let resolved = ResolvedEdit {
             edit: WorkspaceEdit {
                 changes: vec![
@@ -1500,6 +1541,7 @@ mod sync_tests {
     use keydo_core::test::runtime::Recorder;
     use keydo_core::test::runtime::Stage;
     use keydo_core::transaction::Transaction;
+    use serde_json::json;
     use tempfile::TempDir;
     use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -1708,13 +1750,19 @@ mod sync_tests {
 
 #[cfg(test)]
 mod ask_tests {
+    use gen_lsp_types::DefinitionRequest;
+    use gen_lsp_types::HoverRequest;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
     use keydo_core::transaction::Transaction;
+    use serde_json::json;
     use tokio::sync::mpsc::UnboundedReceiver;
 
+    use super::tests::definition_question;
+    use super::tests::hover_question;
     use super::tests::key;
     use super::tests::sent;
+    use super::tests::signature_question;
     use super::tests::track;
     use super::*;
     use crate::completion::Asked;
@@ -1782,7 +1830,7 @@ mod ask_tests {
         let shown = Arc::new(Shown::default());
         let dispatch = DispatchBus::new(shown.clone());
         plugin
-            .ask_one(&dispatch, 1, 1, Feature::SignatureHelp, &server, Value::Null, |_| {
+            .ask_one::<SignatureHelpRequest>(&dispatch, 1, 1, &server, signature_question(), |_| {
                 Box::new(|_| ())
             })
             .expect("asked");
@@ -1823,13 +1871,12 @@ mod ask_tests {
         window_id: WindowId,
         buffer_id: BufferId,
     ) -> PluginActionResult {
-        plugin.ask_one(
+        plugin.ask_one::<SignatureHelpRequest>(
             &silent(),
             window_id,
             buffer_id,
-            Feature::SignatureHelp,
             &key("rust-analyzer"),
-            Value::Null,
+            signature_question(),
             |_| Box::new(|_| ()),
         )
     }
@@ -1990,12 +2037,11 @@ mod ask_tests {
         let delivered = Delivered::default();
         let into = Arc::clone(&delivered);
         plugin
-            .ask_all(
+            .ask_all::<HoverRequest, _>(
                 1,
                 1,
-                Feature::Hover,
-                Value::Null,
-                |_, result| hover::contents_of(&result),
+                hover_question(),
+                |_, result| hover::contents_of(result),
                 move |gathered| into.lock().expect("not poisoned").push(gathered),
             )
             .expect("asked");
@@ -2103,11 +2149,10 @@ mod ask_tests {
         let delivered = Delivered::default();
         let into = Arc::clone(&delivered);
         plugin
-            .ask_all(
+            .ask_all::<DefinitionRequest, _>(
                 window_id,
                 1,
-                Feature::Definition,
-                Value::Null,
+                definition_question(),
                 |_, result| result,
                 move |gathered| into.lock().expect("not poisoned").push(gathered),
             )
@@ -2302,11 +2347,10 @@ mod ask_tests {
         let mut first = traffic(&mut to_first);
         let mut second = traffic(&mut to_second);
 
-        let refused = plugin.ask_all(
+        let refused = plugin.ask_all::<DefinitionRequest, _>(
             1,
             2,
-            Feature::Definition,
-            Value::Null,
+            definition_question(),
             |_, result| result,
             |_: Gathered<Value>| panic!("nothing was asked"),
         );
@@ -2335,7 +2379,7 @@ mod ask_tests {
             asked: Asked { buffer_id: 1, epoch: 0 },
             cursor: 0,
         };
-        let position = position::Position { line: 0, character: 0 };
+        let position = Position { line: 0, character: 0 };
         plugin.ask_completion_at(dispatch, 1, position, trigger_of(text), question);
     }
 
@@ -2495,7 +2539,7 @@ mod ask_tests {
     fn ask_signature_of(plugin: &mut LspPlugin, server: &ServerKey) -> i64 {
         let mut asked = None;
         plugin
-            .ask_one(&silent(), 1, 1, Feature::SignatureHelp, server, Value::Null, |id| {
+            .ask_one::<SignatureHelpRequest>(&silent(), 1, 1, server, signature_question(), |id| {
                 asked = Some(id);
                 Box::new(|_| ())
             })

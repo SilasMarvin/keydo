@@ -9,6 +9,11 @@
 //! span arrives as a pair of UTF-16 offsets into the label, which is a third coordinate system
 //! for one screen's worth of text, so it becomes byte indices as soon as it is read.
 
+use gen_lsp_types::ActiveParameter;
+use gen_lsp_types::Documentation;
+use gen_lsp_types::ParameterInformation;
+use gen_lsp_types::ParameterInformationLabel;
+use gen_lsp_types::SignatureHelp;
 use keydo_core::buffer::BufferId;
 use keydo_core::event::KeydoEvent;
 use keydo_core::mode::ModeId;
@@ -17,7 +22,8 @@ use serde_json::Value;
 
 use crate::servers::status::ServerKey;
 use crate::wire::capabilities::Capabilities;
-use crate::wire::markup::markup_text;
+use crate::wire::decode;
+use crate::wire::markup::documentation_text;
 
 /// How much of a server's prose to keep under the signature. A signature is one line and the
 /// documentation under it is a reminder, not the manual.
@@ -61,24 +67,23 @@ pub struct Signature {
 /// `activeParameter` on the signature or on the answer as a whole; the signature's own is the
 /// more specific and wins, which is what the spec says and what rust-analyzer relies on when
 /// two overloads number their parameters differently.
-pub fn from_wire(result: &Value) -> Option<Signature> {
-    let signatures = result.get("signatures")?.as_array()?;
-    let chosen = result.get("activeSignature").and_then(Value::as_u64).unwrap_or(0) as usize;
+pub fn from_wire(result: Value) -> Option<Signature> {
+    let help: SignatureHelp = decode::read(result)?;
+    let chosen = help.active_signature.unwrap_or(0) as usize;
     // A server naming a signature it did not send is a server we cannot follow; the first one
     // is the one it would have meant.
-    let signature = signatures.get(chosen).or_else(|| signatures.first())?;
+    let chosen = if chosen < help.signatures.len() { chosen } else { 0 };
+    let signature = help.signatures.into_iter().nth(chosen)?;
 
-    let label = signature.get("label")?.as_str()?.to_string();
-    let active_parameter = signature
-        .get("activeParameter")
-        .and_then(Value::as_u64)
-        .or_else(|| result.get("activeParameter").and_then(Value::as_u64))
-        .map(|index| index as usize);
-    let active = active_parameter
-        .and_then(|index| Some(span_of(signature.get("parameters")?.as_array()?, index, &label)))
-        .flatten();
-
-    Some(Signature { label, active, documentation: documentation_of(signature) })
+    let active = match signature.active_parameter.or(help.active_parameter) {
+        Some(ActiveParameter::Int(index)) => signature
+            .parameters
+            .as_deref()
+            .and_then(|parameters| span_of(parameters, index as usize, &signature.label)),
+        Some(ActiveParameter::Null) | None => None,
+    };
+    let documentation = signature.documentation.as_ref().and_then(documentation_of);
+    Some(Signature { label: signature.label, active, documentation })
 }
 
 /// Whether what was just typed ends a call's opening, as this server spells it.
@@ -104,14 +109,18 @@ pub(crate) fn still_wanted(
 /// the same text often appears earlier in the label than the parameter does, inside a
 /// callback type or an earlier parameter of the same type, and `int, int` spells both of its
 /// parameters the same way. Each search starts where the last parameter it could place ended.
-fn span_of(parameters: &[Value], index: usize, label: &str) -> Option<(usize, usize)> {
+fn span_of(
+    parameters: &[ParameterInformation],
+    index: usize,
+    label: &str,
+) -> Option<(usize, usize)> {
     // Past the opening bracket, so a return type spelled like a parameter cannot take its
     // place: clangd sends `int max(int, int)` with two labels that are both `int`.
     let mut from = label.find('(').map_or(0, |open| open + 1);
     let mut span = None;
     for parameter in parameters.iter().take(index + 1) {
         // A parameter that cannot be placed does not stop the walk, it just moves nothing on.
-        span = parameter.get("label").and_then(|value| placed(value, label, from));
+        span = placed(&parameter.label, label, from);
         if let Some((_, end)) = span {
             from = end;
         }
@@ -125,15 +134,22 @@ fn span_of(parameters: &[Value], index: usize, label: &str) -> Option<(usize, us
 /// `ParameterInformation.label` is either a pair of UTF-16 offsets into the label or the
 /// parameter's own text; the offsets are what a server sends once told the client reads them,
 /// and the text is what it falls back to. Both are in the wild.
-fn placed(value: &Value, label: &str, from: usize) -> Option<(usize, usize)> {
-    if let Some(text) = value.as_str() {
-        let start = from + label.get(from..)?.find(text)?;
-        return Some((start, start + text.len()));
+fn placed(
+    parameter: &ParameterInformationLabel,
+    label: &str,
+    from: usize,
+) -> Option<(usize, usize)> {
+    match parameter {
+        ParameterInformationLabel::String(text) => {
+            let start = from + label.get(from..)?.find(text.as_str())?;
+            Some((start, start + text.len()))
+        }
+        ParameterInformationLabel::Tuple((start, end)) => {
+            let start = utf16_to_byte(label, *start as usize)?;
+            let end = utf16_to_byte(label, *end as usize)?;
+            (start <= end).then_some((start, end))
+        }
     }
-    let offsets = value.as_array()?;
-    let start = utf16_to_byte(label, offsets.first()?.as_u64()? as usize)?;
-    let end = utf16_to_byte(label, offsets.get(1)?.as_u64()? as usize)?;
-    (start <= end).then_some((start, end))
 }
 
 /// A UTF-16 offset into `text` as a byte index. `None` when it lands past the end or inside a
@@ -150,11 +166,11 @@ fn utf16_to_byte(text: &str, offset: usize) -> Option<usize> {
 }
 
 /// The prose under a signature, trimmed to a reminder.
-fn documentation_of(signature: &Value) -> Option<String> {
-    let text = markup_text(signature.get("documentation")?)?;
+fn documentation_of(documentation: &Documentation) -> Option<String> {
+    let text = documentation_text(documentation);
     // Servers send markdown whatever the client asked for, and a fence or a blank run would
     // otherwise spend the whole budget; `hover` already cuts prose down for a panel.
-    let text = crate::hover::trim(&text, Some(MAX_DOC_LINES));
+    let text = crate::hover::trim(text, Some(MAX_DOC_LINES));
     (!text.is_empty()).then_some(text)
 }
 
@@ -323,7 +339,7 @@ mod tests {
 
     #[test]
     fn the_argument_being_typed_is_the_one_marked() {
-        let signature = from_wire(&answer(1)).expect("a signature");
+        let signature = from_wire(answer(1)).expect("a signature");
 
         assert!(signature.label.starts_with("fn compute("));
         let (start, end) = signature.active.expect("an active parameter");
@@ -333,8 +349,8 @@ mod tests {
 
     #[test]
     fn moving_to_the_next_argument_moves_the_span() {
-        let first = from_wire(&answer(0)).expect("a signature");
-        let third = from_wire(&answer(2)).expect("a signature");
+        let first = from_wire(answer(0)).expect("a signature");
+        let third = from_wire(answer(2)).expect("a signature");
 
         let (start, end) = first.active.expect("a span");
         assert_eq!(&first.label[start..end], "first: i32");
@@ -355,10 +371,24 @@ mod tests {
             "activeParameter": 0,
         });
 
-        let signature = from_wire(&result).expect("a signature");
+        let signature = from_wire(result).expect("a signature");
 
         let (start, end) = signature.active.expect("a span");
         assert_eq!(&signature.label[start..end], "b");
+    }
+
+    #[test]
+    fn a_signature_saying_no_parameter_is_active_overrides_the_answer() {
+        let result = json!({
+            "signatures": [{
+                "label": "f(a, b)",
+                "parameters": [{ "label": [2, 3] }, { "label": [5, 6] }],
+                "activeParameter": null,
+            }],
+            "activeParameter": 1,
+        });
+
+        assert_eq!(from_wire(result).expect("a signature").active, None);
     }
 
     /// The older spelling: the parameter names its own text rather than where it sits.
@@ -369,7 +399,7 @@ mod tests {
             "activeSignature": 1,
         });
 
-        assert_eq!(from_wire(&result).expect("a signature").label, "f(a, b)");
+        assert_eq!(from_wire(result).expect("a signature").label, "f(a, b)");
     }
 
     #[test]
@@ -383,7 +413,7 @@ mod tests {
             "activeParameter": 0,
         });
 
-        assert_eq!(from_wire(&result).expect("a signature").active, None);
+        assert_eq!(from_wire(result).expect("a signature").active, None);
     }
 
     #[test]
@@ -398,7 +428,7 @@ mod tests {
             "activeParameter": 0,
         });
 
-        assert_eq!(from_wire(&result).expect("a signature").active, None);
+        assert_eq!(from_wire(result).expect("a signature").active, None);
     }
 
     #[test]
@@ -411,7 +441,7 @@ mod tests {
             "activeParameter": 0,
         });
 
-        assert_eq!(from_wire(&result).expect("a signature").active, None, "not a panic");
+        assert_eq!(from_wire(result).expect("a signature").active, None, "not a panic");
     }
 
     #[test]
@@ -463,7 +493,7 @@ mod tests {
             "activeParameter": 1,
         });
 
-        let signature = from_wire(&result).expect("a signature");
+        let signature = from_wire(result).expect("a signature");
 
         let (start, _) = signature.active.expect("a span");
         assert_eq!(start, 13, "the second int, not the first and not the return type");
@@ -481,7 +511,7 @@ mod tests {
             "activeParameter": 1,
         });
 
-        let signature = from_wire(&result).expect("a signature");
+        let signature = from_wire(result).expect("a signature");
 
         let (start, end) = signature.active.expect("a span");
         assert_eq!(start, 31, "the argument, not the one inside the callback type");
@@ -498,7 +528,7 @@ mod tests {
             "activeParameter": 1,
         });
 
-        let signature = from_wire(&result).expect("a signature");
+        let signature = from_wire(result).expect("a signature");
 
         let (start, end) = signature.active.expect("a span");
         assert_eq!(&signature.label[start..end], "beta");
@@ -515,7 +545,7 @@ mod tests {
             "activeParameter": 1,
         });
 
-        let signature = from_wire(&result).expect("a signature");
+        let signature = from_wire(result).expect("a signature");
 
         let (start, end) = signature.active.expect("a span");
         assert_eq!(&signature.label[start..end], "n: i32");
@@ -524,8 +554,8 @@ mod tests {
     /// The cursor left the call. Nothing to show, which is how the panel closes.
     #[test]
     fn nothing_in_a_call_is_nothing_to_show() {
-        assert!(from_wire(&Value::Null).is_none());
-        assert!(from_wire(&json!({ "signatures": [] })).is_none());
+        assert!(from_wire(Value::Null).is_none());
+        assert!(from_wire(json!({ "signatures": [] })).is_none());
     }
 
     /// A server that says nothing about which parameter is active still has a signature worth
@@ -534,7 +564,7 @@ mod tests {
     fn a_signature_with_no_active_parameter_is_still_a_signature() {
         let result = json!({ "signatures": [{ "label": "f(a, b)" }] });
 
-        let signature = from_wire(&result).expect("a signature");
+        let signature = from_wire(result).expect("a signature");
 
         assert_eq!(signature.label, "f(a, b)");
         assert_eq!(signature.active, None);
@@ -549,7 +579,7 @@ mod tests {
             "activeParameter": 0,
         });
 
-        assert_eq!(from_wire(&result).expect("a signature").active, None);
+        assert_eq!(from_wire(result).expect("a signature").active, None);
     }
 
     #[test]
@@ -561,7 +591,7 @@ mod tests {
             }],
         });
 
-        let signature = from_wire(&result).expect("a signature");
+        let signature = from_wire(result).expect("a signature");
 
         assert_eq!(
             signature.documentation.as_deref(),
@@ -581,7 +611,7 @@ mod tests {
         move_to(&mut serving, at);
         if shown {
             let handle = serving.plugged.plugin().signature_panels[&window_id];
-            let (buffer_id, signature) = (serving.buffer_id(), from_wire(&answer(0)));
+            let (buffer_id, signature) = (serving.buffer_id(), from_wire(answer(0)));
             serving.stage.handle(|ctx| {
                 let mut window = ctx.current_window().expect("a window");
                 let mode = window.focused_widget().mode;

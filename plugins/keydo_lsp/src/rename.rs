@@ -1,5 +1,11 @@
 //! Renaming a symbol everywhere it appears.
 
+use gen_lsp_types::Position;
+use gen_lsp_types::RenameParams;
+use gen_lsp_types::TextDocumentIdentifier;
+use gen_lsp_types::TextDocumentPositionParams;
+use gen_lsp_types::Uri;
+use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
@@ -37,13 +43,11 @@ use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::input_line::InputLine;
 use serde_json::Value;
-use serde_json::json;
 
 use crate::LspPlugin;
 use crate::apply::Origin;
 use crate::apply::ResolvedEdit;
-use crate::wire::capabilities::Feature;
-use crate::wire::position::Position;
+use crate::wire::capabilities::FeatureRequest;
 use crate::wire::workspace;
 
 const WIDTH: u16 = 48;
@@ -269,8 +273,12 @@ impl LspPlugin {
             return Ok(PluginActionOutcome::Done);
         };
         let uri = tracked.uri.clone();
-        if !tracked.servers.iter().any(|attached| self.server_offers(attached, Feature::Rename)) {
-            return Err(crate::nobody_offers(Feature::Rename));
+        if !tracked
+            .servers
+            .iter()
+            .any(|attached| self.server_offers(attached, gen_lsp_types::RenameRequest::FEATURE))
+        {
+            return Err(crate::nobody_offers(gen_lsp_types::RenameRequest::FEATURE));
         }
 
         let current = match ctx.buffers().get(buffer_id) {
@@ -305,26 +313,28 @@ impl LspPlugin {
         let Some(attached) = tracked
             .servers
             .iter()
-            .find(|attached| self.server_offers(attached, Feature::Rename))
+            .find(|attached| self.server_offers(attached, gen_lsp_types::RenameRequest::FEATURE))
             .cloned()
         else {
             return Ok(());
         };
         let dispatch = ctx.dispatch().clone();
-        let params = json!({
-            "textDocument": { "uri": request.uri },
-            "position": request.position,
-            "newName": request.new_name,
-        });
+        let params = RenameParams {
+            new_name: request.new_name.clone(),
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: Uri(request.uri.clone()) },
+                position: request.position,
+            },
+            work_done_progress_params: WorkDoneProgressParams::default(),
+        };
         let server_name = attached.name.clone();
         let id = self.servers.next_request_id();
-        self.servers.request(
+        self.servers.request::<gen_lsp_types::RenameRequest>(
             &attached,
             id,
-            Feature::Rename.method(),
-            params,
+            &params,
             Box::new(move |answer| match answer {
-                Ok(result) => deliver(&dispatch, origin, &result),
+                Ok(result) => deliver(&dispatch, origin, result),
                 Err(failure) => Self::report_failure(&dispatch, &server_name, &failure),
             }),
         );
@@ -333,7 +343,7 @@ impl LspPlugin {
 }
 
 /// Sends a rename's edit on to be applied, or tells the user why it cannot be.
-fn deliver(dispatch: &DispatchBus, origin: Origin, result: &Value) {
+fn deliver(dispatch: &DispatchBus, origin: Origin, result: Value) {
     match workspace::WorkspaceEdit::from_wire(result) {
         Ok(edit) if edit.is_empty() => {
             dispatch
@@ -375,6 +385,7 @@ mod tests {
     use keydo_core::window::WindowContext;
     use keydo_core::window::WindowId;
     use keydo_core::workspace::WorkspaceSnapshot;
+    use serde_json::json;
 
     use super::*;
 
@@ -504,7 +515,7 @@ mod tests {
             "changes": { "file:///w/a.rs": [good.clone(), { "range": 7, "newText": "x" }, good] }
         });
 
-        deliver(&bus.dispatch, Origin { buffer_id: 1, epoch: 0 }, &result);
+        deliver(&bus.dispatch, Origin { buffer_id: 1, epoch: 0 }, result);
 
         let messages = bus.recorder.messages.lock().expect("an unpoisoned recorder");
         let [DispatchMessage::Event(event)] = messages.as_slice() else {
@@ -513,7 +524,7 @@ mod tests {
         let notification = event.payload.downcast_ref::<Notification>().expect("a notification");
         assert_eq!(
             notification.message,
-            "Rename failed: the server sent an edit keydo could not read"
+            "Rename failed: the server sent a workspace edit keydo could not read"
         );
     }
 

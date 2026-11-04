@@ -11,6 +11,7 @@ keydo_loader = { path = "../../crates/keydo_loader" }
 keydo_picker = { path = "../keydo_picker" }
 keydo_stdx = { path = "../../crates/keydo_stdx" }
 
+gen-lsp-types = "=0.11.0"
 globset = "0.4.16"
 nucleo = "0.5.0"
 ropey = { version = "1.6.1", default-features = false, features = ["simd", "cr_lines"] }
