@@ -161,6 +161,15 @@ macro_rules! register_mode {
             type Widget = $widget;
         }
 
+        impl $crate::keymap::BindingScope for $mode {
+            fn key_scope() -> $crate::keymap::KeyScope {
+                $crate::keymap::KeyScope::Mode {
+                    widget_type: ::std::any::TypeId::of::<$widget>(),
+                    mode: $crate::mode::ModeId::new($id),
+                }
+            }
+        }
+
         $crate::mode::__inventory::submit! {
             $crate::mode::ModeRegistration::new::<$mode>()
         }
@@ -181,6 +190,19 @@ impl ModeStack {
 
     pub fn current(&self) -> ModeId {
         self.inner.head
+    }
+
+    /// How many modes lie under the current one.
+    pub fn depth(&self) -> usize {
+        self.inner.tail.len()
+    }
+
+    /// The mode `depth` modes up from the bottom of the stack.
+    pub fn at_depth(&self, depth: usize) -> Option<ModeId> {
+        match self.depth().checked_sub(depth)? {
+            0 => Some(self.inner.head),
+            above => self.inner.tail.get(above - 1).copied(),
+        }
     }
 
     pub fn set(&mut self, mode: ModeId) {

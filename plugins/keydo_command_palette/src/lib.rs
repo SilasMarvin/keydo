@@ -1,3 +1,4 @@
+use std::any::TypeId;
 use std::collections::HashMap;
 
 use keydo_core::Tendril;
@@ -196,11 +197,12 @@ impl CommandPaletteWidget {
         action_registry: &ActionRegistry,
         keymaps: &KeymapRegistry,
         origin_active: Option<ActiveWidget>,
+        attached: &[TypeId],
     ) -> Self {
         let mut all_actions = Vec::new();
         let mut action_index = HashMap::new();
         for action in action_registry.searchable_actions() {
-            if !action_is_available(action, origin_active) {
+            if !action_is_available(action, origin_active, attached) {
                 continue;
             }
             let entry = ActionEntry::from_action(action, keymaps);
@@ -229,6 +231,7 @@ impl CommandPaletteWidget {
 fn action_is_available(
     action: &keydo_core::action::RegisteredAction,
     origin_active: Option<ActiveWidget>,
+    attached: &[TypeId],
 ) -> bool {
     match &action.kind {
         ActionKind::Plugin { .. } => true,
@@ -241,6 +244,7 @@ fn action_is_available(
                     && (binding.mode.is_none() || binding.mode == Some(active.mode))
             })
         }
+        ActionKind::Attachment { attachment_type, .. } => attached.contains(attachment_type),
     }
 }
 
@@ -426,7 +430,7 @@ fn bindings_for_action(action_id: &ActionId, keymaps: &KeymapRegistry) -> Vec<Bi
             }
             out.push(BindingInfo {
                 sequence: binding.sequence.to_string(),
-                mode: binding.mode.title().to_string(),
+                mode: binding.scope.title().to_string(),
                 layer: layer.id.as_str().to_string(),
                 params_kind: params_kind(&invocation.params),
             });
@@ -726,8 +730,18 @@ impl CommandPalettePlugin {
         ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) -> PluginActionResult {
         let Some(window) = ctx.current_window() else { return Ok(PluginActionOutcome::Done) };
-        let origin_active = window.origin().active_widget.or(Some(window.focused_widget()));
-        let widget = CommandPaletteWidget::new(ctx.action_registry(), ctx.keymaps(), origin_active);
+        let origin = *window.origin();
+        let origin_active = origin.active_widget.or(Some(window.focused_widget()));
+        let attached: Vec<TypeId> = match (origin_active, ctx.window(origin.window_id)) {
+            (Some(active), Some(window)) => window.live_attachment_types(active.id).collect(),
+            _ => Vec::new(),
+        };
+        let widget = CommandPaletteWidget::new(
+            ctx.action_registry(),
+            ctx.keymaps(),
+            origin_active,
+            &attached,
+        );
         let Some(mut window) = ctx.current_window() else { return Ok(PluginActionOutcome::Done) };
         let widget_handle = window.set_main_focus::<CommandPaletteMode>(widget);
         window.set_focus(widget_handle)?;

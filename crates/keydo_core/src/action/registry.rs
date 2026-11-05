@@ -26,6 +26,9 @@ use crate::action::metadata::parse_params_for_action;
 use crate::action::search::ActionSearch;
 use crate::action::search::ActionSearchError;
 use crate::action::search::ActionSearchResult;
+use crate::attachment::AttachmentActionHandler;
+use crate::attachment::AttachmentId;
+use crate::attachment::AttachmentTargetOf;
 
 type WidgetActionFn = Arc<
     dyn Fn(
@@ -37,6 +40,7 @@ type WidgetActionFn = Arc<
         + Send
         + Sync,
 >;
+use crate::keymap::KeyScope;
 use crate::keymap::KeySequenceToken;
 use crate::keymap::KeymapRegistry;
 use crate::keymap::dangerous_chord_reason;
@@ -127,18 +131,12 @@ pub enum KeymapValidationError {
         location: Location,
         action_id: ActionId,
     },
-    #[snafu(display(
-        "Widget action {:?} bound for mode {:?} and widget {:?} but not registered for that binding",
-        action_id,
-        mode,
-        widget_type,
-    ))]
+    #[snafu(display("Action {action_id:?} bound in {scope:?} but not registered there"))]
     UnregisteredWidgetBinding {
         #[snafu(implicit)]
         location: Location,
         action_id: ActionId,
-        mode: ModeId,
-        widget_type: TypeId,
+        scope: KeyScope,
     },
 }
 
@@ -177,6 +175,7 @@ impl std::ops::Deref for WidgetActionHandler {
 pub enum ActionKind {
     Plugin { owner: TypeId, owner_name: &'static str },
     Widget { handler: WidgetActionHandler, bindings: Vec<WidgetActionBinding> },
+    Attachment { handler: AttachmentActionHandler, attachment_type: TypeId },
 }
 
 impl std::fmt::Debug for ActionKind {
@@ -188,6 +187,9 @@ impl std::fmt::Debug for ActionKind {
                 .field("handler", handler)
                 .field("bindings", bindings)
                 .finish(),
+            Self::Attachment { handler, .. } => {
+                f.debug_struct("Attachment").field("handler", handler).finish()
+            }
         }
     }
 }
@@ -197,8 +199,9 @@ impl ActionKind {
         matches!(self, Self::Plugin { .. })
     }
 
+    /// Whether it runs on a widget, directly or through one of its attachments.
     pub fn is_widget(&self) -> bool {
-        matches!(self, Self::Widget { .. })
+        matches!(self, Self::Widget { .. } | Self::Attachment { .. })
     }
 }
 
@@ -228,6 +231,8 @@ pub enum WidgetDispatch {
     FocusStackMostRecent,
     /// Use this widget. Errors if it is gone.
     Widget(FocusId),
+    /// Use this attachment. Errors if it is gone.
+    Attachment(AttachmentId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -378,6 +383,39 @@ impl ActionRegistryBuilder {
         Ok(())
     }
 
+    pub fn register_attachment_action<A>(
+        &mut self,
+        handler: AttachmentActionHandler,
+    ) -> Result<(), ActionRegistryError>
+    where
+        A: KeydoAction,
+        A::Target: AttachmentTargetOf,
+    {
+        let id = ActionId::new(A::ID);
+        if self.actions.contains_key(&id) {
+            return Err(ActionRegistryError::Register {
+                source: RegisterActionError::DuplicateActionId {
+                    location: location!(),
+                    action_id: id,
+                },
+            });
+        }
+        let attachment_type = TypeId::of::<<A::Target as AttachmentTargetOf>::Attachment>();
+        let action = RegisteredAction {
+            id,
+            metadata: ActionMetadata::from_action::<A>(),
+            params_type: TypeId::of::<A::Params>(),
+            parse_params: parse_params_for_action::<A>,
+            decode_params: decode_params_for_action::<A>,
+            args_help: <A::Params as ActionParams>::help(),
+            kind: ActionKind::Attachment { handler, attachment_type },
+            searchable: A::SEARCHABLE,
+            dispatch: Some(self.default_widget_dispatch),
+        };
+        self.actions.insert(id, action);
+        Ok(())
+    }
+
     /// Registers all widget actions submitted via inventory. Safe to call multiple times.
     pub fn register_inventory_widget_actions(&mut self) -> Result<(), ActionRegistryError> {
         if self.inventory_registered {
@@ -508,23 +546,31 @@ impl ActionRegistry {
                         return UnknownActionIdSnafu { action_id: *action_id }.fail();
                     }
 
-                    if let Some(registered) = self.actions.get(action_id)
-                        && let ActionKind::Widget { bindings, .. } = &registered.kind
-                    {
-                        let widget_type = binding.widget_type;
-                        let mode = binding.mode;
-                        let found = bindings.iter().any(|ctx| {
-                            ctx.widget_type == widget_type
-                                && (ctx.mode.is_none() || ctx.mode == Some(mode))
-                        });
-                        if !found {
-                            return UnregisteredWidgetBindingSnafu {
-                                action_id: *action_id,
-                                mode,
-                                widget_type,
-                            }
-                            .fail();
+                    let found =
+                        match (self.actions.get(action_id).map(|it| &it.kind), binding.scope) {
+                            (
+                                Some(ActionKind::Widget { bindings, .. }),
+                                KeyScope::Mode { widget_type, mode },
+                            ) => bindings.iter().any(|ctx| {
+                                ctx.widget_type == widget_type
+                                    && (ctx.mode.is_none() || ctx.mode == Some(mode))
+                            }),
+                            (
+                                Some(ActionKind::Attachment { attachment_type, .. }),
+                                KeyScope::Attachment { attachment_type: bound, .. },
+                            ) => *attachment_type == bound,
+                            (Some(ActionKind::Plugin { .. }) | None, _) => true,
+                            (
+                                Some(ActionKind::Widget { .. } | ActionKind::Attachment { .. }),
+                                _,
+                            ) => false,
+                        };
+                    if !found {
+                        return UnregisteredWidgetBindingSnafu {
+                            action_id: *action_id,
+                            scope: binding.scope,
                         }
+                        .fail();
                     }
                 }
             }

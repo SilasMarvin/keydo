@@ -1,5 +1,7 @@
 use std::any::Any;
 
+use crate::attachment::Attached;
+use crate::attachment::AttachmentId;
 use crate::buffer::store::BufferHandle;
 use crate::mode::ModeId;
 use crate::selection::Selection;
@@ -42,12 +44,21 @@ pub enum WindowOp {
         widget: FloatingFocusEntry,
         z_index: u8,
     },
-    AddFloatingOverlay {
-        focus_id: FocusId,
-        anchor: FocusId,
-        anchor_mode: ModeId,
+    Attach {
+        attached: Attached,
+    },
+    AttachFloating {
+        attached: Attached,
         widget: FloatingFocusEntry,
         z_index: u8,
+    },
+    Detach {
+        id: AttachmentId,
+    },
+    /// As [`WindowOp::WithWidget`], for an attachment's state.
+    WithAttachment {
+        id: AttachmentId,
+        f: ReachFn,
     },
     SetMain {
         focus_id: FocusId,
