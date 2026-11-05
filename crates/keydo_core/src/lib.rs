@@ -1,4 +1,5 @@
 pub mod action;
+pub mod attachment;
 pub mod buffer;
 pub mod chars;
 pub mod command;

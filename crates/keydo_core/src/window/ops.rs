@@ -4,6 +4,11 @@ use std::marker::PhantomData;
 use snafu::location;
 
 use super::pending_keys::PendingKeysSnapshot;
+use crate::attachment::Attached;
+use crate::attachment::Attachment;
+use crate::attachment::AttachmentHandle;
+use crate::attachment::AttachmentId;
+use crate::attachment::Lifetime;
 use crate::buffer::BufferId;
 use crate::buffer::store::BufferHandle;
 use crate::event::KeydoEvent;
@@ -114,6 +119,25 @@ impl<'a> WindowView<'a> {
         self.window.main_ref::<W>()
     }
 
+    /// Every attachment of type `A` on `host`, oldest first, leaving out one whose own action or
+    /// settle is running.
+    pub fn attached<A: Attachment>(
+        &self,
+        host: FocusHandle<A::Widget>,
+    ) -> impl Iterator<Item = &A> + '_ {
+        self.window.attached::<A>(host.id())
+    }
+
+    /// The type of each state whose bindings are live over `host` now, oldest first.
+    pub fn live_attachment_types(&self, host: FocusId) -> impl Iterator<Item = TypeId> + '_ {
+        self.window.live_attachment_types(host)
+    }
+
+    /// The attachment `handle` names, unless it is off or its own action or settle is running.
+    pub fn attachment<A: Attachment>(&self, handle: AttachmentHandle<A>) -> Option<&A> {
+        self.window.attachment::<A>(handle.id())
+    }
+
     // ----- Scalars, read live off the window -----
 
     pub fn origin(&self) -> &OriginContext {
@@ -133,7 +157,7 @@ impl<'a> WindowView<'a> {
         (self.window.width, self.window.height)
     }
 
-    /// The window's focused widget, never an overlay. Correct even while it is detached.
+    /// The window's focused widget, never a floating attachment. Correct even while it is detached.
     pub fn focused_widget(&self) -> ActiveWidget {
         self.window.focused_widget()
     }
@@ -248,29 +272,53 @@ impl<'a> WindowContext<'a> {
         FocusHandle::new(focus_id)
     }
 
-    /// Mounts a floating widget whose `M` bindings lie over `anchor`'s until `anchor` loses focus
-    /// or leaves its mode, which closes it.
-    pub fn add_floating_overlay<M: crate::mode::Mode, A: Focusable>(
+    /// Attaches `attachment` to `host` for `lifetime`, unless by then `host` is gone or itself
+    /// attached, or a mode-bound `lifetime` has already ended. Its bindings lie over `host`'s and
+    /// any attached before it.
+    pub fn attach<A: Attachment>(
         &mut self,
-        anchor: ActiveHandle<A>,
+        host: ActiveHandle<A::Widget>,
+        attachment: A,
+        lifetime: Lifetime,
+    ) -> AttachmentHandle<A> {
+        let id = AttachmentId::next();
+        let attached = Attached::state(id, host.handle.id(), host.mode, lifetime, attachment);
+        self.queue(WindowOp::Attach { attached });
+        AttachmentHandle::new(id)
+    }
+
+    /// Mounts `widget` attached to `host` for `lifetime`, on the terms of [`Self::attach`]. Its
+    /// bindings in `M` lie over `host`'s and any attached before it; it never takes focus, and
+    /// comes down as it comes off.
+    pub fn attach_floating<M: crate::mode::Mode, H: Focusable>(
+        &mut self,
+        host: ActiveHandle<H>,
         widget: M::Widget,
         z_index: u8,
+        lifetime: Lifetime,
     ) -> FocusHandle<M::Widget>
     where
         M::Widget: Focusable + Floatable,
     {
-        let widget_id = rand::random();
-        let focus_id = FocusId::new(widget_id);
-        let mode = ModeId::new(M::ID);
-        let entry = FloatingFocusEntry::new(Box::new(widget), mode);
-        self.queue(WindowOp::AddFloatingOverlay {
-            focus_id,
-            anchor: anchor.handle.id(),
-            anchor_mode: anchor.mode,
-            widget: entry,
-            z_index,
-        });
+        let focus_id = FocusId::new(rand::random());
+        let entry = FloatingFocusEntry::new(Box::new(widget), ModeId::new(M::ID));
+        let attached = Attached::floating(host.handle.id(), host.mode, lifetime, focus_id);
+        self.queue(WindowOp::AttachFloating { attached, widget: entry, z_index });
         FocusHandle::new(focus_id)
+    }
+
+    /// Takes the attachment `handle` names off its widget.
+    pub fn detach<A: Attachment>(&mut self, handle: AttachmentHandle<A>) {
+        self.queue(WindowOp::Detach { id: handle.id() });
+    }
+
+    /// Imperative reach against an attachment's state. See [`WindowContext::with_focus`].
+    pub fn with_attachment<A: Attachment>(
+        &mut self,
+        handle: AttachmentHandle<A>,
+        f: impl FnOnce(&mut A) + Send + 'static,
+    ) {
+        self.queue(WindowOp::WithAttachment { id: handle.id(), f: boxed_reach(f) });
     }
 
     pub fn set_main_focus<M: crate::mode::Mode>(

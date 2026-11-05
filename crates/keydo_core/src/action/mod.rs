@@ -267,7 +267,7 @@ pub fn resolve_dispatch(
             ensure!(override_dispatch.is_none(), InvalidPluginOverrideSnafu);
             Ok(None)
         }
-        ActionKind::Widget { .. } => {
+        ActionKind::Widget { .. } | ActionKind::Attachment { .. } => {
             let default_dispatch = registered_default.context(MissingDefaultDispatchSnafu)?;
             Ok(Some(override_dispatch.unwrap_or(default_dispatch)))
         }

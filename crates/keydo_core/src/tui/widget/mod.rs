@@ -214,7 +214,7 @@ impl RenderOnlyEntry {
 pub struct FocusEntry {
     pub widget: Box<dyn Focusable>,
     pub widget_type: TypeId,
-    pub modes: ModeStack,
+    pub(crate) modes: ModeStack,
 }
 
 impl FocusEntry {
@@ -283,7 +283,7 @@ impl FocusEntryMut<'_> {
         }
     }
 
-    pub fn modes_mut(&mut self) -> &mut ModeStack {
+    pub(crate) fn modes_mut(&mut self) -> &mut ModeStack {
         match self {
             FocusEntryMut::Standard(entry) => &mut entry.modes,
             FocusEntryMut::Floating(entry) => &mut entry.modes,
@@ -347,7 +347,7 @@ impl FloatingRenderOnlyEntry {
 pub struct FloatingFocusEntry {
     pub widget: Box<dyn FloatableFocusable>,
     pub widget_type: TypeId,
-    pub modes: ModeStack,
+    pub(crate) modes: ModeStack,
 }
 
 impl FloatingFocusEntry {

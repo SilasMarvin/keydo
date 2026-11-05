@@ -127,6 +127,20 @@ enum RunnerError {
         location: Location,
     },
 
+    #[snafu(display("Widget action {action:?} dispatched to an attachment"))]
+    AttachmentDispatch {
+        action: ActionId,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("No attachment for invocation {action:?} to run on"))]
+    MissingAttachmentForAction {
+        action: ActionId,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
     #[snafu(display(
         "Payload type mismatch for action {action:?}: expected {expected:?}, got {actual:?}"
     ))]
@@ -934,6 +948,7 @@ impl ServerRunner {
             WidgetDispatch::Widget(id) => window
                 .active_widget_optional(id)
                 .context(MissingWidgetForActionSnafu { action, widget_id: id.widget_id() })?,
+            WidgetDispatch::Attachment(_) => return AttachmentDispatchSnafu { action }.fail(),
         })
     }
 
@@ -1078,6 +1093,50 @@ impl ServerRunner {
                 let outcome = result.context(WidgetActionSnafu { action: invocation.action })?;
 
                 Self::apply_action_outcome(window_state, target.id, outcome);
+
+                Ok(())
+            }
+            keydo_core::action::ActionKind::Attachment { handler, attachment_type } => {
+                let widget_dispatch = invocation
+                    .dispatch
+                    .context(MissingDispatchSnafu { action: invocation.action })?;
+                let id = match widget_dispatch {
+                    WidgetDispatch::Attachment(id) => id,
+                    other => {
+                        let host = Self::resolve_dispatch_target(
+                            &window_state.window,
+                            other,
+                            invocation.action,
+                        )?;
+                        window_state
+                            .window
+                            .newest_live_attachment(host.id, *attachment_type)
+                            .context(MissingAttachmentForActionSnafu {
+                                action: invocation.action,
+                            })?
+                    }
+                };
+
+                let workspace_snapshot = self
+                    .workspace_cache
+                    .snapshot(window_state.window.active_buffer_id, &self.env.buffers);
+                let dispatched = factory.with_attachment(
+                    &mut window_state.window,
+                    id,
+                    *attachment_type,
+                    &workspace_snapshot,
+                    |attachment, widget, ctx| {
+                        (handler.0)(attachment, widget, payload.as_ref(), ctx)
+                    },
+                );
+                let Some((result, ops)) = dispatched else {
+                    // A key bound to an attachment that an earlier action of the same key took off.
+                    tracing::debug!(action = invocation.action.as_str(), "attachment gone");
+                    return Ok(());
+                };
+
+                queued.extend(ops);
+                result.context(WidgetActionSnafu { action: invocation.action })?;
 
                 Ok(())
             }
@@ -1254,9 +1313,15 @@ impl ServerRunner {
 
     /// Drops a window and announces it once; a window already removed is not announced again.
     fn close_window(&mut self, window_id: WindowId) {
-        if self.windows.remove(&window_id).is_none() {
-            return;
-        }
+        let Some(mut closed) = self.windows.remove(&window_id) else { return };
+        closed.window.detach_all();
+        let ops = {
+            let dispatch = self.bus();
+            let workspace = self.workspace_cache.snapshot(None, &self.env.buffers);
+            let factory = ExecutionContextFactory::new(&self.env, &dispatch, &self.windows);
+            closed.window.run_detached(&factory, &workspace)
+        };
+        self.apply_queued_ops(ops).ok();
         self.bus().dispatch_event::<WindowClosed>(window_id);
         self.flush_buffer_events();
     }
@@ -1477,6 +1542,12 @@ mod tests {
     use keydo_core::action::WidgetActionHandler;
     use keydo_core::action::WidgetActionIn;
     use keydo_core::action::WidgetTarget;
+    use keydo_core::attachment::Attachment;
+    use keydo_core::attachment::AttachmentActionHandler;
+    use keydo_core::attachment::AttachmentFlow;
+    use keydo_core::attachment::AttachmentHandle;
+    use keydo_core::attachment::AttachmentTarget;
+    use keydo_core::attachment::Lifetime;
     use keydo_core::buffer::core::BufferBuilder;
     use keydo_core::buffer::core::BufferSource;
     use keydo_core::buffer::core::FileLoad;
@@ -1492,6 +1563,7 @@ mod tests {
     use keydo_core::context::ExecutionContext;
     use keydo_core::event::KeydoEvent;
     use keydo_core::keymap::Binding;
+    use keydo_core::keymap::KeyScope;
     use keydo_core::keymap::KeySequence;
     use keydo_core::keymap::KeymapRegistry;
     use keydo_core::keymap::KeymapTrie;
@@ -1657,9 +1729,9 @@ mod tests {
         );
     }
 
-    const OVERLAY_MODE: &str = "test.runner.overlay";
+    const FLOATING_MODE: &str = "test.runner.floating";
 
-    /// What has reached an [`OverlayProbe`].
+    /// What has reached an [`FloatingProbe`].
     #[derive(Default)]
     struct ProbeHits {
         raw: AtomicUsize,
@@ -1667,11 +1739,11 @@ mod tests {
         claimed: AtomicUsize,
     }
 
-    struct OverlayProbe {
+    struct FloatingProbe {
         hits: Arc<ProbeHits>,
     }
 
-    impl Renderable for OverlayProbe {
+    impl Renderable for FloatingProbe {
         fn render(
             &mut self,
             _area: Rect,
@@ -1688,25 +1760,25 @@ mod tests {
         }
     }
 
-    impl Floatable for OverlayProbe {
+    impl Floatable for FloatingProbe {
         fn floating_area(&self, _full: Rect) -> Rect {
             Rect::new(0, 0, 4, 1)
         }
     }
 
-    impl Focusable for OverlayProbe {
+    impl Focusable for FloatingProbe {
         fn handle_input(&mut self, _input: &TerminalInput, _ctx: &mut dyn ExecutionContext) {
             self.hits.raw.fetch_add(1, Ordering::SeqCst);
         }
     }
 
-    struct OverlayMode;
+    struct FloatingMode;
     register_mode! {
-        OverlayMode {
-            const ID: &'static str = OVERLAY_MODE;
-            const TITLE: &'static str = "Overlay";
-            const DESCRIPTION: &'static str = "Mode for the overlay probe.";
-            type Widget = OverlayProbe;
+        FloatingMode {
+            const ID: &'static str = FLOATING_MODE;
+            const TITLE: &'static str = "Floating";
+            const DESCRIPTION: &'static str = "Mode for the floating probe.";
+            type Widget = FloatingProbe;
         }
     }
 
@@ -1716,13 +1788,13 @@ mod tests {
     impl KeydoAction for Poke {
         const ID: &'static str = "test.runner.poke";
         const TITLE: &'static str = "Poke";
-        const DESCRIPTION: &'static str = "Counts a hit on the overlay probe.";
+        const DESCRIPTION: &'static str = "Counts a hit on the floating probe.";
         const CATEGORY: &'static str = "test";
         type Params = ();
-        type Target = WidgetTarget<OverlayProbe>;
+        type Target = WidgetTarget<FloatingProbe>;
     }
 
-    impl WidgetActionIn<OverlayMode> for Poke {}
+    impl WidgetActionIn<FloatingMode> for Poke {}
 
     /// Claims the next key for the probe.
     struct Grab;
@@ -1730,13 +1802,13 @@ mod tests {
     impl KeydoAction for Grab {
         const ID: &'static str = "test.runner.grab";
         const TITLE: &'static str = "Grab";
-        const DESCRIPTION: &'static str = "Claims the next key for the overlay probe.";
+        const DESCRIPTION: &'static str = "Claims the next key for the floating probe.";
         const CATEGORY: &'static str = "test";
         type Params = ();
-        type Target = WidgetTarget<OverlayProbe>;
+        type Target = WidgetTarget<FloatingProbe>;
     }
 
-    impl WidgetActionIn<OverlayMode> for Grab {}
+    impl WidgetActionIn<FloatingMode> for Grab {}
 
     fn chord(c: char) -> KeyChord {
         KeyChord { code: KeyCode::Char(c), modifiers: KeyModifiers::empty() }
@@ -1755,9 +1827,60 @@ mod tests {
         runner.handle_term(window_id, CrosstermEvent::Key(key)).expect("routed");
     }
 
-    /// A window whose editor counts each of `editor_keys` into its counter, and where an overlay
-    /// probe's `g` pokes it and its `c` claims the next key.
-    fn overlay_runner(editor_keys: &[(&str, &Arc<AtomicUsize>)]) -> (ServerRunner, WindowId) {
+    /// Counts the keys that reach it on the editor it is attached to, and how often it came off.
+    struct Tally {
+        hits: Arc<AtomicUsize>,
+        detached: Arc<AtomicUsize>,
+    }
+
+    impl Attachment for Tally {
+        const TITLE: &'static str = "Tally";
+        type Widget = Editor;
+
+        fn detached(self, _ctx: &mut dyn ExecutionContext) {
+            self.detached.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    struct Count;
+
+    impl KeydoAction for Count {
+        const ID: &'static str = "test.runner.count";
+        const TITLE: &'static str = "Count";
+        const DESCRIPTION: &'static str = "Counts a hit on the tally.";
+        const CATEGORY: &'static str = "test";
+        type Params = ();
+        type Target = AttachmentTarget<Tally>;
+    }
+
+    struct Finish;
+
+    impl KeydoAction for Finish {
+        const ID: &'static str = "test.runner.finish";
+        const TITLE: &'static str = "Finish";
+        const DESCRIPTION: &'static str = "Detaches the tally.";
+        const CATEGORY: &'static str = "test";
+        type Params = ();
+        type Target = AttachmentTarget<Tally>;
+    }
+
+    const ELSEWHERE_MODE: &str = "test.runner.elsewhere";
+
+    /// Another mode for the editor to leave its own for.
+    struct ElsewhereMode;
+    register_mode! {
+        ElsewhereMode {
+            const ID: &'static str = ELSEWHERE_MODE;
+            const TITLE: &'static str = "Elsewhere";
+            const DESCRIPTION: &'static str = "A mode for the editor that is not its first.";
+            type Widget = Editor;
+        }
+    }
+
+    /// A window whose editor counts each of `editor_keys` into its counter, where a floating
+    /// probe's `g` pokes it and its `c` claims the next key, and where a tally attached to the
+    /// editor counts `g` and detaches on `d`.
+    fn attachment_runner(editor_keys: &[(&str, &Arc<AtomicUsize>)]) -> (ServerRunner, WindowId) {
         let (mut runner, _dispatched) = test_runner();
         let window_id = open_window(&mut runner);
         let editor = runner.windows.get(&window_id).expect("open").window.focused_widget();
@@ -1766,25 +1889,26 @@ mod tests {
         let layer = keymaps.push_layer(LayerId::new("test"), 0);
         for (keys, counter) in editor_keys {
             layer.bindings.push(Binding {
-                mode: editor.mode,
-                widget_type: editor.widget_type,
+                scope: KeyScope::Mode { widget_type: editor.widget_type, mode: editor.mode },
                 sequence: KeySequence::new(keys.chars().map(chord).collect::<Vec<_>>()),
                 invocation: counting(counter),
             });
         }
-        layer.bind::<OverlayMode>().action::<Poke>().keys("g");
-        layer.bind::<OverlayMode>().action::<Grab>().keys("c");
+        layer.bind::<FloatingMode>().action::<Poke>().keys("g");
+        layer.bind::<FloatingMode>().action::<Grab>().keys("c");
+        layer.bind::<Tally>().action::<Count>().keys("g");
+        layer.bind::<Tally>().action::<Finish>().keys("d");
         runner.env.keymaps = Arc::new(keymaps);
 
         let on_probe =
-            || vec![WidgetActionBinding { widget_type: TypeId::of::<OverlayProbe>(), mode: None }];
+            || vec![WidgetActionBinding { widget_type: TypeId::of::<FloatingProbe>(), mode: None }];
         let mut actions = ActionRegistryBuilder::new();
         actions
             .register_widget_action::<Poke>(
                 WidgetActionHandler(Arc::new(|widget, _, _, _| {
-                    let probe = widget.as_any_mut().downcast_mut::<OverlayProbe>();
+                    let probe = widget.as_any_mut().downcast_mut::<FloatingProbe>();
                     probe
-                        .expect("the binding reaches the overlay")
+                        .expect("the binding reaches the probe")
                         .hits
                         .poked
                         .fetch_add(1, Ordering::SeqCst);
@@ -1796,7 +1920,7 @@ mod tests {
         actions
             .register_widget_action::<Grab>(
                 WidgetActionHandler(Arc::new(|_, _, _, _| {
-                    Ok(ErasedWidgetActionOutcome::ClaimKeys(widget_claim::<OverlayProbe>(
+                    Ok(ErasedWidgetActionOutcome::ClaimKeys(widget_claim::<FloatingProbe>(
                         |probe, _, _| {
                             probe.hits.claimed.fetch_add(1, Ordering::SeqCst);
                             Flow::Done
@@ -1806,13 +1930,32 @@ mod tests {
                 on_probe(),
             )
             .expect("grab registers");
+        actions
+            .register_attachment_action::<Count>(AttachmentActionHandler(Arc::new(
+                |tally, editor, _, _| {
+                    assert!(editor.as_any_mut().is::<Editor>(), "with the editor beside it");
+                    let tally =
+                        tally.downcast_mut::<Tally>().expect("the binding reaches the tally");
+                    tally.hits.fetch_add(1, Ordering::SeqCst);
+                    Ok(AttachmentFlow::Keep)
+                },
+            )))
+            .expect("count registers");
+        actions
+            .register_attachment_action::<Finish>(AttachmentActionHandler(Arc::new(
+                |_, _, _, _| Ok(AttachmentFlow::Detach),
+            )))
+            .expect("finish registers");
         runner.env.actions = Arc::new(actions.finish().expect("action registry"));
 
         (runner, window_id)
     }
 
     /// Mounts a probe over the editor the way an LSP reply would, between keys.
-    fn mount_overlay(runner: &mut ServerRunner, window_id: WindowId) -> (WidgetId, Arc<ProbeHits>) {
+    fn mount_floating(
+        runner: &mut ServerRunner,
+        window_id: WindowId,
+    ) -> (WidgetId, Arc<ProbeHits>) {
         let window = &runner.windows.get(&window_id).expect("open").window;
         let anchor = window.focused_widget().typed::<Editor>().expect("an editor");
         let hits = Arc::new(ProbeHits::default());
@@ -1820,27 +1963,32 @@ mod tests {
         let mount = {
             let (hits, mounted) = (Arc::clone(&hits), Arc::clone(&mounted));
             BindingInvocation::Inline(Arc::new(move |ctx| {
-                let probe = OverlayProbe { hits: Arc::clone(&hits) };
+                let probe = FloatingProbe { hits: Arc::clone(&hits) };
                 let mut window = ctx.current_window().expect("a window");
-                let handle = window.add_floating_overlay::<OverlayMode, _>(anchor, probe, 200);
+                let handle = window.attach_floating::<FloatingMode, _>(
+                    anchor,
+                    probe,
+                    200,
+                    Lifetime::WhileFocusedInMode,
+                );
                 *mounted.lock().unwrap() = Some(handle.id().widget_id());
                 Ok(())
             }))
         };
         let bus = runner.bus();
-        runner.run_keybind(window_id, mount, &bus).expect("the overlay mounts");
+        runner.run_keybind(window_id, mount, &bus).expect("the probe mounts");
         let widget_id = mounted.lock().unwrap().expect("mounted");
         (widget_id, hits)
     }
 
     #[tokio::test]
-    async fn an_overlay_takes_its_own_keys_and_leaves_the_rest_to_the_editor() {
+    async fn a_floating_attachment_takes_its_own_keys_and_leaves_the_rest_to_the_editor() {
         let (gg, k) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-        let (mut runner, window_id) = overlay_runner(&[("gg", &gg), ("k", &k)]);
+        let (mut runner, window_id) = attachment_runner(&[("gg", &gg), ("k", &k)]);
         let editor = runner.windows.get(&window_id).expect("open").window.focused_widget();
 
         press(&mut runner, window_id, 'g');
-        let (overlay, hits) = mount_overlay(&mut runner, window_id);
+        let (floating, hits) = mount_floating(&mut runner, window_id);
         let window = &runner.windows.get(&window_id).expect("open").window;
         assert_eq!(window.focused_widget(), editor, "focus stays put");
 
@@ -1849,7 +1997,7 @@ mod tests {
         assert_eq!(hits.poked.load(Ordering::SeqCst), 0);
 
         press(&mut runner, window_id, 'g');
-        assert_eq!(hits.poked.load(Ordering::SeqCst), 1, "then g is the overlay's");
+        assert_eq!(hits.poked.load(Ordering::SeqCst), 1, "then g is the probe's");
         assert_eq!(gg.load(Ordering::SeqCst), 1);
 
         press(&mut runner, window_id, 'k');
@@ -1859,23 +2007,23 @@ mod tests {
         assert_eq!(hits.raw.load(Ordering::SeqCst), 0, "and it never sees a raw key");
 
         runner
-            .apply_queued_ops(vec![(window_id, WindowOp::RemoveWidget { widget_id: overlay })])
-            .expect("the overlay closes");
+            .apply_queued_ops(vec![(window_id, WindowOp::RemoveWidget { widget_id: floating })])
+            .expect("the probe closes");
         press(&mut runner, window_id, 'g');
         press(&mut runner, window_id, 'g');
         assert_eq!(gg.load(Ordering::SeqCst), 2, "once it closes, g g is the editor's again");
     }
 
     #[tokio::test]
-    async fn a_claim_ends_when_its_overlay_does() {
+    async fn a_claim_ends_when_its_floating_attachment_does() {
         let x = Arc::new(AtomicUsize::new(0));
-        let (mut runner, window_id) = overlay_runner(&[("x", &x)]);
-        let (overlay, hits) = mount_overlay(&mut runner, window_id);
+        let (mut runner, window_id) = attachment_runner(&[("x", &x)]);
+        let (floating, hits) = mount_floating(&mut runner, window_id);
         press(&mut runner, window_id, 'c');
 
         runner
-            .apply_queued_ops(vec![(window_id, WindowOp::RemoveWidget { widget_id: overlay })])
-            .expect("the overlay closes");
+            .apply_queued_ops(vec![(window_id, WindowOp::RemoveWidget { widget_id: floating })])
+            .expect("the probe closes");
         press(&mut runner, window_id, 'x');
 
         assert_eq!(hits.claimed.load(Ordering::SeqCst), 0);
@@ -1887,15 +2035,307 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_key_claimed_by_an_overlay_reaches_the_overlay() {
-        let (mut runner, window_id) = overlay_runner(&[]);
-        let (_, hits) = mount_overlay(&mut runner, window_id);
+    async fn a_key_claimed_by_a_floating_attachment_reaches_it() {
+        let (mut runner, window_id) = attachment_runner(&[]);
+        let (_, hits) = mount_floating(&mut runner, window_id);
 
         press(&mut runner, window_id, 'c');
         press(&mut runner, window_id, 'x');
 
         assert_eq!(hits.claimed.load(Ordering::SeqCst), 1);
         assert_eq!(hits.raw.load(Ordering::SeqCst), 0);
+    }
+
+    /// What a tally attached to the editor has seen, and the handle to it.
+    struct Attached {
+        hits: Arc<AtomicUsize>,
+        detached: Arc<AtomicUsize>,
+        handle: AttachmentHandle<Tally>,
+    }
+
+    impl Attached {
+        fn counts(&self) -> (usize, usize) {
+            (self.hits.load(Ordering::SeqCst), self.detached.load(Ordering::SeqCst))
+        }
+    }
+
+    /// Runs `run` with a context on `window_id` and settles, the way a plugin's reply is handled
+    /// between keys.
+    fn between_keys(
+        runner: &mut ServerRunner,
+        window_id: WindowId,
+        run: impl Fn(&mut dyn ExecutionContext) + Send + Sync + 'static,
+    ) {
+        let inline = BindingInvocation::Inline(Arc::new(move |ctx| {
+            run(ctx);
+            Ok(())
+        }));
+        let bus = runner.bus();
+        runner.run_keybind(window_id, inline, &bus).expect("runs");
+        runner.settle_written();
+    }
+
+    fn attach_tally(
+        runner: &mut ServerRunner,
+        window_id: WindowId,
+        lifetime: Lifetime,
+    ) -> Attached {
+        let window = &runner.windows.get(&window_id).expect("open").window;
+        let editor = window.focused_widget().typed::<Editor>().expect("an editor");
+        let (hits, detached) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let handle = Arc::new(Mutex::new(None));
+        {
+            let (hits, detached, handle) =
+                (Arc::clone(&hits), Arc::clone(&detached), Arc::clone(&handle));
+            between_keys(runner, window_id, move |ctx| {
+                let tally = Tally { hits: Arc::clone(&hits), detached: Arc::clone(&detached) };
+                let attached =
+                    ctx.current_window().expect("a window").attach(editor, tally, lifetime);
+                *handle.lock().unwrap() = Some(attached);
+            });
+        }
+        let handle = handle.lock().unwrap().expect("attached");
+        Attached { hits, detached, handle }
+    }
+
+    fn apply_modes(runner: &mut ServerRunner, window_id: WindowId, ops: Vec<WindowOp>) {
+        let ops = ops.into_iter().map(|op| (window_id, op)).collect();
+        runner.apply_queued_ops(ops).expect("the modes change");
+        runner.settle_widgets(window_id);
+    }
+
+    #[tokio::test]
+    async fn an_attachment_takes_its_own_keys_and_leaves_the_rest_to_its_widget() {
+        let (gg, k) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (mut runner, window_id) = attachment_runner(&[("gg", &gg), ("k", &k)]);
+
+        press(&mut runner, window_id, 'g');
+        let tally = attach_tally(&mut runner, window_id, Lifetime::WhileInMode);
+        press(&mut runner, window_id, 'g');
+        assert_eq!(gg.load(Ordering::SeqCst), 1, "a sequence under way finishes as it began");
+        assert_eq!(tally.counts(), (0, 0));
+
+        press(&mut runner, window_id, 'g');
+        assert_eq!(tally.counts(), (1, 0), "then g is the attachment's");
+        press(&mut runner, window_id, 'k');
+        assert_eq!(k.load(Ordering::SeqCst), 1, "keys it does not bind are the editor's");
+
+        press(&mut runner, window_id, 'd');
+        assert_eq!(tally.counts(), (1, 1), "detaching runs `detached` once");
+        press(&mut runner, window_id, 'g');
+        press(&mut runner, window_id, 'g');
+        assert_eq!(gg.load(Ordering::SeqCst), 2, "once it detaches, g g is the editor's again");
+        assert_eq!(tally.counts(), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn the_newest_attachment_lies_on_top_whether_it_floats_or_not() {
+        let (mut runner, window_id) = attachment_runner(&[]);
+        let tally = attach_tally(&mut runner, window_id, Lifetime::WhileInMode);
+        let (floating, hits) = mount_floating(&mut runner, window_id);
+
+        press(&mut runner, window_id, 'g');
+        assert_eq!(hits.poked.load(Ordering::SeqCst), 1);
+        assert_eq!(tally.counts(), (0, 0));
+
+        let newer = attach_tally(&mut runner, window_id, Lifetime::WhileInMode);
+        press(&mut runner, window_id, 'g');
+        assert_eq!(newer.counts(), (1, 0), "attached after the probe, it lies over the probe");
+        assert_eq!(hits.poked.load(Ordering::SeqCst), 1);
+
+        runner
+            .apply_queued_ops(vec![(window_id, WindowOp::RemoveWidget { widget_id: floating })])
+            .expect("the probe closes");
+        press(&mut runner, window_id, 'd');
+        press(&mut runner, window_id, 'g');
+        assert_eq!(tally.counts(), (1, 0), "and under them both the first is still there");
+    }
+
+    #[tokio::test]
+    async fn the_newest_attachment_takes_its_keys_until_it_detaches() {
+        let (mut runner, window_id) = attachment_runner(&[]);
+        let older = attach_tally(&mut runner, window_id, Lifetime::WhileInMode);
+        let newer = attach_tally(&mut runner, window_id, Lifetime::WhileInMode);
+
+        press(&mut runner, window_id, 'g');
+        assert_eq!((older.counts(), newer.counts()), ((0, 0), (1, 0)));
+
+        press(&mut runner, window_id, 'd');
+        press(&mut runner, window_id, 'g');
+        assert_eq!((older.counts(), newer.counts()), ((1, 0), (1, 1)));
+    }
+
+    #[tokio::test]
+    async fn an_attachment_in_a_mode_waits_out_a_pushed_mode_and_comes_off_when_its_mode_is_left() {
+        let (mut runner, window_id) = attachment_runner(&[]);
+        let tally = attach_tally(&mut runner, window_id, Lifetime::WhileInMode);
+        let editor = runner.windows.get(&window_id).expect("open").window.focused_widget();
+        let (focus_id, elsewhere) = (editor.id, ModeId::new(ELSEWHERE_MODE));
+
+        apply_modes(&mut runner, window_id, vec![WindowOp::PushMode { focus_id, mode: elsewhere }]);
+        press(&mut runner, window_id, 'g');
+        assert_eq!(tally.counts(), (0, 0), "quiet under a pushed mode");
+
+        apply_modes(&mut runner, window_id, vec![WindowOp::PopMode { focus_id }]);
+        press(&mut runner, window_id, 'g');
+        assert_eq!(tally.counts(), (1, 0), "live again once it is popped");
+
+        apply_modes(&mut runner, window_id, vec![WindowOp::SetMode { focus_id, mode: elsewhere }]);
+        assert_eq!(tally.counts(), (1, 1), "leaving its mode takes it off");
+    }
+
+    #[tokio::test]
+    async fn an_attachment_until_detached_outlives_its_mode() {
+        let (mut runner, window_id) = attachment_runner(&[]);
+        let tally = attach_tally(&mut runner, window_id, Lifetime::UntilDetached);
+        let editor = runner.windows.get(&window_id).expect("open").window.focused_widget();
+        let (focus_id, elsewhere) = (editor.id, ModeId::new(ELSEWHERE_MODE));
+
+        apply_modes(&mut runner, window_id, vec![WindowOp::SetMode { focus_id, mode: elsewhere }]);
+        press(&mut runner, window_id, 'g');
+
+        assert_eq!(tally.counts(), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn a_handle_reaches_its_attachment_and_takes_it_off() {
+        let (mut runner, window_id) = attachment_runner(&[]);
+        let tally = attach_tally(&mut runner, window_id, Lifetime::WhileInMode);
+        let handle = tally.handle;
+
+        between_keys(&mut runner, window_id, move |ctx| {
+            let mut window = ctx.current_window().expect("a window");
+            window.with_attachment(handle, |tally| {
+                tally.hits.fetch_add(10, Ordering::SeqCst);
+            });
+        });
+        assert_eq!(tally.counts(), (10, 0));
+
+        between_keys(&mut runner, window_id, move |ctx| {
+            ctx.current_window().expect("a window").detach(handle);
+        });
+        assert_eq!(tally.counts(), (10, 1));
+        let window = &runner.windows.get(&window_id).expect("open").window;
+        assert!(window.attachment::<Tally>(handle.id()).is_none());
+    }
+
+    #[tokio::test]
+    async fn an_attachment_action_run_by_name_reaches_the_focused_widgets_newest() {
+        let (mut runner, window_id) = attachment_runner(&[]);
+        let older = attach_tally(&mut runner, window_id, Lifetime::WhileInMode);
+        let newer = attach_tally(&mut runner, window_id, Lifetime::WhileInMode);
+
+        let count = ActionInvocation {
+            action: ActionId::new(Count::ID),
+            params: ParamsSource::Unit,
+            dispatch: Some(WidgetDispatch::Focused),
+        };
+        let bus = runner.bus();
+        runner.run_action_invocation(window_id, &count, &bus).expect("it runs");
+
+        assert_eq!((older.counts(), newer.counts()), ((0, 0), (1, 0)));
+    }
+
+    #[tokio::test]
+    async fn an_attachment_action_run_by_name_passes_over_a_quieted_one() {
+        let (mut runner, window_id) = attachment_runner(&[]);
+        let tally = attach_tally(&mut runner, window_id, Lifetime::WhileInMode);
+        let editor = runner.windows.get(&window_id).expect("open").window.focused_widget();
+        let push = WindowOp::PushMode { focus_id: editor.id, mode: ModeId::new(ELSEWHERE_MODE) };
+        apply_modes(&mut runner, window_id, vec![push]);
+
+        let count = ActionInvocation {
+            action: ActionId::new(Count::ID),
+            params: ParamsSource::Unit,
+            dispatch: Some(WidgetDispatch::Focused),
+        };
+        let bus = runner.bus();
+        let ran = runner.run_action_invocation(window_id, &count, &bus);
+
+        assert!(matches!(ran, Err(RunnerError::MissingAttachmentForAction { .. })), "{ran:?}");
+        assert_eq!(tally.counts(), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_key_bound_to_an_attachment_already_off_does_nothing() {
+        let (mut runner, window_id) = attachment_runner(&[]);
+        let tally = attach_tally(&mut runner, window_id, Lifetime::WhileInMode);
+        let handle = tally.handle;
+        between_keys(&mut runner, window_id, move |ctx| {
+            ctx.current_window().expect("a window").detach(handle);
+        });
+
+        let count = ActionInvocation {
+            action: ActionId::new(Count::ID),
+            params: ParamsSource::Unit,
+            dispatch: Some(WidgetDispatch::Attachment(handle.id())),
+        };
+        let bus = runner.bus();
+        runner.run_action_invocation(window_id, &count, &bus).expect("no error to show");
+
+        assert_eq!(tally.counts(), (0, 1));
+    }
+
+    /// Counts, as it settles, the tallies it sees on the editor beside it.
+    struct Watcher {
+        seen: Arc<AtomicUsize>,
+    }
+
+    impl Attachment for Watcher {
+        const TITLE: &'static str = "Watcher";
+        type Widget = Editor;
+
+        fn settle(&mut self, _: &mut Editor, ctx: &mut dyn ExecutionContext) -> AttachmentFlow {
+            let window = ctx.current_window().expect("a window");
+            let editor = window.focused_widget().typed::<Editor>().expect("an editor").handle;
+            self.seen.store(window.attached::<Tally>(editor).count(), Ordering::SeqCst);
+            AttachmentFlow::Keep
+        }
+    }
+
+    #[tokio::test]
+    async fn an_attachment_settling_sees_the_others_on_its_widget() {
+        let (mut runner, window_id) = attachment_runner(&[]);
+        let editor = runner.windows.get(&window_id).expect("open").window.focused_widget();
+        let editor = editor.typed::<Editor>().expect("an editor");
+        let seen = Arc::new(AtomicUsize::new(0));
+        {
+            let seen = Arc::clone(&seen);
+            between_keys(&mut runner, window_id, move |ctx| {
+                let watcher = Watcher { seen: Arc::clone(&seen) };
+                let lifetime = Lifetime::WhileInMode;
+                ctx.current_window().expect("a window").attach(editor, watcher, lifetime);
+            });
+        }
+
+        attach_tally(&mut runner, window_id, Lifetime::WhileInMode);
+
+        assert_eq!(seen.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn an_attachment_action_with_nothing_attached_fails() {
+        let (mut runner, window_id) = attachment_runner(&[]);
+
+        let count = ActionInvocation {
+            action: ActionId::new(Count::ID),
+            params: ParamsSource::Unit,
+            dispatch: Some(WidgetDispatch::Focused),
+        };
+        let bus = runner.bus();
+        let ran = runner.run_action_invocation(window_id, &count, &bus);
+
+        assert!(matches!(ran, Err(RunnerError::MissingAttachmentForAction { .. })), "{ran:?}");
+    }
+
+    #[tokio::test]
+    async fn closing_its_window_takes_an_attachment_off() {
+        let (mut runner, window_id) = attachment_runner(&[]);
+        let tally = attach_tally(&mut runner, window_id, Lifetime::UntilDetached);
+
+        runner.close_window(window_id);
+
+        assert_eq!(tally.counts(), (0, 1));
     }
 
     #[test]

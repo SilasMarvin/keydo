@@ -4,9 +4,9 @@
 //! servers need not narrow. Each answer replaces only its own server's offers in one list, which is
 //! narrowed and ranked here across servers, so rows can reorder as later answers land.
 //!
-//! The popup is an overlay on the editor: the movement scheme binds its keys in the list's own
-//! mode, where they lie over the editor's keys while it is up; every other key reaches the editor.
-//! Core removes it when the editor leaves the mode it was typing in, loses focus or is replaced.
+//! The popup is attached to the editor: the movement scheme binds its keys in the list's own mode,
+//! where they lie over the editor's keys while it is up; every other key reaches the editor. Core
+//! takes it down when the editor leaves the mode it was typing in, loses focus or is replaced.
 
 use std::cell::RefCell;
 use std::cmp::Reverse;
@@ -19,6 +19,7 @@ use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
+use keydo_core::attachment::Lifetime;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferEdit;
 use keydo_core::context::ExecutionContext;
@@ -706,7 +707,12 @@ impl LspPlugin {
             }
             // Core drops the mount if the editor has left the mode it was typing in.
             Landing::Mount(anchor, list) => {
-                window.add_floating_overlay::<CompletionList, _>(anchor, list, 246);
+                window.attach_floating::<CompletionList, _>(
+                    anchor,
+                    list,
+                    246,
+                    Lifetime::WhileFocusedInMode,
+                );
             }
         }
         Ok(())
@@ -1667,7 +1673,7 @@ pub mod panel {
         }
     }
 
-    /// An overlay: its keys arrive as actions bound in its mode, never as raw input.
+    /// Attached to the editor: its keys arrive as actions bound in its mode, never as raw input.
     impl Focusable for CompletionPanel {}
 
     impl Floatable for CompletionPanel {

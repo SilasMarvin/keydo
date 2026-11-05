@@ -543,7 +543,7 @@ mod test {
     }
 
     /// Every default binding parses (`KeySequence`'s `From<&str>` panics on
-    /// a malformed chord) and no two bindings in the same mode claim the
+    /// a malformed chord) and no two bindings in the same scope claim the
     /// same key sequence.
     #[test]
     fn default_keymap_installs_without_conflicts() {
@@ -557,10 +557,10 @@ mod test {
         let mut seen = std::collections::HashSet::new();
         for binding in &layer.bindings {
             assert!(
-                seen.insert((binding.mode, format!("{:?}", binding.sequence))),
-                "duplicate binding for {:?} in mode {:?}",
+                seen.insert((binding.scope, format!("{:?}", binding.sequence))),
+                "duplicate binding for {:?} in {:?}",
                 binding.sequence,
-                binding.mode,
+                binding.scope,
             );
         }
     }

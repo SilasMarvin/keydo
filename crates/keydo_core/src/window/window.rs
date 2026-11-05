@@ -24,6 +24,14 @@ use snafu::location;
 use super::pending_keys::KeyOutcome;
 use super::pending_keys::PendingKeys;
 use super::pending_keys::PendingKeysSnapshot;
+use crate::action::WidgetDispatch;
+use crate::attachment::AnyAttachment;
+use crate::attachment::Attached;
+use crate::attachment::Attachment;
+use crate::attachment::AttachmentFlow;
+use crate::attachment::AttachmentId;
+use crate::attachment::Body;
+use crate::attachment::Lifetime;
 use crate::buffer;
 use crate::buffer::BufferId;
 use crate::buffer::events::BufferEdit;
@@ -40,9 +48,11 @@ use crate::event::KeydoEvent;
 use crate::extensions::Extensible;
 use crate::extensions::Extensions;
 use crate::keymap::KeyChord;
+use crate::keymap::KeyScope;
 use crate::keymap::KeymapRegistry;
 use crate::keymap::KeymapTrie;
 use crate::mode::ModeId;
+use crate::mode::ModeStack;
 use crate::mode::mode_registry;
 use crate::server::ServerAction;
 use crate::term::TerminalEvent;
@@ -138,8 +148,8 @@ pub enum WindowError {
         actual_widget: TypeId,
     },
 
-    #[snafu(display("Widget {widget_id:?} is an overlay, and overlays never take focus"))]
-    OverlayFocus {
+    #[snafu(display("Widget {widget_id:?} is attached to another, and never takes focus"))]
+    AttachedFocus {
         #[snafu(implicit)]
         location: Location,
         widget_id: WidgetId,
@@ -253,22 +263,6 @@ impl<T: Focusable> Eq for ActiveHandle<T> {}
 /// drops every listener a widget registered for the event type.
 type EventListeners = AHashMap<TypeId, Vec<(WidgetId, TypeId, Box<dyn RunnableEventListener>)>>;
 
-/// A floating widget whose bindings lie over its anchor's keymap without taking focus.
-struct Overlay {
-    id: FocusId,
-    /// The overlay lives while this widget is focused in `anchor_mode`.
-    anchor: FocusId,
-    anchor_mode: ModeId,
-    /// False while a sequence typed before the overlay mounted is still pending.
-    joined: bool,
-}
-
-impl Overlay {
-    fn anchored_to(&self, focused: ActiveWidget) -> bool {
-        self.anchor == focused.id && self.anchor_mode == focused.mode
-    }
-}
-
 pub struct Window {
     pub id: WindowId,
     pub origin: OriginContext,
@@ -297,8 +291,10 @@ pub struct Window {
     extensions: Extensions,
     /// The keys typed here that have not resolved into a binding, or that fired the running one.
     pending_keys: PendingKeys,
-    /// Mounted overlays, oldest first.
-    overlays: Vec<Overlay>,
+    /// Attachments on this window's widgets, oldest first.
+    attachments: Vec<Attached>,
+    /// States taken off their widgets whose `detached` has yet to run.
+    detached_states: Vec<Box<dyn AnyAttachment>>,
 }
 
 impl Extensible for Window {
@@ -340,7 +336,8 @@ impl Window {
             dispatch_sink,
             extensions: Extensions::new(),
             pending_keys: PendingKeys::default(),
-            overlays: Vec::new(),
+            attachments: Vec::new(),
+            detached_states: Vec::new(),
         }
     }
 
@@ -382,7 +379,8 @@ impl Window {
             dispatch_sink,
             extensions: Extensions::new(),
             pending_keys: PendingKeys::default(),
-            overlays: Vec::new(),
+            attachments: Vec::new(),
+            detached_states: Vec::new(),
         }
     }
 
@@ -583,9 +581,19 @@ impl Window {
                 WindowOp::AddFloatingFocus { focus_id, widget, z_index } => {
                     self.add_floating_widget_with_id(focus_id.widget_id(), widget.into(), z_index);
                 }
-                WindowOp::AddFloatingOverlay { focus_id, anchor, anchor_mode, widget, z_index } => {
-                    self.add_overlay_with_id(focus_id, anchor, anchor_mode, widget, z_index);
+                WindowOp::Attach { attached } => {
+                    self.attach(attached);
                 }
+                WindowOp::AttachFloating { attached, widget, z_index } => {
+                    self.attach_floating(attached, widget, z_index);
+                }
+                WindowOp::Detach { id } => {
+                    self.detach(id);
+                }
+                WindowOp::WithAttachment { id, f } => match self.attached_state_mut(id) {
+                    Some(state) => f(state.as_any_mut()),
+                    None => tracing::debug!(?id, "reach: attachment not found"),
+                },
                 WindowOp::SetMain { focus_id, widget } => {
                     self.set_main_widget(focus_id, widget);
                 }
@@ -676,7 +684,7 @@ impl Window {
             }
         }
 
-        self.prune_overlays();
+        self.prune_attachments();
         if let Some(error) = error { Err(error) } else { Ok(()) }
     }
 
@@ -710,74 +718,262 @@ impl Window {
         widget_id
     }
 
-    /// Mounts `widget` as an overlay on `anchor`, unless `anchor` is no longer focused in
-    /// `anchor_mode`. Returns whether it mounted.
-    pub fn add_overlay_with_id(
-        &mut self,
-        focus_id: FocusId,
-        anchor: FocusId,
-        anchor_mode: ModeId,
-        widget: FloatingFocusEntry,
-        z_index: u8,
-    ) -> bool {
-        let joined = !self.pending_keys.is_mid_sequence();
-        let overlay = Overlay { id: focus_id, anchor, anchor_mode, joined };
-        if !overlay.anchored_to(self.focused_widget()) {
-            tracing::debug!("overlay {focus_id:?} dropped: {anchor:?} left {anchor_mode}");
+    /// Puts `attached` on its host, unless the host is gone, never takes focus, or has left the
+    /// mode a mode-bound attachment was made in. Returns whether it went on; a state that did not
+    /// waits for its `detached` as if it had come off.
+    fn attach(&mut self, mut attached: Attached) -> bool {
+        let host = attached.host;
+        let host_modes = self.host_modes(host).map(|modes| (modes.current(), modes.depth()));
+        let refusal = match host_modes {
+            _ if self.is_attached_widget(host) => Some("it is attached to another widget"),
+            None => Some("it is gone"),
+            Some((mode, _))
+                if mode != attached.mode && attached.lifetime != Lifetime::UntilDetached =>
+            {
+                Some("it left the mode")
+            }
+            Some(_)
+                if attached.lifetime == Lifetime::WhileFocusedInMode
+                    && self.focus_current() != host =>
+            {
+                Some("it lost focus")
+            }
+            Some(_) => None,
+        };
+        if let Some(refusal) = refusal {
+            tracing::debug!("attachment to {host:?} in {} dropped: {refusal}", attached.mode);
+            if let Body::State { state: Some(state), .. } = attached.body {
+                self.detached_states.push(state);
+            }
             return false;
         }
-        self.overlays.push(overlay);
-        self.add_floating_widget_with_id(focus_id.widget_id(), widget.into(), z_index);
+        attached.depth = host_modes.map_or(0, |(_, depth)| depth);
+        attached.joined = !self.pending_keys.is_mid_sequence();
+        self.attachments.push(attached);
         true
     }
 
-    /// Whether keys reach `focus_id` now: it is focused, or a live overlay.
+    /// Mounts `widget` as a floating attachment, unless its host refuses it. Returns whether it
+    /// mounted.
+    fn attach_floating(
+        &mut self,
+        attached: Attached,
+        widget: FloatingFocusEntry,
+        z_index: u8,
+    ) -> bool {
+        let Some(focus_id) = attached.floating_widget() else { return false };
+        let mounted = self.attach(attached);
+        if mounted {
+            self.add_floating_widget_with_id(focus_id.widget_id(), widget.into(), z_index);
+        }
+        mounted
+    }
+
+    /// Takes the attachment `id` names off its widget.
+    fn detach(&mut self, id: AttachmentId) {
+        if let Some(index) = self.attachments.iter().position(|attached| attached.id == id) {
+            self.retire(index);
+        }
+    }
+
+    /// Takes every attachment off, as the window closes.
+    pub fn detach_all(&mut self) {
+        while !self.attachments.is_empty() {
+            self.retire(self.attachments.len() - 1);
+        }
+    }
+
+    /// Removes the attachment at `index`, closing its floating widget or setting its state aside
+    /// for its `detached`.
+    fn retire(&mut self, index: usize) {
+        let attached = self.attachments.remove(index);
+        match attached.body {
+            Body::State { state: Some(state), .. } => self.detached_states.push(state),
+            Body::State { state: None, .. } => {
+                tracing::error!(id = ?attached.id, "attachment retired while its state was out");
+            }
+            Body::Floating(widget) => {
+                self.remove_widget(widget.widget_id());
+            }
+        }
+    }
+
+    /// Retires every attachment whose host is gone, has left its mode, or, for one that lives
+    /// only while its host is focused, has lost focus.
+    fn prune_attachments(&mut self) {
+        debug_assert!(self.detached.is_none(), "pruned with a widget in flight");
+        let focused = self.focus_current();
+        while let Some(index) = self.attachments.iter().position(|attached| {
+            attached.outlived_by(self.host_modes(attached.host))
+                || (attached.lifetime == Lifetime::WhileFocusedInMode && attached.host != focused)
+        }) {
+            self.retire(index);
+        }
+    }
+
+    fn host_modes(&self, host: FocusId) -> Option<&ModeStack> {
+        self.get_focus_entry(host).map(|entry| match entry {
+            FocusEntryRef::Standard(entry) => &entry.modes,
+            FocusEntryRef::Floating(entry) => &entry.modes,
+        })
+    }
+
+    /// Whether keys reach `focus_id` now: it is focused, or a live floating attachment.
     pub fn takes_keys(&self, focus_id: FocusId) -> bool {
         self.focus_current() == focus_id
-            || self.live_overlays().any(|overlay| overlay.id == focus_id)
+            || self.live_attachments().any(|attached| attached.floating_widget() == Some(focus_id))
     }
 
-    fn is_overlay(&self, focus_id: FocusId) -> bool {
-        self.overlays.iter().any(|overlay| overlay.id == focus_id)
+    fn is_attached_widget(&self, focus_id: FocusId) -> bool {
+        self.attachments.iter().any(|attached| attached.floating_widget() == Some(focus_id))
     }
 
-    /// Joined overlays whose anchor is focused in its mode, oldest first.
-    pub fn live_overlays(&self) -> impl Iterator<Item = ActiveWidget> + '_ {
-        let focused = self.focused_widget();
-        self.overlays
-            .iter()
-            .filter(move |overlay| overlay.joined && overlay.anchored_to(focused))
-            .filter_map(|overlay| self.active_widget_optional(overlay.id))
+    /// The attachments whose bindings lie over the focused widget's now, oldest first.
+    fn live_attachments(&self) -> impl Iterator<Item = &Attached> + '_ {
+        self.live_on(self.focus_current())
     }
 
-    /// The focused widget's keymap with each live overlay's pinned and laid over it.
+    /// The attachments whose bindings would lie over `host`'s were it focused, oldest first.
+    fn live_on(&self, host: FocusId) -> impl Iterator<Item = &Attached> + '_ {
+        let modes = self.host_modes(host);
+        self.attachments.iter().filter(move |attached| {
+            attached.host == host && modes.is_some_and(|modes| attached.live_in(modes))
+        })
+    }
+
+    /// The focused widget's keymap with each live attachment's pinned and laid over it, newest
+    /// on top.
     pub fn keymap(&self, keymaps: &KeymapRegistry) -> KeymapTrie {
         let focused = self.focused_widget();
-        let mut trie = keymaps.build_trie_for_mode(focused.widget_type, &focused.mode);
-        for overlay in self.live_overlays() {
-            let mut top = keymaps.build_trie_for_mode(overlay.widget_type, &overlay.mode);
-            top.pin_to(overlay.id);
+        let mut trie = keymaps
+            .build_trie(KeyScope::Mode { widget_type: focused.widget_type, mode: focused.mode });
+        for attached in self.live_attachments() {
+            let top = match &attached.body {
+                Body::State { scope, .. } => {
+                    let mut top = keymaps.build_trie(*scope);
+                    top.pin_to(WidgetDispatch::Attachment(attached.id));
+                    top
+                }
+                Body::Floating(widget) => {
+                    let Some(widget) = self.active_widget_optional(*widget) else { continue };
+                    let mut top = keymaps.build_trie(KeyScope::Mode {
+                        widget_type: widget.widget_type,
+                        mode: widget.mode,
+                    });
+                    top.pin_to(WidgetDispatch::Widget(widget.id));
+                    top
+                }
+            };
             trie.merge_over(top);
         }
         trie
     }
 
-    /// Removes every overlay whose anchor is no longer focused in the mode it was mounted in.
-    fn prune_overlays(&mut self) {
-        let focused = self.focused_widget();
-        let stale: Vec<WidgetId> = self
-            .overlays
+    /// Every attachment of type `A` on `host`, oldest first, leaving out one whose own action or
+    /// settle is running.
+    pub fn attached<A: Attachment>(&self, host: FocusId) -> impl Iterator<Item = &A> + '_ {
+        self.attachments
             .iter()
-            .filter(|overlay| !overlay.anchored_to(focused))
-            .map(|overlay| overlay.id.widget_id())
-            .collect();
-        for widget_id in stale {
-            self.remove_widget(widget_id);
+            .filter(move |attached| attached.host == host)
+            .filter_map(Attached::downcast_ref::<A>)
+    }
+
+    /// The attachment `id` names, unless it is gone or its own action or settle is running.
+    pub fn attachment<A: Attachment>(&self, id: AttachmentId) -> Option<&A> {
+        self.attachments.iter().find(|attached| attached.id == id)?.downcast_ref::<A>()
+    }
+
+    /// The type of each state whose bindings are live over `host` now, oldest first.
+    pub fn live_attachment_types(&self, host: FocusId) -> impl Iterator<Item = TypeId> + '_ {
+        self.live_on(host).filter_map(Attached::attachment_type)
+    }
+
+    fn attached_state_mut(&mut self, id: AttachmentId) -> Option<&mut Box<dyn AnyAttachment>> {
+        match &mut self.attachments.iter_mut().find(|attached| attached.id == id)?.body {
+            Body::State { state, .. } => state.as_mut(),
+            Body::Floating(_) => None,
         }
     }
 
+    /// `host`'s newest attachment of `attachment_type` whose bindings are live now.
+    pub fn newest_live_attachment(
+        &self,
+        host: FocusId,
+        attachment_type: TypeId,
+    ) -> Option<AttachmentId> {
+        self.live_on(host)
+            .filter(|attached| attached.attachment_type() == Some(attachment_type))
+            .last()
+            .map(|attached| attached.id)
+    }
+
+    /// The widget the attachment `id` names is on, if it is one of `attachment_type`.
+    pub(crate) fn attachment_host(
+        &self,
+        id: AttachmentId,
+        attachment_type: TypeId,
+    ) -> Option<FocusId> {
+        self.attachments
+            .iter()
+            .find(|attached| attached.id == id)
+            .filter(|attached| attached.attachment_type() == Some(attachment_type))
+            .map(|attached| attached.host)
+    }
+
+    /// Takes the state of the attachment `id` names out to run it.
+    pub(crate) fn take_attached_state(
+        &mut self,
+        id: AttachmentId,
+    ) -> Option<Box<dyn AnyAttachment>> {
+        match &mut self.attachments.iter_mut().find(|attached| attached.id == id)?.body {
+            Body::State { state, .. } => state.take(),
+            Body::Floating(_) => None,
+        }
+    }
+
+    /// Puts back a state taken out to run, or retires it if `flow` detaches it.
+    pub(crate) fn restore_attached_state(
+        &mut self,
+        id: AttachmentId,
+        restored: Box<dyn AnyAttachment>,
+        flow: AttachmentFlow,
+    ) {
+        let Some(index) = self.attachments.iter().position(|attached| attached.id == id) else {
+            self.detached_states.push(restored);
+            return;
+        };
+        if let Body::State { state, .. } = &mut self.attachments[index].body {
+            *state = Some(restored);
+        }
+        if flow == AttachmentFlow::Detach {
+            self.retire(index);
+        }
+    }
+
+    /// Runs `detached` on every state taken off its widget since this last ran, returning what
+    /// they queued.
+    pub fn run_detached(
+        &mut self,
+        factory: &ExecutionContextFactory<'_>,
+        workspace: &WorkspaceSnapshot<'_>,
+    ) -> Vec<(WindowId, WindowOp)> {
+        let mut all_ops = Vec::new();
+        while !self.detached_states.is_empty() {
+            let states = std::mem::take(&mut self.detached_states);
+            let ((), ops) = factory.with_window(self, workspace, |ctx| {
+                for state in states {
+                    state.detached(ctx);
+                }
+            });
+            all_ops.extend(ops);
+        }
+        all_ops
+    }
+
     pub(crate) fn remove_widget(&mut self, widget_id: WidgetId) -> bool {
-        self.overlays.retain(|overlay| overlay.id.widget_id() != widget_id);
+        self.attachments.retain(|attached| {
+            attached.floating_widget().is_none_or(|widget| widget.widget_id() != widget_id)
+        });
         let focused_id = self.focus_current();
         let was_focused = focused_id.widget_id() == widget_id;
         let focus_id =
@@ -923,7 +1119,30 @@ impl Window {
             if let Some(((), ops)) = settled {
                 all_ops.extend(ops);
             }
+            let host = FocusId::new(widget_id);
+            let states: SmallVec<[AttachmentId; 4]> = self
+                .attachments
+                .iter()
+                .filter(|attached| attached.host == host && attached.attachment_type().is_some())
+                .map(|attached| attached.id)
+                .collect();
+            for id in states {
+                let Some(mut state) = self.take_attached_state(id) else { continue };
+                let settled =
+                    factory.with_focus_widget(self, widget_id, workspace, |widget, ctx| {
+                        state.settle(widget, ctx)
+                    });
+                let flow = match settled {
+                    Some((flow, ops)) => {
+                        all_ops.extend(ops);
+                        flow
+                    }
+                    None => AttachmentFlow::Detach,
+                };
+                self.restore_attached_state(id, state, flow);
+            }
         }
+        all_ops.extend(self.run_detached(factory, workspace));
         all_ops
     }
 
@@ -984,8 +1203,8 @@ impl Window {
     ) -> Vec<KeyOutcome> {
         let outcomes = self.pending_keys.on_key(chord, event, trie, mode, counts);
         if !self.pending_keys.is_mid_sequence() {
-            for overlay in &mut self.overlays {
-                overlay.joined = true;
+            for attached in &mut self.attachments {
+                attached.joined = true;
             }
         }
         outcomes
@@ -1112,7 +1331,10 @@ impl Window {
         if self.focus_current() == focus_id {
             return Ok(());
         }
-        ensure!(!self.is_overlay(focus_id), OverlayFocusSnafu { widget_id: focus_id.widget_id() });
+        ensure!(
+            !self.is_attached_widget(focus_id),
+            AttachedFocusSnafu { widget_id: focus_id.widget_id() }
+        );
 
         let prev_id = self.focus_current();
         if let Some(mut prev_entry) = self.get_focus_entry_mut(prev_id) {
@@ -1141,6 +1363,7 @@ impl Window {
             return MissingFocusWidgetSnafu { widget_id: focus_id.widget_id() }.fail();
         };
         entry.modes_mut().push(mode);
+        self.prune_attachments();
         Ok(())
     }
 
@@ -1153,6 +1376,13 @@ impl Window {
             return MissingFocusWidgetSnafu { widget_id: focus_id.widget_id() }.fail();
         };
         entry.modes_mut().set(mode);
+        // A set leaves every mode the host was in, even one it sets again.
+        while let Some(index) = self.attachments.iter().position(|attached| {
+            attached.host == focus_id && attached.lifetime != Lifetime::UntilDetached
+        }) {
+            self.retire(index);
+        }
+        self.prune_attachments();
         Ok(())
     }
 
@@ -1160,7 +1390,9 @@ impl Window {
         let Some(mut entry) = self.get_focus_entry_mut(focus_id) else {
             return MissingFocusWidgetSnafu { widget_id: focus_id.widget_id() }.fail();
         };
-        Ok(entry.modes_mut().pop())
+        let popped = entry.modes_mut().pop();
+        self.prune_attachments();
+        Ok(popped)
     }
 
     fn validate_mode_for_widget(
@@ -1190,10 +1422,10 @@ impl Window {
             TerminalInput::Mouse(mouse) => {
                 let active = self.widget_at(mouse.column, mouse.row)?;
                 if matches!(mouse.kind, crossterm::event::MouseEventKind::Down(_))
-                    && !self.is_overlay(active.id)
+                    && !self.is_attached_widget(active.id)
                 {
                     let _ = self.set_focus_existing(active.id);
-                    self.prune_overlays();
+                    self.prune_attachments();
                 }
                 Some(active.id)
             }
@@ -1913,23 +2145,42 @@ mod tests {
         assert_eq!(window.focused_widget(), expected);
     }
 
-    /// Mounts a `Widget2` overlay over whatever `window` has focused.
-    fn mount_overlay(window: &mut Window) -> FocusId {
-        let overlay = FocusId::new(rand::random());
-        let anchor = window.focused_widget();
-        let mounted = window.add_overlay_with_id(
-            overlay,
-            anchor.id,
-            anchor.mode,
-            FloatingFocusEntry::new(Box::new(Widget2), WIDGET2_MODE.into()),
-            10,
-        );
-        assert!(mounted, "the anchor is focused in its mode");
-        overlay
+    /// Mounts a `Widget2` attached to whatever `window` has focused, while it stays focused.
+    fn mount_floating(window: &mut Window) -> FocusId {
+        let floating = FocusId::new(rand::random());
+        let host = window.focused_widget();
+        let attached =
+            Attached::floating(host.id, host.mode, Lifetime::WhileFocusedInMode, floating);
+        let entry = FloatingFocusEntry::new(Box::new(Widget2), WIDGET2_MODE.into());
+        assert!(window.attach_floating(attached, entry, 10), "the host is focused in its mode");
+        floating
     }
 
-    fn live_overlay_ids(window: &Window) -> Vec<FocusId> {
-        window.live_overlays().map(|overlay| overlay.id).collect()
+    /// A count attached to `window`'s main widget for `lifetime`.
+    struct Tally(u32);
+
+    impl Attachment for Tally {
+        const TITLE: &'static str = "Tally";
+        type Widget = OtherWidget;
+    }
+
+    fn attach_tally(window: &mut Window, lifetime: Lifetime) -> AttachmentId {
+        let host = window.main_widget_info();
+        let id = AttachmentId::next();
+        assert!(window.attach(Attached::state(id, host.id, host.mode, lifetime, Tally(0))));
+        id
+    }
+
+    fn live_floating_ids(window: &Window) -> Vec<FocusId> {
+        window.live_attachments().filter_map(Attached::floating_widget).collect()
+    }
+
+    fn live_ids(window: &Window) -> Vec<AttachmentId> {
+        window.live_attachments().map(|attached| attached.id).collect()
+    }
+
+    fn is_attached(window: &Window, id: AttachmentId) -> bool {
+        window.attachments.iter().any(|attached| attached.id == id)
     }
 
     fn apply(window: &mut Window, op: WindowOp) {
@@ -1946,152 +2197,306 @@ mod tests {
         })
     }
 
-    fn is_mounted(window: &Window, overlay: FocusId) -> bool {
-        window.floating_widgets.contains_key(&overlay.widget_id())
+    fn is_mounted(window: &Window, floating: FocusId) -> bool {
+        window.floating_widgets.contains_key(&floating.widget_id())
     }
 
     #[test]
-    fn an_overlay_leaves_focus_where_it_was_and_its_keys_are_live_over_it() {
+    fn a_floating_attachment_leaves_focus_where_it_was_and_its_keys_are_live_over_it() {
         let mut window = make_window();
         let main = window.focused_widget();
 
-        let overlay = mount_overlay(&mut window);
+        let floating = mount_floating(&mut window);
 
         assert_eq!(window.focused_widget(), main, "focus stays on the widget underneath");
-        let live: Vec<ActiveWidget> = window.live_overlays().collect();
-        assert_eq!(live.len(), 1);
-        assert_eq!(live[0].id, overlay);
-        assert_eq!(live[0].mode, ModeId::new(WIDGET2_MODE), "in the overlay's own mode");
+        assert_eq!(live_floating_ids(&window), vec![floating]);
+        let mode = window.active_widget(floating).mode;
+        assert_eq!(mode, ModeId::new(WIDGET2_MODE), "in the floating widget's own mode");
     }
 
     #[test]
-    fn an_overlay_closes_when_its_anchor_leaves_its_mode() {
+    fn a_mode_pushed_over_its_host_quiets_a_floating_attachment_until_popped() {
         let mut window = make_window();
-        let overlay = mount_overlay(&mut window);
+        let floating = mount_floating(&mut window);
+        let focus_id = window.main_focus_id();
+
+        apply(&mut window, WindowOp::PushMode { focus_id, mode: OTHER_WIDGET_ALT_MODE_ID.into() });
+        assert!(is_mounted(&window, floating));
+        assert!(live_floating_ids(&window).is_empty());
+
+        apply(&mut window, WindowOp::PopMode { focus_id });
+        assert_eq!(live_floating_ids(&window), vec![floating]);
+    }
+
+    #[test]
+    fn a_floating_attachment_closes_when_its_host_leaves_its_mode() {
+        let mut window = make_window();
+        let floating = mount_floating(&mut window);
 
         let focus_id = window.main_focus_id();
-        apply(&mut window, WindowOp::PushMode { focus_id, mode: OTHER_WIDGET_ALT_MODE_ID.into() });
+        apply(&mut window, WindowOp::SetMode { focus_id, mode: OTHER_WIDGET_ALT_MODE_ID.into() });
 
-        assert!(!is_mounted(&window, overlay));
-        assert!(!window.is_overlay(overlay));
+        assert!(!is_mounted(&window, floating));
+        assert!(!window.is_attached_widget(floating));
     }
 
     #[test]
-    fn an_overlay_is_quiet_the_moment_its_anchor_loses_focus() {
+    fn a_floating_attachment_is_quiet_the_moment_its_host_loses_focus() {
         let mut window = make_window();
         let docked: WidgetId = 4545;
         dock_other_widget(&mut window, docked);
-        mount_overlay(&mut window);
+        mount_floating(&mut window);
 
         // Straight to the focus stack, past the op path that prunes.
         window.set_focus_existing(FocusId::new(docked)).expect("docked widget is focusable");
 
-        assert!(live_overlay_ids(&window).is_empty());
+        assert!(live_floating_ids(&window).is_empty());
     }
 
     #[test]
-    fn an_overlay_closes_when_another_widget_takes_focus() {
+    fn a_floating_attachment_closes_when_another_widget_takes_focus() {
         let mut window = make_window();
         let docked: WidgetId = 4545;
         dock_other_widget(&mut window, docked);
-        let overlay = mount_overlay(&mut window);
+        let floating = mount_floating(&mut window);
 
         apply(&mut window, WindowOp::SetFocus { focus_id: FocusId::new(docked) });
 
-        assert!(!is_mounted(&window, overlay), "a picker over the editor closes its list");
+        assert!(!is_mounted(&window, floating), "a picker over the editor closes its list");
     }
 
     #[test]
-    fn an_overlay_for_an_anchor_that_has_moved_on_is_not_mounted() {
+    fn a_floating_attachment_for_a_host_that_has_moved_on_is_not_mounted() {
         let mut window = make_window();
-        let anchor = window.focused_widget();
-        let handle = FocusHandle::<OtherWidget>::new(anchor.id);
+        let host = window.focused_widget();
+        let handle = FocusHandle::<OtherWidget>::new(host.id);
         window.push_mode_for(handle.id(), ModeId::new(OTHER_WIDGET_ALT_MODE_ID)).unwrap();
 
-        let overlay = FocusId::new(rand::random());
-        let mounted = window.add_overlay_with_id(
-            overlay,
-            anchor.id,
-            anchor.mode,
-            FloatingFocusEntry::new(Box::new(Widget2), WIDGET2_MODE.into()),
-            10,
-        );
+        let floating = FocusId::new(rand::random());
+        let attached =
+            Attached::floating(host.id, host.mode, Lifetime::WhileFocusedInMode, floating);
+        let entry = FloatingFocusEntry::new(Box::new(Widget2), WIDGET2_MODE.into());
+        let mounted = window.attach_floating(attached, entry, 10);
 
         assert!(!mounted);
-        assert!(!is_mounted(&window, overlay));
-        assert!(!window.is_overlay(overlay));
+        assert!(!is_mounted(&window, floating));
+        assert!(!window.is_attached_widget(floating));
     }
 
     #[test]
-    fn an_overlay_cannot_take_focus() {
+    fn a_floating_attachment_cannot_take_focus() {
         let mut window = make_window();
         let main = window.focused_widget();
-        let overlay = mount_overlay(&mut window);
+        let floating = mount_floating(&mut window);
 
-        let focused = window.set_focus_existing(overlay);
+        let focused = window.set_focus_existing(floating);
 
-        assert!(matches!(focused, Err(WindowError::OverlayFocus { .. })), "got {focused:?}");
+        assert!(matches!(focused, Err(WindowError::AttachedFocus { .. })), "got {focused:?}");
         assert_eq!(window.focused_widget(), main);
     }
 
     #[test]
-    fn a_click_on_an_overlay_reaches_it_without_focusing_it() {
+    fn nothing_attaches_to_a_floating_attachment() {
+        let mut window = make_window();
+        let floating = mount_floating(&mut window);
+
+        let attached = Attached::state(
+            AttachmentId::next(),
+            floating,
+            WIDGET2_MODE.into(),
+            Lifetime::UntilDetached,
+            Tally(0),
+        );
+
+        assert!(!window.attach(attached), "it never takes focus, so its keys would never fire");
+        assert_eq!(window.detached_states.len(), 1, "a refused state still gets its `detached`");
+    }
+
+    #[test]
+    fn a_click_on_a_floating_attachment_reaches_it_without_focusing_it() {
         let mut window = make_window();
         let main = window.focused_widget();
-        let overlay = mount_overlay(&mut window);
-        window.widget_rects.insert(overlay.widget_id(), Rect::new(0, 0, 4, 1));
+        let floating = mount_floating(&mut window);
+        window.widget_rects.insert(floating.widget_id(), Rect::new(0, 0, 4, 1));
 
-        assert_eq!(window.input_target(&click_at(1, 0)), Some(overlay));
+        assert_eq!(window.input_target(&click_at(1, 0)), Some(floating));
         assert_eq!(window.focused_widget(), main);
     }
 
     #[test]
-    fn a_click_that_moves_focus_closes_the_overlay() {
+    fn a_click_that_moves_focus_closes_the_floating_attachment() {
         let mut window = make_window();
         let docked: WidgetId = 4545;
         dock_other_widget(&mut window, docked);
-        let overlay = mount_overlay(&mut window);
+        let floating = mount_floating(&mut window);
         window.widget_rects.insert(docked, Rect::new(0, 10, 10, 1));
 
         window.input_target(&click_at(1, 10));
 
-        assert!(!is_mounted(&window, overlay));
+        assert!(!is_mounted(&window, floating));
     }
 
     #[test]
-    fn a_removed_overlay_takes_its_keys_with_it() {
+    fn a_removed_floating_attachment_takes_its_keys_with_it() {
         let mut window = make_window();
-        let overlay = mount_overlay(&mut window);
+        let floating = mount_floating(&mut window);
 
-        assert!(window.remove_widget(overlay.widget_id()));
+        assert!(window.remove_widget(floating.widget_id()));
 
-        assert!(live_overlay_ids(&window).is_empty());
-        assert!(!window.is_overlay(overlay));
+        assert!(live_floating_ids(&window).is_empty());
+        assert!(!window.is_attached_widget(floating));
     }
 
     #[test]
-    fn an_overlay_closes_with_its_anchor() {
+    fn a_floating_attachment_closes_with_its_host() {
         let mut window = make_window();
         let docked: WidgetId = 4545;
         dock_other_widget(&mut window, docked);
         window.set_focus_existing(FocusId::new(docked)).expect("docked widget is focusable");
-        let overlay = mount_overlay(&mut window);
+        let floating = mount_floating(&mut window);
 
         apply(&mut window, WindowOp::RemoveWidget { widget_id: docked });
 
-        assert!(!is_mounted(&window, overlay));
+        assert!(!is_mounted(&window, floating));
     }
 
     #[test]
-    fn an_overlay_closes_when_its_anchor_is_replaced() {
+    fn a_floating_attachment_closes_when_its_host_is_replaced() {
         let mut window = make_window();
-        let overlay = mount_overlay(&mut window);
+        let floating = mount_floating(&mut window);
 
         let focus_id = FocusId::new(rand::random());
         let widget = FocusEntry::new(Box::new(OtherWidget), OTHER_WIDGET_MODE_ID.into());
         apply(&mut window, WindowOp::SetMain { focus_id, widget });
 
-        assert!(!is_mounted(&window, overlay), "a new buffer does not inherit the old one's list");
+        assert!(!is_mounted(&window, floating), "a new buffer does not inherit the old one's list");
+    }
+
+    #[test]
+    fn a_state_attached_in_a_mode_survives_a_push_and_comes_off_when_its_mode_is_popped() {
+        let mut window = make_window();
+        let focus_id = window.main_focus_id();
+        apply(&mut window, WindowOp::PushMode { focus_id, mode: OTHER_WIDGET_ALT_MODE_ID.into() });
+        let id = attach_tally(&mut window, Lifetime::WhileInMode);
+
+        apply(&mut window, WindowOp::PushMode { focus_id, mode: OTHER_WIDGET_MODE_ID.into() });
+        assert!(is_attached(&window, id), "a pushed mode quiets it");
+        assert!(live_ids(&window).is_empty());
+
+        apply(&mut window, WindowOp::PopMode { focus_id });
+        assert_eq!(live_ids(&window), vec![id]);
+
+        apply(&mut window, WindowOp::PopMode { focus_id });
+        assert!(!is_attached(&window, id));
+        assert_eq!(window.detached_states.len(), 1, "its state waits for `detached`");
+    }
+
+    #[test]
+    fn setting_a_mode_ends_an_attachment_made_in_it_even_when_it_is_the_same_mode() {
+        let mut window = make_window();
+        let focus_id = window.main_focus_id();
+        let paused = attach_tally(&mut window, Lifetime::WhileInMode);
+        apply(&mut window, WindowOp::PushMode { focus_id, mode: OTHER_WIDGET_ALT_MODE_ID.into() });
+
+        apply(&mut window, WindowOp::SetMode { focus_id, mode: OTHER_WIDGET_MODE_ID.into() });
+        assert!(!is_attached(&window, paused), "a set back to its mode does not revive it");
+
+        let live = attach_tally(&mut window, Lifetime::WhileInMode);
+        apply(&mut window, WindowOp::SetMode { focus_id, mode: OTHER_WIDGET_MODE_ID.into() });
+        assert!(!is_attached(&window, live));
+        assert_eq!(window.detached_states.len(), 2);
+    }
+
+    #[test]
+    fn a_state_attached_in_a_mode_outlives_focus_and_one_attached_while_focused_does_not() {
+        let mut window = make_window();
+        let docked: WidgetId = 4545;
+        dock_other_widget(&mut window, docked);
+        let in_mode = attach_tally(&mut window, Lifetime::WhileInMode);
+        let focused = attach_tally(&mut window, Lifetime::WhileFocusedInMode);
+
+        apply(&mut window, WindowOp::SetFocus { focus_id: FocusId::new(docked) });
+
+        assert!(is_attached(&window, in_mode));
+        assert!(!is_attached(&window, focused));
+        let focus_id = window.main_focus_id();
+        apply(&mut window, WindowOp::SetFocus { focus_id });
+        assert_eq!(live_ids(&window), vec![in_mode], "live again once its host has focus back");
+    }
+
+    #[test]
+    fn a_state_attached_until_detached_is_live_in_every_mode_until_its_host_goes() {
+        let mut window = make_window();
+        let docked: WidgetId = 4545;
+        dock_other_widget(&mut window, docked);
+        window.set_focus_existing(FocusId::new(docked)).expect("docked widget is focusable");
+        let host = window.focused_widget();
+        let id = AttachmentId::next();
+        let attached = Attached::state(id, host.id, host.mode, Lifetime::UntilDetached, Tally(0));
+        assert!(window.attach(attached));
+
+        let focus_id = host.id;
+        apply(&mut window, WindowOp::SetMode { focus_id, mode: OTHER_WIDGET_ALT_MODE_ID.into() });
+        assert_eq!(live_ids(&window), vec![id]);
+
+        apply(&mut window, WindowOp::RemoveWidget { widget_id: docked });
+        assert!(!is_attached(&window, id));
+        assert_eq!(window.detached_states.len(), 1);
+    }
+
+    #[test]
+    fn only_a_mode_bound_attachment_is_dropped_for_a_host_that_has_changed_mode() {
+        let mut window = make_window();
+        let host = window.main_widget_info();
+        window.set_mode_for(host.id, OTHER_WIDGET_ALT_MODE_ID.into()).unwrap();
+
+        let attach = |lifetime| {
+            Attached::state(AttachmentId::next(), host.id, host.mode, lifetime, Tally(0))
+        };
+
+        assert!(!window.attach(attach(Lifetime::WhileInMode)));
+        assert!(window.attach(attach(Lifetime::UntilDetached)));
+    }
+
+    #[test]
+    fn the_newest_attachment_lies_on_top() {
+        let mut window = make_window();
+        let older = attach_tally(&mut window, Lifetime::WhileInMode);
+        let floating = mount_floating(&mut window);
+        let newer = attach_tally(&mut window, Lifetime::WhileInMode);
+
+        let order: Vec<AttachmentId> = window.live_attachments().map(|it| it.id).collect();
+
+        assert_eq!(order.len(), 3);
+        assert_eq!((order[0], order[2]), (older, newer));
+        assert_eq!(window.attachments[1].floating_widget(), Some(floating));
+    }
+
+    #[test]
+    fn a_handle_reaches_and_detaches_its_attachment() {
+        let mut window = make_window();
+        let id = attach_tally(&mut window, Lifetime::UntilDetached);
+
+        let f: crate::window::commands::ReachFn = Box::new(|any| {
+            any.downcast_mut::<Tally>().expect("a tally").0 += 1;
+        });
+        apply(&mut window, WindowOp::WithAttachment { id, f });
+        assert_eq!(window.attachment::<Tally>(id).map(|tally| tally.0), Some(1));
+
+        apply(&mut window, WindowOp::Detach { id });
+        assert!(window.attachment::<Tally>(id).is_none());
+        assert_eq!(window.detached_states.len(), 1);
+    }
+
+    #[test]
+    fn an_attachment_is_readable_while_its_widget_is_in_flight() {
+        let mut window = make_window();
+        let id = attach_tally(&mut window, Lifetime::WhileInMode);
+        let main = window.main_widget_id();
+
+        let seen = window.with_detached(main, |_, window| window.attachment::<Tally>(id).is_some());
+
+        assert_eq!(seen, Some(true));
     }
 
     #[test]

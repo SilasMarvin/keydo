@@ -1,8 +1,13 @@
+use std::any::Any;
+use std::any::TypeId;
 use std::sync::Arc;
 
 use url::Url;
 
 use crate::action::ActionRegistry;
+use crate::attachment::AttachmentActionResult;
+use crate::attachment::AttachmentFlow;
+use crate::attachment::AttachmentId;
 use crate::buffer::core::Buffer;
 use crate::buffer::core::BufferBuilderError;
 use crate::buffer::events::OpenedBuffer;
@@ -189,6 +194,34 @@ impl<'a> ExecutionContextFactory<'a> {
         })?;
         // `ops` is empty on the render-only path: `run` never ran.
         Some((result?, ops))
+    }
+
+    /// Runs `run` on the attachment `id` names and on its widget, taking it off when `run`
+    /// detaches it. `None` when there is no such attachment of `attachment_type`.
+    pub fn with_attachment(
+        &self,
+        window: &mut Window,
+        id: AttachmentId,
+        attachment_type: TypeId,
+        workspace: &WorkspaceSnapshot<'_>,
+        run: impl FnOnce(
+            &mut dyn Any,
+            &mut dyn Focusable,
+            &mut ExecutionContextInner<'_>,
+        ) -> AttachmentActionResult,
+    ) -> Option<(AttachmentActionResult, Vec<(WindowId, WindowOp)>)> {
+        let host = window.attachment_host(id, attachment_type)?;
+        let mut state = window.take_attached_state(id)?;
+        let dispatched =
+            self.with_focus_widget(window, host.widget_id(), workspace, |widget, ctx| {
+                run(state.as_any_mut(), widget, ctx)
+            });
+        let flow = match &dispatched {
+            Some((Ok(flow), _)) => *flow,
+            Some((Err(_), _)) | None => AttachmentFlow::Keep,
+        };
+        window.restore_attached_state(id, state, flow);
+        dispatched
     }
 }
 

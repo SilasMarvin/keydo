@@ -16,11 +16,12 @@ use crate::action::ActionInvocation;
 use crate::action::PluginTarget;
 use crate::action::WidgetActionIn;
 use crate::action::WidgetDispatch;
+use crate::attachment::Attachment;
+use crate::attachment::AttachmentTarget;
 use crate::context::ExecutionContextInner;
 use crate::mode::Mode;
 use crate::mode::ModeId;
 use crate::tui::widget::Renderable;
-use crate::window::FocusId;
 
 type DynamicActionHandler = Arc<
     dyn for<'a> Fn(&mut ExecutionContextInner<'a>) -> Arc<dyn std::any::Any + Send + Sync>
@@ -404,10 +405,36 @@ fn format_key_code(code: &KeyCode) -> String {
         other => format!("{other:?}"),
     }
 }
+/// Which bindings are live together: a widget type's in one of its modes, or an attachment type's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyScope {
+    Mode { widget_type: TypeId, mode: ModeId },
+    Attachment { attachment_type: TypeId, title: &'static str },
+}
+
+impl KeyScope {
+    pub fn title(&self) -> &'static str {
+        match self {
+            Self::Mode { mode, .. } => mode.title(),
+            Self::Attachment { title, .. } => title,
+        }
+    }
+}
+
+/// What `bind::<Self>()` binds in: a mode, through `register_mode!`, or an [`Attachment`].
+pub trait BindingScope: 'static {
+    fn key_scope() -> KeyScope;
+}
+
+impl<A: Attachment> BindingScope for A {
+    fn key_scope() -> KeyScope {
+        KeyScope::Attachment { attachment_type: TypeId::of::<A>(), title: A::TITLE }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Binding {
-    pub mode: ModeId,
-    pub widget_type: std::any::TypeId,
+    pub scope: KeyScope,
     pub sequence: KeySequence,
     pub invocation: BindingInvocation,
 }
@@ -519,23 +546,21 @@ impl KeymapRegistry {
     }
 
     pub fn build_trie_for_widget_and_mode<T: Renderable>(&self, mode: &ModeId) -> KeymapTrie {
-        self.build_trie_for_mode(TypeId::of::<T>(), mode)
+        self.build_trie(KeyScope::Mode { widget_type: TypeId::of::<T>(), mode: *mode })
     }
 
-    pub fn build_trie_for_mode(&self, widget_type: std::any::TypeId, mode: &ModeId) -> KeymapTrie {
+    pub fn build_trie(&self, scope: KeyScope) -> KeymapTrie {
         let mut layers: Vec<&KeymapLayer> = self
             .layers
             .iter()
-            .filter(|layer| {
-                layer.bindings.iter().any(|b| &b.mode == mode && b.widget_type == widget_type)
-            })
+            .filter(|layer| layer.bindings.iter().any(|b| b.scope == scope))
             .collect();
         layers.sort_by(|a, b| binding_precedence_cmp(a, b));
 
         let mut trie = KeymapTrie::default();
         for layer in layers {
             for binding in &layer.bindings {
-                if &binding.mode != mode || binding.widget_type != widget_type {
+                if binding.scope != scope {
                     continue;
                 }
                 let sequence = binding.sequence.expand_with_leader(&self.leader);
@@ -556,12 +581,12 @@ impl Default for KeymapRegistry {
     }
 }
 
-pub struct KeyBindingBuilder<'a, M: Mode> {
+pub struct KeyBindingBuilder<'a, M: BindingScope> {
     layer: &'a mut KeymapLayer,
     _marker: std::marker::PhantomData<M>,
 }
 
-impl<'a, M: Mode> KeyBindingBuilder<'a, M> {
+impl<'a, M: BindingScope> KeyBindingBuilder<'a, M> {
     pub fn action<A>(self) -> KeyBindingActionBuilder<'a, M, A>
     where
         A::Target: PushBinding<M, A>,
@@ -575,7 +600,6 @@ impl<'a, M: Mode> KeyBindingBuilder<'a, M> {
         payload: P,
     ) -> KeyBindingActionBuilderWithPayload<'a, M, A>
     where
-        M: Mode,
         A: crate::action::KeydoAction,
         A::Params: Send + Sync + 'static,
         A::Target: PushBindingWithPayload<M, A>,
@@ -593,7 +617,6 @@ impl<'a, M: Mode> KeyBindingBuilder<'a, M> {
         f: F,
     ) -> KeyBindingActionBuilderWithPayload<'a, M, A>
     where
-        M: Mode,
         A: crate::action::KeydoAction,
         A::Params: Send + Sync + 'static,
         A::Target: PushBindingWithPayload<M, A>,
@@ -626,14 +649,15 @@ impl<'a, M: Mode> KeyBindingBuilder<'a, M> {
     }
 }
 
-pub struct KeyBindingActionBuilder<'a, M: Mode, A: crate::action::KeydoAction<Params = ()>> {
+pub struct KeyBindingActionBuilder<'a, M: BindingScope, A: crate::action::KeydoAction<Params = ()>>
+{
     layer: &'a mut KeymapLayer,
     _marker: std::marker::PhantomData<(M, A)>,
 }
 
 impl<'a, M, A> KeyBindingActionBuilder<'a, M, A>
 where
-    M: Mode,
+    M: BindingScope,
     A::Target: PushBinding<M, A>,
     A: crate::action::KeydoAction<Params = ()>,
 {
@@ -643,23 +667,22 @@ where
     }
 }
 
-pub struct KeyBindingActionBuilderWithPayload<'a, M: Mode, A: crate::action::KeydoAction> {
+pub struct KeyBindingActionBuilderWithPayload<'a, M: BindingScope, A: crate::action::KeydoAction> {
     layer: &'a mut KeymapLayer,
     payload: ParamsSource,
     _marker: std::marker::PhantomData<(M, A)>,
 }
 
-pub struct KeyBindingFnBuilder<'a, M: Mode> {
+pub struct KeyBindingFnBuilder<'a, M: BindingScope> {
     layer: &'a mut KeymapLayer,
     handler: InlineActionHandler,
     _marker: std::marker::PhantomData<M>,
 }
 
-impl<'a, M: Mode> KeyBindingFnBuilder<'a, M> {
+impl<'a, M: BindingScope> KeyBindingFnBuilder<'a, M> {
     pub fn keys(self, sequence: impl Into<KeySequence>) -> &'a mut KeymapLayer {
         self.layer.bindings.push(Binding {
-            mode: ModeId::new(M::ID),
-            widget_type: std::any::TypeId::of::<M::Widget>(),
+            scope: M::key_scope(),
             sequence: sequence.into(),
             invocation: BindingInvocation::Inline(self.handler),
         });
@@ -669,7 +692,7 @@ impl<'a, M: Mode> KeyBindingFnBuilder<'a, M> {
 
 impl<'a, M, A> KeyBindingActionBuilderWithPayload<'a, M, A>
 where
-    M: Mode,
+    M: BindingScope,
     A: crate::action::KeydoAction,
     A::Params: Send + Sync + 'static,
     A::Target: PushBindingWithPayload<M, A>,
@@ -684,17 +707,17 @@ where
     }
 }
 
-pub trait PushBinding<M: Mode, A: crate::action::KeydoAction<Params = ()>> {
+pub trait PushBinding<M: BindingScope, A: crate::action::KeydoAction<Params = ()>> {
     fn push(layer: &mut KeymapLayer, sequence: KeySequence);
 }
 
-pub trait PushBindingWithPayload<M: Mode, A: crate::action::KeydoAction> {
+pub trait PushBindingWithPayload<M: BindingScope, A: crate::action::KeydoAction> {
     fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource);
 }
 
 impl<M, A, P> PushBinding<M, A> for PluginTarget<P>
 where
-    M: Mode,
+    M: BindingScope,
     P: crate::plugin::Plugin,
     A: crate::action::KeydoAction<Params = (), Target = PluginTarget<P>>,
 {
@@ -705,14 +728,13 @@ where
 
 impl<M, A, P> PushBindingWithPayload<M, A> for PluginTarget<P>
 where
-    M: Mode,
+    M: BindingScope,
     P: crate::plugin::Plugin,
     A: crate::action::KeydoAction<Target = PluginTarget<P>>,
 {
     fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource) {
         layer.bindings.push(Binding {
-            mode: ModeId::new(M::ID),
-            widget_type: std::any::TypeId::of::<M::Widget>(),
+            scope: M::key_scope(),
             sequence,
             invocation: BindingInvocation::Action(ActionInvocation {
                 action: ActionId::new(A::ID),
@@ -726,7 +748,7 @@ where
 
 impl<M, A> PushBinding<M, A> for crate::action::WidgetTarget<M::Widget>
 where
-    M: Mode,
+    M: Mode + BindingScope,
     A: crate::action::KeydoAction<Params = (), Target = crate::action::WidgetTarget<M::Widget>>
         + WidgetActionIn<M>,
 {
@@ -737,14 +759,13 @@ where
 
 impl<M, A> PushBindingWithPayload<M, A> for crate::action::WidgetTarget<M::Widget>
 where
-    M: Mode,
+    M: Mode + BindingScope,
     A: crate::action::KeydoAction<Target = crate::action::WidgetTarget<M::Widget>>
         + WidgetActionIn<M>,
 {
     fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource) {
         layer.bindings.push(Binding {
-            mode: ModeId::new(M::ID),
-            widget_type: std::any::TypeId::of::<M::Widget>(),
+            scope: M::key_scope(),
             sequence,
             invocation: BindingInvocation::Action(ActionInvocation {
                 action: ActionId::new(A::ID),
@@ -756,8 +777,36 @@ where
     }
 }
 
+impl<T, A> PushBinding<T, A> for AttachmentTarget<T>
+where
+    T: Attachment,
+    A: crate::action::KeydoAction<Params = (), Target = AttachmentTarget<T>>,
+{
+    fn push(layer: &mut KeymapLayer, sequence: KeySequence) {
+        <Self as PushBindingWithPayload<T, A>>::push(layer, sequence, ParamsSource::Unit);
+    }
+}
+
+impl<T, A> PushBindingWithPayload<T, A> for AttachmentTarget<T>
+where
+    T: Attachment,
+    A: crate::action::KeydoAction<Target = AttachmentTarget<T>>,
+{
+    fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource) {
+        layer.bindings.push(Binding {
+            scope: T::key_scope(),
+            sequence,
+            invocation: BindingInvocation::Action(ActionInvocation {
+                action: ActionId::new(A::ID),
+                params,
+                dispatch: Some(WidgetDispatch::Focused),
+            }),
+        });
+    }
+}
+
 impl KeymapLayer {
-    pub fn bind<M: Mode>(&mut self) -> KeyBindingBuilder<'_, M> {
+    pub fn bind<M: BindingScope>(&mut self) -> KeyBindingBuilder<'_, M> {
         KeyBindingBuilder { layer: self, _marker: std::marker::PhantomData }
     }
 }
@@ -805,15 +854,15 @@ impl KeymapTrie {
         merge(&mut self.root, top.root);
     }
 
-    /// Retargets every focused-widget action bound here at `widget`. Inline bindings are
+    /// Retargets every focused-widget action bound here at `target`. Inline bindings are
     /// left alone.
-    pub fn pin_to(&mut self, widget: FocusId) {
+    pub fn pin_to(&mut self, target: WidgetDispatch) {
         let mut stack = vec![&mut self.root];
         while let Some(node) = stack.pop() {
             if let Some(BindingInvocation::Action(invocation)) = &mut node.invocation
                 && matches!(invocation.dispatch, Some(WidgetDispatch::Focused))
             {
-                invocation.dispatch = Some(WidgetDispatch::Widget(widget));
+                invocation.dispatch = Some(target);
             }
             stack.extend(node.children.values_mut());
         }
@@ -857,6 +906,7 @@ impl KeymapTrie {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::window::FocusId;
 
     fn chords(keys: &str) -> Vec<KeyChord> {
         keys.chars()
@@ -921,7 +971,7 @@ mod tests {
     #[test]
     fn pinning_aims_every_widget_action_at_one_widget() {
         let mut trie = trie_of(&[("j", "a"), ("gg", "b")]);
-        trie.pin_to(FocusId::new(42));
+        trie.pin_to(WidgetDispatch::Widget(FocusId::new(42)));
 
         for (_, invocation) in trie.flatten() {
             let BindingInvocation::Action(invocation) = invocation else { panic!("an action") };
