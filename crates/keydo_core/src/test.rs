@@ -524,6 +524,31 @@ pub mod runtime {
             result
         }
 
+        /// Runs `handler` on the focused widget as a widget action runs, then applies, settles and
+        /// flushes as the runner does.
+        pub fn act<W: Focusable, R>(
+            &mut self,
+            handler: impl FnOnce(&mut W, WidgetId, &mut dyn ExecutionContext) -> R,
+        ) -> R {
+            let widget_id = self.window.focused_widget().id.widget_id();
+            let (result, ops) = {
+                let factory =
+                    ExecutionContextFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
+                let workspace =
+                    self.workspace.snapshot(self.window.active_buffer_id, &self.env.buffers);
+                factory
+                    .with_focus_widget(&mut self.window, widget_id, &workspace, |widget, ctx| {
+                        let widget = widget.as_any_mut().downcast_mut::<W>().expect("a focused W");
+                        handler(widget, widget_id, ctx)
+                    })
+                    .expect("a focusable widget in focus")
+            };
+            self.apply(ops);
+            self.settle();
+            self.flush();
+            result
+        }
+
         /// Hands `payload` to `plugged`'s handlers for `E`, as [`Self::deliver_event`] does.
         pub fn deliver<E: KeydoEvent, P: Plugin>(
             &mut self,

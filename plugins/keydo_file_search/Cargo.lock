@@ -1215,6 +1215,7 @@ version = "0.0.1"
 dependencies = [
  "clap",
  "keydo_core",
+ "keydo_jump_list",
  "serde",
  "url",
 ]
@@ -1235,6 +1236,18 @@ dependencies = [
  "shlex",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "keydo_jump_list"
+version = "0.0.1"
+dependencies = [
+ "clap",
+ "keydo_core",
+ "keydo_picker",
+ "keydo_stdx",
+ "serde",
+ "smallvec",
 ]
 
 [[package]]

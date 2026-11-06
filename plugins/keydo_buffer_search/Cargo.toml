@@ -8,10 +8,12 @@ license = "MPL-2.0"
 keydo_core = { path = "../../crates/keydo_core" }
 keydo_stdx = { path = "../../crates/keydo_stdx" }
 keydo_helix_movement = { path = "../keydo_helix_movement" }
+keydo_jump_list = { path = "../keydo_jump_list" }
 
 ropey = { version = "1.6.1", default-features = false, features = ["simd", "cr_lines"] }
 regex = "1.12.2"
 
 [dev-dependencies]
+keydo_core = { path = "../../crates/keydo_core", features = ["test-support"] }
 keydo = { path = "../../crates/keydo" }
 keydo_lsp = { path = "../keydo_lsp" }

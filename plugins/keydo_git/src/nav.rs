@@ -67,7 +67,7 @@ fn next_hunk(
     editor: &mut Editor,
     _widget_id: WidgetId,
     _payload: &(),
-    _ctx: &mut dyn ExecutionContext,
+    ctx: &mut dyn ExecutionContext,
 ) -> WidgetActionResult<Editor> {
     let (hunks, cursor) = hunks_and_cursor(editor);
     // First hunk below the cursor, wrapping to the first hunk overall.
@@ -78,7 +78,7 @@ fn next_hunk(
         .min()
         .or_else(|| hunks.iter().map(hunk_line).min());
     if let Some(line) = target {
-        jump_to(editor, line);
+        keydo_jump_list::jump(ctx, editor, |editor| jump_to(editor, line));
     }
     Ok(WidgetActionOutcome::Done)
 }
@@ -100,7 +100,7 @@ fn prev_hunk(
     editor: &mut Editor,
     _widget_id: WidgetId,
     _payload: &(),
-    _ctx: &mut dyn ExecutionContext,
+    ctx: &mut dyn ExecutionContext,
 ) -> WidgetActionResult<Editor> {
     let (hunks, cursor) = hunks_and_cursor(editor);
     // Last hunk above the cursor, wrapping to the last hunk overall.
@@ -111,7 +111,7 @@ fn prev_hunk(
         .max()
         .or_else(|| hunks.iter().map(hunk_line).max());
     if let Some(line) = target {
-        jump_to(editor, line);
+        keydo_jump_list::jump(ctx, editor, |editor| jump_to(editor, line));
     }
     Ok(WidgetActionOutcome::Done)
 }
