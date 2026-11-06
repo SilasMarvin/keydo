@@ -32,8 +32,6 @@ use crate::servers::status::State;
 use crate::servers::status::server_states;
 
 const WIDTH: u16 = 38;
-/// The bottom row is the statusline.
-const BOTTOM_MARGIN: u16 = 1;
 const TICK: Duration = Duration::from_millis(110);
 const FILLED: char = '█';
 const TRACK: char = '░';
@@ -269,16 +267,13 @@ impl Renderable for LoadingWidget {
 }
 
 /// Bottom right, sized to however many servers are loading. Zero when none is.
-fn area_for(rows: usize, full: Rect) -> Rect {
+fn area_for(rows: usize, main: Rect) -> Rect {
     if rows == 0 {
-        return Rect { x: full.x, y: full.y, width: 0, height: 0 };
+        return Rect { x: main.x, y: main.y, width: 0, height: 0 };
     }
-    let width = full.width.min(WIDTH);
-    let wanted = (rows as u16).saturating_mul(BLOCK_HEIGHT);
-    let height = wanted.min(full.height.saturating_sub(BOTTOM_MARGIN));
-    let x = full.x + full.width.saturating_sub(width);
-    let y = full.y + full.height.saturating_sub(height + BOTTOM_MARGIN);
-    Rect { x, y, width, height }
+    let width = main.width.min(WIDTH);
+    let height = (rows as u16).saturating_mul(BLOCK_HEIGHT).min(main.height);
+    Rect { x: main.right() - width, y: main.bottom() - height, width, height }
 }
 
 impl Floatable for LoadingWidget {
@@ -287,7 +282,7 @@ impl Floatable for LoadingWidget {
         if !shows(ctx.window().main_ref::<Editor>().is_some(), rows.len()) {
             return FloatPlacement::hidden();
         }
-        let area = area_for(rows.len(), space.full);
+        let area = area_for(rows.len(), space.main);
         self.shown = rows;
         FloatPlacement::whole(area)
     }
@@ -322,7 +317,7 @@ mod tests {
         let area = area_for(1, full());
 
         assert_eq!(area.height, BLOCK_HEIGHT, "one bordered block");
-        assert_eq!(area.y + area.height, full().height - BOTTOM_MARGIN, "clear of the status line");
+        assert_eq!(area.y + area.height, full().height, "at the bottom of the main area");
         assert_eq!(area.x + area.width, full().width, "flush right");
     }
 
@@ -342,7 +337,7 @@ mod tests {
 
         let area = area_for(8, cramped);
 
-        assert!(area.y + area.height <= cramped.height - BOTTOM_MARGIN);
+        assert!(area.y + area.height <= cramped.height);
     }
 
     #[test]

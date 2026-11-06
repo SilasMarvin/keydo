@@ -1,10 +1,7 @@
-//! Server prose, written in markdown, as the lines a panel draws.
+//! Markdown laid out as styled, wrapped lines for a terminal: headings, emphasis, inline code,
+//! links as their text, lists and quotes with hanging indents, rules, tables, and code blocks
+//! highlighted by their fence's language.
 
-use keydo_core::plugin::deps::ratatui::style::Modifier;
-use keydo_core::plugin::deps::ratatui::style::Style;
-use keydo_core::plugin::deps::ratatui::text::Line;
-use keydo_core::plugin::deps::ratatui::text::Span;
-use keydo_core::theme::Theme;
 use pulldown_cmark::CodeBlockKind;
 use pulldown_cmark::CowStr;
 use pulldown_cmark::Event;
@@ -12,23 +9,40 @@ use pulldown_cmark::Options;
 use pulldown_cmark::Parser;
 use pulldown_cmark::Tag;
 use pulldown_cmark::TagEnd;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::Modifier;
+use ratatui::style::Style;
+use ratatui::text::Line;
+use ratatui::text::Span;
+use ratatui::widgets::Widget;
+use ropey::Rope;
+use ropey::RopeSlice;
+
+use crate::syntax::Loader;
+use crate::syntax::Syntax;
+use crate::theme::Theme;
+use crate::tui::widget::document::highlight::highlight_lines;
 
 /// How far a code block sits in from the prose around it.
 const CODE_INDENT: &str = "  ";
+/// How many columns a tab takes, having no width of its own in a terminal cell.
+const TAB: &str = "    ";
 /// How far the header's wrapped lines sit in under its first.
-const HEADER_HANG: usize = 4;
+const HEADER_HANG: u16 = 4;
 
-/// How each part of the prose is drawn, over the panel's own style.
+/// How each part of the prose is drawn, over the style it is drawn on; the default leaves it all
+/// unstyled, as measuring wants.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Styles {
+pub struct MarkdownStyles {
     pub heading: Style,
     pub code: Style,
     pub quote: Style,
     pub rule: Style,
 }
 
-impl Styles {
-    pub fn of(theme: &Theme) -> Self {
+impl MarkdownStyles {
+    pub fn from_theme(theme: &Theme) -> Self {
         let bold = Style::new().add_modifier(Modifier::BOLD);
         Self {
             heading: theme.try_get_exact("ui.popup.heading").unwrap_or(bold),
@@ -41,100 +55,183 @@ impl Styles {
     }
 }
 
-/// Code that opens prose, as the signature over an item's documentation does.
-#[derive(Debug, Clone, Copy)]
-pub struct Header<'a> {
-    pub code: &'a str,
-    /// The language it is written in, as a fence names one.
-    pub language: Option<&'a str>,
+/// The code prose opens with, drawn flush and ruled off from the markdown under it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Header<'a> {
+    /// None: the markdown is all there is.
+    Absent,
+    /// This code, such as a signature, written in `language` as a fence names one.
+    Code { code: &'a str, language: Option<&'a str> },
+    /// The fenced code blocks the markdown itself opens with.
+    OpeningFences,
 }
 
-/// Highlights `code` written in `language` a line per line, or `None` to draw it plain.
-pub type Highlight<'a> = dyn Fn(Option<&str>, &str) -> Option<Vec<Line<'static>>> + 'a;
-
-/// Draws nothing highlighted, for measuring.
-pub fn plain(_: Option<&str>, _: &str) -> Option<Vec<Line<'static>>> {
-    None
+/// Highlights code for drawing.
+///
+/// `code` has no `\r`, and what it returns must be one line per line of `code`, split at `\n`,
+/// each as wide as that line: prose is measured without highlighting and drawn with it, and the two
+/// must agree.
+pub trait CodeHighlighter {
+    /// `code` written in `language`, as a fence names one, or `None` to draw it plain.
+    fn highlight(&self, language: Option<&str>, code: &str) -> Option<Vec<Line<'static>>>;
 }
 
-/// Prose laid out in lines.
+impl<F: Fn(Option<&str>, &str) -> Option<Vec<Line<'static>>>> CodeHighlighter for F {
+    fn highlight(&self, language: Option<&str>, code: &str) -> Option<Vec<Line<'static>>> {
+        self(language, code)
+    }
+}
+
+/// Highlights code in a language named as a fence names one, by its name or by what its
+/// injections match, with the editor's grammars and theme.
+pub struct FenceHighlighter<'a> {
+    loader: &'a Loader,
+    theme: &'a Theme,
+}
+
+impl<'a> FenceHighlighter<'a> {
+    pub fn new(loader: &'a Loader, theme: &'a Theme) -> Self {
+        Self { loader, theme }
+    }
+}
+
+impl CodeHighlighter for FenceHighlighter<'_> {
+    fn highlight(&self, language: Option<&str>, code: &str) -> Option<Vec<Line<'static>>> {
+        let name = language?;
+        let language = self
+            .loader
+            .language_for_name(name)
+            .or_else(|| self.loader.language_for_match(RopeSlice::from(name)))?;
+        let rope = Rope::from_str(code);
+        let syntax = Syntax::new(rope.slice(..), language, self.loader).ok()?;
+        let lines = 0..rope.len_lines();
+        Some(highlight_lines(
+            rope.slice(..),
+            Some(&syntax),
+            self.loader,
+            self.theme,
+            lines,
+            Style::new(),
+        ))
+    }
+}
+
+/// Highlights nothing, as measuring wants.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoHighlight;
+
+impl CodeHighlighter for NoHighlight {
+    fn highlight(&self, _: Option<&str>, _: &str) -> Option<Vec<Line<'static>>> {
+        None
+    }
+}
+
+/// Markdown laid out in lines.
 #[derive(Debug, Default)]
 pub struct Prose {
-    pub lines: Vec<Line<'static>>,
+    lines: Vec<Line<'static>>,
     /// Which lines belong with the line after them, as a heading does with what it heads.
-    pub leads: Vec<bool>,
-    /// How many lines the header and the rule under it take, `0` with no header.
-    pub header: usize,
+    keeps_with_next: Vec<bool>,
+    /// How many lines the header and the rule under it take.
+    header_rows: usize,
 }
 
 impl Prose {
-    pub fn push(&mut self, line: Line<'static>, leads: bool) {
-        self.lines.push(line);
-        self.leads.push(leads);
+    /// `header` over `markdown`, wrapped to `width`, or left whole when it is `None`, with blocks
+    /// a blank line apart; left whole, a rule is empty, having no width to span.
+    pub fn from_markdown(
+        header: Header<'_>,
+        markdown: &str,
+        width: Option<u16>,
+        styles: &MarkdownStyles,
+        highlight: &dyn CodeHighlighter,
+    ) -> Self {
+        let options =
+            Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
+        // A reference link whose target is never defined, such as `[`Vec`]`, is drawn as its text.
+        let unresolved = |_| Some((CowStr::Borrowed(""), CowStr::Borrowed("")));
+        let parser = Parser::new_with_broken_link_callback(markdown, options, Some(unresolved));
+        let mut writer = Writer {
+            width,
+            styles,
+            highlight,
+            prose: Prose::default(),
+            spans: Vec::new(),
+            inline: Vec::new(),
+            lists: Vec::new(),
+            marker: None,
+            quotes: 0,
+            code: None,
+            heading: false,
+            table: None,
+            opening: header == Header::OpeningFences,
+            ruled: 0,
+        };
+        if let Header::Code { code, language } = header
+            && !code.trim().is_empty()
+        {
+            writer.code_block(language, code, true);
+            if !markdown.trim().is_empty() {
+                writer.rule();
+                writer.prose.header_rows = writer.prose.lines.len();
+            }
+        }
+        for event in parser {
+            writer.event(event);
+        }
+        writer.finish()
     }
 
-    /// How many of the first `rows` lines to show so the last shown neither is blank nor leads
-    /// into one left out.
-    pub fn fitting(&self, rows: usize) -> usize {
-        if rows >= self.lines.len() {
+    pub fn lines(&self) -> &[Line<'static>] {
+        &self.lines
+    }
+
+    pub fn into_lines(self) -> Vec<Line<'static>> {
+        self.lines
+    }
+
+    /// How many lines the header and the rule under it take, `0` with no header.
+    pub fn header_rows(&self) -> usize {
+        self.header_rows
+    }
+
+    /// How many of the first `max` lines to show so the last shown neither is blank nor belongs
+    /// with one left out.
+    pub fn rows_to_show(&self, max: usize) -> usize {
+        if max >= self.lines.len() {
             return self.lines.len();
         }
         let ends_well = |shown: usize| {
             let last = shown - 1;
-            self.lines[last].width() > 0 && !self.leads[last]
+            self.lines[last].width() > 0 && !self.keeps_with_next[last]
         };
-        (1..=rows).rev().find(|&shown| ends_well(shown)).unwrap_or(rows)
+        (1..=max).rev().find(|&shown| ends_well(shown)).unwrap_or(max)
+    }
+
+    /// Its lines from line `top`, as many as fit in `area`.
+    pub fn render_from(&self, top: u16, area: Rect, buf: &mut Buffer) {
+        let shown = self.lines.iter().skip(usize::from(top)).take(usize::from(area.height));
+        for (row, line) in (area.y..).zip(shown) {
+            line.render(Rect { y: row, height: 1, ..area }, buf);
+        }
+    }
+
+    fn push(&mut self, line: Line<'static>, keeps_with_next: bool) {
+        self.lines.push(line);
+        self.keeps_with_next.push(keeps_with_next);
     }
 }
 
-/// `header` over `markdown`, as lines wrapped to `width`, or left whole when it is `None`, with
-/// blocks a blank line apart.
-///
-/// The header is drawn flush and ruled off from what follows, a rule of the server's own there
-/// taking its place. With none given, the fenced code blocks opening the markdown are its header,
-/// as servers write a signature there.
-pub fn lines(
-    header: Option<Header>,
-    markdown: &str,
-    width: Option<u16>,
-    styles: &Styles,
-    highlight: &Highlight,
-) -> Prose {
-    let options =
-        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
-    // A reference link whose target is never defined, such as `[`Vec`]`, is drawn as its text.
-    let unresolved = |_| Some((CowStr::Borrowed(""), CowStr::Borrowed("")));
-    let parser = Parser::new_with_broken_link_callback(markdown, options, Some(unresolved));
-    let mut writer = Writer {
-        width,
-        styles,
-        highlight,
-        prose: Prose::default(),
-        spans: Vec::new(),
-        inline: Vec::new(),
-        lists: Vec::new(),
-        marker: None,
-        quotes: 0,
-        code: None,
-        heading: false,
-        opening: header.is_none(),
-        ruled: 0,
-    };
-    if let Some(header) = header {
-        writer.code_block(header.language, header.code, true);
-        if !markdown.trim().is_empty() && !writer.prose.lines.is_empty() {
-            writer.rule();
-            writer.prose.header = writer.prose.lines.len();
-        }
+/// Its lines from the top of the area, as many as fit.
+impl Widget for &Prose {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        self.render_from(0, area, buf);
     }
-    for event in parser {
-        writer.event(event);
-    }
-    writer.finish()
 }
 
 /// `line` broken at spaces to fit `width`, each line after the first behind `hang` columns.
-pub fn wrap(line: Line<'static>, width: Option<u16>, hang: usize) -> Vec<Line<'static>> {
+pub fn wrap(line: Line<'static>, width: Option<u16>, hang: u16) -> Vec<Line<'static>> {
+    let hang = usize::from(hang);
     let Some(width) = width.map(usize::from).filter(|&width| width > hang) else {
         return vec![line];
     };
@@ -206,8 +303,8 @@ fn words(line: &Line<'static>) -> Vec<(String, Style)> {
 
 struct Writer<'a> {
     width: Option<u16>,
-    styles: &'a Styles,
-    highlight: &'a Highlight<'a>,
+    styles: &'a MarkdownStyles,
+    highlight: &'a dyn CodeHighlighter,
     prose: Prose,
     spans: Vec<Span<'static>>,
     /// The style of each open inline element, innermost last.
@@ -222,6 +319,8 @@ struct Writer<'a> {
     code: Option<(Option<String>, String, bool)>,
     /// A heading is being written.
     heading: bool,
+    /// The open table's rows, each a list of cells.
+    table: Option<Vec<Vec<Vec<Span<'static>>>>>,
     /// Nothing but fenced code blocks has been written yet.
     opening: bool,
     /// How many lines there were once the last rule was drawn.
@@ -235,7 +334,7 @@ impl Writer<'_> {
             Event::End(tag) => self.end(tag),
             Event::Text(text) => match &mut self.code {
                 Some((_, code, _)) => code.push_str(&text),
-                None => self.push(text.into_string(), Style::new()),
+                None => self.push(text.replace('\t', TAB), Style::new()),
             },
             Event::Code(code) => self.push(code.into_string(), self.styles.code),
             Event::SoftBreak => self.push(" ".to_string(), Style::new()),
@@ -308,6 +407,10 @@ impl Writer<'_> {
                 self.code = Some((language, String::new(), self.opening));
             }
             Tag::List(first) => {
+                // An item holding only a list keeps its own marker, on a line of its own.
+                if self.marker.is_some() {
+                    self.push(String::new(), Style::new());
+                }
                 self.flush();
                 if self.lists.is_empty() {
                     self.gap();
@@ -336,9 +439,13 @@ impl Writer<'_> {
             }
             // Nothing in a panel is followed, so a link is its text.
             Tag::Link { .. } | Tag::Image { .. } => self.inline.push(Style::new()),
-            Tag::TableCell => {
-                if !self.spans.is_empty() {
-                    self.push("  ".to_string(), Style::new());
+            Tag::Table(_) => {
+                self.gap();
+                self.table = Some(Vec::new());
+            }
+            Tag::TableHead | Tag::TableRow => {
+                if let Some(rows) = &mut self.table {
+                    rows.push(Vec::new());
                 }
             }
             Tag::HtmlBlock
@@ -346,9 +453,7 @@ impl Writer<'_> {
             | Tag::DefinitionList
             | Tag::DefinitionListTitle
             | Tag::DefinitionListDefinition
-            | Tag::Table(_)
-            | Tag::TableHead
-            | Tag::TableRow
+            | Tag::TableCell
             | Tag::Superscript
             | Tag::Subscript
             | Tag::MetadataBlock(_) => {}
@@ -357,7 +462,18 @@ impl Writer<'_> {
 
     fn end(&mut self, tag: TagEnd) {
         match tag {
-            TagEnd::Paragraph | TagEnd::Item | TagEnd::TableHead | TagEnd::TableRow => self.flush(),
+            TagEnd::Paragraph => self.flush(),
+            TagEnd::Item => {
+                self.flush();
+                self.marker = None;
+            }
+            TagEnd::TableCell => {
+                let cell = std::mem::take(&mut self.spans);
+                if let Some(row) = self.table.as_mut().and_then(|rows| rows.last_mut()) {
+                    row.push(cell);
+                }
+            }
+            TagEnd::Table => self.table_rows(),
             TagEnd::Heading(_) => {
                 self.flush();
                 self.heading = false;
@@ -374,6 +490,7 @@ impl Writer<'_> {
             }
             TagEnd::List(_) => {
                 self.flush();
+                self.marker = None;
                 self.lists.pop();
             }
             TagEnd::Emphasis
@@ -387,17 +504,50 @@ impl Writer<'_> {
         }
     }
 
+    /// The table's rows, each cell padded to its column's widest.
+    fn table_rows(&mut self) {
+        let rows = self.table.take().unwrap_or_default();
+        let mut widths: Vec<usize> = Vec::new();
+        for row in &rows {
+            for (column, cell) in row.iter().enumerate() {
+                let width = cell.iter().map(Span::width).sum();
+                match widths.get_mut(column) {
+                    Some(widest) => *widest = (*widest).max(width),
+                    None => widths.push(width),
+                }
+            }
+        }
+        for row in rows {
+            for (column, mut cell) in row.into_iter().enumerate() {
+                if column > 0 {
+                    self.spans.push(Span::raw("  "));
+                }
+                let width: usize = cell.iter().map(Span::width).sum();
+                self.spans.append(&mut cell);
+                self.spans.push(Span::raw(" ".repeat(widths[column] - width)));
+            }
+            self.flush();
+        }
+    }
+
     fn code_block(&mut self, language: Option<&str>, code: &str, header: bool) {
-        let code = code.trim_end_matches(['\n', '\r']);
+        // Lines end in `\n` alone, as the highlighter is promised, and tabs take their columns.
+        let code = code.replace("\r\n", "\n").replace('\r', "\n").replace('\t', TAB);
+        let code = code.trim_end_matches('\n');
         if code.is_empty() {
             return;
         }
-        // Split as the highlighter splits, so measuring and drawing agree on the lines.
-        let lines = (self.highlight)(language, code).unwrap_or_else(|| {
-            code.split('\n')
-                .map(|line| Line::styled(line.trim_end_matches('\r').to_string(), self.styles.code))
-                .collect()
+        let lines = self.highlight.highlight(language, code).unwrap_or_else(|| {
+            code.split('\n').map(|line| Line::styled(line.to_string(), self.styles.code)).collect()
         });
+        debug_assert!(
+            lines.len() == code.split('\n').count()
+                && lines
+                    .iter()
+                    .zip(code.split('\n'))
+                    .all(|(drawn, written)| { drawn.width() == Line::raw(written).width() }),
+            "a highlighter returns each line of the code, as wide as it is written"
+        );
         for line in lines {
             if header {
                 for wrapped in wrap(line, self.width, HEADER_HANG) {
@@ -414,7 +564,7 @@ impl Writer<'_> {
     fn rule(&mut self) {
         while self.prose.lines.last().is_some_and(|line| line.width() == 0) {
             self.prose.lines.pop();
-            self.prose.leads.pop();
+            self.prose.keeps_with_next.pop();
         }
         let rule = "─".repeat(usize::from(self.width.unwrap_or(0)));
         self.prose.push(Line::styled(rule, self.styles.rule), false);
@@ -427,7 +577,7 @@ impl Writer<'_> {
             return false;
         }
         self.rule();
-        self.prose.header = self.prose.lines.len();
+        self.prose.header_rows = self.prose.lines.len();
         true
     }
 
@@ -446,9 +596,12 @@ impl Writer<'_> {
         let mut line = vec![bars.clone()];
         let indent = self.lists.last().map_or(0, |&(_, hang)| hang);
         line.push(Span::raw(self.marker.take().unwrap_or_else(|| " ".repeat(indent))));
-        let hang = line.iter().map(Span::width).sum();
+        let hang: usize = line.iter().map(Span::width).sum();
         line.append(&mut self.spans);
-        for (at, mut wrapped) in wrap(Line::from(line), self.width, hang).into_iter().enumerate() {
+        let hang_columns = u16::try_from(hang).unwrap_or(u16::MAX);
+        for (at, mut wrapped) in
+            wrap(Line::from(line), self.width, hang_columns).into_iter().enumerate()
+        {
             // A wrapped line hangs under the text, behind the quote's bars.
             if at > 0 && self.quotes > 0 {
                 wrapped.spans[0] = Span::raw(" ".repeat(hang - bars.width()));
@@ -464,7 +617,8 @@ impl Writer<'_> {
         self.flush();
         let after_text = self.prose.lines.last().is_some_and(|line| line.width() > 0);
         let after_rule = self.ruled == self.prose.lines.len();
-        if after_text && !after_rule && !self.prose.leads.last().copied().unwrap_or(false) {
+        let keeps_with_next = self.prose.keeps_with_next.last().copied().unwrap_or(false);
+        if after_text && !after_rule && !keeps_with_next {
             self.prose.push(Line::default(), false);
         }
     }
@@ -473,7 +627,7 @@ impl Writer<'_> {
         self.flush();
         while self.prose.lines.last().is_some_and(|line| line.width() == 0) {
             self.prose.lines.pop();
-            self.prose.leads.pop();
+            self.prose.keeps_with_next.pop();
         }
         self.prose
     }
@@ -484,11 +638,17 @@ mod tests {
     use super::*;
 
     fn text_at(markdown: &str, width: Option<u16>) -> Vec<String> {
-        lines(None, markdown, width, &Styles::default(), &plain)
-            .lines
-            .iter()
-            .map(|line| line.spans.iter().map(|span| span.content.as_ref()).collect())
-            .collect()
+        Prose::from_markdown(
+            Header::OpeningFences,
+            markdown,
+            width,
+            &MarkdownStyles::default(),
+            &NoHighlight,
+        )
+        .lines
+        .iter()
+        .map(|line| line.spans.iter().map(|span| span.content.as_ref()).collect())
+        .collect()
     }
 
     fn text(markdown: &str) -> Vec<String> {
@@ -542,6 +702,29 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_takes_its_columns_in_code_and_text() {
+        assert_eq!(text("```\nstruct T {\n\tA int\n}\n```"), ["struct T {", "    A int", "}"]);
+        assert_eq!(text("a\tb"), ["a    b"]);
+    }
+
+    #[test]
+    fn an_empty_last_item_leaves_its_bullet_behind() {
+        assert_eq!(text("- a\n-\n\ntext after"), ["• a", "", "text after"]);
+    }
+
+    #[test]
+    fn an_item_holding_only_a_list_keeps_its_bullet() {
+        assert_eq!(text("- - a\n- b"), ["• ", "  • a", "• b"]);
+    }
+
+    #[test]
+    fn table_columns_line_up() {
+        let table = "| name | type |\n| --- | --- |\n| x | i32 |";
+
+        assert_eq!(text(table), ["name  type", "x     i32 "]);
+    }
+
+    #[test]
     fn a_word_wider_than_the_line_is_broken() {
         assert_eq!(text_at("abcdefgh", Some(5)), ["abcde", "fgh"]);
     }
@@ -582,15 +765,30 @@ mod tests {
             text_at(markdown, Some(40)),
             ["def cwd() -> Path", &"─".repeat(40), "Returns the directory."]
         );
-        assert_eq!(lines(None, markdown, Some(40), &Styles::default(), &plain).header, 2);
+        assert_eq!(
+            Prose::from_markdown(
+                Header::OpeningFences,
+                markdown,
+                Some(40),
+                &MarkdownStyles::default(),
+                &NoHighlight
+            )
+            .header_rows,
+            2
+        );
     }
 
     #[test]
     fn a_given_header_is_ruled_off_and_code_opening_the_markdown_stays_an_example() {
-        let header = Header { code: "fn a()", language: None };
+        let header = Header::Code { code: "fn a()", language: None };
 
-        let prose =
-            lines(Some(header), "```\nexample();\n```", Some(20), &Styles::default(), &plain);
+        let prose = Prose::from_markdown(
+            header,
+            "```\nexample();\n```",
+            Some(20),
+            &MarkdownStyles::default(),
+            &NoHighlight,
+        );
 
         let text: Vec<String> = prose
             .lines
@@ -598,14 +796,49 @@ mod tests {
             .map(|line| line.spans.iter().map(|span| span.content.as_ref()).collect())
             .collect();
         assert_eq!(text, ["fn a()", &"─".repeat(20), "  example();"]);
-        assert_eq!(prose.header, 2);
+        assert_eq!(prose.header_rows, 2);
     }
 
     #[test]
     fn a_given_header_alone_draws_no_rule() {
-        let header = Header { code: "fn a()", language: None };
+        let header = Header::Code { code: "fn a()", language: None };
 
-        assert_eq!(lines(Some(header), "", None, &Styles::default(), &plain).lines.len(), 1);
+        assert_eq!(
+            Prose::from_markdown(header, "", None, &MarkdownStyles::default(), &NoHighlight)
+                .lines
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn opening_code_is_body_unless_asked_to_be_the_header() {
+        let markdown = "```\nexample();\n```\nText.";
+
+        let prose = Prose::from_markdown(
+            Header::Absent,
+            markdown,
+            Some(20),
+            &MarkdownStyles::default(),
+            &NoHighlight,
+        );
+
+        assert_eq!(prose.header_rows(), 0);
+        assert!(
+            prose.lines()[0].spans.iter().any(|span| span.content == "  "),
+            "indented as an example"
+        );
+    }
+
+    #[test]
+    fn a_blank_header_draws_nothing() {
+        let header = Header::Code { code: "  ", language: None };
+
+        let prose =
+            Prose::from_markdown(header, "Text.", None, &MarkdownStyles::default(), &NoHighlight);
+
+        assert_eq!(prose.lines().len(), 1);
+        assert_eq!(prose.header_rows(), 0);
     }
 
     #[test]
@@ -631,16 +864,28 @@ mod tests {
             None
         };
 
-        lines(None, "```rust,ignore\nlet a = 1;\n```", None, &Styles::default(), &highlight);
+        Prose::from_markdown(
+            Header::OpeningFences,
+            "```rust,ignore\nlet a = 1;\n```",
+            None,
+            &MarkdownStyles::default(),
+            &highlight,
+        );
 
         assert_eq!(seen.into_inner(), Some((Some("rust".into()), "let a = 1;".into())));
     }
 
     #[test]
     fn a_cut_short_view_ends_before_a_heading_and_the_blank_above_it() {
-        let prose = lines(None, "One.\n\n# Examples\n\nTwo.", Some(40), &Styles::default(), &plain);
+        let prose = Prose::from_markdown(
+            Header::OpeningFences,
+            "One.\n\n# Examples\n\nTwo.",
+            Some(40),
+            &MarkdownStyles::default(),
+            &NoHighlight,
+        );
 
-        assert_eq!(prose.fitting(3), 1, "One. / blank / Examples");
-        assert_eq!(prose.fitting(10), 4, "all of it");
+        assert_eq!(prose.rows_to_show(3), 1, "One. / blank / Examples");
+        assert_eq!(prose.rows_to_show(10), 4, "all of it");
     }
 }

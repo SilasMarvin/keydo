@@ -251,7 +251,8 @@ impl Focusable for Placed {}
 
 impl Floatable for Placed {
     fn place(&mut self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
-        *self.told.lock() = Some((space.cursor, space.beneath.to_vec()));
+        let cursor = space.cursor.map(|cursor| (cursor.x, cursor.y));
+        *self.told.lock() = Some((cursor, space.beneath.to_vec()));
         match &self.parts {
             Some(parts) => FloatPlacement::of_parts(parts.clone()),
             None => FloatPlacement::whole(self.rect),
@@ -290,7 +291,7 @@ impl Renderable for Marker {
 
 impl Floatable for Marker {
     fn place(&mut self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
-        self.mark = space.cursor.map(|(x, _)| (x + 2, 0));
+        self.mark = space.cursor.map(|cursor| (cursor.x + 2, 0));
         FloatPlacement::whole(Rect::new(0, 0, space.full.width, 1))
     }
 }

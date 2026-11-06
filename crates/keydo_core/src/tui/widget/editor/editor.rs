@@ -78,6 +78,12 @@ struct CoalesceState {
 }
 
 impl Editor {
+    /// The name of the language its buffer is written in, as languages are configured.
+    pub fn language_name(&self) -> Option<String> {
+        let buffer = self.document.buffer.read();
+        buffer.language.as_ref().map(|language| language.config.name.clone())
+    }
+
     pub(crate) fn new(
         buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
         movement: Box<dyn EditorMovement>,

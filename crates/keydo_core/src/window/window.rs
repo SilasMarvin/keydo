@@ -1523,7 +1523,7 @@ impl Window {
         let focus_floats = self.floating_widgets.contains_key(&self.focus_current().widget_id());
         let drawn_cursor =
             (!focus_floats).then(|| self.compute_cursor(&ViewContext::new(env, &*self))).flatten();
-        let cursor = drawn_cursor.as_ref().map(|cursor| cursor.primary.position);
+        let cursor = drawn_cursor.as_ref().map(|cursor| Position::from(cursor.primary.position));
         let mut placed: Vec<Rect> = Vec::new();
         let mut floating_ids: Vec<(WidgetId, u8)> = self
             .floating_widgets
@@ -1539,7 +1539,8 @@ impl Window {
                 let ctx = ViewContext::new(env, window);
                 let host =
                     host.and_then(|host| window.get_focus_entry(host)).map(|host| host.widget());
-                let space = FloatSpace { full: area, cursor, beneath: &placed, host };
+                let space =
+                    FloatSpace { full: area, main: remaining_area, cursor, beneath: &placed, host };
                 let placement = taken.as_floating_mut()?.place(space, &ctx);
                 if !placement.is_hidden() {
                     for part in placement.parts() {

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use cursor::Cursor;
 use ratatui::buffer::Buffer;
+use ratatui::layout::Position;
 use ratatui::layout::Rect;
 
 use crate::action::ActionRegistry;
@@ -192,12 +193,21 @@ impl DockedWidget {
 pub struct FloatSpace<'a> {
     /// The whole window.
     pub full: Rect,
+    /// Where the main widget is drawn, clear of the docked widgets.
+    pub main: Rect,
     /// The cursor drawn beneath the floating widgets, when one is.
-    pub cursor: Option<(u16, u16)>,
+    pub cursor: Option<Position>,
     /// Where the floating widgets drawn before this one drew, lowest first.
     pub beneath: &'a [Rect],
     /// The widget this one is attached to, when it is.
     pub host: Option<&'a dyn Focusable>,
+}
+
+impl FloatSpace<'_> {
+    /// `full` with nothing docked, no cursor, nothing beneath and no host.
+    pub fn bare(full: Rect) -> FloatSpace<'static> {
+        FloatSpace { full, main: full, cursor: None, beneath: &[], host: None }
+    }
 }
 
 /// Where a floating widget goes this frame: the area it renders into and the parts it draws in.
@@ -208,7 +218,7 @@ pub struct FloatPlacement {
 }
 
 impl FloatPlacement {
-    /// All of `area`.
+    /// All of `area`; hidden when it is empty.
     pub fn whole(area: Rect) -> Self {
         Self::of_parts([area])
     }

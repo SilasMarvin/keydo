@@ -44,7 +44,12 @@ fn plain_as_markdown(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let mut markdown = String::with_capacity(text.len() * 2);
     for (at, line) in lines.iter().enumerate() {
-        let indent = line.len() - line.trim_start().len();
+        if line.trim().is_empty() {
+            markdown.push('\n');
+            continue;
+        }
+        let lead = &line[..line.len() - line.trim_start().len()];
+        let indent: usize = lead.chars().map(|ch| if ch == '\t' { 4 } else { 1 }).sum();
         // A no-break space, so the indent is drawn rather than read as a code block.
         markdown.extend(std::iter::repeat_n('\u{a0}', indent));
         for ch in line.trim_start().chars() {
@@ -54,7 +59,7 @@ fn plain_as_markdown(text: &str) -> String {
             markdown.push(ch);
         }
         let next_is_text = lines.get(at + 1).is_some_and(|next| !next.trim().is_empty());
-        if !line.trim().is_empty() && next_is_text {
+        if next_is_text {
             markdown.push('\\');
         }
         markdown.push('\n');
@@ -76,23 +81,46 @@ fn marked_text(marked: &MarkedString) -> Cow<'_, str> {
     match marked {
         MarkedString::String(text) => Cow::Borrowed(text),
         MarkedString::MarkedStringWithLanguage(code) => {
-            Cow::Owned(format!("```{}\n{}\n```", code.language, code.value))
+            // Longer than any run of backticks in the code, so the code cannot close it.
+            let longest = code.value.split(|ch| ch != '`').map(str::len).max().unwrap_or(0);
+            let fence = "`".repeat(longest.max(2) + 1);
+            Cow::Owned(format!("{fence}{}\n{}\n{fence}", code.language, code.value))
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use keydo_core::tui::markdown::Header;
+    use keydo_core::tui::markdown::MarkdownStyles;
+    use keydo_core::tui::markdown::NoHighlight;
+    use keydo_core::tui::markdown::Prose;
+
     use super::*;
-    use crate::ui::markdown;
-    use crate::ui::markdown::Styles;
 
     fn drawn(text: &str) -> Vec<String> {
-        markdown::lines(None, &plain_as_markdown(text), None, &Styles::default(), &markdown::plain)
-            .lines
-            .iter()
-            .map(|line| line.spans.iter().map(|span| span.content.as_ref()).collect())
-            .collect()
+        let markdown = plain_as_markdown(text);
+        Prose::from_markdown(
+            Header::Absent,
+            &markdown,
+            None,
+            &MarkdownStyles::default(),
+            &NoHighlight,
+        )
+        .lines()
+        .iter()
+        .map(|line| line.spans.iter().map(|span| span.content.as_ref()).collect())
+        .collect()
+    }
+
+    #[test]
+    fn a_blank_line_of_spaces_still_parts_paragraphs() {
+        assert_eq!(drawn("first\n   \nsecond"), ["first", "", "second"]);
+    }
+
+    #[test]
+    fn a_tab_of_indent_takes_its_columns() {
+        assert_eq!(drawn("\tindented"), ["\u{a0}\u{a0}\u{a0}\u{a0}indented"]);
     }
 
     #[test]

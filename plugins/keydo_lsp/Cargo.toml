@@ -15,11 +15,11 @@ keydo_stdx = { path = "../../crates/keydo_stdx" }
 gen-lsp-types = "=0.11.0"
 globset = "0.4.16"
 nucleo = "0.5.0"
-pulldown-cmark = { version = "0.13.3", default-features = false }
 ropey = { version = "1.6.1", default-features = false, features = ["simd", "cr_lines"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
 snafu = "0.8.9"
+unicode-segmentation = "1.12.0"
 tokio = { version = "1.48", features = ["io-util", "macros", "process", "rt", "sync", "time"] }
 toml = "0.9.8"
 tracing = "0.1"
