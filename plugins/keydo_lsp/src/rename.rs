@@ -28,12 +28,11 @@ use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::text::Line;
 use keydo_core::plugin::deps::ratatui::text::Span;
-use keydo_core::plugin::deps::ratatui::widgets::Block;
-use keydo_core::plugin::deps::ratatui::widgets::BorderType;
-use keydo_core::plugin::deps::ratatui::widgets::Borders;
+use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::register_mode;
 use keydo_core::register_widget_action_in;
 use keydo_core::term::TerminalInput;
+use keydo_core::tui::popup::PopupFrame;
 use keydo_core::tui::widget::CurrentWidgetContext;
 use keydo_core::tui::widget::FloatPlacement;
 use keydo_core::tui::widget::FloatSpace;
@@ -53,8 +52,8 @@ use crate::wire::capabilities::FeatureRequest;
 use crate::wire::workspace;
 
 const WIDTH: u16 = 48;
-/// A border, the input line, and a border.
-const HEIGHT: u16 = 3;
+/// The input line in its frame.
+const HEIGHT: u16 = 1 + PopupFrame::CHROME.height;
 
 pub(crate) struct RenameMode;
 
@@ -80,16 +79,11 @@ pub(crate) struct RenamePrompt {
 
 impl RenamePrompt {
     fn new(buffer_id: BufferId, uri: String, position: Position, current: String) -> Self {
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .title(" Rename to ");
-        let mut input =
-            InputLine::new().with_block(block).with_mapper(TextInputMapper::new(TextInputConfig {
-                allow_tab: false,
-                allow_enter: false,
-                ..Default::default()
-            }));
+        let mut input = InputLine::new().with_mapper(TextInputMapper::new(TextInputConfig {
+            allow_tab: false,
+            allow_enter: false,
+            ..Default::default()
+        }));
         input.set_text(&current);
         Self { input, buffer_id, uri, position, current }
     }
@@ -137,9 +131,12 @@ impl Renderable for RenamePrompt {
         ctx: &ViewContext,
         _current_widget_context: CurrentWidgetContext,
     ) {
-        let style = ctx.runtime().theme().get("ui.text");
+        let theme = ctx.runtime().theme();
+        PopupFrame::block(theme).title(" Rename to ").render(area, buf);
+        let style = theme.get("ui.text");
         let text = self.input.text();
-        self.input.render_with(area, buf, ctx, |_| Line::from(Span::styled(text, style)));
+        let inner = PopupFrame::inner(area);
+        self.input.render_with(inner, buf, ctx, |_| Line::from(Span::styled(text, style)));
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -153,7 +150,7 @@ impl Renderable for RenamePrompt {
 
 impl Focusable for RenamePrompt {
     fn cursor(&self, area: Rect, ctx: &ViewContext) -> Option<Cursor> {
-        self.input.cursor(area, ctx)
+        self.input.cursor(PopupFrame::inner(area), ctx)
     }
 
     fn handle_input(&mut self, input: &TerminalInput, ctx: &mut dyn ExecutionContext) {
@@ -373,7 +370,9 @@ mod tests {
     use std::sync::Mutex;
 
     use keydo_core::action::ActionRegistry;
+    use keydo_core::buffer::core::Buffer as TextBuffer;
     use keydo_core::buffer::store::BufferStore;
+    use keydo_core::config::EditorConfig;
     use keydo_core::config::GlobalConfig;
     use keydo_core::dispatch::DispatchBus;
     use keydo_core::dispatch::DispatchMessage;
@@ -382,11 +381,15 @@ mod tests {
     use keydo_core::keymap::KeymapRegistry;
     use keydo_core::runtime::GlobalRuntime;
     use keydo_core::server::ServerSnapshot;
+    use keydo_core::test::runtime;
+    use keydo_core::test::runtime::NoopDispatchSink;
+    use keydo_core::test::runtime::Stage;
     use keydo_core::tui::widget::document::layout::GlobalLayoutRegistry;
     use keydo_core::watch::FileWatcher;
     use keydo_core::window::WindowContext;
     use keydo_core::window::WindowId;
     use keydo_core::workspace::WorkspaceSnapshot;
+    use ropey::Rope;
     use serde_json::json;
 
     use super::*;
@@ -560,6 +563,30 @@ mod tests {
         prompt.commit(WIDGET, &(), &mut ctx).expect("the prompt closed");
 
         assert!(ctx.renames().is_empty(), "nothing typed is nothing to rename to");
+    }
+
+    #[test]
+    fn the_prompt_is_drawn_in_the_popup_frame_with_its_text_inside_the_padding() {
+        let text = TextBuffer::builder()
+            .from_rope("rename", Rope::from_str("let compute = 1;\n"))
+            .build()
+            .expect("buffer");
+        let env = runtime::env(EditorConfig::default());
+        let mut stage = Stage::new(env, text, Arc::new(NoopDispatchSink));
+        stage.handle(|ctx| {
+            let mut window = ctx.current_window().expect("a window");
+            window.add_floating_focus::<RenameMode>(prompt("compute"), 250);
+        });
+
+        let rows = stage.draw();
+
+        let top = rows.iter().position(|row| row.contains("╭ Rename to ")).expect("the frame");
+        assert!(
+            rows[top + 1].contains("│ compute"),
+            "padded inside the border: {:?}",
+            rows[top + 1]
+        );
+        assert!(rows[top + 2].contains("╰"), "one row of text");
     }
 
     #[test]
