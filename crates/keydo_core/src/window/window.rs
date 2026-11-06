@@ -62,6 +62,7 @@ use crate::term::TerminalInputEvent;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::DockedEntry;
 use crate::tui::widget::DockedWidget;
+use crate::tui::widget::FloatSpace;
 use crate::tui::widget::FloatingEntry;
 use crate::tui::widget::FloatingFocusEntry;
 use crate::tui::widget::FloatingWidget;
@@ -286,6 +287,8 @@ pub struct Window {
     pub(super) detached: Option<DetachedWidget>,
     focus_stack: NonEmpty<FocusId>,
     pub widget_rects: IndexMap<WidgetId, Rect, RandomState>,
+    /// The parts of their rects the floating widgets drew in, for the mouse.
+    drawn_parts: IndexMap<WidgetId, Vec<Rect>, RandomState>,
     dispatch_sink: Arc<dyn DispatchSink>,
     /// Per-window plugin state, keyed by type. Locked so handlers holding `&Window` can write it.
     extensions: RwLock<Extensions>,
@@ -323,6 +326,7 @@ impl Window {
             detached: None,
             focus_stack: NonEmpty::new(focus_id),
             widget_rects: IndexMap::default(),
+            drawn_parts: IndexMap::default(),
             dispatch_sink,
             extensions: RwLock::new(Extensions::new()),
             pending_keys: PendingKeys::default(),
@@ -366,6 +370,7 @@ impl Window {
             detached: None,
             focus_stack: NonEmpty::new(focus_id),
             widget_rects: IndexMap::default(),
+            drawn_parts: IndexMap::default(),
             dispatch_sink,
             extensions: RwLock::new(Extensions::new()),
             pending_keys: PendingKeys::default(),
@@ -1442,7 +1447,8 @@ impl Window {
 
     fn widget_under_point(&self, x: u16, y: u16) -> Option<WidgetId> {
         for (id, rect) in self.widget_rects.iter().rev() {
-            if rect.contains(Position { x, y }) {
+            let parts = self.drawn_parts.get(id).map_or(std::slice::from_ref(rect), Vec::as_slice);
+            if parts.iter().any(|part| part.contains(Position { x, y })) {
                 return Some(*id);
             }
         }
@@ -1462,6 +1468,7 @@ impl Window {
     ) -> Option<CursorRenderInfo> {
         let mut remaining_area = area;
         self.widget_rects.clear();
+        self.drawn_parts.clear();
 
         // Layout pass: allocate each docked widget's area (nothing detached yet).
         let mut render_queue: Vec<(WidgetId, Rect)> = vec![];
@@ -1512,7 +1519,12 @@ impl Window {
         let main_id = self.main_widget_id();
         self.render_widget(main_id, remaining_area, env, buffer);
 
-        // Floating widgets, in z-order.
+        // Floating widgets, in z-order, each placed knowing the cursor and what lies beneath it.
+        let focus_floats = self.floating_widgets.contains_key(&self.focus_current().widget_id());
+        let drawn_cursor =
+            (!focus_floats).then(|| self.compute_cursor(&ViewContext::new(env, &*self))).flatten();
+        let cursor = drawn_cursor.as_ref().map(|cursor| Position::from(cursor.primary.position));
+        let mut placed: Vec<Rect> = Vec::new();
         let mut floating_ids: Vec<(WidgetId, u8)> = self
             .floating_widgets
             .iter()
@@ -1521,20 +1533,50 @@ impl Window {
         floating_ids.sort_by_key(|(_, z_index)| *z_index);
 
         for (id, _) in floating_ids {
-            // The floating rect comes from the widget, so read it before detach.
-            let Some(Some(fw)) = self.floating_widgets.get(&id) else {
+            let host = self.host_of(id);
+            // Placed and rendered in one detach, so a float draws exactly where it placed itself.
+            let placement = self.with_detached(id, |taken, window| {
+                let ctx = ViewContext::new(env, window);
+                let host =
+                    host.and_then(|host| window.get_focus_entry(host)).map(|host| host.widget());
+                let space =
+                    FloatSpace { full: area, main: remaining_area, cursor, beneath: &placed, host };
+                let placement = taken.as_floating_mut()?.place(space, &ctx);
+                if !placement.is_hidden() {
+                    for part in placement.parts() {
+                        Clear.render(*part, buffer);
+                    }
+                    let current = taken.current_widget_context(id);
+                    taken.as_renderable_mut().render(placement.area(), buffer, &ctx, current);
+                }
+                Some(placement)
+            });
+            let Some(Some(placement)) = placement else {
                 tracing::error!("Skipping render for floating widget {id:?}: widget not found");
                 continue;
             };
-            let rect = fw.widget.floating_area(area);
-            Clear.render(rect, buffer);
-            self.render_widget(id, rect, env, buffer);
+            if placement.is_hidden() {
+                continue;
+            }
+            placed.extend_from_slice(placement.parts());
+            self.widget_rects.insert(id, placement.area());
+            self.drawn_parts.insert(id, placement.parts().to_vec());
         }
 
-        // Nothing is detached here (all restored above), so window reads resolve
-        // live.
-        let ctx = ViewContext::new(env, &*self);
-        self.compute_cursor(&ctx)
+        // A focused floating widget only has a cursor once it is drawn.
+        if focus_floats {
+            self.compute_cursor(&ViewContext::new(env, &*self))
+        } else {
+            drawn_cursor
+        }
+    }
+
+    /// The widget the floating widget `id` is attached to, if it is.
+    fn host_of(&self, id: WidgetId) -> Option<FocusId> {
+        self.attachments
+            .iter()
+            .find(|attached| attached.floating_widget() == Some(FocusId::new(id)))
+            .map(|attached| attached.host)
     }
 
     /// Detach `id`, render it into `rect` against a `&Window` with it absent (so
@@ -1614,6 +1656,7 @@ mod tests {
     use crate::term::TerminalEvent;
     use crate::test::runtime::NoopDispatchSink;
     use crate::tui::widget::CurrentWidgetContext;
+    use crate::tui::widget::FloatPlacement;
     use crate::tui::widget::Floatable;
     use crate::tui::widget::RenderOnlyEntry;
     use crate::tui::widget::Renderable;
@@ -1693,8 +1736,8 @@ mod tests {
     impl Focusable for Widget2 {}
 
     impl Floatable for Widget2 {
-        fn floating_area(&self, _full: Rect) -> Rect {
-            Rect::new(0, 0, 4, 1)
+        fn place(&mut self, _space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+            FloatPlacement::whole(Rect::new(0, 0, 4, 1))
         }
     }
 
@@ -2162,6 +2205,68 @@ mod tests {
         let entry = FloatingFocusEntry::new(Box::new(Widget2), WIDGET2_MODE.into());
         assert!(window.attach_floating(attached, entry, 10), "the host is focused in its mode");
         floating
+    }
+
+    /// A floating widget that keeps the type of the widget it was told it floats over.
+    struct HostProbe(Arc<parking_lot::Mutex<Option<TypeId>>>);
+
+    impl Renderable for HostProbe {
+        fn render(&mut self, _: Rect, _: &mut Buffer, _: &ViewContext, _: CurrentWidgetContext) {}
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    impl Focusable for HostProbe {}
+
+    impl Floatable for HostProbe {
+        fn place(&mut self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+            *self.0.lock() = space.host.map(|host| host.as_any().type_id());
+            FloatPlacement::whole(Rect::new(0, 0, 4, 1))
+        }
+    }
+
+    fn draw(window: &mut Window) {
+        let env = crate::test::runtime::env(EditorConfig::default());
+        let roots = ahash::AHashMap::default();
+        let view = ViewEnv { env: &env, workspace: WorkspaceSnapshot::new(PathBuf::new(), &roots) };
+        let area = Rect::new(0, 0, window.width, window.height);
+        window.render(&view, &mut Buffer::empty(area), area);
+    }
+
+    #[test]
+    fn a_floating_attachment_is_placed_knowing_the_widget_it_is_attached_to() {
+        let mut window = window_with_editor_main("text\n");
+        let told = Arc::new(parking_lot::Mutex::new(None));
+        let host = window.focused_widget();
+        let floating = FocusId::new(rand::random());
+        let attached =
+            Attached::floating(host.id, host.mode, Lifetime::WhileFocusedInMode, floating);
+        let entry =
+            FloatingFocusEntry::new(Box::new(HostProbe(Arc::clone(&told))), WIDGET2_MODE.into());
+        assert!(window.attach_floating(attached, entry, 10));
+
+        draw(&mut window);
+
+        assert_eq!(*told.lock(), Some(TypeId::of::<Editor>()));
+    }
+
+    #[test]
+    fn a_floating_widget_attached_to_nothing_is_told_of_no_host() {
+        let mut window = window_with_editor_main("text\n");
+        let told = Arc::new(parking_lot::Mutex::new(Some(TypeId::of::<()>())));
+        let entry =
+            FloatingFocusEntry::new(Box::new(HostProbe(Arc::clone(&told))), WIDGET2_MODE.into());
+        window.add_floating_widget_with_id(rand::random(), entry.into(), 10);
+
+        draw(&mut window);
+
+        assert_eq!(*told.lock(), None);
     }
 
     /// A count attached to `window`'s main widget for `lifetime`.

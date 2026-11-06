@@ -30,8 +30,6 @@ use crate::wire::capabilities::Feature;
 use crate::wire::decode;
 use crate::wire::markup::hover_text;
 
-const MAX_LINE: usize = 200;
-
 /// Every server asked has answered a hover request.
 pub(crate) struct HoverResolved;
 
@@ -50,52 +48,17 @@ pub(crate) struct ResolvedHover {
     pub gathered: Gathered<Option<String>>,
 }
 
-/// The prose out of a `textDocument/hover` answer.
+/// The prose out of a `textDocument/hover` answer, as markdown, kept whole: the panel scrolls.
 pub(crate) fn contents_of(result: Value) -> Option<String> {
     let hover: gen_lsp_types::Hover = decode::read(result)?;
-    // Kept whole: the panel scrolls.
-    let text = trim(&hover_text(&hover.contents), None);
-    (!text.is_empty()).then_some(text)
+    let text = hover_text(&hover.contents);
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 /// The first server's prose, in configured order, passing over any that had nothing to say.
 pub(crate) fn first_with_content(answers: &[(ServerKey, Option<String>)]) -> Option<&str> {
     answers.iter().find_map(|(_, contents)| contents.as_deref())
-}
-
-/// Server prose as plain lines a panel can show, cut to `max_lines` when given.
-pub(crate) fn trim(text: &str, max_lines: Option<usize>) -> String {
-    let mut kept: Vec<String> = Vec::new();
-    let mut blanks = 0;
-    let mut cut_short = false;
-    // Servers wrap signatures in code fences; nothing here renders markdown.
-    for line in text.lines().filter(|line| !line.trim_start().starts_with("```")) {
-        if line.trim().is_empty() {
-            // A blank run is padding at either end, and a paragraph break only in between.
-            blanks += usize::from(!kept.is_empty());
-            continue;
-        }
-        if max_lines.is_some_and(|max| kept.len() + blanks >= max) {
-            cut_short = true;
-            break;
-        }
-        kept.resize(kept.len() + blanks, String::new());
-        blanks = 0;
-        kept.push(cut(line));
-    }
-    if cut_short {
-        kept.push("…".to_string());
-    }
-    kept.join("\n")
-}
-
-/// One line, at most [`MAX_LINE`] characters of it.
-fn cut(line: &str) -> String {
-    if line.chars().count() <= MAX_LINE {
-        line.to_string()
-    } else {
-        line.chars().take(MAX_LINE - 1).chain(['…']).collect()
-    }
 }
 
 pub struct Hover;
@@ -162,15 +125,17 @@ pub mod panel {
     use keydo_core::context::ExecutionContext;
     use keydo_core::plugin::deps::ratatui::buffer::Buffer;
     use keydo_core::plugin::deps::ratatui::layout::Rect;
-    use keydo_core::plugin::deps::ratatui::text::Line;
-    use keydo_core::plugin::deps::ratatui::widgets::Block;
-    use keydo_core::plugin::deps::ratatui::widgets::BorderType;
-    use keydo_core::plugin::deps::ratatui::widgets::Borders;
-    use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
-    use keydo_core::plugin::deps::ratatui::widgets::Widget;
-    use keydo_core::plugin::deps::ratatui::widgets::Wrap;
+    use keydo_core::plugin::deps::ratatui::layout::Size;
+    use keydo_core::tui::markdown::FenceHighlighter;
+    use keydo_core::tui::markdown::Header;
+    use keydo_core::tui::popup::MarkdownPanel;
+    use keydo_core::tui::popup::Scroll;
+    use keydo_core::tui::popup::ScrollDirection;
+    use keydo_core::tui::popup::Side;
     use keydo_core::tui::widget::CurrentWidget;
     use keydo_core::tui::widget::CurrentWidgetContext;
+    use keydo_core::tui::widget::FloatPlacement;
+    use keydo_core::tui::widget::FloatSpace;
     use keydo_core::tui::widget::Floatable;
     use keydo_core::tui::widget::Focusable;
     use keydo_core::tui::widget::Renderable;
@@ -178,26 +143,20 @@ pub mod panel {
     use keydo_core::tui::widget::WidgetId;
     use keydo_core::tui::widget::editor::Editor;
 
-    use crate::ui::panel;
-
     const WIDTH: u16 = 72;
 
     /// What a server said about a symbol, over the editor until the cursor moves off it.
     pub struct HoverPanel {
+        /// What it said, as markdown.
         contents: String,
         /// The buffer and cursor offset this answer was asked for at.
         asked_at: (BufferId, usize),
-        /// The first wrapped line drawn.
-        top: u16,
-        /// How many lines the last draw had room for.
-        drawn: u16,
-        /// The width the text was last wrapped at, and how many lines it wrapped to.
-        wrapped: (u16, u16),
+        scroll: Scroll,
     }
 
     impl HoverPanel {
         pub(crate) fn new(contents: String, asked_at: (BufferId, usize)) -> Self {
-            Self { contents, asked_at, top: 0, drawn: 0, wrapped: (0, 0) }
+            Self { contents, asked_at, scroll: Scroll::default() }
         }
 
         /// Shows another answer from its first line.
@@ -211,7 +170,7 @@ pub mod panel {
             _: &(),
             _: &mut dyn ExecutionContext,
         ) -> WidgetActionResult<Self> {
-            self.scroll_by_half(true);
+            self.scroll_by_half(ScrollDirection::Down);
             Ok(WidgetActionOutcome::Done)
         }
 
@@ -221,19 +180,12 @@ pub mod panel {
             _: &(),
             _: &mut dyn ExecutionContext,
         ) -> WidgetActionResult<Self> {
-            self.scroll_by_half(false);
+            self.scroll_by_half(ScrollDirection::Up);
             Ok(WidgetActionOutcome::Done)
         }
 
-        /// Moves half the height drawn, no further than the last line reaching the bottom.
-        pub(crate) fn scroll_by_half(&mut self, down: bool) {
-            let half = (self.drawn / 2).max(1);
-            let (_, lines) = self.wrapped;
-            self.top = if down {
-                self.top.saturating_add(half).min(lines.saturating_sub(self.drawn))
-            } else {
-                self.top.saturating_sub(half)
-            };
+        pub(crate) fn scroll_by_half(&mut self, direction: ScrollDirection) {
+            self.scroll.by_half(direction);
         }
 
         /// The buffer and cursor offset now, if this window is showing a document.
@@ -249,24 +201,16 @@ pub mod panel {
             Some((buffer_id, selection.primary().cursor(guard.rope.slice(..))))
         }
 
-        /// How many lines the text wraps to at `width`, from the last draw when it was as wide.
-        fn wrapped(&self, width: u16) -> u16 {
-            if self.wrapped.0 == width {
-                return self.wrapped.1;
-            }
-            let lines = Paragraph::new(self.contents.as_str())
-                .wrap(Wrap { trim: false })
-                .line_count(width)
-                .max(1);
-            u16::try_from(lines).unwrap_or(u16::MAX)
+        /// Over the cursor's line, clear of the code it describes, its text from the cursor's
+        /// column.
+        fn area(&self, space: FloatSpace<'_>) -> Rect {
+            let most = Size { width: WIDTH, height: space.main.height };
+            self.panel().beside(&space, space.cursor, most, Side::Above)
         }
 
-        fn height(&self, full: Rect) -> u16 {
-            let inner = panel::inner_width(full, WIDTH);
-            if inner == 0 {
-                return 0;
-            }
-            panel::bordered_height(full, self.wrapped(inner))
+        /// What it shows: a server's hover leads with the signature, fenced.
+        fn panel(&self) -> MarkdownPanel<'_> {
+            MarkdownPanel::new(Header::OpeningFences, &self.contents)
         }
     }
 
@@ -291,25 +235,9 @@ pub mod panel {
             _current: CurrentWidgetContext,
         ) {
             let theme = ctx.runtime().theme();
-            let mut block = Block::default()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .border_style(theme.get("ui.notification.info"));
-            let inner = block.inner(area);
-            let lines = self.wrapped(inner.width);
-            self.wrapped = (inner.width, lines);
-            self.drawn = inner.height;
-            self.top = self.top.min(lines.saturating_sub(self.drawn));
-            if lines > self.drawn {
-                let last = (self.top + self.drawn).min(lines);
-                block = block.title_bottom(Line::from(format!(" {last}/{lines} ")).right_aligned());
-            }
-            block.render(area, buf);
-            Paragraph::new(self.contents.as_str())
-                .wrap(Wrap { trim: false })
-                .scroll((self.top, 0))
-                .style(theme.get("ui.notification.text"))
-                .render(inner, buf);
+            let highlight = FenceHighlighter::new(ctx.runtime().syntax_loader(), theme);
+            let panel = MarkdownPanel::new(Header::OpeningFences, &self.contents);
+            panel.render(area, buf, theme, &highlight, Some(&mut self.scroll));
         }
 
         fn as_any(&self) -> &dyn Any {
@@ -328,8 +256,8 @@ pub mod panel {
     impl Focusable for HoverPanel {}
 
     impl Floatable for HoverPanel {
-        fn floating_area(&self, full: Rect) -> Rect {
-            panel::bottom_left(full, WIDTH, self.height(full))
+        fn place(&mut self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+            FloatPlacement::whole(self.area(space))
         }
     }
 
@@ -339,10 +267,12 @@ pub mod panel {
 
         use keydo_core::buffer::core::Buffer as TextBuffer;
         use keydo_core::config::EditorConfig;
+        use keydo_core::plugin::deps::ratatui::layout::Position;
         use keydo_core::selection::Selection;
         use keydo_core::test::runtime;
         use keydo_core::test::runtime::NoopDispatchSink;
         use keydo_core::test::runtime::Stage;
+        use keydo_core::tui::popup::PopupFrame;
         use ropey::Rope;
 
         use super::*;
@@ -353,13 +283,27 @@ pub mod panel {
         }
 
         #[test]
-        fn a_panel_with_text_sits_above_the_status_line_on_the_left() {
+        fn a_panel_sits_over_the_cursors_line() {
+            let panel = HoverPanel::new("fn compute(n: i32) -> i32".into(), (1, 0));
+            let space =
+                FloatSpace { cursor: Some(Position::new(8, 20)), ..FloatSpace::bare(full()) };
+
+            let area = panel.area(space);
+
+            assert_eq!(
+                (area.x, area.y + area.height),
+                (8 - PopupFrame::BORDER - PopupFrame::PADDING, 20)
+            );
+        }
+
+        #[test]
+        fn a_panel_with_no_cursor_to_sit_by_takes_the_bottom_left() {
             let panel = HoverPanel::new("fn compute(n: i32) -> i32".into(), (1, 0));
 
-            let area = panel.floating_area(full());
+            let area = panel.area(FloatSpace::bare(full()));
 
             assert_eq!(area.x, 0, "flush left");
-            assert_eq!(area.y + area.height, full().height - panel::BOTTOM_MARGIN);
+            assert_eq!(area.y + area.height, full().height, "at the bottom of the main area");
             assert_eq!(area.height, 3, "one line, plus the border");
         }
 
@@ -377,9 +321,9 @@ pub mod panel {
             let panel = HoverPanel::new(lines, (1, 0));
 
             let cramped = Rect { x: 0, y: 0, width: 40, height: 8 };
-            let area = panel.floating_area(cramped);
+            let area = panel.area(FloatSpace::bare(cramped));
 
-            assert!(area.y + area.height <= cramped.height - panel::BOTTOM_MARGIN);
+            assert!(area.y + area.height <= cramped.height);
         }
 
         fn stage() -> Stage {
@@ -415,7 +359,8 @@ pub mod panel {
             stage.handle(|ctx| {
                 let mut window = ctx.current_window().expect("a window");
                 let (open, _) = window.iter_focus::<HoverPanel>().next().expect("an open panel");
-                window.with_focus(open, move |panel| panel.scroll_by_half(down));
+                let direction = if down { ScrollDirection::Down } else { ScrollDirection::Up };
+                window.with_focus(open, move |panel| panel.scroll_by_half(direction));
             });
         }
 
@@ -450,7 +395,7 @@ pub mod panel {
         #[test]
         fn a_long_answer_scrolls_half_a_panel_at_a_time_and_stops_at_its_end() {
             let (mut stage, mut plugin) = (stage(), LspPlugin::default());
-            let lines = (0..60).map(|n| format!("line {n:02}")).collect::<Vec<_>>().join("\n");
+            let lines = (0..60).map(|n| format!("line {n:02}")).collect::<Vec<_>>().join("\n\n");
             hover(&mut stage, &mut plugin, &lines);
             assert!(showing(&mut stage, "line 00"));
 
@@ -460,7 +405,6 @@ pub mod panel {
                 scroll(&mut stage, true);
             }
             assert!(showing(&mut stage, "line 59"), "the last line is reached");
-            assert!(showing(&mut stage, "60/60"), "and said to be the last");
 
             for _ in 0..20 {
                 scroll(&mut stage, false);
@@ -623,7 +567,7 @@ mod tests {
 
         assert_eq!(
             contents_of(result).as_deref(),
-            Some("fn compute(n: i32) -> i32\nDoubles its argument.")
+            Some("```rust\nfn compute(n: i32) -> i32\n```\n\nDoubles its argument.")
         );
     }
 
@@ -643,10 +587,10 @@ mod tests {
     }
 
     #[test]
-    fn code_fences_are_dropped() {
-        let result = json!({ "contents": "```rust\nfn compute(n: i32)\n```\nDoubles it." });
+    fn markdown_is_kept_for_the_panel_to_draw() {
+        let markdown = "```rust\nfn compute(n: i32)\n```\nDoubles it.";
 
-        assert_eq!(contents_of(result).as_deref(), Some("fn compute(n: i32)\nDoubles it."));
+        assert_eq!(contents_of(json!({ "contents": markdown })).as_deref(), Some(markdown));
     }
 
     #[test]
@@ -659,25 +603,6 @@ mod tests {
     }
 
     #[test]
-    fn prose_trimmed_to_fewer_lines_says_it_was_cut() {
-        let long = (0..100).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
-
-        let lines: Vec<String> = trim(&long, Some(3)).lines().map(str::to_string).collect();
-
-        assert_eq!(lines, ["line 0", "line 1", "line 2", "…"]);
-    }
-
-    #[test]
-    fn a_single_enormous_line_is_cut_too() {
-        let wide = "x".repeat(10_000);
-
-        let shown = contents_of(json!({ "contents": wide })).expect("some text");
-
-        assert_eq!(shown.chars().count(), MAX_LINE);
-        assert!(shown.ends_with('…'));
-    }
-
-    #[test]
     fn a_pathological_run_of_blank_lines_costs_nothing() {
         let padded = format!("{}fn compute(n: i32)", "\n".repeat(100_000));
 
@@ -685,16 +610,5 @@ mod tests {
             contents_of(json!({ "contents": padded })).as_deref(),
             Some("fn compute(n: i32)")
         );
-    }
-
-    #[test]
-    fn trailing_blank_lines_are_not_text_left_out() {
-        let lines = (0..3).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
-        let padded = format!("{lines}{}", "\n".repeat(20));
-
-        let shown = trim(&padded, Some(3));
-
-        assert_eq!(shown.lines().count(), 3);
-        assert!(!shown.ends_with('…'));
     }
 }

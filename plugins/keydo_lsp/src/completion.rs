@@ -14,6 +14,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use gen_lsp_types::CompletionItem;
+use gen_lsp_types::CompletionItemKind;
 use gen_lsp_types::CompletionItemTextEdit;
 use gen_lsp_types::CompletionParams;
 use gen_lsp_types::CompletionRequest;
@@ -60,7 +61,6 @@ use serde_json::Value;
 
 use crate::LspPlugin;
 use crate::apply;
-use crate::hover::trim;
 use crate::servers::RequestFailed;
 use crate::servers::status::ServerKey;
 use crate::signature::typed;
@@ -70,9 +70,6 @@ use crate::wire::capabilities::Feature;
 use crate::wire::decode;
 use crate::wire::markup::documentation_text;
 use crate::wire::position::char_to_position;
-
-/// Lines of an item's documentation kept, so the `…` of one cut short fits beside the list.
-const DOC_LINES: usize = panel::MAX_ROWS - 1;
 
 /// The list's own mode, whose few bindings lie over the editor's while the list is up.
 pub struct CompletionList;
@@ -205,11 +202,15 @@ pub(crate) struct Item {
     pub server: Arc<ServerKey>,
     /// What the row says.
     pub label: String,
+    /// What the row says after the label, dimmer: the trait a method comes from, or its module.
+    pub label_detail: Option<String>,
     /// What the typed letters are matched against, which is not always the label — a server
     /// offering `into(as Into)` wants that matched as `into`.
     pub filter: String,
-    /// The type or signature, shown after the label when there is room.
+    /// The type or signature, shown over its documentation.
     pub detail: Option<String>,
+    /// What sort of thing it is, named beside the label.
+    pub kind: Option<CompletionItemKind>,
     /// The span `text` replaces, when the server said; `None` means the name at the cursor.
     pub range: Option<Range>,
     pub text: String,
@@ -271,6 +272,8 @@ fn item_of(sent: CompletionItem, server: &Arc<ServerKey>, resolves: bool) -> Opt
         insert_text_format,
         filter_text,
         detail,
+        kind,
+        label_details,
         preselect,
         additional_text_edits,
         ..
@@ -288,7 +291,14 @@ fn item_of(sent: CompletionItem, server: &Arc<ServerKey>, resolves: bool) -> Opt
         text: edit_text.or(insert_text).unwrap_or_else(|| label.clone()),
         snippet: insert_text_format == Some(InsertTextFormat::Snippet),
         filter: filter_text.unwrap_or_else(|| label.clone()),
-        detail,
+        // Some servers say what the item is only in its label details.
+        detail: detail
+            .or_else(|| label_details.as_ref().and_then(|details| details.description.clone())),
+        kind,
+        label_detail: label_details
+            .and_then(|details| details.detail)
+            .map(|detail| detail.trim().to_string())
+            .filter(|detail| !detail.is_empty()),
         label,
         range,
         additional: additional_text_edits.unwrap_or_default(),
@@ -304,17 +314,48 @@ fn imports_left_out(item: &Item) -> Option<Arc<CompletionItem>> {
     item.resolve.clone().filter(|_| item.edits_left_out)
 }
 
-/// An item's documentation, cut to what fits beside the list.
+/// An item's documentation, as markdown.
 fn documentation_of(documentation: &Documentation) -> Option<String> {
-    let text = trim(documentation_text(documentation), Some(DOC_LINES));
-    (!text.is_empty()).then_some(text)
+    let text = documentation_text(documentation);
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
-/// How well an item fits the letters typed. Ranks across servers as Helix does: a weak match
-/// below every other, then the server's `preselect` pick, then the server's configured order,
-/// and only then the score, so one server's good matches do not interleave with another's.
-/// Helix's sort puts the last configured server first; here the first comes first, as it does
-/// for hover and every other merged answer.
+/// What `kind` is called beside a label.
+fn kind_name(kind: CompletionItemKind) -> Option<&'static str> {
+    Some(match kind {
+        CompletionItemKind::Text => "text",
+        CompletionItemKind::Method => "method",
+        CompletionItemKind::Function => "function",
+        CompletionItemKind::Constructor => "constructor",
+        CompletionItemKind::Field => "field",
+        CompletionItemKind::Variable => "variable",
+        CompletionItemKind::Class => "class",
+        CompletionItemKind::Interface => "interface",
+        CompletionItemKind::Module => "module",
+        CompletionItemKind::Property => "property",
+        CompletionItemKind::Unit => "unit",
+        CompletionItemKind::Value => "value",
+        CompletionItemKind::Enum => "enum",
+        CompletionItemKind::Keyword => "keyword",
+        CompletionItemKind::Snippet => "snippet",
+        CompletionItemKind::Color => "color",
+        CompletionItemKind::File => "file",
+        CompletionItemKind::Reference => "reference",
+        CompletionItemKind::Folder => "folder",
+        CompletionItemKind::EnumMember => "enum member",
+        CompletionItemKind::Constant => "constant",
+        CompletionItemKind::Struct => "struct",
+        CompletionItemKind::Event => "event",
+        CompletionItemKind::Operator => "operator",
+        CompletionItemKind::TypeParameter => "type param",
+        CompletionItemKind::Custom(_) => return None,
+    })
+}
+
+/// How well an item fits the letters typed. Rows rank by: a weak match below every other, then
+/// the servers' configured order, then the score, then the server's `preselect` pick, then the
+/// shorter name once anything is typed, then the server's own order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Fit {
     /// Scored so low it is barely a match. A fuzzy matcher only rules out letters that do not
@@ -323,13 +364,15 @@ pub(crate) struct Fit {
     pub weak: bool,
     pub preselect: bool,
     pub score: u16,
+    /// How many characters the name is matched in, once anything is typed.
+    pub length: usize,
 }
 
 impl Fit {
     /// Where a row with this fit sorts, lowest first. `server` is its server's place in the
     /// configured order and `index` its place in that server's ranking.
     pub(crate) fn rank(self, server: usize, index: usize) -> impl Ord {
-        (self.weak, !self.preselect, server, Reverse(self.score), index)
+        (self.weak, server, Reverse(self.score), !self.preselect, self.length, index)
     }
 }
 
@@ -356,11 +399,31 @@ pub(crate) fn matching(items: &[Item], typed: &str) -> Vec<(Fit, usize)> {
             .filter_map(|(index, item)| {
                 let score = pattern.score(Utf32Str::new(&item.filter, &mut buf), matcher)?;
                 Some((
-                    Fit { weak: u32::from(score) <= cut, preselect: item.preselect, score },
+                    Fit {
+                        weak: u32::from(score) <= cut,
+                        preselect: item.preselect,
+                        score,
+                        // With nothing typed every item ties, and the server's order is the one.
+                        length: if typed.is_empty() { 0 } else { item.filter.chars().count() },
+                    },
                     index,
                 ))
             })
             .collect()
+    })
+}
+
+/// The graphemes of `label` that `typed` matches, as their indices.
+fn matched_chars(label: &str, typed: &str) -> Vec<u32> {
+    let pattern =
+        Atom::new(typed, CaseMatching::Ignore, Normalization::Smart, AtomKind::Fuzzy, false);
+    MATCHER.with_borrow_mut(|matcher| {
+        let mut buf = Vec::new();
+        let mut indices = Vec::new();
+        pattern.indices(Utf32Str::new(label, &mut buf), matcher, &mut indices);
+        indices.sort_unstable();
+        indices.dedup();
+        indices
     })
 }
 
@@ -420,7 +483,7 @@ pub(crate) fn reselect<'a>(
 /// mounts a new one over `anchor` when it has a row to show.
 pub(crate) enum Landing<L, A> {
     Refresh(L, panel::Bucket),
-    Mount(A, panel::CompletionPanel),
+    Mount(A, Box<panel::CompletionPanel>),
 }
 
 /// Where `bucket`, asked about the name at `start`, goes; `None` leaves the window as it is.
@@ -436,7 +499,7 @@ pub(crate) fn landing<L, A>(
     }
     let anchor = anchor?;
     let list = panel::CompletionPanel::new(bucket, start, typed);
-    (!list.is_empty()).then_some(Landing::Mount(anchor, list))
+    (!list.is_empty()).then(|| Landing::Mount(anchor, Box::new(list)))
 }
 
 /// A single character a name could be made of -- the shape that opens a list unprompted.
@@ -531,6 +594,44 @@ impl KeydoAction for PrevCompletion {
 }
 
 register_widget_action_in!(PrevCompletion, CompletionList, panel::CompletionPanel::select_prev);
+
+pub struct ScrollCompletionDocsDown;
+
+impl KeydoAction for ScrollCompletionDocsDown {
+    const ID: &'static str = "keydo_lsp.scroll_completion_docs_down";
+    const TITLE: &'static str = "Scroll Completion Docs Down";
+    const DESCRIPTION: &'static str =
+        "Scroll the chosen completion's documentation down half its height.";
+    const CATEGORY: &'static str = "LSP";
+    const SEARCHABLE: bool = false;
+    type Params = ();
+    type Target = WidgetTarget<panel::CompletionPanel>;
+}
+
+register_widget_action_in!(
+    ScrollCompletionDocsDown,
+    CompletionList,
+    panel::CompletionPanel::scroll_documentation_down
+);
+
+pub struct ScrollCompletionDocsUp;
+
+impl KeydoAction for ScrollCompletionDocsUp {
+    const ID: &'static str = "keydo_lsp.scroll_completion_docs_up";
+    const TITLE: &'static str = "Scroll Completion Docs Up";
+    const DESCRIPTION: &'static str =
+        "Scroll the chosen completion's documentation up half its height.";
+    const CATEGORY: &'static str = "LSP";
+    const SEARCHABLE: bool = false;
+    type Params = ();
+    type Target = WidgetTarget<panel::CompletionPanel>;
+}
+
+register_widget_action_in!(
+    ScrollCompletionDocsUp,
+    CompletionList,
+    panel::CompletionPanel::scroll_documentation_up
+);
 
 /// Closes the list without taking anything from it.
 pub struct CancelCompletion;
@@ -718,7 +819,7 @@ impl LspPlugin {
             Landing::Mount(anchor, list) => {
                 window.attach_floating::<CompletionList, _>(
                     anchor,
-                    list,
+                    *list,
                     COMPLETION_Z,
                     Lifetime::WhileFocusedInMode,
                 );
@@ -1011,7 +1112,9 @@ mod tests {
     use keydo_core::buffer::events::BufferEdit;
     use keydo_core::buffer::events::OpenedBuffer;
     use keydo_core::keymap::ParamsSource;
+    use keydo_core::selection::Selection;
     use keydo_core::transaction::Transaction;
+    use keydo_core::tui::popup::PopupFrame;
     use keydo_core::tui::widget::editor::Editor;
     use ropey::Rope;
     use serde_json::json;
@@ -1126,6 +1229,8 @@ mod tests {
             label: "println".into(),
             filter: "println".into(),
             detail: None,
+            kind: None,
+            label_detail: None,
             range: Some(range(at(3, 4), at(3, 7))),
             text: "println".into(),
             snippet: false,
@@ -1235,7 +1340,7 @@ mod tests {
             let item = items.iter().find(|item| item.label == label).expect("offered");
             item.documentation.clone()
         };
-        assert_eq!(documentation("push").as_deref(), Some("Appends."));
+        assert_eq!(documentation("push").as_deref(), Some("Appends\\."), "escaped as markdown");
         assert_eq!(documentation("pop").as_deref(), Some("Removes the last."));
         assert!(items.iter().all(|item| item.resolve.is_none()), "nothing left to ask for");
     }
@@ -1370,6 +1475,8 @@ mod tests {
                 label: (*label).into(),
                 filter: (*label).into(),
                 detail: None,
+                kind: None,
+                label_detail: None,
                 range: None,
                 text: (*label).into(),
                 snippet: false,
@@ -1410,6 +1517,29 @@ mod tests {
         items[1].preselect = true;
 
         assert_eq!(matched(&items, "lo"), ["log", "lock"]);
+    }
+
+    #[test]
+    fn with_nothing_typed_the_servers_order_stands() {
+        let items = labelled(&["BTreeMap", "Bound", "HashMap"]);
+
+        assert_eq!(matched(&items, ""), ["BTreeMap", "Bound", "HashMap"]);
+    }
+
+    #[test]
+    fn of_equal_matches_the_shorter_comes_first() {
+        let items = labelled(&["sort_by_cached_key", "sort_by", "sort"]);
+
+        assert_eq!(matched(&items, "sor"), ["sort", "sort_by", "sort_by_cached_key"]);
+    }
+
+    /// rust-analyzer picks `split_off` for `numbers.`, and `it` is typed reaching for `iter`.
+    #[test]
+    fn a_pick_stays_below_what_matches_the_letters_better() {
+        let mut items = labelled(&["split_off", "iter"]);
+        items[0].preselect = true;
+
+        assert_eq!(matched(&items, "it"), ["iter", "split_off"]);
     }
 
     /// `beta` barely matches `a`, and a pick is no reason to show it above real matches.
@@ -1569,6 +1699,11 @@ mod tests {
 
     /// A list of `labels` from the stage's server, none of them documented, open over the editor.
     fn listing(serving: &mut Serving, labels: &[&str]) {
+        listing_from(serving, 0, labels);
+    }
+
+    /// As [`listing`], for the name starting at `start`.
+    fn listing_from(serving: &mut Serving, start: usize, labels: &[&str]) {
         let server = Arc::new(serving.server.clone());
         let items: Vec<Item> = labels
             .iter()
@@ -1577,6 +1712,8 @@ mod tests {
                 label: (*label).into(),
                 filter: (*label).into(),
                 detail: None,
+                kind: None,
+                label_detail: None,
                 range: None,
                 text: (*label).into(),
                 snippet: false,
@@ -1592,11 +1729,55 @@ mod tests {
         serving.stage.handle(|ctx| {
             let mut window = ctx.current_window().expect("a window");
             let editor = window.focused_widget().typed::<Editor>().expect("the editor");
-            let list = panel::CompletionPanel::new(bucket, 0, "");
+            let list = panel::CompletionPanel::new(bucket, start, "");
             let lifetime = Lifetime::WhileFocusedInMode;
             window.attach_floating::<CompletionList, _>(editor, list, COMPLETION_Z, lifetime);
         });
         serving.pump();
+    }
+
+    /// The column `needle` is drawn from on `row`.
+    fn column(row: &str, needle: &str) -> Option<usize> {
+        row.find(needle).map(|at| row[..at].chars().count())
+    }
+
+    #[tokio::test]
+    async fn the_list_lines_its_labels_up_under_the_name_being_completed() {
+        let text = "fn main() {\n    let x = f(val\n}\n";
+        let start = text.find("val").expect("the name");
+        let mut serving = Serving::new(text);
+        serving.stage.act::<Editor, _>(|editor, _, _| {
+            editor.set_selection(Selection::point(start + 3));
+        });
+        listing_from(&mut serving, start, &["value", "valid"]);
+
+        let rows = serving.stage.draw();
+
+        let line = rows.iter().position(|row| row.contains("f(val")).expect("the line");
+        let first = line + 1 + usize::from(PopupFrame::BORDER);
+        let name = column(&rows[line], "val").expect("the name");
+        assert_eq!(column(&rows[first], "value"), Some(name), "below the line");
+        assert_eq!(column(&rows[first + 1], "valid"), Some(name));
+    }
+
+    #[tokio::test]
+    async fn typing_more_of_the_name_leaves_the_list_where_it_is() {
+        let text = "fn main() {\n    let x = f(val\n}\n";
+        let start = text.find("val").expect("the name");
+        let mut serving = Serving::new(text);
+        serving.stage.act::<Editor, _>(|editor, _, _| {
+            editor.set_selection(Selection::point(start + 3));
+        });
+        listing_from(&mut serving, start, &["value"]);
+        let before = serving.stage.draw();
+
+        serving.stage.type_text("u");
+        let after = serving.stage.draw();
+
+        let line = after.iter().position(|row| row.contains("f(valu")).expect("the line");
+        let first = line + 1 + usize::from(PopupFrame::BORDER);
+        assert_eq!(column(&after[first], "value"), column(&before[first], "value"));
+        assert_eq!(column(&after[first], "value"), column(&after[line], "valu"));
     }
 
     /// Moves the open list's choice by `by` rows, and hands the plugin what that fired.
@@ -1676,12 +1857,13 @@ mod tests {
     #[tokio::test]
     async fn the_chosen_item_is_asked_about_and_its_answer_shown_beside_the_list() {
         let mut serving = Serving::new("fn main() {}\n");
-        listing(&mut serving, &["push", "pop"]);
+        listing(&mut serving, &["push", "peek"]);
 
         let (mut asked, _) = traffic(&mut serving);
         let (label, reply) = asked.pop().expect("a question");
         assert_eq!(label, "push", "the first row");
-        reply(Ok(json!({ "label": "push", "documentation": "Appends." })));
+        let documentation = json!({ "kind": "markdown", "value": "Appends." });
+        reply(Ok(json!({ "label": "push", "documentation": documentation })));
         serving.pump();
 
         assert_eq!(shown(&mut serving).as_deref(), Some("Appends."));
@@ -1690,13 +1872,13 @@ mod tests {
     #[tokio::test]
     async fn choosing_another_item_takes_back_the_question_and_coming_back_asks_again() {
         let mut serving = Serving::new("fn main() {}\n");
-        listing(&mut serving, &["push", "pop"]);
+        listing(&mut serving, &["push", "peek"]);
         let (first, _) = traffic(&mut serving);
 
         choose(&mut serving, 1);
         let (second, cancelled) = traffic(&mut serving);
         assert_eq!(cancelled.len(), 1, "the first question taken back");
-        assert_eq!(second.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(), ["pop"]);
+        assert_eq!(second.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(), ["peek"]);
         for (_, reply) in first {
             reply(Err(RequestFailed::Cancelled));
         }
@@ -1750,7 +1932,7 @@ mod tests {
     #[tokio::test]
     async fn an_answer_to_a_question_taken_back_is_not_shown() {
         let mut serving = Serving::new("fn main() {}\n");
-        listing(&mut serving, &["push", "pop"]);
+        listing(&mut serving, &["push", "peek"]);
         let (mut first, _) = traffic(&mut serving);
         choose(&mut serving, 1);
         let _second = traffic(&mut serving);
@@ -1774,39 +1956,59 @@ pub mod panel {
     use keydo_core::action::WidgetActionResult;
     use keydo_core::context::ExecutionContext;
     use keydo_core::plugin::deps::ratatui::buffer::Buffer;
+    use keydo_core::plugin::deps::ratatui::layout::Position;
     use keydo_core::plugin::deps::ratatui::layout::Rect;
+    use keydo_core::plugin::deps::ratatui::layout::Size;
+    use keydo_core::plugin::deps::ratatui::style::Modifier;
     use keydo_core::plugin::deps::ratatui::style::Style;
     use keydo_core::plugin::deps::ratatui::text::Line;
     use keydo_core::plugin::deps::ratatui::text::Span;
-    use keydo_core::plugin::deps::ratatui::widgets::Block;
-    use keydo_core::plugin::deps::ratatui::widgets::BorderType;
-    use keydo_core::plugin::deps::ratatui::widgets::Borders;
-    use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
     use keydo_core::plugin::deps::ratatui::widgets::Widget;
-    use keydo_core::plugin::deps::ratatui::widgets::Wrap;
+    use keydo_core::tui::markdown::FenceHighlighter;
+    use keydo_core::tui::markdown::Header;
+    use keydo_core::tui::popup::MarkdownPanel;
+    use keydo_core::tui::popup::PopupFrame;
+    use keydo_core::tui::popup::Scroll;
+    use keydo_core::tui::popup::ScrollDirection;
+    use keydo_core::tui::popup::Side;
     use keydo_core::tui::widget::CurrentWidget;
     use keydo_core::tui::widget::CurrentWidgetContext;
+    use keydo_core::tui::widget::FloatPlacement;
+    use keydo_core::tui::widget::FloatSpace;
     use keydo_core::tui::widget::Floatable;
     use keydo_core::tui::widget::Focusable;
     use keydo_core::tui::widget::Renderable;
     use keydo_core::tui::widget::ViewContext;
     use keydo_core::tui::widget::WidgetId;
+    use keydo_core::tui::widget::editor::Editor;
+    use unicode_segmentation::UnicodeSegmentation;
 
     use super::Asked;
     use super::CompletionDocsWanted;
     use super::Item;
     use super::ItemKey;
     use super::WantedDocs;
+    use super::kind_name;
+    use super::matched_chars;
     use super::matching;
     use super::reselect;
     use super::still_completing;
     use crate::servers::status::ServerKey;
-    use crate::ui::panel;
 
-    const WIDTH: u16 = 60;
-    const DOC_WIDTH: u16 = 50;
+    /// Between the list and its documentation, left blank.
+    const DOC_GAP: u16 = 1;
+    /// The widest a label and its detail are drawn before they are cut short.
+    const LABEL_MAX_WIDTH: usize = 32;
+    /// Between a label and its kind.
+    const KIND_GAP: usize = 2;
+    /// The narrowest documentation worth drawing beside the list.
+    const DOC_MIN_WIDTH: u16 = 30;
+    /// A comfortable measure for prose.
+    const DOC_MAX_WIDTH: u16 = 72;
+    /// Rows of documentation drawn before it scrolls.
+    const DOC_MAX_ROWS: u16 = 12;
     /// Enough to choose from without covering the code being written.
-    pub(super) const MAX_ROWS: usize = 10;
+    const MAX_ROWS: usize = 10;
 
     /// The offers for the name being typed, and which one is chosen.
     pub struct CompletionPanel {
@@ -1822,6 +2024,23 @@ pub mod panel {
         documented: HashMap<ItemKey, Option<String>>,
         /// The item whose documentation is being asked for.
         asking: Option<ItemKey>,
+        /// Where its placement put the list and the documentation, which it draws.
+        layout: Option<Layout>,
+        /// Where the documentation is scrolled to.
+        documentation_scroll: Scroll,
+        /// The name as typed, whose letters are marked in the labels.
+        typed: String,
+        /// How wide the widest label and the widest kind among the rows are.
+        columns: (usize, usize),
+        /// The language of the text being completed, which the item's signature is written in.
+        language: Option<String>,
+    }
+
+    /// Where the list and the documentation beside it go.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Layout {
+        list: Rect,
+        documentation: Option<Rect>,
     }
 
     /// One server's latest offers.
@@ -1846,6 +2065,11 @@ pub mod panel {
                 start,
                 documented: HashMap::new(),
                 asking: None,
+                layout: None,
+                documentation_scroll: Scroll::default(),
+                typed: String::new(),
+                columns: (0, 0),
+                language: None,
             };
             list.show(bucket, start, typed);
             list
@@ -1854,10 +2078,13 @@ pub mod panel {
         /// Replaces `bucket.server`'s offers with `bucket`, asked about the name at `start`,
         /// and narrows every server's to `typed`. Offers about another name are dropped.
         pub(crate) fn show(&mut self, bucket: Bucket, start: usize, typed: &str) {
-            // Held by its own answer, so the selection outlives its bucket being replaced.
+            self.documentation_scroll = Scroll::default();
+            // Held by its own answer, so the selection outlives its bucket being replaced. More
+            // of the name typed chooses the best match again.
             let previous = self
                 .rows
                 .get(self.selected)
+                .filter(|_| typed == self.typed)
                 .map(|&(bucket, index)| (Arc::clone(&self.buckets[bucket].items), index));
             if start != self.start {
                 self.buckets.clear();
@@ -1891,6 +2118,13 @@ pub mod panel {
             let previous = previous.as_ref().map(|(items, index)| &items[*index]);
             self.selected = exact
                 .unwrap_or_else(|| reselect(self.rows.iter().map(|&row| self.item(row)), previous));
+            self.typed = typed.to_string();
+            self.columns = self.rows.iter().fold((0, 0), |(label, kind), &row| {
+                let item = self.item(row);
+                let kind_width = item.kind.and_then(kind_name).map_or(0, str::len);
+                let label_width = labelled(item, LABEL_MAX_WIDTH).iter().map(Span::width).sum();
+                (label.max(label_width), kind.max(kind_width))
+            });
         }
 
         fn item(&self, (bucket, index): (usize, usize)) -> &Item {
@@ -1966,32 +2200,194 @@ pub mod panel {
             let len = self.rows.len() as isize;
             if len > 0 {
                 self.selected = (self.selected as isize + by).rem_euclid(len) as usize;
+                self.documentation_scroll = Scroll::default();
             }
         }
 
-        /// The rows on screen, scrolled so the selection stays visible, and its index among them.
-        fn window(&self) -> (Vec<&Item>, usize) {
-            let rows = MAX_ROWS.min(self.rows.len());
+        pub(crate) fn scroll_documentation_down(
+            &mut self,
+            _: WidgetId,
+            _: &(),
+            _: &mut dyn ExecutionContext,
+        ) -> WidgetActionResult<Self> {
+            self.scroll_documentation(ScrollDirection::Down);
+            Ok(WidgetActionOutcome::Done)
+        }
+
+        pub(crate) fn scroll_documentation_up(
+            &mut self,
+            _: WidgetId,
+            _: &(),
+            _: &mut dyn ExecutionContext,
+        ) -> WidgetActionResult<Self> {
+            self.scroll_documentation(ScrollDirection::Up);
+            Ok(WidgetActionOutcome::Done)
+        }
+
+        /// Moves the documentation half the height drawn, stopping at its end.
+        pub(crate) fn scroll_documentation(&mut self, direction: ScrollDirection) {
+            self.documentation_scroll.by_half(direction);
+        }
+
+        /// The rows `visible` holds, scrolled so the selection stays in view, and its index there.
+        fn window(&self, visible: usize) -> (Vec<&Item>, usize) {
+            let rows = visible.min(MAX_ROWS).min(self.rows.len());
             let selected = self.selected.min(self.rows.len().saturating_sub(1));
             let first = selected.saturating_sub(rows.saturating_sub(1));
             let shown = self.rows[first..first + rows].iter().map(|&row| self.item(row)).collect();
             (shown, selected - first)
         }
 
-        /// The documentation to draw beside the list, if there is room for both in `full`.
-        fn beside(&self, full: Rect) -> Option<&str> {
-            (full.width >= WIDTH + DOC_WIDTH).then(|| self.documentation()).flatten()
+        fn height(&self, main: Rect) -> u16 {
+            let rows = MAX_ROWS.min(self.rows.len()) as u16;
+            if rows == 0 {
+                return 0;
+            }
+            (rows + PopupFrame::CHROME.height).min(main.height)
         }
 
-        fn height(&self, full: Rect) -> u16 {
-            let rows = MAX_ROWS.min(self.rows.len()) as u16;
-            let documentation = self.beside(full).map_or(0, |text| {
-                let inner = panel::inner_width(full, DOC_WIDTH);
-                let lines = Paragraph::new(text).wrap(Wrap { trim: false }).line_count(inner);
-                u16::try_from(lines.min(MAX_ROWS)).unwrap_or(u16::MAX)
-            });
-            panel::bordered_height(full, rows.max(documentation))
+        /// As wide as the widest row, so the list is no wider than what it offers.
+        fn width(&self) -> u16 {
+            let (label, kind) = self.columns;
+            let kind = if kind > 0 { KIND_GAP + kind } else { 0 };
+            u16::try_from(label + kind).unwrap_or(u16::MAX) + PopupFrame::CHROME.width
         }
+
+        /// `show` given the chosen item's signature over its documentation, when it has either.
+        fn with_docs<R>(&self, show: impl FnOnce(&MarkdownPanel) -> R) -> Option<R> {
+            let (item, _) = self.chosen()?;
+            let signature = signature(item);
+            // A server that gives no signature writes it at the top of the documentation.
+            let header = signature.as_deref().map_or(Header::OpeningFences, |code| Header::Code {
+                code,
+                language: self.language.as_deref(),
+            });
+            let docs = MarkdownPanel::new(header, self.documentation().unwrap_or_default());
+            (!docs.is_empty()).then(|| show(&docs))
+        }
+
+        /// Where `space`'s host drew the start of the name being completed.
+        fn name_cell(&self, space: FloatSpace<'_>) -> Option<Position> {
+            let editor = space.host?.as_any().downcast_ref::<Editor>()?;
+            editor.document.cell_of(self.start)
+        }
+
+        /// The list under the name's line with its labels under the name, documentation beside.
+        fn lay_out(&self, space: FloatSpace<'_>) -> Layout {
+            let at = labels_at(self.name_cell(space), space.cursor, space.main);
+            let size = Size { width: self.width(), height: self.height(space.main) };
+            let list = space.beside(at, size, Side::Below);
+            let below = at.is_some_and(|at| list.y > at.y);
+            let documentation = self
+                .with_docs(|docs| documentation_area(space.main, list, below, docs))
+                .flatten()
+                .filter(|_| list.height > 0);
+            Layout { list, documentation }
+        }
+
+        /// Draws the documentation into `area`, scrolled to where it was left.
+        fn render_documentation(&mut self, area: Rect, buf: &mut Buffer, ctx: &ViewContext) {
+            let theme = ctx.runtime().theme();
+            let highlight = FenceHighlighter::new(ctx.runtime().syntax_loader(), theme);
+            let mut scroll = self.documentation_scroll;
+            self.with_docs(|docs| docs.render(area, buf, theme, &highlight, Some(&mut scroll)));
+            self.documentation_scroll = scroll;
+        }
+    }
+
+    impl Layout {
+        /// The list, and the documentation with the gap between them, which is left blank.
+        fn parts(self) -> Vec<Rect> {
+            let documentation = self.documentation.map(|documentation| {
+                let x = if documentation.x > self.list.x {
+                    documentation.x - DOC_GAP
+                } else {
+                    documentation.x
+                };
+                Rect { x, width: documentation.width + DOC_GAP, ..documentation }
+            });
+            [Some(self.list), documentation].into_iter().flatten().collect()
+        }
+    }
+
+    /// The cell the list's labels start in: under the name, below the cursor's row if it wrapped.
+    fn labels_at(
+        name: Option<Position>,
+        cursor: Option<Position>,
+        bounds: Rect,
+    ) -> Option<Position> {
+        let at = match name {
+            Some(name) => {
+                Position { y: cursor.map_or(name.y, |cursor| cursor.y.max(name.y)), ..name }
+            }
+            None => cursor?,
+        };
+        Some(PopupFrame::origin_for_text_at(at, bounds))
+    }
+
+    /// Beside `list` on the side that holds `docs`, else the roomier, and as tall as they need.
+    fn documentation_area(
+        main: Rect,
+        list: Rect,
+        below: bool,
+        docs: &MarkdownPanel,
+    ) -> Option<Rect> {
+        let wanted = docs.wanted_width().clamp(DOC_MIN_WIDTH, DOC_MAX_WIDTH);
+        let right = main.right().saturating_sub(list.right() + DOC_GAP);
+        let left = list.x.saturating_sub(main.x + DOC_GAP);
+        let on_right = right >= wanted || (left < wanted && right >= left);
+        let room = if on_right { right } else { left };
+        if room < DOC_MIN_WIDTH {
+            return None;
+        }
+        let width = wanted.min(room);
+        let x = if on_right { list.right() + DOC_GAP } else { list.x - DOC_GAP - width };
+        let tall =
+            if below { main.bottom().saturating_sub(list.y) } else { list.bottom() - main.y };
+        let height = docs.height(width, tall.min(DOC_MAX_ROWS + PopupFrame::CHROME.height));
+        if height == 0 {
+            return None;
+        }
+        let y = if below { list.y } else { list.bottom() - height };
+        Some(Rect { x, y, width, height })
+    }
+
+    /// The signature shown over an item's documentation, unless it says no more than the label.
+    fn signature(item: &Item) -> Option<String> {
+        let detail = item.detail.as_deref()?.trim();
+        let name = item.label.split(['(', '<', ' ']).next().unwrap_or(&item.label);
+        (!detail.is_empty() && detail.split('<').next() != Some(name)).then(|| detail.to_string())
+    }
+
+    /// An item's label and, after it, its label detail, cut to `width` columns, the detail first.
+    fn labelled(item: &Item, width: usize) -> Vec<Span<'static>> {
+        let label = cut(&item.label, width);
+        let room = width.saturating_sub(Line::raw(label.as_str()).width() + 1);
+        let detail = item.label_detail.as_deref().filter(|_| room >= 2);
+        let mut spans = vec![Span::raw(label)];
+        if let Some(detail) = detail {
+            spans.push(Span::raw(format!(" {}", cut(detail, room))));
+        }
+        spans
+    }
+
+    /// `label`, cut to `width` columns with a `…`.
+    fn cut(label: &str, width: usize) -> String {
+        if Line::raw(label).width() <= width {
+            return label.to_string();
+        }
+        let mut cut = String::new();
+        let mut used = 0;
+        for ch in label.chars() {
+            let ch_width = Line::raw(ch.to_string()).width();
+            if used + ch_width >= width {
+                break;
+            }
+            cut.push(ch);
+            used += ch_width;
+        }
+        cut.push('…');
+        cut
     }
 
     impl Renderable for CompletionPanel {
@@ -2013,57 +2409,70 @@ pub mod panel {
             }
         }
 
+        /// Draws the list and its documentation where its placement laid them out.
         fn render(
             &mut self,
-            area: Rect,
+            _area: Rect,
             buf: &mut Buffer,
             ctx: &ViewContext,
             _current: CurrentWidgetContext,
         ) {
+            let Some(Layout { list, documentation }) = self.layout.take() else {
+                return;
+            };
             if self.rows.is_empty() {
                 return;
             }
             let theme = ctx.runtime().theme();
-            let block = || {
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_type(BorderType::Rounded)
-                    .border_style(theme.get("ui.notification.info"))
-            };
-            let plain = theme.get("ui.notification.text");
-            let list_area = match self.beside(area) {
-                Some(documentation) => {
-                    let list = Rect { width: WIDTH, ..area };
-                    let docs = Rect { x: area.x + WIDTH, width: area.width - WIDTH, ..area };
-                    let inner = block().inner(docs);
-                    block().render(docs, buf);
-                    Paragraph::new(documentation)
-                        .wrap(Wrap { trim: false })
-                        .style(plain)
-                        .render(inner, buf);
-                    list
-                }
-                None => area,
-            };
-            let inner = block().inner(list_area);
-            block().render(list_area, buf);
-
-            let chosen = theme.try_get("ui.selection").unwrap_or_else(|| Style::new().reversed());
-            let dim = theme.try_get("ui.virtual").unwrap_or(plain);
-            let (rows, cursor) = self.window();
-            let lines: Vec<Line> = rows
-                .iter()
-                .enumerate()
-                .map(|(row, item)| {
-                    let style = if row == cursor { chosen } else { plain };
-                    let mut spans = vec![Span::styled(item.label.clone(), style)];
-                    if let Some(detail) = &item.detail {
-                        spans.push(Span::styled(format!("  {detail}"), dim));
+            if let Some(documentation) = documentation {
+                self.render_documentation(documentation, buf, ctx);
+            }
+            let block = PopupFrame::block(theme);
+            let inner = block.inner(list);
+            block.render(list, buf);
+            let chosen = theme
+                .try_get("ui.menu.selected")
+                .or_else(|| theme.try_get("ui.selection"))
+                .unwrap_or_else(|| Style::new().reversed());
+            let dim = theme.try_get("ui.text.muted").unwrap_or_default();
+            let matched = theme
+                .try_get_exact("ui.menu.match")
+                .unwrap_or_else(|| Style::new().add_modifier(Modifier::BOLD));
+            let content = PopupFrame::inner(list);
+            let (label_width, _) = self.columns;
+            let (rows, cursor) = self.window(usize::from(inner.height));
+            let first = self.selected.min(self.rows.len().saturating_sub(1)) - cursor;
+            for (row, item) in rows.iter().enumerate() {
+                let y = inner.y + row as u16;
+                // The chosen row's detail and kind stay readable on the selection.
+                let quiet = if row == cursor {
+                    buf.set_style(Rect { y, height: 1, ..inner }, chosen);
+                    Style::new()
+                } else {
+                    dim
+                };
+                let marked = matched_chars(&item.label, &self.typed);
+                let mut spans = Vec::new();
+                for (at, span) in labelled(item, label_width).into_iter().enumerate() {
+                    if at > 0 {
+                        spans.push(span.style(quiet));
+                        continue;
                     }
-                    Line::from(spans)
-                })
-                .collect();
-            Paragraph::new(lines).render(inner, buf);
+                    spans.extend(span.content.graphemes(true).enumerate().map(|(at, grapheme)| {
+                        let hit = u32::try_from(at).is_ok_and(|at| marked.contains(&at));
+                        Span::styled(grapheme.to_string(), if hit { matched } else { Style::new() })
+                    }));
+                }
+                if let Some(kind) = item.kind.and_then(kind_name) {
+                    let drawn: usize = spans.iter().map(Span::width).sum();
+                    spans.push(Span::raw(" ".repeat(label_width.saturating_sub(drawn) + KIND_GAP)));
+                    spans.push(Span::styled(kind, quiet));
+                }
+                Line::from(spans).render(Rect { y, height: 1, ..content }, buf);
+            }
+            let total = u16::try_from(self.rows.len()).unwrap_or(u16::MAX);
+            let first = u16::try_from(first).unwrap_or(u16::MAX);
+            PopupFrame::scrollbar(list, buf, theme, total, first);
         }
 
         fn as_any(&self) -> &dyn std::any::Any {
@@ -2079,10 +2488,13 @@ pub mod panel {
     impl Focusable for CompletionPanel {}
 
     impl Floatable for CompletionPanel {
-        /// Bottom left: a floating widget gets the frame, not the cursor position.
-        fn floating_area(&self, full: Rect) -> Rect {
-            let width = if self.beside(full).is_some() { WIDTH + DOC_WIDTH } else { WIDTH };
-            panel::bottom_left(full, width, self.height(full))
+        /// The list and its documentation, with the code beside a shorter list left showing.
+        fn place(&mut self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+            let editor = space.host.and_then(|host| host.as_any().downcast_ref::<Editor>());
+            self.language = editor.and_then(Editor::language_name);
+            let layout = self.lay_out(space);
+            self.layout = Some(layout);
+            FloatPlacement::of_parts(layout.parts())
         }
     }
 
@@ -2119,6 +2531,8 @@ pub mod panel {
                     label: (*label).into(),
                     filter: (*label).into(),
                     detail: None,
+                    kind: None,
+                    label_detail: None,
                     range: None,
                     text: (*label).into(),
                     snippet: false,
@@ -2155,15 +2569,18 @@ pub mod panel {
 
         #[test]
         fn an_empty_panel_takes_no_room() {
-            assert_eq!(panel_of(0).floating_area(full()).height, 0);
-            assert_eq!(panel_of(0).window().0.len(), 0);
+            assert_eq!(panel_of(0).lay_out(FloatSpace::bare(full())).list.height, 0);
+            assert_eq!(panel_of(0).window(MAX_ROWS).0.len(), 0);
         }
 
         #[test]
         fn a_long_list_is_capped_at_what_fits() {
             let panel = panel_of(200);
 
-            assert_eq!(panel.floating_area(full()).height, MAX_ROWS as u16 + 2);
+            assert_eq!(
+                panel.lay_out(FloatSpace::bare(full())).list.height,
+                MAX_ROWS as u16 + PopupFrame::CHROME.height
+            );
         }
 
         #[test]
@@ -2171,7 +2588,7 @@ pub mod panel {
             let mut panel = panel_of(50);
             panel.step(12);
 
-            let (rows, cursor) = panel.window();
+            let (rows, cursor) = panel.window(MAX_ROWS);
 
             assert_eq!(rows.len(), MAX_ROWS);
             assert_eq!(rows[cursor].label, "item12", "the selected row is on screen");
@@ -2198,6 +2615,30 @@ pub mod panel {
             panel.show(bucket(0, reordered, 1), 0, "");
 
             assert_eq!(panel.chosen().expect("a row").0.label, "item1");
+        }
+
+        fn signed(label: &str, detail: &str) -> Option<String> {
+            signature(&Item { detail: Some(detail.into()), ..offers(0, &[label]).remove(0) })
+        }
+
+        #[test]
+        fn a_signature_that_only_repeats_the_label_is_left_out() {
+            assert_eq!(signed("BTreeSet", "BTreeSet<K, A>"), None);
+            assert_eq!(
+                signed("len()", "fn(&self) -> usize").as_deref(),
+                Some("fn(&self) -> usize")
+            );
+        }
+
+        #[test]
+        fn typing_more_of_the_name_chooses_the_best_match_again() {
+            let mut panel =
+                CompletionPanel::new(bucket(0, offers(0, &["split", "iter"]), 0), 0, "");
+            panel.step(1);
+
+            panel.show(bucket(0, offers(0, &["split", "iter"]), 1), 0, "it");
+
+            assert_eq!(panel.chosen().expect("a row").0.label, "iter");
         }
 
         #[test]
@@ -2300,15 +2741,187 @@ pub mod panel {
             assert_eq!(asks_about(&mut list), None);
         }
 
-        #[test]
-        fn documentation_sits_beside_the_list_only_when_both_fit() {
+        /// Two items, the first documented with `documentation`.
+        fn documented(documentation: &str) -> CompletionPanel {
             let mut list = undocumented(2);
             let (key, _) = list.take_question().expect("asked");
-            list.document(key, Some("Adds things up.".into()));
+            list.document(key, Some(documentation.into()));
+            list
+        }
 
-            assert_eq!(list.floating_area(full()).width, WIDTH + DOC_WIDTH);
-            let cramped = Rect { width: WIDTH + DOC_WIDTH - 1, ..full() };
-            assert_eq!(list.floating_area(cramped).width, WIDTH);
+        /// Where a list documented with `documentation` goes, with no host, from `cursor`.
+        fn documented_at(full: Rect, (x, y): (u16, u16), documentation: &str) -> Layout {
+            let cursor = Some(Position { x, y });
+            documented(documentation).lay_out(FloatSpace { cursor, ..FloatSpace::bare(full) })
+        }
+
+        #[test]
+        fn documentation_goes_right_of_the_list_when_it_fits_there() {
+            let placed = documented_at(full(), (10, 5), "Adds things up.");
+
+            assert_eq!(
+                placed.list.x,
+                10 - PopupFrame::BORDER - PopupFrame::PADDING,
+                "its text from the cursor's column"
+            );
+            let right = placed.list.right() + DOC_GAP;
+            assert_eq!(
+                placed.documentation,
+                Some(Rect::new(right, 6, DOC_MIN_WIDTH, 1 + PopupFrame::CHROME.height))
+            );
+        }
+
+        #[test]
+        fn documentation_goes_left_of_the_list_when_the_right_has_no_room() {
+            let placed = documented_at(full(), (100, 5), "Adds things up.");
+
+            assert_eq!(
+                placed.list.x,
+                100 - PopupFrame::BORDER - PopupFrame::PADDING,
+                "the list stays where it is"
+            );
+            let left = placed.list.x - DOC_GAP - DOC_MIN_WIDTH;
+            assert_eq!(placed.documentation.map(|docs| docs.x), Some(left));
+        }
+
+        #[test]
+        fn documentation_is_left_out_with_no_room_on_either_side() {
+            let list = documented("Adds things up.").width();
+            let narrow = Rect { width: list + DOC_GAP + DOC_MIN_WIDTH - 1, ..full() };
+
+            assert_eq!(documented_at(narrow, (0, 5), "Adds things up.").documentation, None);
+        }
+
+        #[test]
+        fn documentation_is_as_wide_as_its_longest_line_up_to_the_room_beside_the_list() {
+            let line = "x".repeat(70);
+
+            let list = documented(&line).width();
+            let roomy = documented_at(full(), (0, 5), &line);
+            let cramped =
+                documented_at(Rect { width: list + DOC_GAP + 50, ..full() }, (0, 5), &line);
+
+            assert_eq!(roomy.documentation.map(|docs| docs.width), Some(72));
+            assert_eq!(cramped.documentation.map(|docs| docs.width), Some(50));
+        }
+
+        #[test]
+        fn documentation_is_taller_than_the_list_up_to_its_most_rows() {
+            let lines: Vec<String> = (0..30).map(|n| format!("line {n}")).collect();
+            let long = format!("```\n{}\n```", lines.join("\n"));
+
+            let placed = documented_at(full(), (0, 5), &long);
+
+            assert_eq!(placed.list.height, 2 + PopupFrame::CHROME.height);
+            let shape = placed.documentation.map(|docs| (docs.y, docs.height));
+            assert_eq!(shape, Some((6, DOC_MAX_ROWS + PopupFrame::CHROME.height)));
+        }
+
+        #[test]
+        fn documentation_over_the_line_grows_up_from_the_bottom_of_the_list() {
+            let long = (0..20).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+
+            let placed = documented_at(full(), (0, 37), &long);
+
+            assert_eq!(placed.list.bottom(), 37, "turned over the line near the status line");
+            assert_eq!(placed.documentation.map(|docs| docs.bottom()), Some(37));
+        }
+
+        fn bounds() -> Rect {
+            Rect::new(0, 0, 120, 40)
+        }
+
+        #[test]
+        fn the_labels_start_under_the_name_inside_the_border_and_padding() {
+            let x = 10 - PopupFrame::BORDER - PopupFrame::PADDING;
+            let labels =
+                labels_at(Some(Position::new(10, 3)), Some(Position::new(14, 3)), bounds());
+            assert_eq!(labels, Some(Position::new(x, 3)));
+        }
+
+        #[test]
+        fn the_labels_go_below_the_row_the_name_wrapped_onto() {
+            let x = 70 - PopupFrame::BORDER - PopupFrame::PADDING;
+            let labels = labels_at(Some(Position::new(70, 3)), Some(Position::new(2, 4)), bounds());
+            assert_eq!(labels, Some(Position::new(x, 4)));
+        }
+
+        #[test]
+        fn the_labels_follow_the_cursor_with_no_name_drawn() {
+            let x = 14 - PopupFrame::BORDER - PopupFrame::PADDING;
+            assert_eq!(
+                labels_at(None, Some(Position::new(14, 3)), bounds()),
+                Some(Position::new(x, 3))
+            );
+        }
+
+        #[test]
+        fn a_name_at_the_left_edge_keeps_the_list_inside_the_window() {
+            let bounds = Rect { x: 5, ..bounds() };
+            let labels = labels_at(Some(Position::new(5, 3)), Some(Position::new(7, 3)), bounds);
+            assert_eq!(labels, Some(Position::new(5, 3)));
+        }
+
+        #[test]
+        fn only_the_list_and_its_documentation_are_drawn_in() {
+            let list = documented("doc");
+            let space =
+                FloatSpace { cursor: Some(Position::new(10, 5)), ..FloatSpace::bare(full()) };
+
+            let parts = list.lay_out(space).parts();
+            let area = FloatPlacement::of_parts(parts.clone()).area();
+
+            assert_eq!(parts.len(), 2);
+            assert!(parts.iter().all(|part| area.contains(part.as_position())));
+        }
+
+        #[test]
+        fn documentation_scrolls_half_its_height_and_stops_at_its_end() {
+            let mut list = documented("doc");
+            list.documentation_scroll.fit(10, 25);
+
+            let tops: Vec<u16> = (0..4)
+                .map(|_| {
+                    list.scroll_documentation(ScrollDirection::Down);
+                    list.documentation_scroll.top()
+                })
+                .collect();
+            list.scroll_documentation(ScrollDirection::Up);
+
+            assert_eq!(tops, [5, 10, 15, 15]);
+            assert_eq!(list.documentation_scroll.top(), 10);
+        }
+
+        #[test]
+        fn choosing_another_item_shows_its_documentation_from_the_top() {
+            let mut list = documented("doc");
+            list.documentation_scroll.fit(10, 25);
+            list.scroll_documentation(ScrollDirection::Down);
+
+            list.step(1);
+
+            assert_eq!(list.documentation_scroll.top(), 0);
+        }
+
+        #[test]
+        fn the_list_sits_under_the_line_being_typed_without_a_host() {
+            let panel = panel_of(3);
+            let space =
+                FloatSpace { cursor: Some(Position::new(8, 20)), ..FloatSpace::bare(full()) };
+
+            let x = 8 - PopupFrame::BORDER - PopupFrame::PADDING;
+            assert_eq!(panel.lay_out(space).list.as_position(), (x, 21).into());
+        }
+
+        #[test]
+        fn the_chosen_row_stays_in_view_when_the_list_is_cut_short() {
+            let mut panel = panel_of(12);
+            panel.step(9);
+
+            let (rows, chosen) = panel.window(4);
+
+            assert_eq!(rows.len(), 4);
+            assert_eq!(rows[chosen].label, "item9");
         }
 
         /// After a `.`, what was offered for the word before it is about another name.

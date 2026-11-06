@@ -84,6 +84,13 @@ impl TakenWidget {
         }
     }
 
+    pub(crate) fn as_floating_mut(&mut self) -> Option<&mut FloatingEntry> {
+        match self {
+            TakenWidget::Floating(_, w) => Some(&mut w.widget),
+            TakenWidget::Docked(..) | TakenWidget::Main(..) => None,
+        }
+    }
+
     pub(crate) fn as_renderable_mut(&mut self) -> &mut dyn Renderable {
         match self {
             TakenWidget::Docked(_, w) => w.widget.as_renderable_mut(),
