@@ -1160,7 +1160,7 @@ impl Window {
         else {
             return false;
         };
-        editor.document.follow(&edit.changes);
+        editor.follow(&edit.changes);
         true
     }
 

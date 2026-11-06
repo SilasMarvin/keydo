@@ -1,4 +1,6 @@
+use crate::config::EditorConfig;
 use crate::config::GlobalConfig;
+use crate::input::TextInsertConfig;
 use crate::input::TextIntent;
 use crate::line_ending::LineEnding;
 use crate::mode::ModeId;
@@ -84,9 +86,16 @@ pub struct EditorView<'a> {
     pub(crate) epoch: u64,
     /// The mode the editor is handling input in.
     pub(crate) mode: ModeId,
+    /// Text typed now replaces each selected range, as over a placeholder.
+    pub(crate) replaces_selection: bool,
 }
 
 impl<'a> EditorView<'a> {
+    /// How text goes in here under `editor`, replacing the selection when it is armed to be.
+    pub fn insert_config(&self, editor: &EditorConfig) -> TextInsertConfig {
+        TextInsertConfig { replace_selection: self.replaces_selection, ..editor.into() }
+    }
+
     /// Stamp `txn`, which carries out `intent`, with this view's epoch for staleness detection; the
     /// intent decides whether it joins the previous undo step and whether it counts as typed in
     /// this view's mode.

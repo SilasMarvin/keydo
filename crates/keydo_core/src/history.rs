@@ -19,11 +19,10 @@ use crate::window::WindowId;
 /// position of the revision in the live storage `Vec`. Identity is storage, so
 /// all reads are O(1) and there is no separate id→index map to maintain.
 ///
-/// Crate-internal: plugins and the [`EditorView`] they receive no longer name
-/// this type; they use [`EditorView::prepare`] to stamp a transaction with the
-/// current epoch and hand the resulting `PreparedEdit` to the editor.
+/// Outside the crate it only names a revision to compare against; edits are stamped with
+/// [`EditorView::prepare`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RevisionId(usize);
+pub struct RevisionId(usize);
 
 impl RevisionId {
     pub(crate) const ROOT: Self = Self(0);
@@ -242,8 +241,17 @@ impl History {
     }
 
     #[inline]
-    pub(crate) fn current_revision(&self) -> RevisionId {
+    pub fn current_revision(&self) -> RevisionId {
         RevisionId(self.current)
+    }
+
+    /// Whether the current revision is `revision` or one made after it on the same line of edits.
+    pub fn descends_from(&self, revision: RevisionId) -> bool {
+        let mut at = self.current;
+        while at > revision.0 {
+            at = self.revisions[at].parent.0;
+        }
+        at == revision.0
     }
 
     /// Seals the current revision for a save of its text, and returns it.

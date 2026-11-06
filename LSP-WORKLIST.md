@@ -80,18 +80,15 @@ what needs it; items here name those by TODO number.
   are identical and the later one covers the other. VS Code anchors these to the cursor and lets
   its layout place them; Helix keeps them on separate layers. Anchoring to the cursor is the fix,
   and it touches `hover.rs`, `signature.rs` and `completion.rs` alike.
-- [ ] 20. The signature panel does not close when the cursor leaves a call without leaving the
-  mode (arrow keys in insert, a click). Its settle sees the move but cannot tell where the call
-  ends; only the server knows. Needs TODO 21, a cursor-moved event to re-ask on.
-- [ ] 21. Hover cannot be scrolled. It is a render-only panel whose text is cut to 12 lines
-  (`hover.rs`). Make it an overlay on the editor in normal mode with Ctrl+d and Ctrl+u bound, as
-  Helix's popup does, and keep the full text.
-- [ ] 22. Snippets in completion, once TODO 22 lands them in core: claim `snippetSupport`, hand
-  the item's text to core, and remove `completion::filled_in`.
-- [ ] 28. Show the selected completion item's documentation beside the list, as VS Code, Helix,
-  Zed and JetBrains do. rust-analyzer leaves documentation out of the list for a client that
-  says it will fetch it later, so this means asking `completionItem/resolve` as the selection
-  moves (Helix's way) and a panel next to the list to draw it in.
+- [x] 20. Done: a move while a signature shows asks its server again on `SelectionChanged`
+  (TODO 21), and the panel closes when the server answers that the cursor left the call.
+- [x] 21. Done: hover keeps the server's whole answer in a popup attached to the editor, in its own
+  `HoverPopup` mode, and keydo_helix_movement binds Ctrl+d and Ctrl+u to scroll it.
+- [x] 22. Done: `snippetSupport` is claimed, a snippet item's text goes to
+  `keydo_snippet::session::insert` through `ApplyEdits`, and `completion::filled_in` is gone.
+- [x] 28. Done: the chosen item's documentation is drawn beside the list, as it came or asked
+  for with `completionItem/resolve` the first time the item is chosen, the window's last such
+  question taken back.
 - [ ] 23. Make `keydo_lsp` configurable: how hover is shown, icons, where errors and info appear
   (top right or underline).
 - [x] 8. Done: the client claims `workspace.didChangeWatchedFiles` and watches each pattern a

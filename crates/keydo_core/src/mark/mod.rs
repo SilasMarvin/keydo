@@ -105,9 +105,9 @@ impl Mark {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MarkOptions {
-    /// Gravity of `range.start`. For a point mark this is the only gravity used.
+    /// Gravity of `range.start`.
     pub start_assoc: Assoc,
-    /// Gravity of `range.end`. Ignored when `range.start == range.end`.
+    /// Gravity of `range.end`, which meets `start` when the two would cross.
     pub end_assoc: Assoc,
     /// Hide, rather than collapse, the mark when its entire range is deleted. With
     /// `undo_restore` off the mark is removed instead, since nothing could ever un-hide it.
@@ -155,16 +155,8 @@ impl RevisionSalvage {
     }
 }
 
-/// Map a mark's range through `changes`, keeping `start <= end`.
-///
-/// Mapping both endpoints independently can cross them: under `After`/`Before` gravity an
-/// insertion at a point sends `start` past the inserted text and leaves `end` before it. A
-/// point maps through one position; a range maps both and clamps.
+/// Map a mark's range through `changes`; endpoints that would cross meet at `start`.
 pub(crate) fn map_range(changes: &ChangeSet, range: Range, opts: MarkOptions) -> Range {
-    if range.start == range.end {
-        let pos = changes.map_pos(range.start, opts.start_assoc);
-        return Range { start: pos, end: pos };
-    }
     let start = changes.map_pos(range.start, opts.start_assoc);
     let end = changes.map_pos(range.end, opts.end_assoc);
     Range { start, end: end.max(start) }
@@ -184,7 +176,7 @@ mod tests {
     }
 
     #[test]
-    fn a_point_mark_maps_through_one_position() {
+    fn a_point_whose_ends_would_cross_stays_a_point_at_its_start() {
         let document = Rope::from("hello world");
         let changes = changeset(&document, 5, 5, "abc");
         let opts = MarkOptions::default();
@@ -195,6 +187,22 @@ mod tests {
         assert_eq!(
             map_range(&changes, Range { start: 5, end: 5 }, opts),
             Range { start: 8, end: 8 }
+        );
+    }
+
+    #[test]
+    fn a_point_leaning_out_at_both_ends_grows_with_what_is_typed_at_it() {
+        let document = Rope::from("hello world");
+        let changes = changeset(&document, 5, 5, "abc");
+        let opts = MarkOptions {
+            start_assoc: Assoc::Before,
+            end_assoc: Assoc::After,
+            ..MarkOptions::default()
+        };
+
+        assert_eq!(
+            map_range(&changes, Range { start: 5, end: 5 }, opts),
+            Range { start: 5, end: 8 }
         );
     }
 

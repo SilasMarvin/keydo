@@ -238,6 +238,13 @@ impl<P> MarkTree<P> {
         self.reposition(id, range, true, false)
     }
 
+    /// Changes how mark `id` moves with later edits, leaving it where it is.
+    pub fn set_options(&mut self, id: MarkId, opts: MarkOptions) -> bool {
+        let Some(&leaf) = self.leaf_of.get(&id) else { return false };
+        let entry = self.leaves[leaf.0].entries.iter_mut().find(|entry| entry.id == id);
+        entry.map(|entry| entry.opts = opts).is_some()
+    }
+
     pub fn clear(&mut self) {
         self.leaves.clear();
         self.leaves.push(Leaf { entries: Vec::new(), parent: None });

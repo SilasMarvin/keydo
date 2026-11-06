@@ -103,8 +103,8 @@ impl EditorMovement for HelixMovement {
         }
 
         let intent = self.mapper.map(input)?;
-        let txn =
-            intent.to_transaction(view.rope, view.selection, (&ctx.config().editor).into())?;
+        let insert = view.insert_config(&ctx.config().editor);
+        let txn = intent.to_transaction(view.rope, view.selection, insert)?;
         Some(MovementOutcome::Edit(view.prepare(txn, &intent)))
     }
 
@@ -174,10 +174,16 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     use keydo_lsp::format::Format;
     use keydo_lsp::goto::GotoDefinition;
     use keydo_lsp::hover::Hover;
+    use keydo_lsp::hover::HoverPopup;
+    use keydo_lsp::hover::ScrollHoverDown;
+    use keydo_lsp::hover::ScrollHoverUp;
     use keydo_lsp::references::FindReferences;
     use keydo_lsp::rename::Rename;
     use keydo_lsp::symbol::DocumentSymbols;
     use keydo_lsp::symbol::WorkspaceSymbols;
+    use keydo_snippet::session::NextTabstop;
+    use keydo_snippet::session::PrevTabstop;
+    use keydo_snippet::session::SnippetSession;
 
     let layer =
         keymaps.push_layer(LayerId::new("keydo_helix_movement.defaults"), DEFAULT_LAYER_PRIORITY);
@@ -496,6 +502,14 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
         layer.bind::<CompletionList>().action::<PrevCompletion>().keys(prev);
     }
     layer.bind::<CompletionList>().action::<CancelCompletion>().keys("Ctrl+e");
+
+    // The hover panel, over the mode it was asked in; any other key goes to the editor.
+    layer.bind::<HoverPopup>().action::<ScrollHoverDown>().keys("Ctrl+d");
+    layer.bind::<HoverPopup>().action::<ScrollHoverUp>().keys("Ctrl+u");
+
+    // A snippet's tabstops; a completion list mounted later lies over these, so Tab picks from it.
+    layer.bind::<SnippetSession>().action::<NextTabstop>().keys("Tab");
+    layer.bind::<SnippetSession>().action::<PrevTabstop>().keys("Shift+Tab");
 }
 
 #[cfg(test)]
