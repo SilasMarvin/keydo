@@ -91,6 +91,11 @@ blanks the placement's parts and renders the widget into its area straight after
 `place` is current in `render`. A hidden placement is not blanked, rendered, hit by the mouse, or
 reported to the floats above it.
 
+For popups beside the text, `keydo_core::tui::popup` places a float against a cell
+(`FloatSpace::beside`, within `FloatSpace::main`, clear of the docked widgets), frames it
+(`PopupFrame`), scrolls it (`Scroll`), and draws a framed panel of markdown (`MarkdownPanel`), laid
+out by `keydo_core::tui::markdown::Prose` with code highlighted by `FenceHighlighter`.
+
 ## 1) High-level render pipeline (editor)
 
 **Entry points**

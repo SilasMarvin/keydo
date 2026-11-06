@@ -125,6 +125,13 @@ pub mod panel {
     use keydo_core::context::ExecutionContext;
     use keydo_core::plugin::deps::ratatui::buffer::Buffer;
     use keydo_core::plugin::deps::ratatui::layout::Rect;
+    use keydo_core::plugin::deps::ratatui::layout::Size;
+    use keydo_core::tui::markdown::FenceHighlighter;
+    use keydo_core::tui::markdown::Header;
+    use keydo_core::tui::popup::MarkdownPanel;
+    use keydo_core::tui::popup::Scroll;
+    use keydo_core::tui::popup::ScrollDirection;
+    use keydo_core::tui::popup::Side;
     use keydo_core::tui::widget::CurrentWidget;
     use keydo_core::tui::widget::CurrentWidgetContext;
     use keydo_core::tui::widget::FloatPlacement;
@@ -135,13 +142,6 @@ pub mod panel {
     use keydo_core::tui::widget::ViewContext;
     use keydo_core::tui::widget::WidgetId;
     use keydo_core::tui::widget::editor::Editor;
-
-    use crate::ui::docs;
-    use crate::ui::docs::Docs;
-    use crate::ui::docs::Scroll;
-    use crate::ui::panel;
-    use crate::ui::panel::BORDER;
-    use crate::ui::panel::Side;
 
     const WIDTH: u16 = 72;
 
@@ -170,7 +170,7 @@ pub mod panel {
             _: &(),
             _: &mut dyn ExecutionContext,
         ) -> WidgetActionResult<Self> {
-            self.scroll_by_half(true);
+            self.scroll_by_half(ScrollDirection::Down);
             Ok(WidgetActionOutcome::Done)
         }
 
@@ -180,12 +180,12 @@ pub mod panel {
             _: &(),
             _: &mut dyn ExecutionContext,
         ) -> WidgetActionResult<Self> {
-            self.scroll_by_half(false);
+            self.scroll_by_half(ScrollDirection::Up);
             Ok(WidgetActionOutcome::Done)
         }
 
-        pub(crate) fn scroll_by_half(&mut self, down: bool) {
-            self.scroll.by_half(down);
+        pub(crate) fn scroll_by_half(&mut self, direction: ScrollDirection) {
+            self.scroll.by_half(direction);
         }
 
         /// The buffer and cursor offset now, if this window is showing a document.
@@ -204,17 +204,13 @@ pub mod panel {
         /// Over the cursor's line, clear of the code it describes, its text from the cursor's
         /// column.
         fn area(&self, space: FloatSpace<'_>) -> Rect {
-            let (width, height) = self.size(space.full);
-            let at = space.cursor.map(|cursor| panel::framed_at(cursor, space.full.x));
-            panel::beside(space, at, width, height, Side::Above)
+            let most = Size { width: WIDTH, height: space.main.height };
+            self.panel().beside(&space, space.cursor, most, Side::Above)
         }
 
-        /// As wide as its longest line, and as tall as its text, within `full`.
-        fn size(&self, full: Rect) -> (u16, u16) {
-            let docs = Docs { header: None, markdown: &self.contents };
-            let width = docs.wanted_width().min(WIDTH).min(full.width);
-            let rows = full.height.saturating_sub(panel::BOTTOM_MARGIN + 2 * BORDER);
-            (width, docs.height(width, rows))
+        /// What it shows: a server's hover leads with the signature, fenced.
+        fn panel(&self) -> MarkdownPanel<'_> {
+            MarkdownPanel::new(Header::OpeningFences, &self.contents)
         }
     }
 
@@ -239,9 +235,9 @@ pub mod panel {
             _current: CurrentWidgetContext,
         ) {
             let theme = ctx.runtime().theme();
-            let highlight = docs::highlighter(ctx);
-            let docs = Docs { header: None, markdown: &self.contents };
-            docs.render(area, buf, theme, &highlight, Some(&mut self.scroll));
+            let highlight = FenceHighlighter::new(ctx.runtime().syntax_loader(), theme);
+            let panel = MarkdownPanel::new(Header::OpeningFences, &self.contents);
+            panel.render(area, buf, theme, &highlight, Some(&mut self.scroll));
         }
 
         fn as_any(&self) -> &dyn Any {
@@ -271,10 +267,12 @@ pub mod panel {
 
         use keydo_core::buffer::core::Buffer as TextBuffer;
         use keydo_core::config::EditorConfig;
+        use keydo_core::plugin::deps::ratatui::layout::Position;
         use keydo_core::selection::Selection;
         use keydo_core::test::runtime;
         use keydo_core::test::runtime::NoopDispatchSink;
         use keydo_core::test::runtime::Stage;
+        use keydo_core::tui::popup::PopupFrame;
         use ropey::Rope;
 
         use super::*;
@@ -287,21 +285,25 @@ pub mod panel {
         #[test]
         fn a_panel_sits_over_the_cursors_line() {
             let panel = HoverPanel::new("fn compute(n: i32) -> i32".into(), (1, 0));
-            let space = FloatSpace { cursor: Some((8, 20)), ..panel::unanchored(full()) };
+            let space =
+                FloatSpace { cursor: Some(Position::new(8, 20)), ..FloatSpace::bare(full()) };
 
             let area = panel.area(space);
 
-            assert_eq!((area.x, area.y + area.height), (8 - BORDER - panel::PADDING, 20));
+            assert_eq!(
+                (area.x, area.y + area.height),
+                (8 - PopupFrame::BORDER - PopupFrame::PADDING, 20)
+            );
         }
 
         #[test]
         fn a_panel_with_no_cursor_to_sit_by_takes_the_bottom_left() {
             let panel = HoverPanel::new("fn compute(n: i32) -> i32".into(), (1, 0));
 
-            let area = panel.area(panel::unanchored(full()));
+            let area = panel.area(FloatSpace::bare(full()));
 
             assert_eq!(area.x, 0, "flush left");
-            assert_eq!(area.y + area.height, full().height - panel::BOTTOM_MARGIN);
+            assert_eq!(area.y + area.height, full().height, "at the bottom of the main area");
             assert_eq!(area.height, 3, "one line, plus the border");
         }
 
@@ -319,9 +321,9 @@ pub mod panel {
             let panel = HoverPanel::new(lines, (1, 0));
 
             let cramped = Rect { x: 0, y: 0, width: 40, height: 8 };
-            let area = panel.area(panel::unanchored(cramped));
+            let area = panel.area(FloatSpace::bare(cramped));
 
-            assert!(area.y + area.height <= cramped.height - panel::BOTTOM_MARGIN);
+            assert!(area.y + area.height <= cramped.height);
         }
 
         fn stage() -> Stage {
@@ -357,7 +359,8 @@ pub mod panel {
             stage.handle(|ctx| {
                 let mut window = ctx.current_window().expect("a window");
                 let (open, _) = window.iter_focus::<HoverPanel>().next().expect("an open panel");
-                window.with_focus(open, move |panel| panel.scroll_by_half(down));
+                let direction = if down { ScrollDirection::Down } else { ScrollDirection::Up };
+                window.with_focus(open, move |panel| panel.scroll_by_half(direction));
             });
         }
 

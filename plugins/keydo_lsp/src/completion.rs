@@ -413,7 +413,7 @@ pub(crate) fn matching(items: &[Item], typed: &str) -> Vec<(Fit, usize)> {
     })
 }
 
-/// The characters of `label` that `typed` matches, as char indices.
+/// The graphemes of `label` that `typed` matches, as their indices.
 fn matched_chars(label: &str, typed: &str) -> Vec<u32> {
     let pattern =
         Atom::new(typed, CaseMatching::Ignore, Normalization::Smart, AtomKind::Fuzzy, false);
@@ -1114,6 +1114,7 @@ mod tests {
     use keydo_core::keymap::ParamsSource;
     use keydo_core::selection::Selection;
     use keydo_core::transaction::Transaction;
+    use keydo_core::tui::popup::PopupFrame;
     use keydo_core::tui::widget::editor::Editor;
     use ropey::Rope;
     use serde_json::json;
@@ -1753,7 +1754,7 @@ mod tests {
         let rows = serving.stage.draw();
 
         let line = rows.iter().position(|row| row.contains("f(val")).expect("the line");
-        let first = line + 1 + usize::from(crate::ui::panel::BORDER);
+        let first = line + 1 + usize::from(PopupFrame::BORDER);
         let name = column(&rows[line], "val").expect("the name");
         assert_eq!(column(&rows[first], "value"), Some(name), "below the line");
         assert_eq!(column(&rows[first + 1], "valid"), Some(name));
@@ -1774,7 +1775,7 @@ mod tests {
         let after = serving.stage.draw();
 
         let line = after.iter().position(|row| row.contains("f(valu")).expect("the line");
-        let first = line + 1 + usize::from(crate::ui::panel::BORDER);
+        let first = line + 1 + usize::from(PopupFrame::BORDER);
         assert_eq!(column(&after[first], "value"), column(&before[first], "value"));
         assert_eq!(column(&after[first], "value"), column(&after[line], "valu"));
     }
@@ -1957,11 +1958,19 @@ pub mod panel {
     use keydo_core::plugin::deps::ratatui::buffer::Buffer;
     use keydo_core::plugin::deps::ratatui::layout::Position;
     use keydo_core::plugin::deps::ratatui::layout::Rect;
+    use keydo_core::plugin::deps::ratatui::layout::Size;
     use keydo_core::plugin::deps::ratatui::style::Modifier;
     use keydo_core::plugin::deps::ratatui::style::Style;
     use keydo_core::plugin::deps::ratatui::text::Line;
     use keydo_core::plugin::deps::ratatui::text::Span;
     use keydo_core::plugin::deps::ratatui::widgets::Widget;
+    use keydo_core::tui::markdown::FenceHighlighter;
+    use keydo_core::tui::markdown::Header;
+    use keydo_core::tui::popup::MarkdownPanel;
+    use keydo_core::tui::popup::PopupFrame;
+    use keydo_core::tui::popup::Scroll;
+    use keydo_core::tui::popup::ScrollDirection;
+    use keydo_core::tui::popup::Side;
     use keydo_core::tui::widget::CurrentWidget;
     use keydo_core::tui::widget::CurrentWidgetContext;
     use keydo_core::tui::widget::FloatPlacement;
@@ -1972,6 +1981,7 @@ pub mod panel {
     use keydo_core::tui::widget::ViewContext;
     use keydo_core::tui::widget::WidgetId;
     use keydo_core::tui::widget::editor::Editor;
+    use unicode_segmentation::UnicodeSegmentation;
 
     use super::Asked;
     use super::CompletionDocsWanted;
@@ -1984,14 +1994,6 @@ pub mod panel {
     use super::reselect;
     use super::still_completing;
     use crate::servers::status::ServerKey;
-    use crate::ui::docs;
-    use crate::ui::docs::Docs;
-    use crate::ui::docs::Scroll;
-    use crate::ui::markdown::Header;
-    use crate::ui::panel;
-    use crate::ui::panel::BORDER;
-    use crate::ui::panel::PADDING;
-    use crate::ui::panel::Side;
 
     /// Between the list and its documentation, left blank.
     const DOC_GAP: u16 = 1;
@@ -2208,7 +2210,7 @@ pub mod panel {
             _: &(),
             _: &mut dyn ExecutionContext,
         ) -> WidgetActionResult<Self> {
-            self.scroll_documentation(true);
+            self.scroll_documentation(ScrollDirection::Down);
             Ok(WidgetActionOutcome::Done)
         }
 
@@ -2218,13 +2220,13 @@ pub mod panel {
             _: &(),
             _: &mut dyn ExecutionContext,
         ) -> WidgetActionResult<Self> {
-            self.scroll_documentation(false);
+            self.scroll_documentation(ScrollDirection::Up);
             Ok(WidgetActionOutcome::Done)
         }
 
         /// Moves the documentation half the height drawn, stopping at its end.
-        pub(crate) fn scroll_documentation(&mut self, down: bool) {
-            self.documentation_scroll.by_half(down);
+        pub(crate) fn scroll_documentation(&mut self, direction: ScrollDirection) {
+            self.documentation_scroll.by_half(direction);
         }
 
         /// The rows `visible` holds, scrolled so the selection stays in view, and its index there.
@@ -2236,29 +2238,31 @@ pub mod panel {
             (shown, selected - first)
         }
 
-        fn height(&self, full: Rect) -> u16 {
+        fn height(&self, main: Rect) -> u16 {
             let rows = MAX_ROWS.min(self.rows.len()) as u16;
             if rows == 0 {
                 return 0;
             }
-            (rows + 2 * BORDER).min(full.height.saturating_sub(panel::BOTTOM_MARGIN))
+            (rows + PopupFrame::CHROME.height).min(main.height)
         }
 
         /// As wide as the widest row, so the list is no wider than what it offers.
         fn width(&self) -> u16 {
             let (label, kind) = self.columns;
             let kind = if kind > 0 { KIND_GAP + kind } else { 0 };
-            u16::try_from(label + kind).unwrap_or(u16::MAX) + 2 * (BORDER + PADDING)
+            u16::try_from(label + kind).unwrap_or(u16::MAX) + PopupFrame::CHROME.width
         }
 
         /// `show` given the chosen item's signature over its documentation, when it has either.
-        fn with_docs<R>(&self, show: impl FnOnce(&Docs) -> R) -> Option<R> {
+        fn with_docs<R>(&self, show: impl FnOnce(&MarkdownPanel) -> R) -> Option<R> {
             let (item, _) = self.chosen()?;
             let signature = signature(item);
-            let header = signature
-                .as_deref()
-                .map(|code| Header { code, language: self.language.as_deref() });
-            let docs = Docs { header, markdown: self.documentation().unwrap_or_default() };
+            // A server that gives no signature writes it at the top of the documentation.
+            let header = signature.as_deref().map_or(Header::OpeningFences, |code| Header::Code {
+                code,
+                language: self.language.as_deref(),
+            });
+            let docs = MarkdownPanel::new(header, self.documentation().unwrap_or_default());
             (!docs.is_empty()).then(|| show(&docs))
         }
 
@@ -2270,11 +2274,12 @@ pub mod panel {
 
         /// The list under the name's line with its labels under the name, documentation beside.
         fn lay_out(&self, space: FloatSpace<'_>) -> Layout {
-            let at = labels_at(self.name_cell(space), space.cursor, space.full.x);
-            let list = panel::beside(space, at, self.width(), self.height(space.full), Side::Below);
-            let below = at.is_some_and(|(_, line)| list.y > line);
+            let at = labels_at(self.name_cell(space), space.cursor, space.main);
+            let size = Size { width: self.width(), height: self.height(space.main) };
+            let list = space.beside(at, size, Side::Below);
+            let below = at.is_some_and(|at| list.y > at.y);
             let documentation = self
-                .with_docs(|docs| documentation_area(space.full, list, below, docs))
+                .with_docs(|docs| documentation_area(space.main, list, below, docs))
                 .flatten()
                 .filter(|_| list.height > 0);
             Layout { list, documentation }
@@ -2283,7 +2288,7 @@ pub mod panel {
         /// Draws the documentation into `area`, scrolled to where it was left.
         fn render_documentation(&mut self, area: Rect, buf: &mut Buffer, ctx: &ViewContext) {
             let theme = ctx.runtime().theme();
-            let highlight = docs::highlighter(ctx);
+            let highlight = FenceHighlighter::new(ctx.runtime().syntax_loader(), theme);
             let mut scroll = self.documentation_scroll;
             self.with_docs(|docs| docs.render(area, buf, theme, &highlight, Some(&mut scroll)));
             self.documentation_scroll = scroll;
@@ -2308,19 +2313,28 @@ pub mod panel {
     /// The cell the list's labels start in: under the name, below the cursor's row if it wrapped.
     fn labels_at(
         name: Option<Position>,
-        cursor: Option<(u16, u16)>,
-        left: u16,
-    ) -> Option<(u16, u16)> {
-        let Some(name) = name else { return cursor.map(|cursor| panel::framed_at(cursor, left)) };
-        let row = cursor.map_or(name.y, |(_, row)| row.max(name.y));
-        Some(panel::framed_at((name.x, row), left))
+        cursor: Option<Position>,
+        bounds: Rect,
+    ) -> Option<Position> {
+        let at = match name {
+            Some(name) => {
+                Position { y: cursor.map_or(name.y, |cursor| cursor.y.max(name.y)), ..name }
+            }
+            None => cursor?,
+        };
+        Some(PopupFrame::origin_for_text_at(at, bounds))
     }
 
     /// Beside `list` on the side that holds `docs`, else the roomier, and as tall as they need.
-    fn documentation_area(full: Rect, list: Rect, below: bool, docs: &Docs) -> Option<Rect> {
+    fn documentation_area(
+        main: Rect,
+        list: Rect,
+        below: bool,
+        docs: &MarkdownPanel,
+    ) -> Option<Rect> {
         let wanted = docs.wanted_width().clamp(DOC_MIN_WIDTH, DOC_MAX_WIDTH);
-        let right = (full.x + full.width).saturating_sub(list.right() + DOC_GAP);
-        let left = list.x.saturating_sub(full.x + DOC_GAP);
+        let right = main.right().saturating_sub(list.right() + DOC_GAP);
+        let left = list.x.saturating_sub(main.x + DOC_GAP);
         let on_right = right >= wanted || (left < wanted && right >= left);
         let room = if on_right { right } else { left };
         if room < DOC_MIN_WIDTH {
@@ -2328,10 +2342,9 @@ pub mod panel {
         }
         let width = wanted.min(room);
         let x = if on_right { list.right() + DOC_GAP } else { list.x - DOC_GAP - width };
-        let bottom = full.y + full.height.saturating_sub(panel::BOTTOM_MARGIN);
-        let tall = if below { bottom.saturating_sub(list.y) } else { list.bottom() - full.y };
-        let rows = tall.saturating_sub(2 * BORDER).min(DOC_MAX_ROWS);
-        let height = docs.height(width, rows);
+        let tall =
+            if below { main.bottom().saturating_sub(list.y) } else { list.bottom() - main.y };
+        let height = docs.height(width, tall.min(DOC_MAX_ROWS + PopupFrame::CHROME.height));
         if height == 0 {
             return None;
         }
@@ -2414,7 +2427,7 @@ pub mod panel {
             if let Some(documentation) = documentation {
                 self.render_documentation(documentation, buf, ctx);
             }
-            let block = panel::frame(theme);
+            let block = PopupFrame::block(theme);
             let inner = block.inner(list);
             block.render(list, buf);
             let chosen = theme
@@ -2425,11 +2438,7 @@ pub mod panel {
             let matched = theme
                 .try_get_exact("ui.menu.match")
                 .unwrap_or_else(|| Style::new().add_modifier(Modifier::BOLD));
-            let content = Rect {
-                x: inner.x + PADDING,
-                width: inner.width.saturating_sub(2 * PADDING),
-                ..inner
-            };
+            let content = PopupFrame::inner(list);
             let (label_width, _) = self.columns;
             let (rows, cursor) = self.window(usize::from(inner.height));
             let first = self.selected.min(self.rows.len().saturating_sub(1)) - cursor;
@@ -2449,9 +2458,9 @@ pub mod panel {
                         spans.push(span.style(quiet));
                         continue;
                     }
-                    spans.extend(span.content.chars().enumerate().map(|(at, ch)| {
+                    spans.extend(span.content.graphemes(true).enumerate().map(|(at, grapheme)| {
                         let hit = u32::try_from(at).is_ok_and(|at| marked.contains(&at));
-                        Span::styled(ch.to_string(), if hit { matched } else { Style::new() })
+                        Span::styled(grapheme.to_string(), if hit { matched } else { Style::new() })
                     }));
                 }
                 if let Some(kind) = item.kind.and_then(kind_name) {
@@ -2463,7 +2472,7 @@ pub mod panel {
             }
             let total = u16::try_from(self.rows.len()).unwrap_or(u16::MAX);
             let first = u16::try_from(first).unwrap_or(u16::MAX);
-            panel::scrollbar(list, buf, theme, total, first);
+            PopupFrame::scrollbar(list, buf, theme, total, first);
         }
 
         fn as_any(&self) -> &dyn std::any::Any {
@@ -2481,7 +2490,8 @@ pub mod panel {
     impl Floatable for CompletionPanel {
         /// The list and its documentation, with the code beside a shorter list left showing.
         fn place(&mut self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
-            self.language = panel::language_of(space);
+            let editor = space.host.and_then(|host| host.as_any().downcast_ref::<Editor>());
+            self.language = editor.and_then(Editor::language_name);
             let layout = self.lay_out(space);
             self.layout = Some(layout);
             FloatPlacement::of_parts(layout.parts())
@@ -2559,7 +2569,7 @@ pub mod panel {
 
         #[test]
         fn an_empty_panel_takes_no_room() {
-            assert_eq!(panel_of(0).lay_out(panel::unanchored(full())).list.height, 0);
+            assert_eq!(panel_of(0).lay_out(FloatSpace::bare(full())).list.height, 0);
             assert_eq!(panel_of(0).window(MAX_ROWS).0.len(), 0);
         }
 
@@ -2568,8 +2578,8 @@ pub mod panel {
             let panel = panel_of(200);
 
             assert_eq!(
-                panel.lay_out(panel::unanchored(full())).list.height,
-                MAX_ROWS as u16 + 2 * BORDER
+                panel.lay_out(FloatSpace::bare(full())).list.height,
+                MAX_ROWS as u16 + PopupFrame::CHROME.height
             );
         }
 
@@ -2740,20 +2750,24 @@ pub mod panel {
         }
 
         /// Where a list documented with `documentation` goes, with no host, from `cursor`.
-        fn documented_at(full: Rect, cursor: (u16, u16), documentation: &str) -> Layout {
-            documented(documentation)
-                .lay_out(FloatSpace { cursor: Some(cursor), ..panel::unanchored(full) })
+        fn documented_at(full: Rect, (x, y): (u16, u16), documentation: &str) -> Layout {
+            let cursor = Some(Position { x, y });
+            documented(documentation).lay_out(FloatSpace { cursor, ..FloatSpace::bare(full) })
         }
 
         #[test]
         fn documentation_goes_right_of_the_list_when_it_fits_there() {
             let placed = documented_at(full(), (10, 5), "Adds things up.");
 
-            assert_eq!(placed.list.x, 10 - BORDER - PADDING, "its text from the cursor's column");
+            assert_eq!(
+                placed.list.x,
+                10 - PopupFrame::BORDER - PopupFrame::PADDING,
+                "its text from the cursor's column"
+            );
             let right = placed.list.right() + DOC_GAP;
             assert_eq!(
                 placed.documentation,
-                Some(Rect::new(right, 6, DOC_MIN_WIDTH, 1 + 2 * BORDER))
+                Some(Rect::new(right, 6, DOC_MIN_WIDTH, 1 + PopupFrame::CHROME.height))
             );
         }
 
@@ -2761,7 +2775,11 @@ pub mod panel {
         fn documentation_goes_left_of_the_list_when_the_right_has_no_room() {
             let placed = documented_at(full(), (100, 5), "Adds things up.");
 
-            assert_eq!(placed.list.x, 100 - BORDER - PADDING, "the list stays where it is");
+            assert_eq!(
+                placed.list.x,
+                100 - PopupFrame::BORDER - PopupFrame::PADDING,
+                "the list stays where it is"
+            );
             let left = placed.list.x - DOC_GAP - DOC_MIN_WIDTH;
             assert_eq!(placed.documentation.map(|docs| docs.x), Some(left));
         }
@@ -2794,9 +2812,9 @@ pub mod panel {
 
             let placed = documented_at(full(), (0, 5), &long);
 
-            assert_eq!(placed.list.height, 2 + 2 * BORDER);
+            assert_eq!(placed.list.height, 2 + PopupFrame::CHROME.height);
             let shape = placed.documentation.map(|docs| (docs.y, docs.height));
-            assert_eq!(shape, Some((6, DOC_MAX_ROWS + 2 * BORDER)));
+            assert_eq!(shape, Some((6, DOC_MAX_ROWS + PopupFrame::CHROME.height)));
         }
 
         #[test]
@@ -2809,32 +2827,46 @@ pub mod panel {
             assert_eq!(placed.documentation.map(|docs| docs.bottom()), Some(37));
         }
 
+        fn bounds() -> Rect {
+            Rect::new(0, 0, 120, 40)
+        }
+
         #[test]
         fn the_labels_start_under_the_name_inside_the_border_and_padding() {
-            let x = 10 - BORDER - PADDING;
-            assert_eq!(labels_at(Some(Position::new(10, 3)), Some((14, 3)), 0), Some((x, 3)));
+            let x = 10 - PopupFrame::BORDER - PopupFrame::PADDING;
+            let labels =
+                labels_at(Some(Position::new(10, 3)), Some(Position::new(14, 3)), bounds());
+            assert_eq!(labels, Some(Position::new(x, 3)));
         }
 
         #[test]
         fn the_labels_go_below_the_row_the_name_wrapped_onto() {
-            let x = 70 - BORDER - PADDING;
-            assert_eq!(labels_at(Some(Position::new(70, 3)), Some((2, 4)), 0), Some((x, 4)));
+            let x = 70 - PopupFrame::BORDER - PopupFrame::PADDING;
+            let labels = labels_at(Some(Position::new(70, 3)), Some(Position::new(2, 4)), bounds());
+            assert_eq!(labels, Some(Position::new(x, 4)));
         }
 
         #[test]
         fn the_labels_follow_the_cursor_with_no_name_drawn() {
-            assert_eq!(labels_at(None, Some((14, 3)), 0), Some((14 - BORDER - PADDING, 3)));
+            let x = 14 - PopupFrame::BORDER - PopupFrame::PADDING;
+            assert_eq!(
+                labels_at(None, Some(Position::new(14, 3)), bounds()),
+                Some(Position::new(x, 3))
+            );
         }
 
         #[test]
         fn a_name_at_the_left_edge_keeps_the_list_inside_the_window() {
-            assert_eq!(labels_at(Some(Position::new(5, 3)), Some((7, 3)), 5), Some((5, 3)));
+            let bounds = Rect { x: 5, ..bounds() };
+            let labels = labels_at(Some(Position::new(5, 3)), Some(Position::new(7, 3)), bounds);
+            assert_eq!(labels, Some(Position::new(5, 3)));
         }
 
         #[test]
         fn only_the_list_and_its_documentation_are_drawn_in() {
             let list = documented("doc");
-            let space = FloatSpace { cursor: Some((10, 5)), ..panel::unanchored(full()) };
+            let space =
+                FloatSpace { cursor: Some(Position::new(10, 5)), ..FloatSpace::bare(full()) };
 
             let parts = list.lay_out(space).parts();
             let area = FloatPlacement::of_parts(parts.clone()).area();
@@ -2846,37 +2878,38 @@ pub mod panel {
         #[test]
         fn documentation_scrolls_half_its_height_and_stops_at_its_end() {
             let mut list = documented("doc");
-            list.documentation_scroll.drawn = (10, 25);
+            list.documentation_scroll.fit(10, 25);
 
             let tops: Vec<u16> = (0..4)
                 .map(|_| {
-                    list.scroll_documentation(true);
-                    list.documentation_scroll.top
+                    list.scroll_documentation(ScrollDirection::Down);
+                    list.documentation_scroll.top()
                 })
                 .collect();
-            list.scroll_documentation(false);
+            list.scroll_documentation(ScrollDirection::Up);
 
             assert_eq!(tops, [5, 10, 15, 15]);
-            assert_eq!(list.documentation_scroll.top, 10);
+            assert_eq!(list.documentation_scroll.top(), 10);
         }
 
         #[test]
         fn choosing_another_item_shows_its_documentation_from_the_top() {
             let mut list = documented("doc");
-            list.documentation_scroll.drawn = (10, 25);
-            list.scroll_documentation(true);
+            list.documentation_scroll.fit(10, 25);
+            list.scroll_documentation(ScrollDirection::Down);
 
             list.step(1);
 
-            assert_eq!(list.documentation_scroll.top, 0);
+            assert_eq!(list.documentation_scroll.top(), 0);
         }
 
         #[test]
         fn the_list_sits_under_the_line_being_typed_without_a_host() {
             let panel = panel_of(3);
-            let space = FloatSpace { cursor: Some((8, 20)), ..panel::unanchored(full()) };
+            let space =
+                FloatSpace { cursor: Some(Position::new(8, 20)), ..FloatSpace::bare(full()) };
 
-            let x = 8 - BORDER - PADDING;
+            let x = 8 - PopupFrame::BORDER - PopupFrame::PADDING;
             assert_eq!(panel.lay_out(space).list.as_position(), (x, 21).into());
         }
 

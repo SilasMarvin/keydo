@@ -1549,6 +1549,7 @@ dependencies = [
  "nonempty",
  "notify",
  "parking_lot",
+ "pulldown-cmark",
  "rand 0.9.4",
  "ratatui",
  "ratatui-widgets",
@@ -1641,7 +1642,6 @@ dependencies = [
  "keydo_snippet",
  "keydo_stdx",
  "nucleo",
- "pulldown-cmark",
  "ropey",
  "serde",
  "serde_json",
@@ -1649,6 +1649,7 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+ "unicode-segmentation",
 ]
 
 [[package]]

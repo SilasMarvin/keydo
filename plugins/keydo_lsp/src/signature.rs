@@ -710,11 +710,19 @@ pub mod panel {
     use keydo_core::context::ExecutionContext;
     use keydo_core::mode::ModeId;
     use keydo_core::plugin::deps::ratatui::buffer::Buffer;
+    use keydo_core::plugin::deps::ratatui::layout::Position;
     use keydo_core::plugin::deps::ratatui::layout::Rect;
+    use keydo_core::plugin::deps::ratatui::layout::Size;
     use keydo_core::plugin::deps::ratatui::style::Modifier;
     use keydo_core::plugin::deps::ratatui::style::Style;
     use keydo_core::plugin::deps::ratatui::text::Line;
     use keydo_core::plugin::deps::ratatui::text::Span;
+    use keydo_core::tui::markdown::CodeHighlighter;
+    use keydo_core::tui::markdown::FenceHighlighter;
+    use keydo_core::tui::markdown::Header;
+    use keydo_core::tui::popup::MarkdownPanel;
+    use keydo_core::tui::popup::PopupFrame;
+    use keydo_core::tui::popup::Side;
     use keydo_core::tui::widget::CurrentWidgetContext;
     use keydo_core::tui::widget::FloatPlacement;
     use keydo_core::tui::widget::FloatSpace;
@@ -723,11 +731,6 @@ pub mod panel {
     use keydo_core::tui::widget::ViewContext;
 
     use super::Signature;
-    use crate::ui::docs;
-    use crate::ui::docs::Docs;
-    use crate::ui::markdown::Header;
-    use crate::ui::panel;
-    use crate::ui::panel::Side;
 
     const WIDTH: u16 = 72;
     /// Rows of documentation under the signature: a reminder, not the manual.
@@ -739,9 +742,9 @@ pub mod panel {
         /// The buffer and mode the answer was asked in, so [`Self::settle`] can tell when it
         /// stopped being about what is on screen.
         asked_in: Option<(BufferId, ModeId)>,
-        /// The label shown and the column its text was first drawn from, so typing the
-        /// arguments does not slide it along.
-        anchor: Option<(String, u16)>,
+        /// The label shown and the cell it was first shown at, so typing the arguments along the
+        /// line does not slide it along.
+        anchor: Option<(String, Position)>,
     }
 
     impl SignaturePanel {
@@ -771,42 +774,33 @@ pub mod panel {
         }
 
         /// The signature over its documentation.
-        fn docs(signature: &Signature) -> Docs<'_> {
+        fn docs(signature: &Signature) -> MarkdownPanel<'_> {
             let language = signature.language.as_deref();
-            Docs {
-                header: Some(Header { code: signature.label.trim(), language }),
-                markdown: signature.documentation.as_deref().unwrap_or_default(),
-            }
+            let header = Header::Code { code: signature.label.trim(), language };
+            MarkdownPanel::new(header, signature.documentation.as_deref().unwrap_or_default())
         }
 
-        /// Over the line being typed, its text from the column the signature first showed at.
+        /// Over the line being typed, its text from where the signature first showed on that row.
         fn area(&mut self, space: FloatSpace<'_>) -> Rect {
-            let (width, height) = self.size(space.full);
             let label = self.signature.as_ref().map(|signature| signature.label.as_str());
-            let at = space.cursor.map(|cursor| {
-                let (column, line) = panel::framed_at(cursor, space.full.x);
-                match (&self.anchor, label) {
-                    (Some((held, column)), Some(label)) if held == label => (*column, line),
-                    _ => {
-                        self.anchor = label.map(|label| (label.to_string(), column));
-                        (column, line)
-                    }
+            let text = space.cursor.map(|cursor| match (&self.anchor, label) {
+                (Some((held, at)), Some(label)) if held == label && at.y == cursor.y => *at,
+                _ => {
+                    self.anchor = label.map(|label| (label.to_string(), cursor));
+                    cursor
                 }
             });
-            panel::beside(space, at, width, height, Side::Above)
-        }
-
-        /// As wide as its longest line, and as tall as the signature and a few rows of what it
-        /// does, within `full`.
-        fn size(&self, full: Rect) -> (u16, u16) {
             let Some(docs) =
                 self.signature.as_ref().map(Self::docs).filter(|docs| !docs.is_empty())
             else {
-                return (0, 0);
+                return Rect::default();
             };
-            let width = docs.wanted_width().min(WIDTH).min(full.width);
-            let room = full.height.saturating_sub(panel::BOTTOM_MARGIN);
-            (width, docs.height_under_header(width, DOC_ROWS).min(room))
+            let width = docs.wanted_width().min(WIDTH).min(space.main.width);
+            let height = docs
+                .header_rows(width)
+                .saturating_add(DOC_ROWS)
+                .saturating_add(PopupFrame::CHROME.height);
+            docs.beside(&space, text, Size { width: WIDTH, height }, Side::Above)
         }
     }
 
@@ -870,7 +864,7 @@ pub mod panel {
             };
             let docs = Self::docs(signature);
             let theme = ctx.runtime().theme();
-            let base = docs::highlighter(ctx);
+            let base = FenceHighlighter::new(ctx.runtime().syntax_loader(), theme);
             let stands_out = theme.try_get_exact("ui.popup.active").unwrap_or_else(|| {
                 Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
             });
@@ -882,9 +876,9 @@ pub mod panel {
                 .map(|(start, end)| (start.saturating_sub(lead), end.saturating_sub(lead)));
             let highlight = |language: Option<&str>, code: &str| {
                 if code != label {
-                    return base(language, code);
+                    return base.highlight(language, code);
                 }
-                let lines = base(language, code).unwrap_or_else(|| {
+                let lines = base.highlight(language, code).unwrap_or_else(|| {
                     code.lines().map(|line| Line::raw(line.to_string())).collect()
                 });
                 Some(match active {
@@ -924,13 +918,39 @@ pub mod panel {
             panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
 
             let area = panel.area(FloatSpace {
-                full: full(),
-                cursor: Some((8, 20)),
-                beneath: &[],
-                host: None,
+                cursor: Some(Position::new(8, 20)),
+                ..FloatSpace::bare(full())
             });
 
-            assert_eq!((area.x, area.y + area.height), (8 - panel::BORDER - panel::PADDING, 20));
+            let x = 8 - PopupFrame::BORDER - PopupFrame::PADDING;
+            assert_eq!((area.x, area.y + area.height), (x, 20));
+        }
+
+        fn at(x: u16, y: u16) -> FloatSpace<'static> {
+            FloatSpace { cursor: Some(Position::new(x, y)), ..FloatSpace::bare(full()) }
+        }
+
+        #[test]
+        fn typing_the_arguments_leaves_it_where_it_opened() {
+            let mut panel = SignaturePanel::new();
+            panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
+            let opened = panel.area(at(8, 20));
+
+            assert_eq!(panel.area(at(15, 20)).x, opened.x);
+        }
+
+        #[test]
+        fn arguments_continued_on_another_row_take_it_along() {
+            let mut panel = SignaturePanel::new();
+            panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
+            panel.area(at(8, 20));
+
+            let moved = panel.area(at(4, 21));
+
+            assert_eq!(
+                (moved.x, moved.bottom()),
+                (4 - PopupFrame::BORDER - PopupFrame::PADDING, 21)
+            );
         }
 
         fn signature() -> Signature {
@@ -944,7 +964,7 @@ pub mod panel {
 
         #[test]
         fn an_empty_panel_takes_no_room() {
-            assert_eq!(SignaturePanel::new().area(panel::unanchored(full())).height, 0);
+            assert_eq!(SignaturePanel::new().area(FloatSpace::bare(full())).height, 0);
         }
 
         #[test]
@@ -952,10 +972,10 @@ pub mod panel {
             let mut panel = SignaturePanel::new();
             panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
 
-            let area = panel.area(panel::unanchored(full()));
+            let area = panel.area(FloatSpace::bare(full()));
 
             assert_eq!(area.x, 0);
-            assert_eq!(area.y + area.height, full().height - panel::BOTTOM_MARGIN);
+            assert_eq!(area.y + area.height, full().height);
         }
 
         /// The server saying the cursor left the call is the panel closing.
@@ -965,7 +985,7 @@ pub mod panel {
             panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
             panel.show(None, 1, Some(ModeId::new("test.insert")));
 
-            assert_eq!(panel.area(panel::unanchored(full())).height, 0);
+            assert_eq!(panel.area(FloatSpace::bare(full())).height, 0);
         }
 
         #[test]
@@ -980,8 +1000,8 @@ pub mod panel {
             );
 
             assert!(
-                documented.area(panel::unanchored(full())).height
-                    > bare.area(panel::unanchored(full())).height,
+                documented.area(FloatSpace::bare(full())).height
+                    > bare.area(FloatSpace::bare(full())).height,
                 "the prose needs a line of its own"
             );
         }
@@ -1002,7 +1022,7 @@ pub mod panel {
             panel.show(Some(signature()), 1, None);
 
             assert_eq!(panel.asked_in, Some((1, ModeId::new("test.insert"))));
-            assert!(panel.area(panel::unanchored(full())).height > 0);
+            assert!(panel.area(FloatSpace::bare(full())).height > 0);
         }
 
         #[test]
@@ -1011,7 +1031,7 @@ pub mod panel {
             panel.show(Some(signature()), 1, None);
 
             assert_eq!(panel.asked_in, None);
-            assert_eq!(panel.area(panel::unanchored(full())).height, 0);
+            assert_eq!(panel.area(FloatSpace::bare(full())).height, 0);
         }
     }
 }
