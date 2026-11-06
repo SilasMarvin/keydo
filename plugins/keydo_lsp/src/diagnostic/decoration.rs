@@ -91,12 +91,10 @@ impl LayoutProvider for DiagnosticLineLayout {
             return;
         };
 
-        // Marks sharing a start come out in an unspecified order. The query starts one char
-        // early so a span that ends exactly where the line starts still counts: the cursor sits
-        // on that closing edge.
+        // Marks sharing a start come out in no set order, so the worst is kept by rank.
         let mut at_cursor: Option<((Severity, usize, String), &Diagnostic)> = None;
-        let around = Range { start: line_span.start.saturating_sub(1), end: line_span.end };
-        for (mark, diagnostic) in tree.overlapping_with(around) {
+        // The same marks the gutter signs this line for.
+        for (mark, diagnostic) in tree.overlapping_with(line_span) {
             if !mark.is_valid() {
                 continue;
             }
@@ -492,6 +490,33 @@ mod layout_tests {
         let marked = [(Range { start: 4, end: 5 }, diagnostic(Severity::Error, message))];
 
         assert_eq!(rows_at("let x = 1;\n", &marked, 4, 10), ["aaaaaaaaaa", "aaaaaaaaaa", "aaaa!"]);
+    }
+
+    #[test]
+    fn a_point_after_the_last_token_of_a_line_is_shown_only_on_that_line() {
+        let text = "}\n\nfn f() {}\n";
+        let marked =
+            [(Range { start: 1, end: 1 }, diagnostic(Severity::Error, "expected R_CURLY"))];
+
+        assert_eq!(rows_at(text, &marked, 1, 40), ["expected R_CURLY"]);
+        assert!(rows_at(text, &marked, 2, 40).is_empty(), "the line below has no sign either");
+    }
+
+    #[test]
+    fn a_span_ending_where_the_cursors_line_starts_is_left_to_the_line_above() {
+        let text = "let x = 1;\nlet y = 2;\n";
+        let marked = [(Range { start: 0, end: 11 }, diagnostic(Severity::Warning, "unused"))];
+
+        assert_eq!(rows_at(text, &marked, 10, 40), ["unused"]);
+        assert!(rows_at(text, &marked, 11, 40).is_empty());
+    }
+
+    #[test]
+    fn a_point_at_the_start_of_the_cursors_line_is_shown() {
+        let text = "let x = 1;\n:Foo\n";
+        let marked = [(Range { start: 11, end: 11 }, diagnostic(Severity::Error, "stray colon"))];
+
+        assert_eq!(rows_at(text, &marked, 11, 40), ["stray colon"]);
     }
 
     #[test]
