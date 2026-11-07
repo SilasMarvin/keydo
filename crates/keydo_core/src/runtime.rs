@@ -37,14 +37,15 @@ pub type GlobalRuntimeResult<T> = std::result::Result<T, GlobalRuntimeError>;
 
 pub struct GlobalRuntime {
     theme_manager: ThemeManager,
-    syntax_loader: syntax::Loader,
+    /// Shared by every runtime [`Self::reconfigured`] makes, so grammars and queries load once.
+    syntax_loader: Arc<syntax::Loader>,
 }
 
 impl GlobalRuntime {
     pub fn new(config: &GlobalConfig) -> GlobalRuntimeResult<Self> {
         let languages =
             keydo_loader::config::user_lang_config().context(syntax::UserLangConfigSnafu)?;
-        Self::from_parts(ThemeManager::new(config)?, languages)
+        Self::from_parts(ThemeManager::new(&config.theme)?, languages)
     }
 
     /// Keydo's own languages and the base16 theme, rather than the user's.
@@ -57,9 +58,24 @@ impl GlobalRuntime {
         languages: toml::Value,
     ) -> GlobalRuntimeResult<Self> {
         let config: Configuration = languages.try_into().context(LanguageConfigSnafu)?;
-        let mut syntax_loader = syntax::Loader::new(config).context(syntax::GlobsetSnafu)?;
+        let syntax_loader = syntax::Loader::new(config).context(syntax::GlobsetSnafu)?;
         syntax_loader.set_scopes(theme_manager.theme().scopes().to_vec());
-        Ok(Self { theme_manager, syntax_loader })
+        Ok(Self { theme_manager, syntax_loader: Arc::new(syntax_loader) })
+    }
+
+    /// The runtime `after` needs in place of this one, or `None` when this one still serves it.
+    /// It moves the shared loader to the new theme's scopes, so the result must replace this one.
+    pub fn reconfigured(
+        &self,
+        before: &GlobalConfig,
+        after: &GlobalConfig,
+    ) -> GlobalRuntimeResult<Option<Self>> {
+        if before.theme.name == after.theme.name {
+            return Ok(None);
+        }
+        let theme_manager = ThemeManager::new(&after.theme)?;
+        self.syntax_loader.set_scopes(theme_manager.theme().scopes().to_vec());
+        Ok(Some(Self { theme_manager, syntax_loader: Arc::clone(&self.syntax_loader) }))
     }
 
     pub fn theme_manager(&self) -> &ThemeManager {

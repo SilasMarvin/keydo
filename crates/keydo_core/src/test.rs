@@ -234,6 +234,8 @@ pub mod runtime {
     use crate::runtime::GlobalRuntime;
     use crate::server::LoggingInfo;
     use crate::server::ServerSnapshot;
+    use crate::settings::Setting;
+    use crate::settings::SettingEdit;
     use crate::theme::BASE16_DEFAULT;
     use crate::tui::widget::Focusable;
     use crate::tui::widget::ViewEnv;
@@ -289,11 +291,13 @@ pub mod runtime {
         fn dispatch(&self, _message: DispatchMessage) {}
     }
 
-    /// Keeps every event and window action dispatched to it, in order, for a test to read back.
+    /// Keeps every event, window action and setting change dispatched to it, in order, for a
+    /// test to read back.
     #[derive(Default)]
     pub struct Recorder {
         events: Mutex<Vec<Event>>,
         actions: Mutex<Vec<ActionInvocation>>,
+        configures: Mutex<Vec<(&'static Setting, SettingEdit)>>,
     }
 
     impl Recorder {
@@ -306,6 +310,11 @@ pub mod runtime {
         pub fn take_actions(&self) -> Vec<ActionInvocation> {
             mem::take(&mut self.actions.lock())
         }
+
+        /// The setting changes dispatched since last asked, oldest first.
+        pub fn take_configures(&self) -> Vec<(&'static Setting, SettingEdit)> {
+            mem::take(&mut self.configures.lock())
+        }
     }
 
     impl DispatchSink for Recorder {
@@ -313,6 +322,9 @@ pub mod runtime {
             match message {
                 DispatchMessage::Event(event) => self.events.lock().push(event),
                 DispatchMessage::Action { invocation, .. } => self.actions.lock().push(invocation),
+                DispatchMessage::Configure { setting, edit } => {
+                    self.configures.lock().push((setting, edit));
+                }
                 DispatchMessage::ServerAction { .. } | DispatchMessage::Redraw => {}
             }
         }

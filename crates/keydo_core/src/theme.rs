@@ -19,7 +19,7 @@ use toml::Value;
 use toml::map::Map;
 use tracing::warn;
 
-use crate::config::GlobalConfig;
+use crate::config::ThemeConfig;
 use crate::syntax::Highlight;
 
 pub static BASE16_DEFAULT_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
@@ -273,9 +273,9 @@ pub struct ThemeManager {
 }
 
 impl ThemeManager {
-    pub fn new(config: &GlobalConfig) -> ThemeManagerResult<Self> {
+    pub fn new(config: &ThemeConfig) -> ThemeManagerResult<Self> {
         let loader = Loader::new(&default_theme_dirs());
-        let name = config.theme.name.clone();
+        let name = config.name.clone();
         let (theme, warnings) = loader.load_with_warnings(&name).context(LoadThemeSnafu {
             name: name.clone(),
             search_dirs: default_theme_dirs()
@@ -385,12 +385,13 @@ impl Theme {
         Highlight::new(u32::from_le_bytes([b, g, r, u8::MAX]) - 1)
     }
 
+    /// The style of `highlight`, or none for one resolved against another theme's scopes.
     #[inline]
     pub fn highlight(&self, highlight: Highlight) -> Style {
         if let Some((red, green, blue)) = Self::decode_rgb_highlight(highlight) {
             Style::new().fg(Color::Rgb(red, green, blue))
         } else {
-            self.highlights[highlight.idx()]
+            self.highlights.get(highlight.idx()).copied().unwrap_or_default()
         }
     }
 
@@ -764,10 +765,9 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "index out of bounds: the len is 0 but the index is 4278190078")]
-    fn out_of_bounds() {
+    fn a_highlight_past_the_theme_scopes_has_no_style() {
         let highlight = Highlight::new(Theme::rgb_highlight(0, 0, 0).get() - 1);
-        Theme::default().highlight(highlight);
+        assert_eq!(Theme::default().highlight(highlight), Style::default());
     }
 
     #[test]

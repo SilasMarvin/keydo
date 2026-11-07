@@ -23,6 +23,7 @@ use keydo_core::buffer::events::ModifiedChanged;
 use keydo_core::buffer::events::OpenedBuffer;
 use keydo_core::buffer::events::RetargetedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
+use keydo_core::config::GlobalConfig;
 use keydo_core::context::ExecutionContextFactory;
 use keydo_core::context::ExecutionContextInner;
 use keydo_core::context::RuntimeEnv;
@@ -38,7 +39,12 @@ use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::PluginDispatchError;
 use keydo_core::plugin::PluginRegistry;
+use keydo_core::runtime::GlobalRuntimeError;
 use keydo_core::server::ServerAction;
+use keydo_core::settings::Setting;
+use keydo_core::settings::SettingChanged;
+use keydo_core::settings::SettingEdit;
+use keydo_core::settings::SettingError;
 use keydo_core::term::TerminalEvent;
 use keydo_core::term::TerminalInputEvent;
 use keydo_core::tui::widget::Flow;
@@ -234,6 +240,22 @@ enum RunnerError {
     ExitRpc {
         window_id: WindowId,
         source: tarpc::client::RpcError,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("{source}"))]
+    Setting {
+        source: SettingError,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
+    #[snafu(display("Could not change `{setting}`: {source}"))]
+    Reconfigure {
+        setting: &'static str,
+        #[snafu(source(from(GlobalRuntimeError, Box::new)))]
+        source: Box<GlobalRuntimeError>,
         #[snafu(implicit)]
         location: Location,
     },
@@ -451,6 +473,22 @@ impl ServerRunner {
                     }
                     ServerMsg::Dispatch { message: DispatchMessage::Redraw } => {
                         render_windows.extend(self.windows.ids());
+                    }
+                    ServerMsg::Dispatch {
+                        message: DispatchMessage::Configure { setting, edit },
+                    } => {
+                        let span = tracing::info_span!("configure", setting = setting.name());
+                        let _guard = span.enter();
+                        match self.configure(setting, &edit) {
+                            Ok(true) => render_windows.extend(self.windows.ids()),
+                            Ok(false) => {}
+                            Err(err) => {
+                                tracing::warn!("Configure failed: {err}");
+                                self.bus().dispatch_event::<UserNotification>(Notification::error(
+                                    err.to_string(),
+                                ));
+                            }
+                        }
                     }
                     ServerMsg::Dispatch { message: DispatchMessage::Event(event) } => {
                         match event.addressed_to() {
@@ -1298,6 +1336,30 @@ impl ServerRunner {
         failure.map_or(Ok(()), Err)
     }
 
+    /// Applies `edit` to a copy of the config and swaps it in with the runtime it needs, so a
+    /// failed change leaves both as they were. Returns whether anything changed.
+    fn configure(
+        &mut self,
+        setting: &'static Setting,
+        edit: &SettingEdit,
+    ) -> Result<bool, RunnerError> {
+        let mut config = GlobalConfig::clone(&self.env.config);
+        if !setting.apply(edit, &mut config).context(SettingSnafu)? {
+            return Ok(false);
+        }
+        let runtime = self
+            .env
+            .runtime
+            .reconfigured(&self.env.config, &config)
+            .context(ReconfigureSnafu { setting: setting.name() })?;
+        if let Some(runtime) = runtime {
+            self.env.runtime = Arc::new(runtime);
+        }
+        self.env.config = Arc::new(config);
+        self.bus().dispatch_event::<SettingChanged>(setting);
+        Ok(true)
+    }
+
     /// A handle for getting messages back onto this loop.
     fn bus(&self) -> DispatchBus {
         DispatchBus::new(self.dispatch_sink.clone())
@@ -1577,9 +1639,13 @@ mod tests {
     use keydo_core::keymap::ParamsSource;
     use keydo_core::plugin::PluginResult;
     use keydo_core::register_mode;
+    use keydo_core::runtime::GlobalRuntime;
+    use keydo_core::settings;
+    use keydo_core::settings::SettingValue;
     use keydo_core::syntax::Loader;
     use keydo_core::term::TerminalInput;
     use keydo_core::test::runtime;
+    use keydo_core::theme::NOCTIS_BORDO;
     use keydo_core::transaction::Transaction;
     use keydo_core::tui::widget::CurrentWidgetContext;
     use keydo_core::tui::widget::DockPosition;
@@ -2461,6 +2527,67 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// A runner on a runtime of its own, so switching its theme leaves other tests' alone.
+    fn runner_with_own_runtime() -> (ServerRunner, mpsc::UnboundedReceiver<ServerMsg>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let actions = ActionRegistryBuilder::new().finish().expect("action registry");
+        let plugins = PluginRegistry::new(Vec::new(), &actions).expect("no plugins");
+        let runtime = Arc::new(GlobalRuntime::built_in().expect("runtime"));
+        let env = RuntimeEnv { runtime, ..test_env() };
+        (ServerRunner::new(env, plugins, tx, None).expect("runner"), rx)
+    }
+
+    #[tokio::test]
+    async fn a_changed_setting_is_what_handlers_read_next_and_is_announced() {
+        let (mut runner, mut dispatched) = test_runner();
+
+        let changed = runner.configure(&settings::SOFT_WRAP, &SettingEdit::Toggle);
+
+        assert!(changed.expect("configures"));
+        assert!(runner.env.config.editor.soft_wrap.enable);
+        assert_eq!(announced::<SettingChanged>(&mut dispatched), [&settings::SOFT_WRAP]);
+    }
+
+    #[tokio::test]
+    async fn a_setting_set_to_what_it_is_changes_nothing_and_is_not_announced() {
+        let (mut runner, mut dispatched) = test_runner();
+        let before = Arc::clone(&runner.env.config);
+
+        let unchanged = SettingEdit::Set(SettingValue::Flag(false));
+        let changed = runner.configure(&settings::SOFT_WRAP, &unchanged);
+
+        assert!(!changed.expect("configures"));
+        assert!(Arc::ptr_eq(&runner.env.config, &before));
+        assert!(announced::<SettingChanged>(&mut dispatched).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_new_theme_replaces_the_runtime_on_the_same_syntax_loader() {
+        let (mut runner, _dispatched) = runner_with_own_runtime();
+        let before = Arc::clone(&runner.env.runtime);
+
+        let theme = SettingEdit::Set(SettingValue::Text(NOCTIS_BORDO.to_string()));
+        runner.configure(&settings::THEME, &theme).expect("configures");
+
+        assert_eq!(runner.env.runtime.theme().name(), NOCTIS_BORDO);
+        assert_eq!(runner.env.config.theme.name, NOCTIS_BORDO);
+        assert!(std::ptr::eq(runner.env.runtime.syntax_loader(), before.syntax_loader()));
+    }
+
+    #[tokio::test]
+    async fn a_theme_that_does_not_load_leaves_the_config_and_runtime_as_they_were() {
+        let (mut runner, mut dispatched) = runner_with_own_runtime();
+        let (config, runtime) = (Arc::clone(&runner.env.config), Arc::clone(&runner.env.runtime));
+
+        let theme = SettingEdit::Set(SettingValue::Text("no_such_theme".to_string()));
+        let changed = runner.configure(&settings::THEME, &theme);
+
+        assert!(matches!(changed, Err(RunnerError::Reconfigure { .. })));
+        assert!(Arc::ptr_eq(&runner.env.config, &config));
+        assert!(Arc::ptr_eq(&runner.env.runtime, &runtime));
+        assert!(announced::<SettingChanged>(&mut dispatched).is_empty());
     }
 
     #[tokio::test]

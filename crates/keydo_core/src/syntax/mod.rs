@@ -6,10 +6,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use Operation::*;
 use keydo_stdx::rope::RopeSliceExt;
+use parking_lot::Mutex;
+use parking_lot::RwLock;
 use ropey::RopeSlice;
 use serde::Deserialize;
 use snafu::Location;
@@ -238,11 +242,19 @@ pub fn node_char_range(node: Node<'_>, text: RopeSlice<'_>) -> Range<usize> {
 pub struct LanguageData {
     config: Arc<LanguageConfiguration>,
     syntax: OnceLock<Option<SyntaxConfig>>,
+    /// The [`Scopes::generation`] the highlights resolve against; `u64::MAX` until they first do.
+    configured_for: AtomicU64,
+    configuring: Mutex<()>,
 }
 
 impl LanguageData {
     fn new(config: LanguageConfiguration) -> Self {
-        Self { config: Arc::new(config), syntax: OnceLock::new() }
+        Self {
+            config: Arc::new(config),
+            syntax: OnceLock::new(),
+            configured_for: AtomicU64::new(u64::MAX),
+            configuring: Mutex::new(()),
+        }
     }
 
     pub fn config(&self) -> &Arc<LanguageConfiguration> {
@@ -250,10 +262,8 @@ impl LanguageData {
     }
 
     /// Loads the grammar and compiles the highlights, injections and locals for the language.
-    /// This function should only be used by this module or the xtask crate.
-    pub fn compile_syntax_config(
+    fn compile_syntax_config(
         config: &LanguageConfiguration,
-        loader: &Loader,
     ) -> Result<Option<SyntaxConfig>, SyntaxConfigError> {
         let name = &config.name;
         let parser_name = config.grammar.as_deref().unwrap_or(name);
@@ -288,29 +298,44 @@ impl LanguageData {
             location: location!(),
         })?;
 
-        reconfigure_highlights(&config, loader.scopes());
-
         Ok(Some(config))
     }
 
     fn syntax_config(&self, loader: &Loader) -> Option<&SyntaxConfig> {
-        self.syntax
+        let config = self
+            .syntax
             .get_or_init(|| {
-                Self::compile_syntax_config(&self.config, loader)
+                Self::compile_syntax_config(&self.config)
                     .map_err(|err| {
                         tracing::error!("Failed to compile syntax config: {err:?}");
                     })
                     .ok()
                     .flatten()
             })
-            .as_ref()
+            .as_ref()?;
+        if self.configured_for.load(Ordering::Acquire) != loader.generation.load(Ordering::Acquire)
+        {
+            self.configure(config, loader);
+        }
+        Some(config)
     }
 
-    pub fn reconfigure(&self, scopes: &[String]) {
-        if let Some(Some(config)) = self.syntax.get() {
-            reconfigure_highlights(config, scopes);
+    /// Resolves the highlights against the loader's current scopes, one thread at a time.
+    fn configure(&self, config: &SyntaxConfig, loader: &Loader) {
+        let _configuring = self.configuring.lock();
+        let scopes = loader.scopes.read();
+        if self.configured_for.load(Ordering::Acquire) != scopes.generation {
+            reconfigure_highlights(config, &scopes.names);
+            self.configured_for.store(scopes.generation, Ordering::Release);
         }
     }
+}
+
+/// The scope names highlights resolve to indices of, and which setting of them this is.
+#[derive(Debug, Default)]
+struct Scopes {
+    generation: u64,
+    names: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -319,7 +344,9 @@ pub struct Loader {
     languages_by_extension: HashMap<String, Language>,
     languages_by_shebang: HashMap<String, Language>,
     languages_glob_matcher: FileTypeGlobMatcher,
-    scopes: Vec<String>,
+    scopes: RwLock<Scopes>,
+    /// Mirrors [`Scopes::generation`], so a language can tell it is current without the lock.
+    generation: AtomicU64,
 }
 
 pub type LoaderError = globset::Error;
@@ -394,7 +421,8 @@ impl Loader {
             languages_by_extension,
             languages_by_shebang,
             languages_glob_matcher: FileTypeGlobMatcher::new(file_type_globs)?,
-            scopes: Vec::new(),
+            scopes: RwLock::default(),
+            generation: AtomicU64::default(),
         })
     }
 
@@ -462,15 +490,13 @@ impl Loader {
         self.language_for_shebang_marker(marker)
     }
 
-    pub fn scopes(&self) -> &[String] {
-        &self.scopes
-    }
-
-    pub fn set_scopes(&mut self, scopes: Vec<String>) {
-        self.scopes = scopes;
-        for data in &self.languages {
-            data.reconfigure(&self.scopes);
-        }
+    /// Resolves highlights against `scopes` from here on; each language picks them up on its
+    /// next use, so another thread can be highlighting while they change.
+    pub fn set_scopes(&self, scopes: Vec<String>) {
+        let mut current = self.scopes.write();
+        current.generation += 1;
+        current.names = scopes;
+        self.generation.store(current.generation, Ordering::Release);
     }
 }
 

@@ -153,6 +153,31 @@ We accept these tradeoffs because they preserve modularity and keep feature code
 5. The action binding validates the widget type + mode.
 6. The action handler runs with a widget or plugin context.
 
+## Settings (changing the config while keydo runs)
+
+The config is compiled into the user's binary, so a change made while keydo runs lasts for the
+session only. `keydo_core::settings` is the closed list of what can change: each `Setting` is
+named by its path in `GlobalConfig` (`editor.soft_wrap.enable`, `theme.name`) and is a flag,
+a number or text. Users reach them through `keydo_core_actions.set <name> <value>` and
+`keydo_core_actions.toggle <name>`.
+
+**Guarantees** (enforced in `ServerRunner::configure`):
+
+- A change is a `(setting, edit)` sent with `DispatchBus::configure`. The runner applies it to a
+  copy of the config between handlers and swaps the copy in, so every handler and frame reads
+  one consistent config. A handler does not see its own change until the next message.
+- A change to `theme.name` loads the theme before anything is swapped; if it fails to load, the
+  config and runtime stay as they were and the user gets a `UserNotification`.
+- The theme switches on the same syntax loader, which resolves highlights against the new
+  theme's scopes on each language's next use. A worker still holding the previous runtime draws
+  with the wrong colours until it next asks, and never panics: `Theme::highlight` is total.
+- Every applied change is announced as `SettingChanged`, carrying the setting.
+
+**Constraints:** a setting belongs in the list only if every reader takes it from `ctx.config()`
+when it needs it. Anything read once at startup (the leader key, the keymaps built from it, the
+editor movement factory) is not a setting. Plugin-owned settings would need a registry in place
+of the static list.
+
 ## Client/server split (kdc + keydo_user_instance)
 
 The editor runs as two processes: `kdc` (terminal client) and a detached `keydo_user_instance`
