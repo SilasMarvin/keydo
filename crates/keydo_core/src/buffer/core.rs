@@ -121,8 +121,11 @@ pub struct Buffer {
     /// Edits applied since the last drain, awaiting broadcast as `EditedBuffer` events.
     pending_edits: Vec<super::events::BufferEdit>,
     lifetime: BufferLifetime,
-    /// Held across a save, so saves of this buffer reach the disk in the order they take its text.
-    saving: Arc<tokio::sync::Mutex<()>>,
+    /// Held across a save; holds the ticket of the newest save written, so an older one is
+    /// skipped.
+    saving: Arc<tokio::sync::Mutex<u64>>,
+    /// The ticket of the newest save asked for.
+    save_ticket: u64,
     /// What the last [`ModifiedChanged`](super::events::ModifiedChanged) said about this buffer.
     announced_modified: bool,
 }
@@ -321,6 +324,7 @@ impl<'a> BufferBuilder<'a, FileSource> {
             pending_edits: Vec::new(),
             lifetime: self.lifetime,
             saving: Arc::default(),
+            save_ticket: 0,
             announced_modified: false,
         })
     }
@@ -357,6 +361,7 @@ impl<'a> BufferBuilder<'a, MemorySource> {
             pending_edits: Vec::new(),
             lifetime: self.lifetime,
             saving: Arc::default(),
+            save_ticket: 0,
             announced_modified: false,
         })
     }
@@ -377,8 +382,14 @@ impl Buffer {
         matches!(self.source, BufferSource::File { load: FileLoad::Complete, .. })
     }
 
-    pub(crate) fn saving(&self) -> Arc<tokio::sync::Mutex<()>> {
+    pub(crate) fn saving(&self) -> Arc<tokio::sync::Mutex<u64>> {
         Arc::clone(&self.saving)
+    }
+
+    /// A ticket for a save asked for now, newer than every one before it.
+    pub(crate) fn take_save_ticket(&mut self) -> u64 {
+        self.save_ticket += 1;
+        self.save_ticket
     }
 
     pub fn lifetime(&self) -> BufferLifetime {
@@ -426,6 +437,7 @@ impl Buffer {
             pending_edits: Vec::new(),
             lifetime: BufferLifetime::default(),
             saving: Arc::default(),
+            save_ticket: 0,
             announced_modified: false,
         }
     }

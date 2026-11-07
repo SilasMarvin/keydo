@@ -123,41 +123,41 @@ pub enum SaveBufferError {
 }
 
 pub fn save_buffer(buffer: Arc<RwLock<Buffer>>, dispatch: DispatchBus) {
-    let saving = {
-        let guard = buffer.read();
-        if let BufferSource::File { path, .. } = &guard.source
-            && !guard.holds_whole_file()
-        {
+    // The text is taken now, so an edit made after the save was asked for is not written.
+    let (saving, ticket, buffer_id, path, text, revision, encoding, has_bom) = {
+        let mut guard = buffer.write();
+        let BufferSource::File { path, .. } = &guard.source else {
+            tracing::warn!("Skipping save for non-file buffer {}", guard.id);
+            return;
+        };
+        if !guard.holds_whole_file() {
             dispatch.dispatch_event::<UserNotification>(Notification::error(format!(
                 "Save refused: {} holds only part of the file",
                 path.display()
             )));
             return;
         }
-        guard.saving()
+        let path = path.clone();
+        (
+            guard.saving(),
+            guard.take_save_ticket(),
+            guard.id,
+            path,
+            guard.rope.clone(),
+            guard.history.seal_current(),
+            guard.encoding,
+            guard.has_bom,
+        )
     };
     tokio::spawn(async move {
-        let _saving = saving.lock().await;
-        // Taken under the lock, so a later save always writes later text.
-        let (buffer_id, path, text, revision, saved_stamp, encoding, has_bom) = {
-            let mut guard = buffer.write();
-            let BufferSource::File { path, .. } = &guard.source else {
-                tracing::warn!("Skipping save for non-file buffer {}", guard.id);
-                return;
-            };
-            let path = path.clone();
-            (
-                guard.id,
-                path,
-                guard.rope.clone(),
-                guard.history.seal_current(),
-                guard.saved_stamp,
-                guard.encoding,
-                guard.has_bom,
-            )
-        };
+        let mut newest_written = saving.lock().await;
+        if *newest_written > ticket {
+            return;
+        }
+        let saved_stamp = buffer.read().saved_stamp;
         match save_buffer_impl(path, text, saved_stamp, encoding, has_bom, false).await {
             Ok(stamp) => {
+                *newest_written = ticket;
                 let mut guard = buffer.write();
                 guard.exists = true;
                 guard.saved_stamp = stamp;
@@ -427,6 +427,40 @@ mod tests {
         });
 
         assert!(saved.is_ok(), "the save finished and cleared the flag");
+    }
+
+    #[test]
+    fn a_save_writes_the_text_as_it_was_when_asked_for() {
+        let rt =
+            tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let (buffer, path, _dir) = load(b"a\n");
+        let buffer = Arc::new(RwLock::new(buffer));
+        let dispatch = DispatchBus::new(Arc::new(crate::test::runtime::NoopDispatchSink));
+        let edit = |buffer: &Arc<RwLock<Buffer>>, text: &str| {
+            let mut buffer = buffer.write();
+            let txn = crate::transaction::Transaction::change(
+                &buffer.rope,
+                [(0, 0, Some(text.into()))].into_iter(),
+            );
+            let base = buffer.history.mutation_epoch();
+            buffer.apply(txn.changes(), base, &crate::syntax::Loader::default()).expect("edit");
+        };
+
+        rt.block_on(async {
+            edit(&buffer, "b");
+            let before = buffer.read().saved_stamp;
+            save_buffer(Arc::clone(&buffer), dispatch);
+            edit(&buffer, "c");
+            let written = async {
+                while buffer.read().saved_stamp == before {
+                    tokio::task::yield_now().await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(5), written).await.expect("saved");
+        });
+
+        assert_eq!(std::fs::read(&path).expect("read"), b"ba\n");
+        assert!(buffer.read().is_modified(), "the later edit is still unsaved");
     }
 
     #[test]
