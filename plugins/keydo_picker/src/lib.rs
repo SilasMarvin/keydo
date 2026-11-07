@@ -25,7 +25,11 @@ use keydo_core::plugin::deps::ratatui::widgets::ListState;
 use keydo_core::plugin::deps::ratatui::widgets::StatefulWidget;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::term::TerminalInput;
+use keydo_core::tui::popup::PopupFrame;
 use keydo_core::tui::widget::CurrentWidgetContext;
+use keydo_core::tui::widget::FloatPlacement;
+use keydo_core::tui::widget::FloatSpace;
+use keydo_core::tui::widget::Floatable;
 use keydo_core::tui::widget::Focusable;
 use keydo_core::tui::widget::Renderable;
 use keydo_core::tui::widget::ViewContext;
@@ -192,6 +196,13 @@ pub trait PreviewWidget<T: PickerItem>: Renderable {
     fn apply_update(&mut self, _ctx: &mut dyn ExecutionContext) {}
 }
 
+/// What a picker's owner keeps in it, told each time the selection changes.
+pub trait PickerState<T>: Send + Sync + 'static {
+    fn selected(&mut self, _item: Option<&T>) {}
+}
+
+impl<T> PickerState<T> for () {}
+
 pub enum PreviewSource<T: PickerItem> {
     None,
     Custom(Box<dyn PreviewWidget<T>>),
@@ -209,6 +220,8 @@ pub struct PickerConfig<T: PickerItem> {
 pub type CancelCallback =
     Box<dyn Fn(WidgetId, &mut dyn ExecutionContext) -> PluginResult + Send + Sync>;
 pub type QueryChangeCallback<T> = Arc<dyn Fn(&str, &PickerInjector<T>) + Send + Sync>;
+/// Where a floating picker goes, given the rows it would fill.
+pub type PlaceCallback = Box<dyn Fn(&FloatSpace<'_>, u16) -> Rect + Send + Sync>;
 
 /// Push items into the picker from any thread.
 /// Clone is cheap — all clones share the same underlying matcher injector.
@@ -225,10 +238,11 @@ impl<T: PickerItem> PickerInjector<T> {
 
 // ── PickerWidget ────────────────────────────────────────────────────────────
 
-pub struct PickerWidget<M, T>
+pub struct PickerWidget<M, T, S = ()>
 where
     T: PickerItem,
     M: PickerMatcher<T>,
+    S: PickerState<T>,
 {
     config: PickerConfig<T>,
     input: InputLine,
@@ -244,6 +258,8 @@ where
     pending_debounce_query: Arc<Mutex<Option<String>>>,
     last_handled_query: String,
     alive: Arc<AtomicBool>,
+    place: Option<PlaceCallback>,
+    state: S,
 }
 
 impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
@@ -252,6 +268,19 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         on_cancel: Option<CancelCallback>,
         on_query_change: Option<QueryChangeCallback<T>>,
         dispatch: DispatchBus,
+    ) -> (Self, PickerInjector<T>) {
+        Self::with_state(config, on_cancel, on_query_change, dispatch, ())
+    }
+}
+
+impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S> {
+    /// A picker holding `state`, which hears of each change of selection.
+    pub fn with_state(
+        config: PickerConfig<T>,
+        on_cancel: Option<CancelCallback>,
+        on_query_change: Option<QueryChangeCallback<T>>,
+        dispatch: DispatchBus,
+        state: S,
     ) -> (Self, PickerInjector<T>) {
         let refresh_pending = Arc::new(AtomicBool::new(false));
 
@@ -286,9 +315,25 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
             pending_debounce_query: Arc::new(Mutex::new(None)),
             last_handled_query: String::new(),
             alive,
+            place: None,
+            state,
         };
 
         (widget, PickerInjector { inner: picker_injector })
+    }
+
+    /// Where the picker goes when it floats in a window, drawn in a [`PopupFrame`]; the whole
+    /// window, unframed, unless set.
+    pub fn set_placement(&mut self, place: PlaceCallback) {
+        self.place = Some(place);
+    }
+
+    pub fn state(&self) -> &S {
+        &self.state
+    }
+
+    pub fn state_mut(&mut self) -> &mut S {
+        &mut self.state
     }
 
     /// Marks the widget as closed. Idempotent.
@@ -384,6 +429,18 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         self.dispatch.dispatch_event::<PickerRefresh>(());
     }
 
+    /// Selects the first matched item `matches` accepts, leaving the selection alone if none does.
+    pub fn select(&mut self, matches: impl Fn(&T) -> bool) {
+        let snapshot = self.matcher.snapshot();
+        let count = snapshot.matched_item_count();
+        let found = (0..count).find(|&i| snapshot.get_item(i).is_some_and(|item| matches(&item)));
+        drop(snapshot);
+        if let Some(index) = found {
+            self.selected_index = index;
+            self.dispatch.dispatch_event::<PickerRefresh>(());
+        }
+    }
+
     pub fn selected_item(&self) -> Option<T> {
         let snapshot = self.matcher.snapshot();
         let count = snapshot.matched_item_count();
@@ -416,27 +473,13 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
     }
 
     fn update_preview(&mut self, ctx: &mut dyn ExecutionContext) {
-        let maybe_item = self.selected_item();
-        let last_selected_item = self.last_selected_item.take();
-
-        match (&mut self.config.preview, maybe_item, last_selected_item) {
-            (Some(widget), Some(item), Some(last)) => {
-                if item != last {
-                    widget.update_selected_item(Some(item.clone()), &self.input.text());
-                    self.last_selected_item = Some(item);
-                } else {
-                    self.last_selected_item = Some(last);
-                }
+        let selected = self.selected_item();
+        if selected != self.last_selected_item {
+            self.state.selected(selected.as_ref());
+            if let Some(widget) = &mut self.config.preview {
+                widget.update_selected_item(selected.clone(), &self.input.text());
             }
-            (Some(widget), Some(item), None) => {
-                widget.update_selected_item(Some(item.clone()), &self.input.text());
-                self.last_selected_item = Some(item);
-            }
-            (Some(widget), None, Some(_)) => {
-                widget.update_selected_item(None, &self.input.text());
-                self.last_selected_item = None;
-            }
-            _ => (),
+            self.last_selected_item = selected;
         }
 
         if let Some(widget) = &mut self.config.preview {
@@ -445,7 +488,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
     }
 }
 
-impl<T: PickerItem, M: PickerMatcher<T>> Renderable for PickerWidget<M, T> {
+impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Renderable for PickerWidget<M, T, S> {
     fn render(
         &mut self,
         area: Rect,
@@ -455,10 +498,18 @@ impl<T: PickerItem, M: PickerMatcher<T>> Renderable for PickerWidget<M, T> {
     ) {
         self.matcher.tick(0);
         let snapshot = self.matcher.snapshot();
+        let framed = self.place.is_some();
+        let area = if framed {
+            let title = format!(" {} ", self.config.title);
+            PopupFrame::block(ctx.runtime().theme()).title(title).render(area, buf);
+            PopupFrame::inner(area)
+        } else {
+            area
+        };
 
-        let (input_area, preview_area) = match &self.config.preview {
-            None => (area, None),
-            Some(_) => {
+        let (input_area, preview_area) = match self.config.preview.is_some() {
+            false => (area, None),
+            true => {
                 let chunks = Layout::default()
                     .direction(Direction::Horizontal)
                     .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
@@ -472,6 +523,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> Renderable for PickerWidget<M, T> {
             &*snapshot,
             self.selected_index,
             &self.config,
+            framed,
             input_area,
             buf,
             ctx,
@@ -504,9 +556,10 @@ impl<T: PickerItem, M: PickerMatcher<T>> Renderable for PickerWidget<M, T> {
     }
 }
 
-impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
-    fn input_area(area: Rect, has_preview: bool) -> Rect {
-        if has_preview {
+impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S> {
+    fn input_area(&self, area: Rect) -> Rect {
+        let area = if self.place.is_some() { PopupFrame::inner(area) } else { area };
+        if self.config.preview.is_some() {
             let outer = Layout::default()
                 .direction(Direction::Horizontal)
                 .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
@@ -531,6 +584,7 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         snapshot: &dyn PickerSnapshot<T>,
         selected: usize,
         config: &PickerConfig<T>,
+        framed: bool,
         area: Rect,
         buf: &mut Buffer,
         ctx: &ViewContext,
@@ -544,9 +598,14 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
         input.render(layout[0], buf, ctx, current_widget_context);
         buf.set_style(layout[0], ctx.runtime().theme().get("ui.text.focus"));
 
-        let list_block = Block::default().borders(Borders::ALL).title(config.title.as_str());
-        let list_inner = list_block.inner(layout[1]);
-        list_block.render(layout[1], buf);
+        let list_inner = if framed {
+            layout[1]
+        } else {
+            let list_block = Block::default().borders(Borders::ALL).title(config.title.as_str());
+            let list_inner = list_block.inner(layout[1]);
+            list_block.render(layout[1], buf);
+            list_inner
+        };
 
         // Virtualize: only render visible window centered around selected item
         let list_height = list_inner.height as usize;
@@ -585,11 +644,9 @@ impl<T: PickerItem, M: PickerMatcher<T>> PickerWidget<M, T> {
     }
 }
 
-impl<T: PickerItem, M: PickerMatcher<T>> Focusable for PickerWidget<M, T> {
+impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Focusable for PickerWidget<M, T, S> {
     fn cursor(&self, area: Rect, ctx: &ViewContext) -> Option<Cursor> {
-        let has_preview = self.config.preview.is_some();
-        let input_area = Self::input_area(area, has_preview);
-        self.input.cursor(input_area, ctx)
+        self.input.cursor(self.input_area(area), ctx)
     }
 
     fn handle_input(
@@ -628,6 +685,18 @@ impl<T: PickerItem, M: PickerMatcher<T>> Focusable for PickerWidget<M, T> {
                 }
             }
         }
+    }
+}
+
+impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Floatable for PickerWidget<M, T, S> {
+    fn place(&mut self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+        let Some(place) = &self.place else { return FloatPlacement::whole(space.full) };
+        self.matcher.tick(0);
+        let matched = self.matcher.snapshot().matched_item_count().max(1);
+        // The input line above the matches, inside the frame.
+        let chrome = 1 + PopupFrame::CHROME.height;
+        let rows = u16::try_from(matched).unwrap_or(u16::MAX).saturating_add(chrome);
+        FloatPlacement::whole(place(&space, rows))
     }
 }
 

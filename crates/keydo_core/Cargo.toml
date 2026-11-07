@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 keydo_stdx = { path = "../keydo_stdx" } 
 keydo_loader = { path = "../keydo_loader" }
+arc-swap = "1.7.1"
 
 smartstring.workspace = true
 smallvec.workspace = true

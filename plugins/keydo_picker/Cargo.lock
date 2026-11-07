@@ -1142,6 +1142,7 @@ version = "0.0.1"
 dependencies = [
  "ahash",
  "anyhow",
+ "arc-swap",
  "async-trait",
  "chardetng",
  "clap",
@@ -1208,6 +1209,7 @@ dependencies = [
  "keydo_core",
  "nucleo",
  "parking_lot",
+ "ropey",
  "tracing",
  "unicode-width",
 ]

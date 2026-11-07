@@ -1,0 +1,13 @@
+[package]
+name = "keydo_theme_picker"
+edition = "2024"
+version = "0.0.1"
+license = "MPL-2.0"
+
+[dependencies]
+keydo_core = { path = "../../crates/keydo_core" }
+keydo_core_actions = { path = "../keydo_core_actions" }
+keydo_picker = { path = "../keydo_picker" }
+
+[dev-dependencies]
+keydo_core = { path = "../../crates/keydo_core", features = ["test-support"] }

@@ -33,6 +33,7 @@ pub mod builder;
 mod server;
 
 use keydo_core::context::RuntimeEnv;
+use keydo_core::live_config::LiveConfig;
 use keydo_core::server::LoggingInfo;
 use keydo_core::server::ServerSnapshot;
 use snafu::prelude::*;
@@ -234,10 +235,10 @@ impl Keydo {
             GlobalRuntime::new(self.config.as_ref())
                 .context(ThemeLoadSnafu { name: self.config.theme.name.clone() })?,
         );
+        let (live_config, live_config_writer) = LiveConfig::new(self.config, runtime);
         let env = RuntimeEnv {
             buffers: Arc::new(BufferStore::default()),
-            config: self.config,
-            runtime,
+            live_config,
             actions: self.actions,
             keymaps: self.keymaps,
             gutters: self.gutters,
@@ -247,8 +248,14 @@ impl Keydo {
             server_snapshot: ServerSnapshot::new(args.server, self.logging),
             watcher: FileWatcher::new().context(StartingWatcherSnafu)?,
         };
-        let runner = ServerRunner::new(env, self.plugins, runner_tx.clone(), self.splash_factory)
-            .context(StartingRunnerSnafu)?;
+        let runner = ServerRunner::new(
+            env,
+            live_config_writer,
+            self.plugins,
+            runner_tx.clone(),
+            self.splash_factory,
+        )
+        .context(StartingRunnerSnafu)?;
         tokio::spawn(runner.run(runner_rx));
 
         let connection_guard_state = Arc::new(ConnectionGuardState {

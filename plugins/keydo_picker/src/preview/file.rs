@@ -13,13 +13,13 @@ use keydo_core::buffer::store::BufferHandle;
 use keydo_core::buffer::tags;
 use keydo_core::context::ExecutionContext;
 use keydo_core::dispatch::DispatchBus;
+use keydo_core::live_config::LiveConfig;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::widgets::Block;
 use keydo_core::plugin::deps::ratatui::widgets::Borders;
 use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
-use keydo_core::runtime::GlobalRuntime;
 use keydo_core::selection::Selection;
 use keydo_core::syntax::Loader;
 use keydo_core::tui::widget::CurrentWidgetContext;
@@ -85,7 +85,7 @@ fn preview_worker_loop(
     dispatch: DispatchBus,
     generation: Arc<AtomicU64>,
     shared: Arc<parking_lot::Mutex<PreviewShared>>,
-    runtime: Arc<GlobalRuntime>,
+    settings: LiveConfig,
 ) {
     while let Ok(mut request) = rx.recv() {
         while let Ok(next) = rx.try_recv() {
@@ -96,8 +96,9 @@ fn preview_worker_loop(
             continue;
         }
 
-        let result =
-            load_preview(request.target, request.generation, &generation, runtime.syntax_loader());
+        let configured = settings.load();
+        let loader = configured.runtime.syntax_loader();
+        let result = load_preview(request.target, request.generation, &generation, loader);
         let Some(result) = result else {
             continue;
         };
@@ -199,7 +200,7 @@ impl<T: PickerItem> FilePreviewWidget<T> {
         let shared = Arc::new(parking_lot::Mutex::new(PreviewShared::new()));
         let generation_for_worker = Arc::clone(&generation);
         let shared_for_worker = Arc::clone(&shared);
-        let runtime_for_worker = ctx.runtime().clone();
+        let settings = ctx.live_config().clone();
 
         let dispatch_bus = ctx.dispatch().clone();
         std::thread::Builder::new()
@@ -210,7 +211,7 @@ impl<T: PickerItem> FilePreviewWidget<T> {
                     dispatch_bus,
                     generation_for_worker,
                     shared_for_worker,
-                    runtime_for_worker,
+                    settings,
                 );
             })
             .expect("failed to spawn preview worker");

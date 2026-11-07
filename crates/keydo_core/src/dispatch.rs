@@ -4,6 +4,7 @@ use crate::action::ActionInvocation;
 use crate::event::Event;
 use crate::event::KeydoEvent;
 use crate::server::ServerAction;
+use crate::settings::SettingChange;
 use crate::window::WindowId;
 
 /// A message on its way to the main loop.
@@ -17,6 +18,8 @@ pub enum DispatchMessage {
     ServerAction { window_id: WindowId, action: ServerAction },
     /// Paint every window again; no handler runs.
     Redraw,
+    /// Changes a setting for every window, between handlers.
+    Configure(SettingChange),
 }
 
 pub trait DispatchSink: Send + Sync {
@@ -55,5 +58,10 @@ impl DispatchBus {
     /// Repaints every window; no handler runs.
     pub fn redraw(&self) {
         self.sink.dispatch(DispatchMessage::Redraw);
+    }
+
+    /// Changes a setting once the messages already queued are handled; a failure reaches the user.
+    pub fn configure(&self, change: SettingChange) {
+        self.sink.dispatch(DispatchMessage::Configure(change));
     }
 }

@@ -29,6 +29,8 @@ use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::tui::widget::ViewContext;
 use keydo_core_actions::CloseWindowArgs;
 use keydo_core_actions::CoreActionsPlugin;
+use keydo_core_actions::settings::SetSoftWrap;
+use keydo_core_actions::settings::Switch;
 use keydo_file_search::FileSearchPlugin;
 use keydo_git::BaseArgs;
 use keydo_git::GitPlugin;
@@ -55,6 +57,7 @@ use keydo_status_line::file_name_text;
 use keydo_status_line::mode_text;
 use keydo_status_line::modified_flag;
 use keydo_status_line::pending_keys_text;
+use keydo_theme_picker::ThemePickerPlugin;
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
@@ -96,6 +99,7 @@ fn build_editor() -> Result<Keydo, Error> {
     let file_search = FileSearchPlugin::new();
     builder.add_plugin(file_search)?;
     builder.add_plugin(BufferListPlugin::new())?;
+    builder.add_plugin(ThemePickerPlugin::new())?;
 
     let live_grep = LiveGrepPlugin::new();
     builder.add_plugin(live_grep)?;
@@ -193,6 +197,11 @@ fn build_editor() -> Result<Keydo, Error> {
 
     layer.bind::<EditorNormal>().action::<keydo_file_search::OpenFileSearch>().keys("Leader f");
     layer.bind::<EditorNormal>().action::<keydo_buffer_list::OpenBufferList>().keys("Leader b");
+    layer.bind::<EditorNormal>().action::<keydo_theme_picker::OpenThemePicker>().keys("Leader t");
+    layer
+        .bind::<EditorNormal>()
+        .action_with_payload::<SetSoftWrap, _>(Switch::Toggle)
+        .keys("Leader w");
     layer.bind::<EditorNormal>().action::<keydo_live_grep::OpenLiveGrep>().keys("Leader /");
     layer.bind::<EditorNormal>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
 

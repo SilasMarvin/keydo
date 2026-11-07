@@ -6,6 +6,7 @@
 //! computed on a worker thread; the render path only paints prepared rows. Generic over
 //! the picker item via a `T -> Option<DiffTarget>` closure.
 
+use std::mem;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -15,6 +16,7 @@ use std::sync::mpsc::Sender;
 
 use keydo_core::context::ExecutionContext;
 use keydo_core::dispatch::DispatchBus;
+use keydo_core::live_config::LiveConfig;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::style::Color;
@@ -45,6 +47,7 @@ use crate::diff::file_diff;
 
 /// What to diff: a working file against a base, optionally scoped to the region around a
 /// single hunk (its 0-based new-side start line — the hunks picker sets this).
+#[derive(Clone)]
 pub struct DiffTarget {
     pub path: PathBuf,
     pub base: DiffBase,
@@ -74,6 +77,8 @@ struct Prepared {
     old_width: usize,
     new_width: usize,
     title: String,
+    /// The [`keydo_core::live_config::ConfigSnapshot::revision`] it was highlighted at.
+    revision: u64,
 }
 
 enum PreviewState {
@@ -81,6 +86,11 @@ enum PreviewState {
     NoMatches,
     Loading(u64),
     Ready(Prepared),
+    /// Drawn while the same diff is prepared again for a newer config.
+    Restyling {
+        generation: u64,
+        prepared: Prepared,
+    },
     /// No changes, binary, or an unresolvable base.
     Empty,
 }
@@ -105,7 +115,7 @@ fn worker_loop(
     dispatch: DispatchBus,
     generation: Arc<AtomicU64>,
     shared: Arc<Mutex<Shared>>,
-    runtime: Arc<GlobalRuntime>,
+    live_config: LiveConfig,
 ) {
     while let Ok(mut request) = rx.recv() {
         // Drain to the most recent request; earlier selections are stale.
@@ -115,7 +125,20 @@ fn worker_loop(
         if generation.load(Ordering::Relaxed) != request.generation {
             continue;
         }
-        let result = load(request.target, request.generation, &runtime);
+        let result = loop {
+            let snapshot = live_config.load();
+            let result = load(
+                request.target.clone(),
+                request.generation,
+                &snapshot.runtime,
+                snapshot.revision,
+            );
+            // A theme switch while highlighting leaves some rows resolved against the old scopes.
+            let stale = live_config.load().revision != snapshot.revision;
+            if !stale || generation.load(Ordering::Relaxed) != request.generation {
+                break result;
+            }
+        };
         if generation.load(Ordering::Relaxed) != result.generation {
             continue;
         }
@@ -144,7 +167,12 @@ fn digits(n: usize) -> usize {
     n.to_string().len()
 }
 
-fn load(target: DiffTarget, generation: u64, runtime: &GlobalRuntime) -> PreviewResult {
+fn load(
+    target: DiffTarget,
+    generation: u64,
+    runtime: &GlobalRuntime,
+    revision: u64,
+) -> PreviewResult {
     let empty = |generation| PreviewResult { generation, prepared: None };
 
     // A missing/unreadable worktree file (e.g. a deletion) reads as empty ⇒ the base
@@ -231,7 +259,8 @@ fn load(target: DiffTarget, generation: u64, runtime: &GlobalRuntime) -> Preview
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "Diff".to_string());
-    PreviewResult { generation, prepared: Some(Prepared { rows, old_width, new_width, title }) }
+    let prepared = Prepared { rows, old_width, new_width, title, revision };
+    PreviewResult { generation, prepared: Some(prepared) }
 }
 
 pub struct GitDiffPreview<T: PickerItem> {
@@ -240,24 +269,50 @@ pub struct GitDiffPreview<T: PickerItem> {
     generation: Arc<AtomicU64>,
     shared: Arc<Mutex<Shared>>,
     state: PreviewState,
+    /// What the shown diff is of, to prepare again when the config changes.
+    target: Option<DiffTarget>,
 }
 
 impl<T: PickerItem> GitDiffPreview<T> {
     pub fn new(item_to_target: ItemToTarget<T>, ctx: &dyn ExecutionContext) -> Self {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let generation = Arc::new(AtomicU64::new(0));
-        let shared = Arc::new(Mutex::new(Shared { current_generation: 0, latest: None }));
-        let generation_for_worker = Arc::clone(&generation);
-        let shared_for_worker = Arc::clone(&shared);
+        let (preview, rx) = Self::detached(item_to_target);
+        let generation = Arc::clone(&preview.generation);
+        let shared = Arc::clone(&preview.shared);
         let dispatch = ctx.dispatch().clone();
-        let runtime = ctx.runtime().clone();
+        let live_config = ctx.live_config().clone();
         std::thread::Builder::new()
             .name("keydo.git-diff-preview".into())
-            .spawn(move || {
-                worker_loop(rx, dispatch, generation_for_worker, shared_for_worker, runtime)
-            })
+            .spawn(move || worker_loop(rx, dispatch, generation, shared, live_config))
             .expect("failed to spawn git diff preview worker");
-        Self { item_to_target, tx, generation, shared, state: PreviewState::Idle }
+        preview
+    }
+
+    /// The preview, and the requests it sends a worker.
+    fn detached(item_to_target: ItemToTarget<T>) -> (Self, Receiver<Request>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let shared = Arc::new(Mutex::new(Shared { current_generation: 0, latest: None }));
+        let preview = Self {
+            item_to_target,
+            tx,
+            generation: Arc::new(AtomicU64::new(0)),
+            shared,
+            state: PreviewState::Idle,
+            target: None,
+        };
+        (preview, rx)
+    }
+
+    /// Asks the worker for `target`'s diff, returning the generation it will answer with.
+    fn request(&mut self, target: DiffTarget) -> u64 {
+        let next = self.generation.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        {
+            let mut shared = self.shared.lock();
+            shared.current_generation = next;
+            shared.latest = None;
+        }
+        self.tx.send(Request { target: target.clone(), generation: next }).ok();
+        self.target = Some(target);
+        next
     }
 }
 
@@ -265,16 +320,11 @@ impl<T: PickerItem> PreviewWidget<T> for GitDiffPreview<T> {
     fn update_selected_item(&mut self, item: Option<T>, query: &str) {
         match item.and_then(|item| (self.item_to_target)(&item)) {
             Some(target) => {
-                let next = self.generation.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-                {
-                    let mut shared = self.shared.lock();
-                    shared.current_generation = next;
-                    shared.latest = None;
-                }
-                self.tx.send(Request { target, generation: next }).ok();
+                let next = self.request(target);
                 self.state = PreviewState::Loading(next);
             }
             None => {
+                self.target = None;
                 self.state =
                     if query.is_empty() { PreviewState::Idle } else { PreviewState::NoMatches };
             }
@@ -283,7 +333,9 @@ impl<T: PickerItem> PreviewWidget<T> for GitDiffPreview<T> {
 
     fn apply_update(&mut self, _ctx: &mut dyn ExecutionContext) {
         let generation = match self.state {
-            PreviewState::Loading(generation) => generation,
+            PreviewState::Loading(generation) | PreviewState::Restyling { generation, .. } => {
+                generation
+            }
             _ => return,
         };
         if let Some(result) = self.shared.lock().latest.take()
@@ -377,7 +429,9 @@ impl<T: PickerItem> Renderable for GitDiffPreview<T> {
         _current_widget_context: CurrentWidgetContext,
     ) {
         let title = match &self.state {
-            PreviewState::Ready(prepared) => prepared.title.as_str(),
+            PreviewState::Ready(prepared) | PreviewState::Restyling { prepared, .. } => {
+                prepared.title.as_str()
+            }
             _ => "Diff",
         };
         let block = Block::default().borders(Borders::ALL).title(title.to_string());
@@ -396,10 +450,25 @@ impl<T: PickerItem> Renderable for GitDiffPreview<T> {
             PreviewState::Empty => {
                 Paragraph::new("No changes.").render(inner, buf);
             }
-            PreviewState::Ready(prepared) => {
+            PreviewState::Ready(prepared) | PreviewState::Restyling { prepared, .. } => {
                 self.render_diff(prepared, inner, buf, ctx);
             }
         }
+    }
+
+    fn settle(&mut self, ctx: &mut dyn ExecutionContext, _current: CurrentWidgetContext) {
+        let revision = ctx.config_snapshot().revision;
+        self.state = match mem::replace(&mut self.state, PreviewState::Idle) {
+            PreviewState::Ready(prepared) if prepared.revision < revision => {
+                match self.target.clone() {
+                    Some(target) => {
+                        PreviewState::Restyling { generation: self.request(target), prepared }
+                    }
+                    None => PreviewState::Ready(prepared),
+                }
+            }
+            state => state,
+        };
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -410,3 +479,6 @@ impl<T: PickerItem> Renderable for GitDiffPreview<T> {
         self
     }
 }
+
+#[cfg(test)]
+mod tests;

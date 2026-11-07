@@ -22,6 +22,7 @@ use keydo_core::plugin::deps::ratatui::widgets::Borders;
 use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::plugin::deps::ratatui::widgets::Wrap;
+use keydo_core::tui::popup::NOTIFICATION_Z;
 use keydo_core::tui::widget::CurrentWidgetContext;
 use keydo_core::tui::widget::FloatPlacement;
 use keydo_core::tui::widget::FloatSpace;
@@ -217,7 +218,7 @@ impl NotificationToastPlugin {
         let max_visible = self.max_visible;
         let widget = ToastWidget::new(self.duration, max_visible);
         let Some(mut window) = ctx.window(*window_id) else { return Ok(()) };
-        let handle = window.add_floating_render_only(widget, 250);
+        let handle = window.add_floating_render_only(widget, NOTIFICATION_Z);
         window.on::<UserNotification>().target_render(handle).call(ToastWidget::on_notification);
 
         Ok(())

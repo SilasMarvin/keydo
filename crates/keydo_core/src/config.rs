@@ -7,7 +7,7 @@ use crate::tui::widget::editor::movement::EditorMovementFactory;
 use crate::whitespace::WhitespaceCharacters;
 use crate::whitespace::WhitespaceRender;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct WhitespaceConfig {
     pub render: WhitespaceRender,
     pub characters: WhitespaceCharacters,
@@ -26,6 +26,7 @@ impl Default for IndentGuidesConfig {
     }
 }
 
+#[derive(Clone)]
 pub struct EditorConfig {
     /// Minimum number of lines kept visible above and below the cursor.
     pub scrolloff: u16,
@@ -83,6 +84,7 @@ impl Default for SoftWrapConfig {
     }
 }
 
+#[derive(Clone)]
 pub struct GlobalConfig {
     pub editor_movement: Arc<dyn EditorMovementFactory>,
     pub editor: EditorConfig,
@@ -91,7 +93,7 @@ pub struct GlobalConfig {
     pub theme: ThemeConfig,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThemeConfig {
     pub name: String,
 }

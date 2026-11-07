@@ -225,6 +225,8 @@ pub mod runtime {
     use crate::input::TextIntent;
     use crate::keymap::KeymapRegistry;
     use crate::keymap::default_leader_sequence;
+    use crate::live_config::LiveConfig;
+    use crate::live_config::LiveConfigWriter;
     use crate::multiplexer::CommandTemplate;
     use crate::multiplexer::MultiplexerConfig;
     use crate::plugin::Plugin;
@@ -234,6 +236,7 @@ pub mod runtime {
     use crate::runtime::GlobalRuntime;
     use crate::server::LoggingInfo;
     use crate::server::ServerSnapshot;
+    use crate::settings::SettingChange;
     use crate::theme::BASE16_DEFAULT;
     use crate::tui::widget::Focusable;
     use crate::tui::widget::ViewEnv;
@@ -251,6 +254,11 @@ pub mod runtime {
 
     /// A runtime with no plugins, on keydo's own languages and theme, built once per process.
     pub fn env(editor: EditorConfig) -> RuntimeEnv {
+        env_and_writer(editor).0
+    }
+
+    /// [`env`], and the writer that changes its config, as the runner holds it.
+    pub fn env_and_writer(editor: EditorConfig) -> (RuntimeEnv, LiveConfigWriter) {
         static RUNTIME: OnceLock<Arc<GlobalRuntime>> = OnceLock::new();
         let multiplexer = MultiplexerConfig::new(
             CommandTemplate { program: "true", args: &["{script}"] },
@@ -265,10 +273,10 @@ pub mod runtime {
             theme: ThemeConfig::new(BASE16_DEFAULT),
         });
         let runtime = RUNTIME.get_or_init(|| Arc::new(GlobalRuntime::built_in().expect("runtime")));
-        RuntimeEnv {
+        let (live_config, writer) = LiveConfig::new(config, Arc::clone(runtime));
+        let env = RuntimeEnv {
             buffers: Arc::default(),
-            config,
-            runtime: Arc::clone(runtime),
+            live_config,
             actions: Arc::new(widget_actions()),
             keymaps: Arc::new(KeymapRegistry::default()),
             gutters: Arc::default(),
@@ -280,7 +288,8 @@ pub mod runtime {
                 LoggingInfo::new(PathBuf::new(), String::new()),
             ),
             watcher: FileWatcher::new().expect("file watcher"),
-        }
+        };
+        (env, writer)
     }
 
     pub struct NoopDispatchSink;
@@ -289,11 +298,12 @@ pub mod runtime {
         fn dispatch(&self, _message: DispatchMessage) {}
     }
 
-    /// Keeps every event and window action dispatched to it, in order, for a test to read back.
+    /// Keeps what is dispatched to it, in order, for a test to read back.
     #[derive(Default)]
     pub struct Recorder {
         events: Mutex<Vec<Event>>,
         actions: Mutex<Vec<ActionInvocation>>,
+        configures: Mutex<Vec<SettingChange>>,
     }
 
     impl Recorder {
@@ -306,6 +316,11 @@ pub mod runtime {
         pub fn take_actions(&self) -> Vec<ActionInvocation> {
             mem::take(&mut self.actions.lock())
         }
+
+        /// The setting changes dispatched since last asked, oldest first.
+        pub fn take_configures(&self) -> Vec<SettingChange> {
+            mem::take(&mut self.configures.lock())
+        }
     }
 
     impl DispatchSink for Recorder {
@@ -313,6 +328,7 @@ pub mod runtime {
             match message {
                 DispatchMessage::Event(event) => self.events.lock().push(event),
                 DispatchMessage::Action { invocation, .. } => self.actions.lock().push(invocation),
+                DispatchMessage::Configure(change) => self.configures.lock().push(change),
                 DispatchMessage::ServerAction { .. } | DispatchMessage::Redraw => {}
             }
         }
@@ -353,8 +369,9 @@ pub mod runtime {
             let mut actions = ActionRegistryBuilder::new();
             actions.register_inventory_widget_actions().expect("the widget actions register");
             let mut keymaps = KeymapRegistry::default();
+            let configured = env.live_config.load();
             let registrar = PluginRegistrar::<P>::new(
-                env.config.as_ref(),
+                configured.config.as_ref(),
                 &mut actions,
                 &mut keymaps,
                 Arc::clone(&env.gutters),
@@ -581,7 +598,7 @@ pub mod runtime {
         pub fn input(&mut self, intent: TextIntent) {
             let mode = self.window.focused_widget().mode;
             let id = self.window.main_widget_info().id.widget_id();
-            let runtime = Arc::clone(&self.env.runtime);
+            let configured = self.env.live_config.load();
             let editor = self
                 .window
                 .widget_any_mut(id)
@@ -598,13 +615,16 @@ pub mod runtime {
                     mode,
                     replaces_selection: editor.replaces_selection(),
                 };
-                let config = view.insert_config(&self.env.config.editor);
+                let config = view.insert_config(&configured.config.editor);
                 let Some(typed) = intent.to_transaction(&buffer.rope, selection, config) else {
                     return;
                 };
                 view.prepare(typed, &intent)
             };
-            assert!(editor.apply_input(&edit, &runtime), "the editor takes what is typed");
+            assert!(
+                editor.apply_input(&edit, &configured.runtime),
+                "the editor takes what is typed"
+            );
             self.settle();
         }
 
@@ -636,10 +656,9 @@ pub mod runtime {
         /// Draws the window, one string per row with its trailing blanks trimmed.
         pub fn draw(&mut self) -> Vec<String> {
             let area = Rect::new(0, 0, self.window.width, self.window.height);
-            let view = ViewEnv {
-                env: &self.env,
-                workspace: self.workspace.snapshot(self.window.active_buffer_id, &self.env.buffers),
-            };
+            let workspace =
+                self.workspace.snapshot(self.window.active_buffer_id, &self.env.buffers);
+            let view = ViewEnv::new(&self.env, workspace);
             let mut cells = Cells::empty(area);
             self.window.render(&view, &mut cells, area);
             (0..area.height)
@@ -720,7 +739,8 @@ pub mod runtime {
                 let change =
                     Transaction::change(&text.rope, [(0, 0, Some("xx".into()))].into_iter());
                 let epoch = text.history.mutation_epoch();
-                let loader = stage.env().runtime.syntax_loader();
+                let configured = stage.env().live_config.load();
+                let loader = configured.runtime.syntax_loader();
                 text.apply(change.changes(), epoch, loader).expect("applies");
             }
 

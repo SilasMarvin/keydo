@@ -17,6 +17,8 @@ use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
 use crate::extensions::GlobalExtensions;
 use crate::keymap::KeymapRegistry;
+use crate::live_config::ConfigSnapshot;
+use crate::live_config::LiveConfig;
 use crate::position::Position;
 use crate::position::pos_at_coords;
 use crate::runtime::GlobalRuntime;
@@ -44,8 +46,21 @@ pub trait WindowLookup {
 /// What every handler gets: the runtime's global surface, and any window by id.
 pub trait ExecutionContext {
     fn buffers(&self) -> &Arc<BufferStore>;
-    fn config(&self) -> &Arc<GlobalConfig>;
-    fn runtime(&self) -> &Arc<GlobalRuntime>;
+
+    /// The config and runtime as they were when this handler started.
+    fn config_snapshot(&self) -> &ConfigSnapshot;
+
+    /// The handle to clone for anything that reads the config or runtime after this handler.
+    fn live_config(&self) -> &LiveConfig;
+
+    fn config(&self) -> &Arc<GlobalConfig> {
+        &self.config_snapshot().config
+    }
+
+    fn runtime(&self) -> &Arc<GlobalRuntime> {
+        &self.config_snapshot().runtime
+    }
+
     fn keymaps(&self) -> &Arc<KeymapRegistry>;
     fn server(&self) -> &ServerSnapshot;
     fn workspace(&self) -> &WorkspaceSnapshot<'_>;
@@ -75,8 +90,7 @@ pub trait ExecutionContext {
 /// single borrow.
 pub struct RuntimeEnv {
     pub buffers: Arc<BufferStore>,
-    pub config: Arc<GlobalConfig>,
-    pub runtime: Arc<GlobalRuntime>,
+    pub live_config: LiveConfig,
     pub actions: Arc<ActionRegistry>,
     pub keymaps: Arc<KeymapRegistry>,
     pub gutters: Arc<GlobalGutterRegistry>,
@@ -90,6 +104,7 @@ pub struct RuntimeEnv {
 /// The concrete context the runtime constructs and hands to handlers.
 pub struct ExecutionContextInner<'a> {
     env: &'a RuntimeEnv,
+    configured: Arc<ConfigSnapshot>,
     dispatch: &'a DispatchBus,
     workspace_snapshot: &'a WorkspaceSnapshot<'a>,
     /// The window this handler ran for, or `None` when it ran for no one window.
@@ -108,7 +123,15 @@ impl<'a> ExecutionContextInner<'a> {
         workspace_snapshot: &'a WorkspaceSnapshot<'a>,
         lookup: &'a dyn WindowLookup,
     ) -> Self {
-        Self { env, dispatch, workspace_snapshot, window: None, lookup, pending: Vec::new() }
+        Self {
+            env,
+            configured: env.live_config.load(),
+            dispatch,
+            workspace_snapshot,
+            window: None,
+            lookup,
+            pending: Vec::new(),
+        }
     }
 
     /// Consumes the context and hands back its queued ops, releasing the `&Window` borrow so
@@ -143,6 +166,7 @@ impl<'a> ExecutionContextFactory<'a> {
     {
         ExecutionContextInner {
             env: self.env,
+            configured: self.env.live_config.load(),
             dispatch: self.dispatch,
             workspace_snapshot: workspace,
             window: Some(window),
@@ -244,12 +268,12 @@ impl ExecutionContext for ExecutionContextInner<'_> {
         &self.env.buffers
     }
 
-    fn config(&self) -> &Arc<GlobalConfig> {
-        &self.env.config
+    fn config_snapshot(&self) -> &ConfigSnapshot {
+        &self.configured
     }
 
-    fn runtime(&self) -> &Arc<GlobalRuntime> {
-        &self.env.runtime
+    fn live_config(&self) -> &LiveConfig {
+        &self.env.live_config
     }
 
     fn keymaps(&self) -> &Arc<KeymapRegistry> {

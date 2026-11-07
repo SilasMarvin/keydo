@@ -153,6 +153,67 @@ We accept these tradeoffs because they preserve modularity and keep feature code
 5. The action binding validates the widget type + mode.
 6. The action handler runs with a widget or plugin context.
 
+## Settings (changing the config while keydo runs)
+
+The config is compiled into the user's binary, so a change made while keydo runs lasts for the
+session only. Each part of `GlobalConfig` that can change has an action in
+`keydo_core_actions::settings`: `SetTheme` takes a theme name, `SetSoftWrap` a `Switch` (`on`,
+`off` or `toggle`), `SetScrolloff` a `u16`, and so on. A binding names the action and its typed
+params:
+
+```rust
+layer.bind::<EditorNormal>().action_with_payload::<SetSoftWrap, _>(Switch::Toggle);
+```
+
+From the palette or `kdc --action` the same action reads its params as typed:
+`keydo_core_actions.set_soft_wrap toggle`.
+
+Each is an ordinary plugin action that is also a `keydo_core::settings::SettingAction`, whose
+`apply(params, &mut GlobalConfig) -> bool` makes its change. Running it sends a `SettingChange`
+with `DispatchBus::configure`, which is the one way to change the config; code outside a handler
+(the theme picker previewing a theme) sends `SettingChange::new::<SetTheme>(name)` the same way.
+
+The config and the runtime built for it live in a `keydo_core::live_config::LiveConfig`, an
+`ArcSwap` of a `ConfigSnapshot { config, runtime, revision }`.
+
+**Guarantees** (enforced in `ServerRunner::configure` and `LiveConfig`):
+
+- Nothing stores a config or a runtime. A handler context and a frame each load one
+  `ConfigSnapshot` when they start, and `ctx.config()` / `ctx.runtime()` read it, so each sees
+  one consistent config throughout. Anything that reads later (a preview worker) clones
+  `ctx.live_config()` and loads it each time it needs one.
+- Only the runner changes the config: `LiveConfig::new` hands it the one `LiveConfigWriter`. A
+  `SettingChange` is queued like any message and applied to a copy once the messages ahead of it
+  are handled; config and runtime are stored together and `revision` goes up. A handler does not
+  see its own change.
+- A toggle reads the config it is applied to, so two queued toggles cancel out.
+- Only a theme can fail, to load; `GlobalRuntime::with_theme` loads it before anything moves, and
+  on a failure the config stays as it was and the user gets a `UserNotification`.
+- The theme switches on the same syntax loader, which resolves highlights against the new
+  theme's scopes on each language's next use. Highlights resolved before the switch index the old
+  scopes; they draw in the wrong colours until resolved again, and never panic:
+  `Theme::highlight` is total.
+- Every window is settled after a change. State derived from an earlier snapshot (a diff
+  highlighted on a worker) records the `revision` it was derived at and is derived again when it
+  is behind.
+
+**Constraints:** a part of the config gets a setting action only if every reader takes it from
+the snapshot when it needs it. Anything read once at startup (the leader key, the keymaps built
+from it, the editor movement factory) has none; only review enforces this today. Plugins take
+their options in their constructors and have no settings.
+
+**Evolution:**
+
+- Split `GlobalConfig` into the startup config and the live settings, and have
+  `SettingAction::apply` take only the settings, so the type system enforces the constraint above.
+- Give each highlight capture a fixed id when queries compile, and have each `Theme` map those ids
+  to styles when it loads. A theme switch then changes nothing shared: no scope generation, no
+  re-highlighting, and a worker holding an old snapshot stays consistent.
+- Plugin settings: a typed extension map in the live settings (`settings.get::<LineNumbers>()`),
+  with `SettingAction` applying to it the way it applies to core fields today.
+- When widgets that derive state from the config multiply, replace polling `revision` in `settle`
+  with an event carrying the old and new config, so each compares only the fields it reads.
+
 ## Client/server split (kdc + keydo_user_instance)
 
 The editor runs as two processes: `kdc` (terminal client) and a detached `keydo_user_instance`

@@ -125,6 +125,36 @@ impl ActionParams for () {
     }
 }
 
+impl ActionParams for u16 {
+    fn parse(argv: &[String]) -> anyhow::Result<Self> {
+        match argv {
+            [number] => number.parse().map_err(|_| {
+                anyhow::anyhow!("Expected a whole number from 0 to 65535, not `{number}`")
+            }),
+            _ => Err(anyhow::anyhow!("Expected one whole number")),
+        }
+    }
+
+    fn help() -> ActionParamsHelp {
+        let full = "Usage: <NUMBER>\n\nA whole number from 0 to 65535.";
+        ActionParamsHelp { usage: "<NUMBER>".into(), full: Some(full.into()) }
+    }
+}
+
+impl ActionParams for String {
+    fn parse(argv: &[String]) -> anyhow::Result<Self> {
+        match argv {
+            [text] => Ok(text.clone()),
+            _ => Err(anyhow::anyhow!("Expected one piece of text; quote it if it has spaces")),
+        }
+    }
+
+    fn help() -> ActionParamsHelp {
+        let full = "Usage: <TEXT>\n\nQuote text that has spaces.";
+        ActionParamsHelp { usage: "<TEXT>".into(), full: Some(full.into()) }
+    }
+}
+
 /// Parsed, strongly-typed parameters for an action (typically from clap).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(bound(serialize = "T: Serialize", deserialize = "T: DeserializeOwned"))]

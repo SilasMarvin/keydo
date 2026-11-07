@@ -19,7 +19,7 @@ use toml::Value;
 use toml::map::Map;
 use tracing::warn;
 
-use crate::config::GlobalConfig;
+use crate::config::ThemeConfig;
 use crate::syntax::Highlight;
 
 pub static BASE16_DEFAULT_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
@@ -32,6 +32,12 @@ pub const NOCTIS_BORDO: &str = "noctis_bordo";
 
 /// The theme built into the binary alongside [`NOCTIS_BORDO`].
 pub const BASE16_DEFAULT: &str = "base16_default";
+
+/// The name [`Loader::load`] gives the built-in [`BASE16_DEFAULT`] theme.
+const BASE16: &str = "base16";
+
+/// The themes [`Loader::load`] finds with no theme directory.
+const BUILT_IN: [&str; 2] = [BASE16, NOCTIS_BORDO];
 
 pub static NOCTIS_BORDO_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
     let bytes = include_bytes!("../../../runtime/themes/noctis_bordo.toml");
@@ -101,7 +107,7 @@ impl Loader {
 
     /// Loads a theme searching directories in priority order, returning any warnings
     pub fn load_with_warnings(&self, name: &str) -> ThemeResult<(Theme, Vec<String>)> {
-        if name == "base16" {
+        if name == BASE16 {
             return Ok((self.base16_default(), Vec::new()));
         }
 
@@ -151,6 +157,16 @@ impl Loader {
         };
 
         Ok(theme_toml)
+    }
+
+    /// The name of every theme [`Self::load`] can find, sorted.
+    pub fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> =
+            self.theme_dirs.iter().flat_map(|dir| Self::read_names(dir)).collect();
+        names.extend(BUILT_IN.map(String::from));
+        names.sort();
+        names.dedup();
+        names
     }
 
     pub fn read_names(path: &Path) -> Vec<String> {
@@ -268,14 +284,19 @@ impl ThemedStyle {
     }
 }
 
+/// The name of every theme [`ThemeManager::new`] can load, sorted.
+pub fn names() -> Vec<String> {
+    Loader::new(&default_theme_dirs()).names()
+}
+
 pub struct ThemeManager {
     theme: Arc<Theme>,
 }
 
 impl ThemeManager {
-    pub fn new(config: &GlobalConfig) -> ThemeManagerResult<Self> {
+    pub fn new(config: &ThemeConfig) -> ThemeManagerResult<Self> {
         let loader = Loader::new(&default_theme_dirs());
-        let name = config.theme.name.clone();
+        let name = config.name.clone();
         let (theme, warnings) = loader.load_with_warnings(&name).context(LoadThemeSnafu {
             name: name.clone(),
             search_dirs: default_theme_dirs()
@@ -385,12 +406,13 @@ impl Theme {
         Highlight::new(u32::from_le_bytes([b, g, r, u8::MAX]) - 1)
     }
 
+    /// The style of `highlight`, or none for one resolved against another theme's scopes.
     #[inline]
     pub fn highlight(&self, highlight: Highlight) -> Style {
         if let Some((red, green, blue)) = Self::decode_rgb_highlight(highlight) {
             Style::new().fg(Color::Rgb(red, green, blue))
         } else {
-            self.highlights[highlight.idx()]
+            self.highlights.get(highlight.idx()).copied().unwrap_or_default()
         }
     }
 
@@ -764,10 +786,9 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "index out of bounds: the len is 0 but the index is 4278190078")]
-    fn out_of_bounds() {
+    fn a_highlight_past_the_theme_scopes_has_no_style() {
         let highlight = Highlight::new(Theme::rgb_highlight(0, 0, 0).get() - 1);
-        Theme::default().highlight(highlight);
+        assert_eq!(Theme::default().highlight(highlight), Style::default());
     }
 
     #[test]
@@ -776,6 +797,20 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(theme.name(), NOCTIS_BORDO);
         assert_eq!(theme.get("ui.text").fg, Some(Color::Rgb(0xcb, 0xbe, 0xc2)));
+    }
+
+    #[test]
+    fn the_built_in_themes_are_named_without_theme_dirs() {
+        assert_eq!(Loader::new(&[]).names(), ["base16", NOCTIS_BORDO]);
+    }
+
+    #[test]
+    fn a_theme_on_disk_and_built_in_is_named_once() {
+        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../runtime/themes"));
+        assert_eq!(
+            Loader::new(&[dir]).names(),
+            ["base16", NOCTIS_BORDO, "noctis_lux", "tokyonight"]
+        );
     }
 
     #[test]

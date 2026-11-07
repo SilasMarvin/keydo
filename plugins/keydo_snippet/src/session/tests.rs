@@ -178,7 +178,8 @@ fn tabstops_move_with_edits_made_before_them() {
         let mut buffer = buffer.write();
         let change = Transaction::change(&buffer.rope, [(0, 0, Some("// \n".into()))].into_iter());
         let epoch = buffer.history.mutation_epoch();
-        let loader = stage.env().runtime.syntax_loader();
+        let configured = stage.env().live_config.load();
+        let loader = configured.runtime.syntax_loader();
         buffer.apply(change.changes(), epoch, loader).expect("applies");
     }
     stage.settle();

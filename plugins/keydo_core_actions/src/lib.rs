@@ -2,6 +2,7 @@ mod buffers;
 mod redo;
 mod refresh;
 mod save;
+pub mod settings;
 mod undo;
 mod windows;
 
