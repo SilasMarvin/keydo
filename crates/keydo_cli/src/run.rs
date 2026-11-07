@@ -195,17 +195,27 @@ fn draw(
         return Ok(());
     };
 
-    terminal
-        .draw(|frame| {
-            frame.buffer_mut().merge(buffer);
-        })
-        .context(DrawTerminalSnafu)?;
+    terminal.draw(|frame| paint(frame.buffer_mut(), buffer)).context(DrawTerminalSnafu)?;
 
     apply_cursor(&cursor)?;
     state.cursor = cursor;
     end_sync(state)?;
 
     Ok(())
+}
+
+/// Copies the server's `screen` into the terminal's `frame` as far as both reach, leaving the
+/// frame its own size: right after a resize the server's last screen can be for the old size.
+fn paint(frame: &mut ratatui::buffer::Buffer, screen: &ratatui::buffer::Buffer) {
+    let shared = frame.area.intersection(screen.area);
+    if shared.is_empty() {
+        return;
+    }
+    let width = usize::from(shared.width);
+    for y in shared.top()..shared.bottom() {
+        let (to, from) = (frame.index_of(shared.x, y), screen.index_of(shared.x, y));
+        frame.content[to..to + width].clone_from_slice(&screen.content[from..from + width]);
+    }
 }
 
 /// Terminal synchronized output (DEC 2026). A multiplexer that honours it will not composite
@@ -549,4 +559,54 @@ struct ClientRenderState {
     buffer: Option<ratatui::buffer::Buffer>,
     cursor: Option<keydo_core::window::CursorRenderInfo>,
     sync_open: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::backend::TestBackend;
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+
+    use super::*;
+
+    /// A screen `width` by `height` of `symbol`.
+    fn screen(width: u16, height: u16, symbol: &str) -> Buffer {
+        let mut screen = Buffer::empty(Rect::new(0, 0, width, height));
+        for cell in &mut screen.content {
+            cell.set_symbol(symbol);
+        }
+        screen
+    }
+
+    #[test]
+    fn a_screen_from_before_a_resize_paints_what_fits() {
+        let mut terminal = Terminal::new(TestBackend::new(92, 4)).expect("a terminal");
+        terminal.draw(|frame| paint(frame.buffer_mut(), &screen(92, 4, "a"))).expect("drawn");
+
+        terminal.draw(|frame| paint(frame.buffer_mut(), &screen(229, 4, "b"))).expect("drawn");
+
+        let shown = terminal.backend().buffer();
+        assert_eq!(shown.area, Rect::new(0, 0, 92, 4), "the terminal keeps its own size");
+        assert_eq!(shown[(91, 3)].symbol(), "b");
+    }
+
+    #[test]
+    fn a_terminal_with_no_columns_paints_nothing() {
+        let mut frame = Buffer::empty(Rect::new(0, 0, 0, 4));
+
+        paint(&mut frame, &screen(10, 4, "d"));
+
+        assert!(frame.content.is_empty());
+    }
+
+    #[test]
+    fn a_screen_smaller_than_the_terminal_leaves_the_rest_blank() {
+        let mut terminal = Terminal::new(TestBackend::new(10, 3)).expect("a terminal");
+
+        terminal.draw(|frame| paint(frame.buffer_mut(), &screen(4, 2, "c"))).expect("drawn");
+
+        let shown = terminal.backend().buffer();
+        assert_eq!(shown[(3, 1)].symbol(), "c");
+        assert_eq!(shown[(9, 2)].symbol(), " ");
+    }
 }
