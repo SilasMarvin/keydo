@@ -519,31 +519,23 @@ impl ActionRegistry {
                         continue;
                     };
                     if let Some(reason) = dangerous_chord_reason(chord) {
-                        match &binding.invocation {
-                            crate::keymap::BindingInvocation::Action(invocation) => {
-                                warn!(
-                                    layer = ?layer.id,
-                                    action = ?invocation.action,
-                                    chord = ?chord,
-                                    "{reason}"
-                                );
-                            }
-                            crate::keymap::BindingInvocation::Inline(_) => {
-                                warn!(
-                                    layer = ?layer.id,
-                                    action = "inline",
-                                    chord = ?chord,
-                                    "{reason}"
-                                );
-                            }
-                        }
+                        warn!(
+                            layer = ?layer.id,
+                            invocation = ?binding.invocation,
+                            chord = ?chord,
+                            "{reason}"
+                        );
                     }
                 }
 
-                if let crate::keymap::BindingInvocation::Action(invocation) = &binding.invocation {
+                for (step, invocation) in binding.invocation.actions().iter().enumerate() {
                     let action_id = &invocation.action;
                     if !self.actions.contains_key(action_id) {
                         return UnknownActionIdSnafu { action_id: *action_id }.fail();
+                    }
+                    // Later actions act on whatever the earlier ones left focused, not the scope.
+                    if step > 0 {
+                        continue;
                     }
 
                     let found =
@@ -677,6 +669,63 @@ mod tests {
             .keys("a");
 
         registry.validate_keymaps(&keymaps).unwrap();
+    }
+
+    /// A registry where `TestAction` runs only in a mode other than `TestMode`.
+    fn registry_with_test_action_elsewhere() -> super::ActionRegistry {
+        let handler = WidgetActionHandler(Arc::new(|_, _, _, _| {
+            Ok(crate::action::ErasedWidgetActionOutcome::Done)
+        }));
+        let elsewhere = Some(crate::mode::ModeId::new("test.elsewhere"));
+        let mut builder = ActionRegistryBuilder::new();
+        builder
+            .register_widget_action::<TestAction>(
+                handler,
+                vec![WidgetActionBinding {
+                    widget_type: TypeId::of::<TestWidget>(),
+                    mode: elsewhere,
+                }],
+            )
+            .unwrap();
+        builder.register_plugin_action::<PluginAAction>().unwrap();
+        builder.finish().unwrap()
+    }
+
+    #[test]
+    fn only_the_first_of_a_keys_actions_is_checked_against_its_scope() {
+        let registry = registry_with_test_action_elsewhere();
+        let mut later = KeymapRegistry::new();
+        later
+            .push_layer(LayerId::new("test"), 0)
+            .bind::<TestMode>()
+            .actions()
+            .then::<PluginAAction>()
+            .then::<TestAction>()
+            .keys("a");
+        let mut first = KeymapRegistry::new();
+        first
+            .push_layer(LayerId::new("test"), 0)
+            .bind::<TestMode>()
+            .action::<TestAction>()
+            .keys("a");
+
+        registry.validate_keymaps(&later).expect("a later action resolves when it runs");
+        assert!(registry.validate_keymaps(&first).is_err());
+    }
+
+    #[test]
+    fn every_action_of_a_key_must_be_registered() {
+        let registry = registry_with_test_action_elsewhere();
+        let mut keymaps = KeymapRegistry::new();
+        keymaps
+            .push_layer(LayerId::new("test"), 0)
+            .bind::<TestMode>()
+            .actions()
+            .then::<PluginAAction>()
+            .then::<PluginBAction>()
+            .keys("a");
+
+        assert!(registry.validate_keymaps(&keymaps).is_err());
     }
 
     struct PluginA;

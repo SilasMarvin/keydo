@@ -835,8 +835,17 @@ impl ServerRunner {
         dispatch: &DispatchBus,
     ) -> Result<(), RunnerError> {
         match invocation {
-            BindingInvocation::Action(invocation) => {
-                self.run_action_invocation(window_id, &invocation, dispatch)
+            BindingInvocation::Actions(invocations) => {
+                for (step, invocation) in invocations.iter().enumerate() {
+                    // A count belongs to the first action alone.
+                    if step == 1
+                        && let Some(window_state) = self.windows.get_mut(&window_id)
+                    {
+                        window_state.window.set_keys_in_flight(None);
+                    }
+                    self.run_action_invocation(window_id, invocation, dispatch)?;
+                }
+                Ok(())
             }
             BindingInvocation::Inline(handler) => {
                 let factory = ExecutionContextFactory::new(&self.env, dispatch, &self.windows);
@@ -2053,6 +2062,85 @@ mod tests {
         runner.run_keybind(window_id, mount, &bus).expect("the probe mounts");
         let widget_id = mounted.lock().unwrap().expect("mounted");
         (widget_id, hits)
+    }
+
+    fn on_focus(action: &'static str) -> ActionInvocation {
+        ActionInvocation {
+            action: ActionId::new(action),
+            params: ParamsSource::Unit,
+            dispatch: Some(WidgetDispatch::Focused),
+        }
+    }
+
+    fn actions(ids: &[&'static str]) -> BindingInvocation {
+        BindingInvocation::Actions(ids.iter().map(|id| on_focus(id)).collect())
+    }
+
+    #[tokio::test]
+    async fn a_key_bound_to_several_actions_runs_them_all_within_its_own_message() {
+        let (mut runner, window_id) = attachment_runner(&[]);
+        let tally = attach_tally(&mut runner, window_id, Lifetime::WhileInMode);
+
+        let bus = runner.bus();
+        let twice = actions(&[Count::ID, Count::ID]);
+        runner.run_keybind(window_id, twice, &bus).expect("runs");
+
+        assert_eq!(tally.hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn each_action_of_a_key_sees_what_the_one_before_it_did_and_a_failure_stops_the_rest() {
+        let (mut runner, window_id) = attachment_runner(&[]);
+        let tally = attach_tally(&mut runner, window_id, Lifetime::WhileInMode);
+
+        let bus = runner.bus();
+        let ran = runner.run_keybind(window_id, actions(&[Finish::ID, Count::ID, Count::ID]), &bus);
+
+        assert!(ran.is_err(), "the tally finished before the first count reached it");
+        assert_eq!(tally.hits.load(Ordering::SeqCst), 0);
+    }
+
+    /// Records the count each run of it sees.
+    struct Observe;
+
+    impl KeydoAction for Observe {
+        const ID: &'static str = "test.runner.observe";
+        const TITLE: &'static str = "Observe";
+        const DESCRIPTION: &'static str = "Records the count it runs with.";
+        const CATEGORY: &'static str = "test";
+        type Params = ();
+        type Target = WidgetTarget<Editor>;
+    }
+
+    #[tokio::test]
+    async fn a_count_goes_to_the_first_of_a_keys_actions_alone() {
+        let (mut runner, _dispatched) = test_runner();
+        let window_id = open_window(&mut runner);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let record = Arc::clone(&seen);
+        let mut registry = ActionRegistryBuilder::new();
+        registry
+            .register_widget_action::<Observe>(
+                WidgetActionHandler(Arc::new(move |_, _, _, ctx| {
+                    let count = ctx.current_window().expect("a window").pending_keys().count;
+                    record.lock().unwrap().push(count);
+                    Ok(ErasedWidgetActionOutcome::Done)
+                })),
+                vec![WidgetActionBinding { widget_type: TypeId::of::<Editor>(), mode: None }],
+            )
+            .expect("observe registers");
+        runner.env.actions = Arc::new(registry.finish().expect("action registry"));
+        let keys = PendingKeysSnapshot { keys: Vec::new(), count: NonZeroUsize::new(3) };
+
+        let bus = runner.bus();
+        let both = actions(&[Observe::ID, Observe::ID]);
+        runner
+            .with_keys_in_flight(window_id, keys, |runner| {
+                runner.run_keybind(window_id, both, &bus)
+            })
+            .expect("runs");
+
+        assert_eq!(*seen.lock().unwrap(), [NonZeroUsize::new(3), None]);
     }
 
     #[tokio::test]

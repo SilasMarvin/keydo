@@ -17,7 +17,6 @@ use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::input::TextInputConfig;
 use keydo_core::input::TextInputMapper;
-use keydo_core::keymap::BindingInvocation;
 use keydo_core::keymap::KeymapRegistry;
 use keydo_core::keymap::LayerId;
 use keydo_core::keymap::ParamsSource;
@@ -422,12 +421,10 @@ fn bindings_for_action(action_id: &ActionId, keymaps: &KeymapRegistry) -> Vec<Bi
     let mut out = Vec::new();
     for layer in keymaps.layers() {
         for binding in &layer.bindings {
-            let BindingInvocation::Action(invocation) = &binding.invocation else {
+            let actions = binding.invocation.actions();
+            let Some(invocation) = actions.iter().find(|it| &it.action == action_id) else {
                 continue;
             };
-            if &invocation.action != action_id {
-                continue;
-            }
             out.push(BindingInfo {
                 sequence: binding.sequence.to_string(),
                 mode: binding.scope.title().to_string(),

@@ -7,6 +7,8 @@ use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
 use crossterm::event::KeyModifiers;
+use smallvec::SmallVec;
+use smallvec::smallvec;
 use snafu::Snafu;
 use tracing::warn;
 
@@ -454,15 +456,30 @@ impl ParamsSource {
 
 #[derive(Clone)]
 pub enum BindingInvocation {
-    Action(ActionInvocation),
+    /// Run in order within the key's message; see [`KeyBindingBuilder::actions`].
+    Actions(SmallVec<[ActionInvocation; 1]>),
     Inline(InlineActionHandler),
+}
+
+impl BindingInvocation {
+    pub fn action(invocation: ActionInvocation) -> Self {
+        Self::Actions(smallvec![invocation])
+    }
+
+    /// The actions it runs, in order; none for an inline handler.
+    pub fn actions(&self) -> &[ActionInvocation] {
+        match self {
+            Self::Actions(invocations) => invocations,
+            Self::Inline(_) => &[],
+        }
+    }
 }
 
 impl std::fmt::Debug for BindingInvocation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Action(invocation) => {
-                f.debug_tuple("BindingInvocation::Action").field(invocation).finish()
+            Self::Actions(invocations) => {
+                f.debug_tuple("BindingInvocation::Actions").field(invocations).finish()
             }
             Self::Inline(_) => f.write_str("BindingInvocation::Inline(..)"),
         }
@@ -587,6 +604,18 @@ pub struct KeyBindingBuilder<'a, M: BindingScope> {
 }
 
 impl<'a, M: BindingScope> KeyBindingBuilder<'a, M> {
+    /// Binds actions that one key runs in order within its message, so keys typed after it wait.
+    ///
+    /// The first runs in the binding's scope and takes any count; each later one acts on whatever
+    /// the ones before it left focused. The first that fails stops the rest.
+    pub fn actions(self) -> KeyBindingActionsBuilder<'a, M> {
+        KeyBindingActionsBuilder {
+            layer: self.layer,
+            invocations: SmallVec::new(),
+            _marker: std::marker::PhantomData,
+        }
+    }
+
     pub fn action<A>(self) -> KeyBindingActionBuilder<'a, M, A>
     where
         A::Target: PushBinding<M, A>,
@@ -673,6 +702,49 @@ pub struct KeyBindingActionBuilderWithPayload<'a, M: BindingScope, A: crate::act
     _marker: std::marker::PhantomData<(M, A)>,
 }
 
+pub struct KeyBindingActionsBuilder<'a, M: BindingScope> {
+    layer: &'a mut KeymapLayer,
+    invocations: SmallVec<[ActionInvocation; 1]>,
+    _marker: std::marker::PhantomData<M>,
+}
+
+impl<'a, M: BindingScope> KeyBindingActionsBuilder<'a, M> {
+    pub fn then<A>(self) -> Self
+    where
+        A: crate::action::KeydoAction<Params = ()>,
+        A::Target: PushBindingWithPayload<M, A>,
+    {
+        self.then_params::<A>(ParamsSource::Unit)
+    }
+
+    pub fn then_with_payload<A, P>(self, payload: P) -> Self
+    where
+        A: crate::action::KeydoAction,
+        A::Target: PushBindingWithPayload<M, A>,
+        P: Into<A::Params>,
+    {
+        self.then_params::<A>(ParamsSource::Static(Arc::new(payload.into())))
+    }
+
+    fn then_params<A>(mut self, params: ParamsSource) -> Self
+    where
+        A: crate::action::KeydoAction,
+        A::Target: PushBindingWithPayload<M, A>,
+    {
+        self.invocations.push(<A::Target as PushBindingWithPayload<M, A>>::invocation(params));
+        self
+    }
+
+    pub fn keys(self, sequence: impl Into<KeySequence>) -> &'a mut KeymapLayer {
+        self.layer.bindings.push(Binding {
+            scope: M::key_scope(),
+            sequence: sequence.into(),
+            invocation: BindingInvocation::Actions(self.invocations),
+        });
+        self.layer
+    }
+}
+
 pub struct KeyBindingFnBuilder<'a, M: BindingScope> {
     layer: &'a mut KeymapLayer,
     handler: InlineActionHandler,
@@ -712,7 +784,16 @@ pub trait PushBinding<M: BindingScope, A: crate::action::KeydoAction<Params = ()
 }
 
 pub trait PushBindingWithPayload<M: BindingScope, A: crate::action::KeydoAction> {
-    fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource);
+    /// What a key bound to `A` in `M` runs.
+    fn invocation(params: ParamsSource) -> ActionInvocation;
+
+    fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource) {
+        layer.bindings.push(Binding {
+            scope: M::key_scope(),
+            sequence,
+            invocation: BindingInvocation::action(Self::invocation(params)),
+        });
+    }
 }
 
 impl<M, A, P> PushBinding<M, A> for PluginTarget<P>
@@ -732,17 +813,12 @@ where
     P: crate::plugin::Plugin,
     A: crate::action::KeydoAction<Target = PluginTarget<P>>,
 {
-    fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource) {
-        layer.bindings.push(Binding {
-            scope: M::key_scope(),
-            sequence,
-            invocation: BindingInvocation::Action(ActionInvocation {
-                action: ActionId::new(A::ID),
-                params,
-                dispatch: Some(WidgetDispatch::Focused), /* keybindings always
-                                                          * target focus */
-            }),
-        });
+    fn invocation(params: ParamsSource) -> ActionInvocation {
+        ActionInvocation {
+            action: ActionId::new(A::ID),
+            params,
+            dispatch: Some(WidgetDispatch::Focused),
+        }
     }
 }
 
@@ -763,17 +839,12 @@ where
     A: crate::action::KeydoAction<Target = crate::action::WidgetTarget<M::Widget>>
         + WidgetActionIn<M>,
 {
-    fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource) {
-        layer.bindings.push(Binding {
-            scope: M::key_scope(),
-            sequence,
-            invocation: BindingInvocation::Action(ActionInvocation {
-                action: ActionId::new(A::ID),
-                params,
-                dispatch: Some(WidgetDispatch::Focused), /* keybindings always
-                                                          * target focus */
-            }),
-        });
+    fn invocation(params: ParamsSource) -> ActionInvocation {
+        ActionInvocation {
+            action: ActionId::new(A::ID),
+            params,
+            dispatch: Some(WidgetDispatch::Focused),
+        }
     }
 }
 
@@ -792,16 +863,12 @@ where
     T: Attachment,
     A: crate::action::KeydoAction<Target = AttachmentTarget<T>>,
 {
-    fn push(layer: &mut KeymapLayer, sequence: KeySequence, params: ParamsSource) {
-        layer.bindings.push(Binding {
-            scope: T::key_scope(),
-            sequence,
-            invocation: BindingInvocation::Action(ActionInvocation {
-                action: ActionId::new(A::ID),
-                params,
-                dispatch: Some(WidgetDispatch::Focused),
-            }),
-        });
+    fn invocation(params: ParamsSource) -> ActionInvocation {
+        ActionInvocation {
+            action: ActionId::new(A::ID),
+            params,
+            dispatch: Some(WidgetDispatch::Focused),
+        }
     }
 }
 
@@ -859,10 +926,12 @@ impl KeymapTrie {
     pub fn pin_to(&mut self, target: WidgetDispatch) {
         let mut stack = vec![&mut self.root];
         while let Some(node) = stack.pop() {
-            if let Some(BindingInvocation::Action(invocation)) = &mut node.invocation
-                && matches!(invocation.dispatch, Some(WidgetDispatch::Focused))
-            {
-                invocation.dispatch = Some(target);
+            if let Some(BindingInvocation::Actions(invocations)) = &mut node.invocation {
+                for invocation in invocations {
+                    if matches!(invocation.dispatch, Some(WidgetDispatch::Focused)) {
+                        invocation.dispatch = Some(target);
+                    }
+                }
             }
             stack.extend(node.children.values_mut());
         }
@@ -915,7 +984,7 @@ mod tests {
     }
 
     fn action(id: &'static str) -> BindingInvocation {
-        BindingInvocation::Action(ActionInvocation {
+        BindingInvocation::action(ActionInvocation {
             action: ActionId::new(id),
             params: ParamsSource::Unit,
             dispatch: Some(WidgetDispatch::Focused),
@@ -937,7 +1006,7 @@ mod tests {
             KeymapMatch::ExactAndPrefix { invocation } => (invocation, true),
             _ => return None,
         };
-        let BindingInvocation::Action(invocation) = invocation else { return None };
+        let [invocation] = invocation.actions() else { return None };
         Some((invocation.action.as_str(), waits))
     }
 
@@ -973,8 +1042,8 @@ mod tests {
         let mut trie = trie_of(&[("j", "a"), ("gg", "b")]);
         trie.pin_to(WidgetDispatch::Widget(FocusId::new(42)));
 
-        for (_, invocation) in trie.flatten() {
-            let BindingInvocation::Action(invocation) = invocation else { panic!("an action") };
+        for (_, binding) in trie.flatten() {
+            let [invocation] = binding.actions() else { panic!("one action") };
             assert!(
                 matches!(invocation.dispatch, Some(WidgetDispatch::Widget(id)) if id == FocusId::new(42)),
                 "{:?} still targets {:?}",

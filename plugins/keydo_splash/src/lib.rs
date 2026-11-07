@@ -1,4 +1,3 @@
-use keydo_core::keymap::BindingInvocation;
 use keydo_core::mode::ModeId;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
@@ -76,12 +75,10 @@ impl Renderable for SplashWidget {
         let mut actions: Vec<(&str, String)> = vec![];
 
         for (chords, binding) in keybindings {
-            let maybe_registered_action = match binding {
-                BindingInvocation::Action(action_invocation) => {
-                    ctx.action_registry().get(&action_invocation.action)
-                }
-                BindingInvocation::Inline(_) => None,
-            };
+            let maybe_registered_action = binding
+                .actions()
+                .first()
+                .and_then(|invocation| ctx.action_registry().get(&invocation.action));
 
             let keybinding =
                 chords.into_iter().fold(String::new(), |acc, item| format!("{acc} {item}"));

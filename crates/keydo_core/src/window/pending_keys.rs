@@ -259,7 +259,7 @@ mod test {
     }
 
     fn invocation(action: &'static str) -> BindingInvocation {
-        BindingInvocation::Action(ActionInvocation {
+        BindingInvocation::action(ActionInvocation {
             action: ActionId::new(action),
             params: ParamsSource::static_value(()),
             dispatch: None,
@@ -305,9 +305,11 @@ mod test {
                 KeyOutcome::Replay(event) => format!("replay:{event:?}"),
                 KeyOutcome::Invoke { invocation, pending_keys } => {
                     let name = match invocation {
-                        BindingInvocation::Action(invocation) => {
-                            invocation.action.as_str().to_string()
-                        }
+                        BindingInvocation::Actions(invocations) => invocations
+                            .iter()
+                            .map(|invocation| invocation.action.as_str())
+                            .collect::<Vec<_>>()
+                            .join("+"),
                         BindingInvocation::Inline(_) => "inline".into(),
                     };
                     match pending_keys.count {
