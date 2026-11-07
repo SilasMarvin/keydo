@@ -412,7 +412,11 @@ mod tests {
             let change = Transaction::change(&shared.rope, [(0, 0, Some("x".into()))].into_iter());
             let epoch = shared.history.mutation_epoch();
             shared
-                .apply(change.changes(), epoch, stage.env().runtime.syntax_loader())
+                .apply(
+                    change.changes(),
+                    epoch,
+                    stage.env().live_config.load().runtime.syntax_loader(),
+                )
                 .expect("applies");
         }
         stage.settle();

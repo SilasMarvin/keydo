@@ -23,6 +23,13 @@ use crate::tui::widget::FloatSpace;
 /// A popup's least useful height: a border either side of one row.
 const LEAST_HEIGHT: u16 = 3;
 
+/// Where a float the user types into stacks: under [`NOTIFICATION_Z`], so a notice about what was
+/// typed stays readable.
+pub const PROMPT_Z: u8 = 200;
+
+/// Where notifications stack: above every other float.
+pub const NOTIFICATION_Z: u8 = 250;
+
 /// Which side of a line a popup prefers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
@@ -76,6 +83,18 @@ impl FloatSpace<'_> {
             return other;
         }
         placed
+    }
+
+    /// `size` in the top-right corner of the main area, no wider or taller than it.
+    pub fn top_right(&self, size: Size) -> Rect {
+        let bounds = self.main;
+        let width = size.width.min(bounds.width);
+        Rect {
+            x: bounds.right() - width,
+            y: bounds.y,
+            width,
+            height: size.height.min(bounds.height),
+        }
     }
 
     /// `size` in the bottom-left corner of the main area, no wider or taller than it.
@@ -311,6 +330,20 @@ mod tests {
 
     fn at(x: u16, y: u16) -> Option<Position> {
         Some(Position { x, y })
+    }
+
+    #[test]
+    fn a_top_right_popup_sits_in_the_corner_of_the_main_area() {
+        let docked = FloatSpace { main: Rect::new(0, 1, 100, 38), ..space(None) };
+
+        assert_eq!(docked.top_right(Size { width: 30, height: 5 }), Rect::new(70, 1, 30, 5));
+    }
+
+    #[test]
+    fn a_top_right_popup_shrinks_to_the_main_area() {
+        let small = FloatSpace { main: Rect::new(2, 0, 20, 4), ..space(None) };
+
+        assert_eq!(small.top_right(Size { width: 30, height: 9 }), Rect::new(2, 0, 20, 4));
     }
 
     #[test]

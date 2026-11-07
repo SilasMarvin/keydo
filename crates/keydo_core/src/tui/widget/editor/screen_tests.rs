@@ -183,8 +183,7 @@ impl Screen {
 
     fn draw(&mut self) -> Frame {
         let roots = ahash::AHashMap::default();
-        let view_env =
-            ViewEnv { env: &self.env, workspace: WorkspaceSnapshot::new(PathBuf::new(), &roots) };
+        let view_env = ViewEnv::new(&self.env, WorkspaceSnapshot::new(PathBuf::new(), &roots));
         let mut buf = TuiBuffer::empty(self.area);
         let cursor = self.window.render(&view_env, &mut buf, self.area);
         let rows = (0..self.area.height)
@@ -207,7 +206,7 @@ impl Screen {
     }
 
     fn config(&self) -> Arc<GlobalConfig> {
-        Arc::clone(&self.env.config)
+        Arc::clone(&self.env.live_config.load().config)
     }
 
     fn cursor_char(&mut self) -> usize {

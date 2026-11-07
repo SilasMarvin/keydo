@@ -22,4 +22,5 @@ serde = { version = "1.0.228", features = ["derive"] }
 tracing = "0.1"
 
 [dev-dependencies]
+keydo_core = { path = "../../crates/keydo_core", features = ["test-support"] }
 tempfile = "3"

@@ -92,7 +92,9 @@ fn insert(stage: &Stage, buffer: BufferId, pos: usize, text: &str) {
             .changes()
             .clone();
     let epoch = guard.history.mutation_epoch();
-    guard.apply(&changes, epoch, stage.env().runtime.syntax_loader()).expect("the edit fits");
+    guard
+        .apply(&changes, epoch, stage.env().live_config.load().runtime.syntax_loader())
+        .expect("the edit fits");
 }
 
 fn jump_marks(stage: &Stage, buffer: BufferId) -> usize {

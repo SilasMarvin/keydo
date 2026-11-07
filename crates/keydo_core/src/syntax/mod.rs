@@ -6,10 +6,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use Operation::*;
+use arc_swap::ArcSwap;
 use keydo_stdx::rope::RopeSliceExt;
+use parking_lot::Mutex;
 use ropey::RopeSlice;
 use serde::Deserialize;
 use snafu::Location;
@@ -238,11 +242,19 @@ pub fn node_char_range(node: Node<'_>, text: RopeSlice<'_>) -> Range<usize> {
 pub struct LanguageData {
     config: Arc<LanguageConfiguration>,
     syntax: OnceLock<Option<SyntaxConfig>>,
+    /// The [`Scopes::generation`] the highlights resolve against; `u64::MAX` until they first do.
+    configured_for: AtomicU64,
+    configuring: Mutex<()>,
 }
 
 impl LanguageData {
     fn new(config: LanguageConfiguration) -> Self {
-        Self { config: Arc::new(config), syntax: OnceLock::new() }
+        Self {
+            config: Arc::new(config),
+            syntax: OnceLock::new(),
+            configured_for: AtomicU64::new(u64::MAX),
+            configuring: Mutex::new(()),
+        }
     }
 
     pub fn config(&self) -> &Arc<LanguageConfiguration> {
@@ -250,10 +262,8 @@ impl LanguageData {
     }
 
     /// Loads the grammar and compiles the highlights, injections and locals for the language.
-    /// This function should only be used by this module or the xtask crate.
-    pub fn compile_syntax_config(
+    fn compile_syntax_config(
         config: &LanguageConfiguration,
-        loader: &Loader,
     ) -> Result<Option<SyntaxConfig>, SyntaxConfigError> {
         let name = &config.name;
         let parser_name = config.grammar.as_deref().unwrap_or(name);
@@ -288,29 +298,43 @@ impl LanguageData {
             location: location!(),
         })?;
 
-        reconfigure_highlights(&config, loader.scopes());
-
         Ok(Some(config))
     }
 
     fn syntax_config(&self, loader: &Loader) -> Option<&SyntaxConfig> {
-        self.syntax
+        let config = self
+            .syntax
             .get_or_init(|| {
-                Self::compile_syntax_config(&self.config, loader)
+                Self::compile_syntax_config(&self.config)
                     .map_err(|err| {
                         tracing::error!("Failed to compile syntax config: {err:?}");
                     })
                     .ok()
                     .flatten()
             })
-            .as_ref()
+            .as_ref()?;
+        if self.configured_for.load(Ordering::Acquire) != loader.scopes.load().generation {
+            self.configure(config, loader);
+        }
+        Some(config)
     }
 
-    pub fn reconfigure(&self, scopes: &[String]) {
-        if let Some(Some(config)) = self.syntax.get() {
-            reconfigure_highlights(config, scopes);
+    /// Resolves the highlights against the loader's current scopes, one thread at a time.
+    fn configure(&self, config: &SyntaxConfig, loader: &Loader) {
+        let _configuring = self.configuring.lock();
+        let scopes = loader.scopes.load();
+        if self.configured_for.load(Ordering::Acquire) != scopes.generation {
+            reconfigure_highlights(config, &scopes.names);
+            self.configured_for.store(scopes.generation, Ordering::Release);
         }
     }
+}
+
+/// The scope names highlights resolve to indices of, and which setting of them this is.
+#[derive(Debug, Default)]
+pub(crate) struct Scopes {
+    pub(crate) generation: u64,
+    pub(crate) names: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -319,7 +343,7 @@ pub struct Loader {
     languages_by_extension: HashMap<String, Language>,
     languages_by_shebang: HashMap<String, Language>,
     languages_glob_matcher: FileTypeGlobMatcher,
-    scopes: Vec<String>,
+    pub(crate) scopes: ArcSwap<Scopes>,
 }
 
 pub type LoaderError = globset::Error;
@@ -394,7 +418,7 @@ impl Loader {
             languages_by_extension,
             languages_by_shebang,
             languages_glob_matcher: FileTypeGlobMatcher::new(file_type_globs)?,
-            scopes: Vec::new(),
+            scopes: ArcSwap::default(),
         })
     }
 
@@ -462,15 +486,10 @@ impl Loader {
         self.language_for_shebang_marker(marker)
     }
 
-    pub fn scopes(&self) -> &[String] {
-        &self.scopes
-    }
-
-    pub fn set_scopes(&mut self, scopes: Vec<String>) {
-        self.scopes = scopes;
-        for data in &self.languages {
-            data.reconfigure(&self.scopes);
-        }
+    /// Resolves highlights against `scopes` from here on, in each language on its next use.
+    pub(crate) fn set_scopes(&self, scopes: Vec<String>) {
+        self.scopes
+            .rcu(|current| Scopes { generation: current.generation + 1, names: scopes.clone() });
     }
 }
 
@@ -493,30 +512,32 @@ impl LanguageLoader for Loader {
 }
 
 fn reconfigure_highlights(config: &SyntaxConfig, recognized_names: &[String]) {
-    config.configure(move |capture_name| {
-        let capture_parts: Vec<_> = capture_name.split('.').collect();
+    config.configure(move |capture_name| best_scope(capture_name, recognized_names));
+}
 
-        let mut best_index = None;
-        let mut best_match_len = 0;
-        for (i, recognized_name) in recognized_names.iter().enumerate() {
-            let mut len = 0;
-            let mut matches = true;
-            for (i, part) in recognized_name.split('.').enumerate() {
-                match capture_parts.get(i) {
-                    Some(capture_part) if *capture_part == part => len += 1,
-                    _ => {
-                        matches = false;
-                        break;
-                    }
+/// The scope a capture is drawn in: the one matching the most of its leading dotted parts.
+fn best_scope(capture_name: &str, scopes: &[String]) -> Option<Highlight> {
+    let capture_parts: Vec<_> = capture_name.split('.').collect();
+    let mut best_index = None;
+    let mut best_match_len = 0;
+    for (index, scope) in scopes.iter().enumerate() {
+        let mut len = 0;
+        let mut matches = true;
+        for (part_index, part) in scope.split('.').enumerate() {
+            match capture_parts.get(part_index) {
+                Some(capture_part) if *capture_part == part => len += 1,
+                _ => {
+                    matches = false;
+                    break;
                 }
             }
-            if matches && len > best_match_len {
-                best_index = Some(i);
-                best_match_len = len;
-            }
         }
-        best_index.map(|idx| Highlight::new(idx as u32))
-    });
+        if matches && len > best_match_len {
+            best_index = Some(index);
+            best_match_len = len;
+        }
+    }
+    best_index.map(|index| Highlight::new(index as u32))
 }
 
 pub(crate) fn generate_input_edits(old_text: RopeSlice, changeset: &ChangeSet) -> Vec<InputEdit> {
@@ -636,3 +657,6 @@ impl FileTypeGlobMatcher {
             .map(|file_type| file_type.language)
     }
 }
+
+#[cfg(test)]
+mod tests;

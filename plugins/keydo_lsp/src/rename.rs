@@ -32,6 +32,7 @@ use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::register_mode;
 use keydo_core::register_widget_action_in;
 use keydo_core::term::TerminalInput;
+use keydo_core::tui::popup::PROMPT_Z;
 use keydo_core::tui::popup::PopupFrame;
 use keydo_core::tui::widget::CurrentWidgetContext;
 use keydo_core::tui::widget::FloatPlacement;
@@ -220,7 +221,7 @@ pub(crate) fn open(
 ) -> anyhow::Result<()> {
     let prompt = RenamePrompt::new(buffer_id, uri, position, current);
     let Some(mut window) = ctx.current_window() else { return Ok(()) };
-    let handle = window.add_floating_focus::<RenameMode>(prompt, 250);
+    let handle = window.add_floating_focus::<RenameMode>(prompt, PROMPT_Z);
     window.set_focus(handle)?;
     Ok(())
 }
@@ -373,13 +374,13 @@ mod tests {
     use keydo_core::buffer::core::Buffer as TextBuffer;
     use keydo_core::buffer::store::BufferStore;
     use keydo_core::config::EditorConfig;
-    use keydo_core::config::GlobalConfig;
     use keydo_core::dispatch::DispatchBus;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
     use keydo_core::extensions::GlobalExtensions;
     use keydo_core::keymap::KeymapRegistry;
-    use keydo_core::runtime::GlobalRuntime;
+    use keydo_core::live_config::ConfigSnapshot;
+    use keydo_core::live_config::LiveConfig;
     use keydo_core::server::ServerSnapshot;
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::NoopDispatchSink;
@@ -448,12 +449,12 @@ mod tests {
             unimplemented!("the prompt reads no buffers")
         }
 
-        fn config(&self) -> &Arc<GlobalConfig> {
+        fn config_snapshot(&self) -> &ConfigSnapshot {
             unimplemented!("the prompt reads no config")
         }
 
-        fn runtime(&self) -> &Arc<GlobalRuntime> {
-            unimplemented!("the prompt reads no runtime")
+        fn live_config(&self) -> &LiveConfig {
+            unimplemented!("the prompt reads no config")
         }
 
         fn keymaps(&self) -> &Arc<KeymapRegistry> {
@@ -575,7 +576,7 @@ mod tests {
         let mut stage = Stage::new(env, text, Arc::new(NoopDispatchSink));
         stage.handle(|ctx| {
             let mut window = ctx.current_window().expect("a window");
-            window.add_floating_focus::<RenameMode>(prompt("compute"), 250);
+            window.add_floating_focus::<RenameMode>(prompt("compute"), PROMPT_Z);
         });
 
         let rows = stage.draw();

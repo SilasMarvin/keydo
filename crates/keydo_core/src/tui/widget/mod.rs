@@ -14,6 +14,7 @@ use crate::context::ExecutionContext;
 use crate::context::ExecutionContextInner;
 use crate::context::RuntimeEnv;
 use crate::keymap::KeymapRegistry;
+use crate::live_config::ConfigSnapshot;
 use crate::mode::ModeId;
 use crate::mode::ModeStack;
 use crate::runtime::GlobalRuntime;
@@ -115,7 +116,15 @@ impl CurrentWidget {
 /// `&Window` to form a per-widget [`ViewContext`].
 pub struct ViewEnv<'a> {
     pub env: &'a RuntimeEnv,
+    /// What every widget of the frame draws with.
+    pub configured: Arc<ConfigSnapshot>,
     pub workspace: WorkspaceSnapshot<'a>,
+}
+
+impl<'a> ViewEnv<'a> {
+    pub fn new(env: &'a RuntimeEnv, workspace: WorkspaceSnapshot<'a>) -> Self {
+        Self { env, configured: env.live_config.load(), workspace }
+    }
 }
 
 /// The read-only context a widget is handed; [`crate::context::ExecutionContext`]
@@ -136,11 +145,11 @@ impl<'a> ViewContext<'a> {
     }
 
     pub fn config(&self) -> &Arc<GlobalConfig> {
-        &self.frame.env.config
+        &self.frame.configured.config
     }
 
     pub fn runtime(&self) -> &Arc<GlobalRuntime> {
-        &self.frame.env.runtime
+        &self.frame.configured.runtime
     }
 
     pub fn gutters(&self) -> &GlobalGutterRegistry {

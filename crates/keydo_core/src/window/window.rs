@@ -348,8 +348,9 @@ impl Window {
     ) -> Self {
         let id = rand::random();
 
-        let movement = env.config.editor_movement.create();
-        let editor_mode = env.config.editor_movement.default_mode();
+        let snapshot = env.live_config.load();
+        let movement = snapshot.config.editor_movement.create();
+        let editor_mode = snapshot.config.editor_movement.default_mode();
         let editor = Editor::new(buffer, movement, Arc::clone(&env.layouts), id);
         let entry = FocusEntry::new(Box::new(editor), editor_mode);
 
@@ -1306,8 +1307,9 @@ impl Window {
             return Ok(());
         }
         let widget_id = rand::random();
-        let movement = env.config.editor_movement.create();
-        let editor_mode = env.config.editor_movement.default_mode();
+        let snapshot = env.live_config.load();
+        let movement = snapshot.config.editor_movement.create();
+        let editor_mode = snapshot.config.editor_movement.default_mode();
         let layouts = Arc::clone(&env.layouts);
         let editor = match selection {
             Some(sel) => Editor::with_selection(buffer, movement, sel, layouts, self.id),
@@ -1469,6 +1471,9 @@ impl Window {
         let mut remaining_area = area;
         self.widget_rects.clear();
         self.drawn_parts.clear();
+        // Widgets draw over the theme's background, so a theme colours the whole window.
+        let background = env.configured.runtime.theme().get("ui.background");
+        buffer.set_style(area, background);
 
         // Layout pass: allocate each docked widget's area (nothing detached yet).
         let mut render_queue: Vec<(WidgetId, Rect)> = vec![];
@@ -1545,6 +1550,7 @@ impl Window {
                 if !placement.is_hidden() {
                     for part in placement.parts() {
                         Clear.render(*part, buffer);
+                        buffer.set_style(*part, background);
                     }
                     let current = taken.current_widget_context(id);
                     taken.as_renderable_mut().render(placement.area(), buffer, &ctx, current);
@@ -1647,14 +1653,19 @@ mod tests {
 
     use super::*;
     use crate::config::EditorConfig;
+    use crate::config::GlobalConfig;
+    use crate::config::ThemeConfig;
     use crate::context::ExecutionContext;
     use crate::context::ExecutionContextFactory;
     use crate::context::ExecutionContextInner;
     use crate::context::WindowLookup;
     use crate::dispatch::DispatchBus;
+    use crate::live_config::LiveConfig;
     use crate::mode::register_mode;
+    use crate::runtime::GlobalRuntime;
     use crate::term::TerminalEvent;
     use crate::test::runtime::NoopDispatchSink;
+    use crate::theme::NOCTIS_BORDO;
     use crate::tui::widget::CurrentWidgetContext;
     use crate::tui::widget::FloatPlacement;
     use crate::tui::widget::Floatable;
@@ -2234,9 +2245,41 @@ mod tests {
     fn draw(window: &mut Window) {
         let env = crate::test::runtime::env(EditorConfig::default());
         let roots = ahash::AHashMap::default();
-        let view = ViewEnv { env: &env, workspace: WorkspaceSnapshot::new(PathBuf::new(), &roots) };
+        let view = ViewEnv::new(&env, WorkspaceSnapshot::new(PathBuf::new(), &roots));
         let area = Rect::new(0, 0, window.width, window.height);
         window.render(&view, &mut Buffer::empty(area), area);
+    }
+
+    #[test]
+    fn the_window_and_its_floats_are_drawn_on_the_theme_background() {
+        let mut window = window_with_editor_main("text\n");
+        let host = window.focused_widget();
+        let attached = Attached::floating(
+            host.id,
+            host.mode,
+            Lifetime::WhileFocusedInMode,
+            FocusId::new(rand::random()),
+        );
+        let probe = HostProbe(Arc::new(parking_lot::Mutex::new(None)));
+        let entry = FloatingFocusEntry::new(Box::new(probe), WIDGET2_MODE.into());
+        assert!(window.attach_floating(attached, entry, 10));
+        let env = crate::test::runtime::env(EditorConfig::default());
+        let before = GlobalConfig::clone(&env.live_config.load().config);
+        let after = GlobalConfig { theme: ThemeConfig::new(NOCTIS_BORDO), ..before };
+        let runtime = GlobalRuntime::built_in().expect("runtime");
+        let runtime = runtime.with_theme(&after.theme).expect("loads");
+        let background = runtime.theme().get("ui.background").bg.expect("noctis_bordo sets one");
+        let (live_config, _writer) = LiveConfig::new(Arc::new(after), Arc::new(runtime));
+        let env = RuntimeEnv { live_config, ..env };
+        let roots = ahash::AHashMap::default();
+        let view = ViewEnv::new(&env, WorkspaceSnapshot::new(PathBuf::new(), &roots));
+        let area = Rect::new(0, 0, window.width, window.height);
+        let mut buffer = Buffer::empty(area);
+
+        window.render(&view, &mut buffer, area);
+
+        assert_eq!(buffer[(area.width - 1, area.height - 1)].bg, background, "past the text");
+        assert_eq!(buffer[(3, 0)].bg, background, "inside the float");
     }
 
     #[test]
@@ -3086,7 +3129,7 @@ mod tests {
                 [(from, to, text.map(Into::into))].into_iter(),
             )
         };
-        assert!(editor.apply_change(txn, &test_env().runtime));
+        assert!(editor.apply_change(txn, &test_env().live_config.load().runtime));
         editor.document.buffer.write().take_pending_edits()
     }
 
