@@ -547,14 +547,11 @@ impl LspPlugin {
         let version = document_version(edit.version);
         let servers = tracked.servers.clone();
 
-        // Built from what the servers were last told, not read off the buffer: edits are
-        // handed over one at a time after the batch that made them has already landed, so the
-        // buffer may hold a later edit whose own event has not arrived yet. It is false when
-        // the changeset and that text are not the same document — which is also what a second
-        // buffer on this file looks like, since the servers hold one document for both.
+        // Built from what the servers were last told; the buffer may already hold later edits.
         let held = self.sent.get(&path).map(|held| held.text.clone()).unwrap_or_default();
         let mut now = held.clone();
         let described = edit.changes.apply(&mut now);
+        // Also false for a second buffer on this file: the servers hold one document for both.
         if !described {
             tracing::debug!(
                 path = %path.display(),

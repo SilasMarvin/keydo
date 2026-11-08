@@ -4,6 +4,8 @@ use std::collections::VecDeque;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 use ahash::AHashMap;
 use crossterm::event::Event as CrosstermEvent;
@@ -69,6 +71,7 @@ use keydo_server_common::KeydoClientClient;
 use keydo_server_common::RenderPayload;
 use keydo_server_common::RenderResult;
 use keydo_server_common::ServerResponse;
+use parking_lot::Mutex;
 use snafu::Location;
 use snafu::OptionExt;
 use snafu::ResultExt;
@@ -86,6 +89,21 @@ use tokio::sync::oneshot;
 use tokio_serde::formats::MessagePack;
 
 use crate::server::watch::BufferWatcher;
+
+tokio::task_local! {
+    /// The loop whose task this is, so what code on it dispatches is handled before the input.
+    static ON_LOOP: LoopId;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LoopId(u64);
+
+impl LoopId {
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
 
 #[derive(Debug, Snafu)]
 enum RunnerError {
@@ -338,7 +356,7 @@ pub struct ServerRunner {
     live_config: LiveConfigWriter,
     plugins: PluginRegistry,
     windows: Windows,
-    dispatch_sink: Arc<dyn DispatchSink>,
+    dispatch_sink: Arc<RunnerDispatchSink>,
     splash_factory: Option<crate::SplashFactory>,
     workspace_cache: WorkspaceCache,
     /// Windows a handler wrote into, drained into the repaint set each pass round the loop.
@@ -350,6 +368,10 @@ pub struct ServerRunner {
 
 impl ServerRunner {
     const MAX_BATCH: usize = 256;
+    /// Dispatched messages handled between two paints, so a burst of reactions still draws.
+    const PAINT_EVERY: usize = 256;
+    /// Dispatched messages one queued message may lead to before the rest wait behind the input.
+    const MAX_CONTINUATIONS: usize = 4096;
 
     /// The standard path is [`crate::KeydoBuilder::build`], which validates
     /// that every plugin action has a loaded owner before constructing the
@@ -363,7 +385,7 @@ impl ServerRunner {
     ) -> io::Result<Self> {
         let buffer_watcher =
             BufferWatcher::new(env.watcher.clone(), Arc::clone(&env.buffers), tx.clone())?;
-        let dispatch_sink: Arc<dyn DispatchSink> = Arc::new(RunnerDispatchSink::new(tx));
+        let dispatch_sink = Arc::new(RunnerDispatchSink::new(tx));
         Ok(Self {
             env,
             live_config,
@@ -378,10 +400,23 @@ impl ServerRunner {
         })
     }
 
-    pub async fn run(mut self, mut rx: mpsc::UnboundedReceiver<ServerMsg>) {
-        while let Some(first) = rx.recv().await {
+    /// Handles messages for as long as the server runs; everything sent from this task is
+    /// handled before the next message that was queued.
+    pub async fn run(self, rx: mpsc::UnboundedReceiver<ServerMsg>) {
+        ON_LOOP.scope(self.dispatch_sink.loop_id, self.run_on_loop(rx)).await;
+    }
+
+    async fn run_on_loop(mut self, mut rx: mpsc::UnboundedReceiver<ServerMsg>) {
+        loop {
             let mut batch = VecDeque::with_capacity(Self::MAX_BATCH);
-            batch.push_back(first);
+            // Left over from a batch that hit the limit: what is queued goes first, unwaited for.
+            let resumed = self.dispatch_sink.has_continuations();
+            if resumed {
+                tokio::task::yield_now().await;
+            } else {
+                let Some(first) = rx.recv().await else { break };
+                batch.push_back(first);
+            }
 
             let mut disconnected = false;
             while batch.len() < Self::MAX_BATCH {
@@ -395,159 +430,197 @@ impl ServerRunner {
                 }
             }
 
-            let mut render_windows = HashSet::new();
-
-            while let Some(msg) = batch.pop_front() {
-                match msg {
-                    ServerMsg::Init { request, reply } => {
-                        let span = tracing::info_span!(
-                            "server_init",
-                            width = request.width,
-                            height = request.height,
-                            callback_socket = %request.callback_socket.display()
-                        );
-                        let _guard = span.enter();
-                        let InitRequest {
-                            width,
-                            height,
-                            callback_socket,
-                            origin_window_id,
-                            starting_action_requests,
-                        } = request;
-                        let response = match self
-                            .handle_init(width, height, callback_socket, origin_window_id)
-                            .await
-                        {
-                            Ok(window_id) => {
-                                // Its first frame; nothing else marks a newly opened window.
-                                render_windows.insert(window_id);
-                                for request in starting_action_requests {
-                                    batch.push_back(ServerMsg::DispatchAction {
-                                        window_id,
-                                        request,
-                                    });
-                                }
-                                ServerResponse::Ok(window_id)
-                            }
-                            Err(err) => {
-                                tracing::error!("Init failed: {err}");
-                                ServerResponse::Err(err.to_string())
-                            }
-                        };
-                        let _ = reply.send(response);
-                    }
-                    ServerMsg::CloseWindow { window_id } => {
-                        self.close_window(window_id);
-                    }
-                    ServerMsg::ClientEvent { window_id, event } => {
-                        let span =
-                            tracing::info_span!("server_client_event", window_id = window_id);
-                        let _guard = span.enter();
-                        if let Err(e) = self.handle_client_event(window_id, event) {
-                            tracing::error!("Error handling client event {e:?}");
-                        }
-                        self.flush_buffer_events();
-                        if self.windows.contains_key(&window_id) {
-                            render_windows.insert(window_id);
-                        }
-                    }
-                    ServerMsg::DispatchAction { window_id, request } => {
-                        let span =
-                            tracing::info_span!("server_action_request", window_id = window_id);
-                        let _guard = span.enter();
-                        let response = self.handle_action_request(window_id, request).await;
-                        self.flush_buffer_events();
-                        let should_render = matches!(response, ServerResponse::Ok(()));
-                        if !should_render && let ServerResponse::Err(err) = response {
-                            tracing::warn!("Action request rejected: {err}");
-                        }
-                        if should_render && self.windows.contains_key(&window_id) {
-                            render_windows.insert(window_id);
-                        }
-                    }
-                    ServerMsg::Dispatch { message: DispatchMessage::Redraw } => {
-                        render_windows.extend(self.windows.ids());
-                    }
-                    ServerMsg::Dispatch { message: DispatchMessage::Configure(change) } => {
-                        let span =
-                            tracing::info_span!("configure", action = change.action().as_str());
-                        let _guard = span.enter();
-                        match self.configure(&change) {
-                            Ok(true) => render_windows.extend(self.windows.ids()),
-                            Ok(false) => {}
-                            Err(err) => {
-                                tracing::warn!("Configure failed: {err}");
-                                self.bus().dispatch_event::<UserNotification>(Notification::error(
-                                    err.to_string(),
-                                ));
-                            }
-                        }
-                    }
-                    ServerMsg::Dispatch { message: DispatchMessage::Event(event) } => {
-                        match event.addressed_to() {
-                            Some(window_id) => {
-                                let span =
-                                    tracing::info_span!("window_event", window_id = window_id);
-                                let _guard = span.enter();
-                                if self.deliver_addressed(window_id, &event) {
-                                    render_windows.insert(window_id);
-                                }
-                            }
-                            None => {
-                                let span = tracing::info_span!("windowless_dispatch");
-                                let _guard = span.enter();
-                                if let Err(err) = self.handle_windowless_event(&event) {
-                                    tracing::error!("Dispatch error: {err:#}");
-                                }
-                                // Any window could be showing what this was about.
-                                render_windows.extend(self.windows.ids());
-                            }
-                        }
-                        self.flush_buffer_events();
-                    }
-                    ServerMsg::Dispatch {
-                        message: DispatchMessage::Action { window_id, invocation },
-                    } => {
-                        let span = tracing::info_span!("window_action", window_id = window_id);
-                        let _guard = span.enter();
-                        let dispatch = self.bus();
-                        if let Err(err) =
-                            self.run_action_invocation(window_id, &invocation, &dispatch)
-                        {
-                            tracing::error!("Dispatch error for window {window_id}: {err}");
-                        } else if self.windows.contains_key(&window_id) {
-                            render_windows.insert(window_id);
-                        }
-                        self.flush_buffer_events();
-                    }
-                    ServerMsg::Dispatch {
-                        message: DispatchMessage::ServerAction { window_id, action },
-                    } => {
-                        let span =
-                            tracing::info_span!("window_server_action", window_id = window_id);
-                        let _guard = span.enter();
-                        if let Err(err) = self.handle_server_action(window_id, action).await {
-                            tracing::error!("Dispatch error for window {window_id}: {err}");
-                        } else if self.windows.contains_key(&window_id) {
-                            render_windows.insert(window_id);
-                        }
-                        self.flush_buffer_events();
-                    }
-                    ServerMsg::Disk { buffer_id, check } => self.settle_disk(buffer_id, check),
-                }
-            }
-
-            render_windows.extend(self.settle_written());
-
-            for window_id in render_windows {
-                if let Err(err) = self.push_render(window_id).await {
-                    tracing::error!("Render error for window {window_id}: {err}");
-                }
-            }
+            let yield_first = resumed && !batch.is_empty();
+            self.run_batch(batch, yield_first).await;
 
             if disconnected {
                 break;
             }
+        }
+    }
+
+    /// Handles `batch`, each message followed by what it dispatched, oldest first, then paints.
+    /// With `yield_first`, the first queued message goes ahead of what is left from before.
+    async fn run_batch(&mut self, mut batch: VecDeque<ServerMsg>, yield_first: bool) {
+        let mut render_windows = HashSet::new();
+        let mut since_paint = 0;
+        let mut since_queued = if yield_first { Self::MAX_CONTINUATIONS } else { 0 };
+        loop {
+            let limited = since_queued >= Self::MAX_CONTINUATIONS;
+            let next = if limited { None } else { self.dispatch_sink.next_continuation() };
+            let msg = match next {
+                Some(message) => {
+                    since_queued += 1;
+                    since_paint += 1;
+                    if since_queued == Self::MAX_CONTINUATIONS {
+                        tracing::error!(
+                            limit = Self::MAX_CONTINUATIONS,
+                            "dispatches still coming; the queued input goes before the rest"
+                        );
+                    }
+                    ServerMsg::Dispatch { message }
+                }
+                None => match batch.pop_front() {
+                    Some(msg) => {
+                        since_queued = 0;
+                        msg
+                    }
+                    None => break,
+                },
+            };
+            self.handle_message(msg, &mut batch, &mut render_windows).await;
+            render_windows.extend(self.settle_written());
+            if since_paint >= Self::PAINT_EVERY {
+                since_paint = 0;
+                self.paint(&mut render_windows).await;
+            }
+        }
+        self.paint(&mut render_windows).await;
+    }
+
+    /// Settles what was written into and repaints the open windows of `render_windows`.
+    async fn paint(&mut self, render_windows: &mut HashSet<WindowId>) {
+        render_windows.extend(self.settle_written());
+        for window_id in std::mem::take(render_windows) {
+            if !self.windows.contains_key(&window_id) {
+                continue;
+            }
+            if let Err(err) = self.push_render(window_id).await {
+                tracing::error!("Render error for window {window_id}: {err}");
+            }
+        }
+    }
+
+    async fn handle_message(
+        &mut self,
+        msg: ServerMsg,
+        batch: &mut VecDeque<ServerMsg>,
+        render_windows: &mut HashSet<WindowId>,
+    ) {
+        match msg {
+            ServerMsg::Init { request, reply } => {
+                let span = tracing::info_span!(
+                    "server_init",
+                    width = request.width,
+                    height = request.height,
+                    callback_socket = %request.callback_socket.display()
+                );
+                let _guard = span.enter();
+                let InitRequest {
+                    width,
+                    height,
+                    callback_socket,
+                    origin_window_id,
+                    starting_action_requests,
+                } = request;
+                let response = match self
+                    .handle_init(width, height, callback_socket, origin_window_id)
+                    .await
+                {
+                    Ok(window_id) => {
+                        // Its first frame; nothing else marks a newly opened window.
+                        render_windows.insert(window_id);
+                        for request in starting_action_requests {
+                            batch.push_back(ServerMsg::DispatchAction { window_id, request });
+                        }
+                        ServerResponse::Ok(window_id)
+                    }
+                    Err(err) => {
+                        tracing::error!("Init failed: {err}");
+                        ServerResponse::Err(err.to_string())
+                    }
+                };
+                let _ = reply.send(response);
+            }
+            ServerMsg::CloseWindow { window_id } => {
+                self.close_window(window_id);
+            }
+            ServerMsg::ClientEvent { window_id, event } => {
+                let span = tracing::info_span!("server_client_event", window_id = window_id);
+                let _guard = span.enter();
+                if let Err(e) = self.handle_client_event(window_id, event) {
+                    tracing::error!("Error handling client event {e:?}");
+                }
+                self.flush_buffer_events();
+                if self.windows.contains_key(&window_id) {
+                    render_windows.insert(window_id);
+                }
+            }
+            ServerMsg::DispatchAction { window_id, request } => {
+                let span = tracing::info_span!("server_action_request", window_id = window_id);
+                let _guard = span.enter();
+                let response = self.handle_action_request(window_id, request).await;
+                self.flush_buffer_events();
+                let should_render = matches!(response, ServerResponse::Ok(()));
+                if !should_render && let ServerResponse::Err(err) = response {
+                    tracing::warn!("Action request rejected: {err}");
+                }
+                if should_render && self.windows.contains_key(&window_id) {
+                    render_windows.insert(window_id);
+                }
+            }
+            ServerMsg::Dispatch { message: DispatchMessage::Redraw } => {
+                render_windows.extend(self.windows.ids());
+            }
+            ServerMsg::Dispatch { message: DispatchMessage::Configure(change) } => {
+                let span = tracing::info_span!("configure", action = change.action().as_str());
+                let _guard = span.enter();
+                match self.configure(&change) {
+                    Ok(true) => render_windows.extend(self.windows.ids()),
+                    Ok(false) => {}
+                    Err(err) => {
+                        tracing::warn!("Configure failed: {err}");
+                        self.bus().dispatch_event::<UserNotification>(Notification::error(
+                            err.to_string(),
+                        ));
+                    }
+                }
+            }
+            ServerMsg::Dispatch { message: DispatchMessage::Event(event) } => {
+                match event.addressed_to() {
+                    Some(window_id) => {
+                        let span = tracing::info_span!("window_event", window_id = window_id);
+                        let _guard = span.enter();
+                        if self.deliver_addressed(window_id, &event) {
+                            render_windows.insert(window_id);
+                        }
+                    }
+                    None => {
+                        let span = tracing::info_span!("windowless_dispatch");
+                        let _guard = span.enter();
+                        if let Err(err) = self.handle_windowless_event(&event) {
+                            tracing::error!("Dispatch error: {err:#}");
+                        }
+                        // Any window could be showing what this was about.
+                        render_windows.extend(self.windows.ids());
+                    }
+                }
+                self.flush_buffer_events();
+            }
+            ServerMsg::Dispatch { message: DispatchMessage::Action { window_id, invocation } } => {
+                let span = tracing::info_span!("window_action", window_id = window_id);
+                let _guard = span.enter();
+                let dispatch = self.bus();
+                if let Err(err) = self.run_action_invocation(window_id, &invocation, &dispatch) {
+                    tracing::error!("Dispatch error for window {window_id}: {err}");
+                } else if self.windows.contains_key(&window_id) {
+                    render_windows.insert(window_id);
+                }
+                self.flush_buffer_events();
+            }
+            ServerMsg::Dispatch {
+                message: DispatchMessage::ServerAction { window_id, action },
+            } => {
+                let span = tracing::info_span!("window_server_action", window_id = window_id);
+                let _guard = span.enter();
+                if let Err(err) = self.handle_server_action(window_id, action).await {
+                    tracing::error!("Dispatch error for window {window_id}: {err}");
+                } else if self.windows.contains_key(&window_id) {
+                    render_windows.insert(window_id);
+                }
+                self.flush_buffer_events();
+            }
+            ServerMsg::Disk { buffer_id, check } => self.settle_disk(buffer_id, check),
         }
     }
 
@@ -579,7 +652,7 @@ impl ServerRunner {
                 width,
                 height,
                 main_widget,
-                Arc::clone(&self.dispatch_sink),
+                self.dispatch_sink.clone(),
                 origin_window_id,
                 origin_active_widget,
             )
@@ -594,7 +667,7 @@ impl ServerRunner {
                 height,
                 buffer,
                 buffer_handle,
-                Arc::clone(&self.dispatch_sink),
+                self.dispatch_sink.clone(),
                 origin_window_id,
                 origin_active_widget,
                 &self.env,
@@ -1561,17 +1634,30 @@ fn group_by_window(ops: Vec<(WindowId, WindowOp)>) -> Vec<(WindowId, Vec<WindowO
 
 pub struct RunnerDispatchSink {
     tx: mpsc::UnboundedSender<ServerMsg>,
+    loop_id: LoopId,
+    /// What the runner's own task dispatched, handled oldest first before the next queued message.
+    continuations: Mutex<VecDeque<DispatchMessage>>,
 }
 
 impl RunnerDispatchSink {
     pub fn new(tx: mpsc::UnboundedSender<ServerMsg>) -> Self {
-        Self { tx }
+        Self { tx, loop_id: LoopId::next(), continuations: Mutex::default() }
+    }
+
+    fn next_continuation(&self) -> Option<DispatchMessage> {
+        self.continuations.lock().pop_front()
+    }
+
+    fn has_continuations(&self) -> bool {
+        !self.continuations.lock().is_empty()
     }
 }
 
 impl DispatchSink for RunnerDispatchSink {
     fn dispatch(&self, message: DispatchMessage) {
-        if self.tx.send(ServerMsg::Dispatch { message }).is_err() {
+        if ON_LOOP.try_with(|loop_id| *loop_id == self.loop_id).unwrap_or(false) {
+            self.continuations.lock().push_back(message);
+        } else if self.tx.send(ServerMsg::Dispatch { message }).is_err() {
             tracing::error!("Failed to dispatch message; the run loop is gone");
         }
     }
@@ -1749,7 +1835,7 @@ mod tests {
             24,
             buffer,
             handle,
-            Arc::clone(&runner.dispatch_sink),
+            runner.dispatch_sink.clone(),
             None,
             None,
             &runner.env,
@@ -2023,6 +2109,156 @@ mod tests {
         runner.env.actions = Arc::new(actions.finish().expect("action registry"));
 
         (runner, window_id)
+    }
+
+    /// Notes its name in the log, then dispatches what `follow_ups` lists for that name.
+    struct Note;
+
+    impl KeydoAction for Note {
+        const ID: &'static str = "test.runner.note";
+        const TITLE: &'static str = "Note";
+        const DESCRIPTION: &'static str = "Notes a name and dispatches what follows it.";
+        const CATEGORY: &'static str = "test";
+        type Params = String;
+        type Target = WidgetTarget<Editor>;
+    }
+
+    fn note(name: &str) -> ActionInvocation {
+        ActionInvocation {
+            action: ActionId::new(Note::ID),
+            params: ParamsSource::static_value(name.to_string()),
+            dispatch: Some(WidgetDispatch::Focused),
+        }
+    }
+
+    type Log = Arc<Mutex<Vec<String>>>;
+
+    /// A window whose editor notes each key bound in `follow_ups` by that key's name, every note
+    /// dispatching the notes listed for it, and the log the notes go to.
+    fn noting_runner(
+        follow_ups: &[(&str, &[&str])],
+    ) -> (ServerRunner, WindowId, Log, mpsc::UnboundedReceiver<ServerMsg>) {
+        let (mut runner, dispatched) = test_runner();
+        let window_id = open_window(&mut runner);
+        let editor = runner.windows.get(&window_id).expect("open").window.focused_widget();
+        let follow_ups: AHashMap<String, Vec<String>> = follow_ups
+            .iter()
+            .map(|(name, then)| (name.to_string(), then.iter().map(|n| n.to_string()).collect()))
+            .collect();
+
+        let mut keymaps = KeymapRegistry::default();
+        let layer = keymaps.push_layer(LayerId::new("test"), 0);
+        for key in follow_ups.keys().filter(|name| name.len() == 1) {
+            layer.bindings.push(Binding {
+                scope: KeyScope::Mode { widget_type: editor.widget_type, mode: editor.mode },
+                sequence: KeySequence::new(key.chars().map(chord).collect::<Vec<_>>()),
+                invocation: BindingInvocation::Action(note(key)),
+            });
+        }
+        runner.env.keymaps = Arc::new(keymaps);
+
+        let log = Log::default();
+        let noted = Arc::clone(&log);
+        let mut actions = ActionRegistryBuilder::new();
+        actions
+            .register_widget_action::<Note>(
+                WidgetActionHandler(Arc::new(move |_, _, params, ctx| {
+                    let name = params.downcast_ref::<String>().expect("a name");
+                    noted.lock().expect("log").push(name.clone());
+                    let window_id = ctx.current_window_id().expect("a window");
+                    for then in follow_ups.get(name).into_iter().flatten() {
+                        ctx.dispatch().dispatch_action_to(window_id, note(then));
+                    }
+                    Ok(ErasedWidgetActionOutcome::Done)
+                })),
+                vec![WidgetActionBinding { widget_type: TypeId::of::<Editor>(), mode: None }],
+            )
+            .expect("note registers");
+        runner.env.actions = Arc::new(actions.finish().expect("action registry"));
+
+        (runner, window_id, log, dispatched)
+    }
+
+    fn keys(window_id: WindowId, keys: &str) -> VecDeque<ServerMsg> {
+        keys.chars()
+            .map(|c| {
+                let key = KeyEvent::new(KeyCode::Char(c), KeyModifiers::empty());
+                ServerMsg::ClientEvent {
+                    window_id,
+                    event: ClientEvent::Term(CrosstermEvent::Key(key)),
+                }
+            })
+            .collect()
+    }
+
+    /// Handles `batch` as the run loop does, on the loop.
+    async fn run_batch(runner: &mut ServerRunner, batch: VecDeque<ServerMsg>) {
+        ON_LOOP.scope(runner.dispatch_sink.loop_id, runner.run_batch(batch, false)).await;
+    }
+
+    #[tokio::test]
+    async fn what_a_key_dispatches_is_handled_before_the_keys_queued_behind_it() {
+        let (mut runner, window_id, log, mut dispatched) =
+            noting_runner(&[("a", &["after a"]), ("b", &[])]);
+
+        run_batch(&mut runner, keys(window_id, "ab")).await;
+
+        assert_eq!(*log.lock().expect("log"), ["a", "after a", "b"]);
+        assert!(!runner.dispatch_sink.has_continuations(), "nothing is left for later");
+        assert!(dispatched.try_recv().is_err(), "and nothing went round the channel");
+    }
+
+    #[tokio::test]
+    async fn dispatches_are_handled_oldest_first_each_before_what_it_dispatches() {
+        let (mut runner, window_id, log, _dispatched) =
+            noting_runner(&[("a", &["x", "y"]), ("x", &["after x"]), ("b", &[])]);
+
+        run_batch(&mut runner, keys(window_id, "ab")).await;
+
+        assert_eq!(*log.lock().expect("log"), ["a", "x", "y", "after x", "b"]);
+    }
+
+    #[tokio::test]
+    async fn a_dispatch_from_a_task_the_loop_spawned_waits_behind_what_is_queued() {
+        let (runner, window_id, _log, mut dispatched) = noting_runner(&[("a", &[])]);
+        let bus = runner.bus();
+
+        let spawned = async move {
+            tokio::spawn(async move { bus.dispatch_action_to(window_id, note("a")) }).await
+        };
+        ON_LOOP.scope(runner.dispatch_sink.loop_id, spawned).await.expect("the task dispatches");
+
+        assert!(!runner.dispatch_sink.has_continuations());
+        assert!(matches!(
+            dispatched.try_recv(),
+            Ok(ServerMsg::Dispatch { message: DispatchMessage::Action { .. } })
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_dispatch_from_another_loop_waits_behind_what_is_queued() {
+        let (runner, window_id, _log, mut dispatched) = noting_runner(&[("a", &[])]);
+        let bus = runner.bus();
+
+        ON_LOOP.scope(LoopId::next(), async { bus.dispatch_action_to(window_id, note("a")) }).await;
+
+        assert!(!runner.dispatch_sink.has_continuations());
+        assert!(dispatched.try_recv().is_ok());
+    }
+
+    #[tokio::test]
+    async fn dispatches_that_never_stop_give_way_to_the_queued_input() {
+        let (mut runner, window_id, log, mut dispatched) =
+            noting_runner(&[("a", &["again"]), ("again", &["again"]), ("b", &[])]);
+
+        run_batch(&mut runner, keys(window_id, "ab")).await;
+
+        let log = log.lock().expect("log");
+        let b = log.iter().position(|name| name == "b").expect("the next key still runs");
+        assert!(b <= ServerRunner::MAX_CONTINUATIONS + 1, "after at most the limit, at {b}");
+        assert!(log[b + 1..].iter().all(|name| name == "again"), "then the rest resume");
+        assert!(runner.dispatch_sink.has_continuations(), "and wait for the loop to come back");
+        assert!(dispatched.try_recv().is_err(), "without going round the channel");
     }
 
     /// Mounts a probe over the editor the way an LSP reply would, between keys.

@@ -153,6 +153,53 @@ We accept these tradeoffs because they preserve modularity and keep feature code
 5. The action binding validates the widget type + mode.
 6. The action handler runs with a widget or plugin context.
 
+## Dispatch ordering
+
+Everything reaches the server's main loop as a message on one channel: keys and other terminal
+input, `kdc --action` requests, what the file watcher finds, and what code sends with
+`DispatchBus` (events, actions for a window, server actions, setting changes). Code that handles
+one message often sends more: picking a completion sends the edit, `j k` sends leaving insert mode
+and then a save, an edit sends `EditedBuffer`.
+
+**Guarantees** (enforced in `ServerRunner::run_batch` and `RunnerDispatchSink`):
+
+- What code on the loop sends — a handler, a settle, a widget's `Drop`, the runner announcing
+  edits — is handled after that code returns and before the next queued message. A key's
+  consequences are all in place before the next key is read, so typing ahead never runs against
+  a state the earlier key had not finished making.
+- Those messages are handled oldest first: what a message sends is handled after the messages
+  sent before it. A handler that sends A then B gets A, then B, then what A sent. Edits reach
+  `EditedBuffer` handlers in the order they were made.
+- What is sent from anywhere else (a spawned task, an LSP reader, a worker thread) is queued
+  behind everything already sent, as input is. Such a result was asked for against an earlier
+  state and checks it is still current (an epoch, a generation) before it acts.
+- Nothing chooses between the two: where the sending code runs decides. The runner's task holds a
+  `tokio` task-local naming its loop for its whole life; the sink checks it is its own. A
+  `DispatchBus` carries no ordering of its own: a bus stored in a struct and used both on the loop
+  and from a worker gets both, and moving a send into `tokio::spawn`, `spawn_blocking` or a thread
+  queues it behind input.
+- Windows are painted once the batch and everything it sent is handled, and every
+  `PAINT_EVERY` sent messages in between, so a burst of reactions still draws.
+
+**Failure behaviour:** a message that leads to `MAX_CONTINUATIONS` sent messages without the
+loop reaching queued input (a handler that sends what it handles) logs an error; the next queued
+message is then handled before the rest, which stay queued in order. Input is slowed but never
+stops, and the order above still holds.
+
+**Constraints:** a handler cannot see the outcome of what it sends; it runs after the handler
+returns. Work that must wait for an asynchronous result (format, then save) chains the next step
+in the handler for the result, not in the queue.
+
+**Evolution:**
+
+- A sequence whose next step needs everything the last one led to in place (leave insert mode,
+  let what reacts to that edit the buffer, then save) runs each step once the queue is empty,
+  still before the next input, instead of sending the steps together.
+- A synchronous `ctx.run_action` for a handler that needs the outcome, once the window borrow and
+  deferred `WindowOp`s let a nested action see what the outer one queued.
+- Preferring queued input over asynchronous results that are ready, as Helix and Neovim do, if an
+  async result ever needs to be held back while typing.
+
 ## Settings (changing the config while keydo runs)
 
 The config is compiled into the user's binary, so a change made while keydo runs lasts for the
@@ -183,9 +230,9 @@ The config and the runtime built for it live in a `keydo_core::live_config::Live
   one consistent config throughout. Anything that reads later (a preview worker) clones
   `ctx.live_config()` and loads it each time it needs one.
 - Only the runner changes the config: `LiveConfig::new` hands it the one `LiveConfigWriter`. A
-  `SettingChange` is queued like any message and applied to a copy once the messages ahead of it
-  are handled; config and runtime are stored together and `revision` goes up. A handler does not
-  see its own change.
+  `SettingChange` is dispatched like any message (see [Dispatch ordering](#dispatch-ordering))
+  and applied to a copy; config and runtime are stored together and `revision` goes up. A handler
+  does not see its own change, and the input queued behind it does.
 - A toggle reads the config it is applied to, so two queued toggles cancel out.
 - Only a theme can fail, to load; `GlobalRuntime::with_theme` loads it before anything moves, and
   on a failure the config stays as it was and the user gets a `UserNotification`.
