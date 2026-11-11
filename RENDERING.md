@@ -77,13 +77,13 @@ reads the editor:
 - **Cursor and selection state is current**, having been updated by the action that ran before this
   frame. A selection past the end of a shrunken buffer is clamped by `Document::settle`, which runs
   before the frame, not by render.
-- **Viewport state is one frame stale.** `DocumentState::view_position` and `last_area` are computed
-  inside `Document::render_with_context` (section 2), which has not run yet when a docked widget
+- **Viewport state is one frame stale.** `DocumentState::view_position` and `last_area` are stored
+  by `Document::render_with_context` (section 2), which has not run yet when a docked widget
   renders.
 
-This is why the status line's percentage tracks the cursor rather than the scroll offset. A genuine
-viewport indicator needs this ordering addressed first — either by rendering the main widget before
-docked widgets, or by hoisting view-position computation out of render.
+This is why the status line's percentage tracks the cursor rather than the scroll offset. The view
+position the frame will use is a pure function of the document's state (`resolved_view`, section 2),
+so what is missing for a viewport indicator is only the text area, which arrives with the draw.
 
 A floating widget is placed and rendered in one detach: `Floatable::place` runs first, told the
 cursor, its host and where the floats below it drew, and returns a `FloatPlacement`; the window then
@@ -110,16 +110,18 @@ out by `keydo_core::tui::markdown::Prose` with code highlighted by `FenceHighlig
 3. `Document::layout_at` runs the layout providers and lowers them into a `ViewLayout`: the
    `TextFormat` plus every piece of inline text and every block of virtual lines (section 5).
    `ViewLayout::annotations` turns it into the `TextAnnotations` the formatter walks.
-4. Compute view state (scrolloff, anchor, offsets) with `updated_view_position`.
+4. Compute view state (scrolloff, anchor, offsets) with `resolved_view`, and store it.
 5. Collect decorations for the visible lines, which the new view position fixes (section 5.1).
 6. Create a `TextRenderer` bound to the ratatui buffer and viewport.
-7. `Document::render_text` iterates formatted graphemes, draws them, and returns the cell it drew
-   the cursor's grapheme in, which render stores as `DocumentState::cursor_cell`. `Editor::cursor`
-   reads that cell, so the terminal cursor is never a second calculation.
+7. `Document::render_text` iterates `VisibleText`, the formatted graphemes of the rows in view,
+   draws them, and lists each grapheme of the text with the cell it is shown in. Render stores the
+   cursor's as `DocumentState::cursor_cell`. `Editor::cursor` reads that cell, so the terminal
+   cursor is never a second calculation.
 
 Key structs involved:
 - `Document` (editor state + view position)
 - `DocumentFormatter` (stream of `FormattedGrapheme`)
+- `VisibleText` (the part of that stream a view shows) and `Viewport` (position to cell)
 - `TextRenderer` (draws graphemes into the TUI buffer)
 - `TextAnnotations` (virtual text: overlays, inline annotations, line annotations)
 - `ViewLayout` (the text format plus everything layout providers put into the text)
@@ -133,14 +135,50 @@ Key structs involved:
 - `anchor`: a char index that is the logical origin for visual computations.
 - `horizontal_offset` and `vertical_offset`: column/row offsets into the formatted view.
 
-The view is updated in `updated_view_position` using `visual_offset_from_anchor` and
-`char_idx_at_visual_offset` from `crates/keydo_core/src/position.rs`.
+`resolved_view` gives the position a frame uses: the stored one moved by a pending
+`align_on_next_render`, then scrolled by `updated_view_position` until the cursor is inside the
+scrolloff bounds, using `visual_offset_from_anchor` and `char_idx_at_visual_offset` from
+`crates/keydo_core/src/position.rs`. It takes the state by reference and changes nothing. Render
+stores what it returns and clears the pending alignment.
 
 Important notes:
 - All visual positioning is computed by iterating `DocumentFormatter`, not by scanning raw text.
 - Soft wrap and virtual text lines affect visual row/column calculations.
 - If soft wrap is enabled, horizontal scrolling is forced to 0.
 - The anchor is adjusted to keep the cursor within scrolloff bounds.
+- Resolving a resolved view gives it back unchanged, so a second frame with no change between
+  draws the same rows.
+- A text area with no rows or no columns leaves the view, and a pending alignment, as they are.
+
+### 2.1 Asking what the next frame shows
+
+`Document::with_shown(config, |buffer, shown| ..)` hands an action every grapheme of the text the
+next frame shows, as `Shown { char_idx, cell, width }` in text order, with the buffer read-locked
+so the cells and the text are of one revision.
+
+It is the frame's own code run early: `resolved_view` for the view position, then `VisibleText`
+and `shown_at` (`document/visible.rs`), which `render_text` also walks and lists its cells with.
+`Document::cell_of` reads the list the last frame made, for what is placed after that frame's
+text: the cursor, a popup beside a character.
+
+What a `Shown` is at the edges of the view:
+- A wide grapheme whose first column is the view's last is listed and not painted.
+- A grapheme cut by the view's left edge is not listed, though its remaining columns are styled.
+- The end of the text is listed, as a grapheme of no chars.
+
+What the query cannot know, because only the draw has it:
+- The text area. The query uses the last frame's, as `Document::with_layout` does. A terminal
+  resize, or anything that changes the gutter's width (an edit that adds a digit to the line
+  numbers, a mode a gutter's width depends on), handled in the same batch of input makes the
+  answer describe a frame of the old size.
+- The config the frame reads, where it differs from the snapshot the action was given.
+- Layout state that changes before the frame, such as inlay hints arriving.
+
+A selection the asking action itself left out of bounds is not clamped until the widget is
+settled, after the action.
+
+In each case every `char_idx` is still a grapheme of the text or its end, so what a caller
+anchors to chars is drawn in the right place.
 
 ## 3) Formatted graphemes (document -> render stream)
 
@@ -368,6 +406,7 @@ patched under it (`Document::render_text`). The highlight an overlay layer is ad
 buffer (`ratatui::buffer::Buffer`).
 
 Key methods:
+- `cell_at`: the cell a position in the laid-out text is drawn in, through `Viewport::cell_at`.
 - `draw_grapheme`: draws document and virtual graphemes.
 - `draw_decoration_grapheme`: draws one grapheme of a virtual line at a position in the text.
 - `draw_indent_guides`: overlay indentation guides after a line is rendered.
@@ -432,14 +471,15 @@ positions computed from `DocumentFormatter`.
 1. `Editor::render` -> `Document::render_with_context`.
 2. The gutter width is computed, then `Document::layout_at` runs the layout providers and lowers
    them into a `ViewLayout`; its reservation is added to `TextAnnotations` as a line annotation.
-3. View position is updated using `visual_offset_from_anchor` and scrolloff.
+3. `resolved_view` gives the view position, from a pending alignment, `visual_offset_from_anchor`
+   and scrolloff. Render stores it.
 4. `Document::frame_decorations` runs the decoration providers for the lines now visible, and a
    `TextRenderer` is constructed for the viewport.
 5. `Document::render_text` creates:
-   - `DocumentFormatter` starting at the previous block checkpoint.
+   - `VisibleText`: a `DocumentFormatter` starting at the previous block checkpoint, which skips
+     the rows above the anchor's and stops at the end of the viewport.
    - `SyntaxHighlighter` for the visible range.
-6. For each `FormattedGrapheme`:
-   - Skip rows above the block offset; stop at the end of the viewport.
+6. For each `FormattedGrapheme` it yields:
    - On a new visual line: render the previous line's gutter, draw its indent guides, then a
      gutter row for each virtual row between the two lines, and — only once its doc line has
      actually ended, so soft-wrap continuations don't collide — draw its virtual lines.
@@ -448,7 +488,7 @@ positions computed from `DocumentFormatter`.
    - Advance syntax highlight state.
    - Choose styles (syntax style or virtual highlight).
    - Draw the grapheme via `TextRenderer::draw_grapheme`.
-   - Record the cell the cursor's grapheme is drawn in.
+   - List a grapheme of the text with the cell it is shown in (`shown_at`).
 7. After the loop, render the final line's gutter, draw its indent guides, fill in gutter rows for
    the virtual rows below it, and draw its virtual lines. Only the rows of a block that are in view
    are drawn.

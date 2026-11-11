@@ -32,7 +32,6 @@ use crate::tui::widget::ViewContext;
 use crate::tui::widget::cursor::CursorStyle;
 use crate::tui::widget::document::decoration::DecorationContext;
 use crate::tui::widget::document::decoration::LoweredDecorations;
-use crate::tui::widget::document::formatter::DocumentFormatter;
 use crate::tui::widget::document::formatter::GraphemeSource;
 use crate::tui::widget::document::formatter::TextFormat;
 use crate::tui::widget::document::gutter::GutterContext;
@@ -47,6 +46,10 @@ use crate::tui::widget::document::layout::ViewLayout;
 use crate::tui::widget::document::text_annotation::TextAnnotations;
 use crate::tui::widget::document::text_renderer::GraphemeStyle;
 use crate::tui::widget::document::text_renderer::TextRenderer;
+use crate::tui::widget::document::visible::Shown;
+use crate::tui::widget::document::visible::Viewport;
+use crate::tui::widget::document::visible::VisibleText;
+use crate::tui::widget::document::visible::shown_at;
 
 pub mod builder;
 pub mod decoration;
@@ -58,6 +61,7 @@ pub mod refresh;
 pub mod save;
 pub mod text_annotation;
 pub mod text_renderer;
+pub mod visible;
 
 #[derive(Debug, PartialEq, Eq, Copy, Clone)]
 pub struct LinePos {
@@ -88,8 +92,8 @@ pub struct Document {
     selection: Selection,
     extensions: Extensions,
     layouts: Arc<GlobalLayoutRegistry>,
-    /// The cell the last render drew each grapheme of the text in, by its first char.
-    cells: Vec<(usize, ratatui::layout::Position)>,
+    /// Every grapheme of the text the last render showed, in text order.
+    cells: Vec<Shown>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -144,10 +148,16 @@ impl Document {
         save::save_buffer(Arc::clone(&self.buffer), dispatch);
     }
 
+    /// Every grapheme of the text the last render showed, in text order.
+    #[cfg(test)]
+    pub(crate) fn drawn(&self) -> &[Shown] {
+        &self.cells
+    }
+
     /// Where the last render drew the grapheme starting at `char_idx`, if it was on screen.
     pub fn cell_of(&self, char_idx: usize) -> Option<ratatui::layout::Position> {
-        let at = self.cells.binary_search_by_key(&char_idx, |&(start, _)| start).ok()?;
-        Some(self.cells[at].1)
+        let at = self.cells.binary_search_by_key(&char_idx, |shown| shown.char_idx).ok()?;
+        Some(self.cells[at].cell)
     }
 
     pub fn selection(&self) -> &Selection {
@@ -213,6 +223,34 @@ impl Document {
         let buffer = self.buffer.read();
         let layout = self.layout_at(&buffer, config, area.width);
         Some(f(buffer.rope.slice(..), &layout))
+    }
+
+    /// Runs `f` over this document's buffer and every grapheme of its text the next frame shows,
+    /// in text order, if that frame is drawn at the size of the last one. `None` before the first
+    /// render.
+    ///
+    /// The buffer is read-locked for `f`: the caller must hold no guard on it, and `f` must not
+    /// take one.
+    pub fn with_shown<R>(
+        &self,
+        config: &EditorConfig,
+        f: impl FnOnce(&Buffer, &[Shown]) -> R,
+    ) -> Option<R> {
+        let area = self.state.last_area?;
+        let buffer = self.buffer.read();
+        let doc = buffer.rope.slice(..);
+        let layout = self.layout_at(&buffer, config, area.width);
+        let cursor = self.cursor_char(doc);
+        let view =
+            resolved_view(&self.state, cursor, doc, area, &layout, config.scrolloff as usize)
+                .unwrap_or(self.state.view_position);
+        let viewport = Viewport::new(area, view);
+        let annotations = layout.annotations();
+        let shown: Vec<Shown> =
+            VisibleText::new(doc, layout.format(), &annotations, view, area.height)
+                .filter_map(|grapheme| shown_at(&grapheme, &viewport))
+                .collect();
+        Some(f(&buffer, &shown))
     }
 
     fn layout_at(&self, buffer: &Buffer, config: &EditorConfig, width: u16) -> ViewLayout {
@@ -308,7 +346,6 @@ impl Document {
             if area.width > 0 { gutter_frame.total_width().min(area.width) } else { 0 };
         let (_gutter_area, text_area) = split_gutter_area(area, gutter_width);
         let layout = self.layout_at(&buffer_guard, &config.editor, text_area.width);
-        let text_fmt = layout.format();
         let annotations = layout.annotations();
 
         self.state.last_area = Some(text_area);
@@ -317,32 +354,10 @@ impl Document {
 
         let cursor = self.cursor_char(doc);
 
-        if let Some(align) = self.state.align_on_next_render.take() {
-            (self.state.view_position.anchor, self.state.view_position.vertical_offset) =
-                anchor_for_aligned_cursor(
-                    doc,
-                    cursor,
-                    text_area.height,
-                    align,
-                    scrolloff,
-                    text_fmt,
-                    &annotations,
-                );
+        if let Some(view) = resolved_view(&self.state, cursor, doc, text_area, &layout, scrolloff) {
+            self.state.view_position = view;
+            self.state.align_on_next_render = None;
         }
-
-        let prev_view_pos = self.state.view_position;
-
-        self.state.view_position = updated_view_position(
-            prev_view_pos,
-            cursor,
-            doc,
-            text_area,
-            text_fmt,
-            &annotations,
-            scrolloff,
-        );
-
-        // Use the freshly-updated view position for everything below
         let view_pos = self.state.view_position;
         let decorations = self.frame_decorations(render_ctx, &buffer_guard, text_area.height);
 
@@ -389,7 +404,7 @@ impl Document {
             &mut gutter_frame,
             &mut cells,
         );
-        debug_assert!(cells.is_sorted_by_key(|&(start, _)| start), "drawn in text order");
+        debug_assert!(cells.is_sorted_by_key(|shown| shown.char_idx), "drawn in text order");
         self.cells = cells;
         self.state.cursor_cell = self.cell_of(cursor);
     }
@@ -413,14 +428,9 @@ impl Document {
         gutter_width: u16,
         cursor_style: Option<CursorStyle>,
         gutter_frame: &mut GutterFrame<'_>,
-        cells: &mut Vec<(usize, ratatui::layout::Position)>,
+        cells: &mut Vec<Shown>,
     ) {
-        let view_pos = self.state.view_position;
-        let text_fmt = layout.format();
-        let row_off =
-            visual_offset_from_block(doc, view_pos.anchor, view_pos.anchor, text_fmt, annotations)
-                .0
-                .row;
+        let viewport = text_renderer.view();
         let (gutter_area, _text_area) = split_gutter_area(gutter_ctx.area, gutter_width);
         let cursor_char = self.cursor_char(doc);
         let cursor_doc_line = doc.char_to_line(cursor_char.min(doc.len_chars()));
@@ -441,10 +451,14 @@ impl Document {
         );
         let mut range_style_cursor = decorations.range_styles();
 
-        let mut formatter =
-            DocumentFormatter::new_at_prev_checkpoint(doc, text_fmt, annotations, view_pos.anchor);
-        let block_start = formatter.next_char_pos();
-        let cursor_in_range = cursor_char >= block_start;
+        let mut visible = VisibleText::new(
+            doc,
+            layout.format(),
+            annotations,
+            self.state.view_position,
+            viewport.area.height,
+        );
+        let cursor_in_range = cursor_char >= visible.block_start();
         let mut syntax_highlighter =
             SyntaxHighlighter::new(syntax_highlighter, doc, theme, text_renderer.text_style);
 
@@ -456,23 +470,8 @@ impl Document {
         let mut pending_has_cursor = false;
         // Inline text is drawn a grapheme at a time, each run in one style.
         let mut resolved: Option<(ThemedStyle, Style)> = None;
-        let viewport_end = text_renderer.offset.row + text_renderer.viewport.height as usize;
-        // The row of the first grapheme past the viewport, when there is one.
-        let mut rows_end = None;
 
-        while let Some(mut grapheme) = formatter.next() {
-            // skip any graphemes on visual lines before the block start
-            if grapheme.visual_pos.row < row_off {
-                continue;
-            }
-            grapheme.visual_pos.row -= row_off;
-
-            // if the end of the viewport is reached stop rendering
-            if grapheme.visual_pos.row >= viewport_end {
-                rows_end = Some(grapheme.visual_pos.row);
-                break;
-            }
-
+        for grapheme in visible.by_ref() {
             // apply decorations before rendering a new line
             if grapheme.visual_pos.row != last_line_pos.visual_line {
                 // we initiate doc_line with usize::MAX because no file
@@ -531,7 +530,10 @@ impl Document {
                 }
             }
 
-            if cursor_in_range && !cursor_found && formatter.next_char_pos() > cursor_char {
+            if cursor_in_range
+                && !cursor_found
+                && grapheme.char_idx + grapheme.doc_chars() > cursor_char
+            {
                 pending_has_cursor = true;
                 cursor_found = true;
             }
@@ -574,9 +576,7 @@ impl Document {
             };
 
             let is_virtual = grapheme.is_virtual();
-            if !is_virtual && let Some(cell) = text_renderer.cell_at(grapheme.visual_pos) {
-                cells.push((grapheme.char_idx, cell));
-            }
+            cells.extend(shown_at(&grapheme, &viewport));
             text_renderer.draw_grapheme(
                 grapheme.raw,
                 grapheme_style,
@@ -604,7 +604,7 @@ impl Document {
             );
             // The rows between the last line drawn and the viewport's end, or the last line's
             // own virtual lines when the text ends first.
-            let virtual_end = rows_end.unwrap_or_else(|| {
+            let virtual_end = visible.rows_end().unwrap_or_else(|| {
                 last_line_pos.visual_line + 1 + layout.virtual_rows_after(last_line_pos.doc_line)
             });
             render_virtual_gutter_rows(
@@ -810,6 +810,39 @@ fn anchor_for_aligned_cursor(
     } else {
         (aligned_anchor, aligned_voff)
     }
+}
+
+/// Where the view sits once it follows the cursor: `state`'s position moved by a pending
+/// alignment, then scrolled until the cursor is inside the scrolloff bounds. `None` for a
+/// `text_area` with no room, which leaves the view where it is.
+///
+/// Resolving a resolved view gives it back unchanged, so the frame and a query before it agree.
+fn resolved_view(
+    state: &DocumentState,
+    cursor: usize,
+    doc: RopeSlice<'_>,
+    text_area: Rect,
+    layout: &ViewLayout,
+    scrolloff: usize,
+) -> Option<ViewPosition> {
+    if text_area.is_empty() {
+        return None;
+    }
+    let text_fmt = layout.format();
+    let annotations = layout.annotations();
+    let mut view = state.view_position;
+    if let Some(align) = state.align_on_next_render {
+        (view.anchor, view.vertical_offset) = anchor_for_aligned_cursor(
+            doc,
+            cursor,
+            text_area.height,
+            align,
+            scrolloff,
+            text_fmt,
+            &annotations,
+        );
+    }
+    Some(updated_view_position(view, cursor, doc, text_area, text_fmt, &annotations, scrolloff))
 }
 
 fn updated_view_position(
