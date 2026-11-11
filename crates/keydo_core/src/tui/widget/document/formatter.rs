@@ -329,14 +329,7 @@ impl<'t> DocumentFormatter<'t> {
                 (grapheme.into(), GraphemeSource::VirtualText { style })
             } else if let Some(grapheme) = self.graphemes.next() {
                 let codepoints = grapheme.len_chars() as u32;
-
-                let overlay = self.annotations.overlay_at(char_pos);
-                let grapheme = match overlay {
-                    Some((overlay, _)) => overlay.grapheme.as_str().into(),
-                    None => Cow::from(grapheme).into(),
-                };
-
-                (grapheme, GraphemeSource::Document { codepoints })
+                (Cow::from(grapheme).into(), GraphemeSource::Document { codepoints })
             } else {
                 if self.exhausted {
                     return None;
@@ -533,7 +526,6 @@ mod tests {
     use crate::tui::widget::document::formatter::DocumentFormatter;
     use crate::tui::widget::document::formatter::TextFormat;
     use crate::tui::widget::document::text_annotation::InlineAnnotation;
-    use crate::tui::widget::document::text_annotation::Overlay;
     use crate::tui::widget::document::text_annotation::TextAnnotations;
 
     impl TextFormat {
@@ -654,33 +646,6 @@ mod tests {
         );
     }
 
-    fn overlay_text(text: &str, char_pos: usize, softwrap: bool, overlays: &[Overlay]) -> String {
-        DocumentFormatter::new_at_prev_checkpoint(
-            text.into(),
-            &TextFormat::new_test(softwrap),
-            TextAnnotations::default().add_overlay(overlays, None),
-            char_pos,
-        )
-        .collect_to_str()
-    }
-
-    #[test]
-    fn overlay() {
-        assert_eq!(
-            overlay_text("foobar", 0, false, &[Overlay::new(0, "X"), Overlay::new(2, "\t")],),
-            "Xo  bar "
-        );
-        assert_eq!(
-            overlay_text(
-                &"foo ".repeat(10),
-                0,
-                true,
-                &[Overlay::new(2, "\t"), Overlay::new(5, "\t"), Overlay::new(16, "X"),]
-            ),
-            "fo   f  o foo \n.foo Xoo foo foo \n.foo foo foo  "
-        );
-    }
-
     fn annotate_text(text: &str, softwrap: bool, annotations: &[InlineAnnotation]) -> String {
         DocumentFormatter::new_at_prev_checkpoint(
             text.into(),
@@ -697,24 +662,6 @@ mod tests {
         assert_eq!(
             annotate_text(&"foo ".repeat(10), true, &[InlineAnnotation::new(0, "foo ")]),
             "foo foo foo foo \n.foo foo foo foo \n.foo foo foo  "
-        );
-    }
-
-    #[test]
-    fn annotation_and_overlay() {
-        let annotations = [InlineAnnotation::new(0, "fooo")];
-        let overlay = [Overlay { char_idx: 0, grapheme: "\t".into() }];
-        assert_eq!(
-            DocumentFormatter::new_at_prev_checkpoint(
-                "bbar".into(),
-                &TextFormat::new_test(false),
-                TextAnnotations::default()
-                    .add_inline_annotations(annotations.as_slice())
-                    .add_overlay(overlay.as_slice(), None),
-                0,
-            )
-            .collect_to_str(),
-            "fooo  bar "
         );
     }
 

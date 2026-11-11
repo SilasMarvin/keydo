@@ -6,7 +6,6 @@ use std::ptr::NonNull;
 
 use crate::Tendril;
 use crate::position::Position;
-use crate::syntax::Highlight;
 use crate::theme::ThemedStyle;
 use crate::tui::widget::document::formatter::FormattedGrapheme;
 
@@ -25,56 +24,6 @@ pub struct InlineAnnotation {
 impl InlineAnnotation {
     pub fn new(char_idx: usize, text: impl Into<Tendril>) -> Self {
         Self { char_idx, text: text.into(), style: None }
-    }
-}
-
-/// Represents a **single Grapheme** that is part of the document
-/// that start at `char_idx` that will be replaced with
-/// a different `grapheme`.
-/// If `grapheme` contains multiple graphemes the text
-/// will render incorrectly.
-/// If you want to overlay multiple graphemes simply
-/// use multiple `Overlays`.
-///
-/// # Examples
-///
-/// The following examples are valid overlays for the following text:
-///
-/// `aX͎̊͢͜͝͡bc`
-///
-/// ```
-/// use keydo_core::tui::widget::document::text_annotation::Overlay;
-///
-/// // replaces a
-/// Overlay::new(0, "X");
-///
-/// // replaces X͎̊͢͜͝͡
-/// Overlay::new(1, "\t");
-///
-/// // replaces b
-/// Overlay::new(6, "X̢̢̟͖̲͌̋̇͑͝");
-/// ```
-///
-/// The following examples are invalid uses
-///
-/// ```
-/// use keydo_core::tui::widget::document::text_annotation::Overlay;
-///
-/// // overlay is not aligned at grapheme boundary
-/// Overlay::new(3, "x");
-///
-/// // overlay contains multiple graphemes
-/// Overlay::new(0, "xy");
-/// ```
-#[derive(Debug, Clone)]
-pub struct Overlay {
-    pub char_idx: usize,
-    pub grapheme: Tendril,
-}
-
-impl Overlay {
-    pub fn new(char_idx: usize, grapheme: impl Into<Tendril>) -> Self {
-        Self { char_idx, grapheme: grapheme.into() }
     }
 }
 
@@ -173,23 +122,12 @@ pub trait LineAnnotation {
 }
 
 #[derive(Debug)]
-struct Layer<'a, A, M> {
+struct Layer<'a, A> {
     annotations: &'a [A],
     current_index: Cell<usize>,
-    metadata: M,
 }
 
-impl<A, M: Clone> Clone for Layer<'_, A, M> {
-    fn clone(&self) -> Self {
-        Layer {
-            annotations: self.annotations,
-            current_index: self.current_index.clone(),
-            metadata: self.metadata.clone(),
-        }
-    }
-}
-
-impl<A, M> Layer<'_, A, M> {
+impl<A> Layer<'_, A> {
     pub fn reset_pos(&self, char_idx: usize, get_char_idx: impl Fn(&A) -> usize) {
         let new_index = self.annotations.partition_point(|annot| get_char_idx(annot) < char_idx);
         self.current_index.set(new_index);
@@ -207,13 +145,13 @@ impl<A, M> Layer<'_, A, M> {
     }
 }
 
-impl<'a, A, M> From<(&'a [A], M)> for Layer<'a, A, M> {
-    fn from((annotations, metadata): (&'a [A], M)) -> Layer<'a, A, M> {
-        Layer { annotations, current_index: Cell::new(0), metadata }
+impl<'a, A> From<&'a [A]> for Layer<'a, A> {
+    fn from(annotations: &'a [A]) -> Layer<'a, A> {
+        Layer { annotations, current_index: Cell::new(0) }
     }
 }
 
-fn reset_pos<A, M>(layers: &[Layer<A, M>], pos: usize, get_pos: impl Fn(&A) -> usize) {
+fn reset_pos<A>(layers: &[Layer<A>], pos: usize, get_pos: impl Fn(&A) -> usize) {
     for layer in layers {
         layer.reset_pos(pos, &get_pos)
     }
@@ -268,8 +206,7 @@ impl<T: ?Sized> Drop for RawBox<T> {
 /// Annotations that change what is displayed when the document is rendered.
 /// Also commonly called virtual text.
 pub struct TextAnnotations<'a> {
-    inline_annotations: Vec<Layer<'a, InlineAnnotation, ()>>,
-    overlays: Vec<Layer<'a, Overlay, Option<Highlight>>>,
+    inline_annotations: Vec<Layer<'a, InlineAnnotation>>,
     line_annotations: Vec<(Cell<usize>, RawBox<dyn LineAnnotation + 'a>)>,
 }
 
@@ -277,7 +214,6 @@ impl Debug for TextAnnotations<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TextAnnotations")
             .field("inline_annotations", &self.inline_annotations)
-            .field("overlays", &self.overlays)
             .finish_non_exhaustive()
     }
 }
@@ -291,13 +227,12 @@ impl Default for TextAnnotations<'_> {
 
 impl<'a> TextAnnotations<'a> {
     pub(super) fn new() -> Self {
-        Self { inline_annotations: Vec::new(), overlays: Vec::new(), line_annotations: Vec::new() }
+        Self { inline_annotations: Vec::new(), line_annotations: Vec::new() }
     }
 
     /// Prepare the TextAnnotations for iteration starting at char_idx
     pub fn reset_pos(&self, char_idx: usize) {
         reset_pos(&self.inline_annotations, char_idx, |annot| annot.char_idx);
-        reset_pos(&self.overlays, char_idx, |annot| annot.char_idx);
         for (next_anchor, layer) in &self.line_annotations {
             next_anchor.set(unsafe { layer.get().reset_pos(char_idx) });
         }
@@ -313,24 +248,7 @@ impl<'a> TextAnnotations<'a> {
     /// the annotations that belong to the layers added first will be shown first.
     pub fn add_inline_annotations(&mut self, layer: &'a [InlineAnnotation]) -> &mut Self {
         if !layer.is_empty() {
-            self.inline_annotations.push((layer, ()).into());
-        }
-        self
-    }
-
-    /// Add new grapheme overlays.
-    ///
-    /// The overlaid grapheme will be rendered with `highlight`
-    /// patched on top of `ui.text`.
-    ///
-    /// The overlays **must be sorted** by their `char_idx`.
-    /// Multiple overlays with the same `char_idx` **are allowed**.
-    ///
-    /// If multiple layers contain overlay at the same position
-    /// the overlay from the layer added last will be show.
-    pub fn add_overlay(&mut self, layer: &'a [Overlay], highlight: Option<Highlight>) -> &mut Self {
-        if !layer.is_empty() {
-            self.overlays.push((layer, highlight).into());
+            self.inline_annotations.push(layer.into());
         }
         self
     }
@@ -348,16 +266,6 @@ impl<'a> TextAnnotations<'a> {
         self.inline_annotations
             .iter()
             .find_map(|layer| layer.consume(char_idx, |annot| annot.char_idx))
-    }
-
-    pub(crate) fn overlay_at(&self, char_idx: usize) -> Option<(&Overlay, Option<Highlight>)> {
-        let mut overlay = None;
-        for layer in &self.overlays {
-            while let Some(new_overlay) = layer.consume(char_idx, |annot| annot.char_idx) {
-                overlay = Some((new_overlay, layer.metadata));
-            }
-        }
-        overlay
     }
 
     pub(crate) fn process_virtual_text_anchors(&self, grapheme: &FormattedGrapheme) {

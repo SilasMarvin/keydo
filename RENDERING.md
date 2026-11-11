@@ -123,7 +123,7 @@ Key structs involved:
 - `DocumentFormatter` (stream of `FormattedGrapheme`)
 - `VisibleText` (the part of that stream a view shows) and `Viewport` (position to cell)
 - `TextRenderer` (draws graphemes into the TUI buffer)
-- `TextAnnotations` (virtual text: overlays, inline annotations, line annotations)
+- `TextAnnotations` (virtual text: inline annotations, line annotations)
 - `ViewLayout` (the text format plus everything layout providers put into the text)
 - `GlobalLayoutRegistry` (plugin-registered inline text and virtual lines)
 - `GlobalDecorationRegistry` (plugin-registered painting anchored to buffer positions)
@@ -209,27 +209,13 @@ Virtual graphemes are those with `GraphemeSource::VirtualText`. They have:
 
 `DocumentFormatter::advance_grapheme` yields graphemes in this order:
 1. Inline annotations (virtual graphemes) before the document grapheme at `char_pos`.
-2. A document grapheme from the rope, possibly replaced by an overlay.
+2. A document grapheme from the rope.
 3. A synthetic EOF grapheme (`GraphemeSource::Document { codepoints: 0 }`) once per stream.
 
 The EOF grapheme is required for cursor positioning and to ensure the document has a
 selectable end position even if the last line is empty.
 
-### 3.2 Overlays (replace a single grapheme)
-
-Overlays replace the *rendered grapheme* but keep the *document char positions*.
-The overlay must be exactly one grapheme and must align to a grapheme boundary.
-
-Structs:
-- `Overlay` in `text_annotation.rs`
-
-Behavior details:
-- The displayed text is replaced, but `GraphemeSource` remains `Document`.
-- `doc_chars()` is still the original document grapheme length.
-- This means overlays affect rendering only; selection and cursor movement remain
-  anchored to the original text positions.
-
-### 3.3 Inline annotations (virtual inline text)
+### 3.2 Inline annotations (virtual inline text)
 
 Inline annotations are inserted as *virtual graphemes* before a specific document
 grapheme. They are created by `InlineAnnotation` and returned by
@@ -240,7 +226,7 @@ Inline annotation graphemes:
 - Do not advance `char_idx`.
 - Can carry a `ThemedStyle`, resolved against the theme when drawn.
 
-### 3.4 Soft wrap integration
+### 3.3 Soft wrap integration
 
 Soft wrapping is implemented inside `DocumentFormatter` using a word buffer.
 The key behaviors are:
@@ -329,8 +315,8 @@ synchronously every frame — the same pull-registry shape as gutters (section 6
   context via `ViewContext::decorations()`. Plugins register with
   `PluginRegistrar::register_decoration`.
 
-A provider reads `DecorationContext` — rope, selection, mode, resolved language and
-syntax tree, the visible doc-line range, theme, editor config, and the per-view and
+A provider reads `DecorationContext` — rope and its mutation epoch, selection, mode, resolved
+language and syntax tree, the visible doc-line range, theme, editor config, and the per-view and
 per-buffer `Extensions` bags — and pushes declarative items into a `DecorationSink`:
 
 - `line_highlight(doc_line, style, priority)` — a full-width background over one
@@ -338,6 +324,12 @@ per-buffer `Extensions` bags — and pushes declarative items into a `Decoration
 - `range_highlight(range, style, priority)` — a style patched onto the text's own over a char
   range, such as a diagnostic's squiggle. Overlapping ranges merge low→high, so a foreground here
   replaces the syntax colour beneath it.
+- `overlay(char_idx, grapheme, style, priority)` — one grapheme drawn in place of the text's
+  grapheme at `char_idx`, such as a key of a jump label. The text and its layout are untouched:
+  the overlay is drawn in the columns the grapheme it stands in for takes, any left over blanked,
+  and is not drawn at all where it is wider. Its style goes over `ui.text`, so the syntax and
+  range highlights of the text beneath do not show through; the selection still patches on top.
+  The highest priority at a grapheme wins, then the one emitted last.
 
 Important details:
 - **Positions are buffer coordinates** (doc line), never visual ones.
@@ -350,8 +342,9 @@ Important details:
 
 Indentation guides are not decorations; they are drawn directly in
 `Document::render_text` via `TextRenderer::draw_indent_guides`. The `keydo_git` plugin
-registers `DiffDecorationProvider` for the added and modified line tints of its inline diff, and
-`keydo_lsp` registers `DiagnosticDecorationProvider` for diagnostic squiggles.
+registers `DiffDecorationProvider` for the added and modified line tints of its inline diff,
+`keydo_lsp` registers `DiagnosticDecorationProvider` for diagnostic squiggles, and `keydo_flash`
+draws its jump labels as overlays.
 
 ## 6) Gutters: plugin-rendered margins
 
@@ -397,8 +390,8 @@ Instead:
 ### 6.3 Selection and decoration styles
 
 `GraphemeStyle::overlay_style` carries the selection's style, with any decoration range style
-patched under it (`Document::render_text`). The highlight an overlay layer is added with
-(`TextAnnotations::add_overlay`) is not drawn.
+patched under it (`Document::render_text`). For a grapheme a decoration overlay stands in for
+(section 5.1) it carries the overlay's style under the selection's instead.
 
 ## 8) TextRenderer: final drawing into the TUI buffer
 
@@ -487,7 +480,8 @@ positions computed from `DocumentFormatter`.
      first, so the glyphs patch their foreground on top.
    - Advance syntax highlight state.
    - Choose styles (syntax style or virtual highlight).
-   - Draw the grapheme via `TextRenderer::draw_grapheme`.
+   - Draw the grapheme via `TextRenderer::draw_grapheme`, or the decoration overlay standing in
+     for it via `TextRenderer::draw_overlay_grapheme`.
    - List a grapheme of the text with the cell it is shown in (`shown_at`).
 7. After the loop, render the final line's gutter, draw its indent guides, fill in gutter rows for
    the virtual rows below it, and draw its virtual lines. Only the rows of a block that are in view
@@ -497,10 +491,8 @@ positions computed from `DocumentFormatter`.
 
 - `TextAnnotations` requires layers to be sorted by `char_idx`, and can only be built inside
   `document/` (and in tests).
-- Overlays must be single grapheme and aligned to grapheme boundaries.
 - Inline annotations are inserted before the document grapheme at the same `char_idx`.
 - Virtual text lines are layout-only; their content is drawn by `ViewLayout::draw_virtual_lines`.
-- Overlay highlighting is currently not wired into rendering.
 - The cursor has to stay on screen, on a row with text. A block of virtual lines taller than the
   view less both scrolloff margins therefore has rows that cannot be brought into view; `TODO.md`
   14 records it.

@@ -547,6 +547,7 @@ mod layout_tests {
         let cx = DecorationContext {
             buffer_id: 1,
             text: rope.slice(..),
+            epoch: 0,
             language: None,
             syntax: None,
             selection: &selection,
