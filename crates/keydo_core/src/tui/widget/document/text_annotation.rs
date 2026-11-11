@@ -2,8 +2,6 @@
 use std::cell::Cell;
 use std::cmp::Ordering;
 use std::fmt::Debug;
-use std::ops::Range;
-use std::ops::{self};
 use std::ptr::NonNull;
 
 use crate::Tendril;
@@ -77,37 +75,6 @@ pub struct Overlay {
 impl Overlay {
     pub fn new(char_idx: usize, grapheme: impl Into<Tendril>) -> Self {
         Self { char_idx, grapheme: grapheme.into() }
-    }
-}
-
-/// A set of "overlay" highlights and ranges they apply to.
-///
-/// As overlays, the styles for the given `Highlight`s are merged on top of the syntax highlights.
-#[derive(Debug)]
-pub enum OverlayHighlights {
-    /// All highlights use a single `Highlight`.
-    ///
-    /// Note that, currently, all ranges are assumed to be non-overlapping. This could change in
-    /// the future though.
-    Homogeneous { highlight: Highlight, ranges: Vec<ops::Range<usize>> },
-    /// A collection of different highlights for given ranges.
-    ///
-    /// Note that the ranges **must be non-overlapping**.
-    Heterogenous { highlights: Vec<(Highlight, ops::Range<usize>)> },
-}
-
-impl OverlayHighlights {
-    pub fn single(highlight: Highlight, range: ops::Range<usize>) -> Self {
-        Self::Homogeneous { highlight, ranges: vec![range] }
-    }
-
-    // TODO: Use or remove this
-    #[allow(dead_code)]
-    fn is_empty(&self) -> bool {
-        match self {
-            Self::Homogeneous { ranges, .. } => ranges.is_empty(),
-            Self::Heterogenous { highlights } => highlights.is_empty(),
-        }
     }
 }
 
@@ -334,21 +301,6 @@ impl<'a> TextAnnotations<'a> {
         for (next_anchor, layer) in &self.line_annotations {
             next_anchor.set(unsafe { layer.get().reset_pos(char_idx) });
         }
-    }
-
-    pub fn collect_overlay_highlights(&self, char_range: Range<usize>) -> OverlayHighlights {
-        let mut highlights = Vec::new();
-        self.reset_pos(char_range.start);
-        for char_idx in char_range {
-            if let Some((_, Some(highlight))) = self.overlay_at(char_idx) {
-                // we don't know the number of chars the original grapheme takes
-                // however it doesn't matter as highlight boundaries are automatically
-                // aligned to grapheme boundaries in the rendering code
-                highlights.push((highlight, char_idx..char_idx + 1));
-            }
-        }
-
-        OverlayHighlights::Heterogenous { highlights }
     }
 
     /// Add new inline annotations.

@@ -3,7 +3,6 @@ use std::iter::once;
 
 use ropey::Rope;
 use ropey::RopeSlice;
-use smallvec::SmallVec;
 
 use crate::Tendril;
 use crate::chars::char_is_word;
@@ -542,11 +541,6 @@ impl Transaction {
         Self { changes: ChangeSet::new(doc.slice(..)), selection: None }
     }
 
-    /// Create a new, empty transaction from a [`RopeSlice`].
-    pub fn new_from_slice(doc: RopeSlice<'_>) -> Self {
-        Self { changes: ChangeSet::new(doc), selection: None }
-    }
-
     /// Changes made to the buffer.
     pub fn changes(&self) -> &ChangeSet {
         &self.changes
@@ -584,33 +578,6 @@ impl Transaction {
     pub fn with_selection(mut self, selection: Selection) -> Self {
         self.selection = Some(selection);
         self
-    }
-
-    /// Generate a transaction from a set of potentially overlapping changes. The `change_ranges`
-    /// iterator yield the range (of removed text) in the old document for each edit. If any change
-    /// overlaps with a range overlaps with a previous range then that range is ignored.
-    ///
-    /// The `process_change` callback is called for each edit that is not ignored (in the order
-    /// yielded by `changes`) and should return the new text that the associated range will be
-    /// replaced with.
-    ///
-    /// To make this function more flexible the iterator can yield additional data for each change
-    /// that is passed to `process_change`
-    pub fn change_ignore_overlapping<T>(
-        doc: &Rope,
-        change_ranges: impl Iterator<Item = (usize, usize, T)>,
-        mut process_change: impl FnMut(usize, usize, T) -> Option<Tendril>,
-    ) -> Self {
-        let mut last = 0;
-        let changes = change_ranges.filter_map(|(from, to, data)| {
-            if from < last {
-                return None;
-            }
-            let tendril = process_change(from, to, data);
-            last = to;
-            Some((from, to, tendril))
-        });
-        Self::change(doc, changes)
     }
 
     /// Generate a transaction from a set of changes.
@@ -681,52 +648,12 @@ impl Transaction {
         Self::from(changeset)
     }
 
-    pub fn insert_at_eof(mut self, text: Tendril) -> Transaction {
-        self.changes.insert(text);
-        self
-    }
-
     /// Generate a transaction with a change per selection range.
     pub fn change_by_selection<F>(doc: &Rope, selection: &Selection, f: F) -> Self
     where
         F: FnMut(&Range) -> Change,
     {
         Self::change(doc, selection.iter().map(f))
-    }
-
-    pub fn change_by_selection_ignore_overlapping(
-        doc: &Rope,
-        selection: &Selection,
-        mut change_range: impl FnMut(&Range) -> (usize, usize),
-        mut create_tendril: impl FnMut(usize, usize) -> Option<Tendril>,
-    ) -> (Transaction, Selection) {
-        let mut last_selection_idx = None;
-        let mut new_primary_idx = None;
-        let mut ranges: SmallVec<[Range; 1]> = SmallVec::new();
-        let process_change = |change_start, change_end, (idx, range): (usize, &Range)| {
-            // update the primary idx
-            if idx == selection.primary_index() {
-                new_primary_idx = Some(idx);
-            } else if new_primary_idx.is_none() {
-                if idx > selection.primary_index() {
-                    new_primary_idx = last_selection_idx;
-                } else {
-                    last_selection_idx = Some(idx);
-                }
-            }
-            ranges.push(*range);
-            create_tendril(change_start, change_end)
-        };
-        let transaction = Self::change_ignore_overlapping(
-            doc,
-            selection.iter().enumerate().map(|range| {
-                let (change_start, change_end) = change_range(range.1);
-                (change_start, change_end, range)
-            }),
-            process_change,
-        );
-
-        (transaction, Selection::new(ranges, new_primary_idx.unwrap_or(0)))
     }
 
     /// Generate a transaction with a deletion per selection range.
