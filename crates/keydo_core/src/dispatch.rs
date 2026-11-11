@@ -7,7 +7,8 @@ use crate::server::ServerAction;
 use crate::settings::SettingChange;
 use crate::window::WindowId;
 
-/// A message on its way to the main loop.
+/// A message on its way to the main loop: an event reports what has happened, and the rest ask
+/// for something to be done.
 #[derive(Debug)]
 pub enum DispatchMessage {
     /// To whichever windows it says it is for.
@@ -29,8 +30,10 @@ pub trait DispatchSink: Send + Sync {
 /// Gets messages onto the main loop from anywhere, including off it.
 ///
 /// Sent from code on the loop, a message is handled after that code returns and before the next
-/// queued input, oldest first; sent from any other task or thread, including one a handler
-/// spawned, it is queued behind everything already sent. Where the code runs decides, not the bus.
+/// queued input. Events are handled in the order sent, all of them before the next action; an
+/// action is handled with everything it leads to before the action sent after it. Sent from any
+/// other task or thread, including one a handler spawned, a message is queued behind everything
+/// already sent. Where the code runs decides, not the bus.
 #[derive(Clone)]
 pub struct DispatchBus {
     sink: Arc<dyn DispatchSink>,

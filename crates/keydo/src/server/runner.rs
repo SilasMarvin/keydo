@@ -370,8 +370,8 @@ impl ServerRunner {
     const MAX_BATCH: usize = 256;
     /// Dispatched messages handled between two paints, so a burst of reactions still draws.
     const PAINT_EVERY: usize = 256;
-    /// Dispatched messages one queued message may lead to before the rest wait behind the input.
-    const MAX_CONTINUATIONS: usize = 4096;
+    /// How many sends deep a chain goes from a queued message before it gives way to the input.
+    const MAX_DEPTH: usize = 1024;
 
     /// The standard path is [`crate::KeydoBuilder::build`], which validates
     /// that every plugin action has a loaded owner before constructing the
@@ -409,9 +409,8 @@ impl ServerRunner {
     async fn run_on_loop(mut self, mut rx: mpsc::UnboundedReceiver<ServerMsg>) {
         loop {
             let mut batch = VecDeque::with_capacity(Self::MAX_BATCH);
-            // Left over from a batch that hit the limit: what is queued goes first, unwaited for.
-            let resumed = self.dispatch_sink.has_continuations();
-            if resumed {
+            // What the loop sent is still to be handled, so the channel is read without waiting.
+            if self.dispatch_sink.has_unhandled() {
                 tokio::task::yield_now().await;
             } else {
                 let Some(first) = rx.recv().await else { break };
@@ -430,8 +429,7 @@ impl ServerRunner {
                 }
             }
 
-            let yield_first = resumed && !batch.is_empty();
-            self.run_batch(batch, yield_first).await;
+            self.run_batch(batch).await;
 
             if disconnected {
                 break;
@@ -439,43 +437,62 @@ impl ServerRunner {
         }
     }
 
-    /// Handles `batch`, each message followed by what it dispatched, oldest first, then paints.
-    /// With `yield_first`, the first queued message goes ahead of what is left from before.
-    async fn run_batch(&mut self, mut batch: VecDeque<ServerMsg>, yield_first: bool) {
+    /// Handles `batch`, each message with everything it leads to before the next, then paints.
+    async fn run_batch(&mut self, mut batch: VecDeque<ServerMsg>) {
         let mut render_windows = HashSet::new();
         let mut since_paint = 0;
-        let mut since_queued = if yield_first { Self::MAX_CONTINUATIONS } else { 0 };
+        let mut give_way_at = Self::MAX_DEPTH;
+        let mut gave_way = false;
         loop {
-            let limited = since_queued >= Self::MAX_CONTINUATIONS;
-            let next = if limited { None } else { self.dispatch_sink.next_continuation() };
-            let msg = match next {
-                Some(message) => {
-                    since_queued += 1;
+            match self.dispatch_sink.next(give_way_at) {
+                Next::Sent(Sent { depth, message }) => {
                     since_paint += 1;
-                    if since_queued == Self::MAX_CONTINUATIONS {
-                        tracing::error!(
-                            limit = Self::MAX_CONTINUATIONS,
-                            "dispatches still coming; the queued input goes before the rest"
-                        );
-                    }
-                    ServerMsg::Dispatch { message }
+                    let msg = ServerMsg::Dispatch { message };
+                    self.handle_at(depth, msg, &mut batch, &mut render_windows).await;
                 }
-                None => match batch.pop_front() {
-                    Some(msg) => {
-                        since_queued = 0;
-                        msg
+                Next::Nothing => {
+                    let Some(msg) = batch.pop_front() else { break };
+                    self.handle_at(0, msg, &mut batch, &mut render_windows).await;
+                }
+                Next::TooDeep(depth) => {
+                    // Nothing queued to give way to again, so the channel is read first.
+                    if gave_way && batch.is_empty() {
+                        break;
                     }
-                    None => break,
-                },
-            };
-            self.handle_message(msg, &mut batch, &mut render_windows).await;
-            render_windows.extend(self.settle_written());
+                    gave_way = true;
+                    tracing::error!(
+                        depth,
+                        "sends still coming; a waiting action and the queued input go first"
+                    );
+                    if let Some(Sent { depth, message }) = self.dispatch_sink.starved_action() {
+                        let msg = ServerMsg::Dispatch { message };
+                        self.handle_at(depth, msg, &mut batch, &mut render_windows).await;
+                    }
+                    if let Some(msg) = batch.pop_front() {
+                        self.handle_at(0, msg, &mut batch, &mut render_windows).await;
+                    }
+                    give_way_at = depth + Self::MAX_DEPTH;
+                }
+            }
             if since_paint >= Self::PAINT_EVERY {
                 since_paint = 0;
                 self.paint(&mut render_windows).await;
             }
         }
         self.paint(&mut render_windows).await;
+    }
+
+    /// Handles `msg`, `depth` sends from a queued message, and settles what it wrote into.
+    async fn handle_at(
+        &mut self,
+        depth: usize,
+        msg: ServerMsg,
+        batch: &mut VecDeque<ServerMsg>,
+        render_windows: &mut HashSet<WindowId>,
+    ) {
+        self.dispatch_sink.handling(depth);
+        self.handle_message(msg, batch, render_windows).await;
+        render_windows.extend(self.settle_written());
     }
 
     /// Settles what was written into and repaints the open windows of `render_windows`.
@@ -1632,31 +1649,112 @@ fn group_by_window(ops: Vec<(WindowId, WindowOp)>) -> Vec<(WindowId, Vec<WindowO
     by_window
 }
 
+/// A message the loop sent, and how many sends it is from a queued message.
+struct Sent {
+    depth: usize,
+    message: DispatchMessage,
+}
+
+/// What the loop is to handle next of what it sent.
+enum Next {
+    Sent(Sent),
+    /// The next is this many sends deep, at or past the depth to give way at.
+    TooDeep(usize),
+    Nothing,
+}
+
+/// What the loop sent and has not handled.
+#[derive(Default)]
+struct Unhandled {
+    /// How many sends from a queued message the message being handled is.
+    depth: usize,
+    /// Oldest first, and all of them before any action.
+    events: VecDeque<Sent>,
+    /// Front first, each with everything it leads to before the one behind it.
+    actions: VecDeque<Sent>,
+    /// Sent since an action was last taken, and due ahead of `actions`, oldest first.
+    newest_actions: Vec<Sent>,
+}
+
+impl Unhandled {
+    fn send(&mut self, message: DispatchMessage) {
+        let sent = Sent { depth: self.depth + 1, message };
+        match sent.message {
+            DispatchMessage::Event(_) | DispatchMessage::Redraw => self.events.push_back(sent),
+            DispatchMessage::Action { .. }
+            | DispatchMessage::ServerAction { .. }
+            | DispatchMessage::Configure(_) => self.newest_actions.push(sent),
+        }
+    }
+
+    fn next(&mut self, give_way_at: usize) -> Next {
+        let queue = if self.events.is_empty() {
+            self.queue_newest_actions();
+            &mut self.actions
+        } else {
+            &mut self.events
+        };
+        match queue.front() {
+            None => Next::Nothing,
+            Some(sent) if sent.depth >= give_way_at => Next::TooDeep(sent.depth),
+            Some(_) => queue.pop_front().map_or(Next::Nothing, Next::Sent),
+        }
+    }
+
+    /// The next action, when events are what it is waiting behind.
+    fn starved_action(&mut self) -> Option<Sent> {
+        if self.events.is_empty() {
+            return None;
+        }
+        self.queue_newest_actions();
+        self.actions.pop_front()
+    }
+
+    fn queue_newest_actions(&mut self) {
+        for sent in self.newest_actions.drain(..).rev() {
+            self.actions.push_front(sent);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.events.is_empty() && self.actions.is_empty() && self.newest_actions.is_empty()
+    }
+}
+
 pub struct RunnerDispatchSink {
     tx: mpsc::UnboundedSender<ServerMsg>,
     loop_id: LoopId,
-    /// What the runner's own task dispatched, handled oldest first before the next queued message.
-    continuations: Mutex<VecDeque<DispatchMessage>>,
+    /// What the runner's own task sent, handled before the next queued message.
+    unhandled: Mutex<Unhandled>,
 }
 
 impl RunnerDispatchSink {
     pub fn new(tx: mpsc::UnboundedSender<ServerMsg>) -> Self {
-        Self { tx, loop_id: LoopId::next(), continuations: Mutex::default() }
+        Self { tx, loop_id: LoopId::next(), unhandled: Mutex::default() }
     }
 
-    fn next_continuation(&self) -> Option<DispatchMessage> {
-        self.continuations.lock().pop_front()
+    /// Notes how deep the message about to be handled is, for what handling it sends.
+    fn handling(&self, depth: usize) {
+        self.unhandled.lock().depth = depth;
     }
 
-    fn has_continuations(&self) -> bool {
-        !self.continuations.lock().is_empty()
+    fn next(&self, give_way_at: usize) -> Next {
+        self.unhandled.lock().next(give_way_at)
+    }
+
+    fn starved_action(&self) -> Option<Sent> {
+        self.unhandled.lock().starved_action()
+    }
+
+    fn has_unhandled(&self) -> bool {
+        !self.unhandled.lock().is_empty()
     }
 }
 
 impl DispatchSink for RunnerDispatchSink {
     fn dispatch(&self, message: DispatchMessage) {
         if ON_LOOP.try_with(|loop_id| *loop_id == self.loop_id).unwrap_or(false) {
-            self.continuations.lock().push_back(message);
+            self.unhandled.lock().send(message);
         } else if self.tx.send(ServerMsg::Dispatch { message }).is_err() {
             tracing::error!("Failed to dispatch message; the run loop is gone");
         }
@@ -2111,13 +2209,13 @@ mod tests {
         (runner, window_id)
     }
 
-    /// Notes its name in the log, then dispatches what `follow_ups` lists for that name.
+    /// Notes its name in the log, then does what the table lists for that name.
     struct Note;
 
     impl KeydoAction for Note {
         const ID: &'static str = "test.runner.note";
         const TITLE: &'static str = "Note";
-        const DESCRIPTION: &'static str = "Notes a name and dispatches what follows it.";
+        const DESCRIPTION: &'static str = "Notes a name and does what follows it.";
         const CATEGORY: &'static str = "test";
         type Params = String;
         type Target = WidgetTarget<Editor>;
@@ -2131,24 +2229,73 @@ mod tests {
         }
     }
 
+    /// Noted by name in the window it names, as a [`Note`] is.
+    struct Heard;
+
+    impl KeydoEvent for Heard {
+        type Payload = (WindowId, String);
+
+        fn addressed_to(heard: &(WindowId, String)) -> Option<WindowId> {
+            Some(heard.0)
+        }
+    }
+
+    /// What a note does once it is in the log.
+    #[derive(Clone, Copy)]
+    enum Then {
+        /// Dispatches the action that notes this name.
+        Act(&'static str),
+        /// Dispatches the event that notes this name.
+        Tell(&'static str),
+        /// Types into the window's buffer; the edit is noted as `edited` when it is announced.
+        Edit,
+    }
+
     type Log = Arc<Mutex<Vec<String>>>;
 
-    /// A window whose editor notes each key bound in `follow_ups` by that key's name, every note
-    /// dispatching the notes listed for it, and the log the notes go to.
+    /// The log, and what each name in it does next.
+    struct Notes {
+        log: Log,
+        then: AHashMap<&'static str, Vec<Then>>,
+        buffer: Arc<RwLock<keydo_core::buffer::core::Buffer>>,
+    }
+
+    impl Notes {
+        fn note(&self, name: &str, window_id: WindowId, ctx: &mut dyn ExecutionContext) {
+            self.log.lock().expect("log").push(name.to_string());
+            for then in self.then.get(name).into_iter().flatten() {
+                match *then {
+                    Then::Act(name) => ctx.dispatch().dispatch_action_to(window_id, note(name)),
+                    Then::Tell(name) => {
+                        ctx.dispatch().dispatch_event::<Heard>((window_id, name.to_string()));
+                    }
+                    Then::Edit => {
+                        let mut buffer = self.buffer.write();
+                        let epoch = buffer.history.mutation_epoch();
+                        let typed = [(0, 0, Some("x".into()))].into_iter();
+                        let changes = Transaction::change(&buffer.rope, typed);
+                        buffer.apply(changes.changes(), epoch, &Loader::default()).expect("typed");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A window whose editor notes each one-letter name in `then` when that key is pressed, every
+    /// note doing what is listed for it, and the log the notes go to.
     fn noting_runner(
-        follow_ups: &[(&str, &[&str])],
+        then: &[(&'static str, &[Then])],
     ) -> (ServerRunner, WindowId, Log, mpsc::UnboundedReceiver<ServerMsg>) {
         let (mut runner, dispatched) = test_runner();
-        let window_id = open_window(&mut runner);
-        let editor = runner.windows.get(&window_id).expect("open").window.focused_widget();
-        let follow_ups: AHashMap<String, Vec<String>> = follow_ups
-            .iter()
-            .map(|(name, then)| (name.to_string(), then.iter().map(|n| n.to_string()).collect()))
-            .collect();
+        let handle = memory_buffer(&runner, "hello");
+        let buffer = runner.env.buffers.get_from_handle(&handle);
+        let window_id = open_window_on(&mut runner, handle);
+        let window = &runner.windows.get(&window_id).expect("open").window;
+        let (editor, editor_id) = (window.focused_widget(), window.main_widget_id());
 
         let mut keymaps = KeymapRegistry::default();
         let layer = keymaps.push_layer(LayerId::new("test"), 0);
-        for key in follow_ups.keys().filter(|name| name.len() == 1) {
+        for (key, _) in then.iter().filter(|(name, _)| name.len() == 1) {
             layer.bindings.push(Binding {
                 scope: KeyScope::Mode { widget_type: editor.widget_type, mode: editor.mode },
                 sequence: KeySequence::new(key.chars().map(chord).collect::<Vec<_>>()),
@@ -2158,17 +2305,43 @@ mod tests {
         runner.env.keymaps = Arc::new(keymaps);
 
         let log = Log::default();
-        let noted = Arc::clone(&log);
+        let notes = Arc::new(Notes {
+            log: Arc::clone(&log),
+            then: then.iter().map(|(name, then)| (*name, then.to_vec())).collect(),
+            buffer,
+        });
+
+        let listening = Arc::clone(&notes);
+        let listen = BindingInvocation::Inline(Arc::new(move |ctx| {
+            let (heard, edited) = (Arc::clone(&listening), Arc::clone(&listening));
+            let mut window = ctx.current_window().expect("a window");
+            window.on::<Heard>().target_focus_raw::<Editor>(editor_id).call(
+                move |_: &mut Editor,
+                      told: &(WindowId, String),
+                      ctx: &mut dyn ExecutionContext|
+                      -> PluginResult {
+                    heard.note(&told.1, told.0, ctx);
+                    Ok(())
+                },
+            );
+            window.on::<EditedBuffer>().target_focus_raw::<Editor>(editor_id).call(
+                move |_: &mut Editor, _: &BufferEdit| -> PluginResult {
+                    edited.log.lock().expect("log").push("edited".to_string());
+                    Ok(())
+                },
+            );
+            Ok(())
+        }));
+        let bus = runner.bus();
+        runner.run_keybind(window_id, listen, &bus).expect("the listeners register");
+
         let mut actions = ActionRegistryBuilder::new();
         actions
             .register_widget_action::<Note>(
                 WidgetActionHandler(Arc::new(move |_, _, params, ctx| {
                     let name = params.downcast_ref::<String>().expect("a name");
-                    noted.lock().expect("log").push(name.clone());
                     let window_id = ctx.current_window_id().expect("a window");
-                    for then in follow_ups.get(name).into_iter().flatten() {
-                        ctx.dispatch().dispatch_action_to(window_id, note(then));
-                    }
+                    notes.note(name, window_id, ctx);
                     Ok(ErasedWidgetActionOutcome::Done)
                 })),
                 vec![WidgetActionBinding { widget_type: TypeId::of::<Editor>(), mode: None }],
@@ -2193,29 +2366,56 @@ mod tests {
 
     /// Handles `batch` as the run loop does, on the loop.
     async fn run_batch(runner: &mut ServerRunner, batch: VecDeque<ServerMsg>) {
-        ON_LOOP.scope(runner.dispatch_sink.loop_id, runner.run_batch(batch, false)).await;
+        ON_LOOP.scope(runner.dispatch_sink.loop_id, runner.run_batch(batch)).await;
     }
 
     #[tokio::test]
     async fn what_a_key_dispatches_is_handled_before_the_keys_queued_behind_it() {
         let (mut runner, window_id, log, mut dispatched) =
-            noting_runner(&[("a", &["after a"]), ("b", &[])]);
+            noting_runner(&[("a", &[Then::Act("after a")]), ("b", &[])]);
 
         run_batch(&mut runner, keys(window_id, "ab")).await;
 
         assert_eq!(*log.lock().expect("log"), ["a", "after a", "b"]);
-        assert!(!runner.dispatch_sink.has_continuations(), "nothing is left for later");
+        assert!(!runner.dispatch_sink.has_unhandled(), "nothing is left for later");
         assert!(dispatched.try_recv().is_err(), "and nothing went round the channel");
     }
 
     #[tokio::test]
-    async fn dispatches_are_handled_oldest_first_each_before_what_it_dispatches() {
-        let (mut runner, window_id, log, _dispatched) =
-            noting_runner(&[("a", &["x", "y"]), ("x", &["after x"]), ("b", &[])]);
+    async fn an_action_and_all_it_leads_to_are_handled_before_the_action_sent_after_it() {
+        let (mut runner, window_id, log, _dispatched) = noting_runner(&[
+            ("a", &[Then::Act("x"), Then::Act("y")]),
+            ("x", &[Then::Tell("heard")]),
+            ("heard", &[Then::Act("after")]),
+            ("b", &[]),
+        ]);
 
         run_batch(&mut runner, keys(window_id, "ab")).await;
 
-        assert_eq!(*log.lock().expect("log"), ["a", "x", "y", "after x", "b"]);
+        assert_eq!(*log.lock().expect("log"), ["a", "x", "heard", "after", "y", "b"]);
+    }
+
+    #[tokio::test]
+    async fn events_are_handled_in_the_order_sent_and_before_an_action_sent_ahead_of_them() {
+        let (mut runner, window_id, log, _dispatched) = noting_runner(&[
+            ("a", &[Then::Act("x"), Then::Tell("first"), Then::Tell("second")]),
+            ("first", &[Then::Tell("third")]),
+            ("b", &[]),
+        ]);
+
+        run_batch(&mut runner, keys(window_id, "ab")).await;
+
+        assert_eq!(*log.lock().expect("log"), ["a", "first", "second", "third", "x", "b"]);
+    }
+
+    #[tokio::test]
+    async fn an_edit_is_announced_before_an_action_its_handler_dispatched() {
+        let (mut runner, window_id, log, _dispatched) =
+            noting_runner(&[("a", &[Then::Edit, Then::Act("x")])]);
+
+        run_batch(&mut runner, keys(window_id, "a")).await;
+
+        assert_eq!(*log.lock().expect("log"), ["a", "edited", "x"]);
     }
 
     #[tokio::test]
@@ -2228,7 +2428,7 @@ mod tests {
         };
         ON_LOOP.scope(runner.dispatch_sink.loop_id, spawned).await.expect("the task dispatches");
 
-        assert!(!runner.dispatch_sink.has_continuations());
+        assert!(!runner.dispatch_sink.has_unhandled());
         assert!(matches!(
             dispatched.try_recv(),
             Ok(ServerMsg::Dispatch { message: DispatchMessage::Action { .. } })
@@ -2242,23 +2442,55 @@ mod tests {
 
         ON_LOOP.scope(LoopId::next(), async { bus.dispatch_action_to(window_id, note("a")) }).await;
 
-        assert!(!runner.dispatch_sink.has_continuations());
+        assert!(!runner.dispatch_sink.has_unhandled());
         assert!(dispatched.try_recv().is_ok());
     }
 
     #[tokio::test]
-    async fn dispatches_that_never_stop_give_way_to_the_queued_input() {
-        let (mut runner, window_id, log, mut dispatched) =
-            noting_runner(&[("a", &["again"]), ("again", &["again"]), ("b", &[])]);
+    async fn many_dispatches_from_one_handler_are_all_handled_before_the_queued_input() {
+        let burst = vec![Then::Act("w"); 2 * ServerRunner::MAX_DEPTH];
+        let (mut runner, window_id, log, _dispatched) =
+            noting_runner(&[("a", burst.as_slice()), ("b", &[])]);
+
+        run_batch(&mut runner, keys(window_id, "ab")).await;
+
+        let log = log.lock().expect("log");
+        assert_eq!(log.iter().position(|name| name == "b"), Some(burst.len() + 1));
+    }
+
+    #[tokio::test]
+    async fn actions_that_never_stop_give_way_to_the_queued_input() {
+        let (mut runner, window_id, log, mut dispatched) = noting_runner(&[
+            ("a", &[Then::Act("again")]),
+            ("again", &[Then::Act("again")]),
+            ("b", &[]),
+        ]);
 
         run_batch(&mut runner, keys(window_id, "ab")).await;
 
         let log = log.lock().expect("log");
         let b = log.iter().position(|name| name == "b").expect("the next key still runs");
-        assert!(b <= ServerRunner::MAX_CONTINUATIONS + 1, "after at most the limit, at {b}");
+        assert_eq!(b, ServerRunner::MAX_DEPTH, "once the chain is that deep");
         assert!(log[b + 1..].iter().all(|name| name == "again"), "then the rest resume");
-        assert!(runner.dispatch_sink.has_continuations(), "and wait for the loop to come back");
+        assert!(runner.dispatch_sink.has_unhandled(), "and wait for the loop to come back");
         assert!(dispatched.try_recv().is_err(), "without going round the channel");
+    }
+
+    #[tokio::test]
+    async fn events_that_never_stop_give_way_to_a_waiting_action_and_the_queued_input() {
+        let (mut runner, window_id, log, _dispatched) = noting_runner(&[
+            ("a", &[Then::Act("x"), Then::Tell("again")]),
+            ("again", &[Then::Tell("again")]),
+            ("b", &[]),
+        ]);
+
+        run_batch(&mut runner, keys(window_id, "ab")).await;
+
+        let log = log.lock().expect("log");
+        let deep = ServerRunner::MAX_DEPTH;
+        assert_eq!(log[deep..deep + 2], ["x", "b"], "once the chain is that deep");
+        assert!(log[deep + 2..].iter().all(|name| name == "again"), "then the rest resume");
+        assert!(runner.dispatch_sink.has_unhandled(), "and wait for the loop to come back");
     }
 
     /// Mounts a probe over the editor the way an LSP reply would, between keys.
