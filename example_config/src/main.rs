@@ -8,7 +8,10 @@ use keydo::LoggingConfig;
 use keydo_buffer_list::BufferListPlugin;
 use keydo_buffer_search::BufferSearchPlugin;
 use keydo_command_palette::CommandPalettePlugin;
+use keydo_core::action::ActionRequest;
+use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferSource;
+use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
 use keydo_core::config::EditorConfig;
@@ -21,6 +24,11 @@ use keydo_core::mode::Mode;
 use keydo_core::multiplexer::CommandTemplate;
 use keydo_core::multiplexer::MultiplexerConfig;
 use keydo_core::multiplexer::MultiplexerResult;
+use keydo_core::notification::Notification;
+use keydo_core::notification::UserNotification;
+use keydo_core::plugin::Plugin;
+use keydo_core::plugin::PluginRegistrar;
+use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::anyhow::Context;
 use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
@@ -29,6 +37,7 @@ use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::tui::widget::ViewContext;
 use keydo_core_actions::CloseWindowArgs;
 use keydo_core_actions::CoreActionsPlugin;
+use keydo_core_actions::SaveBuffer;
 use keydo_core_actions::settings::SetSoftWrap;
 use keydo_core_actions::settings::Switch;
 use keydo_file_search::FileSearchPlugin;
@@ -40,6 +49,7 @@ use keydo_helix_movement::EditorInsert;
 use keydo_helix_movement::EditorNormal;
 use keydo_helix_movement::HelixMovementFactory;
 use keydo_helix_movement::HelixMovementPlugin;
+use keydo_helix_movement::actions::modes::ExitInsertMode;
 use keydo_jump_list::JumpListPlugin;
 use keydo_line_numbers::LineNumberConfig;
 use keydo_line_numbers::LineNumberPlugin;
@@ -95,6 +105,7 @@ fn build_editor() -> Result<Keydo, Error> {
 
     let toast = NotificationToastPlugin::new(Duration::from_secs(3), 3);
     builder.add_plugin(toast)?;
+    builder.add_plugin(SavedToastPlugin)?;
 
     let file_search = FileSearchPlugin::new();
     builder.add_plugin(file_search)?;
@@ -169,6 +180,26 @@ fn build_editor() -> Result<Keydo, Error> {
             window_id: None,
         })
         .keys("q");
+
+    //////////////////////////////////////////////////////////
+    // Save
+    //////////////////////////////////////////////////////////
+    layer
+        .bind::<EditorInsert>()
+        .func(|ctx| {
+            let window_id = ctx.current_window_id().context("j k runs in a window")?;
+            let requests = [
+                ActionRequest::typed_widget::<ExitInsertMode, _>(())?,
+                ActionRequest::typed_widget::<SaveBuffer, _>(())?,
+            ];
+            for request in requests {
+                if let Some(invocation) = request.resolve(ctx.action_registry())? {
+                    ctx.dispatch().dispatch_action_to(window_id, invocation);
+                }
+            }
+            Ok(())
+        })
+        .keys("j k");
 
     //////////////////////////////////////////////////////////
     // Close
@@ -284,6 +315,28 @@ fn detect_multiplexer() -> MultiplexerResult<MultiplexerConfig> {
         MultiplexerConfig::new(TMUX_FLOAT, TMUX_NEW_PANE)
     } else {
         MultiplexerConfig::new(ZELLIJ_FLOAT, ZELLIJ_NEW_PANE)
+    }
+}
+
+/// Toasts each file as it is saved.
+struct SavedToastPlugin;
+
+impl Plugin for SavedToastPlugin {
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+        registrar.on::<SavedBuffer>().call(Self::on_saved);
+        Ok(())
+    }
+}
+
+impl SavedToastPlugin {
+    fn on_saved(&mut self, buffer_id: &BufferId, ctx: &mut dyn ExecutionContext) -> PluginResult {
+        let Some(buffer) = ctx.buffers().get(*buffer_id) else { return Ok(()) };
+        let buffer = buffer.read();
+        let BufferSource::File { path, .. } = &buffer.source else { return Ok(()) };
+        let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+        let notice = Notification::info(format!("Saved {name}"));
+        ctx.dispatch().dispatch_event::<UserNotification>(notice);
+        Ok(())
     }
 }
 
