@@ -21,6 +21,8 @@ use gen_lsp_types::WorkspaceSymbol;
 use gen_lsp_types::WorkspaceSymbolLocation;
 use gen_lsp_types::WorkspaceSymbolParams;
 use gen_lsp_types::WorkspaceSymbolRequest;
+use keydo_core::action::ActionId;
+use keydo_core::action::ActionInvocation;
 use keydo_core::action::ActionRequest;
 use keydo_core::action::KeydoAction;
 use keydo_core::action::ParsedActionParams;
@@ -29,9 +31,12 @@ use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
 use keydo_core::context::ExecutionContext;
+use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
+use keydo_core::keymap::ParamsSource;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::PluginResult;
+use keydo_core::plugin::deps::clap;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::register_action;
 use keydo_core::register_mode;
@@ -46,6 +51,8 @@ use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
 use keydo_picker::QueryChangeCallback;
 use ropey::RopeSlice;
+use serde::Deserialize;
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::Gathered;
@@ -311,9 +318,13 @@ pub(crate) struct Search {
 }
 
 /// What the picker asks and the plugin answers.
+#[derive(Debug, Clone, clap::Parser, Serialize, Deserialize)]
 pub(crate) struct Query {
+    /// The open search asking.
     pub batch: u64,
+    /// Which of that search's queries this is.
     pub generation: u64,
+    /// What was typed.
     pub text: String,
 }
 
@@ -377,6 +388,7 @@ pub(crate) fn mount_document(ctx: &mut dyn ExecutionContext, symbols: Vec<Symbol
 
 /// Mounts the picker over the project, empty until something is typed.
 pub(crate) fn mount_workspace(ctx: &mut dyn ExecutionContext, batch: u64, results: Results) {
+    let Some(window_id) = ctx.current_window_id() else { return };
     let config = PickerConfig {
         title: "Workspace Symbols".into(),
         placeholder: "Search the project…".into(),
@@ -388,32 +400,42 @@ pub(crate) fn mount_workspace(ctx: &mut dyn ExecutionContext, batch: u64, result
     };
 
     let dispatch = ctx.dispatch().clone();
-    let on_query_change: QueryChangeCallback<Symbol> = Arc::new({
-        let dispatch = dispatch.clone();
-        let registration = Registration { results, batch };
-        move |query, injector| {
-            // A new generation keeps the last query's answer from arriving under this one.
-            let generation = {
-                let mut open = lock(&registration.results);
-                let generation = open.get(&batch).map_or(1, |search| search.generation + 1);
-                open.insert(batch, Search { generation, injector: injector.clone() });
-                generation
-            };
-            // An empty query asks a server for everything it has, which is not a search.
-            if query.trim().is_empty() {
-                return;
-            }
-            dispatch.dispatch_event::<WorkspaceSymbolQuery>(Query {
-                batch,
-                generation,
-                text: query.to_string(),
-            });
-        }
-    });
-
+    let on_query_change = search_as_typed(dispatch.clone(), window_id, batch, results);
     let (widget, _injector): (SymbolsWidget, _) =
         PickerWidget::new(config, None, Some(on_query_change), dispatch);
     picker::focus::<SymbolsMode, _, _>(ctx, widget, "symbols");
+}
+
+/// Asks the plugin, in `window_id`, to search for each query typed into `batch`'s picker.
+fn search_as_typed(
+    dispatch: DispatchBus,
+    window_id: WindowId,
+    batch: u64,
+    results: Results,
+) -> QueryChangeCallback<Symbol> {
+    let registration = Registration { results, batch };
+    Arc::new(move |query, injector| {
+        // A new generation keeps the last query's answer from arriving under this one.
+        let generation = {
+            let mut open = lock(&registration.results);
+            let generation = open.get(&batch).map_or(1, |search| search.generation + 1);
+            open.insert(batch, Search { generation, injector: injector.clone() });
+            generation
+        };
+        // An empty query asks a server for everything it has, which is not a search.
+        if query.trim().is_empty() {
+            return;
+        }
+        let asked: <SearchWorkspaceSymbols as KeydoAction>::Params =
+            Query { batch, generation, text: query.to_string() }.into();
+        // Built here, not resolved: the picker hands its callback no registry.
+        let invocation = ActionInvocation {
+            action: ActionId::new(SearchWorkspaceSymbols::ID),
+            params: ParamsSource::static_value(asked),
+            dispatch: None,
+        };
+        dispatch.dispatch_action_to(window_id, invocation);
+    })
 }
 
 // ── Actions ─────────────────────────────────────────────────────────────────
@@ -486,12 +508,20 @@ impl KeydoAction for ShowWorkspaceSymbols {
 
 register_action!(ShowWorkspaceSymbols, crate::LspPlugin::show_workspace_symbols);
 
-/// What was typed into an open project search.
-pub(crate) struct WorkspaceSymbolQuery;
+/// Asks the servers for what was typed into an open project search.
+pub(crate) struct SearchWorkspaceSymbols;
 
-impl KeydoEvent for WorkspaceSymbolQuery {
-    type Payload = Query;
+impl KeydoAction for SearchWorkspaceSymbols {
+    const ID: &'static str = "keydo_lsp.search_workspace_symbols";
+    const TITLE: &'static str = "Search Workspace Symbols";
+    const DESCRIPTION: &'static str = "Ask the language servers for an open search's query.";
+    const CATEGORY: &'static str = "LSP";
+    const SEARCHABLE: bool = false;
+    type Params = ParsedActionParams<Query>;
+    type Target = PluginTarget<crate::LspPlugin>;
 }
+
+register_action!(SearchWorkspaceSymbols, crate::LspPlugin::search_workspace_symbols);
 
 pub(crate) fn spawn_document_float(
     ctx: &mut dyn ExecutionContext,
@@ -684,9 +714,10 @@ impl LspPlugin {
     /// One project search, sent as the query changes.
     pub(crate) fn search_workspace_symbols(
         &mut self,
-        query: &Query,
+        payload: &ParsedActionParams<Query>,
         ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
+    ) -> PluginActionResult {
+        let query = &payload.params;
         let root = ctx.workspace().active_root().clone();
         let servers: Vec<ServerKey> = self
             .capabilities
@@ -735,16 +766,64 @@ impl LspPlugin {
             );
             self.in_flight_workspace_symbols.insert(asking, asked_id);
         }
-        Ok(())
+        Ok(PluginActionOutcome::Done)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use keydo_core::test::runtime::Recorder;
     use ropey::Rope;
     use serde_json::json;
 
     use super::*;
+
+    /// The queries the plugin was asked to search for, oldest first.
+    fn asked(recorder: &Recorder) -> Vec<(u64, u64, String)> {
+        recorder
+            .take_actions()
+            .into_iter()
+            .map(|invocation| {
+                assert_eq!(invocation.action, ActionId::new(SearchWorkspaceSymbols::ID));
+                let ParamsSource::Static(params) = invocation.params else {
+                    panic!("a search carries its query");
+                };
+                let query = params.downcast_ref::<ParsedActionParams<Query>>().expect("a query");
+                let query = &query.params;
+                (query.batch, query.generation, query.text.clone())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_query_typed_into_a_project_search_asks_the_plugin_to_search_for_it() {
+        let recorder = Arc::new(Recorder::default());
+        let dispatch = DispatchBus::new(recorder.clone());
+        let results = Results::default();
+        let config = PickerConfig {
+            title: String::new(),
+            placeholder: String::new(),
+            columns: columns(45),
+            preview: None,
+            debounce_ms: 0,
+            recreate_injector_on_query_change: true,
+        };
+        let (_widget, injector): (SymbolsWidget, _) =
+            PickerWidget::new(config, None, None, dispatch.clone());
+        let typed = search_as_typed(dispatch, 3, 7, Arc::clone(&results));
+
+        typed("par", &injector);
+        typed("  ", &injector);
+        typed("parse", &injector);
+
+        assert_eq!(
+            asked(&recorder),
+            [(7, 1, "par".to_string()), (7, 3, "parse".to_string())],
+            "an empty query is not a search, and still moves the generation on"
+        );
+        assert!(injector_for(&results, 7, 3).is_some(), "the newest query's answers are wanted");
+        assert!(injector_for(&results, 7, 1).is_none(), "and the first one's no longer");
+    }
 
     fn range(line: usize, character: usize) -> Value {
         json!({

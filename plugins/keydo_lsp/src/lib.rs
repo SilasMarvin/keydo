@@ -87,7 +87,6 @@ use crate::hover::HoverResolved;
 use crate::inlay::HintsResolved;
 use crate::inlay::HintsStale;
 use crate::references::ReferencesResolved;
-use crate::rename::RenameRequested;
 use crate::rename::RenameResolved;
 use crate::servers::CapabilitiesLearned;
 use crate::servers::LearnedCapabilities;
@@ -1014,10 +1013,8 @@ impl Plugin for LspPlugin {
         registrar.on::<CodeActionsResolved>().call(Self::on_code_actions_resolved);
         registrar.on::<code_action::CodeActionResolved>().call(Self::on_code_action_resolved);
         registrar.on::<apply::EditRequested>().call(Self::apply_workspace_edit);
-        registrar.on::<RenameRequested>().call(Self::on_rename_requested);
         registrar.on::<RenameResolved>().call(Self::apply_workspace_edit);
         registrar.on::<DocumentSymbolsResolved>().call(Self::on_document_symbols_resolved);
-        registrar.on::<symbol::WorkspaceSymbolQuery>().call(Self::search_workspace_symbols);
 
         registrar.on::<DiagnosticsPublished>().call(Self::on_diagnostics_published);
         registrar.on::<DiagnosticsReported>().call(Self::on_diagnostics_reported);
