@@ -8,7 +8,6 @@ use ropey::Rope;
 use crate::mark::RevisionSalvage;
 use crate::mark::SalvageEntry;
 use crate::selection::Selection;
-use crate::transaction::Assoc;
 use crate::transaction::ChangeSet;
 use crate::transaction::Transaction;
 use crate::window::WindowId;
@@ -325,12 +324,6 @@ impl History {
         self.current = last_child.0;
         self.mutation_epoch = self.mutation_epoch.saturating_add(1);
         true
-    }
-
-    pub fn last_edit_pos(&self) -> Option<usize> {
-        let current_revision = &self.revisions[self.current];
-        let (_from, to, _fragment) = current_revision.transaction.changes_iter().next()?;
-        Some(current_revision.transaction.changes().map_pos(to, Assoc::After))
     }
 
     fn lowest_common_ancestor(&self, mut a: usize, mut b: usize) -> usize {

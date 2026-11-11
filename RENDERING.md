@@ -356,12 +356,11 @@ Instead:
 - When a grapheme is virtual, `Document::render_text` resolves that style against the theme and
   patches it on top of `ui.text`. A run of graphemes in one style is resolved once.
 
-### 6.3 Overlay highlights (currently unused)
+### 6.3 Selection and decoration styles
 
-`TextAnnotations::collect_overlay_highlights` produces an `OverlayHighlights` value,
-but the current rendering path does not use it. `GraphemeStyle::overlay_style` carries the
-selection's style instead, with any decoration range style patched under it
-(`Document::render_text`).
+`GraphemeStyle::overlay_style` carries the selection's style, with any decoration range style
+patched under it (`Document::render_text`). The highlight an overlay layer is added with
+(`TextAnnotations::add_overlay`) is not drawn.
 
 ## 8) TextRenderer: final drawing into the TUI buffer
 

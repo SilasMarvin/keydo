@@ -158,11 +158,6 @@ impl Range {
         self.from() == other.from() || (self.to() > other.from() && other.to() > self.from())
     }
 
-    #[inline]
-    pub fn contains_range(&self, other: &Self) -> bool {
-        self.from() <= other.from() && self.to() >= other.to()
-    }
-
     pub fn contains(&self, pos: usize) -> bool {
         (self.from() <= pos && pos < self.to()) || (self.from() == self.to() && self.to() == pos)
     }
@@ -363,20 +358,6 @@ impl Range {
     pub fn cursor_line(&self, text: RopeSlice) -> usize {
         text.char_to_line(self.cursor(text))
     }
-
-    /// Returns true if this Range covers a single grapheme in the given text
-    pub fn is_single_grapheme(&self, doc: RopeSlice) -> bool {
-        let mut graphemes = doc.slice(self.from()..self.to()).graphemes();
-        let first = graphemes.next();
-        let second = graphemes.next();
-        first.is_some() && second.is_none()
-    }
-
-    /// Converts this char range into an in order byte range, discarding
-    /// direction.
-    pub fn into_byte_range(&self, text: RopeSlice) -> (usize, usize) {
-        (text.char_to_byte(self.from()), text.char_to_byte(self.to()))
-    }
 }
 
 impl From<(usize, usize)> for Range {
@@ -407,12 +388,6 @@ impl Selection {
     #[must_use]
     pub fn primary(&self) -> Range {
         self.ranges[self.primary_index]
-    }
-
-    #[inline]
-    #[must_use]
-    pub fn primary_mut(&mut self) -> &mut Range {
-        &mut self.ranges[self.primary_index]
     }
 
     /// Ensure selection containing only the primary selection.
@@ -608,16 +583,6 @@ impl Selection {
         self
     }
 
-    /// Takes a closure and maps each `Range` over the closure to multiple `Range`s.
-    pub fn transform_iter<F, I>(mut self, f: F) -> Self
-    where
-        F: FnMut(Range) -> I,
-        I: Iterator<Item = Range>,
-    {
-        self.ranges = self.ranges.into_iter().flat_map(f).collect();
-        self.normalize()
-    }
-
     /// Ensures the selection adheres to the following invariants:
     /// 1. All ranges are grapheme aligned.
     /// 2. Ranges are non-overlapping.
@@ -639,22 +604,6 @@ impl Selection {
     /// using block-cursor semantics.
     pub fn cursors(self, text: RopeSlice) -> Self {
         self.transform(|range| Range::point(range.cursor(text)))
-    }
-
-    pub fn fragments<'a>(
-        &'a self,
-        text: RopeSlice<'a>,
-    ) -> impl DoubleEndedIterator<Item = Cow<'a, str>> + ExactSizeIterator<Item = Cow<'a, str>>
-    {
-        self.ranges.iter().map(move |range| range.fragment(text))
-    }
-
-    pub fn slices<'a>(
-        &'a self,
-        text: RopeSlice<'a>,
-    ) -> impl DoubleEndedIterator<Item = RopeSlice<'a>> + ExactSizeIterator<Item = RopeSlice<'a>> + 'a
-    {
-        self.ranges.iter().map(move |range| range.slice(text))
     }
 
     #[inline(always)]
@@ -1353,7 +1302,7 @@ mod test {
         );
 
         assert_eq!(
-            result.fragments(text.slice(..)).collect::<Vec<_>>(),
+            result.iter().map(|range| range.fragment(text.slice(..))).collect::<Vec<_>>(),
             &["", "abcd", "efg", "rs", "xyz"]
         );
     }
