@@ -63,12 +63,20 @@ The intent is to keep feature code modular and avoid a centralized registry file
 ## Actions (primary focus)
 
 Actions are the unit of behavior in keydo.
-Keymaps resolve to actions; actions then dispatch to either a plugin or a widget.
+Keymaps resolve to actions; actions then dispatch to a plugin, a widget, or a closure the config
+registered.
 
 ### Kinds
 
 - **Plugin actions** operate on plugin state or global behavior.
 - **Widget actions** operate on a widget instance and require a valid widget type + mode.
+- **Inline actions** are closures a config registers under an id
+  (`ActionRegistryBuilder::register_inline_action`). One takes no arguments and runs against the
+  window it is dispatched to, wherever that window's focus is. It is searched for, bound
+  (`bind::<M>().inline_action(..)`) and run by id like any other action.
+
+A key can also be bound straight to a closure (`bind::<M>().func(..)`). That closure has no id, so
+only its key runs it and nothing lists it.
 
 ### Dispatch
 

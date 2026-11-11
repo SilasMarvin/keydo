@@ -22,6 +22,8 @@ use crate::action::decode_params_for_action;
 use crate::action::metadata::ActionId;
 use crate::action::metadata::ActionMetadata;
 use crate::action::metadata::ActionParamsError;
+use crate::action::metadata::decode_no_params;
+use crate::action::metadata::parse_no_params;
 use crate::action::metadata::parse_params_for_action;
 use crate::action::search::ActionSearch;
 use crate::action::search::ActionSearchError;
@@ -40,6 +42,8 @@ type WidgetActionFn = Arc<
         + Send
         + Sync,
 >;
+use crate::context::ExecutionContextInner;
+use crate::keymap::InlineActionHandler;
 use crate::keymap::KeyScope;
 use crate::keymap::KeySequenceToken;
 use crate::keymap::KeymapRegistry;
@@ -173,9 +177,41 @@ impl std::ops::Deref for WidgetActionHandler {
 }
 
 pub enum ActionKind {
-    Plugin { owner: TypeId, owner_name: &'static str },
-    Widget { handler: WidgetActionHandler, bindings: Vec<WidgetActionBinding> },
-    Attachment { handler: AttachmentActionHandler, attachment_type: TypeId },
+    Plugin {
+        owner: TypeId,
+        owner_name: &'static str,
+    },
+    Widget {
+        handler: WidgetActionHandler,
+        bindings: Vec<WidgetActionBinding>,
+    },
+    Attachment {
+        handler: AttachmentActionHandler,
+        attachment_type: TypeId,
+    },
+    /// A closure a config registered; it runs against the window it is dispatched to.
+    Inline {
+        handler: InlineActionHandler,
+    },
+}
+
+/// What a config calls a closure it registers as an action.
+#[derive(Debug, Clone, Copy)]
+pub struct InlineAction {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    pub category: &'static str,
+}
+
+/// A registered inline action, for `KeyBindingBuilder::inline_action` to bind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct InlineActionId(ActionId);
+
+impl InlineActionId {
+    pub fn action_id(self) -> ActionId {
+        self.0
+    }
 }
 
 impl std::fmt::Debug for ActionKind {
@@ -190,6 +226,7 @@ impl std::fmt::Debug for ActionKind {
             Self::Attachment { handler, .. } => {
                 f.debug_struct("Attachment").field("handler", handler).finish()
             }
+            Self::Inline { .. } => f.write_str("Inline(..)"),
         }
     }
 }
@@ -416,6 +453,47 @@ impl ActionRegistryBuilder {
         Ok(())
     }
 
+    /// Registers `handler` under `action`'s id, so it can be bound, searched for and run by name.
+    pub fn register_inline_action<F>(
+        &mut self,
+        action: InlineAction,
+        handler: F,
+    ) -> Result<InlineActionId, ActionRegistryError>
+    where
+        F: for<'ctx> Fn(&mut ExecutionContextInner<'ctx>) -> anyhow::Result<()>
+            + Send
+            + Sync
+            + 'static,
+    {
+        let id = ActionId::new(action.id);
+        if self.actions.contains_key(&id) {
+            return Err(ActionRegistryError::Register {
+                source: RegisterActionError::DuplicateActionId {
+                    location: location!(),
+                    action_id: id,
+                },
+            });
+        }
+
+        let registered = RegisteredAction {
+            id,
+            metadata: ActionMetadata {
+                title: action.title.trim().into(),
+                description: action.description.trim().into(),
+                category: action.category.trim().into(),
+            },
+            params_type: TypeId::of::<()>(),
+            parse_params: parse_no_params,
+            decode_params: decode_no_params,
+            args_help: <() as ActionParams>::help(),
+            kind: ActionKind::Inline { handler: Arc::new(handler) },
+            searchable: true,
+            dispatch: None,
+        };
+        self.actions.insert(id, registered);
+        Ok(InlineActionId(id))
+    }
+
     /// Registers all widget actions submitted via inventory. Safe to call multiple times.
     pub fn register_inventory_widget_actions(&mut self) -> Result<(), ActionRegistryError> {
         if self.inventory_registered {
@@ -559,7 +637,10 @@ impl ActionRegistry {
                                 Some(ActionKind::Attachment { attachment_type, .. }),
                                 KeyScope::Attachment { attachment_type: bound, .. },
                             ) => *attachment_type == bound,
-                            (Some(ActionKind::Plugin { .. }) | None, _) => true,
+                            (
+                                Some(ActionKind::Plugin { .. } | ActionKind::Inline { .. }) | None,
+                                _,
+                            ) => true,
                             (
                                 Some(ActionKind::Widget { .. } | ActionKind::Attachment { .. }),
                                 _,
@@ -593,13 +674,18 @@ mod tests {
     use crate::action::ActionId;
     use crate::action::ActionKind;
     use crate::action::ActionRegistryBuilder;
+    use crate::action::InlineAction;
     use crate::action::KeydoAction;
     use crate::action::PluginTarget;
+    use crate::action::RegisterActionError;
     use crate::action::WidgetActionBinding;
     use crate::action::WidgetActionHandler;
     use crate::action::WidgetTarget;
+    use crate::action::registry::ActionRegistryError;
+    use crate::keymap::BindingInvocation;
     use crate::keymap::KeymapRegistry;
     use crate::keymap::LayerId;
+    use crate::keymap::ParamsSource;
     use crate::mode::register_mode;
     use crate::plugin::Plugin;
     use crate::tui::widget::CurrentWidgetContext;
@@ -729,5 +815,68 @@ mod tests {
             }
             other => panic!("expected Plugin, got {other:?}"),
         }
+    }
+
+    const GREET: InlineAction = InlineAction {
+        id: "test.greet",
+        title: "Greet",
+        description: "Says hello.",
+        category: "test",
+    };
+
+    #[test]
+    fn an_inline_action_is_found_by_search_and_run_by_name_with_no_arguments() {
+        let mut builder = ActionRegistryBuilder::new();
+        let greet = builder.register_inline_action(GREET, |_| Ok(())).unwrap();
+        let registry = builder.finish().unwrap();
+
+        let registered = registry.get(&greet.action_id()).expect("registered");
+        assert!(matches!(registered.kind, ActionKind::Inline { .. }));
+        assert_eq!(registered.metadata.title.as_str(), "Greet");
+        let found = registry.search_actions("greet", 10).unwrap();
+        assert!(found.iter().any(|result| result.action.id == greet.action_id()));
+
+        let invocation = registry.parse_command_line("test.greet").unwrap().expect("an action");
+        assert_eq!(invocation.action, greet.action_id());
+        assert!(matches!(invocation.params, ParamsSource::Unit));
+        assert!(registry.parse_command_line("test.greet loudly").is_err(), "it takes no arguments");
+    }
+
+    #[test]
+    fn an_inline_action_cannot_take_an_id_that_is_registered() {
+        let mut builder = ActionRegistryBuilder::new();
+        builder.register_plugin_action::<PluginAAction>().unwrap();
+        builder.register_inline_action(GREET, |_| Ok(())).unwrap();
+
+        let again = builder.register_inline_action(GREET, |_| Ok(()));
+        let taken = builder
+            .register_inline_action(InlineAction { id: PluginAAction::ID, ..GREET }, |_| Ok(()));
+
+        for refused in [again, taken] {
+            assert!(matches!(
+                refused,
+                Err(ActionRegistryError::Register {
+                    source: RegisterActionError::DuplicateActionId { .. }
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn an_inline_action_binds_in_any_scope_as_an_action_with_its_id() {
+        let mut builder = ActionRegistryBuilder::new();
+        let greet = builder.register_inline_action(GREET, |_| Ok(())).unwrap();
+        let registry = builder.finish().unwrap();
+
+        let mut keymaps = KeymapRegistry::new();
+        let layer = keymaps.push_layer(LayerId::new("test"), 0);
+        layer.bind::<TestMode>().inline_action(greet).keys("g");
+
+        let [binding] = layer.bindings.as_slice() else { panic!("one binding") };
+        let BindingInvocation::Action(invocation) = &binding.invocation else {
+            panic!("bound as an action, so its keys are listed with it");
+        };
+        assert_eq!(invocation.action, greet.action_id());
+        registry.validate_keymaps(&keymaps).unwrap();
     }
 }

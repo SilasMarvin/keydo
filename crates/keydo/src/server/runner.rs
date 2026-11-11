@@ -220,6 +220,14 @@ enum RunnerError {
         location: Location,
     },
 
+    #[snafu(display("Inline action handler failed for action {action:?}"))]
+    InlineAction {
+        action: ActionId,
+        source: anyhow::Error,
+        #[snafu(implicit)]
+        location: Location,
+    },
+
     #[snafu(display("Window command application failed"))]
     WindowCommands {
         #[snafu(source(from(WindowCommandError, Box::new)))]
@@ -1261,6 +1269,19 @@ impl ServerRunner {
 
                 Ok(())
             }
+            keydo_core::action::ActionKind::Inline { handler } => {
+                let workspace_snapshot = self
+                    .workspace_cache
+                    .snapshot(window_state.window.active_buffer_id, &self.env.buffers);
+                // Inline action handlers run against the full window.
+                let (result, ops) =
+                    factory
+                        .with_window(&window_state.window, &workspace_snapshot, |ctx| handler(ctx));
+                queued.extend(ops);
+                result.context(InlineActionSnafu { action: invocation.action })?;
+
+                Ok(())
+            }
         }
     }
 
@@ -1781,6 +1802,7 @@ mod tests {
     use crossterm::event::KeyModifiers;
     use keydo_core::action::ActionRegistryBuilder;
     use keydo_core::action::ErasedWidgetActionOutcome;
+    use keydo_core::action::InlineAction;
     use keydo_core::action::KeydoAction;
     use keydo_core::action::WidgetActionBinding;
     use keydo_core::action::WidgetActionHandler;
@@ -2367,6 +2389,57 @@ mod tests {
     /// Handles `batch` as the run loop does, on the loop.
     async fn run_batch(runner: &mut ServerRunner, batch: VecDeque<ServerMsg>) {
         ON_LOOP.scope(runner.dispatch_sink.loop_id, runner.run_batch(batch)).await;
+    }
+
+    #[tokio::test]
+    async fn an_inline_action_runs_in_the_window_it_is_sent_to_by_key_and_by_name() {
+        let (mut runner, _dispatched) = test_runner();
+        let handle = memory_buffer(&runner, "hello");
+        let window_id = open_window_on(&mut runner, handle);
+        let editor = runner.windows.get(&window_id).expect("open").window.focused_widget();
+
+        let ran_in: Arc<Mutex<Vec<WindowId>>> = Arc::default();
+        let running = Arc::clone(&ran_in);
+        let mut actions = ActionRegistryBuilder::new();
+        let greet = actions
+            .register_inline_action(
+                InlineAction {
+                    id: "test.greet",
+                    title: "Greet",
+                    description: "Says hello.",
+                    category: "test",
+                },
+                move |ctx| {
+                    let window_id = ctx.current_window_id().expect("a window");
+                    running.lock().expect("ran in").push(window_id);
+                    Ok(())
+                },
+            )
+            .expect("greet registers");
+        runner.env.actions = Arc::new(actions.finish().expect("action registry"));
+
+        let by_key = ActionInvocation {
+            action: greet.action_id(),
+            params: ParamsSource::Unit,
+            dispatch: None,
+        };
+        let mut keymaps = KeymapRegistry::default();
+        keymaps.push_layer(LayerId::new("test"), 0).bindings.push(Binding {
+            scope: KeyScope::Mode { widget_type: editor.widget_type, mode: editor.mode },
+            sequence: KeySequence::new(vec![chord('g')]),
+            invocation: BindingInvocation::Action(by_key),
+        });
+        runner.env.keymaps = Arc::new(keymaps);
+
+        run_batch(&mut runner, keys(window_id, "g")).await;
+        let by_name = ActionRequest::command_line("test.greet")
+            .resolve(&runner.env.actions)
+            .expect("the name resolves")
+            .expect("to an action");
+        let message = DispatchMessage::Action { window_id, invocation: by_name };
+        run_batch(&mut runner, VecDeque::from([ServerMsg::Dispatch { message }])).await;
+
+        assert_eq!(*ran_in.lock().expect("ran in"), [window_id, window_id]);
     }
 
     #[tokio::test]

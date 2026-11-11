@@ -74,6 +74,22 @@ pub fn parse_params_for_action<A: crate::action::KeydoAction>(
     Ok(crate::keymap::ParamsSource::Static(std::sync::Arc::new(params)))
 }
 
+/// Reads the command line of an action that takes no arguments.
+pub(crate) fn parse_no_params(
+    argv: &[String],
+) -> Result<crate::keymap::ParamsSource, ActionParamsError> {
+    <() as crate::action::ActionParams>::parse(argv).context(ParseSnafu)?;
+    Ok(crate::keymap::ParamsSource::Unit)
+}
+
+/// Reads the encoded params of an action that takes none.
+pub(crate) fn decode_no_params(
+    value: serde_json::Value,
+) -> Result<crate::keymap::ParamsSource, ActionParamsError> {
+    serde_json::from_value::<()>(value).context(DecodeSnafu)?;
+    Ok(crate::keymap::ParamsSource::Unit)
+}
+
 pub fn decode_params_for_action<A: crate::action::KeydoAction>(
     value: serde_json::Value,
 ) -> Result<crate::keymap::ParamsSource, ActionParamsError> {

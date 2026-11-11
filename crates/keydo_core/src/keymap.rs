@@ -13,6 +13,7 @@ use tracing::warn;
 use crate::Tendril;
 use crate::action::ActionId;
 use crate::action::ActionInvocation;
+use crate::action::InlineActionId;
 use crate::action::PluginTarget;
 use crate::action::WidgetActionIn;
 use crate::action::WidgetDispatch;
@@ -28,7 +29,7 @@ type DynamicActionHandler = Arc<
         + Send
         + Sync,
 >;
-type InlineActionHandler =
+pub type InlineActionHandler =
     Arc<dyn for<'a> Fn(&mut ExecutionContextInner<'a>) -> anyhow::Result<()> + Send + Sync>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -634,6 +635,16 @@ impl<'a, M: BindingScope> KeyBindingBuilder<'a, M> {
         }
     }
 
+    /// Binds a closure registered with `ActionRegistryBuilder::register_inline_action`.
+    pub fn inline_action(self, action: InlineActionId) -> KeyBindingInlineActionBuilder<'a, M> {
+        KeyBindingInlineActionBuilder {
+            layer: self.layer,
+            action,
+            _marker: std::marker::PhantomData,
+        }
+    }
+
+    /// Binds a closure nothing else can run or find; register it to give it a name.
     pub fn func<F>(self, f: F) -> KeyBindingFnBuilder<'a, M>
     where
         F: for<'ctx> Fn(&mut ExecutionContextInner<'ctx>) -> anyhow::Result<()>
@@ -685,6 +696,27 @@ impl<'a, M: BindingScope> KeyBindingFnBuilder<'a, M> {
             scope: M::key_scope(),
             sequence: sequence.into(),
             invocation: BindingInvocation::Inline(self.handler),
+        });
+        self.layer
+    }
+}
+
+pub struct KeyBindingInlineActionBuilder<'a, M: BindingScope> {
+    layer: &'a mut KeymapLayer,
+    action: InlineActionId,
+    _marker: std::marker::PhantomData<M>,
+}
+
+impl<'a, M: BindingScope> KeyBindingInlineActionBuilder<'a, M> {
+    pub fn keys(self, sequence: impl Into<KeySequence>) -> &'a mut KeymapLayer {
+        self.layer.bindings.push(Binding {
+            scope: M::key_scope(),
+            sequence: sequence.into(),
+            invocation: BindingInvocation::Action(ActionInvocation {
+                action: self.action.action_id(),
+                params: ParamsSource::Unit,
+                dispatch: None,
+            }),
         });
         self.layer
     }

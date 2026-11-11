@@ -9,6 +9,7 @@ use keydo_buffer_list::BufferListPlugin;
 use keydo_buffer_search::BufferSearchPlugin;
 use keydo_command_palette::CommandPalettePlugin;
 use keydo_core::action::ActionRequest;
+use keydo_core::action::InlineAction;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::BufferSource;
 use keydo_core::buffer::events::SavedBuffer;
@@ -153,6 +154,52 @@ fn build_editor() -> Result<Keydo, Error> {
     builder.add_plugin(fancy_status_line())?;
 
     //////////////////////////////////////////////////////////
+    // Inline actions: closures the command palette lists and `kdc --action <id>` runs
+    //////////////////////////////////////////////////////////
+    let open_yazi = builder.actions_mut().register_inline_action(
+        InlineAction {
+            id: "user.open_yazi",
+            title: "Open Yazi",
+            description: "Open the yazi file manager in a floating pane.",
+            category: "User",
+        },
+        |ctx| {
+            let mut command = Command::new("yazi");
+            command.env("KEYDO_YAZI_CONTEXT", "picker");
+            command.run_in_pane(ctx, LaunchMode::Float)?;
+            Ok(())
+        },
+    )?;
+    let copy_file_path = builder.actions_mut().register_inline_action(
+        InlineAction {
+            id: "user.copy_file_path",
+            title: "Copy File Path",
+            description: "Copy the path of the file being edited to the system clipboard.",
+            category: "User",
+        },
+        |ctx| {
+            let buffer_id = ctx
+                .current_window()
+                .and_then(|window| window.active_buffer_id())
+                .context("Getting active buffer id")?;
+            let buffer_arc = ctx.buffers().get(buffer_id).context("Getting active buffer")?;
+            let buffer = buffer_arc.read();
+            let name = match &buffer.source {
+                BufferSource::File { path, .. } => {
+                    path.to_str().context("Invalid path")?.to_string()
+                }
+                BufferSource::Memory { .. } => return Ok(()),
+            };
+            keydo_clipboard::write_to_system_clipboard(
+                name,
+                ctx,
+                keydo_clipboard::ClipboardTarget::System,
+            );
+            Ok(())
+        },
+    )?;
+
+    //////////////////////////////////////////////////////////
     // Keymaps
     //////////////////////////////////////////////////////////
     let layer = builder.keymaps_mut().push_layer(LayerId::new("user.keymap"), 100);
@@ -165,15 +212,7 @@ fn build_editor() -> Result<Keydo, Error> {
         .bind::<Splash>()
         .action_with_payload::<OpenChangedFiles, _>(BaseArgs::default())
         .keys("s");
-    layer
-        .bind::<Splash>()
-        .func(|ctx| {
-            let mut command = Command::new("yazi");
-            command.env("KEYDO_YAZI_CONTEXT", "picker");
-            command.run_in_pane(ctx, LaunchMode::Float)?;
-            Ok(())
-        })
-        .keys("e");
+    layer.bind::<Splash>().inline_action(open_yazi).keys("e");
     layer
         .bind::<Splash>()
         .action_with_payload::<keydo_core_actions::CloseWindow, CloseWindowArgs>(CloseWindowArgs {
@@ -216,15 +255,7 @@ fn build_editor() -> Result<Keydo, Error> {
     //////////////////////////////////////////////////////////
     // Keymaps: Editor UI
     //////////////////////////////////////////////////////////
-    layer
-        .bind::<EditorNormal>()
-        .func(|ctx| {
-            let mut command = Command::new("yazi");
-            command.env("KEYDO_YAZI_CONTEXT", "picker");
-            command.run_in_pane(ctx, LaunchMode::Float)?;
-            Ok(())
-        })
-        .keys("Leader e");
+    layer.bind::<EditorNormal>().inline_action(open_yazi).keys("Leader e");
 
     layer.bind::<EditorNormal>().action::<keydo_file_search::OpenFileSearch>().keys("Leader f");
     layer.bind::<EditorNormal>().action::<keydo_buffer_list::OpenBufferList>().keys("Leader b");
@@ -236,29 +267,7 @@ fn build_editor() -> Result<Keydo, Error> {
     layer.bind::<EditorNormal>().action::<keydo_live_grep::OpenLiveGrep>().keys("Leader /");
     layer.bind::<EditorNormal>().action::<keydo_command_palette::OpenCommandPalette>().keys(":");
 
-    layer
-        .bind::<EditorNormal>()
-        .func(|ctx| {
-            let buffer_id = ctx
-                .current_window()
-                .and_then(|window| window.active_buffer_id())
-                .context("Getting active buffer id")?;
-            let buffer_arc = ctx.buffers().get(buffer_id).context("Getting active buffer")?;
-            let buffer = buffer_arc.read();
-            let name = match &buffer.source {
-                BufferSource::File { path, .. } => {
-                    path.to_str().context("Invalid path")?.to_string()
-                }
-                BufferSource::Memory { .. } => return Ok(()),
-            };
-            keydo_clipboard::write_to_system_clipboard(
-                name,
-                ctx,
-                keydo_clipboard::ClipboardTarget::System,
-            );
-            Ok(())
-        })
-        .keys("Leader p");
+    layer.bind::<EditorNormal>().inline_action(copy_file_path).keys("Leader p");
 
     //////////////////////////////////////////////////////////
     // Keymaps: Git

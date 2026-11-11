@@ -10,6 +10,8 @@ pub use registry::ActionKind;
 pub use registry::ActionRegistry;
 pub use registry::ActionRegistryBuilder;
 pub use registry::ActionRegistryError;
+pub use registry::InlineAction;
+pub use registry::InlineActionId;
 pub use registry::KeymapValidationError;
 pub use registry::RegisterActionError;
 pub use registry::RegisteredAction;
@@ -273,7 +275,7 @@ pub trait WidgetActionIn<M: Mode>: KeydoAction {}
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]
 pub enum ActionDispatchError {
-    #[snafu(display("Dispatch override invalid for plugin action"))]
+    #[snafu(display("Dispatch override invalid for an action that targets no widget"))]
     InvalidPluginOverride {
         #[snafu(implicit)]
         location: Location,
@@ -293,7 +295,7 @@ pub fn resolve_dispatch(
     override_dispatch: Option<WidgetDispatch>,
 ) -> Result<Option<WidgetDispatch>, ActionDispatchError> {
     match kind {
-        ActionKind::Plugin { .. } => {
+        ActionKind::Plugin { .. } | ActionKind::Inline { .. } => {
             ensure!(override_dispatch.is_none(), InvalidPluginOverrideSnafu);
             Ok(None)
         }

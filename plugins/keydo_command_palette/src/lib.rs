@@ -181,7 +181,7 @@ struct ActionEntry {
     category: Tendril,
     args_help: Option<Tendril>,
     bindings: Vec<BindingInfo>,
-    is_plugin: bool,
+    kind: &'static str,
 }
 
 #[derive(Debug, Clone)]
@@ -234,7 +234,7 @@ fn action_is_available(
     attached: &[TypeId],
 ) -> bool {
     match &action.kind {
-        ActionKind::Plugin { .. } => true,
+        ActionKind::Plugin { .. } | ActionKind::Inline { .. } => true,
         ActionKind::Widget { bindings, .. } => {
             let Some(active) = origin_active else {
                 return false;
@@ -452,7 +452,11 @@ impl ActionEntry {
         action: &keydo_core::action::RegisteredAction,
         keymaps: &KeymapRegistry,
     ) -> Self {
-        let is_plugin = action.kind.is_plugin();
+        let kind = match &action.kind {
+            ActionKind::Plugin { .. } => "Plugin",
+            ActionKind::Widget { .. } | ActionKind::Attachment { .. } => "Widget",
+            ActionKind::Inline { .. } => "Inline",
+        };
         let bindings = bindings_for_action(&action.id, keymaps);
         ActionEntry {
             id: action.id.0.to_string(),
@@ -460,7 +464,7 @@ impl ActionEntry {
             category: action.metadata.category.clone(),
             args_help: action.args_help.full.clone(),
             bindings,
-            is_plugin,
+            kind,
         }
     }
 }
@@ -507,7 +511,7 @@ impl Renderable for CommandPaletteWidget {
             .iter()
             .filter_map(|index| self.all_actions.get(*index))
             .map(|entry| {
-                let icon = if entry.is_plugin { "P" } else { "W" };
+                let icon = &entry.kind[..1];
                 let title = entry.title.as_str();
                 let id = entry.id.as_str();
                 let title_trim = truncate_to_width(title, title_width);
@@ -545,7 +549,7 @@ impl Renderable for CommandPaletteWidget {
             if let Some(info) = self.selected_action() {
                 let title = info.title.as_str();
                 let category = info.category.as_str();
-                let action_type = if info.is_plugin { "Plugin" } else { "Widget" };
+                let action_type = info.kind;
 
                 let lines = vec![
                     Line::from(vec![
