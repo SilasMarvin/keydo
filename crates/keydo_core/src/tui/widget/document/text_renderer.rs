@@ -13,6 +13,7 @@ use crate::config::WhitespaceConfig;
 use crate::graphemes::Grapheme;
 use crate::position::Position;
 use crate::theme::Theme;
+use crate::tui::widget::document::visible::Viewport;
 use crate::whitespace::WhitespaceRenderValue;
 
 #[derive(Debug)]
@@ -150,14 +151,14 @@ impl<'a> TextRenderer<'a> {
         self.surface.set_style(area, style);
     }
 
+    /// The part of the laid-out text this draws.
+    pub(super) fn view(&self) -> Viewport {
+        Viewport { area: self.viewport, offset: self.offset }
+    }
+
     /// The cell a grapheme at `position` is drawn in, if it is drawn at all.
     pub fn cell_at(&self, position: Position) -> Option<ratatui::layout::Position> {
-        let row = position.row.checked_sub(self.offset.row)?;
-        let col = position.col.checked_sub(self.offset.col)?;
-        let (row, col) = (u16::try_from(row).ok()?, u16::try_from(col).ok()?);
-        (row < self.viewport.height && col < self.viewport.width).then(|| {
-            ratatui::layout::Position { x: self.viewport.x + col, y: self.viewport.y + row }
-        })
+        self.view().cell_at(position)
     }
 
     /// Draws a single `grapheme` at the current render position with a specified `style`.
