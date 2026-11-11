@@ -282,6 +282,7 @@ impl Document {
         let cx = DecorationContext {
             buffer_id: buffer.id,
             text: doc,
+            epoch: buffer.history.mutation_epoch(),
             language: language.map(|state| &state.language),
             syntax: language.and_then(|state| state.syntax.as_ref()),
             selection: &self.selection,
@@ -451,6 +452,7 @@ impl Document {
         );
         let mut range_style_cursor = decorations.range_styles();
         let mut scope_style_cursor = decorations.scope_highlights();
+        let mut overlay_cursor = decorations.overlays();
 
         let mut visible = VisibleText::new(
             doc,
@@ -543,6 +545,7 @@ impl Document {
                 syntax_highlighter.advance();
             }
 
+            let mut overlay = None;
             let grapheme_style = if let GraphemeSource::VirtualText { style: virtual_style } =
                 grapheme.source
             {
@@ -569,30 +572,58 @@ impl Document {
                     Some((_, false)) => selection_style.unwrap_or_default(),
                     None => Style::default(),
                 };
-                // Decorations sit under the selection: a selected diagnostic keeps its underline.
-                let overlay_style = range_style_cursor
-                    .style_for(grapheme.char_idx)
-                    .map_or(selection_overlay, |decoration| decoration.patch(selection_overlay));
-                let syntax_style = scope_style_cursor.style_for(
+                overlay = overlay_cursor.overlay_for(
                     grapheme.char_idx,
-                    syntax_highlighter.innermost,
-                    syntax_highlighter.style,
-                    text_renderer.text_style,
-                    theme,
+                    grapheme.doc_chars(),
+                    grapheme.width(),
                 );
-                GraphemeStyle { syntax_style, overlay_style }
+                match overlay {
+                    // It is not the text, so it takes none of the text's highlights.
+                    Some(overlay) => GraphemeStyle {
+                        syntax_style: text_renderer.text_style,
+                        overlay_style: overlay.style.patch(selection_overlay),
+                    },
+                    // Decorations sit under the selection: a selected diagnostic keeps its
+                    // underline.
+                    None => GraphemeStyle {
+                        syntax_style: scope_style_cursor.style_for(
+                            grapheme.char_idx,
+                            syntax_highlighter.innermost,
+                            syntax_highlighter.style,
+                            text_renderer.text_style,
+                            theme,
+                        ),
+                        overlay_style: range_style_cursor
+                            .style_for(grapheme.char_idx)
+                            .map_or(selection_overlay, |decoration| {
+                                decoration.patch(selection_overlay)
+                            }),
+                    },
+                }
             };
 
             let is_virtual = grapheme.is_virtual();
             cells.extend(shown_at(&grapheme, &viewport));
-            text_renderer.draw_grapheme(
-                grapheme.raw,
-                grapheme_style,
-                is_virtual,
-                &mut last_line_indent_level,
-                &mut is_in_indent_area,
-                grapheme.visual_pos,
-            );
+            match overlay {
+                Some(overlay) => text_renderer.draw_overlay_grapheme(
+                    &overlay.grapheme,
+                    grapheme.width(),
+                    grapheme_style,
+                    &mut last_line_indent_level,
+                    &mut is_in_indent_area,
+                    grapheme.visual_pos,
+                ),
+                None => {
+                    text_renderer.draw_grapheme(
+                        grapheme.raw,
+                        grapheme_style,
+                        is_virtual,
+                        &mut last_line_indent_level,
+                        &mut is_in_indent_area,
+                        grapheme.visual_pos,
+                    );
+                }
+            }
         }
 
         if last_line_pos.doc_line != usize::MAX {

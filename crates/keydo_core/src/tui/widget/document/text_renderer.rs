@@ -36,6 +36,7 @@ pub struct TextRenderer<'a> {
     pub offset: Position,
 }
 
+#[derive(Clone, Copy)]
 pub struct GraphemeStyle {
     pub syntax_style: Style,
     pub overlay_style: Style,
@@ -228,6 +229,33 @@ impl<'a> TextRenderer<'a> {
         }
 
         width
+    }
+
+    /// Draws `overlay` at `position` in place of a grapheme `room` columns wide, blanking the
+    /// columns it leaves over.
+    pub fn draw_overlay_grapheme(
+        &mut self,
+        overlay: &str,
+        room: usize,
+        style: GraphemeStyle,
+        last_indent_level: &mut usize,
+        is_in_indent_area: &mut bool,
+        position: Position,
+    ) {
+        let overlay = Grapheme::Other { g: overlay.into() };
+        let width = overlay.width();
+        // Drawn as virtual text is, so a space is not drawn as the mark configured for spaces.
+        self.draw_grapheme(overlay, style, true, last_indent_level, is_in_indent_area, position);
+        for col in width..room {
+            self.draw_grapheme(
+                Grapheme::Other { g: " ".into() },
+                style,
+                true,
+                last_indent_level,
+                is_in_indent_area,
+                Position::new(position.row, position.col + col),
+            );
+        }
     }
 
     pub fn column_in_bounds(&self, colum: usize, width: usize) -> bool {

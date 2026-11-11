@@ -139,6 +139,17 @@ impl DecorationProvider for PaintVisible {
     }
 }
 
+/// Graphemes drawn in place of the text's, each on a `PAINTED` background.
+struct Overlaid(Vec<(usize, &'static str)>);
+
+impl DecorationProvider for Overlaid {
+    fn decorate(&self, _cx: &DecorationContext, sink: &mut DecorationSink) {
+        for &(char_idx, grapheme) in &self.0 {
+            sink.overlay(char_idx, grapheme, Style::new().bg(PAINTED), 0);
+        }
+    }
+}
+
 /// An editor filling a window, drawn the way the runtime draws it.
 struct Screen {
     env: RuntimeEnv,
@@ -1220,4 +1231,64 @@ fn a_view_with_no_rows_stays_where_it_is() {
     screen.area = area;
     let frame = screen.draw();
     assert_eq!(frame.rows[5], "line 40", "the alignment waited for a frame with room");
+}
+
+#[test]
+fn an_overlay_is_drawn_in_place_of_a_grapheme_and_moves_nothing() {
+    let mut screen = Screen::new("let value = 1;\n", EditorConfig::default(), (20, 3));
+    screen.editor().goto_line_end(Movement::Move);
+    let plain = screen.draw();
+    screen.env.decorations.register(Box::new(Overlaid(vec![(4, "a"), (5, "b")])));
+
+    let frame = screen.draw();
+
+    assert_eq!(plain.rows[0], "let value = 1;");
+    assert_eq!(frame.rows[0], "let ablue = 1;");
+    assert_eq!(frame.buf[(4, 0)].bg, PAINTED);
+    assert_ne!(frame.buf[(6, 0)].bg, PAINTED, "the text after it keeps its own style");
+    assert_eq!(frame.cursor, plain.cursor, "the text is where it was");
+    let buffer = screen.editor().document.buffer.read();
+    assert_eq!(buffer.rope.to_string(), "let value = 1;\n", "and is what it was");
+}
+
+#[test]
+fn an_overlay_narrower_than_its_grapheme_blanks_the_columns_left_over() {
+    let config = EditorConfig { indent_width: 4, ..EditorConfig::default() };
+    // The tab takes columns 1 to 3 and `中` columns 6 and 7.
+    let mut screen = Screen::new("x\ty 中z\n", config, (20, 3));
+    screen.env.decorations.register(Box::new(Overlaid(vec![(1, "a"), (4, "b")])));
+
+    let frame = screen.draw();
+
+    assert_eq!(frame.rows[0], "xa  y b z");
+    let painted: Vec<bool> = (0..9).map(|x| frame.buf[(x, 0)].bg == PAINTED).collect();
+    assert_eq!(painted, [false, true, true, true, false, false, true, true, false]);
+}
+
+#[test]
+fn an_overlay_on_a_row_above_the_view_draws_nothing() {
+    let text = format!("\tline 0\n{}", numbered_lines(30));
+    let mut screen =
+        Screen::new(&text, EditorConfig::default(), (20, 10)).laid_out(rows_after(0, 4));
+    screen.env.decorations.register(Box::new(Overlaid(vec![(0, "a")])));
+    let config = screen.config();
+    screen.draw();
+
+    // The view starts inside the rows after line 0, which the walk still passes through.
+    screen.editor().scroll_view(4, Direction::Forward, Movement::Move, &config.editor);
+    let frame = screen.draw();
+
+    assert!(screen.editor().document.state.view_position.vertical_offset > 0);
+    assert_eq!(frame.rows[..3], ["~", "line 0", "line 1"]);
+}
+
+#[test]
+fn an_overlay_wider_than_its_grapheme_is_not_drawn() {
+    let mut screen = Screen::new("abc\n", EditorConfig::default(), (20, 3));
+    screen.env.decorations.register(Box::new(Overlaid(vec![(1, "中")])));
+
+    let frame = screen.draw();
+
+    assert_eq!(frame.rows[0], "abc");
+    assert_ne!(frame.buf[(1, 0)].bg, PAINTED);
 }
