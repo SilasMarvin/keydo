@@ -150,6 +150,12 @@ Important notes:
   draws the same rows.
 - A text area with no rows or no columns leaves the view, and a pending alignment, as they are.
 
+`Document::scroll_to_cursor` stores the resolved view between frames, at the last frame's size. A
+movement defined against the view (`Editor::goto_window`, `Editor::scroll_view`,
+`Editor::align_view_middle`) calls it first, so it reads the view the next frame would draw and
+not the last frame's: a jump and such a movement handled with no frame between end where they
+would with one.
+
 ### 2.1 Asking what the next frame shows
 
 `Document::with_shown(config, |buffer, shown| ..)` hands an action every grapheme of the text the

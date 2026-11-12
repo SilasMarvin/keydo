@@ -1221,3 +1221,119 @@ fn a_view_with_no_rows_stays_where_it_is() {
     let frame = screen.draw();
     assert_eq!(frame.rows[5], "line 40", "the alignment waited for a frame with room");
 }
+
+/// The frame `keys` end in when no frame is drawn between them, which has to be the one they end
+/// in when each is followed by a frame.
+fn batched(make: impl Fn() -> Screen, keys: &[fn(&mut Editor, &EditorConfig)]) -> Frame {
+    let run = |frame_between: bool| {
+        let mut screen = make();
+        let config = screen.config();
+        screen.draw();
+        for key in keys {
+            key(screen.editor(), &config.editor);
+            if frame_between {
+                screen.draw();
+            }
+        }
+        let frame = screen.draw();
+        (screen.cursor_char(), frame)
+    };
+    let (at, frame) = run(false);
+    let (at_with_frames, with_frames) = run(true);
+    assert_eq!(frame.rows, with_frames.rows);
+    assert_eq!((at, frame.cursor), (at_with_frames, with_frames.cursor));
+    frame
+}
+
+fn hundred_lines() -> Screen {
+    Screen::new(&numbered_lines(100), EditorConfig::default(), (20, 10))
+}
+
+#[test]
+fn going_to_a_row_of_the_window_right_after_a_jump_goes_to_a_row_of_where_the_jump_landed() {
+    let top = batched(
+        hundred_lines,
+        &[
+            |editor, _| editor.goto_line(81, Movement::Move),
+            |editor, config| editor.goto_window(ViewAlign::Top, Movement::Move, config),
+        ],
+    );
+    let centre = batched(
+        hundred_lines,
+        &[
+            |editor, _| editor.goto_line(81, Movement::Move),
+            |editor, config| editor.goto_window(ViewAlign::Center, Movement::Move, config),
+        ],
+    );
+    let bottom = batched(
+        hundred_lines,
+        &[
+            |editor, _| editor.goto_line(81, Movement::Move),
+            |editor, config| editor.goto_window(ViewAlign::Bottom, Movement::Move, config),
+        ],
+    );
+
+    // The jump leaves line 80 a scrolloff of 3 above the last of ten rows.
+    assert_eq!(top.rows[0], "line 74");
+    assert_eq!(
+        (top.cursor, centre.cursor, bottom.cursor),
+        (Some((0, 3)), Some((0, 4)), Some((0, 6)))
+    );
+}
+
+#[test]
+fn scrolling_right_after_a_jump_scrolls_from_where_the_jump_landed() {
+    let back = batched(
+        hundred_lines,
+        &[
+            |editor, _| editor.goto_line(81, Movement::Move),
+            |editor, config| editor.scroll_view(1, Direction::Backward, Movement::Move, config),
+        ],
+    );
+    let on = batched(
+        hundred_lines,
+        &[
+            |editor, _| editor.goto_line(81, Movement::Move),
+            |editor, config| editor.scroll_view(2, Direction::Forward, Movement::Move, config),
+        ],
+    );
+
+    assert_eq!(back.rows[0], "line 73");
+    assert_eq!(on.rows[0], "line 76");
+}
+
+#[test]
+fn scrolling_right_after_asking_for_an_alignment_keeps_both() {
+    let frame = batched(
+        hundred_lines,
+        &[
+            |editor, _| editor.goto_line(41, Movement::Move),
+            |editor, _| editor.align_view(ViewAlign::Center),
+            |editor, config| editor.scroll_view(2, Direction::Forward, Movement::Move, config),
+        ],
+    );
+
+    // Line 40 in the middle of ten rows, then two rows on.
+    assert_eq!(frame.rows[0], "line 37");
+}
+
+#[test]
+fn centring_sideways_right_after_a_jump_back_up_measures_the_cursor_where_it_is() {
+    let wide = || {
+        let line = format!("{}\n", "abcdefghij".repeat(10));
+        let mut screen = Screen::new(&line.repeat(100), EditorConfig::default(), (20, 10));
+        screen.editor().goto_line(81, Movement::Move);
+        screen.draw();
+        screen
+    };
+
+    let frame = batched(
+        wide,
+        &[
+            |editor, _| editor.set_selection(Selection::point(101 + 60)),
+            |editor, config| editor.align_view_middle(config),
+        ],
+    );
+
+    assert_eq!(frame.cursor, Some((10, 1)), "the second line's sixty-first character, mid-width");
+}

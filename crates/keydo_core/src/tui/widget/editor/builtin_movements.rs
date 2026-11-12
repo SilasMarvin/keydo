@@ -286,7 +286,8 @@ impl Editor {
         if height == 0 {
             return;
         }
-        let scrolloff = (self.document.state.scrolloff as usize).min(height.saturating_sub(1) / 2);
+        self.document.scroll_to_cursor(config);
+        let scrolloff = (config.scrolloff as usize).min(height.saturating_sub(1) / 2);
         let view_pos = self.document.state.view_position;
 
         let document = &self.document;
@@ -367,6 +368,7 @@ impl Editor {
     /// is enabled (there is no horizontal scrolling to align).
     pub fn align_view_middle(&mut self, config: &EditorConfig) {
         let Some(area) = self.document.state.last_area else { return };
+        self.document.scroll_to_cursor(config);
         let document = &self.document;
         let col = document.with_layout(config, |slice, layout| {
             if layout.format().soft_wrap {
@@ -403,9 +405,9 @@ impl Editor {
         if height == 0 || lines == 0 {
             return;
         }
-        let scrolloff_top =
-            (self.document.state.scrolloff as usize).min(height.saturating_sub(1) / 2);
-        let scrolloff_bottom = (self.document.state.scrolloff as usize).min(height / 2);
+        self.document.scroll_to_cursor(config);
+        let scrolloff_top = (config.scrolloff as usize).min(height.saturating_sub(1) / 2);
+        let scrolloff_bottom = (config.scrolloff as usize).min(height / 2);
 
         let view_pos = self.document.state.view_position;
         let document = &self.document;
@@ -890,7 +892,7 @@ mod test {
     use crate::tui::widget::editor::movement::EditorMovementFactory;
 
     /// Editor over an in-memory buffer, as if last rendered into a
-    /// `width` x `height` text area with scrolloff 2.
+    /// `width` x `height` text area.
     fn editor(text: &str, width: u16, height: u16) -> Editor {
         let buffer = Buffer::from_rope_with_source(
             BufferSource::Memory { name: "test".into() },
@@ -904,7 +906,6 @@ mod test {
             1,
         );
         editor.document.state.last_area = Some(Rect::new(0, 0, width, height));
-        editor.document.state.scrolloff = 2;
         editor
     }
 
@@ -944,7 +945,7 @@ mod test {
     #[test]
     fn test_scroll_view_pulls_cursor_only_at_scrolloff() {
         let mut editor = editor_30_lines();
-        let config = EditorConfig::default();
+        let config = EditorConfig { scrolloff: 2, ..EditorConfig::default() };
         editor.set_selection(Selection::point(line(&editor, 5)));
 
         // A cursor still inside the scrolloff bounds stays put.
@@ -960,7 +961,7 @@ mod test {
 
         // Same on the way back up: the bottom edge is
         // anchor + height - 1 - scrolloff.
-        editor.set_selection(Selection::point(line(&editor, 13)));
+        editor.set_selection(Selection::point(line(&editor, 12)));
         editor.scroll_view(1, Direction::Backward, Movement::Move, &config);
         assert_eq!(editor.document.state.view_position.anchor, line(&editor, 4));
         assert_eq!(cursor_line(&editor), 11);
@@ -969,7 +970,7 @@ mod test {
     #[test]
     fn test_scroll_view_extend_keeps_anchor() {
         let mut editor = editor_30_lines();
-        let config = EditorConfig::default();
+        let config = EditorConfig { scrolloff: 2, ..EditorConfig::default() };
         editor.set_selection(Selection::point(0));
 
         editor.scroll_view(5, Direction::Forward, Movement::Extend, &config);
@@ -989,7 +990,8 @@ mod test {
     #[test]
     fn test_goto_window() {
         let mut editor = editor_30_lines();
-        let config = EditorConfig::default();
+        let config = EditorConfig { scrolloff: 2, ..EditorConfig::default() };
+        editor.set_selection(Selection::point(line(&editor, 9)));
         editor.document.state.view_position.anchor = line(&editor, 5);
 
         // Top/Bottom respect scrolloff; Center splits the full viewport.
@@ -1015,8 +1017,7 @@ mod test {
         // 4 lines in a 10-row viewport: alignment targets the last row with
         // content (row 4, the line past the trailing newline), not row 9.
         let mut editor = editor("a\nb\nc\nd\n", 20, 10);
-        editor.document.state.scrolloff = 0;
-        let config = EditorConfig::default();
+        let config = EditorConfig { scrolloff: 0, ..EditorConfig::default() };
 
         editor.goto_window(ViewAlign::Top, Movement::Move, &config);
         assert_eq!(cursor_line(&editor), 0);

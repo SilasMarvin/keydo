@@ -117,8 +117,6 @@ pub struct DocumentState {
     pub last_area: Option<Rect>,
     /// Where the last render drew the primary cursor, if it was on screen.
     pub cursor_cell: Option<ratatui::layout::Position>,
-    pub tab_size: u16,
-    pub scrolloff: u16,
     pub align_on_next_render: Option<ViewAlign>,
 }
 
@@ -133,8 +131,6 @@ impl Document {
                 view_position: ViewPosition::default(),
                 last_area: None,
                 cursor_cell: None,
-                tab_size: 4,
-                scrolloff: 3,
                 align_on_next_render: None,
             },
             selection: Selection::point(0),
@@ -253,6 +249,27 @@ impl Document {
         Some(f(&buffer, &shown))
     }
 
+    /// Scrolls the view to where the next frame would draw it, so that what reads
+    /// `state.view_position` between frames reads that frame's. A pending alignment is spent on
+    /// it. Does nothing before the first render.
+    ///
+    /// It scrolls for a text area of the last frame's size, which [`Self::with_layout`] measures
+    /// at too.
+    pub fn scroll_to_cursor(&mut self, config: &EditorConfig) {
+        let Some(area) = self.state.last_area else { return };
+        let view = {
+            let buffer = self.buffer.read();
+            let doc = buffer.rope.slice(..);
+            let layout = self.layout_at(&buffer, config, area.width);
+            let cursor = self.cursor_char(doc);
+            resolved_view(&self.state, cursor, doc, area, &layout, config.scrolloff as usize)
+        };
+        if let Some(view) = view {
+            self.state.view_position = view;
+            self.state.align_on_next_render = None;
+        }
+    }
+
     fn layout_at(&self, buffer: &Buffer, config: &EditorConfig, width: u16) -> ViewLayout {
         let language = buffer.language.as_ref();
         let format = TextFormat::for_buffer(buffer, config, width);
@@ -349,8 +366,6 @@ impl Document {
         let annotations = layout.annotations();
 
         self.state.last_area = Some(text_area);
-        self.state.tab_size = config.editor.indent_width.max(1);
-        self.state.scrolloff = config.editor.scrolloff;
 
         let cursor = self.cursor_char(doc);
 
