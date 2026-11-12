@@ -81,7 +81,7 @@ impl LineNumberGutter {
             return (ctx.doc_line_count + ctx.line_number_offset).max(1).to_string().len();
         }
 
-        let view_lines = ctx.text_area.height as usize;
+        let view_lines = ctx.area.height as usize;
         let max_relative = view_lines.saturating_sub(1);
         let max_relative = max_relative.min(ctx.doc_line_count.saturating_sub(1));
         max_relative.max(1).to_string().len()
@@ -96,7 +96,7 @@ impl GutterRenderer for LineNumberGutter {
     }
 
     fn on_line(
-        &mut self,
+        &self,
         render_ctx: &ViewContext,
         gutter_ctx: &GutterContext<'_>,
         line_ctx: &GutterLineContext,

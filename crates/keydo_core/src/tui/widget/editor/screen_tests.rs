@@ -1,11 +1,9 @@
-//! Movements measured against what render draws, with layout providers putting inline text and
-//! virtual lines into the text.
+//! Movements and reads measured against what a frame draws, with layout providers putting
+//! inline text and virtual lines into the text.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
-use parking_lot::RwLock;
 use ratatui::buffer::Buffer as TuiBuffer;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
@@ -18,13 +16,16 @@ use crate::buffer::core::BufferSource;
 use crate::config::EditorConfig;
 use crate::config::GlobalConfig;
 use crate::config::SoftWrapConfig;
+use crate::context::ExecutionContext;
 use crate::context::RuntimeEnv;
 use crate::graphemes::next_grapheme_boundary;
 use crate::mode::ModeId;
 use crate::movement::Direction;
 use crate::movement::Movement;
 use crate::selection::Selection;
+use crate::test::runtime;
 use crate::test::runtime::NoopDispatchSink;
+use crate::test::runtime::Stage;
 use crate::theme::ThemedStyle;
 use crate::tui::widget::CurrentWidgetContext;
 use crate::tui::widget::FloatPlacement;
@@ -33,13 +34,13 @@ use crate::tui::widget::Floatable;
 use crate::tui::widget::FloatingEntry;
 use crate::tui::widget::FloatingFocusEntry;
 use crate::tui::widget::FloatingRenderOnlyEntry;
-use crate::tui::widget::FocusEntry;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::Renderable;
+use crate::tui::widget::Seat;
 use crate::tui::widget::ViewContext;
-use crate::tui::widget::ViewEnv;
 use crate::tui::widget::WidgetId;
 use crate::tui::widget::document::ViewAlign;
+use crate::tui::widget::document::ViewPosition;
 use crate::tui::widget::document::decoration::DecorationContext;
 use crate::tui::widget::document::decoration::DecorationProvider;
 use crate::tui::widget::document::decoration::DecorationSink;
@@ -53,10 +54,7 @@ use crate::tui::widget::document::layout::LayoutSink;
 use crate::tui::widget::document::layout::VirtualLine;
 use crate::tui::widget::document::visible::Shown;
 use crate::tui::widget::editor::Editor;
-use crate::tui::widget::editor::NoopEditorMovementFactory;
-use crate::tui::widget::editor::movement::EditorMovementFactory;
 use crate::window::Window;
-use crate::workspace::WorkspaceSnapshot;
 
 const VIRTUAL: ThemedStyle = ThemedStyle::new("ui.virtual");
 
@@ -106,6 +104,24 @@ impl LayoutProvider for UnderCursor {
     }
 }
 
+/// As wide as the line count has digits, drawing nothing.
+struct LineCountWide;
+
+impl GutterRenderer for LineCountWide {
+    fn width(&self, ctx: &GutterContext<'_>) -> u16 {
+        ctx.doc_line_count.to_string().len() as u16
+    }
+
+    fn on_line(
+        &self,
+        _: &ViewContext,
+        _: &GutterContext<'_>,
+        _: &GutterLineContext,
+        _: &mut Vec<GutterItem>,
+    ) {
+    }
+}
+
 /// `v` beside virtual rows and `|` beside the rest.
 struct MarkVirtualRows;
 
@@ -115,7 +131,7 @@ impl GutterRenderer for MarkVirtualRows {
     }
 
     fn on_line(
-        &mut self,
+        &self,
         _render_ctx: &ViewContext,
         _gutter_ctx: &GutterContext<'_>,
         line_ctx: &GutterLineContext,
@@ -150,11 +166,9 @@ impl DecorationProvider for Overlaid {
     }
 }
 
-/// An editor filling a window, drawn the way the runtime draws it.
+/// A window showing one buffer in an editor, driven and drawn as the runner does it.
 struct Screen {
-    env: RuntimeEnv,
-    window: Window,
-    area: Rect,
+    stage: Stage,
 }
 
 struct Frame {
@@ -167,66 +181,84 @@ struct Frame {
 
 impl Screen {
     fn new(text: &str, config: EditorConfig, (width, height): (u16, u16)) -> Self {
-        let env = crate::test::runtime::env(config);
         let buffer = Buffer::from_rope_with_source(
             BufferSource::Memory { name: "screen".into() },
             Rope::from_str(text),
             None,
         );
-        let editor = Editor::new(
-            Arc::new(RwLock::new(buffer)),
-            NoopEditorMovementFactory.create(),
-            Arc::clone(&env.layouts),
-            1,
-        );
-        let window = Window::new(
-            width,
-            height,
-            FocusEntry::new(Box::new(editor), NoopEditorMovementFactory.default_mode()),
-            Arc::new(NoopDispatchSink),
-            None,
-            None,
-        );
-        Self { env, window, area: Rect::new(0, 0, width, height) }
+        let mut stage = Stage::new(runtime::env(config), buffer, Arc::new(NoopDispatchSink));
+        stage.resize(width, height);
+        Self { stage }
     }
 
     fn laid_out(self, provider: impl LayoutProvider + 'static) -> Self {
-        self.env.layouts.register(Box::new(provider));
+        self.stage.env().layouts.register(Box::new(provider));
         self
     }
 
+    /// Runs `f` on the editor as an action runs: handed its seat, and settled after.
+    fn act<R>(&mut self, f: impl FnOnce(&mut Editor, &Seat) -> R) -> R {
+        let editor = self.stage.window().main_widget_id();
+        self.stage
+            .act_on(editor, |widget, ctx| {
+                let seat = ctx.seat().expect("the main widget is seated");
+                let editor =
+                    widget.as_any_mut().downcast_mut().expect("the main widget is the editor");
+                f(editor, &seat)
+            })
+            .expect("the main widget is there")
+    }
+
     fn draw(&mut self) -> Frame {
-        let roots = ahash::AHashMap::default();
-        let view_env = ViewEnv::new(&self.env, WorkspaceSnapshot::new(PathBuf::new(), &roots));
-        let mut buf = TuiBuffer::empty(self.area);
-        let cursor = self.window.render(&view_env, &mut buf, self.area);
-        let rows = (0..self.area.height)
+        let (buf, cursor) = self.stage.draw_cells();
+        let area = buf.area;
+        let rows = (0..area.height)
             .map(|y| {
-                let row: String = (0..self.area.width).map(|x| buf[(x, y)].symbol()).collect();
+                let row: String = (0..area.width).map(|x| buf[(x, y)].symbol()).collect();
                 row.trim_end().to_string()
             })
             .collect();
-        let last = self.area.width - 1;
-        let backgrounds = (0..self.area.height).map(|y| buf[(last, y)].bg).collect();
+        let backgrounds = match area.width.checked_sub(1) {
+            Some(last) => (0..area.height).map(|y| buf[(last, y)].bg).collect(),
+            None => Vec::new(),
+        };
         Frame { rows, backgrounds, cursor: cursor.map(|info| info.primary.position), buf }
     }
 
-    fn editor(&mut self) -> &mut Editor {
-        let id = self.window.main_widget_info().id.widget_id();
-        self.window
-            .widget_any_mut(id)
-            .and_then(|widget| widget.downcast_mut::<Editor>())
-            .expect("the main widget is the editor")
+    fn area(&self) -> Rect {
+        self.stage.window().area()
+    }
+
+    fn resize(&mut self, width: u16, height: u16) {
+        self.stage.resize(width, height);
+    }
+
+    fn window(&mut self) -> &mut Window {
+        self.stage.window_mut()
+    }
+
+    fn env(&self) -> &RuntimeEnv {
+        self.stage.env()
     }
 
     fn config(&self) -> Arc<GlobalConfig> {
-        Arc::clone(&self.env.live_config.load().config)
+        Arc::clone(&self.stage.env().live_config.load().config)
     }
 
     fn cursor_char(&mut self) -> usize {
-        let editor = self.editor();
-        let buffer = editor.document.buffer.read();
-        editor.document.selection().primary().cursor(buffer.rope.slice(..))
+        self.act(|editor, _| {
+            let buffer = editor.document.buffer.read();
+            editor.document.selection().primary().cursor(buffer.rope.slice(..))
+        })
+    }
+
+    /// Where the view was last settled.
+    fn view(&mut self) -> ViewPosition {
+        self.act(|editor, _| editor.document.saved_view())
+    }
+
+    fn cursor_line(&mut self) -> usize {
+        self.act(|editor, _| editor.document.cursor_location().coords.row)
     }
 }
 
@@ -243,7 +275,7 @@ struct Placed {
 
 impl Renderable for Placed {
     fn render(
-        &mut self,
+        &self,
         _area: Rect,
         _buf: &mut TuiBuffer,
         _ctx: &ViewContext,
@@ -263,7 +295,7 @@ impl Renderable for Placed {
 impl Focusable for Placed {}
 
 impl Floatable for Placed {
-    fn place(&mut self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+    fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
         let cursor = space.cursor.map(|cursor| (cursor.x, cursor.y));
         *self.told.lock() = Some((cursor, space.beneath.to_vec()));
         match &self.parts {
@@ -275,21 +307,18 @@ impl Floatable for Placed {
 
 /// Takes the top row, and marks the cell two right of the cursor it was placed against.
 #[derive(Default)]
-struct Marker {
-    /// Where its placement put the mark.
-    mark: Option<(u16, u16)>,
-}
+struct Marker;
 
 impl Renderable for Marker {
     fn render(
-        &mut self,
+        &self,
         _area: Rect,
         buf: &mut TuiBuffer,
         _ctx: &ViewContext,
-        _current: CurrentWidgetContext,
+        current: CurrentWidgetContext,
     ) {
-        if let Some(mark) = self.mark.take() {
-            buf[mark].set_symbol("*");
+        if let Some(mark) = current.kept::<(u16, u16)>() {
+            buf[*mark].set_symbol("*");
         }
     }
 
@@ -303,9 +332,12 @@ impl Renderable for Marker {
 }
 
 impl Floatable for Marker {
-    fn place(&mut self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
-        self.mark = space.cursor.map(|cursor| (cursor.x + 2, 0));
-        FloatPlacement::whole(Rect::new(0, 0, space.full.width, 1))
+    fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+        let placement = FloatPlacement::whole(Rect::new(0, 0, space.full.width, 1));
+        match space.cursor {
+            Some(cursor) => placement.keeping((cursor.x + 2, 0u16)),
+            None => placement,
+        }
     }
 }
 
@@ -333,15 +365,14 @@ fn j_and_k_keep_the_drawn_column_across_inline_text() {
     let text = "let a = run();\nprintln!(\"{a}\");\n";
     let mut screen =
         Screen::new(text, EditorConfig::default(), (40, 10)).laid_out(text_before(5, ": u32"));
-    let config = screen.config();
-    screen.editor().set_selection(Selection::point(8));
+    screen.act(|editor, _| editor.set_selection(Selection::point(8)));
     let before = screen.draw();
     assert_eq!(before.rows[0], "let a: u32 = run();");
     assert_eq!(before.cursor, Some((13, 0)), "the cursor is drawn on `r`, after the hint");
 
-    screen.editor().move_line_down(1, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.move_line_down(1, Movement::Move, seat));
     let below = screen.draw();
-    screen.editor().move_line_up(1, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.move_line_up(1, Movement::Move, seat));
     screen.draw();
 
     assert_eq!(below.cursor, Some((13, 1)), "straight down from where the cursor was drawn");
@@ -352,13 +383,12 @@ fn j_and_k_keep_the_drawn_column_across_inline_text() {
 fn visual_moves_step_over_virtual_rows_keeping_the_column() {
     let text = "0123456789\nabcdefghij\n";
     let mut screen = Screen::new(text, soft_wrap(), (40, 10)).laid_out(rows_after(0, 2));
-    let config = screen.config();
-    screen.editor().set_selection(Selection::point(6));
+    screen.act(|editor, _| editor.set_selection(Selection::point(6)));
     screen.draw();
 
-    screen.editor().move_visual_line_down(1, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.move_visual_line_down(1, Movement::Move, seat));
     let below = screen.draw();
-    screen.editor().move_visual_line_up(1, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.move_visual_line_up(1, Movement::Move, seat));
     screen.draw();
 
     assert_eq!(below.rows[..4], ["0123456789", "~", "~", "abcdefghij"]);
@@ -371,11 +401,10 @@ fn centring_horizontally_counts_inline_text() {
     let line = format!("{}x{}\n", "a".repeat(30), "b".repeat(30));
     let mut screen =
         Screen::new(&line, EditorConfig::default(), (20, 5)).laid_out(text_before(10, "123456"));
-    let config = screen.config();
-    screen.editor().set_selection(Selection::point(30));
+    screen.act(|editor, _| editor.set_selection(Selection::point(30)));
     screen.draw();
 
-    screen.editor().align_view_middle(&config.editor);
+    screen.act(|editor, seat| editor.align_view_middle(seat));
     let frame = screen.draw();
 
     assert_eq!(frame.cursor, Some((10, 0)), "`x` is drawn mid-width");
@@ -385,11 +414,10 @@ fn centring_horizontally_counts_inline_text() {
 fn a_line_drawn_at_the_top_is_followed_by_its_own_next_line() {
     let mut screen = Screen::new(&numbered_lines(10), EditorConfig::default(), (20, 5))
         .laid_out(rows_after(0, 2));
-    let config = screen.config();
     screen.draw();
 
     // Past line 0 and the two rows after it.
-    screen.editor().scroll_view(3, Direction::Forward, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.scroll_view(3, Direction::Forward, Movement::Move, seat));
     let frame = screen.draw();
 
     assert_eq!(frame.rows[..3], ["line 1", "line 2", "line 3"]);
@@ -399,10 +427,9 @@ fn a_line_drawn_at_the_top_is_followed_by_its_own_next_line() {
 fn goto_window_bottom_stays_in_view_with_virtual_rows_above() {
     let mut screen = Screen::new(&numbered_lines(30), EditorConfig::default(), (20, 10))
         .laid_out(rows_after(1, 3));
-    let config = screen.config();
     screen.draw();
 
-    screen.editor().goto_window(ViewAlign::Bottom, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.goto_window(ViewAlign::Bottom, Movement::Move, seat));
     let frame = screen.draw();
 
     assert_eq!(frame.rows[0], "line 0", "the view did not have to scroll to the cursor");
@@ -415,11 +442,10 @@ fn goto_window_bottom_stays_in_view_with_virtual_rows_above() {
 fn scrolling_one_row_moves_the_picture_up_one_row() {
     let mut screen = Screen::new(&numbered_lines(30), EditorConfig::default(), (20, 10))
         .laid_out(rows_after(2, 3));
-    let config = screen.config();
     let mut previous = screen.draw();
 
     for step in 1..=8 {
-        screen.editor().scroll_view(1, Direction::Forward, Movement::Move, &config.editor);
+        screen.act(|editor, seat| editor.scroll_view(1, Direction::Forward, Movement::Move, seat));
         let frame = screen.draw();
         assert_eq!(frame.rows[..9], previous.rows[1..], "step {step}");
         previous = frame;
@@ -432,9 +458,9 @@ fn aligning_near_the_end_counts_the_virtual_rows_below() {
         .laid_out(rows_after(25, 5));
     screen.draw();
 
-    screen.editor().goto_line(26, Movement::Move);
+    screen.act(|editor, _| editor.goto_line(26, Movement::Move));
     screen.draw();
-    screen.editor().align_view(ViewAlign::Top);
+    screen.act(|editor, _| editor.align_view(ViewAlign::Top));
     let frame = screen.draw();
 
     // The rows after line 25 leave room below it, so nothing holds the view back from putting
@@ -446,10 +472,10 @@ fn aligning_near_the_end_counts_the_virtual_rows_below() {
 #[test]
 fn a_jump_paints_the_lines_it_lands_on_in_the_same_frame() {
     let mut screen = Screen::new(&numbered_lines(100), EditorConfig::default(), (20, 10));
-    screen.env.decorations.register(Box::new(PaintVisible));
+    screen.env().decorations.register(Box::new(PaintVisible));
     screen.draw();
 
-    screen.editor().goto_line(81, Movement::Move);
+    screen.act(|editor, _| editor.goto_line(81, Movement::Move));
     let frame = screen.draw();
 
     let (_, row) = frame.cursor.expect("the cursor is on screen");
@@ -461,12 +487,11 @@ fn a_jump_paints_the_lines_it_lands_on_in_the_same_frame() {
 fn lines_below_a_view_that_starts_inside_virtual_rows_are_painted() {
     let mut screen = Screen::new(&numbered_lines(30), EditorConfig::default(), (20, 10))
         .laid_out(rows_after(0, 4));
-    screen.env.decorations.register(Box::new(PaintVisible));
-    let config = screen.config();
+    screen.env().decorations.register(Box::new(PaintVisible));
     screen.draw();
 
     // The last of the four rows after line 0 at the top.
-    screen.editor().scroll_view(4, Direction::Forward, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.scroll_view(4, Direction::Forward, Movement::Move, seat));
     let frame = screen.draw();
 
     assert_eq!(frame.rows[..3], ["~", "line 1", "line 2"]);
@@ -478,13 +503,12 @@ fn lines_below_a_view_that_starts_inside_virtual_rows_are_painted() {
 fn the_cursor_is_drawn_when_the_view_starts_inside_virtual_rows() {
     let mut screen = Screen::new(&numbered_lines(30), EditorConfig::default(), (20, 10))
         .laid_out(rows_after(0, 4));
-    let config = screen.config();
     screen.draw();
 
     // The last of the four rows after line 0 at the top.
-    screen.editor().scroll_view(4, Direction::Forward, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.scroll_view(4, Direction::Forward, Movement::Move, seat));
     let line6 = numbered_lines(6).len();
-    screen.editor().set_selection(Selection::point(line6 + 2));
+    screen.act(|editor, _| editor.set_selection(Selection::point(line6 + 2)));
     let frame = screen.draw();
 
     assert_eq!(frame.rows[6], "line 6");
@@ -495,11 +519,10 @@ fn the_cursor_is_drawn_when_the_view_starts_inside_virtual_rows() {
 fn goto_window_takes_the_nearest_text_row_to_a_row_of_virtual_lines() {
     let mut screen = Screen::new(&numbered_lines(30), EditorConfig::default(), (20, 10))
         .laid_out(rows_after(3, 2));
-    let config = screen.config();
     screen.draw();
 
     // The middle row is the first of the two after line 3.
-    screen.editor().goto_window(ViewAlign::Center, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.goto_window(ViewAlign::Center, Movement::Move, seat));
     let frame = screen.draw();
 
     assert_eq!(frame.rows[3..7], ["line 3", "~", "~", "line 4"]);
@@ -512,11 +535,10 @@ fn goto_window_stays_put_when_no_text_row_is_in_reach() {
     // between them.
     let mut screen = Screen::new(&numbered_lines(30), EditorConfig::default(), (20, 10))
         .laid_out(rows_after(0, 9));
-    let config = screen.config();
     screen.draw();
 
     for align in [ViewAlign::Center, ViewAlign::Bottom] {
-        screen.editor().goto_window(align, Movement::Move, &config.editor);
+        screen.act(|editor, seat| editor.goto_window(align, Movement::Move, seat));
         let frame = screen.draw();
 
         assert_eq!(frame.rows[0], "line 0", "{align:?} scrolled the view");
@@ -528,10 +550,9 @@ fn goto_window_stays_put_when_no_text_row_is_in_reach() {
 fn scrolling_into_rows_taller_than_the_view_goes_only_as_far_as_the_cursor_needs() {
     let mut screen = Screen::new(&numbered_lines(30), EditorConfig::default(), (20, 10))
         .laid_out(rows_after(0, 20));
-    let config = screen.config();
     screen.draw();
 
-    screen.editor().scroll_view(1, Direction::Forward, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.scroll_view(1, Direction::Forward, Movement::Move, seat));
     let frame = screen.draw();
 
     // No view short of this one holds a line of text a scrolloff of 3 from both edges.
@@ -546,15 +567,14 @@ const WIDE: &str = "@@@@@@@@@@@@@@@@@@";
 fn visual_moves_count_a_row_of_inline_text_that_opens_a_line_once() {
     let text = "L0\nabcdefgh ijklmnop qrstuvwx\nL2\n";
     let mut screen = Screen::new(text, soft_wrap(), (20, 8)).laid_out(text_before(3, WIDE));
-    let config = screen.config();
-    screen.editor().set_selection(Selection::point(3));
+    screen.act(|editor, _| editor.set_selection(Selection::point(3)));
     let frame = screen.draw();
     assert_eq!(frame.rows[..5], ["L0", WIDE, "-> abcdefgh ijklmnop", "->  qrstuvwx", "L2"]);
     assert_eq!(frame.cursor, Some((3, 2)), "on `a`");
 
-    screen.editor().move_visual_line_down(1, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.move_visual_line_down(1, Movement::Move, seat));
     let down = screen.draw();
-    screen.editor().move_visual_line_up(1, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.move_visual_line_up(1, Movement::Move, seat));
     let up = screen.draw();
 
     assert_eq!(down.cursor, Some((3, 3)), "one row down, on the space that wrapped");
@@ -566,12 +586,11 @@ fn a_visual_move_steps_over_every_row_of_inline_text_alone() {
     let text = "ab cd\nef\n";
     let mut screen = Screen::new(text, soft_wrap(), (12, 8))
         .laid_out(text_before(4, "@@@@@@@@@@@@@@@@@@@@@@@@@@@"));
-    let config = screen.config();
-    screen.editor().set_selection(Selection::point(3));
+    screen.act(|editor, _| editor.set_selection(Selection::point(3)));
     let frame = screen.draw();
     assert_eq!(frame.rows[..5], ["ab c@@@@@@@@", "-> @@@@@@@@@", "-> @@@@@@@@@", "-> @d", "ef"]);
 
-    screen.editor().move_visual_line_down(1, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.move_visual_line_down(1, Movement::Move, seat));
     let frame = screen.draw();
 
     assert_eq!(frame.cursor, Some((4, 3)), "on `d`, past both rows with no text");
@@ -581,7 +600,6 @@ fn a_visual_move_steps_over_every_row_of_inline_text_alone() {
 fn scrolling_back_up_shows_a_row_of_inline_text_that_opens_a_line() {
     let mut screen =
         Screen::new(&numbered_lines(30), soft_wrap(), (20, 8)).laid_out(text_before(14, WIDE));
-    let config = screen.config();
     let frame = screen.draw();
     assert_eq!(frame.rows[1..4], ["line 1", WIDE, "-> line 2"]);
 
@@ -590,7 +608,7 @@ fn scrolling_back_up_shows_a_row_of_inline_text_that_opens_a_line() {
         .into_iter()
         .chain([Direction::Backward, Direction::Backward, Direction::Backward])
     {
-        screen.editor().scroll_view(1, direction, Movement::Move, &config.editor);
+        screen.act(|editor, seat| editor.scroll_view(1, direction, Movement::Move, seat));
         tops.push(screen.draw().rows[0].clone());
     }
 
@@ -601,11 +619,10 @@ fn scrolling_back_up_shows_a_row_of_inline_text_that_opens_a_line() {
 fn gk_steps_over_a_row_of_inline_text_that_opens_a_line() {
     let mut screen =
         Screen::new(&numbered_lines(30), soft_wrap(), (20, 8)).laid_out(text_before(14, WIDE));
-    let config = screen.config();
-    screen.editor().set_selection(Selection::point(14));
+    screen.act(|editor, _| editor.set_selection(Selection::point(14)));
     screen.draw();
 
-    screen.editor().move_visual_line_up(1, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.move_visual_line_up(1, Movement::Move, seat));
     let frame = screen.draw();
 
     assert_eq!(frame.cursor, Some((3, 1)), "straight up onto `line 1`, over the inline text");
@@ -636,7 +653,7 @@ fn virtual_lines_scroll_sideways_with_the_text() {
     let fixed = Fixed { line_after: vec![(0, line)], ..Fixed::default() };
     let mut screen =
         Screen::new(&format!("{line}\nnext\n"), EditorConfig::default(), (20, 6)).laid_out(fixed);
-    screen.editor().set_selection(Selection::point(55));
+    screen.act(|editor, _| editor.set_selection(Selection::point(55)));
 
     let frame = screen.draw();
 
@@ -648,7 +665,7 @@ fn virtual_lines_scroll_sideways_with_the_text() {
 fn the_gutter_marks_virtual_rows_down_to_the_bottom_of_the_view() {
     let mut screen = Screen::new(&numbered_lines(3), EditorConfig::default(), (20, 6))
         .laid_out(rows_after(0, 20));
-    screen.env.gutters.register(Box::new(MarkVirtualRows));
+    screen.env().gutters.register(Box::new(MarkVirtualRows));
 
     let frame = screen.draw();
 
@@ -659,7 +676,7 @@ fn the_gutter_marks_virtual_rows_down_to_the_bottom_of_the_view() {
 #[test]
 fn the_gutter_marks_virtual_rows_after_the_last_line() {
     let mut screen = Screen::new("a", EditorConfig::default(), (20, 6)).laid_out(rows_after(0, 3));
-    screen.env.gutters.register(Box::new(MarkVirtualRows));
+    screen.env().gutters.register(Box::new(MarkVirtualRows));
 
     let frame = screen.draw();
 
@@ -671,11 +688,10 @@ fn the_gutter_marks_virtual_rows_after_the_last_line() {
 fn a_layout_can_follow_the_cursor() {
     let mut screen =
         Screen::new(&numbered_lines(5), EditorConfig::default(), (20, 8)).laid_out(UnderCursor);
-    let config = screen.config();
     let frame = screen.draw();
     assert_eq!(frame.rows[..3], ["line 0", "^", "line 1"]);
 
-    screen.editor().move_line_down(1, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.move_line_down(1, Movement::Move, seat));
     let frame = screen.draw();
 
     assert_eq!(frame.rows[..4], ["line 0", "line 1", "^", "line 2"]);
@@ -686,17 +702,16 @@ fn a_layout_can_follow_the_cursor() {
 fn j_and_k_step_over_a_row_of_inline_text_that_opens_a_line() {
     let text = "L0 long line\nabcdefgh\nxyzuvwrst\n";
     let mut screen = Screen::new(text, soft_wrap(), (20, 8)).laid_out(text_before(13, WIDE));
-    let config = screen.config();
-    screen.editor().set_selection(Selection::point(14));
+    screen.act(|editor, _| editor.set_selection(Selection::point(14)));
     let frame = screen.draw();
     assert_eq!(frame.rows[..4], ["L0 long line", WIDE, "-> abcdefgh", "xyzuvwrst"]);
     assert_eq!(frame.cursor, Some((4, 2)), "on `b`");
 
-    screen.editor().move_line_down(1, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.move_line_down(1, Movement::Move, seat));
     let down = screen.draw();
-    screen.editor().move_line_up(1, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.move_line_up(1, Movement::Move, seat));
     screen.draw();
-    screen.editor().move_line_up(1, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.move_line_up(1, Movement::Move, seat));
     let up = screen.draw();
 
     assert_eq!(down.cursor, Some((4, 3)), "straight down, not to the end of the line");
@@ -707,8 +722,7 @@ fn j_and_k_step_over_a_row_of_inline_text_that_opens_a_line() {
 fn j_onto_a_line_that_opens_with_inline_text_keeps_the_row_within_the_line() {
     let text = "aaaa bbbb cccc\nxxxx yyyy zzzz\n";
     let mut screen = Screen::new(text, soft_wrap(), (12, 8)).laid_out(text_before(15, WIDE));
-    let config = screen.config();
-    screen.editor().set_selection(Selection::point(11));
+    screen.act(|editor, _| editor.set_selection(Selection::point(11)));
     let frame = screen.draw();
     // The 18 columns of inline text fill the 12-wide row and wrap onto the next.
     assert_eq!(
@@ -717,7 +731,7 @@ fn j_onto_a_line_that_opens_with_inline_text_keeps_the_row_within_the_line() {
     );
     assert_eq!(frame.cursor, Some((4, 1)), "on the second row of line 0");
 
-    screen.editor().move_line_down(1, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.move_line_down(1, Movement::Move, seat));
     screen.draw();
 
     // The second row of line 1's own text, not its second row counting the inline text.
@@ -729,14 +743,13 @@ fn the_cursor_is_drawn_when_it_sits_before_the_view_anchor() {
     let config = EditorConfig { scrolloff: 0, ..soft_wrap() };
     let text = "aaaa bbbb cccc dddd eeee ffff\nnext\n";
     let mut screen = Screen::new(text, config, (12, 3));
-    let config = screen.config();
     screen.draw();
-    screen.editor().set_selection(Selection::point(20));
-    screen.editor().scroll_view(1, Direction::Forward, Movement::Move, &config.editor);
+    screen.act(|editor, _| editor.set_selection(Selection::point(20)));
+    screen.act(|editor, seat| editor.scroll_view(1, Direction::Forward, Movement::Move, seat));
     screen.draw();
 
     // Back onto the first row of the line, which is above the anchor the scroll left mid-line.
-    screen.editor().set_selection(Selection::point(1));
+    screen.act(|editor, _| editor.set_selection(Selection::point(1)));
     let frame = screen.draw();
 
     assert_eq!(frame.rows[0], "aaaa bbbb");
@@ -748,13 +761,12 @@ fn the_cursor_is_drawn_when_the_view_is_anchored_at_the_end_of_the_text() {
     let config = EditorConfig { scrolloff: 0, ..soft_wrap() };
     let mut screen = Screen::new("xxxxxxxxxxx x xx  xxxxxxxxxx\t", config, (37, 3))
         .laid_out(text_before(14, "@@@@@@@@"));
-    let config = screen.config();
     screen.draw();
 
     // The scroll leaves the anchor at the end of the text; the move puts the cursor above it.
-    screen.editor().scroll_view(1, Direction::Forward, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.scroll_view(1, Direction::Forward, Movement::Move, seat));
     screen.draw();
-    screen.editor().move_visual_line_up(1, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.move_visual_line_up(1, Movement::Move, seat));
     let frame = screen.draw();
 
     assert_eq!(screen.cursor_char(), 3);
@@ -764,12 +776,11 @@ fn the_cursor_is_drawn_when_the_view_is_anchored_at_the_end_of_the_text() {
 #[test]
 fn goto_window_does_not_scroll_when_both_margins_do_not_fit() {
     let mut screen = Screen::new(&numbered_lines(5), EditorConfig::default(), (8, 3));
-    let config = screen.config();
-    screen.editor().set_selection(Selection::point(35));
+    screen.act(|editor, _| editor.set_selection(Selection::point(35)));
     let before = screen.draw();
     assert_eq!(before.rows, ["line 4", "", ""], "the last line, then the end of the document");
 
-    screen.editor().goto_window(ViewAlign::Top, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.goto_window(ViewAlign::Top, Movement::Move, seat));
     let after = screen.draw();
 
     assert_eq!(after.rows, before.rows, "the view stays where it is");
@@ -780,12 +791,11 @@ fn goto_window_does_not_scroll_when_both_margins_do_not_fit() {
 fn scrolling_up_leaves_a_cursor_that_is_already_in_view_alone() {
     let config = EditorConfig { scrolloff: 1, ..EditorConfig::default() };
     let mut screen = Screen::new("abc\ndef\nghi\n", config, (8, 4));
-    let config = screen.config();
-    screen.editor().set_selection(Selection::point(10));
+    screen.act(|editor, _| editor.set_selection(Selection::point(10)));
     screen.draw();
 
     // The view is already at the top, so this cannot scroll.
-    screen.editor().scroll_view(1, Direction::Backward, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.scroll_view(1, Direction::Backward, Movement::Move, seat));
     screen.draw();
 
     assert_eq!(screen.cursor_char(), 10, "still on `i`");
@@ -795,10 +805,10 @@ fn scrolling_up_leaves_a_cursor_that_is_already_in_view_alone() {
 fn aligning_counts_rows_of_inline_text_before_the_first_character() {
     let mut screen = Screen::new(&numbered_lines(8), soft_wrap(), (11, 8))
         .laid_out(text_before(0, "@@@@@@@@@@@@"));
-    screen.editor().set_selection(Selection::point(8));
+    screen.act(|editor, _| editor.set_selection(Selection::point(8)));
     screen.draw();
 
-    screen.editor().align_view(ViewAlign::Top);
+    screen.act(|editor, _| editor.align_view(ViewAlign::Top));
     let frame = screen.draw();
 
     assert_eq!(frame.rows[7], "line 7", "the view stops at the last row, with none left blank");
@@ -810,7 +820,7 @@ fn a_view_aligned_row_stays_at_the_left_edge_when_the_text_scrolls() {
     let fixed = Fixed { pinned_after: vec![(0, "a message")], ..Fixed::default() };
     let mut screen =
         Screen::new(&format!("{line}\nnext\n"), EditorConfig::default(), (20, 6)).laid_out(fixed);
-    screen.editor().set_selection(Selection::point(55));
+    screen.act(|editor, _| editor.set_selection(Selection::point(55)));
 
     let frame = screen.draw();
 
@@ -834,14 +844,14 @@ fn float_in_parts(
     let placed = Placed { rect, told: Arc::clone(&told), parts };
     let float = FloatingFocusEntry::new(Box::new(placed), ModeId::new("test.placed"));
     let id = rand::random();
-    screen.window.add_floating_widget_with_id(id, FloatingEntry::Focus(float), z_index);
+    screen.window().add_floating_widget_with_id(id, FloatingEntry::Focus(float), z_index);
     (id, told)
 }
 
 #[test]
 fn a_floating_widget_is_placed_against_the_cursor_drawn_beneath_it() {
     let mut screen = Screen::new("let a = run();\n", EditorConfig::default(), (40, 10));
-    screen.editor().set_selection(Selection::point(8));
+    screen.act(|editor, _| editor.set_selection(Selection::point(8)));
     let told = float(&mut screen, Rect::default(), 1);
 
     let frame = screen.draw();
@@ -863,25 +873,25 @@ fn a_floating_widget_is_told_where_those_beneath_it_went() {
 }
 
 #[test]
-fn the_editor_tells_where_it_drew_a_character_past_inline_text() {
+fn the_editor_tells_where_a_character_past_inline_text_is_drawn() {
     let text = "let a = run();\n";
     let mut screen =
         Screen::new(text, EditorConfig::default(), (40, 10)).laid_out(text_before(5, ": u32"));
 
     screen.draw();
 
-    let document = &screen.editor().document;
-    assert_eq!(document.cell_of(4), Some((4, 0).into()), "before the hint");
-    assert_eq!(document.cell_of(8), Some((13, 0).into()), "`r`, after the hint");
+    let cell_of = |screen: &mut Screen, at| screen.act(|e, seat| e.document.laid(seat).cell_of(at));
+    assert_eq!(cell_of(&mut screen, 4), Some((4, 0).into()), "before the hint");
+    assert_eq!(cell_of(&mut screen, 8), Some((13, 0).into()), "`r`, after the hint");
 }
 
 #[test]
-fn the_editor_tells_where_it_drew_a_character_on_a_wrapped_row() {
+fn the_editor_tells_where_a_character_on_a_wrapped_row_is_drawn() {
     let mut screen = Screen::new("0123456789 abcdefghij\n", soft_wrap(), (16, 6));
 
     let frame = screen.draw();
 
-    let cell = screen.editor().document.cell_of(16).expect("drawn");
+    let cell = screen.act(|e, seat| e.document.laid(seat).cell_of(16)).expect("drawn");
     assert_eq!(cell.y, 1, "on the second row");
     assert_eq!(frame.rows[1].chars().nth(usize::from(cell.x)), Some('f'));
 }
@@ -892,8 +902,9 @@ fn the_editor_tells_of_no_cell_for_a_character_scrolled_out_of_view() {
 
     screen.draw();
 
-    assert!(screen.editor().document.cell_of(0).is_some());
-    assert_eq!(screen.editor().document.cell_of(numbered_lines(29).len()), None);
+    assert!(screen.act(|e, seat| e.document.laid(seat).cell_of(0)).is_some());
+    let last = numbered_lines(29).len();
+    assert_eq!(screen.act(|e, seat| e.document.laid(seat).cell_of(last)), None);
 }
 
 #[test]
@@ -916,9 +927,13 @@ fn only_the_parts_a_floating_widget_draws_in_are_blanked() {
 #[test]
 fn what_a_floating_widget_works_out_placing_itself_is_there_when_it_draws() {
     let mut screen = Screen::new("let a = run();\n", EditorConfig::default(), (40, 10));
-    screen.editor().set_selection(Selection::point(8));
-    let float = FloatingRenderOnlyEntry::new(Box::new(Marker::default()));
-    screen.window.add_floating_widget_with_id(rand::random(), FloatingEntry::RenderOnly(float), 1);
+    screen.act(|editor, _| editor.set_selection(Selection::point(8)));
+    let float = FloatingRenderOnlyEntry::new(Box::new(Marker));
+    screen.window().add_floating_widget_with_id(
+        rand::random(),
+        FloatingEntry::RenderOnly(float),
+        1,
+    );
 
     let frame = screen.draw();
 
@@ -930,7 +945,7 @@ struct Nowhere;
 
 impl Renderable for Nowhere {
     fn render(
-        &mut self,
+        &self,
         _area: Rect,
         buf: &mut TuiBuffer,
         _ctx: &ViewContext,
@@ -951,7 +966,7 @@ impl Renderable for Nowhere {
 impl Focusable for Nowhere {}
 
 impl Floatable for Nowhere {
-    fn place(&mut self, _space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+    fn place(&self, _space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
         FloatPlacement::hidden()
     }
 }
@@ -961,13 +976,13 @@ fn a_floating_widget_placed_nowhere_is_not_blanked_rendered_hit_or_kept_clear_of
     let mut screen = Screen::new("let a = run();\n", EditorConfig::default(), (40, 10));
     let id = rand::random();
     let nowhere = FloatingFocusEntry::new(Box::new(Nowhere), ModeId::new("test.nowhere"));
-    screen.window.add_floating_widget_with_id(id, FloatingEntry::Focus(nowhere), 1);
+    screen.window().add_floating_widget_with_id(id, FloatingEntry::Focus(nowhere), 1);
     let above = float(&mut screen, Rect::new(0, 5, 10, 1), 2);
 
     let frame = screen.draw();
 
     assert!(frame.rows[0].starts_with("let a"), "neither blanked nor drawn over");
-    assert_ne!(screen.window.widget_at(1, 0).map(|widget| widget.id.widget_id()), Some(id));
+    assert_ne!(screen.window().widget_at(1, 0).map(|widget| widget.id.widget_id()), Some(id));
     let beneath = above.lock().as_ref().map(|(_, beneath)| beneath.clone());
     assert_eq!(beneath, Some(Vec::new()), "nothing beneath the float above it");
 }
@@ -979,10 +994,11 @@ fn the_mouse_reaches_past_a_floating_widget_where_it_draws_nothing() {
     let (id, _) = float_in_parts(&mut screen, Rect::new(0, 0, 10, 3), Some(parts), 1);
     screen.draw();
 
-    let at = |x, y| screen.window.widget_at(x, y).map(|widget| widget.id.widget_id());
+    let window = screen.window();
+    let at = |x, y| window.widget_at(x, y).map(|widget| widget.id.widget_id());
 
     assert_eq!(at(1, 0), Some(id));
-    assert_eq!(at(5, 2), Some(screen.window.main_widget_info().id.widget_id()));
+    assert_eq!(at(5, 2), Some(window.main_widget_id()));
 }
 
 #[test]
@@ -997,21 +1013,19 @@ fn only_the_parts_a_floating_widget_draws_in_are_kept_clear_of() {
     assert_eq!(told.lock().as_ref().map(|(_, beneath)| beneath.clone()), Some(parts));
 }
 
-/// What the editor says the next frame shows, asked before that frame is drawn. Checked against
-/// what the frame lists and against the screen, and the frame is drawn again to see that the
-/// view has stopped moving.
+/// What the editor says it shows, asked before any frame draws it. Checked against the screen cell
+/// by cell and against where the view settles, and drawn again to see that a frame moves nothing.
 fn asked_then_drawn(screen: &mut Screen) -> (Vec<Shown>, Frame) {
-    let config = screen.config();
-    let document = &screen.editor().document;
-    let (asked, text) = document
-        .with_shown(&config.editor, |buffer, shown| (shown.to_vec(), buffer.rope.clone()))
-        .expect("drawn before");
+    let (asked, text, view) = screen.act(|editor, seat| {
+        let laid = editor.document.laid(seat);
+        (laid.shown(), laid.buffer().rope.clone(), laid.view())
+    });
     let frame = screen.draw();
 
-    assert_eq!(asked, screen.editor().document.drawn(), "what was asked is what was drawn");
+    assert_eq!(screen.view(), view, "the view settles where it was said to be");
     assert!(!asked.is_empty());
     let text = text.slice(..);
-    let right = screen.area.right();
+    let right = screen.area().right();
     for shown in &asked {
         // A wide grapheme that does not fit before the right edge is listed and not painted.
         if shown.cell.x + shown.width > right {
@@ -1023,20 +1037,18 @@ fn asked_then_drawn(screen: &mut Screen) -> (Vec<Shown>, Frame) {
         assert_eq!(frame.buf[(shown.cell.x, shown.cell.y)].symbol(), drawn_as, "{shown:?}");
     }
 
-    let view = screen.editor().document.state.view_position;
     screen.draw();
-    assert_eq!(screen.editor().document.state.view_position, view, "a second frame moves nothing");
+    assert_eq!(screen.view(), view, "a second frame moves nothing");
     (asked, frame)
 }
 
 #[test]
-fn nothing_is_shown_before_the_first_frame() {
+fn the_text_shown_is_told_before_the_first_frame() {
     let mut screen = Screen::new("text\n", EditorConfig::default(), (20, 5));
-    let config = screen.config();
 
-    let asked = screen.editor().document.with_shown(&config.editor, |_, shown| shown.to_vec());
+    let asked = screen.act(|editor, seat| editor.document.laid(seat).shown());
 
-    assert_eq!(asked, None);
+    assert_eq!(asked.len(), 6);
 }
 
 #[test]
@@ -1058,16 +1070,16 @@ fn the_text_shown_is_told_before_it_is_drawn() {
 fn a_move_that_scrolls_the_view_is_told_before_any_frame_shows_it() {
     let mut screen = Screen::new(&numbered_lines(100), EditorConfig::default(), (20, 10));
     screen.draw();
-    let before = screen.editor().document.drawn().to_vec();
+    let before = screen.act(|editor, seat| editor.document.laid(seat).shown());
 
-    screen.editor().goto_line(81, Movement::Move);
+    screen.act(|editor, _| editor.goto_line(81, Movement::Move));
     let (asked, frame) = asked_then_drawn(&mut screen);
 
     assert_ne!(asked, before, "not what the last frame showed");
     let (_, row) = frame.cursor.expect("the cursor is on screen");
     assert!(frame.rows[row as usize].starts_with("line 80"));
 
-    screen.editor().goto_line(3, Movement::Move);
+    screen.act(|editor, _| editor.goto_line(3, Movement::Move));
     let (_, frame) = asked_then_drawn(&mut screen);
     assert!(frame.rows.contains(&"line 2".to_string()), "and back up");
 }
@@ -1076,13 +1088,12 @@ fn a_move_that_scrolls_the_view_is_told_before_any_frame_shows_it() {
 fn a_view_that_starts_some_rows_into_its_anchor_line_is_told() {
     let mut screen = Screen::new(&numbered_lines(30), EditorConfig::default(), (20, 10))
         .laid_out(rows_after(0, 4));
-    let config = screen.config();
     screen.draw();
 
-    screen.editor().scroll_view(4, Direction::Forward, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.scroll_view(4, Direction::Forward, Movement::Move, seat));
     let (asked, frame) = asked_then_drawn(&mut screen);
 
-    assert!(screen.editor().document.state.view_position.vertical_offset > 0);
+    assert!(screen.view().vertical_offset > 0);
     assert_eq!(frame.rows[..2], ["~", "line 1"]);
     assert_eq!((asked[0].char_idx, asked[0].cell.y), (7, 1), "line 0 is above the view");
 }
@@ -1093,7 +1104,7 @@ fn wrapped_rows_are_told() {
     let mut screen = Screen::new(&text, soft_wrap(), (12, 6));
     screen.draw();
 
-    screen.editor().set_selection(Selection::point(text.len() / 2));
+    screen.act(|editor, _| editor.set_selection(Selection::point(text.len() / 2)));
     let (asked, _) = asked_then_drawn(&mut screen);
 
     let rows: std::collections::BTreeSet<u16> = asked.iter().map(|shown| shown.cell.y).collect();
@@ -1106,10 +1117,10 @@ fn a_line_scrolled_sideways_is_told() {
     let mut screen = Screen::new(&line, EditorConfig::default(), (20, 5));
     screen.draw();
 
-    screen.editor().set_selection(Selection::point(60));
+    screen.act(|editor, _| editor.set_selection(Selection::point(60)));
     let (asked, _) = asked_then_drawn(&mut screen);
 
-    assert!(screen.editor().document.state.view_position.horizontal_offset > 0);
+    assert!(screen.view().horizontal_offset > 0);
     assert!(asked.iter().any(|shown| shown.char_idx == 60), "`x` is in view");
     assert!(asked.iter().all(|shown| shown.char_idx != 0), "the start of the line is not");
 }
@@ -1120,7 +1131,7 @@ fn inline_text_moves_what_is_told_and_is_not_itself_told() {
         .laid_out(text_before(5, ": u32"));
     screen.draw();
 
-    screen.editor().set_selection(Selection::point(8));
+    screen.act(|editor, _| editor.set_selection(Selection::point(8)));
     let (asked, frame) = asked_then_drawn(&mut screen);
 
     assert_eq!(frame.rows[0], "let a: u32 = run();");
@@ -1133,10 +1144,9 @@ fn inline_text_moves_what_is_told_and_is_not_itself_told() {
 fn a_layout_that_follows_the_cursor_is_told_as_the_move_leaves_it() {
     let mut screen =
         Screen::new(&numbered_lines(5), EditorConfig::default(), (20, 8)).laid_out(UnderCursor);
-    let config = screen.config();
     screen.draw();
 
-    screen.editor().move_line_down(1, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.move_line_down(1, Movement::Move, seat));
     let (asked, frame) = asked_then_drawn(&mut screen);
 
     assert_eq!(frame.rows[..4], ["line 0", "line 1", "^", "line 2"]);
@@ -1169,30 +1179,26 @@ fn a_wide_character_with_one_column_left_is_told_and_not_drawn() {
 }
 
 #[test]
-fn asking_leaves_a_pending_alignment_for_the_frame() {
+fn an_alignment_asked_for_is_told_before_any_frame_shows_it() {
     let mut screen = Screen::new(&numbered_lines(60), EditorConfig::default(), (20, 10));
     screen.draw();
-    screen.editor().goto_line(31, Movement::Move);
+    screen.act(|editor, _| editor.goto_line(31, Movement::Move));
     screen.draw();
 
-    screen.editor().align_view(ViewAlign::Top);
-    let config = screen.config();
-    screen.editor().document.with_shown(&config.editor, |_, _| ());
-    assert_eq!(screen.editor().document.state.align_on_next_render, Some(ViewAlign::Top));
+    screen.act(|editor, _| editor.align_view(ViewAlign::Top));
     let (_, frame) = asked_then_drawn(&mut screen);
 
     // A scrolloff of 3 above the cursor's line.
     assert_eq!(frame.rows[..4], ["line 27", "line 28", "line 29", "line 30"]);
-    assert_eq!(screen.editor().document.state.align_on_next_render, None);
 }
 
 #[test]
 fn the_text_beside_a_gutter_is_told_where_the_gutter_leaves_it() {
     let mut screen = Screen::new(&numbered_lines(30), EditorConfig::default(), (20, 6));
-    screen.env.gutters.register(Box::new(MarkVirtualRows));
+    screen.env().gutters.register(Box::new(MarkVirtualRows));
     screen.draw();
 
-    screen.editor().goto_line(21, Movement::Move);
+    screen.act(|editor, _| editor.goto_line(21, Movement::Move));
     let (asked, frame) = asked_then_drawn(&mut screen);
 
     assert!(frame.rows.iter().all(|row| row.starts_with('|')));
@@ -1205,7 +1211,8 @@ fn a_view_anchored_in_the_middle_of_a_row_is_told_from_the_start_of_that_row() {
     screen.draw();
 
     // Where an edit in another view of the buffer can leave the anchor.
-    screen.editor().document.state.view_position.anchor = 3;
+    let view = ViewPosition { anchor: 3, ..screen.view() };
+    screen.act(|editor, _| editor.document.set_view(view));
     let (asked, frame) = asked_then_drawn(&mut screen);
 
     assert_eq!(frame.rows[0], "line 0");
@@ -1216,29 +1223,28 @@ fn a_view_anchored_in_the_middle_of_a_row_is_told_from_the_start_of_that_row() {
 fn a_view_with_no_rows_stays_where_it_is() {
     let mut screen = Screen::new(&numbered_lines(60), EditorConfig::default(), (20, 10));
     screen.draw();
-    screen.editor().goto_line(41, Movement::Move);
+    screen.act(|editor, _| editor.goto_line(41, Movement::Move));
     screen.draw();
-    let view = screen.editor().document.state.view_position;
-    let area = screen.area;
+    let view = screen.view();
 
-    screen.area = Rect::new(0, 0, 20, 0);
-    screen.editor().align_view(ViewAlign::Center);
+    screen.resize(20, 0);
+    screen.act(|editor, _| editor.align_view(ViewAlign::Center));
     for _ in 0..3 {
         screen.draw();
-        assert_eq!(screen.editor().document.state.view_position, view);
+        assert_eq!(screen.view(), view);
     }
 
-    screen.area = area;
+    screen.resize(20, 10);
     let frame = screen.draw();
-    assert_eq!(frame.rows[5], "line 40", "the alignment waited for a frame with room");
+    assert_eq!(frame.rows[5], "line 40", "the alignment waited for a seat with room");
 }
 
 #[test]
 fn an_overlay_is_drawn_in_place_of_a_grapheme_and_moves_nothing() {
     let mut screen = Screen::new("let value = 1;\n", EditorConfig::default(), (20, 3));
-    screen.editor().goto_line_end(Movement::Move);
+    screen.act(|editor, _| editor.goto_line_end(Movement::Move));
     let plain = screen.draw();
-    screen.env.decorations.register(Box::new(Overlaid(vec![(4, "a"), (5, "b")])));
+    screen.env().decorations.register(Box::new(Overlaid(vec![(4, "a"), (5, "b")])));
 
     let frame = screen.draw();
 
@@ -1247,8 +1253,8 @@ fn an_overlay_is_drawn_in_place_of_a_grapheme_and_moves_nothing() {
     assert_eq!(frame.buf[(4, 0)].bg, PAINTED);
     assert_ne!(frame.buf[(6, 0)].bg, PAINTED, "the text after it keeps its own style");
     assert_eq!(frame.cursor, plain.cursor, "the text is where it was");
-    let buffer = screen.editor().document.buffer.read();
-    assert_eq!(buffer.rope.to_string(), "let value = 1;\n", "and is what it was");
+    let text = screen.act(|editor, _| editor.document.buffer.read().rope.to_string());
+    assert_eq!(text, "let value = 1;\n", "and is what it was");
 }
 
 #[test]
@@ -1256,7 +1262,7 @@ fn an_overlay_narrower_than_its_grapheme_blanks_the_columns_left_over() {
     let config = EditorConfig { indent_width: 4, ..EditorConfig::default() };
     // The tab takes columns 1 to 3 and `中` columns 6 and 7.
     let mut screen = Screen::new("x\ty 中z\n", config, (20, 3));
-    screen.env.decorations.register(Box::new(Overlaid(vec![(1, "a"), (4, "b")])));
+    screen.env().decorations.register(Box::new(Overlaid(vec![(1, "a"), (4, "b")])));
 
     let frame = screen.draw();
 
@@ -1270,25 +1276,145 @@ fn an_overlay_on_a_row_above_the_view_draws_nothing() {
     let text = format!("\tline 0\n{}", numbered_lines(30));
     let mut screen =
         Screen::new(&text, EditorConfig::default(), (20, 10)).laid_out(rows_after(0, 4));
-    screen.env.decorations.register(Box::new(Overlaid(vec![(0, "a")])));
-    let config = screen.config();
+    screen.env().decorations.register(Box::new(Overlaid(vec![(0, "a")])));
     screen.draw();
 
     // The view starts inside the rows after line 0, which the walk still passes through.
-    screen.editor().scroll_view(4, Direction::Forward, Movement::Move, &config.editor);
+    screen.act(|editor, seat| editor.scroll_view(4, Direction::Forward, Movement::Move, seat));
     let frame = screen.draw();
 
-    assert!(screen.editor().document.state.view_position.vertical_offset > 0);
+    assert!(screen.view().vertical_offset > 0);
     assert_eq!(frame.rows[..3], ["~", "line 0", "line 1"]);
 }
 
 #[test]
 fn an_overlay_wider_than_its_grapheme_is_not_drawn() {
     let mut screen = Screen::new("abc\n", EditorConfig::default(), (20, 3));
-    screen.env.decorations.register(Box::new(Overlaid(vec![(1, "中")])));
+    screen.env().decorations.register(Box::new(Overlaid(vec![(1, "中")])));
 
     let frame = screen.draw();
 
     assert_eq!(frame.rows[0], "abc");
     assert_ne!(frame.buf[(1, 0)].bg, PAINTED);
+}
+
+#[test]
+fn a_page_is_as_tall_as_the_window_is_now_whatever_the_last_frame_drew() {
+    let mut screen = Screen::new(&numbered_lines(100), EditorConfig::default(), (20, 40));
+    screen.draw();
+
+    screen.resize(20, 10);
+    screen.act(|editor, seat| editor.move_half_page_down(Movement::Move, seat));
+
+    assert_eq!(screen.cursor_line(), 5);
+}
+
+#[test]
+fn text_a_wider_gutter_pushes_over_is_told_before_any_frame_draws_it_there() {
+    // Nine lines, and the tenth takes a second column of gutter.
+    let mut screen = Screen::new(&numbered_lines(8), EditorConfig::default(), (20, 12));
+    screen.env().gutters.register(Box::new(LineCountWide));
+    assert_eq!(screen.draw().cursor, Some((1, 0)));
+
+    screen.stage.type_text("\n");
+    let (asked, frame) = asked_then_drawn(&mut screen);
+
+    assert_eq!(asked[0].cell.x, 2);
+    assert_eq!(frame.cursor, Some((2, 1)));
+}
+
+#[test]
+fn where_the_view_ends_up_does_not_depend_on_which_frames_were_drawn() {
+    let rows = |frame_between: bool| {
+        let mut screen = Screen::new(&numbered_lines(100), EditorConfig::default(), (20, 10));
+        screen.act(|editor, _| editor.goto_line(60, Movement::Move));
+        if frame_between {
+            screen.draw();
+        }
+        screen.act(|editor, _| editor.goto_line(56, Movement::Move));
+        screen.draw().rows
+    };
+
+    assert_eq!(rows(false), rows(true));
+}
+
+#[test]
+fn a_move_reads_the_view_as_the_move_before_it_left_it() {
+    let mut screen = Screen::new(&numbered_lines(100), EditorConfig::default(), (20, 10));
+
+    // No frame is drawn between the jump and the move that reads where the view is.
+    screen.act(|editor, _| editor.goto_line(60, Movement::Move));
+    screen.act(|editor, seat| editor.goto_window(ViewAlign::Top, Movement::Move, seat));
+
+    let frame = screen.draw();
+    let (_, row) = frame.cursor.expect("the cursor is on screen");
+    assert_eq!(frame.rows[0], "line 53", "the view is where the jump scrolled it to");
+    assert_eq!((row, frame.rows[3].as_str()), (3, "line 56"), "a scrolloff below its top");
+}
+
+#[test]
+fn the_mouse_points_at_what_was_last_drawn() {
+    let mut screen = Screen::new("text\n", EditorConfig::default(), (40, 10));
+    screen.draw();
+
+    let (id, _) = float_in_parts(&mut screen, Rect::new(0, 0, 10, 3), None, 1);
+    let at = |screen: &mut Screen| screen.window().widget_at(1, 0).map(|hit| hit.id.widget_id());
+
+    assert_ne!(at(&mut screen), Some(id), "it is not on screen yet");
+    screen.draw();
+    assert_eq!(at(&mut screen), Some(id));
+}
+
+/// The area a floating widget was told it goes in, and the rects beneath it.
+type Asked = Arc<Mutex<Option<(Rect, Vec<Rect>)>>>;
+
+/// Sits under the cursor, and keeps what it was told when it asked where it goes from its settle.
+struct UnderTheCursor {
+    asked: Asked,
+}
+
+impl Renderable for UnderTheCursor {
+    fn render(&self, _: Rect, _: &mut TuiBuffer, _: &ViewContext, _: CurrentWidgetContext) {}
+
+    fn settle(&mut self, ctx: &mut dyn ExecutionContext, _: CurrentWidgetContext) {
+        *self.asked.lock() = ctx.place(&*self).map(|placement| {
+            (placement.area(), placement.kept::<Vec<Rect>>().cloned().unwrap_or_default())
+        });
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl Floatable for UnderTheCursor {
+    fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+        let Some(cursor) = space.cursor else { return FloatPlacement::hidden() };
+        FloatPlacement::whole(Rect::new(cursor.x, cursor.y + 1, 3, 1))
+            .keeping(space.beneath.to_vec())
+    }
+}
+
+#[test]
+fn a_floating_widget_asking_where_it_goes_is_told_where_the_frame_puts_it() {
+    let mut screen = Screen::new(&numbered_lines(100), EditorConfig::default(), (40, 10));
+    let below = Rect::new(30, 0, 4, 2);
+    float(&mut screen, below, 0);
+    float(&mut screen, Rect::new(20, 0, 4, 2), 2);
+    let asked = Arc::new(Mutex::new(None));
+    let asker = UnderTheCursor { asked: Arc::clone(&asked) };
+    let asker = FloatingEntry::RenderOnly(FloatingRenderOnlyEntry::new(Box::new(asker)));
+    screen.window().add_floating_widget_with_id(rand::random(), asker, 1);
+
+    // The jump scrolls the view, and no frame has shown it when the widget asks.
+    screen.act(|editor, _| editor.goto_line(60, Movement::Move));
+    let (area, beneath) = asked.lock().clone().expect("it has somewhere to go");
+
+    let (x, y) = screen.draw().cursor.expect("the cursor is on screen");
+    assert_eq!(area, Rect::new(x, y + 1, 3, 1));
+    assert_eq!(beneath, [below], "the widget beneath it, and not the one above");
 }

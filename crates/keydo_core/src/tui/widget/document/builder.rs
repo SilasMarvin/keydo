@@ -38,7 +38,7 @@ impl DocumentBuilder {
         if let Some(selection) = self.selection.take() {
             document.set_selection(selection);
         }
-        document.state.align_on_next_render = self.center_on_selection.then_some(ViewAlign::Center);
+        document.align = self.center_on_selection.then_some(ViewAlign::Center);
         document
     }
 }

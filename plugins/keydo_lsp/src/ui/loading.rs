@@ -64,14 +64,11 @@ struct Row {
 }
 
 #[derive(Default)]
-pub struct LoadingWidget {
-    /// The servers its placement found getting ready, which it draws.
-    shown: Vec<Row>,
-}
+pub struct LoadingWidget;
 
 impl LoadingWidget {
     pub fn new() -> Self {
-        Self::default()
+        Self
     }
 
     /// The servers still getting ready, by name.
@@ -217,13 +214,14 @@ fn shows(main_is_an_editor: bool, loading: usize) -> bool {
 
 impl Renderable for LoadingWidget {
     fn render(
-        &mut self,
+        &self,
         area: Rect,
         buf: &mut Buffer,
         ctx: &ViewContext,
-        _current_widget_context: CurrentWidgetContext,
+        current_widget_context: CurrentWidgetContext,
     ) {
-        let rows = std::mem::take(&mut self.shown);
+        // The servers its placement found getting ready.
+        let Some(rows) = current_widget_context.kept::<Vec<Row>>() else { return };
         let theme = ctx.runtime().theme();
         let accent = theme.get("ui.notification.info");
         let text_style = theme.get("ui.notification.text");
@@ -277,14 +275,13 @@ fn area_for(rows: usize, main: Rect) -> Rect {
 }
 
 impl Floatable for LoadingWidget {
-    fn place(&mut self, space: FloatSpace<'_>, ctx: &ViewContext) -> FloatPlacement {
+    fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> FloatPlacement {
         let rows = Self::rows();
         if !shows(ctx.window().main_ref::<Editor>().is_some(), rows.len()) {
             return FloatPlacement::hidden();
         }
         let area = area_for(rows.len(), space.main);
-        self.shown = rows;
-        FloatPlacement::whole(area)
+        FloatPlacement::whole(area).keeping(rows)
     }
 }
 

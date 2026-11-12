@@ -55,8 +55,9 @@ impl<T: Send + Sync + Clone + 'static> PickerMatcher<T> for NoOpMatcher<T> {
         Box::new(VecSnapshot { items: self.items.lock().clone() })
     }
 
-    fn tick(&mut self, _timeout_ms: u64) {
+    fn tick(&mut self, _timeout_ms: u64) -> bool {
         // No-op: matching is synchronous and instantaneous.
+        false
     }
 
     fn restart(&mut self) -> Arc<dyn MatcherInjector<T>> {

@@ -224,7 +224,7 @@ impl GutterRenderer for DiagnosticGutter {
     }
 
     fn on_line(
-        &mut self,
+        &self,
         render_ctx: &ViewContext,
         gutter_ctx: &GutterContext<'_>,
         line_ctx: &GutterLineContext,
@@ -275,7 +275,6 @@ mod tests {
     use keydo_core::extensions::Extensions;
     use keydo_core::mark::store::MarkStore;
     use keydo_core::plugin::deps::ratatui::layout::Rect;
-    use keydo_core::tui::widget::document::ViewPosition;
     use ropey::Rope;
 
     use super::*;
@@ -375,8 +374,6 @@ mod tests {
             buffer_ext: &buffer_ext,
             view_ext: &view_ext,
             area: Rect::default(),
-            text_area: Rect::default(),
-            view_position: ViewPosition::default(),
             doc_line_count: rope.len_lines(),
             line_number_offset: 0,
             mode: keydo_core::mode::ModeId::new("normal"),

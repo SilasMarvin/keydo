@@ -264,18 +264,15 @@ impl Editor {
 
 impl Renderable for Editor {
     fn render(
-        &mut self,
+        &self,
         area: Rect,
         buf: &mut ratatui::buffer::Buffer,
         ctx: &ViewContext,
         current_widget_context: CurrentWidgetContext,
     ) {
-        self.document.render_with_context(
-            area,
-            buf,
-            ctx,
-            current_widget_context.widget.get_mode().map(|mode| self.movement.cursor_style(&mode)),
-        );
+        let cursor_style =
+            current_widget_context.widget.get_mode().map(|mode| self.movement.cursor_style(&mode));
+        self.document.laid(&ctx.seat(area)).paint(buf, ctx, cursor_style);
     }
 
     fn settle(
@@ -285,9 +282,13 @@ impl Renderable for Editor {
     ) {
         // Clamp before widening: widening reads grapheme boundaries, so the selection
         // has to be in bounds first.
-        self.document.settle(ctx, current_widget_context.clone());
+        self.document.clamp_selection();
         if let Some(mode) = current_widget_context.widget.get_mode() {
             self.normalize_selection(&mode);
+        }
+        // The view follows the cursor once nothing else moves it.
+        if let Some(seat) = ctx.seat() {
+            self.document.settle_view(&seat);
         }
         self.announce_selection(ctx);
     }
@@ -302,8 +303,8 @@ impl Renderable for Editor {
 }
 
 impl Focusable for Editor {
-    fn cursor(&self, _area: Rect, ctx: &ViewContext) -> Option<Cursor> {
-        let position = self.document.state.cursor_cell?;
+    fn cursor(&self, area: Rect, ctx: &ViewContext) -> Option<Cursor> {
+        let position = self.document.laid(&ctx.seat(area)).cursor_cell()?;
         let style = self.movement.cursor_style(&ctx.window().focused_widget().mode);
         Some(Cursor::new(position).style(style))
     }

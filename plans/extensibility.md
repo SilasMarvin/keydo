@@ -224,8 +224,8 @@ types, and whether discovery needs the capability layer yet or can ride a type d
 
 ### Flash (label jump)
 
-Shipped as `plugins/keydo_flash`, bound to `gw`. It asks what the next frame shows with
-`Document::with_shown`, draws its labels with `DecorationSink::overlay`, and reads the label with
+Shipped as `plugins/keydo_flash`, bound to `gw`. It asks what the editor shows with
+`Document::laid`, draws its labels with `DecorationSink::overlay`, and reads the label with
 a `KeyClaim`. It labels words by character class and does not use the syntax tree.
 
 ### Jumplist

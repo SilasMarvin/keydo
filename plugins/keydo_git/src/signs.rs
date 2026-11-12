@@ -52,7 +52,7 @@ impl GutterRenderer for GitSignsGutter {
     }
 
     fn on_line(
-        &mut self,
+        &self,
         render_ctx: &ViewContext,
         gutter_ctx: &GutterContext<'_>,
         line_ctx: &GutterLineContext,

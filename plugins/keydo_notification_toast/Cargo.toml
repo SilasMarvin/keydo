@@ -6,3 +6,6 @@ license = "MPL-2.0"
 
 [dependencies]
 keydo_core = { path = "../../crates/keydo_core" }
+
+[dev-dependencies]
+keydo_core = { path = "../../crates/keydo_core", features = ["test-support"] }

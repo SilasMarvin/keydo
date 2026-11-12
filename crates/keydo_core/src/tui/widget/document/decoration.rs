@@ -2,7 +2,7 @@
 //! to name scopes the syntax highlighting draws.
 //!
 //! A provider is registered once (mirroring [`GlobalGutterRegistry`]) and called
-//! synchronously during render, after the view has settled where it sits. It reads state from
+//! synchronously while a frame is painted, told where the view sits. It reads state from
 //! per-scope [`Extensions`] bags and emits declarative items into a [`DecorationSink`], in
 //! **buffer coordinates** (doc line / char index). Decorations only paint: anything that takes
 //! room on screen is a [`LayoutProvider`](super::layout::LayoutProvider) instead.

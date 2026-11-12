@@ -61,7 +61,8 @@ fn boxed_reach<W: 'static>(f: impl FnOnce(&mut W) + Send + 'static) -> ReachFn {
     Box::new(move |any| apply_reach(any, f))
 }
 
-/// A view over a window for a render or execution context; only its extensions take writes.
+/// A view over a window for a render or execution context. Reads only: writes go through a
+/// [`WindowContext`], which only a handler is given.
 pub struct WindowView<'a> {
     window: &'a Window,
 }
@@ -72,9 +73,9 @@ impl<'a> WindowView<'a> {
     }
 
     // ----- Live widget reads -----
-    // All of these exclude the in-flight widget: it is detached for the duration
-    // of its own render/handler, so a widget never sees itself here — it already
-    // holds its own `&mut`.
+    // In a handler these exclude the in-flight widget: it is detached for the
+    // duration, so a widget never sees itself here — it already holds its own
+    // `&mut`. A draw holds nothing out, and sees every widget.
 
     /// The focusable widget `handle` names, if it is present and still of type
     /// `W`. The read counterpart to [`WindowContext::with_focus`].
@@ -160,12 +161,6 @@ impl<'a> WindowView<'a> {
         self.window.read_extensions()
     }
 
-    /// See [`Window::write_extensions`]. Writes land at once, unlike the queued ops on
-    /// [`WindowContext`].
-    pub fn write_extensions(&self) -> Option<RwLockWriteGuard<'_, Extensions>> {
-        self.window.write_extensions()
-    }
-
     /// The window's `(width, height)` in cells.
     pub fn window_size(&self) -> (u16, u16) {
         (self.window.width, self.window.height)
@@ -216,6 +211,11 @@ impl<'a> WindowContext<'a> {
 
     fn queue(&mut self, op: WindowOp) {
         self.pending.push((self.window_id, op));
+    }
+
+    /// See [`Window::write_extensions`]. Writes land at once, unlike the queued ops.
+    pub fn write_extensions(&self) -> Option<RwLockWriteGuard<'_, Extensions>> {
+        self.view.window.write_extensions()
     }
 
     // ----- Queued writes -----

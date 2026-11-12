@@ -82,7 +82,7 @@ impl BlameGutter {
 }
 
 impl GutterRenderer for BlameGutter {
-    fn enabled(&self, _render_ctx: &ViewContext, _ctx: &GutterContext<'_>) -> bool {
+    fn enabled(&self, _ctx: &GutterContext<'_>) -> bool {
         shared().blame_visible.load(Ordering::Relaxed)
     }
 
@@ -91,7 +91,7 @@ impl GutterRenderer for BlameGutter {
     }
 
     fn on_line(
-        &mut self,
+        &self,
         render_ctx: &ViewContext,
         gutter_ctx: &GutterContext<'_>,
         line_ctx: &GutterLineContext,

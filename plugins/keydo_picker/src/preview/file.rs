@@ -24,6 +24,7 @@ use keydo_core::selection::Selection;
 use keydo_core::syntax::Loader;
 use keydo_core::tui::widget::CurrentWidgetContext;
 use keydo_core::tui::widget::Renderable;
+use keydo_core::tui::widget::Seat;
 use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::Document;
 use keydo_core::tui::widget::document::builder::DocumentBuilder;
@@ -221,6 +222,12 @@ impl<T: PickerItem> FilePreviewWidget<T> {
 }
 
 impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
+    fn settle_in(&mut self, seat: &Seat) {
+        if let PreviewState::Ready { document, .. } = &mut self.preview_state {
+            document.settle_view(&seat.at(frame().inner(seat.area)));
+        }
+    }
+
     fn update_selected_item(&mut self, item: Option<T>, query: &str) {
         match item {
             Some(item) => {
@@ -288,19 +295,23 @@ impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
     }
 }
 
+/// The border the preview is drawn in.
+fn frame() -> Block<'static> {
+    Block::default().borders(Borders::ALL).title("Preview")
+}
+
 impl<T: PickerItem> Renderable for FilePreviewWidget<T> {
     fn render(
-        &mut self,
+        &self,
         area: Rect,
         buf: &mut Buffer,
         ctx: &ViewContext,
         _current_widget_context: CurrentWidgetContext,
     ) {
-        let preview_block = Block::default().borders(Borders::ALL).title("Preview");
-        let preview_area = preview_block.inner(area);
-        preview_block.render(area, buf);
+        let preview_area = frame().inner(area);
+        frame().render(area, buf);
 
-        match &mut self.preview_state {
+        match &self.preview_state {
             PreviewState::Idle => {
                 Paragraph::new("No selection.").render(preview_area, buf);
             }
@@ -318,18 +329,18 @@ impl<T: PickerItem> Renderable for FilePreviewWidget<T> {
                 Paragraph::new("Binary file").render(preview_area, buf);
             }
             PreviewState::Ready { document, .. } => {
-                document.render_with_context(preview_area, buf, ctx, None);
+                document.laid(&ctx.seat(preview_area)).paint(buf, ctx, None);
             }
         }
     }
 
     fn settle(
         &mut self,
-        ctx: &mut dyn ExecutionContext,
-        current_widget_context: CurrentWidgetContext,
+        _ctx: &mut dyn ExecutionContext,
+        _current_widget_context: CurrentWidgetContext,
     ) {
         if let PreviewState::Ready { document, .. } = &mut self.preview_state {
-            document.settle(ctx, current_widget_context);
+            document.clamp_selection();
         }
     }
 

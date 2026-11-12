@@ -2,6 +2,7 @@ use std::any::Any;
 use std::any::TypeId;
 use std::sync::Arc;
 
+use ratatui::layout::Rect;
 use url::Url;
 
 use crate::action::ActionRegistry;
@@ -24,7 +25,11 @@ use crate::position::pos_at_coords;
 use crate::runtime::GlobalRuntime;
 use crate::selection::Selection;
 use crate::server::ServerSnapshot;
+use crate::tui::widget::FloatPlacement;
+use crate::tui::widget::Floatable;
 use crate::tui::widget::Focusable;
+use crate::tui::widget::Seat;
+use crate::tui::widget::ViewEnv;
 use crate::tui::widget::WidgetId;
 use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
 use crate::tui::widget::document::gutter::GlobalGutterRegistry;
@@ -66,6 +71,20 @@ pub trait ExecutionContext {
     fn workspace(&self) -> &WorkspaceSnapshot<'_>;
     fn globals(&self) -> &GlobalExtensions;
     fn layouts(&self) -> &Arc<GlobalLayoutRegistry>;
+
+    /// The seat of whatever is drawn in `area` of this handler's window.
+    fn seat_in(&self, area: Rect) -> Option<Seat>;
+
+    /// The seat of the docked or main widget `widget` in this handler's window, as the window
+    /// stands. `None` for a floating widget, which has to be placed: see [`Self::place`].
+    fn seat_of(&self, widget: WidgetId) -> Option<Seat>;
+
+    /// The seat of the widget this handler runs for; see [`Self::seat_of`].
+    fn seat(&self) -> Option<Seat>;
+
+    /// Where `float`, the floating widget this handler runs for, goes as the window stands.
+    /// `None` when it is hidden.
+    fn place(&self, float: &dyn Floatable) -> Option<FloatPlacement>;
     fn watcher(&self) -> &FileWatcher;
 
     /// The window this handler ran for, or `None` when it ran for no one window.
@@ -290,6 +309,32 @@ impl ExecutionContext for ExecutionContextInner<'_> {
 
     fn globals(&self) -> &GlobalExtensions {
         &self.env.globals
+    }
+
+    fn seat_in(&self, area: Rect) -> Option<Seat> {
+        Some(Seat {
+            area,
+            mode: self.window?.focused_widget().mode,
+            config: Arc::clone(&self.configured.config),
+            gutters: Arc::clone(&self.env.gutters),
+        })
+    }
+
+    fn seat_of(&self, widget: WidgetId) -> Option<Seat> {
+        self.seat_in(self.window?.area_of(widget)?)
+    }
+
+    fn seat(&self) -> Option<Seat> {
+        self.seat_of(self.window?.in_flight()?)
+    }
+
+    fn place(&self, float: &dyn Floatable) -> Option<FloatPlacement> {
+        let env = ViewEnv {
+            env: self.env,
+            configured: Arc::clone(&self.configured),
+            workspace: self.workspace_snapshot,
+        };
+        self.window?.place_in_flight(&env, float)
     }
 
     fn layouts(&self) -> &Arc<GlobalLayoutRegistry> {

@@ -422,7 +422,7 @@ impl<T: PickerItem> GitDiffPreview<T> {
 
 impl<T: PickerItem> Renderable for GitDiffPreview<T> {
     fn render(
-        &mut self,
+        &self,
         area: Rect,
         buf: &mut Buffer,
         ctx: &ViewContext,

@@ -118,18 +118,19 @@ pub struct ViewEnv<'a> {
     pub env: &'a RuntimeEnv,
     /// What every widget of the frame draws with.
     pub configured: Arc<ConfigSnapshot>,
-    pub workspace: WorkspaceSnapshot<'a>,
+    pub workspace: &'a WorkspaceSnapshot<'a>,
 }
 
 impl<'a> ViewEnv<'a> {
-    pub fn new(env: &'a RuntimeEnv, workspace: WorkspaceSnapshot<'a>) -> Self {
+    pub fn new(env: &'a RuntimeEnv, workspace: &'a WorkspaceSnapshot<'a>) -> Self {
         Self { env, configured: env.live_config.load(), workspace }
     }
 }
 
-/// The read-only context a widget is handed; [`crate::context::ExecutionContext`]
-/// is the write side. The shared [`ViewEnv`] plus a live `&Window` with the widget
-/// currently in flight detached, so the window reads cannot alias it.
+/// The read-only context a widget is laid out and drawn with;
+/// [`crate::context::ExecutionContext`] is the write side. The shared [`ViewEnv`] plus the
+/// window: all of it for a frame, and all but the widget out of its slot when a handler asks
+/// where that widget goes.
 pub struct ViewContext<'a> {
     frame: &'a ViewEnv<'a>,
     window: &'a Window,
@@ -152,16 +153,12 @@ impl<'a> ViewContext<'a> {
         &self.frame.configured.runtime
     }
 
-    pub fn gutters(&self) -> &GlobalGutterRegistry {
-        &self.frame.env.gutters
-    }
-
     pub fn decorations(&self) -> &GlobalDecorationRegistry {
         &self.frame.env.decorations
     }
 
     pub fn workspace(&self) -> &WorkspaceSnapshot<'a> {
-        &self.frame.workspace
+        self.frame.workspace
     }
 
     pub fn action_registry(&self) -> &Arc<ActionRegistry> {
@@ -175,8 +172,36 @@ impl<'a> ViewContext<'a> {
     pub fn window(&self) -> WindowView<'_> {
         WindowView::new(self.window)
     }
+
+    /// The seat of a widget drawn in `area`.
+    pub fn seat(&self, area: Rect) -> Seat {
+        Seat {
+            area,
+            mode: self.window.focused_widget().mode,
+            config: Arc::clone(&self.frame.configured.config),
+            gutters: Arc::clone(&self.frame.env.gutters),
+        }
+    }
 }
 
+/// Where a widget is drawn, and everything else outside it that decides how it is laid out.
+#[derive(Clone)]
+pub struct Seat {
+    pub area: Rect,
+    /// The focused widget's mode.
+    pub mode: ModeId,
+    pub config: Arc<GlobalConfig>,
+    pub gutters: Arc<GlobalGutterRegistry>,
+}
+
+impl Seat {
+    /// This seat moved to `area`.
+    pub fn at(&self, area: Rect) -> Self {
+        Self { area, ..self.clone() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DockPosition {
     Top,
     Bottom,
@@ -209,7 +234,15 @@ pub struct FloatSpace<'a> {
     /// Where the floating widgets drawn before this one drew, lowest first.
     pub beneath: &'a [Rect],
     /// The widget this one is attached to, when it is.
-    pub host: Option<&'a dyn Focusable>,
+    pub host: Option<FloatHost<'a>>,
+}
+
+/// The widget a floating widget is attached to.
+#[derive(Clone, Copy)]
+pub struct FloatHost<'a> {
+    pub widget: &'a dyn Focusable,
+    /// Where it is drawn, when it is drawn beneath the floating widget.
+    pub area: Option<Rect>,
 }
 
 impl FloatSpace<'_> {
@@ -219,11 +252,30 @@ impl FloatSpace<'_> {
     }
 }
 
-/// Where a floating widget goes this frame: the area it renders into and the parts it draws in.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Where a floating widget goes: the area it renders into, the parts it draws in, and whatever
+/// placing it worked out that its `render` needs.
+#[derive(Clone)]
 pub struct FloatPlacement {
     area: Rect,
     parts: Vec<Rect>,
+    kept: Option<Arc<dyn Any + Send + Sync>>,
+}
+
+impl PartialEq for FloatPlacement {
+    fn eq(&self, other: &Self) -> bool {
+        self.area == other.area && self.parts == other.parts
+    }
+}
+
+impl Eq for FloatPlacement {}
+
+impl std::fmt::Debug for FloatPlacement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FloatPlacement")
+            .field("area", &self.area)
+            .field("parts", &self.parts)
+            .finish_non_exhaustive()
+    }
 }
 
 impl FloatPlacement {
@@ -236,12 +288,24 @@ impl FloatPlacement {
     pub fn of_parts(parts: impl IntoIterator<Item = Rect>) -> Self {
         let parts: Vec<Rect> = parts.into_iter().filter(|part| !part.is_empty()).collect();
         let area = parts.iter().copied().reduce(Rect::union).unwrap_or_default();
-        Self { area, parts }
+        Self { area, parts, kept: None }
     }
 
-    /// Nowhere: nothing is blanked, drawn or hit this frame.
+    /// Keeps `value` for the widget's `render`, which is handed the placement back in
+    /// [`CurrentWidgetContext::kept`].
+    pub fn keeping<T: Any + Send + Sync>(mut self, value: T) -> Self {
+        self.kept = Some(Arc::new(value));
+        self
+    }
+
+    /// What [`Self::keeping`] kept, if it was a `T`.
+    pub fn kept<T: Any>(&self) -> Option<&T> {
+        self.kept.as_deref()?.downcast_ref()
+    }
+
+    /// Nowhere: nothing is blanked, drawn or hit.
     pub fn hidden() -> Self {
-        Self { area: Rect::default(), parts: Vec::new() }
+        Self { area: Rect::default(), parts: Vec::new(), kept: None }
     }
 
     pub fn area(&self) -> Rect {
@@ -258,8 +322,11 @@ impl FloatPlacement {
 }
 
 pub trait Floatable: Renderable {
-    /// Where it goes this frame; unless hidden, it renders into the area straight after.
-    fn place(&mut self, space: FloatSpace<'_>, ctx: &ViewContext) -> FloatPlacement;
+    /// Where it goes in `space`; unless hidden, it renders into that area.
+    ///
+    /// Reads only, so a handler asking where it is and the frame get the same answer. What it
+    /// works out for its `render` goes back with the placement: [`FloatPlacement::keeping`].
+    fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> FloatPlacement;
 }
 
 pub trait FloatableFocusable: Focusable + Floatable {}
@@ -564,7 +631,7 @@ impl FloatingEntry {
         }
     }
 
-    pub(crate) fn place(&mut self, space: FloatSpace<'_>, ctx: &ViewContext) -> FloatPlacement {
+    pub(crate) fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> FloatPlacement {
         match self {
             FloatingEntry::RenderOnly(entry) => entry.widget.place(space, ctx),
             FloatingEntry::Focus(entry) => entry.widget.place(space, ctx),
@@ -575,17 +642,26 @@ impl FloatingEntry {
 #[derive(Clone, Debug)]
 pub struct CurrentWidgetContext {
     pub widget: CurrentWidget,
+    /// Where a floating widget was placed, while it is drawn.
+    pub placement: Option<FloatPlacement>,
 }
 
 impl CurrentWidgetContext {
     pub fn new(widget: CurrentWidget) -> Self {
-        Self { widget }
+        Self { widget, placement: None }
+    }
+
+    /// What this floating widget's placement kept for its `render`, if that was a `T`.
+    pub fn kept<T: Any>(&self) -> Option<&T> {
+        self.placement.as_ref()?.kept()
     }
 }
 
 pub trait Renderable: Any + Send + Sync + 'static {
+    /// Draws the widget into `area` as it stands. Reads only: what a frame shows is settled
+    /// before it is drawn, in [`Self::settle`].
     fn render(
-        &mut self,
+        &self,
         area: Rect,
         buf: &mut Buffer,
         view_context: &ViewContext,
@@ -594,10 +670,13 @@ pub trait Renderable: Any + Send + Sync + 'static {
 
     /// Bring derived state back into agreement with its sources; gets no payload.
     ///
+    /// The one place state that depends on where the widget is drawn is saved: a docked or main
+    /// widget reads its [`Seat`] from `ctx`, a floating one asks `ctx` to place it.
+    ///
     /// May act through `ctx`, but repeated settles with nothing changed in between must
     /// queue nothing: the window is settled again after its writes apply. The settling
-    /// widget is detached, so reads of its own slot through `ctx` answer `None`. Runs more
-    /// often than `render`; gate anything expensive.
+    /// widget is detached, so reads of its own slot through `ctx` answer `None`. Runs after
+    /// every handler and on every redraw; gate anything expensive.
     fn settle(
         &mut self,
         _ctx: &mut dyn ExecutionContext,

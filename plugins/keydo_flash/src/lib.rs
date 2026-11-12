@@ -12,7 +12,6 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::Weak;
 
-use keydo_core::config::EditorConfig;
 use keydo_core::extensions::Extensible;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
@@ -20,6 +19,7 @@ use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::ratatui::style::Modifier;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::theme::Theme;
+use keydo_core::tui::widget::Seat;
 use keydo_core::tui::widget::document::decoration::DecorationContext;
 use keydo_core::tui::widget::document::decoration::DecorationProvider;
 use keydo_core::tui::widget::document::decoration::DecorationSink;
@@ -43,22 +43,20 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    /// Labels the words the next frame of `editor` shows and has its view draw them, or `None`
-    /// with no word on screen.
-    pub(crate) fn begin(editor: &mut Editor, config: &EditorConfig) -> Option<Arc<Self>> {
-        let document = &editor.document;
-        let session = document.with_shown(config, |buffer, shown| {
-            let text = buffer.rope.slice(..);
-            let cursor = document.selection().primary().cursor(text);
-            let targets = labels::targets(text, shown, cursor);
-            (!targets.is_empty()).then(|| {
-                Arc::new(Self {
-                    epoch: buffer.history.mutation_epoch(),
-                    targets,
-                    first: OnceLock::new(),
-                })
-            })
-        })??;
+    /// Labels the words `editor` shows in `seat` and has its view draw them, or `None` with no
+    /// word on screen.
+    pub(crate) fn begin(editor: &mut Editor, seat: &Seat) -> Option<Arc<Self>> {
+        let session = {
+            let laid = editor.document.laid(seat);
+            let text = laid.text();
+            let cursor = editor.document.selection().primary().cursor(text);
+            let targets = labels::targets(text, &laid.shown(), cursor);
+            if targets.is_empty() {
+                return None;
+            }
+            let epoch = laid.buffer().history.mutation_epoch();
+            Arc::new(Self { epoch, targets, first: OnceLock::new() })
+        };
         editor.document.extensions_mut().insert(Labels(Arc::downgrade(&session)));
         Some(session)
     }

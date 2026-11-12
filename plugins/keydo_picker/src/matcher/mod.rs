@@ -60,9 +60,9 @@ pub trait PickerMatcher<T>: Send + Sync + 'static {
     /// Returns a snapshot of the current matching results.
     fn snapshot(&self) -> Box<dyn PickerSnapshot<T> + '_>;
 
-    /// Advances the matcher.
-    /// Call once per render frame.
-    fn tick(&mut self, timeout_ms: u64);
+    /// Advances the matcher, taking in what was pushed and what has matched since, and says
+    /// whether it is still matching. Call from a handler; a frame only reads the snapshot.
+    fn tick(&mut self, timeout_ms: u64) -> bool;
 
     /// Restarts the item stream, clearing all prior items.
     /// Returns the new active injector.

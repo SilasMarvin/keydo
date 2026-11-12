@@ -468,7 +468,7 @@ impl ActionEntry {
 // TODO: Update this to use the keydo_picker
 impl Renderable for CommandPaletteWidget {
     fn render(
-        &mut self,
+        &self,
         area: Rect,
         buf: &mut Buffer,
         ctx: &ViewContext,

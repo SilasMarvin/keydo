@@ -32,7 +32,10 @@ use crate::selection::Range;
 use crate::selection::Selection;
 use crate::transaction::Change;
 use crate::transaction::Transaction;
+use crate::tui::widget::Seat;
+use crate::tui::widget::document::Laid;
 use crate::tui::widget::document::ViewAlign;
+use crate::tui::widget::document::ViewPosition;
 use crate::tui::widget::editor::Editor;
 use crate::tui::widget::editor::movement::PreparedEdit;
 
@@ -67,52 +70,45 @@ impl Editor {
         count: u16,
         dir: Direction,
         behaviour: Movement,
-        config: &EditorConfig,
+        seat: &Seat,
         motion: VerticalMotion,
     ) {
-        let document = &self.document;
-        let Some(selection) = document.with_layout(config, |slice, layout| {
-            let mut annotations = layout.annotations();
-            document.selection().clone().transform(|range| {
+        let selection = {
+            let laid = self.document.laid(seat);
+            let mut annotations = laid.layout().annotations();
+            self.document.selection().clone().transform(|range| {
                 motion(
-                    slice,
+                    laid.text(),
                     range,
                     dir,
                     count as usize,
                     behaviour,
-                    layout.format(),
+                    laid.layout().format(),
                     &mut annotations,
                 )
             })
-        }) else {
-            return;
         };
         self.set_selection(selection);
     }
 
     /// Move the cursor up by logical lines.
-    pub fn move_line_up(&mut self, count: u16, behaviour: Movement, config: &EditorConfig) {
-        self.move_line(count, Direction::Backward, behaviour, config, move_vertically);
+    pub fn move_line_up(&mut self, count: u16, behaviour: Movement, seat: &Seat) {
+        self.move_line(count, Direction::Backward, behaviour, seat, move_vertically);
     }
 
     /// Move the cursor down by logical lines.
-    pub fn move_line_down(&mut self, count: u16, behaviour: Movement, config: &EditorConfig) {
-        self.move_line(count, Direction::Forward, behaviour, config, move_vertically);
+    pub fn move_line_down(&mut self, count: u16, behaviour: Movement, seat: &Seat) {
+        self.move_line(count, Direction::Forward, behaviour, seat, move_vertically);
     }
 
     /// Move the cursor up by visual rows.
-    pub fn move_visual_line_up(&mut self, count: u16, behaviour: Movement, config: &EditorConfig) {
-        self.move_line(count, Direction::Backward, behaviour, config, move_vertically_visual);
+    pub fn move_visual_line_up(&mut self, count: u16, behaviour: Movement, seat: &Seat) {
+        self.move_line(count, Direction::Backward, behaviour, seat, move_vertically_visual);
     }
 
     /// Move the cursor down by visual rows.
-    pub fn move_visual_line_down(
-        &mut self,
-        count: u16,
-        behaviour: Movement,
-        config: &EditorConfig,
-    ) {
-        self.move_line(count, Direction::Forward, behaviour, config, move_vertically_visual);
+    pub fn move_visual_line_down(&mut self, count: u16, behaviour: Movement, seat: &Seat) {
+        self.move_line(count, Direction::Forward, behaviour, seat, move_vertically_visual);
     }
 
     /// Apply a word motion to every range in the selection. With
@@ -248,85 +244,86 @@ impl Editor {
         self.transform_selection(|doc, range| movement::goto_column(doc, range, column, behaviour));
     }
 
-    /// Number of lines in half of the most recently rendered viewport.
-    fn half_page_lines(&self) -> u16 {
-        self.document.state.last_area.map(|area| (area.height / 2).max(1)).unwrap_or(10)
+    /// Move the cursor up by half the rows the seat shows.
+    pub fn move_half_page_up(&mut self, behaviour: Movement, seat: &Seat) {
+        let lines = (seat.area.height / 2).max(1);
+        self.move_line(lines, Direction::Backward, behaviour, seat, move_vertically);
     }
 
-    pub fn move_half_page_up(&mut self, behaviour: Movement, config: &EditorConfig) {
-        let lines = self.half_page_lines();
-        self.move_line(lines, Direction::Backward, behaviour, config, move_vertically);
+    /// Move the cursor down by half the rows the seat shows.
+    pub fn move_half_page_down(&mut self, behaviour: Movement, seat: &Seat) {
+        let lines = (seat.area.height / 2).max(1);
+        self.move_line(lines, Direction::Forward, behaviour, seat, move_vertically);
     }
 
-    pub fn move_half_page_down(&mut self, behaviour: Movement, config: &EditorConfig) {
-        let lines = self.half_page_lines();
-        self.move_line(lines, Direction::Forward, behaviour, config, move_vertically);
+    /// Move the cursor up by the rows the seat shows.
+    pub fn move_page_up(&mut self, behaviour: Movement, seat: &Seat) {
+        let lines = seat.area.height.max(1);
+        self.move_line(lines, Direction::Backward, behaviour, seat, move_vertically);
     }
 
-    /// Number of lines in the most recently rendered viewport.
-    fn page_lines(&self) -> u16 {
-        self.document.state.last_area.map(|area| area.height.max(1)).unwrap_or(20)
-    }
-
-    pub fn move_page_up(&mut self, behaviour: Movement, config: &EditorConfig) {
-        let lines = self.page_lines();
-        self.move_line(lines, Direction::Backward, behaviour, config, move_vertically);
-    }
-
-    pub fn move_page_down(&mut self, behaviour: Movement, config: &EditorConfig) {
-        let lines = self.page_lines();
-        self.move_line(lines, Direction::Forward, behaviour, config, move_vertically);
+    /// Move the cursor down by the rows the seat shows.
+    pub fn move_page_down(&mut self, behaviour: Movement, seat: &Seat) {
+        let lines = seat.area.height.max(1);
+        self.move_line(lines, Direction::Forward, behaviour, seat, move_vertically);
     }
 
     /// Move the cursor to the top, center, or bottom of the viewport
     /// (respecting scrolloff) without scrolling the view.
-    pub fn goto_window(&mut self, align: ViewAlign, behaviour: Movement, config: &EditorConfig) {
-        let Some(area) = self.document.state.last_area else { return };
-        let height = area.height as usize;
-        if height == 0 {
-            return;
+    pub fn goto_window(&mut self, align: ViewAlign, behaviour: Movement, seat: &Seat) {
+        let scrolloff = seat.config.editor.scrolloff as usize;
+        let selection =
+            self.selection_in_window(&self.document.laid(seat), align, behaviour, scrolloff);
+        if let Some(selection) = selection {
+            self.set_selection(selection);
         }
-        let scrolloff = (self.document.state.scrolloff as usize).min(height.saturating_sub(1) / 2);
-        let view_pos = self.document.state.view_position;
+    }
 
-        let document = &self.document;
-        let selection = document.with_layout(config, |slice, layout| {
-            let text_fmt = layout.format();
-            let annotations = layout.annotations();
+    /// The selection with its cursor at `align` in the view `laid` shows, if there is text there.
+    fn selection_in_window(
+        &self,
+        laid: &Laid<'_>,
+        align: ViewAlign,
+        behaviour: Movement,
+        scrolloff: usize,
+    ) -> Option<Selection> {
+        let height = laid.text_area().height as usize;
+        if height == 0 {
+            return None;
+        }
+        let scrolloff = scrolloff.min(height.saturating_sub(1) / 2);
+        let view_pos = laid.view();
+        let (slice, layout) = (laid.text(), laid.layout());
+        let text_fmt = layout.format();
+        let annotations = layout.annotations();
 
-            // Like helix, Center and Bottom align against the last viewport row
-            // that has content, so a document shorter than the viewport targets
-            // the middle/end of the text rather than empty rows.
-            let top_row =
-                visual_offset_from_block(slice, 0, view_pos.anchor, text_fmt, &annotations).0.row
-                    + view_pos.vertical_offset;
-            let (total_rows, _) = softwrapped_dimensions(slice, text_fmt, &annotations);
-            let last_visual_line =
-                (height - 1).min(total_rows.saturating_sub(1).saturating_sub(top_row));
+        // Like helix, Center and Bottom align against the last viewport row
+        // that has content, so a document shorter than the viewport targets
+        // the middle/end of the text rather than empty rows.
+        let top_row =
+            visual_offset_from_block(slice, 0, view_pos.anchor, text_fmt, &annotations).0.row
+                + view_pos.vertical_offset;
+        let (total_rows, _) = softwrapped_dimensions(slice, text_fmt, &annotations);
+        let last_visual_line =
+            (height - 1).min(total_rows.saturating_sub(1).saturating_sub(top_row));
 
-            let visual_line = match align {
-                ViewAlign::Top => scrolloff,
-                ViewAlign::Center => last_visual_line / 2,
-                ViewAlign::Bottom => last_visual_line.saturating_sub(scrolloff),
-            };
-            // Both margins together can be taller than what the view shows of the document, at
-            // its end or in a window of a few rows. The top margin wins then, so the cursor stays
-            // where the view already is rather than moving and scrolling it back.
-            let lowest = scrolloff.min(last_visual_line);
-            let highest = last_visual_line.saturating_sub(scrolloff).max(lowest);
-            let visual_line = visual_line.clamp(lowest, highest);
-            let in_view = |row: usize| (view_pos.vertical_offset + row) as isize;
-            let target = in_view(visual_line);
-            let allowed = in_view(lowest)..=in_view(highest);
+        let visual_line = match align {
+            ViewAlign::Top => scrolloff,
+            ViewAlign::Center => last_visual_line / 2,
+            ViewAlign::Bottom => last_visual_line.saturating_sub(scrolloff),
+        };
+        // Both margins together can be taller than what the view shows of the document, at
+        // its end or in a window of a few rows. The top margin wins then, so the cursor stays
+        // where the view already is rather than moving and scrolling it back.
+        let lowest = scrolloff.min(last_visual_line);
+        let highest = last_visual_line.saturating_sub(scrolloff).max(lowest);
+        let visual_line = visual_line.clamp(lowest, highest);
+        let in_view = |row: usize| (view_pos.vertical_offset + row) as isize;
+        let target = in_view(visual_line);
+        let allowed = in_view(lowest)..=in_view(highest);
 
-            let pos = match char_idx_on_text_row(
-                slice,
-                view_pos.anchor,
-                target,
-                0,
-                text_fmt,
-                &annotations,
-            ) {
+        let pos =
+            match char_idx_on_text_row(slice, view_pos.anchor, target, 0, text_fmt, &annotations) {
                 Ok(pos) => pos,
                 // Rows of virtual lines hold no text. The nearest row that does and that the view
                 // can show without scrolling takes their place; with none, there is nowhere to go.
@@ -346,49 +343,43 @@ impl Editor {
                     .0
                 }
             };
-            Some(
-                document
-                    .selection()
-                    .clone()
-                    .transform(|range| range.put_cursor(slice, pos, behaviour == Movement::Extend)),
-            )
-        });
-        if let Some(selection) = selection.flatten() {
-            self.set_selection(selection);
-        }
+        Some(
+            self.document
+                .selection()
+                .clone()
+                .transform(|range| range.put_cursor(slice, pos, behaviour == Movement::Extend)),
+        )
     }
 
-    /// Realign the viewport around the cursor on the next render.
+    /// Asks for the cursor's line to be put at `align` in the view.
     pub fn align_view(&mut self, align: ViewAlign) {
-        self.document.state.align_on_next_render = Some(align);
+        self.document.align_view(align);
     }
 
     /// Horizontally center the viewport on the cursor. No-op when soft wrap
     /// is enabled (there is no horizontal scrolling to align).
-    pub fn align_view_middle(&mut self, config: &EditorConfig) {
-        let Some(area) = self.document.state.last_area else { return };
-        let document = &self.document;
-        let col = document.with_layout(config, |slice, layout| {
-            if layout.format().soft_wrap {
-                return None;
+    pub fn align_view_middle(&mut self, seat: &Seat) {
+        let view = {
+            let laid = self.document.laid(seat);
+            let format = laid.layout().format();
+            if format.soft_wrap {
+                return;
             }
-            let cursor = document.selection().primary().cursor(slice);
-            let anchor = document.state.view_position.anchor;
-            let annotations = layout.annotations();
-            Some(
-                visual_offset_from_block(slice, anchor, cursor, layout.format(), &annotations)
-                    .0
-                    .col,
-            )
-        });
-        let Some(col) = col.flatten() else { return };
-        self.document.state.view_position.horizontal_offset =
-            col.saturating_sub(area.width as usize / 2);
+            let slice = laid.text();
+            let cursor = self.document.selection().primary().cursor(slice);
+            let view = laid.view();
+            let annotations = laid.layout().annotations();
+            let col =
+                visual_offset_from_block(slice, view.anchor, cursor, format, &annotations).0.col;
+            let horizontal_offset = col.saturating_sub(laid.text_area().width as usize / 2);
+            ViewPosition { horizontal_offset, ..view }
+        };
+        self.document.set_view(view);
     }
 
     /// Scroll the view by `lines`, pulling the primary cursor along just
-    /// enough to keep it inside the scrolloff bounds (otherwise the
-    /// render-time clamp would scroll the view right back to the cursor).
+    /// enough to keep it inside the scrolloff bounds (otherwise the view
+    /// would follow the cursor straight back).
     /// With [`Movement::Extend`] the pulled cursor extends the primary
     /// selection instead of collapsing it.
     pub fn scroll_view(
@@ -396,20 +387,21 @@ impl Editor {
         lines: u16,
         direction: Direction,
         behaviour: Movement,
-        config: &EditorConfig,
+        seat: &Seat,
     ) {
-        let Some(area) = self.document.state.last_area else { return };
-        let height = area.height as usize;
+        let height = seat.area.height as usize;
         if height == 0 || lines == 0 {
             return;
         }
-        let scrolloff_top =
-            (self.document.state.scrolloff as usize).min(height.saturating_sub(1) / 2);
-        let scrolloff_bottom = (self.document.state.scrolloff as usize).min(height / 2);
+        let scrolloff = seat.config.editor.scrolloff as usize;
+        let scrolloff_top = scrolloff.min(height.saturating_sub(1) / 2);
+        let scrolloff_bottom = scrolloff.min(height / 2);
 
-        let view_pos = self.document.state.view_position;
         let document = &self.document;
-        let scrolled = document.with_layout(config, |slice, layout| {
+        let (view, selection) = {
+            let laid = document.laid(seat);
+            let view_pos = laid.view();
+            let (slice, layout) = (laid.text(), laid.layout());
             let text_fmt = layout.format();
             let annotations = layout.annotations();
             let offset = match direction {
@@ -472,12 +464,9 @@ impl Editor {
                 );
                 document.selection().clone().replace(index, primary)
             });
-            (anchor, vertical_offset, selection)
-        });
-        let Some((anchor, vertical_offset, selection)) = scrolled else { return };
-
-        self.document.state.view_position.anchor = anchor;
-        self.document.state.view_position.vertical_offset = vertical_offset;
+            (ViewPosition { anchor, vertical_offset, ..view_pos }, selection)
+        };
+        self.document.set_view(view);
         if let Some(selection) = selection {
             self.set_selection(selection);
         }
@@ -879,6 +868,7 @@ mod test {
     use super::*;
     use crate::buffer::core::Buffer;
     use crate::buffer::core::BufferSource;
+    use crate::config::EditorConfig;
     use crate::config::GlobalConfig;
     use crate::config::ThemeConfig;
     use crate::indent::IndentStyle;
@@ -886,32 +876,42 @@ mod test {
     use crate::multiplexer::CommandTemplate;
     use crate::multiplexer::MultiplexerConfig;
     use crate::position::Position;
+    use crate::test::runtime;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
     use crate::tui::widget::editor::movement::EditorMovementFactory;
 
-    /// Editor over an in-memory buffer, as if last rendered into a
-    /// `width` x `height` text area with scrolloff 2.
-    fn editor(text: &str, width: u16, height: u16) -> Editor {
+    /// Editor over an in-memory buffer.
+    fn editor(text: &str) -> Editor {
         let buffer = Buffer::from_rope_with_source(
             BufferSource::Memory { name: "test".into() },
             Rope::from_str(text),
             None,
         );
-        let mut editor = Editor::new(
+        Editor::new(
             Arc::new(RwLock::new(buffer)),
             NoopEditorMovementFactory.create(),
             Arc::default(),
             1,
-        );
-        editor.document.state.last_area = Some(Rect::new(0, 0, width, height));
-        editor.document.state.scrolloff = 2;
-        editor
+        )
+    }
+
+    /// A 20 by 10 seat with no gutters.
+    fn seat(config: &EditorConfig) -> Seat {
+        seat_of(config, 20, 10)
+    }
+
+    fn seat_of(config: &EditorConfig, width: u16, height: u16) -> Seat {
+        runtime::seat(config.clone(), Rect::new(0, 0, width, height))
+    }
+
+    fn test_config() -> EditorConfig {
+        EditorConfig { scrolloff: 2, ..EditorConfig::default() }
     }
 
     /// A 30-line document ("line 0\n" .. "line 29\n").
     fn editor_30_lines() -> Editor {
         let text: String = (0..30).map(|i| format!("line {i}\n")).collect();
-        editor(&text, 20, 10)
+        editor(&text)
     }
 
     fn line(editor: &Editor, line: usize) -> usize {
@@ -931,56 +931,56 @@ mod test {
         pos - slice.line_to_char(slice.char_to_line(pos))
     }
 
-    fn j(editor: &mut Editor, config: &EditorConfig) {
-        editor.move_visual_line_down(1, Movement::Move, config);
+    fn j(editor: &mut Editor, seat: &Seat) {
+        editor.move_visual_line_down(1, Movement::Move, seat);
     }
-    fn gj(editor: &mut Editor, config: &EditorConfig) {
-        editor.move_line_down(1, Movement::Move, config);
+    fn gj(editor: &mut Editor, seat: &Seat) {
+        editor.move_line_down(1, Movement::Move, seat);
     }
-    fn gk(editor: &mut Editor, config: &EditorConfig) {
-        editor.move_line_up(1, Movement::Move, config);
+    fn gk(editor: &mut Editor, seat: &Seat) {
+        editor.move_line_up(1, Movement::Move, seat);
     }
 
     #[test]
     fn test_scroll_view_pulls_cursor_only_at_scrolloff() {
         let mut editor = editor_30_lines();
-        let config = EditorConfig::default();
+        let config = test_config();
         editor.set_selection(Selection::point(line(&editor, 5)));
 
         // A cursor still inside the scrolloff bounds stays put.
-        editor.scroll_view(1, Direction::Forward, Movement::Move, &config);
-        assert_eq!(editor.document.state.view_position.anchor, line(&editor, 1));
+        editor.scroll_view(1, Direction::Forward, Movement::Move, &seat(&config));
+        assert_eq!(editor.document.saved_view().anchor, line(&editor, 1));
         assert_eq!(cursor_line(&editor), 5);
 
         // Scrolling the top edge (anchor + scrolloff) past the cursor pulls
         // the cursor along to the edge.
-        editor.scroll_view(4, Direction::Forward, Movement::Move, &config);
-        assert_eq!(editor.document.state.view_position.anchor, line(&editor, 5));
+        editor.scroll_view(4, Direction::Forward, Movement::Move, &seat(&config));
+        assert_eq!(editor.document.saved_view().anchor, line(&editor, 5));
         assert_eq!(cursor_line(&editor), 7);
 
         // Same on the way back up: the bottom edge is
         // anchor + height - 1 - scrolloff.
-        editor.set_selection(Selection::point(line(&editor, 13)));
-        editor.scroll_view(1, Direction::Backward, Movement::Move, &config);
-        assert_eq!(editor.document.state.view_position.anchor, line(&editor, 4));
+        editor.set_selection(Selection::point(line(&editor, 12)));
+        editor.scroll_view(1, Direction::Backward, Movement::Move, &seat(&config));
+        assert_eq!(editor.document.saved_view().anchor, line(&editor, 4));
         assert_eq!(cursor_line(&editor), 11);
     }
 
     #[test]
     fn test_scroll_view_extend_keeps_anchor() {
         let mut editor = editor_30_lines();
-        let config = EditorConfig::default();
+        let config = test_config();
         editor.set_selection(Selection::point(0));
 
-        editor.scroll_view(5, Direction::Forward, Movement::Extend, &config);
+        editor.scroll_view(5, Direction::Forward, Movement::Extend, &seat(&config));
         let range = editor.document.selection().primary();
         assert_eq!(range.anchor, 0);
         assert_eq!(cursor_line(&editor), 7);
 
         // The Move flavour collapses the pulled selection to a point.
         editor.set_selection(Selection::point(0));
-        editor.document.state.view_position.anchor = 0;
-        editor.scroll_view(5, Direction::Forward, Movement::Move, &config);
+        editor.document.set_view(ViewPosition::default());
+        editor.scroll_view(5, Direction::Forward, Movement::Move, &seat(&config));
         let range = editor.document.selection().primary();
         assert_eq!(range.anchor, range.head);
         assert_eq!(cursor_line(&editor), 7);
@@ -989,22 +989,24 @@ mod test {
     #[test]
     fn test_goto_window() {
         let mut editor = editor_30_lines();
-        let config = EditorConfig::default();
-        editor.document.state.view_position.anchor = line(&editor, 5);
+        let config = test_config();
+        let anchor = line(&editor, 5);
+        editor.set_selection(Selection::point(line(&editor, 8)));
+        editor.document.set_view(ViewPosition { anchor, ..ViewPosition::default() });
 
         // Top/Bottom respect scrolloff; Center splits the full viewport.
-        editor.goto_window(ViewAlign::Top, Movement::Move, &config);
+        editor.goto_window(ViewAlign::Top, Movement::Move, &seat(&config));
         assert_eq!(cursor_line(&editor), 7);
-        editor.goto_window(ViewAlign::Center, Movement::Move, &config);
+        editor.goto_window(ViewAlign::Center, Movement::Move, &seat(&config));
         assert_eq!(cursor_line(&editor), 9);
-        editor.goto_window(ViewAlign::Bottom, Movement::Move, &config);
+        editor.goto_window(ViewAlign::Bottom, Movement::Move, &seat(&config));
         assert_eq!(cursor_line(&editor), 12);
 
         // Extend keeps the selection anchored at the original position;
         // extending backward keeps the grapheme under the original cursor
         // selected, so the anchor sits one past it.
         editor.set_selection(Selection::point(line(&editor, 9)));
-        editor.goto_window(ViewAlign::Top, Movement::Extend, &config);
+        editor.goto_window(ViewAlign::Top, Movement::Extend, &seat(&config));
         let range = editor.document.selection().primary();
         assert_eq!(range.anchor, line(&editor, 9) + 1);
         assert_eq!(cursor_line(&editor), 7);
@@ -1014,61 +1016,60 @@ mod test {
     fn test_goto_window_short_doc() {
         // 4 lines in a 10-row viewport: alignment targets the last row with
         // content (row 4, the line past the trailing newline), not row 9.
-        let mut editor = editor("a\nb\nc\nd\n", 20, 10);
-        editor.document.state.scrolloff = 0;
-        let config = EditorConfig::default();
+        let mut editor = editor("a\nb\nc\nd\n");
+        let config = EditorConfig { scrolloff: 0, ..test_config() };
 
-        editor.goto_window(ViewAlign::Top, Movement::Move, &config);
+        editor.goto_window(ViewAlign::Top, Movement::Move, &seat(&config));
         assert_eq!(cursor_line(&editor), 0);
-        editor.goto_window(ViewAlign::Center, Movement::Move, &config);
+        editor.goto_window(ViewAlign::Center, Movement::Move, &seat(&config));
         assert_eq!(cursor_line(&editor), 2);
-        editor.goto_window(ViewAlign::Bottom, Movement::Move, &config);
+        editor.goto_window(ViewAlign::Bottom, Movement::Move, &seat(&config));
         assert_eq!(cursor_line(&editor), 4);
     }
 
     #[test]
     fn test_align_view_middle() {
         let text = "x".repeat(100);
-        let mut editor = editor(&text, 20, 10);
-        let config = EditorConfig::default();
+        let mut editor = editor(&text);
+        let config = test_config();
 
         // Cursor at column 50 in a width-20 viewport: scroll to 50 - 20/2.
         editor.set_selection(Selection::point(50));
-        editor.align_view_middle(&config);
-        assert_eq!(editor.document.state.view_position.horizontal_offset, 40);
+        editor.align_view_middle(&seat(&config));
+        assert_eq!(editor.document.saved_view().horizontal_offset, 40);
 
         // Near the line start there is nothing to scroll.
         editor.set_selection(Selection::point(5));
-        editor.align_view_middle(&config);
-        assert_eq!(editor.document.state.view_position.horizontal_offset, 0);
+        editor.align_view_middle(&seat(&config));
+        assert_eq!(editor.document.saved_view().horizontal_offset, 0);
 
         // With soft wrap there is no horizontal scrolling to align: no-op.
-        let mut soft_wrap_config = EditorConfig::default();
+        let mut soft_wrap_config = test_config();
         soft_wrap_config.soft_wrap.enable = true;
         editor.set_selection(Selection::point(50));
-        editor.align_view_middle(&soft_wrap_config);
-        assert_eq!(editor.document.state.view_position.horizontal_offset, 0);
+        editor.align_view_middle(&seat(&soft_wrap_config));
+        assert_eq!(editor.document.saved_view().horizontal_offset, 0);
     }
 
     #[test]
     fn test_visual_line_preserves_sticky_column_through_short_lines() {
-        let mut editor = editor("hello\nhi\nworld\nhi\nfive\n", 20, 10);
-        let config = EditorConfig::default();
+        let mut editor = editor("hello\nhi\nworld\nhi\nfive\n");
+        let config = test_config();
         editor.set_selection(Selection::point(4));
 
-        j(&mut editor, &config);
+        j(&mut editor, &seat(&config));
         assert_eq!(cursor_line(&editor), 1);
         assert_eq!(cursor_col(&editor), 2);
 
-        j(&mut editor, &config);
+        j(&mut editor, &seat(&config));
         assert_eq!(cursor_line(&editor), 2);
         assert_eq!(cursor_col(&editor), 4);
 
-        j(&mut editor, &config);
+        j(&mut editor, &seat(&config));
         assert_eq!(cursor_line(&editor), 3);
         assert_eq!(cursor_col(&editor), 2);
 
-        j(&mut editor, &config);
+        j(&mut editor, &seat(&config));
         assert_eq!(cursor_line(&editor), 4);
         assert_eq!(cursor_col(&editor), 4);
     }
@@ -1086,13 +1087,13 @@ mod test {
     fn test_sticky_column_survives_widening_between_moves() {
         // Widening moves `head` but leaves `cursor()` and the sticky column alone, so a
         // j/k chain keeps its column either way.
-        let mut editor = editor("hello\nhi\nworld\nhi\nfive\n", 20, 10);
-        let config = EditorConfig::default();
+        let mut editor = editor("hello\nhi\nworld\nhi\nfive\n");
+        let config = test_config();
         editor.set_selection(Selection::point(4));
         widen(&mut editor);
 
         for (line, col) in [(1, 2), (2, 4), (3, 2), (4, 4)] {
-            j(&mut editor, &config);
+            j(&mut editor, &seat(&config));
             widen(&mut editor);
             assert_eq!(cursor_line(&editor), line);
             assert_eq!(cursor_col(&editor), col);
@@ -1111,12 +1112,12 @@ mod test {
         // j → row 3 col 4 — 'bcde' only fills cols 0..=3; the next grapheme
         // is the trailing '\n' at col 4 (char 31). The algorithm pins the
         // target col even when the row is short.
-        let mut editor = editor("abcdefghijklmnopqrstuvwxyz\nbcde\n", 12, 10);
-        let mut config = EditorConfig::default();
+        let mut editor = editor("abcdefghijklmnopqrstuvwxyz\nbcde\n");
+        let mut config = test_config();
         config.soft_wrap.enable = true;
         editor.set_selection(Selection::point(13));
 
-        j(&mut editor, &config);
+        j(&mut editor, &seat_of(&config, 12, 10));
         assert_eq!(
             editor
                 .document
@@ -1126,7 +1127,7 @@ mod test {
             22,
         );
 
-        j(&mut editor, &config);
+        j(&mut editor, &seat_of(&config, 12, 10));
         assert_eq!(
             editor
                 .document
@@ -1139,12 +1140,12 @@ mod test {
 
     #[test]
     fn test_visual_line_extend_keeps_anchor() {
-        let mut editor = editor("hello\nhi\nworld\n", 20, 10);
-        let config = EditorConfig::default();
+        let mut editor = editor("hello\nhi\nworld\n");
+        let config = test_config();
         editor.set_selection(Selection::point(4));
 
         let original_anchor = editor.document.selection().primary().anchor;
-        editor.move_visual_line_down(1, Movement::Extend, &config);
+        editor.move_visual_line_down(1, Movement::Extend, &seat(&config));
         // Anchor stays put even though the head moves down.
         assert_eq!(editor.document.selection().primary().anchor, original_anchor);
         assert_eq!(cursor_line(&editor), 1);
@@ -1158,13 +1159,13 @@ mod test {
         // does. The only behavior the two flavors differ on is soft-wrap
         // awareness, which isn't exercised here, so we just assert that the
         // column is preserved across a jump back up.
-        let mut editor = editor("hello\nhi\nworld\n", 20, 10);
-        let config = EditorConfig::default();
+        let mut editor = editor("hello\nhi\nworld\n");
+        let config = test_config();
         editor.set_selection(Selection::point(4));
 
-        gj(&mut editor, &config);
+        gj(&mut editor, &seat(&config));
         assert_eq!(cursor_col(&editor), 2);
-        gk(&mut editor, &config);
+        gk(&mut editor, &seat(&config));
         // Sticky column restored on the wider line.
         assert_eq!(cursor_col(&editor), 4);
     }
@@ -1174,13 +1175,13 @@ mod test {
         // A horizontal jump should clear the sticky col so the next vertical
         // motion starts fresh from the new cursor column. `put_cursor` clears
         // it for non-extending moves; vertical motion then writes the new col.
-        let mut editor = editor("hello\nhi\nworld\n", 20, 10);
-        let config = EditorConfig::default();
+        let mut editor = editor("hello\nhi\nworld\n");
+        let config = test_config();
         editor.set_selection(Selection::point(4));
 
         // Build up a sticky col by jumping down twice.
-        j(&mut editor, &config);
-        j(&mut editor, &config);
+        j(&mut editor, &seat(&config));
+        j(&mut editor, &seat(&config));
         assert_eq!(
             editor.document.selection().primary().old_visual_position,
             Some(Position::new(0, 4))
@@ -1196,8 +1197,8 @@ mod test {
         // With two cursors on a mixed-width buffer, each one should end up
         // with its own sticky column rather than the second range
         // inheriting state from the first.
-        let mut editor = editor("hello\nhi\nworld\nshort\n", 20, 10);
-        let config = EditorConfig::default();
+        let mut editor = editor("hello\nhi\nworld\nshort\n");
+        let config = test_config();
         // Cursor 1: line 0, col 4 (sticky col 4 will survive).
         // Cursor 2: line 2, col 1 (sticky col 1 will survive).
         let line2_start = line(&editor, 2);
@@ -1206,7 +1207,7 @@ mod test {
             0,
         ));
 
-        editor.move_visual_line_down(1, Movement::Move, &config);
+        editor.move_visual_line_down(1, Movement::Move, &seat(&config));
 
         // Each range should land on its expected line with the expected
         // sticky column, independently. Cursor 1 should jump from line 0
@@ -1232,7 +1233,7 @@ mod test {
     // lands the cursor at column 0 of the new blank line.
     #[test]
     fn test_open_line_below_inserts_blank_line_and_places_cursor_at_col0() {
-        let mut editor = editor("hello\nworld", 20, 10);
+        let mut editor = editor("hello\nworld");
         editor.set_selection(Selection::point(2)); // middle of "hello"
         let runtime = test_runtime();
 
@@ -1250,7 +1251,7 @@ mod test {
     // lands the cursor at column 0 of the new blank line.
     #[test]
     fn test_open_line_above_inserts_blank_line_and_places_cursor_at_col0() {
-        let mut editor = editor("hello\nworld", 20, 10);
+        let mut editor = editor("hello\nworld");
         editor.set_selection(Selection::point(7)); // middle of "world"
         let runtime = test_runtime();
 
@@ -1268,7 +1269,7 @@ mod test {
     // line; cursors collapse to single points at col 0 of each new line.
     #[test]
     fn test_open_line_below_multi_cursor() {
-        let mut editor = editor("aaa\nbbb\nccc", 20, 10);
+        let mut editor = editor("aaa\nbbb\nccc");
         let sel = Selection::new(smallvec![Range::point(1), Range::point(5)], 0);
         editor.set_selection(sel);
         let runtime = test_runtime();
@@ -1292,7 +1293,7 @@ mod test {
     // WITHOUT moving the cursor.
     #[test]
     fn test_insert_newline_below_leaves_cursor_in_place() {
-        let mut editor = editor("hello\nworld", 20, 10);
+        let mut editor = editor("hello\nworld");
         editor.set_selection(Selection::point(2)); // middle of "hello"
         let runtime = test_runtime();
 
@@ -1314,7 +1315,7 @@ mod test {
     // WITHOUT moving the cursor.
     #[test]
     fn test_insert_newline_above_leaves_cursor_in_place() {
-        let mut editor = editor("hello\nworld", 20, 10);
+        let mut editor = editor("hello\nworld");
         editor.set_selection(Selection::point(7)); // middle of "world"
         let runtime = test_runtime();
 
@@ -1338,7 +1339,7 @@ mod test {
     // Two cursors on the same line should produce ONE new line per cursor
     #[test]
     fn test_insert_newline_below_same_line_cursors_yield_two_lines() {
-        let mut editor = editor("hello\nworld", 20, 10);
+        let mut editor = editor("hello\nworld");
         let sel = Selection::new(smallvec![Range::point(1), Range::point(4)], 0);
         editor.set_selection(sel);
         let runtime = test_runtime();
@@ -1364,7 +1365,7 @@ mod test {
     // with each cursor landing on its own new line.
     #[test]
     fn test_open_line_below_same_line_cursors_yield_two_lines() {
-        let mut editor = editor("hello\nworld", 20, 10);
+        let mut editor = editor("hello\nworld");
         let sel = Selection::new(smallvec![Range::point(1), Range::point(4)], 0);
         editor.set_selection(sel);
         let runtime = test_runtime();
@@ -1382,7 +1383,7 @@ mod test {
 
     #[test]
     fn test_replace_with_char_point_with_count() {
-        let mut editor = editor("hello", 20, 10);
+        let mut editor = editor("hello");
         editor.set_selection(Selection::point(0));
         let runtime = test_runtime();
 
@@ -1398,7 +1399,7 @@ mod test {
 
     #[test]
     fn test_replace_with_char_point_count_expands_to_count() {
-        let mut editor = editor("abc", 20, 10);
+        let mut editor = editor("abc");
         editor.set_selection(Selection::point(1));
         let runtime = test_runtime();
 
@@ -1416,7 +1417,7 @@ mod test {
     fn test_replace_with_char_counts_from_a_widened_cursor() {
         // A block-cursor mode hands this a one-grapheme range, not an empty one, so a
         // count has to span from the range's start rather than key off emptiness.
-        let mut editor = editor("hello", 20, 10);
+        let mut editor = editor("hello");
         editor.set_selection(Selection::point(0));
         widen(&mut editor);
 
@@ -1428,7 +1429,7 @@ mod test {
 
     #[test]
     fn test_replace_with_char_without_a_count_replaces_the_grapheme_under_the_cursor() {
-        let mut editor = editor("hello", 20, 10);
+        let mut editor = editor("hello");
         editor.set_selection(Selection::point(1));
         widen(&mut editor);
 
@@ -1442,7 +1443,7 @@ mod test {
     fn test_replace_with_char_non_empty_replaces_each_char() {
         // Each char in a non-empty selection is replaced with one copy of the
         // typed char; the selection range stays in place over the new text.
-        let mut editor = editor("hello world", 20, 10);
+        let mut editor = editor("hello world");
         editor.set_selection(Selection::single(0, 5));
         let runtime = test_runtime();
 
@@ -1481,7 +1482,7 @@ mod test {
         // Two 5-char non-empty selections: each char in each selection
         // becomes `t`, the gap chars stay. Buffer length is unchanged and
         // both ranges stay where they were.
-        let mut ed = editor("abcde12345fghij", 20, 10);
+        let mut ed = editor("abcde12345fghij");
         let sel = Selection::new(smallvec![Range::new(0, 5), Range::new(10, 15)], 0);
         ed.set_selection(sel);
         ed.replace_with_char('t', 1, test_runtime());
@@ -1496,7 +1497,7 @@ mod test {
 
     #[test]
     fn test_change_case_toggle_on_selection() {
-        let mut ed = editor("Hello, World!", 20, 10);
+        let mut ed = editor("Hello, World!");
         ed.set_selection(Selection::single(0, 5));
         ed.change_case(crate::movement::case::CaseTransform::Toggle, test_runtime());
         let buffer_guard = ed.document.buffer.read();
@@ -1508,7 +1509,7 @@ mod test {
 
     #[test]
     fn test_change_case_to_uppercase_and_lowercase() {
-        let mut ed = editor("Hello, World!", 20, 10);
+        let mut ed = editor("Hello, World!");
         ed.set_selection(Selection::single(0, 5));
         ed.change_case(crate::movement::case::CaseTransform::Upper, test_runtime());
         {
@@ -1522,7 +1523,7 @@ mod test {
 
     #[test]
     fn test_change_case_point_range_is_noop() {
-        let mut ed = editor("hello", 20, 10);
+        let mut ed = editor("hello");
         ed.set_selection(Selection::point(2));
         ed.change_case(crate::movement::case::CaseTransform::Toggle, test_runtime());
         let buffer_guard = ed.document.buffer.read();
@@ -1535,7 +1536,7 @@ mod test {
         // `ß` uppercases to "SS" (1 -> 2 chars). The transaction's
         // selection-offset tracking should move the range to cover the
         // expanded text.
-        let mut ed = editor("straße", 20, 10);
+        let mut ed = editor("straße");
         ed.set_selection(Selection::single(0, 6));
         ed.change_case(crate::movement::case::CaseTransform::Upper, test_runtime());
         let buffer_guard = ed.document.buffer.read();
@@ -1549,7 +1550,7 @@ mod test {
     fn test_change_case_multi_range() {
         // Two non-empty ranges: each range is case-transformed in place;
         // the gap between them is untouched.
-        let mut ed = editor("abcde12345FGHIJ", 20, 10);
+        let mut ed = editor("abcde12345FGHIJ");
         let sel = Selection::new(smallvec![Range::new(0, 5), Range::new(10, 15)], 0);
         ed.set_selection(sel);
         ed.change_case(crate::movement::case::CaseTransform::Upper, test_runtime());
@@ -1563,7 +1564,7 @@ mod test {
 
     #[test]
     fn test_increment_number_basic() {
-        let mut ed = editor("count = 42", 20, 10);
+        let mut ed = editor("count = 42");
         ed.set_selection(Selection::single(8, 10));
         assert!(ed.increment_number(1, test_runtime()));
         let buffer_guard = ed.document.buffer.read();
@@ -1575,7 +1576,7 @@ mod test {
 
     #[test]
     fn test_increment_number_negative_amount_decrements() {
-        let mut ed = editor("count = 42", 20, 10);
+        let mut ed = editor("count = 42");
         ed.set_selection(Selection::single(8, 10));
         assert!(ed.increment_number(-3, test_runtime()));
         let buffer_guard = ed.document.buffer.read();
@@ -1586,7 +1587,7 @@ mod test {
     fn test_increment_number_zero_amount_keeps_buffer_and_selection() {
         // A zero amount still parses as the same number, so a transaction
         // is applied; the buffer and selection are unchanged.
-        let mut ed = editor("n = 5", 20, 10);
+        let mut ed = editor("n = 5");
         ed.set_selection(Selection::single(4, 5));
         assert!(ed.increment_number(0, test_runtime()));
         let buffer_guard = ed.document.buffer.read();
@@ -1597,7 +1598,7 @@ mod test {
 
     #[test]
     fn test_increment_number_unparseable_text_returns_false_without_changing_buffer() {
-        let mut ed = editor("hello world", 20, 10);
+        let mut ed = editor("hello world");
         ed.set_selection(Selection::single(0, 5));
         assert!(!ed.increment_number(1, test_runtime()));
         let buffer_guard = ed.document.buffer.read();
@@ -1606,7 +1607,7 @@ mod test {
 
     #[test]
     fn test_increment_number_at_end_of_buffer_is_noop() {
-        let mut ed = editor("n = 5", 20, 10);
+        let mut ed = editor("n = 5");
         ed.set_selection(Selection::point(5));
         assert!(!ed.increment_number(1, test_runtime()));
         let buffer_guard = ed.document.buffer.read();
@@ -1617,7 +1618,7 @@ mod test {
 
     #[test]
     fn test_increment_number_tracks_char_positions_around_multibyte_text() {
-        let mut ed = editor("é = 5", 20, 10);
+        let mut ed = editor("é = 5");
         ed.set_selection(Selection::single(4, 5));
         assert!(ed.increment_number(1, test_runtime()));
         let buffer_guard = ed.document.buffer.read();
@@ -1628,7 +1629,7 @@ mod test {
 
     #[test]
     fn test_increment_number_hex_literal() {
-        let mut ed = editor("mask = 0x00ff", 20, 10);
+        let mut ed = editor("mask = 0x00ff");
         ed.set_selection(Selection::single(7, 13));
         assert!(ed.increment_number(1, test_runtime()));
         let buffer_guard = ed.document.buffer.read();
@@ -1641,7 +1642,7 @@ mod test {
     fn test_increment_number_hex_grows_length_selection_follows() {
         // 0xff -> 0x100: width grows from 4 to 5. The selection follows
         // the rewritten text.
-        let mut ed = editor("0xff", 20, 10);
+        let mut ed = editor("0xff");
         ed.set_selection(Selection::single(0, 4));
         assert!(ed.increment_number(1, test_runtime()));
         let buffer_guard = ed.document.buffer.read();
@@ -1652,7 +1653,7 @@ mod test {
 
     #[test]
     fn test_increment_number_hex_clamped_at_zero() {
-        let mut ed = editor("0x0001", 20, 10);
+        let mut ed = editor("0x0001");
         ed.set_selection(Selection::single(0, 6));
         assert!(ed.increment_number(-5, test_runtime()));
         let buffer_guard = ed.document.buffer.read();
@@ -1664,7 +1665,7 @@ mod test {
         // First range parses ("10"), second does not ("abc"). Only the
         // first is rewritten; the unparseable range passes through
         // unchanged and the gap between them stays intact.
-        let mut ed = editor("10 -- abc", 20, 10);
+        let mut ed = editor("10 -- abc");
         let sel = Selection::new(smallvec![Range::new(0, 2), Range::new(6, 9)], 0);
         ed.set_selection(sel);
         assert!(ed.increment_number(1, test_runtime()));
@@ -1685,7 +1686,7 @@ mod test {
         // +10 turns single-digit numbers into two-digit numbers, so the
         // first range's length growth must shift the offsets of the
         // later ranges.
-        let mut ed = editor("1, 2, 3", 20, 10);
+        let mut ed = editor("1, 2, 3");
         let sel =
             Selection::new(smallvec![Range::new(0, 1), Range::new(3, 4), Range::new(6, 7)], 0);
         ed.set_selection(sel);
@@ -1701,7 +1702,7 @@ mod test {
 
     #[test]
     fn test_increment_number_returns_false_and_skips_history_when_no_range_parses() {
-        let mut ed = editor("hello world", 20, 10);
+        let mut ed = editor("hello world");
         let sel = Selection::new(smallvec![Range::new(0, 5), Range::new(6, 11)], 0);
         ed.set_selection(sel);
         let base_revision = ed.document.buffer.read().history.current_revision();
@@ -1713,7 +1714,7 @@ mod test {
 
     #[test]
     fn test_indent_inserts_one_indent_level_at_line_start() {
-        let mut ed = editor("hello", 20, 10);
+        let mut ed = editor("hello");
         ed.set_selection(Selection::point(2));
         assert!(ed.indent(1, &EditorConfig::default(), test_runtime()));
         let buffer_guard = ed.document.buffer.read();
@@ -1723,7 +1724,7 @@ mod test {
     #[test]
     fn test_indent_with_tabs_style_inserts_a_tab() {
         let config = EditorConfig { indent_style: IndentStyle::Tabs, ..EditorConfig::default() };
-        let mut ed = editor("hello", 20, 10);
+        let mut ed = editor("hello");
         ed.set_selection(Selection::point(2));
         assert!(ed.indent(1, &config, test_runtime()));
         let buffer_guard = ed.document.buffer.read();
@@ -1734,7 +1735,7 @@ mod test {
     fn test_indent_with_spaces_uses_indent_width() {
         let config =
             EditorConfig { indent_style: IndentStyle::Spaces(2), ..EditorConfig::default() };
-        let mut ed = editor("hello", 20, 10);
+        let mut ed = editor("hello");
         ed.set_selection(Selection::point(2));
         assert!(ed.indent(1, &config, test_runtime()));
         let buffer_guard = ed.document.buffer.read();
@@ -1743,7 +1744,7 @@ mod test {
 
     #[test]
     fn test_indent_count_multiplies_level() {
-        let mut ed = editor("hello", 20, 10);
+        let mut ed = editor("hello");
         ed.set_selection(Selection::point(2));
         assert!(ed.indent(3, &EditorConfig::default(), test_runtime()));
         let buffer_guard = ed.document.buffer.read();
@@ -1752,7 +1753,7 @@ mod test {
 
     #[test]
     fn test_indent_multi_line_selection() {
-        let mut ed = editor("a\nb\nc", 20, 10);
+        let mut ed = editor("a\nb\nc");
         ed.set_selection(Selection::single(0, 5));
         assert!(ed.indent(1, &EditorConfig::default(), test_runtime()));
         let buffer_guard = ed.document.buffer.read();
@@ -1761,7 +1762,7 @@ mod test {
 
     #[test]
     fn test_indent_skips_blank_lines() {
-        let mut ed = editor("a\n\nb", 20, 10);
+        let mut ed = editor("a\n\nb");
         ed.set_selection(Selection::single(0, 4));
         assert!(ed.indent(1, &EditorConfig::default(), test_runtime()));
         let buffer_guard = ed.document.buffer.read();
@@ -1770,7 +1771,7 @@ mod test {
 
     #[test]
     fn test_indent_blanks_only_returns_false() {
-        let mut ed = editor("\n\n\n", 20, 10);
+        let mut ed = editor("\n\n\n");
         ed.set_selection(Selection::single(0, 0));
         let base_revision = ed.document.buffer.read().history.current_revision();
         assert!(!ed.indent(1, &EditorConfig::default(), test_runtime()));
@@ -1782,7 +1783,7 @@ mod test {
     #[test]
     fn test_indent_dedups_multi_range_same_line() {
         // Three cursors on the same line should produce ONE indent level, not three.
-        let mut ed = editor("hello", 20, 10);
+        let mut ed = editor("hello");
         let sel = Selection::new(smallvec![Range::point(1), Range::point(2), Range::point(3)], 0);
         ed.set_selection(sel);
         assert!(ed.indent(1, &EditorConfig::default(), test_runtime()));
@@ -1792,7 +1793,7 @@ mod test {
 
     #[test]
     fn test_unindent_removes_one_indent_level() {
-        let mut ed = editor("    hello", 20, 10);
+        let mut ed = editor("    hello");
         ed.set_selection(Selection::point(4));
         assert!(ed.unindent(1, &EditorConfig::default(), test_runtime()));
         let buffer_guard = ed.document.buffer.read();
@@ -1803,7 +1804,7 @@ mod test {
     fn test_unindent_with_spaces_removes_indent_width() {
         let config =
             EditorConfig { indent_style: IndentStyle::Spaces(2), ..EditorConfig::default() };
-        let mut ed = editor("    hello", 20, 10);
+        let mut ed = editor("    hello");
         ed.set_selection(Selection::point(4));
         assert!(ed.unindent(1, &config, test_runtime()));
         let buffer_guard = ed.document.buffer.read();
@@ -1812,7 +1813,7 @@ mod test {
 
     #[test]
     fn test_unindent_stops_at_first_non_whitespace() {
-        let mut ed = editor("  hello", 20, 10);
+        let mut ed = editor("  hello");
         ed.set_selection(Selection::point(2));
         assert!(ed.unindent(1, &EditorConfig::default(), test_runtime()));
         let buffer_guard = ed.document.buffer.read();
@@ -1821,7 +1822,7 @@ mod test {
 
     #[test]
     fn test_unindent_no_leading_whitespace_returns_false() {
-        let mut ed = editor("hello", 20, 10);
+        let mut ed = editor("hello");
         ed.set_selection(Selection::point(2));
         let base_revision = ed.document.buffer.read().history.current_revision();
         assert!(!ed.unindent(1, &EditorConfig::default(), test_runtime()));
@@ -1832,7 +1833,7 @@ mod test {
 
     #[test]
     fn test_unindent_skips_blank_lines() {
-        let mut ed = editor("    a\n\n    b", 20, 10);
+        let mut ed = editor("    a\n\n    b");
         ed.set_selection(Selection::single(0, 10));
         assert!(ed.unindent(1, &EditorConfig::default(), test_runtime()));
         let buffer_guard = ed.document.buffer.read();
@@ -1841,7 +1842,7 @@ mod test {
 
     #[test]
     fn test_indent_shifts_cursor_with_inserted_indent() {
-        let mut ed = editor("hello", 20, 10);
+        let mut ed = editor("hello");
         ed.set_selection(Selection::point(2));
         assert!(ed.indent(1, &EditorConfig::default(), test_runtime()));
         let buffer_guard = ed.document.buffer.read();
@@ -1852,7 +1853,7 @@ mod test {
 
     #[test]
     fn test_unindent_shifts_cursor_with_removed_indent() {
-        let mut ed = editor("    hello", 20, 10);
+        let mut ed = editor("    hello");
         ed.set_selection(Selection::point(6));
         assert!(ed.unindent(1, &EditorConfig::default(), test_runtime()));
         let buffer_guard = ed.document.buffer.read();

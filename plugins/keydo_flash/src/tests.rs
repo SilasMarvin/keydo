@@ -49,7 +49,9 @@ fn select(stage: &mut Stage, anchor: usize, head: usize) {
 /// Labels the words, as the action does before it claims the keys.
 fn begin(stage: &mut Stage) -> Arc<Session> {
     stage
-        .act(|editor: &mut Editor, _, ctx| Session::begin(editor, &ctx.config().editor))
+        .act(|editor: &mut Editor, _, ctx| {
+            Session::begin(editor, &ctx.seat().expect("the editor is seated"))
+        })
         .expect("a word on screen")
 }
 
@@ -222,8 +224,9 @@ fn an_edit_from_elsewhere_takes_the_labels_down_and_the_next_key_goes_nowhere() 
 fn nothing_is_claimed_with_no_word_on_screen() {
     let mut stage = stage("  ;; ()\n");
 
-    let session =
-        stage.act(|editor: &mut Editor, _, ctx| Session::begin(editor, &ctx.config().editor));
+    let session = stage.act(|editor: &mut Editor, _, ctx| {
+        Session::begin(editor, &ctx.seat().expect("the editor is seated"))
+    });
 
     assert!(session.is_none());
 }

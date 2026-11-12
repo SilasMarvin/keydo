@@ -2024,14 +2024,17 @@ pub mod panel {
         documented: HashMap<ItemKey, Option<String>>,
         /// The item whose documentation is being asked for.
         asking: Option<ItemKey>,
-        /// Where its placement put the list and the documentation, which it draws.
-        layout: Option<Layout>,
         /// Where the documentation is scrolled to.
         documentation_scroll: Scroll,
         /// The name as typed, whose letters are marked in the labels.
         typed: String,
         /// How wide the widest label and the widest kind among the rows are.
         columns: (usize, usize),
+    }
+
+    /// What placing the panel worked out, which its draw and its scroll read back.
+    struct Placed {
+        layout: Layout,
         /// The language of the text being completed, which the item's signature is written in.
         language: Option<String>,
     }
@@ -2065,11 +2068,9 @@ pub mod panel {
                 start,
                 documented: HashMap::new(),
                 asking: None,
-                layout: None,
                 documentation_scroll: Scroll::default(),
                 typed: String::new(),
                 columns: (0, 0),
-                language: None,
             };
             list.show(bucket, start, typed);
             list
@@ -2224,9 +2225,9 @@ pub mod panel {
             Ok(WidgetActionOutcome::Done)
         }
 
-        /// Moves the documentation half the height drawn, stopping at its end.
+        /// Asks for the documentation to move half the height it is shown at.
         pub(crate) fn scroll_documentation(&mut self, direction: ScrollDirection) {
-            self.documentation_scroll.by_half(direction);
+            self.documentation_scroll.ask(direction);
         }
 
         /// The rows `visible` holds, scrolled so the selection stays in view, and its index there.
@@ -2254,44 +2255,66 @@ pub mod panel {
         }
 
         /// `show` given the chosen item's signature over its documentation, when it has either.
-        fn with_docs<R>(&self, show: impl FnOnce(&MarkdownPanel) -> R) -> Option<R> {
+        fn with_docs<R>(
+            &self,
+            language: Option<&str>,
+            show: impl FnOnce(&MarkdownPanel) -> R,
+        ) -> Option<R> {
             let (item, _) = self.chosen()?;
             let signature = signature(item);
             // A server that gives no signature writes it at the top of the documentation.
-            let header = signature.as_deref().map_or(Header::OpeningFences, |code| Header::Code {
-                code,
-                language: self.language.as_deref(),
-            });
+            let header = signature
+                .as_deref()
+                .map_or(Header::OpeningFences, |code| Header::Code { code, language });
             let docs = MarkdownPanel::new(header, self.documentation().unwrap_or_default());
             (!docs.is_empty()).then(|| show(&docs))
         }
 
         /// Where `space`'s host drew the start of the name being completed.
-        fn name_cell(&self, space: FloatSpace<'_>) -> Option<Position> {
-            let editor = space.host?.as_any().downcast_ref::<Editor>()?;
-            editor.document.cell_of(self.start)
+        fn name_cell(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> Option<Position> {
+            let host = space.host?;
+            let editor = host.widget.as_any().downcast_ref::<Editor>()?;
+            editor.document.laid(&ctx.seat(host.area?)).cell_of(self.start)
         }
 
         /// The list under the name's line with its labels under the name, documentation beside.
-        fn lay_out(&self, space: FloatSpace<'_>) -> Layout {
-            let at = labels_at(self.name_cell(space), space.cursor, space.main);
+        fn lay_out(
+            &self,
+            space: FloatSpace<'_>,
+            name: Option<Position>,
+            language: Option<&str>,
+        ) -> Layout {
+            let at = labels_at(name, space.cursor, space.main);
             let size = Size { width: self.width(), height: self.height(space.main) };
             let list = space.beside(at, size, Side::Below);
             let below = at.is_some_and(|at| list.y > at.y);
             let documentation = self
-                .with_docs(|docs| documentation_area(space.main, list, below, docs))
+                .with_docs(language, |docs| documentation_area(space.main, list, below, docs))
                 .flatten()
                 .filter(|_| list.height > 0);
             Layout { list, documentation }
         }
 
+        /// The rows of documentation shown and the rows there are, as the window stands.
+        fn documentation_rows(&self, ctx: &dyn ExecutionContext) -> Option<(u16, u16)> {
+            let placed = ctx.place(self)?;
+            let Placed { layout, language } = placed.kept()?;
+            let area = layout.documentation?;
+            self.with_docs(language.as_deref(), |docs| docs.rows(area))
+        }
+
         /// Draws the documentation into `area`, scrolled to where it was left.
-        fn render_documentation(&mut self, area: Rect, buf: &mut Buffer, ctx: &ViewContext) {
+        fn render_documentation(
+            &self,
+            language: Option<&str>,
+            area: Rect,
+            buf: &mut Buffer,
+            ctx: &ViewContext,
+        ) {
             let theme = ctx.runtime().theme();
             let highlight = FenceHighlighter::new(ctx.runtime().syntax_loader(), theme);
-            let mut scroll = self.documentation_scroll;
-            self.with_docs(|docs| docs.render(area, buf, theme, &highlight, Some(&mut scroll)));
-            self.documentation_scroll = scroll;
+            let scroll = Some(&self.documentation_scroll);
+            self.with_docs(language, |docs| docs.render(area, buf, theme, &highlight, scroll));
         }
     }
 
@@ -2394,6 +2417,11 @@ pub mod panel {
         /// Asks for the chosen item's documentation; gone once nothing matches or the name is left.
         fn settle(&mut self, ctx: &mut dyn ExecutionContext, current: CurrentWidgetContext) {
             if !self.is_empty() && still_completing(ctx, self.start) {
+                if self.documentation_scroll.is_asked() {
+                    // Against where the documentation now goes; with none shown, nowhere.
+                    let (shown, total) = self.documentation_rows(ctx).unwrap_or_default();
+                    self.documentation_scroll.settle(shown, total);
+                }
                 if let (Some(window_id), Some((key, item))) =
                     (ctx.current_window_id(), self.take_question())
                 {
@@ -2411,21 +2439,24 @@ pub mod panel {
 
         /// Draws the list and its documentation where its placement laid them out.
         fn render(
-            &mut self,
+            &self,
             _area: Rect,
             buf: &mut Buffer,
             ctx: &ViewContext,
-            _current: CurrentWidgetContext,
+            current: CurrentWidgetContext,
         ) {
-            let Some(Layout { list, documentation }) = self.layout.take() else {
+            let Some(Placed { layout: Layout { list, documentation }, language }) =
+                current.kept::<Placed>()
+            else {
                 return;
             };
+            let (list, documentation) = (*list, *documentation);
             if self.rows.is_empty() {
                 return;
             }
             let theme = ctx.runtime().theme();
             if let Some(documentation) = documentation {
-                self.render_documentation(documentation, buf, ctx);
+                self.render_documentation(language.as_deref(), documentation, buf, ctx);
             }
             let block = PopupFrame::block(theme);
             let inner = block.inner(list);
@@ -2489,12 +2520,11 @@ pub mod panel {
 
     impl Floatable for CompletionPanel {
         /// The list and its documentation, with the code beside a shorter list left showing.
-        fn place(&mut self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
-            let editor = space.host.and_then(|host| host.as_any().downcast_ref::<Editor>());
-            self.language = editor.and_then(Editor::language_name);
-            let layout = self.lay_out(space);
-            self.layout = Some(layout);
-            FloatPlacement::of_parts(layout.parts())
+        fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> FloatPlacement {
+            let editor = space.host.and_then(|host| host.widget.as_any().downcast_ref::<Editor>());
+            let language = editor.and_then(Editor::language_name);
+            let layout = self.lay_out(space, self.name_cell(space, ctx), language.as_deref());
+            FloatPlacement::of_parts(layout.parts()).keeping(Placed { layout, language })
         }
     }
 
@@ -2569,7 +2599,7 @@ pub mod panel {
 
         #[test]
         fn an_empty_panel_takes_no_room() {
-            assert_eq!(panel_of(0).lay_out(FloatSpace::bare(full())).list.height, 0);
+            assert_eq!(panel_of(0).lay_out(FloatSpace::bare(full()), None, None).list.height, 0);
             assert_eq!(panel_of(0).window(MAX_ROWS).0.len(), 0);
         }
 
@@ -2578,7 +2608,7 @@ pub mod panel {
             let panel = panel_of(200);
 
             assert_eq!(
-                panel.lay_out(FloatSpace::bare(full())).list.height,
+                panel.lay_out(FloatSpace::bare(full()), None, None).list.height,
                 MAX_ROWS as u16 + PopupFrame::CHROME.height
             );
         }
@@ -2752,7 +2782,11 @@ pub mod panel {
         /// Where a list documented with `documentation` goes, with no host, from `cursor`.
         fn documented_at(full: Rect, (x, y): (u16, u16), documentation: &str) -> Layout {
             let cursor = Some(Position { x, y });
-            documented(documentation).lay_out(FloatSpace { cursor, ..FloatSpace::bare(full) })
+            documented(documentation).lay_out(
+                FloatSpace { cursor, ..FloatSpace::bare(full) },
+                None,
+                None,
+            )
         }
 
         #[test]
@@ -2868,7 +2902,7 @@ pub mod panel {
             let space =
                 FloatSpace { cursor: Some(Position::new(10, 5)), ..FloatSpace::bare(full()) };
 
-            let parts = list.lay_out(space).parts();
+            let parts = list.lay_out(space, None, None).parts();
             let area = FloatPlacement::of_parts(parts.clone()).area();
 
             assert_eq!(parts.len(), 2);
@@ -2878,29 +2912,27 @@ pub mod panel {
         #[test]
         fn documentation_scrolls_half_its_height_and_stops_at_its_end() {
             let mut list = documented("doc");
-            list.documentation_scroll.fit(10, 25);
 
             let tops: Vec<u16> = (0..4)
                 .map(|_| {
                     list.scroll_documentation(ScrollDirection::Down);
-                    list.documentation_scroll.top()
+                    list.documentation_scroll.top(10, 25)
                 })
                 .collect();
             list.scroll_documentation(ScrollDirection::Up);
 
             assert_eq!(tops, [5, 10, 15, 15]);
-            assert_eq!(list.documentation_scroll.top(), 10);
+            assert_eq!(list.documentation_scroll.top(10, 25), 10);
         }
 
         #[test]
         fn choosing_another_item_shows_its_documentation_from_the_top() {
             let mut list = documented("doc");
-            list.documentation_scroll.fit(10, 25);
             list.scroll_documentation(ScrollDirection::Down);
 
             list.step(1);
 
-            assert_eq!(list.documentation_scroll.top(), 0);
+            assert_eq!(list.documentation_scroll.top(10, 25), 0);
         }
 
         #[test]
@@ -2910,7 +2942,7 @@ pub mod panel {
                 FloatSpace { cursor: Some(Position::new(8, 20)), ..FloatSpace::bare(full()) };
 
             let x = 8 - PopupFrame::BORDER - PopupFrame::PADDING;
-            assert_eq!(panel.lay_out(space).list.as_position(), (x, 21).into());
+            assert_eq!(panel.lay_out(space, None, None).list.as_position(), (x, 21).into());
         }
 
         #[test]

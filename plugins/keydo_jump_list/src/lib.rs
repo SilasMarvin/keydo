@@ -20,6 +20,7 @@ use keydo_core::plugin::PluginResult;
 use keydo_core::selection::Selection;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::WindowClosed;
+use keydo_core::window::WindowContext;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowView;
 use keydo_stdx::range::Range as MarkRange;
@@ -174,7 +175,7 @@ pub fn go_to(ctx: &mut dyn ExecutionContext, here: Location, id: JumpId) -> Opti
 
 /// Pushes `from`, returning how many old jumps that pushed out of the front of the list.
 fn record(
-    window: &WindowView<'_>,
+    window: &WindowContext<'_>,
     buffers: &BufferStore,
     window_id: WindowId,
     from: Location,
@@ -210,7 +211,7 @@ fn jump_at(window: &WindowView<'_>, index: usize) -> Option<Jump> {
 }
 
 /// Forgets jumps into buffers that have closed; their marks went with them.
-fn purge(window: &WindowView<'_>, buffers: &BufferStore) {
+fn purge(window: &WindowContext<'_>, buffers: &BufferStore) {
     if let Some(mut extensions) = window.write_extensions()
         && let Some(list) = extensions.get_mut::<JumpList>()
     {
