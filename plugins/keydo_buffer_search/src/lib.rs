@@ -379,6 +379,8 @@ fn open(
     };
     let editor_handle = active.handle;
     let origin_selection = editor.document.selection().clone();
+    // The view a cancel goes back to is the one the user was about to be shown.
+    editor.document.scroll_to_cursor(&ctx.config().editor);
     let origin_view = editor.document.state.view_position;
     let buffer_id = editor.document.buffer.read().id;
 
@@ -688,9 +690,11 @@ mod tests {
     use keydo_core::buffer::core::Buffer;
     use keydo_core::buffer::core::BufferSource;
     use keydo_core::config::EditorConfig;
+    use keydo_core::movement::Movement;
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::NoopDispatchSink;
     use keydo_core::test::runtime::Stage;
+    use keydo_core::tui::widget::document::ViewAlign;
     use keydo_jump_list::list::JumpList;
     use ropey::Rope;
 
@@ -717,6 +721,34 @@ mod tests {
     }
 
     const SEARCH: PromptMode = PromptMode::Search(Direction::Forward);
+
+    #[test]
+    fn cancelling_restores_the_view_an_alignment_asked_for_just_before_the_search_would_draw() {
+        let text: String = (0..200).map(|i| format!("line {i}\n")).collect();
+        let buffer = Buffer::from_rope_with_source(
+            BufferSource::Memory { name: "searched".into() },
+            Rope::from_str(&text),
+            None,
+        );
+        let mut stage =
+            Stage::new(runtime::env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink));
+        stage.draw();
+        stage.act(|editor: &mut Editor, _, _| editor.goto_line(101, Movement::Move));
+        stage.draw();
+
+        // No frame between asking for the alignment and opening the prompt.
+        stage.act(|editor: &mut Editor, _, ctx| {
+            editor.align_view(ViewAlign::Top);
+            open(editor, ctx, SEARCH).expect("the prompt opens")
+        });
+        stage.draw();
+        stage.act(|prompt: &mut SearchPrompt, widget_id, ctx| {
+            prompt.cancel(widget_id, &(), ctx).expect("the search cancels")
+        });
+
+        // The cursor's line a scrolloff of 3 from the top.
+        assert_eq!(stage.draw()[..4], ["line 97", "line 98", "line 99", "line 100"]);
+    }
 
     #[test]
     fn a_search_that_matches_records_a_jump() {
