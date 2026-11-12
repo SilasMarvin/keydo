@@ -1589,12 +1589,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "keydo_flash"
+version = "0.0.1"
+dependencies = [
+ "keydo_core",
+ "keydo_jump_list",
+ "ropey",
+]
+
+[[package]]
 name = "keydo_helix_movement"
 version = "0.0.1"
 dependencies = [
  "keydo_clipboard",
  "keydo_core",
  "keydo_core_actions",
+ "keydo_flash",
  "keydo_jump_list",
  "keydo_lsp",
  "keydo_snippet",

@@ -91,7 +91,7 @@ Tasks:
 - [ ] 🟠 `Pipeline<Ctx, V>` engine + `PipelineKey` + registration ergonomics ⚪ stage shape
 - [ ] 🟡 First instantiation: **status segments** (motivator below) — proves the shape
 - [ ] 🟡 Retrofit `GlobalGutterRegistry` onto `Pipeline` — proves it subsumes the existing registry
-- [ ] 🟠 Decoration/overlay pipeline — unblocks Flash + `gw goto_word` (see flash blocker 1)
+- [x] 🟠 Decoration/overlay seam — `DecorationSink::overlay`; Flash and `gw` shipped on it as `keydo_flash`, without a pipeline
 
 ---
 
@@ -224,11 +224,9 @@ types, and whether discovery needs the capability layer yet or can ride a type d
 
 ### Flash (label jump)
 
-Already planned (see memory `flash-plugin-plan`): blocker 2 (expose syntax tree) DONE;
-blocker 1 (decoration/overlay render seam) NOT STARTED — that seam *is* the decoration
-Pipeline in Workstream 1. Flash needs: viewport geometry (`Document::visible_byte_range`
-+ glyph positions, half-built), the decoration pipeline (to blit labels onto glyph
-cells), and `KeyClaim` (shipped). The bag is irrelevant to it.
+Shipped as `plugins/keydo_flash`, bound to `gw`. It asks what the next frame shows with
+`Document::with_shown`, draws its labels with `DecorationSink::overlay`, and reads the label with
+a `KeyClaim`. It labels words by character class and does not use the syntax tree.
 
 ### Jumplist
 

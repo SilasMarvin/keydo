@@ -389,9 +389,17 @@ Instead:
 
 ### 6.3 Selection and decoration styles
 
-`GraphemeStyle::overlay_style` carries the selection's style, with any decoration range style
-patched under it (`Document::render_text`). For a grapheme a decoration overlay stands in for
-(section 5.1) it carries the overlay's style under the selection's instead.
+A grapheme of the text is painted in layers, each patched over the one before, in this order:
+
+1. `ui.text`.
+2. The syntax highlight.
+3. Decoration range highlights.
+4. A decoration overlay (section 5.1), which replaces layers 2 and 3: the glyph and the style of
+   the text it stands in for are not drawn.
+5. The selection.
+
+The selection is last, so nothing a decoration draws hides it. `GraphemeStyle::syntax_style`
+carries layers 1 and 2 and `GraphemeStyle::overlay_style` the rest (`Document::render_text`).
 
 ## 8) TextRenderer: final drawing into the TUI buffer
 

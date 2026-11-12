@@ -76,7 +76,7 @@ Known cross-cutting blockers (from v1 deferred scope):
 - [ ] `gn` — goto_next_buffer — 🟡 depends on window/buffer-list ops; check `WindowOps` surface
 - [ ] `gp` — goto_previous_buffer — 🟡 same
 - [ ] `g.` — goto_last_modification — 🟠 needs history recording (TODO.md #6, undo wiring) first
-- [ ] `gw` — goto_word (label overlay) — 🟠 needs an overlay/decoration UI; lowest priority
+- [x] `gw` — goto_word (label overlay) — `keydo_flash`, drawn with `DecorationSink::overlay`
 
 ## Match mode (movement subset)
 
@@ -202,7 +202,7 @@ Out of scope for this plugin (edits, not movement): `J`, `Alt-J` (join selection
 9. **Independent infra projects** (pick by appetite):
    - Jumplist (`Ctrl-i`/`Ctrl-o`, `ga`, `gm`, `g.`) — blocker 5
    - `Alt-.` repeat-last-motion — new memory slot
-   - `gw` goto_word — overlay/decoration UI
+   - ~~`gw` goto_word — overlay/decoration UI~~ — DONE (`keydo_flash`)
    - Sticky `Z` view mode — sticky minor modes in keymap layer
 10. **TS navigation** (blocker 6): all unimpaired `[f`/`]f`/`[t`/`]t`/`[a`/`]a`/`[c`/`]c`/`[T`/`]T` + syntax-node selection (`Alt-o`/`Alt-i`/`Alt-p`/`Alt-n`/`Alt-a`/`Alt-I`/`Alt-e`/`Alt-b`).
 

@@ -8,6 +8,7 @@ license = "MPL-2.0"
 keydo_clipboard = { path = "../keydo_clipboard" }
 keydo_core = { path = "../../crates/keydo_core" }
 keydo_core_actions = { path = "../keydo_core_actions" }
+keydo_flash = { path = "../keydo_flash" }
 keydo_jump_list = { path = "../keydo_jump_list" }
 keydo_lsp = { path = "../keydo_lsp" }
 keydo_snippet = { path = "../keydo_snippet" }

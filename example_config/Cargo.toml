@@ -18,6 +18,7 @@ keydo_lsp = { path = "../plugins/keydo_lsp" }
 keydo_line_numbers = { path = "../plugins/keydo_line_numbers" }
 keydo_helix_movement = { path = "../plugins/keydo_helix_movement" }
 keydo_jump_list = { path = "../plugins/keydo_jump_list" }
+keydo_flash = { path = "../plugins/keydo_flash" }
 keydo_buffer_search = { path = "../plugins/keydo_buffer_search" }
 keydo_notification_toast = { path = "../plugins/keydo_notification_toast" }
 keydo_status_line = { path = "../plugins/keydo_status_line" }

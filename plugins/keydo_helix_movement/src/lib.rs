@@ -165,6 +165,8 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     use keydo_clipboard::ReplaceWithYanked;
     use keydo_clipboard::Yank;
     use keydo_clipboard::YankToSystemClipboard;
+    use keydo_flash::actions::ExtendToWord;
+    use keydo_flash::actions::JumpToWord;
     use keydo_jump_list::actions::JumpBackward;
     use keydo_jump_list::actions::JumpForward;
     use keydo_jump_list::actions::SaveSelection;
@@ -244,6 +246,7 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorNormal>().action::<GotoWindowTop>().keys("g t");
     layer.bind::<EditorNormal>().action::<GotoWindowCenter>().keys("g c");
     layer.bind::<EditorNormal>().action::<GotoWindowBottom>().keys("g b");
+    layer.bind::<EditorNormal>().action::<JumpToWord>().keys("g w");
 
     // Match: the bracket under the cursor.
     layer.bind::<EditorNormal>().action::<GotoMatchingBracket>().keys("m m");
@@ -416,6 +419,7 @@ pub fn install_default_keymap(keymaps: &mut KeymapRegistry) {
     layer.bind::<EditorSelect>().action::<ExtendWindowTop>().keys("g t");
     layer.bind::<EditorSelect>().action::<ExtendWindowCenter>().keys("g c");
     layer.bind::<EditorSelect>().action::<ExtendWindowBottom>().keys("g b");
+    layer.bind::<EditorSelect>().action::<ExtendToWord>().keys("g w");
     layer.bind::<EditorSelect>().action::<ExtendMatchingBracket>().keys("m m");
 
     layer.bind::<EditorSelect>().action::<ExtendHalfPageUp>().keys("Ctrl+u");
