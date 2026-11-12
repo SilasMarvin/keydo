@@ -227,6 +227,7 @@ pub mod runtime {
     use crate::keymap::default_leader_sequence;
     use crate::live_config::LiveConfig;
     use crate::live_config::LiveConfigWriter;
+    use crate::mode::ModeId;
     use crate::multiplexer::CommandTemplate;
     use crate::multiplexer::MultiplexerConfig;
     use crate::plugin::Plugin;
@@ -239,12 +240,15 @@ pub mod runtime {
     use crate::settings::SettingChange;
     use crate::theme::BASE16_DEFAULT;
     use crate::tui::widget::Focusable;
+    use crate::tui::widget::Seat;
+    use crate::tui::widget::ViewContext;
     use crate::tui::widget::ViewEnv;
     use crate::tui::widget::WidgetId;
     use crate::tui::widget::editor::Editor;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
     use crate::tui::widget::editor::movement::EditorView;
     use crate::watch::FileWatcher;
+    use crate::window::CursorRenderInfo;
     use crate::window::FocusId;
     use crate::window::SETTLE_PASSES;
     use crate::window::Window;
@@ -257,21 +261,30 @@ pub mod runtime {
         env_and_writer(editor).0
     }
 
-    /// [`env`], and the writer that changes its config, as the runner holds it.
-    pub fn env_and_writer(editor: EditorConfig) -> (RuntimeEnv, LiveConfigWriter) {
-        static RUNTIME: OnceLock<Arc<GlobalRuntime>> = OnceLock::new();
+    fn config(editor: EditorConfig) -> Arc<GlobalConfig> {
         let multiplexer = MultiplexerConfig::new(
             CommandTemplate { program: "true", args: &["{script}"] },
             CommandTemplate { program: "true", args: &["{script}"] },
         )
         .expect("test multiplexer config");
-        let config = Arc::new(GlobalConfig {
+        Arc::new(GlobalConfig {
             editor_movement: Arc::new(NoopEditorMovementFactory),
             editor,
             leader: default_leader_sequence(),
             multiplexer,
             theme: ThemeConfig::new(BASE16_DEFAULT),
-        });
+        })
+    }
+
+    /// A seat of `area` with no gutters, for a document laid out on its own.
+    pub fn seat(editor: EditorConfig, area: Rect) -> Seat {
+        Seat { area, mode: ModeId::new("test"), config: config(editor), gutters: Arc::default() }
+    }
+
+    /// [`env`], and the writer that changes its config, as the runner holds it.
+    pub fn env_and_writer(editor: EditorConfig) -> (RuntimeEnv, LiveConfigWriter) {
+        static RUNTIME: OnceLock<Arc<GlobalRuntime>> = OnceLock::new();
+        let config = config(editor);
         let runtime = RUNTIME.get_or_init(|| Arc::new(GlobalRuntime::built_in().expect("runtime")));
         let (live_config, writer) = LiveConfig::new(config, Arc::clone(runtime));
         let env = RuntimeEnv {
@@ -435,6 +448,18 @@ pub mod runtime {
 
         pub fn window(&self) -> &Window {
             &self.window
+        }
+
+        /// The window itself, for a test that mounts widgets by hand.
+        #[cfg(test)]
+        pub(crate) fn window_mut(&mut self) -> &mut Window {
+            &mut self.window
+        }
+
+        /// Resizes the window as a terminal resize does, then settles.
+        pub fn resize(&mut self, width: u16, height: u16) {
+            (self.window.width, self.window.height) = (width, height);
+            self.settle();
         }
 
         pub fn buffer(&self) -> &BufferHandle {
@@ -653,14 +678,28 @@ pub mod runtime {
             mem::take(&mut self.unannounced)
         }
 
-        /// Draws the window, one string per row with its trailing blanks trimmed.
-        pub fn draw(&mut self) -> Vec<String> {
-            let area = Rect::new(0, 0, self.window.width, self.window.height);
+        /// Runs `read` with what a frame of the window is laid out and drawn with.
+        pub fn view<R>(&mut self, read: impl FnOnce(&ViewContext<'_>) -> R) -> R {
             let workspace =
                 self.workspace.snapshot(self.window.active_buffer_id, &self.env.buffers);
-            let view = ViewEnv::new(&self.env, workspace);
-            let mut cells = Cells::empty(area);
-            self.window.render(&view, &mut cells, area);
+            let view = ViewEnv::new(&self.env, &workspace);
+            read(&ViewContext::new(&view, &self.window))
+        }
+
+        /// Draws the window as the runner does, returning its cells and where its cursor is.
+        pub fn draw_cells(&mut self) -> (Cells, Option<CursorRenderInfo>) {
+            let workspace =
+                self.workspace.snapshot(self.window.active_buffer_id, &self.env.buffers);
+            let view = ViewEnv::new(&self.env, &workspace);
+            let mut cells = Cells::empty(self.window.area());
+            let cursor = self.window.draw(&view, &mut cells).cursor().cloned();
+            (cells, cursor)
+        }
+
+        /// Draws the window, one string per row with its trailing blanks trimmed.
+        pub fn draw(&mut self) -> Vec<String> {
+            let (cells, _) = self.draw_cells();
+            let area = cells.area;
             (0..area.height)
                 .map(|y| {
                     let row: String = (0..area.width).map(|x| cells[(x, y)].symbol()).collect();

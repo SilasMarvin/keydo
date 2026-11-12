@@ -44,7 +44,9 @@ pub fn move_line_down(
     payload: &ParsedActionParams<MoveLineDownPayload>,
     ctx: &mut dyn keydo_core::context::ExecutionContext,
 ) -> WidgetActionResult<Editor> {
-    editor.move_line_down(payload.params.count, Movement::Move, &ctx.config().editor);
+    if let Some(seat) = ctx.seat() {
+        editor.move_line_down(payload.params.count, Movement::Move, &seat);
+    }
     Ok(WidgetActionOutcome::Done)
 }
 
@@ -79,7 +81,9 @@ pub fn move_line_up(
     payload: &ParsedActionParams<MoveLineUpPayload>,
     ctx: &mut dyn keydo_core::context::ExecutionContext,
 ) -> WidgetActionResult<Editor> {
-    editor.move_line_up(payload.params.count, Movement::Move, &ctx.config().editor);
+    if let Some(seat) = ctx.seat() {
+        editor.move_line_up(payload.params.count, Movement::Move, &seat);
+    }
     Ok(WidgetActionOutcome::Done)
 }
 

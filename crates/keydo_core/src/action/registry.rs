@@ -612,7 +612,7 @@ mod tests {
 
     impl Renderable for TestWidget {
         fn render(
-            &mut self,
+            &self,
             _area: ratatui::layout::Rect,
             _buf: &mut ratatui::buffer::Buffer,
             _ctx: &ViewContext,

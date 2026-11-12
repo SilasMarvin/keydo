@@ -69,8 +69,8 @@ impl<T: PickerItem + Clone + Send + Sync> PickerMatcher<T> for NucleoMatcher<T> 
         Box::new(NucleoSnapshot { inner: self.inner.snapshot() })
     }
 
-    fn tick(&mut self, timeout_ms: u64) {
-        let _ = self.inner.tick(timeout_ms);
+    fn tick(&mut self, timeout_ms: u64) -> bool {
+        self.inner.tick(timeout_ms).running
     }
 
     fn restart(&mut self) -> Arc<dyn MatcherInjector<T>> {

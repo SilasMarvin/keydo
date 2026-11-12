@@ -8,22 +8,23 @@ use crate::extensions::Extensions;
 use crate::mark::store::MarkStore;
 use crate::mode::ModeId;
 use crate::tui::widget::ViewContext;
-use crate::tui::widget::document::ViewPosition;
 
 pub struct GutterItem {
     pub order: i32,
     pub span: Span<'static>,
 }
 
+/// One column of marks beside the text. Reads only: it is asked while a frame is drawn and
+/// whenever something needs to know how wide the text is.
 pub trait GutterRenderer: Send + Sync {
-    fn enabled(&self, _render_ctx: &ViewContext, _ctx: &GutterContext<'_>) -> bool {
+    fn enabled(&self, _ctx: &GutterContext<'_>) -> bool {
         true
     }
 
     fn width(&self, ctx: &GutterContext<'_>) -> u16;
 
     fn on_line(
-        &mut self,
+        &self,
         render_ctx: &ViewContext,
         gutter_ctx: &GutterContext<'_>,
         line_ctx: &GutterLineContext,
@@ -45,28 +46,19 @@ impl GlobalGutterRegistry {
         gutters.push(renderer);
     }
 
-    pub fn begin_frame<'a>(
-        &'a self,
-        render_ctx: &ViewContext,
-        ctx: &GutterContext<'_>,
-    ) -> GutterFrame<'a> {
-        let guard = self.gutters.write();
-        let mut active = Vec::with_capacity(guard.len());
+    /// The gutters with something to show in `ctx`, held for as long as they are asked.
+    pub fn active<'a>(&'a self, ctx: &GutterContext<'_>) -> ActiveGutters<'a> {
+        let gutters = self.gutters.read();
         let mut total_width = 0u16;
-        for renderer in guard.iter() {
-            if renderer.enabled(render_ctx, ctx) {
-                let width = renderer.width(ctx);
-                if width > 0 {
-                    total_width = total_width.saturating_add(width);
-                    active.push(true);
-                } else {
-                    active.push(false);
-                }
-            } else {
-                active.push(false);
-            }
-        }
-        GutterFrame { guard, active, total_width }
+        let active = gutters
+            .iter()
+            .map(|renderer| {
+                let width = if renderer.enabled(ctx) { renderer.width(ctx) } else { 0 };
+                total_width = total_width.saturating_add(width);
+                width > 0
+            })
+            .collect();
+        ActiveGutters { gutters, active, total_width }
     }
 }
 
@@ -76,25 +68,21 @@ impl Default for GlobalGutterRegistry {
     }
 }
 
-pub struct GutterFrame<'a> {
-    guard: parking_lot::RwLockWriteGuard<'a, Vec<Box<dyn GutterRenderer>>>,
+pub struct ActiveGutters<'a> {
+    gutters: parking_lot::RwLockReadGuard<'a, Vec<Box<dyn GutterRenderer>>>,
     active: Vec<bool>,
     total_width: u16,
 }
 
-impl GutterFrame<'_> {
+impl ActiveGutters<'_> {
+    /// The columns they take together.
     pub fn total_width(&self) -> u16 {
         self.total_width
     }
 
-    pub fn for_each_active_mut<F>(&mut self, mut f: F)
-    where
-        F: FnMut(&mut dyn GutterRenderer),
-    {
-        for (renderer, is_active) in self.guard.iter_mut().zip(self.active.iter().copied()) {
-            if is_active {
-                f(renderer.as_mut());
-            }
+    pub fn for_each(&self, mut f: impl FnMut(&dyn GutterRenderer)) {
+        for (renderer, _) in self.gutters.iter().zip(&self.active).filter(|(_, active)| **active) {
+            f(renderer.as_ref());
         }
     }
 }
@@ -111,20 +99,20 @@ pub struct GutterLineContext {
     pub cursor_doc_line: usize,
 }
 
+/// What a gutter's width and marks may depend on.
 #[derive(Clone, Copy)]
 pub struct GutterContext<'a> {
     pub buffer_id: BufferId,
     pub rope: RopeSlice<'a>,
-    /// Marks for this buffer. Render holds the buffer's read lock for the whole frame, so a
-    /// renderer that locked it again would deadlock behind any queued writer.
+    /// Marks for this buffer. The caller holds the buffer's read lock, so a renderer that locked
+    /// it again would deadlock behind any queued writer.
     pub marks: &'a MarkStore,
     /// Per-buffer state bag, for the same reason.
     pub buffer_ext: &'a Extensions,
     /// Per-view state bag.
     pub view_ext: &'a Extensions,
+    /// Where the document is drawn, gutter included.
     pub area: Rect,
-    pub text_area: Rect,
-    pub view_position: ViewPosition,
     pub doc_line_count: usize,
     pub line_number_offset: usize,
     pub mode: ModeId,

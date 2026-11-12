@@ -62,7 +62,7 @@ impl DispatchBus {
         self.sink.dispatch(DispatchMessage::ServerAction { window_id, action });
     }
 
-    /// Repaints every window; no handler runs.
+    /// Settles and repaints every window; no handler runs.
     pub fn redraw(&self) {
         self.sink.dispatch(DispatchMessage::Redraw);
     }

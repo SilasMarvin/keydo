@@ -32,6 +32,7 @@ use keydo_core::tui::widget::FloatSpace;
 use keydo_core::tui::widget::Floatable;
 use keydo_core::tui::widget::Focusable;
 use keydo_core::tui::widget::Renderable;
+use keydo_core::tui::widget::Seat;
 use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::cursor::Cursor;
@@ -42,6 +43,9 @@ use unicode_width::UnicodeWidthStr;
 
 /// How long [`PickerWidget::replace_items`] waits for the new items to be matched.
 const REPLACE_MATCH_TIMEOUT_MS: u64 = 10;
+
+/// How long a match still running is left before the picker looks at it again.
+const RUNNING_MATCH_RECHECK: Duration = Duration::from_millis(10);
 
 pub mod matcher;
 pub mod preview;
@@ -194,6 +198,9 @@ fn fit_cell(s: &str, max_width: usize, truncate: CellTruncate) -> String {
 pub trait PreviewWidget<T: PickerItem>: Renderable {
     fn update_selected_item(&mut self, item: Option<T>, query: &str);
     fn apply_update(&mut self, _ctx: &mut dyn ExecutionContext) {}
+
+    /// Saves what depends on where the preview is drawn, which is in `seat`.
+    fn settle_in(&mut self, _seat: &Seat) {}
 }
 
 /// What a picker's owner keeps in it, told each time the selection changes.
@@ -255,6 +262,8 @@ where
     dispatch: DispatchBus,
     debounce_gen: Arc<AtomicU64>,
     refresh_pending: Arc<AtomicBool>,
+    /// Whether a refresh for a match still running is already on its way.
+    rechecking: Arc<AtomicBool>,
     pending_debounce_query: Arc<Mutex<Option<String>>>,
     last_handled_query: String,
     alive: Arc<AtomicBool>,
@@ -312,6 +321,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
             dispatch,
             debounce_gen: Arc::new(AtomicU64::new(0)),
             refresh_pending,
+            rechecking: Arc::new(AtomicBool::new(false)),
             pending_debounce_query: Arc::new(Mutex::new(None)),
             last_handled_query: String::new(),
             alive,
@@ -387,7 +397,9 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
 
     pub fn on_refresh(&mut self, _: &(), ctx: &mut dyn ExecutionContext) -> PluginResult {
         self.refresh_pending.store(false, Ordering::Release);
-        self.matcher.tick(0);
+        if self.matcher.tick(0) {
+            self.recheck();
+        }
 
         let pending = self.pending_debounce_query.lock().take();
         let mut pending_query: Option<String> = None;
@@ -404,6 +416,23 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
 
         self.update_preview(ctx);
         Ok(())
+    }
+
+    /// Refreshes again shortly, for a match that was still running: the matcher's own word that
+    /// it has finished can be lost.
+    fn recheck(&self) {
+        if self.rechecking.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (rechecking, alive) = (Arc::clone(&self.rechecking), Arc::clone(&self.alive));
+        let dispatch = self.dispatch.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(RUNNING_MATCH_RECHECK);
+            rechecking.store(false, Ordering::Release);
+            if alive.load(Ordering::Relaxed) {
+                dispatch.dispatch_event::<PickerRefresh>(());
+            }
+        });
     }
 
     /// Replaces every item, keeping selected the item with the same `key`, or else the same row.
@@ -490,36 +519,22 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
 
 impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Renderable for PickerWidget<M, T, S> {
     fn render(
-        &mut self,
+        &self,
         area: Rect,
         buf: &mut Buffer,
         ctx: &ViewContext,
         current_widget_context: CurrentWidgetContext,
     ) {
-        self.matcher.tick(0);
         let snapshot = self.matcher.snapshot();
         let framed = self.place.is_some();
-        let area = if framed {
+        if framed {
             let title = format!(" {} ", self.config.title);
             PopupFrame::block(ctx.runtime().theme()).title(title).render(area, buf);
-            PopupFrame::inner(area)
-        } else {
-            area
-        };
-
-        let (input_area, preview_area) = match self.config.preview.is_some() {
-            false => (area, None),
-            true => {
-                let chunks = Layout::default()
-                    .direction(Direction::Horizontal)
-                    .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
-                    .split(area);
-                (chunks[0], Some(chunks[1]))
-            }
-        };
+        }
+        let (input_area, preview_area) = self.beside_preview(self.within_frame(area));
 
         Self::render_input_and_list(
-            &mut self.input,
+            &self.input,
             &*snapshot,
             self.selected_index,
             &self.config,
@@ -531,7 +546,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Renderable for Picke
         );
 
         if let Some(preview_area) = preview_area
-            && let Some(preview_widget) = &mut self.config.preview
+            && let Some(preview_widget) = &self.config.preview
         {
             preview_widget.render(preview_area, buf, ctx, current_widget_context);
         }
@@ -542,8 +557,12 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Renderable for Picke
         ctx: &mut dyn ExecutionContext,
         current_widget_context: CurrentWidgetContext,
     ) {
+        let preview_seat = self.preview_seat(ctx);
         if let Some(preview_widget) = &mut self.config.preview {
             preview_widget.settle(ctx, current_widget_context);
+            if let Some(seat) = preview_seat {
+                preview_widget.settle_in(&seat);
+            }
         }
     }
 
@@ -557,30 +576,46 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Renderable for Picke
 }
 
 impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S> {
-    fn input_area(&self, area: Rect) -> Rect {
-        let area = if self.place.is_some() { PopupFrame::inner(area) } else { area };
-        if self.config.preview.is_some() {
-            let outer = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
-                .split(area);
-            let left = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([Constraint::Length(1), Constraint::Min(1)])
-                .split(outer[0]);
-            left[0]
-        } else {
-            let layout = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([Constraint::Length(1), Constraint::Min(1)])
-                .split(area);
-            layout[0]
+    /// `area` inside the frame, when it has one.
+    fn within_frame(&self, area: Rect) -> Rect {
+        if self.place.is_some() { PopupFrame::inner(area) } else { area }
+    }
+
+    /// The input and list in `area`, and the preview beside them when there is one.
+    fn beside_preview(&self, area: Rect) -> (Rect, Option<Rect>) {
+        if self.config.preview.is_none() {
+            return (area, None);
         }
+        let chunks = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
+            .split(area);
+        (chunks[0], Some(chunks[1]))
+    }
+
+    /// Where the preview is drawn as the window stands, if there is one.
+    fn preview_seat(&self, ctx: &dyn ExecutionContext) -> Option<Seat> {
+        self.config.preview.as_ref()?;
+        let area = match ctx.seat() {
+            Some(seat) => seat.area,
+            None => ctx.place(self)?.area(),
+        };
+        let (_, preview) = self.beside_preview(self.within_frame(area));
+        ctx.seat_in(preview?)
+    }
+
+    fn input_area(&self, area: Rect) -> Rect {
+        let (beside, _) = self.beside_preview(self.within_frame(area));
+        let layout = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(1), Constraint::Min(1)])
+            .split(beside);
+        layout[0]
     }
 
     #[allow(clippy::too_many_arguments)]
     fn render_input_and_list(
-        input: &mut InputLine,
+        input: &InputLine,
         snapshot: &dyn PickerSnapshot<T>,
         selected: usize,
         config: &PickerConfig<T>,
@@ -689,9 +724,8 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Focusable for Picker
 }
 
 impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Floatable for PickerWidget<M, T, S> {
-    fn place(&mut self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+    fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
         let Some(place) = &self.place else { return FloatPlacement::whole(space.full) };
-        self.matcher.tick(0);
         let matched = self.matcher.snapshot().matched_item_count().max(1);
         // The input line above the matches, inside the frame.
         let chrome = 1 + PopupFrame::CHROME.height;

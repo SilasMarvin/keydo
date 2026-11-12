@@ -181,45 +181,39 @@ pub enum ScrollDirection {
     Down,
 }
 
-/// How far a popup's text is scrolled, and how much of it the last draw showed.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+/// How far a popup's text is scrolled: where it was last settled, and the moves asked for since.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Scroll {
     top: u16,
-    shown: u16,
-    total: u16,
+    asked: Vec<ScrollDirection>,
 }
 
 impl Scroll {
-    /// The first row shown.
-    pub fn top(&self) -> u16 {
-        self.top
+    /// The first row shown when `shown` of `total` rows fit: each move asked for goes half the
+    /// rows shown, no further than the last row reaching the bottom.
+    pub fn top(&self, shown: u16, total: u16) -> u16 {
+        let half = (shown / 2).max(1);
+        let last = total.saturating_sub(shown);
+        self.asked.iter().fold(self.top.min(last), |top, direction| match direction {
+            ScrollDirection::Down => top.saturating_add(half).min(last),
+            ScrollDirection::Up => top.saturating_sub(half),
+        })
     }
 
-    /// Records that a draw showed `shown` of `total` rows, keeping the last row from rising
-    /// above the bottom.
-    pub fn fit(&mut self, shown: u16, total: u16) {
-        self.shown = shown;
-        self.total = total;
-        self.top = self.top.min(total.saturating_sub(shown));
+    /// Asks to move half the rows shown. Takes no size, so anything can ask.
+    pub fn ask(&mut self, direction: ScrollDirection) {
+        self.asked.push(direction);
     }
 
-    /// Whether there is anything to scroll to in `direction`.
-    pub fn can_scroll(&self, direction: ScrollDirection) -> bool {
-        match direction {
-            ScrollDirection::Up => self.top > 0,
-            ScrollDirection::Down => self.top < self.total.saturating_sub(self.shown),
-        }
+    /// Whether a move was asked for and not yet settled.
+    pub fn is_asked(&self) -> bool {
+        !self.asked.is_empty()
     }
 
-    /// Moves half the rows shown, no further than the last row reaching the bottom.
-    pub fn by_half(&mut self, direction: ScrollDirection) {
-        let half = (self.shown / 2).max(1);
-        self.top = match direction {
-            ScrollDirection::Down => {
-                self.top.saturating_add(half).min(self.total.saturating_sub(self.shown))
-            }
-            ScrollDirection::Up => self.top.saturating_sub(half),
-        };
+    /// Saves where the moves asked for leave it when `shown` of `total` rows fit.
+    pub fn settle(&mut self, shown: u16, total: u16) {
+        self.top = self.top(shown, total);
+        self.asked.clear();
     }
 }
 
@@ -293,7 +287,7 @@ impl<'a> MarkdownPanel<'a> {
         buf: &mut Buffer,
         theme: &Theme,
         highlight: &dyn CodeHighlighter,
-        scroll: Option<&mut Scroll>,
+        scroll: Option<&Scroll>,
     ) {
         let text = PopupFrame::inner(area);
         let styles = MarkdownStyles::from_theme(theme);
@@ -302,11 +296,18 @@ impl<'a> MarkdownPanel<'a> {
         let total = u16::try_from(prose.lines().len()).unwrap_or(u16::MAX);
         PopupFrame::block(theme).render(area, buf);
         let top = scroll.map_or(0, |scroll| {
-            scroll.fit(text.height, total);
-            PopupFrame::scrollbar(area, buf, theme, total, scroll.top());
-            scroll.top()
+            let top = scroll.top(text.height, total);
+            PopupFrame::scrollbar(area, buf, theme, total, top);
+            top
         });
         prose.render_from(top, text, buf);
+    }
+
+    /// The rows of text `area` shows and the rows there are, for a [`Scroll`].
+    pub fn rows(&self, area: Rect) -> (u16, u16) {
+        let text = PopupFrame::inner(area);
+        let total = self.laid_out(Some(text.width)).lines().len();
+        (text.height, u16::try_from(total).unwrap_or(u16::MAX))
     }
 
     fn laid_out(&self, width: Option<u16>) -> Prose {
@@ -433,14 +434,14 @@ mod tests {
     #[test]
     fn scrolling_by_half_stops_at_either_end() {
         let mut scroll = Scroll::default();
-        scroll.fit(10, 25);
 
-        scroll.by_half(ScrollDirection::Down);
-        scroll.by_half(ScrollDirection::Down);
-        scroll.by_half(ScrollDirection::Down);
-        assert_eq!(scroll.top(), 15, "the last row at the bottom");
-        scroll.by_half(ScrollDirection::Up);
-        assert_eq!(scroll.top(), 10);
+        scroll.ask(ScrollDirection::Down);
+        scroll.ask(ScrollDirection::Down);
+        scroll.ask(ScrollDirection::Down);
+        assert_eq!(scroll.top(10, 25), 15, "the last row at the bottom");
+        scroll.settle(10, 25);
+        scroll.ask(ScrollDirection::Up);
+        assert_eq!(scroll.top(10, 25), 10);
     }
 
     fn panel<'a>(header: Option<&'a str>, markdown: &'a str) -> MarkdownPanel<'a> {
@@ -493,14 +494,31 @@ mod tests {
     }
 
     #[test]
-    fn a_scroll_knows_which_way_it_can_go() {
+    fn moves_asked_for_are_taken_in_turn_each_stopping_at_an_end() {
         let mut scroll = Scroll::default();
-        scroll.fit(10, 25);
+        scroll.ask(ScrollDirection::Down);
+        scroll.settle(10, 25);
 
-        assert!(scroll.can_scroll(ScrollDirection::Down));
-        assert!(!scroll.can_scroll(ScrollDirection::Up));
-        scroll.by_half(ScrollDirection::Down);
-        assert!(scroll.can_scroll(ScrollDirection::Up));
+        // The first has nowhere to go; netted against the second, neither would move.
+        scroll.ask(ScrollDirection::Up);
+        scroll.ask(ScrollDirection::Up);
+        scroll.ask(ScrollDirection::Down);
+
+        assert_eq!(scroll.top(10, 25), 5);
+        assert!(scroll.is_asked());
+        scroll.settle(10, 25);
+        assert!(!scroll.is_asked());
+        assert_eq!(scroll.top(10, 25), 5);
+    }
+
+    #[test]
+    fn a_scroll_past_the_end_of_shorter_text_shows_its_last_rows() {
+        let mut scroll = Scroll::default();
+        scroll.ask(ScrollDirection::Down);
+        scroll.ask(ScrollDirection::Down);
+        scroll.settle(10, 25);
+
+        assert_eq!(scroll.top(10, 12), 2);
     }
 
     #[test]

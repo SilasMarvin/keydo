@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use parking_lot::RwLock;
+use parking_lot::RwLockReadGuard;
 use ratatui::buffer::Buffer as TuiBuffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -8,10 +9,11 @@ use ropey::RopeSlice;
 
 use crate::buffer::core::Buffer;
 use crate::config::EditorConfig;
-use crate::context::ExecutionContext;
+use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
 use crate::extensions::Extensible;
 use crate::extensions::Extensions;
+use crate::mode::ModeId;
 use crate::movement::last_nonblank_line;
 use crate::position::Position;
 use crate::position::char_idx_at_visual_offset;
@@ -26,16 +28,16 @@ use crate::theme::Theme;
 use crate::theme::ThemedStyle;
 use crate::transaction::Assoc;
 use crate::transaction::ChangeSet;
-use crate::tui::widget::CurrentWidgetContext;
-use crate::tui::widget::Renderable;
+use crate::tui::widget::Seat;
 use crate::tui::widget::ViewContext;
 use crate::tui::widget::cursor::CursorStyle;
 use crate::tui::widget::document::decoration::DecorationContext;
 use crate::tui::widget::document::decoration::LoweredDecorations;
 use crate::tui::widget::document::formatter::GraphemeSource;
 use crate::tui::widget::document::formatter::TextFormat;
+use crate::tui::widget::document::gutter::ActiveGutters;
+use crate::tui::widget::document::gutter::GlobalGutterRegistry;
 use crate::tui::widget::document::gutter::GutterContext;
-use crate::tui::widget::document::gutter::GutterFrame;
 use crate::tui::widget::document::gutter::GutterItem;
 use crate::tui::widget::document::gutter::GutterLineContext;
 use crate::tui::widget::document::gutter::split_gutter_area;
@@ -88,12 +90,13 @@ pub struct CursorLocation {
 
 pub struct Document {
     pub buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
-    pub state: DocumentState,
     selection: Selection,
     extensions: Extensions,
     layouts: Arc<GlobalLayoutRegistry>,
-    /// Every grapheme of the text the last render showed, in text order.
-    cells: Vec<Shown>,
+    /// Where the view was last settled or scrolled to. A frame draws [`Laid::view`].
+    view: ViewPosition,
+    /// An alignment asked for and not yet settled.
+    align: Option<ViewAlign>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -111,15 +114,181 @@ pub enum ViewAlign {
     Bottom,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct DocumentState {
-    pub view_position: ViewPosition,
-    pub last_area: Option<Rect>,
-    /// Where the last render drew the primary cursor, if it was on screen.
-    pub cursor_cell: Option<ratatui::layout::Position>,
-    pub tab_size: u16,
-    pub scrolloff: u16,
-    pub align_on_next_render: Option<ViewAlign>,
+/// A document laid out in a seat: what a frame drawn now shows, which is what [`Self::paint`]
+/// draws.
+///
+/// Holds the buffer's read lock: the caller must hold no guard on it and take none while this
+/// lives.
+pub struct Laid<'d> {
+    document: &'d Document,
+    buffer: RwLockReadGuard<'d, Buffer>,
+    config: Arc<GlobalConfig>,
+    gutters: Arc<GlobalGutterRegistry>,
+    mode: ModeId,
+    layout: ViewLayout,
+    area: Rect,
+    gutter_width: u16,
+    text_area: Rect,
+    view: ViewPosition,
+    cursor: usize,
+}
+
+impl Laid<'_> {
+    pub fn buffer(&self) -> &Buffer {
+        &self.buffer
+    }
+
+    pub fn text(&self) -> RopeSlice<'_> {
+        self.buffer.rope.slice(..)
+    }
+
+    /// Where every character sits: the text format, and what the layout providers put in.
+    pub fn layout(&self) -> &ViewLayout {
+        &self.layout
+    }
+
+    /// Where the text is drawn, clear of the gutter.
+    pub fn text_area(&self) -> Rect {
+        self.text_area
+    }
+
+    /// Where the view sits once it has followed the cursor and taken an alignment asked for.
+    pub fn view(&self) -> ViewPosition {
+        self.view
+    }
+
+    /// Every grapheme of the text in view, in text order.
+    pub fn shown(&self) -> Vec<Shown> {
+        let annotations = self.layout.annotations();
+        self.visible(&annotations).collect()
+    }
+
+    /// The cell the grapheme starting at `char_idx` is in, if it is in view.
+    pub fn cell_of(&self, char_idx: usize) -> Option<ratatui::layout::Position> {
+        let annotations = self.layout.annotations();
+        self.visible(&annotations)
+            .take_while(|shown| shown.char_idx <= char_idx)
+            .find(|shown| shown.char_idx == char_idx)
+            .map(|shown| shown.cell)
+    }
+
+    /// The cell the primary cursor is in, if it is in view.
+    pub fn cursor_cell(&self) -> Option<ratatui::layout::Position> {
+        self.cell_of(self.cursor)
+    }
+
+    fn visible<'a>(
+        &'a self,
+        annotations: &'a TextAnnotations<'a>,
+    ) -> impl Iterator<Item = Shown> + 'a {
+        let viewport = Viewport::new(self.text_area, self.view);
+        VisibleText::new(
+            self.text(),
+            self.layout.format(),
+            annotations,
+            self.view,
+            self.text_area.height,
+        )
+        .filter_map(move |grapheme| shown_at(&grapheme, &viewport))
+    }
+
+    fn gutter_context(&self) -> GutterContext<'_> {
+        self.document.gutter_context(&self.buffer, self.area, self.mode)
+    }
+
+    /// Draws the document. Reads only.
+    pub fn paint(
+        &self,
+        buf: &mut TuiBuffer,
+        render_ctx: &ViewContext,
+        cursor_style: Option<CursorStyle>,
+    ) {
+        let theme = render_ctx.runtime().theme();
+        let loader = render_ctx.runtime().syntax_loader();
+        let doc = self.text();
+        let (text_area, view) = (self.text_area, self.view);
+        let gutter_ctx = self.gutter_context();
+        let gutters = self.gutters.active(&gutter_ctx);
+        let annotations = self.layout.annotations();
+        let decorations = self.decorations(render_ctx);
+
+        let syntax_highlighter =
+            self.buffer.language.as_ref().and_then(|state| state.syntax.as_ref()).map(|syntax| {
+                let row = doc.char_to_line(view.anchor.min(doc.len_chars()));
+                let range = viewport_byte_range(doc, row, text_area.height);
+                let range = range.start as u32..range.end as u32;
+                syntax.highlighter(doc, loader, range)
+            });
+
+        let text_renderer = TextRenderer::new(
+            buf,
+            theme,
+            &self.config.editor,
+            crate::position::Position::new(view.vertical_offset, view.horizontal_offset),
+            text_area,
+        );
+        let (gutter_area, _) = split_gutter_area(self.area, self.gutter_width);
+        let gutter = GutterPaint {
+            ctx: gutter_ctx,
+            gutters,
+            area: gutter_area,
+            top_row: view.vertical_offset,
+        };
+        self.document.render_text(
+            text_renderer,
+            doc,
+            &self.layout,
+            &annotations,
+            &decorations,
+            theme,
+            syntax_highlighter,
+            render_ctx,
+            &gutter,
+            view,
+            cursor_style,
+        );
+    }
+
+    fn decorations(&self, render_ctx: &ViewContext) -> LoweredDecorations {
+        let doc = self.text();
+        let language = self.buffer.language.as_ref();
+        let cx = DecorationContext {
+            buffer_id: self.buffer.id,
+            text: doc,
+            epoch: self.buffer.history.mutation_epoch(),
+            language: language.map(|state| &state.language),
+            syntax: language.and_then(|state| state.syntax.as_ref()),
+            selection: &self.document.selection,
+            marks: &self.buffer.marks,
+            visible_doc_lines: visible_doc_lines(doc, self.view, self.text_area.height),
+            mode: self.mode,
+            view_ext: self.document.extensions(),
+            buffer_ext: self.buffer.extensions(),
+            theme: render_ctx.runtime().theme(),
+            config: &self.config.editor,
+        };
+        LoweredDecorations::collect(render_ctx.decorations(), &cx)
+    }
+}
+
+/// The gutter beside the rows a paint draws.
+struct GutterPaint<'a> {
+    ctx: GutterContext<'a>,
+    gutters: ActiveGutters<'a>,
+    area: Rect,
+    /// The first row in view, counted as the text's rows are.
+    top_row: usize,
+}
+
+/// The document lines the viewport can show: a superset, since soft wrap and virtual lines fit
+/// fewer.
+fn visible_doc_lines(doc: RopeSlice, view: ViewPosition, height: u16) -> std::ops::Range<usize> {
+    let len_lines = doc.len_lines();
+    let first = doc.char_to_line(view.anchor.min(doc.len_chars()));
+    // The view can start `vertical_offset` rows into the anchor line's rows, all of which count
+    // against the height.
+    let last = (first + view.vertical_offset + height as usize).min(len_lines);
+    first..last
 }
 
 impl Document {
@@ -129,18 +298,11 @@ impl Document {
     ) -> Self {
         Self {
             buffer,
-            state: DocumentState {
-                view_position: ViewPosition::default(),
-                last_area: None,
-                cursor_cell: None,
-                tab_size: 4,
-                scrolloff: 3,
-                align_on_next_render: None,
-            },
             selection: Selection::point(0),
             extensions: Extensions::new(),
             layouts,
-            cells: Vec::new(),
+            view: ViewPosition::default(),
+            align: None,
         }
     }
 
@@ -148,16 +310,82 @@ impl Document {
         save::save_buffer(Arc::clone(&self.buffer), dispatch);
     }
 
-    /// Every grapheme of the text the last render showed, in text order.
-    #[cfg(test)]
-    pub(crate) fn drawn(&self) -> &[Shown] {
-        &self.cells
+    /// This document as a frame drawn now in `seat` shows it. Saves nothing.
+    pub fn laid(&self, seat: &Seat) -> Laid<'_> {
+        let buffer = self.buffer.read();
+        let doc = buffer.rope.slice(..);
+        let gutter_ctx = self.gutter_context(&buffer, seat.area, seat.mode);
+        let gutter_width = seat.gutters.active(&gutter_ctx).total_width().min(seat.area.width);
+        let (_, text_area) = split_gutter_area(seat.area, gutter_width);
+        let layout = self.layout_at(&buffer, &seat.config.editor, text_area.width);
+        let cursor = self.cursor_char(doc);
+        let scrolloff = seat.config.editor.scrolloff as usize;
+        let view = resolved_view(self.view, self.align, cursor, doc, text_area, &layout, scrolloff)
+            .unwrap_or(self.view);
+        Laid {
+            document: self,
+            buffer,
+            config: Arc::clone(&seat.config),
+            gutters: Arc::clone(&seat.gutters),
+            mode: seat.mode,
+            layout,
+            area: seat.area,
+            gutter_width,
+            text_area,
+            view,
+            cursor,
+        }
     }
 
-    /// Where the last render drew the grapheme starting at `char_idx`, if it was on screen.
-    pub fn cell_of(&self, char_idx: usize) -> Option<ratatui::layout::Position> {
-        let at = self.cells.binary_search_by_key(&char_idx, |shown| shown.char_idx).ok()?;
-        Some(self.cells[at].cell)
+    /// Saves where the view sits now, spending an alignment asked for. The view follows the
+    /// cursor from where it was last saved, so this has to follow every handler.
+    pub fn settle_view(&mut self, seat: &Seat) {
+        let laid = self.laid(seat);
+        // A seat with no room leaves the view, and an alignment asked for, waiting for one.
+        if laid.text_area.is_empty() {
+            return;
+        }
+        let view = laid.view;
+        drop(laid);
+        self.view = view;
+        self.align = None;
+    }
+
+    /// Scrolls the view to `view`, in place of any alignment asked for.
+    pub fn set_view(&mut self, view: ViewPosition) {
+        self.view = view;
+        self.align = None;
+    }
+
+    /// Asks for the cursor's line to be put at `align` in the view.
+    pub fn align_view(&mut self, align: ViewAlign) {
+        self.align = Some(align);
+    }
+
+    /// Where the view was last settled or scrolled to.
+    #[cfg(test)]
+    pub(crate) fn saved_view(&self) -> ViewPosition {
+        self.view
+    }
+
+    fn gutter_context<'a>(
+        &'a self,
+        buffer: &'a Buffer,
+        area: Rect,
+        mode: ModeId,
+    ) -> GutterContext<'a> {
+        let doc = buffer.rope.slice(..);
+        GutterContext {
+            buffer_id: buffer.id,
+            rope: doc,
+            marks: &buffer.marks,
+            buffer_ext: buffer.extensions(),
+            view_ext: self.extensions(),
+            area,
+            doc_line_count: doc.len_lines(),
+            line_number_offset: buffer.line_number_offset(),
+            mode,
+        }
     }
 
     pub fn selection(&self) -> &Selection {
@@ -184,8 +412,8 @@ impl Document {
     pub(crate) fn follow(&mut self, changes: &ChangeSet) {
         let len = changes.len();
         self.selection = std::mem::take(&mut self.selection).clamp_to(len).map(changes);
-        let anchor = self.state.view_position.anchor.min(len);
-        self.state.view_position.anchor = changes.map_pos(anchor, Assoc::Before);
+        let anchor = self.view.anchor.min(len);
+        self.view.anchor = changes.map_pos(anchor, Assoc::Before);
     }
 
     /// Clamp every range's anchor and head to the buffer's char count and
@@ -209,50 +437,6 @@ impl Document {
         }
     }
 
-    /// Runs `f` over this document's text laid out as it stands, at the text width it was last
-    /// drawn at. `None` before the first render.
-    ///
-    /// An edit handled in the same batch of input as the move, with no frame between, can change
-    /// the gutter's width; the move then measures at the old width.
-    pub fn with_layout<R>(
-        &self,
-        config: &EditorConfig,
-        f: impl FnOnce(RopeSlice, &ViewLayout) -> R,
-    ) -> Option<R> {
-        let area = self.state.last_area?;
-        let buffer = self.buffer.read();
-        let layout = self.layout_at(&buffer, config, area.width);
-        Some(f(buffer.rope.slice(..), &layout))
-    }
-
-    /// Runs `f` over this document's buffer and every grapheme of its text the next frame shows,
-    /// in text order, if that frame is drawn at the size of the last one. `None` before the first
-    /// render.
-    ///
-    /// The buffer is read-locked for `f`: the caller must hold no guard on it, and `f` must not
-    /// take one.
-    pub fn with_shown<R>(
-        &self,
-        config: &EditorConfig,
-        f: impl FnOnce(&Buffer, &[Shown]) -> R,
-    ) -> Option<R> {
-        let area = self.state.last_area?;
-        let buffer = self.buffer.read();
-        let doc = buffer.rope.slice(..);
-        let layout = self.layout_at(&buffer, config, area.width);
-        let cursor = self.cursor_char(doc);
-        let view =
-            resolved_view(&self.state, cursor, doc, area, &layout, config.scrolloff as usize)
-                .unwrap_or(self.state.view_position);
-        let viewport = Viewport::new(area, view);
-        let annotations = layout.annotations();
-        let shown: Vec<Shown> =
-            VisibleText::new(doc, layout.format(), &annotations, view, area.height)
-                .filter_map(|grapheme| shown_at(&grapheme, &viewport))
-                .collect();
-        Some(f(&buffer, &shown))
-    }
-
     fn layout_at(&self, buffer: &Buffer, config: &EditorConfig, width: u16) -> ViewLayout {
         let language = buffer.language.as_ref();
         let format = TextFormat::for_buffer(buffer, config, width);
@@ -271,145 +455,6 @@ impl Document {
         ViewLayout::collect(&self.layouts, &cx, format.clone())
     }
 
-    fn frame_decorations(
-        &self,
-        render_ctx: &ViewContext,
-        buffer: &Buffer,
-        height: u16,
-    ) -> LoweredDecorations {
-        let doc = buffer.rope.slice(..);
-        let language = buffer.language.as_ref();
-        let cx = DecorationContext {
-            buffer_id: buffer.id,
-            text: doc,
-            epoch: buffer.history.mutation_epoch(),
-            language: language.map(|state| &state.language),
-            syntax: language.and_then(|state| state.syntax.as_ref()),
-            selection: &self.selection,
-            marks: &buffer.marks,
-            visible_doc_lines: self.visible_doc_lines(doc, height),
-            mode: render_ctx.window().focused_widget().mode,
-            view_ext: self.extensions(),
-            buffer_ext: buffer.extensions(),
-            theme: render_ctx.runtime().theme(),
-            config: &render_ctx.config().editor,
-        };
-        LoweredDecorations::collect(render_ctx.decorations(), &cx)
-    }
-
-    /// The document lines the viewport can show — a superset, since soft wrap and virtual lines
-    /// fit fewer.
-    fn visible_doc_lines(&self, doc: RopeSlice, height: u16) -> std::ops::Range<usize> {
-        let view_pos = self.state.view_position;
-        let len_lines = doc.len_lines();
-        let first = doc.char_to_line(view_pos.anchor.min(doc.len_chars()));
-        // The view can start `vertical_offset` rows into the anchor line's rows, all of which
-        // count against the height.
-        let last = (first + view_pos.vertical_offset + height as usize).min(len_lines);
-        first..last
-    }
-
-    pub fn render_with_context(
-        &mut self,
-        area: Rect,
-        buf: &mut TuiBuffer,
-        render_ctx: &ViewContext,
-        cursor_style: Option<CursorStyle>,
-    ) {
-        let mut cells = std::mem::take(&mut self.cells);
-        cells.clear();
-        let config = render_ctx.config();
-        let theme = render_ctx.runtime().theme();
-        let loader = render_ctx.runtime().syntax_loader();
-        let buffer_guard = self.buffer.read();
-        let rope = &buffer_guard.rope;
-
-        let scrolloff = config.editor.scrolloff as usize;
-
-        let doc = rope.slice(..);
-        let buffer_id = buffer_guard.id;
-        let line_number_offset = buffer_guard.line_number_offset();
-        let width_ctx = GutterContext {
-            buffer_id,
-            rope: doc,
-            marks: &buffer_guard.marks,
-            buffer_ext: buffer_guard.extensions(),
-            view_ext: self.extensions(),
-            area,
-            text_area: area,
-            view_position: self.state.view_position,
-            doc_line_count: doc.len_lines(),
-            line_number_offset,
-            mode: render_ctx.window().focused_widget().mode,
-        };
-        let mut gutter_frame = render_ctx.gutters().begin_frame(render_ctx, &width_ctx);
-        let gutter_width =
-            if area.width > 0 { gutter_frame.total_width().min(area.width) } else { 0 };
-        let (_gutter_area, text_area) = split_gutter_area(area, gutter_width);
-        let layout = self.layout_at(&buffer_guard, &config.editor, text_area.width);
-        let annotations = layout.annotations();
-
-        self.state.last_area = Some(text_area);
-        self.state.tab_size = config.editor.indent_width.max(1);
-        self.state.scrolloff = config.editor.scrolloff;
-
-        let cursor = self.cursor_char(doc);
-
-        if let Some(view) = resolved_view(&self.state, cursor, doc, text_area, &layout, scrolloff) {
-            self.state.view_position = view;
-            self.state.align_on_next_render = None;
-        }
-        let view_pos = self.state.view_position;
-        let decorations = self.frame_decorations(render_ctx, &buffer_guard, text_area.height);
-
-        let syntax_highlighter =
-            buffer_guard.language.as_ref().and_then(|state| state.syntax.as_ref()).map(|syntax| {
-                let row = doc.char_to_line(view_pos.anchor.min(doc.len_chars()));
-                let range = viewport_byte_range(doc, row, text_area.height);
-                let range = range.start as u32..range.end as u32;
-                syntax.highlighter(doc, loader, range)
-            });
-
-        let text_renderer = TextRenderer::new(
-            buf,
-            theme,
-            &config.editor,
-            crate::position::Position::new(view_pos.vertical_offset, view_pos.horizontal_offset),
-            text_area,
-        );
-        let gutter_ctx = GutterContext {
-            buffer_id,
-            rope: doc,
-            marks: &buffer_guard.marks,
-            buffer_ext: buffer_guard.extensions(),
-            view_ext: self.extensions(),
-            area,
-            text_area,
-            view_position: self.state.view_position,
-            doc_line_count: doc.len_lines(),
-            line_number_offset,
-            mode: render_ctx.window().focused_widget().mode,
-        };
-        self.render_text(
-            text_renderer,
-            doc,
-            &layout,
-            &annotations,
-            &decorations,
-            theme,
-            syntax_highlighter,
-            render_ctx,
-            gutter_ctx,
-            gutter_width,
-            cursor_style,
-            &mut gutter_frame,
-            &mut cells,
-        );
-        debug_assert!(cells.is_sorted_by_key(|shown| shown.char_idx), "drawn in text order");
-        self.cells = cells;
-        self.state.cursor_cell = self.cell_of(cursor);
-    }
-
     fn cursor_char(&self, doc: RopeSlice<'_>) -> usize {
         self.selection.primary().cursor(doc)
     }
@@ -425,14 +470,11 @@ impl Document {
         theme: &Theme,
         syntax_highlighter: Option<Highlighter<'_>>,
         render_ctx: &ViewContext,
-        gutter_ctx: GutterContext<'_>,
-        gutter_width: u16,
+        gutter: &GutterPaint<'_>,
+        view: ViewPosition,
         cursor_style: Option<CursorStyle>,
-        gutter_frame: &mut GutterFrame<'_>,
-        cells: &mut Vec<Shown>,
     ) {
         let viewport = text_renderer.view();
-        let (gutter_area, _text_area) = split_gutter_area(gutter_ctx.area, gutter_width);
         let cursor_char = self.cursor_char(doc);
         let cursor_doc_line = doc.char_to_line(cursor_char.min(doc.len_chars()));
         let mut selection_cursor = SelectionCursor::new(self.selection.line_ranges(doc).collect());
@@ -453,13 +495,8 @@ impl Document {
         let mut range_style_cursor = decorations.range_styles();
         let mut overlay_cursor = decorations.overlays();
 
-        let mut visible = VisibleText::new(
-            doc,
-            layout.format(),
-            annotations,
-            self.state.view_position,
-            viewport.area.height,
-        );
+        let mut visible =
+            VisibleText::new(doc, layout.format(), annotations, view, viewport.area.height);
         let cursor_in_range = cursor_char >= visible.block_start();
         let mut syntax_highlighter =
             SyntaxHighlighter::new(syntax_highlighter, doc, theme, text_renderer.text_style);
@@ -484,16 +521,14 @@ impl Document {
                     render_gutter_line(
                         &mut text_renderer,
                         render_ctx,
-                        &gutter_ctx,
+                        gutter,
                         &mut selection_cursor,
                         pending_has_cursor,
-                        gutter_area,
                         last_line_pos.doc_line,
                         last_line_pos.visual_line,
                         false,
                         last_line_pos.first_visual_line,
                         cursor_doc_line,
-                        gutter_frame,
                     );
                     // draw indent guides for the last line
                     text_renderer
@@ -510,13 +545,11 @@ impl Document {
                     render_virtual_gutter_rows(
                         &mut text_renderer,
                         render_ctx,
-                        &gutter_ctx,
+                        gutter,
                         &mut selection_cursor,
-                        gutter_area,
                         last_line_pos.doc_line,
                         last_line_pos.visual_line + 1..grapheme.visual_pos.row,
                         cursor_doc_line,
-                        gutter_frame,
                     );
                 }
                 last_line_pos = LinePos {
@@ -596,7 +629,6 @@ impl Document {
             };
 
             let is_virtual = grapheme.is_virtual();
-            cells.extend(shown_at(&grapheme, &viewport));
             match overlay {
                 Some(overlay) => text_renderer.draw_overlay_grapheme(
                     &overlay.grapheme,
@@ -623,16 +655,14 @@ impl Document {
             render_gutter_line(
                 &mut text_renderer,
                 render_ctx,
-                &gutter_ctx,
+                gutter,
                 &mut selection_cursor,
                 pending_has_cursor,
-                gutter_area,
                 last_line_pos.doc_line,
                 last_line_pos.visual_line,
                 false,
                 last_line_pos.first_visual_line,
                 cursor_doc_line,
-                gutter_frame,
             );
             // The rows between the last line drawn and the viewport's end, or the last line's
             // own virtual lines when the text ends first.
@@ -642,13 +672,11 @@ impl Document {
             render_virtual_gutter_rows(
                 &mut text_renderer,
                 render_ctx,
-                &gutter_ctx,
+                gutter,
                 &mut selection_cursor,
-                gutter_area,
                 last_line_pos.doc_line,
                 last_line_pos.visual_line + 1..virtual_end,
                 cursor_doc_line,
-                gutter_frame,
             );
         }
         text_renderer.draw_indent_guides(last_line_indent_level, last_line_pos.visual_line);
@@ -660,18 +688,17 @@ impl Document {
 fn render_gutter_line(
     text_renderer: &mut TextRenderer<'_>,
     render_ctx: &ViewContext,
-    gutter_ctx: &GutterContext<'_>,
+    gutter: &GutterPaint<'_>,
     selection_cursor: &mut SelectionCursor,
     has_cursor: bool,
-    gutter_area: Rect,
     doc_line: usize,
     visual_row: usize,
     is_virtual: bool,
     is_first_visual_line: bool,
     cursor_doc_line: usize,
-    gutter_frame: &mut GutterFrame<'_>,
 ) {
-    let row_in_view = match visual_row.checked_sub(gutter_ctx.view_position.vertical_offset) {
+    let gutter_area = gutter.area;
+    let row_in_view = match visual_row.checked_sub(gutter.top_row) {
         Some(row) => row,
         None => return,
     };
@@ -695,8 +722,8 @@ fn render_gutter_line(
     };
 
     let mut items: Vec<GutterItem> = Vec::new();
-    gutter_frame.for_each_active_mut(|renderer| {
-        renderer.on_line(render_ctx, gutter_ctx, &line_ctx, &mut items);
+    gutter.gutters.for_each(|renderer| {
+        renderer.on_line(render_ctx, &gutter.ctx, &line_ctx, &mut items);
     });
     if items.is_empty() {
         return;
@@ -724,30 +751,26 @@ fn render_gutter_line(
 fn render_virtual_gutter_rows(
     text_renderer: &mut TextRenderer<'_>,
     render_ctx: &ViewContext,
-    gutter_ctx: &GutterContext<'_>,
+    gutter: &GutterPaint<'_>,
     selection_cursor: &mut SelectionCursor,
-    gutter_area: Rect,
     doc_line: usize,
     rows: std::ops::Range<usize>,
     cursor_doc_line: usize,
-    gutter_frame: &mut GutterFrame<'_>,
 ) {
-    let first_in_view = gutter_ctx.view_position.vertical_offset;
-    let end_in_view = first_in_view + gutter_area.height as usize;
+    let first_in_view = gutter.top_row;
+    let end_in_view = first_in_view + gutter.area.height as usize;
     for row in rows.start.max(first_in_view)..rows.end.min(end_in_view) {
         render_gutter_line(
             text_renderer,
             render_ctx,
-            gutter_ctx,
+            gutter,
             selection_cursor,
             false,
-            gutter_area,
             doc_line,
             row,
             true,
             false,
             cursor_doc_line,
-            gutter_frame,
         );
     }
 }
@@ -844,13 +867,14 @@ fn anchor_for_aligned_cursor(
     }
 }
 
-/// Where the view sits once it follows the cursor: `state`'s position moved by a pending
-/// alignment, then scrolled until the cursor is inside the scrolloff bounds. `None` for a
-/// `text_area` with no room, which leaves the view where it is.
+/// Where the view sits once it follows the cursor: `view` moved by a pending alignment, then
+/// scrolled until the cursor is inside the scrolloff bounds. `None` for a `text_area` with no room,
+/// which leaves the view where it is.
 ///
-/// Resolving a resolved view gives it back unchanged, so the frame and a query before it agree.
+/// Resolving a resolved view gives it back unchanged, so settling twice saves the same view.
 fn resolved_view(
-    state: &DocumentState,
+    mut view: ViewPosition,
+    align: Option<ViewAlign>,
     cursor: usize,
     doc: RopeSlice<'_>,
     text_area: Rect,
@@ -862,8 +886,7 @@ fn resolved_view(
     }
     let text_fmt = layout.format();
     let annotations = layout.annotations();
-    let mut view = state.view_position;
-    if let Some(align) = state.align_on_next_render {
+    if let Some(align) = align {
         (view.anchor, view.vertical_offset) = anchor_for_aligned_cursor(
             doc,
             cursor,
@@ -946,34 +969,6 @@ fn updated_view_position(
     }
 
     view_pos
-}
-
-impl Renderable for Document {
-    fn render(
-        &mut self,
-        area: Rect,
-        buf: &mut TuiBuffer,
-        ctx: &ViewContext,
-        _current_widget_context: CurrentWidgetContext,
-    ) {
-        self.render_with_context(area, buf, ctx, None);
-    }
-
-    fn settle(
-        &mut self,
-        _ctx: &mut dyn ExecutionContext,
-        _current_widget_context: CurrentWidgetContext,
-    ) {
-        self.clamp_selection();
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
 }
 
 impl Extensible for Document {
@@ -1080,6 +1075,71 @@ mod test {
     }
 
     #[test]
+    fn a_document_nobody_settles_is_laid_out_the_same_every_time() {
+        let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
+        let mut doc = doc_with_buffer(&text, Selection::point(0));
+        doc.selection = Selection::point(doc.buffer.read().rope.line_to_char(50));
+        doc.align_view(ViewAlign::Center);
+        let seat = crate::test::runtime::seat(EditorConfig::default(), Rect::new(0, 0, 20, 10));
+
+        let cells: Vec<_> = (0..2).map(|_| doc.laid(&seat).cursor_cell()).collect();
+
+        assert_eq!(cells, [Some((0, 5).into()); 2], "centred, both times");
+        assert_eq!(doc.saved_view(), ViewPosition::default(), "and nothing was saved");
+    }
+
+    #[test]
+    fn settling_saves_the_view_and_spends_the_alignment() {
+        let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
+        let mut doc = doc_with_buffer(&text, Selection::point(0));
+        doc.selection = Selection::point(doc.buffer.read().rope.line_to_char(50));
+        doc.align_view(ViewAlign::Center);
+        let seat = crate::test::runtime::seat(EditorConfig::default(), Rect::new(0, 0, 20, 10));
+        let laid_out = doc.laid(&seat).view();
+
+        doc.settle_view(&seat);
+
+        assert_eq!(doc.saved_view(), laid_out);
+        assert_eq!(doc.align, None);
+        assert_eq!(doc.laid(&seat).view(), laid_out, "a settled view is laid out where it is");
+    }
+
+    #[test]
+    fn two_moves_settled_once_can_end_elsewhere_than_settled_after_each() {
+        let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
+        let seat = crate::test::runtime::seat(EditorConfig::default(), Rect::new(0, 0, 20, 10));
+        let view_after = |settle_between: bool| {
+            let mut doc = doc_with_buffer(&text, Selection::point(0));
+            let buffer = Arc::clone(&doc.buffer);
+            let line = |line| Selection::point(buffer.read().rope.line_to_char(line));
+            doc.selection = line(60);
+            if settle_between {
+                doc.settle_view(&seat);
+            }
+            doc.selection = line(56);
+            doc.settle_view(&seat);
+            doc.saved_view()
+        };
+
+        // Line 56 is in the view line 60 scrolled to, and below the one the document opened at.
+        assert_ne!(view_after(true), view_after(false));
+    }
+
+    #[test]
+    fn a_seat_with_no_room_leaves_the_view_and_the_alignment_waiting() {
+        let mut doc = doc_with_buffer("one\ntwo\n", Selection::point(4));
+        doc.align_view(ViewAlign::Center);
+
+        doc.settle_view(&crate::test::runtime::seat(
+            EditorConfig::default(),
+            Rect::new(0, 0, 20, 0),
+        ));
+
+        assert_eq!(doc.align, Some(ViewAlign::Center));
+        assert_eq!(doc.saved_view(), ViewPosition::default());
+    }
+
+    #[test]
     fn clamp_selection_shrinks_selection_past_doc_end() {
         let mut doc = doc_with_buffer("hello", Selection::point(50));
         doc.clamp_selection();
@@ -1117,7 +1177,7 @@ mod test {
     #[test]
     fn a_selection_past_the_end_after_a_reload_is_clamped_then_followed() {
         let mut doc = doc_with_buffer("hello world", Selection::point(10));
-        doc.state.view_position.anchor = 10;
+        doc.view.anchor = 10;
         let reloaded = Rope::from_str("hi\n");
         doc.buffer.write().rope = reloaded.clone();
         let insert = crate::transaction::Transaction::change(
@@ -1128,7 +1188,7 @@ mod test {
         doc.follow(insert.changes());
 
         assert_eq!(doc.selection.primary(), Range::point(4));
-        assert_eq!(doc.state.view_position.anchor, 4);
+        assert_eq!(doc.view.anchor, 4);
     }
 
     #[test]

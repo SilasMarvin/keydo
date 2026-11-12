@@ -184,8 +184,9 @@ pub mod panel {
             Ok(WidgetActionOutcome::Done)
         }
 
+        /// Asks for the text to move half the height it is shown at.
         pub(crate) fn scroll_by_half(&mut self, direction: ScrollDirection) {
-            self.scroll.by_half(direction);
+            self.scroll.ask(direction);
         }
 
         /// The buffer and cursor offset now, if this window is showing a document.
@@ -218,6 +219,13 @@ pub mod panel {
         /// Closes itself once the cursor has moved off what it describes.
         fn settle(&mut self, ctx: &mut dyn ExecutionContext, current: CurrentWidgetContext) {
             if still_describes(self.asked_at, Self::cursor(ctx)) {
+                if self.scroll.is_asked() {
+                    // Against where the panel now goes; hidden, nowhere.
+                    let placed = ctx.place(&*self);
+                    let (shown, total) =
+                        placed.map(|placed| self.panel().rows(placed.area())).unwrap_or_default();
+                    self.scroll.settle(shown, total);
+                }
                 return;
             }
             if let CurrentWidget::Focus(this) = current.widget
@@ -228,7 +236,7 @@ pub mod panel {
         }
 
         fn render(
-            &mut self,
+            &self,
             area: Rect,
             buf: &mut Buffer,
             ctx: &ViewContext,
@@ -237,7 +245,7 @@ pub mod panel {
             let theme = ctx.runtime().theme();
             let highlight = FenceHighlighter::new(ctx.runtime().syntax_loader(), theme);
             let panel = MarkdownPanel::new(Header::OpeningFences, &self.contents);
-            panel.render(area, buf, theme, &highlight, Some(&mut self.scroll));
+            panel.render(area, buf, theme, &highlight, Some(&self.scroll));
         }
 
         fn as_any(&self) -> &dyn Any {
@@ -256,7 +264,7 @@ pub mod panel {
     impl Focusable for HoverPanel {}
 
     impl Floatable for HoverPanel {
-        fn place(&mut self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+        fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
             FloatPlacement::whole(self.area(space))
         }
     }
@@ -390,6 +398,40 @@ pub mod panel {
             assert_eq!(open_panels(&mut stage), 1);
             assert!(showing(&mut stage, "fn second()"));
             assert!(!showing(&mut stage, "fn first()"));
+        }
+
+        /// Whether the open panel has a scroll asked for and not settled.
+        fn scroll_is_asked(stage: &mut Stage) -> bool {
+            stage.handle(|ctx| {
+                let window = ctx.current_window().expect("a window");
+                let (_, panel) = window.iter_focus::<HoverPanel>().next().expect("an open panel");
+                panel.scroll.is_asked()
+            })
+        }
+
+        #[test]
+        fn a_scroll_asked_for_is_settled_before_the_next_handler() {
+            let (mut stage, mut plugin) = (stage(), LspPlugin::default());
+            let lines = (0..60).map(|n| format!("line {n:02}")).collect::<Vec<_>>().join("\n\n");
+            hover(&mut stage, &mut plugin, &lines);
+
+            scroll(&mut stage, true);
+
+            assert!(!scroll_is_asked(&mut stage));
+        }
+
+        #[test]
+        fn a_scroll_asked_for_while_the_panel_has_no_room_goes_nowhere() {
+            let (mut stage, mut plugin) = (stage(), LspPlugin::default());
+            let lines = (0..60).map(|n| format!("line {n:02}")).collect::<Vec<_>>().join("\n\n");
+            hover(&mut stage, &mut plugin, &lines);
+
+            stage.resize(80, 0);
+            scroll(&mut stage, true);
+            assert!(!scroll_is_asked(&mut stage));
+            stage.resize(80, 24);
+
+            assert!(showing(&mut stage, "line 00"), "it opens from the top");
         }
 
         #[test]

@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use keydo_core::event::KeydoEvent;
 use keydo_core::notification::Notification;
 use keydo_core::notification::NotificationLevel;
 use keydo_core::notification::UserNotification;
@@ -41,10 +42,16 @@ struct ToastEntry {
     expires_at: Instant,
 }
 
+/// A toast's time is up: the widgets drop the ones that are due.
+struct ToastExpired;
+
+impl KeydoEvent for ToastExpired {
+    type Payload = ();
+}
+
 struct ToastWidget {
+    /// The toasts still up, newest first.
     notifications: VecDeque<ToastEntry>,
-    /// The heights of the newest toasts its placement fit, which it draws.
-    shown: Vec<u16>,
     duration: Duration,
     max_visible: usize,
     refresh_generation: Arc<AtomicU64>,
@@ -54,7 +61,6 @@ impl ToastWidget {
     fn new(duration: Duration, max_visible: usize) -> Self {
         Self {
             notifications: VecDeque::new(),
-            shown: Vec::new(),
             duration,
             max_visible,
             refresh_generation: Arc::new(AtomicU64::new(0)),
@@ -80,12 +86,21 @@ impl ToastWidget {
         Ok(())
     }
 
+    fn on_expired(
+        &mut self,
+        _: &(),
+        _ctx: &mut dyn keydo_core::context::ExecutionContext,
+    ) -> PluginResult {
+        self.prune_expired();
+        Ok(())
+    }
+
     fn prune_expired(&mut self) {
         let now = Instant::now();
         self.notifications.retain(|entry| entry.expires_at > now);
     }
 
-    /// Wakes the screen at each deadline so an expired toast stops being drawn.
+    /// Says so at each deadline, so an expired toast is dropped and the screen drawn without it.
     fn schedule_refresh(&mut self, ctx: &mut dyn keydo_core::context::ExecutionContext) {
         let mut deadlines: Vec<Instant> =
             self.notifications.iter().map(|entry| entry.expires_at).collect();
@@ -106,22 +121,25 @@ impl ToastWidget {
                 if generation_guard.load(Ordering::Relaxed) != generation {
                     return;
                 }
-                dispatch.redraw();
+                dispatch.dispatch_event::<ToastExpired>(());
             }
         });
     }
 }
 
+/// The heights of the newest toasts a placement found room for.
+struct Heights(Vec<u16>);
+
 impl Renderable for ToastWidget {
     fn render(
-        &mut self,
+        &self,
         area: Rect,
         buf: &mut Buffer,
         ctx: &ViewContext,
-        _current_widget_context: CurrentWidgetContext,
+        current_widget_context: CurrentWidgetContext,
     ) {
-        let shown = std::mem::take(&mut self.shown);
-        let constraints = shown.iter().copied().map(Constraint::Length);
+        let Some(Heights(heights)) = current_widget_context.kept() else { return };
+        let constraints = heights.iter().copied().map(Constraint::Length);
         let rects =
             Layout::default().direction(Direction::Vertical).constraints(constraints).split(area);
 
@@ -162,13 +180,12 @@ impl Renderable for ToastWidget {
 
 impl Floatable for ToastWidget {
     /// Top right, as tall as the toasts still up that fit.
-    fn place(&mut self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
-        self.prune_expired();
+    fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
         let full = space.full;
         let width = full.width.min(TOAST_WIDTH);
         let inner_width = width.saturating_sub(2);
         let mut total_height = 0u16;
-        self.shown.clear();
+        let mut heights = Vec::new();
         let fitting = if inner_width == 0 { 0 } else { self.max_visible };
         for entry in self.notifications.iter().take(fitting) {
             let paragraph = Paragraph::new(entry.message.as_str()).wrap(Wrap { trim: false });
@@ -177,11 +194,12 @@ impl Floatable for ToastWidget {
             if total_height.saturating_add(height) > full.height {
                 break;
             }
-            self.shown.push(height);
+            heights.push(height);
             total_height = total_height.saturating_add(height);
         }
         let x = full.x + full.width.saturating_sub(width);
         FloatPlacement::whole(Rect { x, y: full.y, width, height: total_height })
+            .keeping(Heights(heights))
     }
 }
 
@@ -220,7 +238,92 @@ impl NotificationToastPlugin {
         let Some(mut window) = ctx.window(*window_id) else { return Ok(()) };
         let handle = window.add_floating_render_only(widget, NOTIFICATION_Z);
         window.on::<UserNotification>().target_render(handle).call(ToastWidget::on_notification);
+        window.on::<ToastExpired>().target_render(handle).call(ToastWidget::on_expired);
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::any::TypeId;
+    use std::sync::Mutex;
+    use std::sync::mpsc;
+
+    use keydo_core::buffer::core::Buffer as TextBuffer;
+    use keydo_core::config::EditorConfig;
+    use keydo_core::dispatch::DispatchMessage;
+    use keydo_core::dispatch::DispatchSink;
+    use keydo_core::test::runtime;
+    use keydo_core::test::runtime::NoopDispatchSink;
+    use keydo_core::test::runtime::Stage;
+
+    use super::*;
+
+    fn stage() -> Stage {
+        let buffer = TextBuffer::builder().scratch("toasts").build().expect("buffer");
+        Stage::new(runtime::env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink))
+    }
+
+    fn is_up(stage: &mut Stage, toasts: &ToastWidget) -> bool {
+        let full = stage.window().area();
+        !stage.view(|ctx| toasts.place(FloatSpace::bare(full), ctx)).is_hidden()
+    }
+
+    #[test]
+    fn a_toast_is_up_until_it_is_told_its_time_has_passed() {
+        let mut stage = stage();
+        let mut toasts = ToastWidget::new(Duration::ZERO, 3);
+        let saved = Notification::info("saved");
+
+        stage.handle(|ctx| toasts.on_notification(&saved, ctx)).expect("it takes the toast");
+        assert!(is_up(&mut stage, &toasts), "its time has passed, and placing it reads no clock");
+
+        stage.handle(|ctx| toasts.on_expired(&(), ctx)).expect("it hears its time is up");
+        assert!(!is_up(&mut stage, &toasts));
+    }
+
+    /// Says so when it is sent a `ToastExpired`.
+    struct Expiries(Mutex<mpsc::Sender<()>>);
+
+    impl DispatchSink for Expiries {
+        fn dispatch(&self, message: DispatchMessage) {
+            if let DispatchMessage::Event(event) = message
+                && event.event_type == TypeId::of::<ToastExpired>()
+            {
+                self.0.lock().expect("sender").send(()).ok();
+            }
+        }
+    }
+
+    #[test]
+    fn a_toast_says_when_its_time_is_up() {
+        let (heard, expiries) = mpsc::channel();
+        let buffer = TextBuffer::builder().scratch("toasts").build().expect("buffer");
+        let env = runtime::env(EditorConfig::default());
+        let mut stage = Stage::new(env, buffer, Arc::new(Expiries(Mutex::new(heard))));
+        let mut toasts = ToastWidget::new(Duration::ZERO, 3);
+        let saved = Notification::info("saved");
+
+        stage.handle(|ctx| toasts.on_notification(&saved, ctx)).expect("it takes the toast");
+
+        expiries.recv_timeout(Duration::from_secs(10)).expect("its timer says its time is up");
+    }
+
+    #[test]
+    fn placing_keeps_a_height_for_each_toast_there_is_room_for() {
+        let mut stage = stage();
+        let mut toasts = ToastWidget::new(Duration::from_secs(60), 3);
+        for message in ["one", "two", "three", "four"] {
+            let toast = Notification::info(message);
+            stage.handle(|ctx| toasts.on_notification(&toast, ctx)).expect("it takes the toast");
+        }
+
+        let full = stage.window().area();
+        let placed = stage.view(|ctx| toasts.place(FloatSpace::bare(full), ctx));
+
+        let Some(Heights(heights)) = placed.kept() else { panic!("no heights were kept") };
+        assert_eq!(heights, &[3, 3, 3], "the three newest, a line and its border each");
+        assert_eq!(placed.area().height, 9);
     }
 }

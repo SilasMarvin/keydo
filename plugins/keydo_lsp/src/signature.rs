@@ -729,6 +729,7 @@ pub mod panel {
     use keydo_core::tui::widget::Floatable;
     use keydo_core::tui::widget::Renderable;
     use keydo_core::tui::widget::ViewContext;
+    use keydo_core::tui::widget::editor::Editor;
 
     use super::Signature;
 
@@ -742,9 +743,9 @@ pub mod panel {
         /// The buffer and mode the answer was asked in, so [`Self::settle`] can tell when it
         /// stopped being about what is on screen.
         asked_in: Option<(BufferId, ModeId)>,
-        /// The label shown and the cell it was first shown at, so typing the arguments along the
-        /// line does not slide it along.
-        anchor: Option<(String, Position)>,
+        /// The label shown and where in the text the cursor was when it first showed, so typing
+        /// the arguments along the line does not slide it along.
+        anchor: Option<(String, usize)>,
     }
 
     impl SignaturePanel {
@@ -780,16 +781,45 @@ pub mod panel {
             MarkdownPanel::new(header, signature.documentation.as_deref().unwrap_or_default())
         }
 
-        /// Over the line being typed, its text from where the signature first showed on that row.
-        fn area(&mut self, space: FloatSpace<'_>) -> Rect {
-            let label = self.signature.as_ref().map(|signature| signature.label.as_str());
-            let text = space.cursor.map(|cursor| match (&self.anchor, label) {
-                (Some((held, at)), Some(label)) if held == label && at.y == cursor.y => *at,
-                _ => {
-                    self.anchor = label.map(|label| (label.to_string(), cursor));
-                    cursor
-                }
+        /// Holds on to where in the text the signature first showed, until its label changes or
+        /// the cursor leaves that row.
+        fn settle_anchor(&mut self, ctx: &mut dyn ExecutionContext) {
+            let Some(label) = self.signature.as_ref().map(|signature| signature.label.as_str())
+            else {
+                self.anchor = None;
+                return;
+            };
+            let editor = ctx.current_window().map(|window| window.main_widget().id.widget_id());
+            let seat = editor.and_then(|editor| ctx.seat_of(editor));
+            let cursor = ctx.current_window().zip(seat).and_then(|(window, seat)| {
+                let editor = window.main_ref::<Editor>()?;
+                let laid = editor.document.laid(&seat);
+                let cursor = editor.document.selection().primary().cursor(laid.text());
+                let row = |char_idx| laid.cell_of(char_idx).map(|cell| cell.y);
+                let held = self.anchor.as_ref().is_some_and(|(held, at)| {
+                    held == label && row(*at).is_some_and(|at| Some(at) == row(cursor))
+                });
+                Some((cursor, held))
             });
+            match cursor {
+                Some((_, true)) => {}
+                Some((cursor, false)) => self.anchor = Some((label.to_string(), cursor)),
+                None => self.anchor = None,
+            }
+        }
+
+        /// The cell the text it holds on to is drawn in.
+        fn anchored(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> Option<Position> {
+            let (_, at) = self.anchor.as_ref()?;
+            let window = ctx.window();
+            let editor = window.main_ref::<Editor>()?;
+            editor.document.laid(&ctx.seat(space.main)).cell_of(*at)
+        }
+
+        /// Over the line being typed, its text from where the signature first showed on that row.
+        fn area(&self, space: FloatSpace<'_>, anchored: Option<Position>) -> Rect {
+            let text =
+                space.cursor.map(|cursor| anchored.filter(|at| at.y == cursor.y).unwrap_or(cursor));
             let Some(docs) =
                 self.signature.as_ref().map(Self::docs).filter(|docs| !docs.is_empty())
             else {
@@ -838,22 +868,20 @@ pub mod panel {
     impl Renderable for SignaturePanel {
         /// Closes itself once the window has left the buffer or the mode it was asked in.
         fn settle(&mut self, ctx: &mut dyn ExecutionContext, _current: CurrentWidgetContext) {
-            let Some((buffer_id, mode)) = self.asked_in else {
-                return;
-            };
-            let Some(window) = ctx.current_window() else { return };
-            let wanted = super::still_wanted(
-                (buffer_id, mode),
-                window.active_buffer_id(),
-                window.focused_widget().mode,
-            );
-            if !wanted {
-                self.show(None, buffer_id, None);
+            if let Some((buffer_id, mode)) = self.asked_in {
+                let wanted = ctx.current_window().is_none_or(|window| {
+                    let (buffer, focused) = (window.active_buffer_id(), window.focused_widget());
+                    super::still_wanted((buffer_id, mode), buffer, focused.mode)
+                });
+                if !wanted {
+                    self.show(None, buffer_id, None);
+                }
             }
+            self.settle_anchor(ctx);
         }
 
         fn render(
-            &mut self,
+            &self,
             area: Rect,
             buf: &mut Buffer,
             ctx: &ViewContext,
@@ -899,13 +927,24 @@ pub mod panel {
     }
 
     impl Floatable for SignaturePanel {
-        fn place(&mut self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
-            FloatPlacement::whole(self.area(space))
+        fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> FloatPlacement {
+            FloatPlacement::whole(self.area(space, self.anchored(space, ctx)))
         }
     }
 
     #[cfg(test)]
     mod tests {
+        use std::sync::Arc;
+
+        use keydo_core::buffer::core::Buffer as TextBuffer;
+        use keydo_core::config::EditorConfig;
+        use keydo_core::selection::Selection;
+        use keydo_core::test::runtime;
+        use keydo_core::test::runtime::NoopDispatchSink;
+        use keydo_core::test::runtime::Stage;
+        use keydo_core::window::RenderHandle;
+        use ropey::Rope;
+
         use super::*;
 
         fn full() -> Rect {
@@ -917,10 +956,10 @@ pub mod panel {
             let mut panel = SignaturePanel::new();
             panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
 
-            let area = panel.area(FloatSpace {
-                cursor: Some(Position::new(8, 20)),
-                ..FloatSpace::bare(full())
-            });
+            let area = panel.area(
+                FloatSpace { cursor: Some(Position::new(8, 20)), ..FloatSpace::bare(full()) },
+                None,
+            );
 
             let x = 8 - PopupFrame::BORDER - PopupFrame::PADDING;
             assert_eq!((area.x, area.y + area.height), (x, 20));
@@ -934,23 +973,89 @@ pub mod panel {
         fn typing_the_arguments_leaves_it_where_it_opened() {
             let mut panel = SignaturePanel::new();
             panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
-            let opened = panel.area(at(8, 20));
+            let opened = panel.area(at(8, 20), None);
 
-            assert_eq!(panel.area(at(15, 20)).x, opened.x);
+            assert_eq!(panel.area(at(15, 20), Some(Position::new(8, 20))).x, opened.x);
         }
 
         #[test]
         fn arguments_continued_on_another_row_take_it_along() {
             let mut panel = SignaturePanel::new();
             panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
-            panel.area(at(8, 20));
-
-            let moved = panel.area(at(4, 21));
+            let moved = panel.area(at(4, 21), Some(Position::new(8, 20)));
 
             assert_eq!(
                 (moved.x, moved.bottom()),
                 (4 - PopupFrame::BORDER - PopupFrame::PADDING, 21)
             );
+        }
+
+        /// An editor on `text` with its cursor at `cursor`, the panel over it showing a signature.
+        fn staged(text: &str, cursor: usize) -> Stage {
+            let (mut stage, panel) = mounted(text, cursor);
+            show(&mut stage, panel, Some(signature()));
+            stage
+        }
+
+        fn show(stage: &mut Stage, panel: RenderHandle<SignaturePanel>, shown: Option<Signature>) {
+            let (buffer_id, mode) = (stage.buffer().id(), stage.window().focused_widget().mode);
+            stage.handle(|ctx| {
+                let mut window = ctx.current_window().expect("a window");
+                window.with_render(panel, move |panel| panel.show(shown, buffer_id, Some(mode)));
+            });
+        }
+
+        /// An editor on `text` with its cursor at `cursor`, and an empty panel over it.
+        fn mounted(text: &str, cursor: usize) -> (Stage, RenderHandle<SignaturePanel>) {
+            let buffer = TextBuffer::builder().from_rope("signature", Rope::from_str(text)).build();
+            let env = runtime::env(EditorConfig::default());
+            let mut stage = Stage::new(env, buffer.expect("buffer"), Arc::new(NoopDispatchSink));
+            stage.act(|editor: &mut Editor, _, _| editor.set_selection(Selection::point(cursor)));
+            let panel = stage.handle(|ctx| {
+                let mut window = ctx.current_window().expect("a window");
+                window.add_floating_render_only(SignaturePanel::new(), 10)
+            });
+            (stage, panel)
+        }
+
+        /// The column the signature's text starts in.
+        fn label_column(stage: &mut Stage) -> usize {
+            let rows = stage.draw();
+            let row = rows.iter().find(|row| row.contains("fn compute")).expect("the panel");
+            row.chars().count() - row.split("fn compute").last().expect("its text").chars().count()
+        }
+
+        #[test]
+        fn the_panel_stays_where_it_opened_while_the_arguments_are_typed() {
+            let mut stage = staged("\n\n\n\nlet total = compute();\n", 24);
+            let opened = label_column(&mut stage);
+
+            stage.type_text("1, 2");
+
+            assert_eq!(label_column(&mut stage), opened);
+        }
+
+        #[test]
+        fn a_panel_shown_again_after_it_closed_opens_where_the_cursor_is() {
+            let (mut stage, panel) = mounted("\n\n\n\nlet total = compute();\n", 24);
+            show(&mut stage, panel, Some(signature()));
+            let opened = label_column(&mut stage);
+
+            show(&mut stage, panel, None);
+            stage.type_text("1, 2");
+            show(&mut stage, panel, Some(signature()));
+
+            assert_eq!(label_column(&mut stage), opened + 4);
+        }
+
+        #[test]
+        fn the_panel_follows_arguments_continued_on_another_line() {
+            let mut stage = staged("\n\n\n\nlet total = compute();\n", 24);
+            let opened = label_column(&mut stage);
+
+            stage.type_text("\n1");
+
+            assert!(label_column(&mut stage) < opened, "at the cursor's column on its new line");
         }
 
         fn signature() -> Signature {
@@ -964,7 +1069,7 @@ pub mod panel {
 
         #[test]
         fn an_empty_panel_takes_no_room() {
-            assert_eq!(SignaturePanel::new().area(FloatSpace::bare(full())).height, 0);
+            assert_eq!(SignaturePanel::new().area(FloatSpace::bare(full()), None).height, 0);
         }
 
         #[test]
@@ -972,7 +1077,7 @@ pub mod panel {
             let mut panel = SignaturePanel::new();
             panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
 
-            let area = panel.area(FloatSpace::bare(full()));
+            let area = panel.area(FloatSpace::bare(full()), None);
 
             assert_eq!(area.x, 0);
             assert_eq!(area.y + area.height, full().height);
@@ -985,7 +1090,7 @@ pub mod panel {
             panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
             panel.show(None, 1, Some(ModeId::new("test.insert")));
 
-            assert_eq!(panel.area(FloatSpace::bare(full())).height, 0);
+            assert_eq!(panel.area(FloatSpace::bare(full()), None).height, 0);
         }
 
         #[test]
@@ -1000,8 +1105,8 @@ pub mod panel {
             );
 
             assert!(
-                documented.area(FloatSpace::bare(full())).height
-                    > bare.area(FloatSpace::bare(full())).height,
+                documented.area(FloatSpace::bare(full()), None).height
+                    > bare.area(FloatSpace::bare(full()), None).height,
                 "the prose needs a line of its own"
             );
         }
@@ -1022,7 +1127,7 @@ pub mod panel {
             panel.show(Some(signature()), 1, None);
 
             assert_eq!(panel.asked_in, Some((1, ModeId::new("test.insert"))));
-            assert!(panel.area(FloatSpace::bare(full())).height > 0);
+            assert!(panel.area(FloatSpace::bare(full()), None).height > 0);
         }
 
         #[test]
@@ -1031,7 +1136,7 @@ pub mod panel {
             panel.show(Some(signature()), 1, None);
 
             assert_eq!(panel.asked_in, None);
-            assert_eq!(panel.area(FloatSpace::bare(full())).height, 0);
+            assert_eq!(panel.area(FloatSpace::bare(full()), None).height, 0);
         }
     }
 }

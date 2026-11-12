@@ -40,7 +40,7 @@ editor_action!(
     "Align View Middle",
     "Scroll the view so the cursor's column is horizontally centered.",
     "View",
-    |editor, ctx| editor.align_view_middle(&ctx.config().editor)
+    |editor, ctx, seat| editor.align_view_middle(seat)
 );
 
 editor_action!(
@@ -49,7 +49,7 @@ editor_action!(
     "Scroll Up",
     "Scroll the view up one line.",
     "View",
-    |editor, ctx| editor.scroll_view(1, Direction::Backward, Movement::Move, &ctx.config().editor)
+    |editor, ctx, seat| editor.scroll_view(1, Direction::Backward, Movement::Move, seat)
 );
 
 editor_action!(
@@ -58,5 +58,5 @@ editor_action!(
     "Scroll Down",
     "Scroll the view down one line.",
     "View",
-    |editor, ctx| editor.scroll_view(1, Direction::Forward, Movement::Move, &ctx.config().editor)
+    |editor, ctx, seat| editor.scroll_view(1, Direction::Forward, Movement::Move, seat)
 );

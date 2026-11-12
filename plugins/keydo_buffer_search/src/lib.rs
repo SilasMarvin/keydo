@@ -304,7 +304,7 @@ impl SearchPrompt {
         if let Some(mut window) = ctx.current_window() {
             window.with_focus(self.editor, move |e| {
                 e.set_selection(selection);
-                e.document.state.view_position = view;
+                e.document.set_view(view);
             });
             window.remove_widget(widget_id);
         }
@@ -314,7 +314,7 @@ impl SearchPrompt {
 
 impl Renderable for SearchPrompt {
     fn render(
-        &mut self,
+        &self,
         area: Rect,
         buf: &mut keydo_core::plugin::deps::ratatui::buffer::Buffer,
         ctx: &ViewContext,
@@ -379,7 +379,8 @@ fn open(
     };
     let editor_handle = active.handle;
     let origin_selection = editor.document.selection().clone();
-    let origin_view = editor.document.state.view_position;
+    let Some(seat) = ctx.seat() else { return Ok(WidgetActionOutcome::Done) };
+    let origin_view = editor.document.laid(&seat).view();
     let buffer_id = editor.document.buffer.read().id;
 
     let widget = SearchPrompt::new(editor_handle, buffer_id, origin_selection, origin_view, mode);

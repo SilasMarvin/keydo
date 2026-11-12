@@ -9,6 +9,7 @@ use nonempty::NonEmpty;
 use parking_lot::RwLock;
 use parking_lot::RwLockReadGuard;
 use parking_lot::RwLockWriteGuard;
+use ratatui::buffer::Buffer;
 use ratatui::layout::Constraint;
 use ratatui::layout::Direction;
 use ratatui::layout::Layout;
@@ -59,10 +60,15 @@ use crate::server::ServerAction;
 use crate::term::TerminalEvent;
 use crate::term::TerminalInput;
 use crate::term::TerminalInputEvent;
+use crate::tui::widget::CurrentWidget;
+use crate::tui::widget::CurrentWidgetContext;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::DockedEntry;
 use crate::tui::widget::DockedWidget;
+use crate::tui::widget::FloatHost;
+use crate::tui::widget::FloatPlacement;
 use crate::tui::widget::FloatSpace;
+use crate::tui::widget::Floatable;
 use crate::tui::widget::FloatingEntry;
 use crate::tui::widget::FloatingFocusEntry;
 use crate::tui::widget::FloatingWidget;
@@ -70,14 +76,17 @@ use crate::tui::widget::FocusEntry;
 use crate::tui::widget::FocusEntryMut;
 use crate::tui::widget::FocusEntryRef;
 use crate::tui::widget::Focusable;
+use crate::tui::widget::Renderable;
 use crate::tui::widget::ViewContext;
 use crate::tui::widget::ViewEnv;
 use crate::tui::widget::WidgetId;
+use crate::tui::widget::WidgetInfo;
 use crate::tui::widget::editor::Editor;
 use crate::window::CursorRenderInfo;
 use crate::window::FocusHandle;
 use crate::window::PrimaryCursor;
 use crate::window::WindowOp;
+use crate::window::detach::DetachedSlot;
 use crate::window::detach::DetachedWidget;
 use crate::window::listener::EventListenerError;
 use crate::window::listener::RunnableEventListener;
@@ -274,10 +283,10 @@ pub struct Window {
     pub active_buffer_id: Option<BufferId>,
     active_buffer_handle: Option<BufferHandle>,
     listeners: EventListeners,
-    // Widget slots are `Some` except for the one widget currently being rendered
-    // or handling an event: that one is *detached* (lifted out, leaving `None`)
-    // for the duration of its own `&mut` call, so a `&Window` handed to the
-    // render/execution context can scan every *other* widget via
+    // Widget slots are `Some` except for the one widget currently settling or
+    // handling something: that one is *detached* (lifted out, leaving `None`)
+    // for the duration of its own `&mut` call, so a `&Window` handed to its
+    // execution context can scan every *other* widget via
     // `read_focus`/`iter_focus`/`main_ref` without aliasing it. See
     // `window/detach.rs`.
     pub(super) docked_widgets: IndexMap<WidgetId, Option<DockedWidget>, RandomState>,
@@ -286,9 +295,8 @@ pub struct Window {
     /// The currently-detached widget, or `None` when nothing is out.
     pub(super) detached: Option<DetachedWidget>,
     focus_stack: NonEmpty<FocusId>,
-    pub widget_rects: IndexMap<WidgetId, Rect, RandomState>,
-    /// The parts of their rects the floating widgets drew in, for the mouse.
-    drawn_parts: IndexMap<WidgetId, Vec<Rect>, RandomState>,
+    /// What was last drawn, which is what the mouse points at.
+    on_screen: WindowLayout,
     dispatch_sink: Arc<dyn DispatchSink>,
     /// Per-window plugin state, keyed by type. Locked so handlers holding `&Window` can write it.
     extensions: RwLock<Extensions>,
@@ -298,6 +306,42 @@ pub struct Window {
     attachments: Vec<Attached>,
     /// States taken off their widgets whose `detached` has yet to run.
     detached_states: Vec<Box<dyn AnyAttachment>>,
+}
+
+/// Where everything in a window goes: what [`Window::layout`] works out and [`Window::paint`]
+/// draws.
+#[derive(Default, Clone)]
+pub struct WindowLayout {
+    full: Rect,
+    /// Every widget that is drawn and where, in the order they are drawn.
+    rects: IndexMap<WidgetId, Rect, RandomState>,
+    /// How each floating widget that is drawn was placed.
+    placements: IndexMap<WidgetId, FloatPlacement, RandomState>,
+    cursor: Option<CursorRenderInfo>,
+}
+
+impl WindowLayout {
+    /// Where the focused widget's cursor is, when it shows one.
+    pub fn cursor(&self) -> Option<&CursorRenderInfo> {
+        self.cursor.as_ref()
+    }
+
+    /// Where `widget` is drawn, if it is.
+    pub fn area_of(&self, widget: WidgetId) -> Option<Rect> {
+        self.rects.get(&widget).copied()
+    }
+
+    /// The topmost widget drawn in the cell at `x`, `y`.
+    pub fn widget_at(&self, x: u16, y: u16) -> Option<WidgetId> {
+        let at = Position { x, y };
+        self.rects.iter().rev().find_map(|(id, rect)| {
+            let hit = match self.placements.get(id) {
+                Some(placement) => placement.parts().iter().any(|part| part.contains(at)),
+                None => rect.contains(at),
+            };
+            hit.then_some(*id)
+        })
+    }
 }
 
 impl Window {
@@ -325,8 +369,7 @@ impl Window {
             main_widget: (focus_id, Some(main_widget)),
             detached: None,
             focus_stack: NonEmpty::new(focus_id),
-            widget_rects: IndexMap::default(),
-            drawn_parts: IndexMap::default(),
+            on_screen: WindowLayout::default(),
             dispatch_sink,
             extensions: RwLock::new(Extensions::new()),
             pending_keys: PendingKeys::default(),
@@ -370,8 +413,7 @@ impl Window {
             main_widget: (focus_id, Some(entry)),
             detached: None,
             focus_stack: NonEmpty::new(focus_id),
-            widget_rects: IndexMap::default(),
-            drawn_parts: IndexMap::default(),
+            on_screen: WindowLayout::default(),
             dispatch_sink,
             extensions: RwLock::new(Extensions::new()),
             pending_keys: PendingKeys::default(),
@@ -1447,134 +1489,214 @@ impl Window {
         }
     }
 
-    fn widget_under_point(&self, x: u16, y: u16) -> Option<WidgetId> {
-        for (id, rect) in self.widget_rects.iter().rev() {
-            let parts = self.drawn_parts.get(id).map_or(std::slice::from_ref(rect), Vec::as_slice);
-            if parts.iter().any(|part| part.contains(Position { x, y })) {
-                return Some(*id);
-            }
-        }
-        None
-    }
-
+    /// The focusable widget last drawn in the cell at `x`, `y`: a click is aimed at what was on
+    /// screen, whatever the window has become since.
     pub fn widget_at(&self, x: u16, y: u16) -> Option<ActiveWidget> {
-        let widget_id = self.widget_under_point(x, y)?;
+        let widget_id = self.on_screen.widget_at(x, y)?;
         self.active_widget_optional(FocusId::new(widget_id))
     }
 
-    pub fn render(
-        &mut self,
-        env: &ViewEnv,
-        buffer: &mut ratatui::buffer::Buffer,
-        area: Rect,
-    ) -> Option<CursorRenderInfo> {
-        let mut remaining_area = area;
-        self.widget_rects.clear();
-        self.drawn_parts.clear();
-        // Widgets draw over the theme's background, so a theme colours the whole window.
-        let background = env.configured.runtime.theme().get("ui.background");
-        buffer.set_style(area, background);
+    /// The whole window.
+    pub fn area(&self) -> Rect {
+        Rect::new(0, 0, self.width, self.height)
+    }
 
-        // Layout pass: allocate each docked widget's area (nothing detached yet).
-        let mut render_queue: Vec<(WidgetId, Rect)> = vec![];
+    /// Where each docked widget goes, in the order they are drawn, and what is left for the main
+    /// widget.
+    fn docked_areas(&self) -> (SmallVec<[(WidgetId, Rect); 4]>, Rect) {
+        let mut remaining = self.area();
+        let mut areas = SmallVec::new();
         for (id, slot) in self.docked_widgets.iter() {
-            let Some(item) = slot.as_ref() else { continue };
-            let (target_area, new_remaining) = match item.position {
-                DockPosition::Top => {
-                    let chunks = Layout::default()
-                        .direction(Direction::Vertical)
-                        .constraints([Constraint::Length(item.size), Constraint::Min(0)])
-                        .split(remaining_area);
-                    (chunks[0], chunks[1])
+            let (position, size) = match (slot, &self.detached) {
+                (Some(docked), _) => (docked.position, docked.size),
+                (None, Some(DetachedWidget { widget_id, slot, .. })) if widget_id == id => {
+                    let DetachedSlot::Docked { position, size } = *slot else { continue };
+                    (position, size)
                 }
-                DockPosition::Bottom => {
-                    let chunks = Layout::default()
-                        .direction(Direction::Vertical)
-                        .constraints([Constraint::Min(0), Constraint::Length(item.size)])
-                        .split(remaining_area);
-                    (chunks[1], chunks[0])
-                }
-                DockPosition::Left => {
-                    let chunks = Layout::default()
-                        .direction(Direction::Horizontal)
-                        .constraints([Constraint::Length(item.size), Constraint::Min(0)])
-                        .split(remaining_area);
-                    (chunks[0], chunks[1])
-                }
-                DockPosition::Right => {
-                    let chunks = Layout::default()
-                        .direction(Direction::Horizontal)
-                        .constraints([Constraint::Min(0), Constraint::Length(item.size)])
-                        .split(remaining_area);
-                    (chunks[1], chunks[0])
-                }
+                (None, _) => continue,
             };
-
-            remaining_area = new_remaining;
-            render_queue.push((*id, target_area));
+            let (direction, first) = match position {
+                DockPosition::Top => (Direction::Vertical, true),
+                DockPosition::Bottom => (Direction::Vertical, false),
+                DockPosition::Left => (Direction::Horizontal, true),
+                DockPosition::Right => (Direction::Horizontal, false),
+            };
+            let constraints = if first {
+                [Constraint::Length(size), Constraint::Min(0)]
+            } else {
+                [Constraint::Min(0), Constraint::Length(size)]
+            };
+            let chunks =
+                Layout::default().direction(direction).constraints(constraints).split(remaining);
+            let (docked, rest) =
+                if first { (chunks[0], chunks[1]) } else { (chunks[1], chunks[0]) };
+            remaining = rest;
+            areas.push((*id, docked));
         }
+        (areas, remaining)
+    }
 
-        // Render pass: `render_widget` detaches each widget so a `&Window` (with
-        // it absent) can back its `ViewContext` without aliasing its `&mut`.
-        for (id, rect) in render_queue {
-            self.render_widget(id, rect, env, buffer);
+    /// Where the docked or main widget `id` goes, as the window stands. `None` for a floating
+    /// widget: where that goes depends on what is beneath it, which [`Self::layout`] works out.
+    pub fn area_of(&self, id: WidgetId) -> Option<Rect> {
+        let (docked, main) = self.docked_areas();
+        if id == self.main_widget_id() {
+            return Some(main);
         }
+        docked.into_iter().find(|(docked, _)| *docked == id).map(|(_, area)| area)
+    }
 
-        // Main widget.
-        let main_id = self.main_widget_id();
-        self.render_widget(main_id, remaining_area, env, buffer);
+    /// The widget out of its slot for its own handler, if one is.
+    pub(crate) fn in_flight(&self) -> Option<WidgetId> {
+        self.detached.as_ref().map(|out| out.widget_id)
+    }
 
-        // Floating widgets, in z-order, each placed knowing the cursor and what lies beneath it.
+    fn renderable(&self, id: WidgetId) -> Option<&dyn Renderable> {
+        if let Some(Some(docked)) = self.docked_widgets.get(&id) {
+            return Some(docked.widget.as_renderable());
+        }
+        if let Some(Some(floating)) = self.floating_widgets.get(&id) {
+            return Some(floating.widget.as_renderable());
+        }
+        let (main, entry) = &self.main_widget;
+        entry.as_ref().filter(|_| main.widget_id() == id).map(FocusEntry::as_renderable)
+    }
+
+    fn current_widget_context(&self, id: WidgetId) -> Option<CurrentWidgetContext> {
+        let current = match self.active_widget_optional(FocusId::new(id)) {
+            Some(active) => CurrentWidget::Focus(active),
+            None => {
+                let widget_type = self.renderable(id)?.as_any().type_id();
+                CurrentWidget::RenderOnly(WidgetInfo::new(id, widget_type))
+            }
+        };
+        Some(CurrentWidgetContext::new(current))
+    }
+
+    /// Where everything in the window goes, as the window stands.
+    ///
+    /// Reads only, so it answers the same whoever asks: the frame, or a handler between two
+    /// frames.
+    pub fn layout(&self, env: &ViewEnv) -> WindowLayout {
+        self.layout_with(env, None)
+    }
+
+    /// Where `float`, the floating widget out of its slot for its own handler, goes as the window
+    /// stands. `None` when it is hidden, or no floating widget is out.
+    pub(crate) fn place_in_flight(
+        &self,
+        env: &ViewEnv,
+        float: &dyn Floatable,
+    ) -> Option<FloatPlacement> {
+        let id = self.in_flight()?;
+        self.layout_with(env, Some(float)).placements.swap_remove(&id)
+    }
+
+    /// [`Self::layout`], with `in_flight` standing in for the floating widget out of its slot and
+    /// nothing above that widget placed.
+    fn layout_with(&self, env: &ViewEnv, in_flight: Option<&dyn Floatable>) -> WindowLayout {
+        let ctx = ViewContext::new(env, self);
+        let full = self.area();
+        let (docked, main) = self.docked_areas();
+        let mut layout = WindowLayout { full, ..WindowLayout::default() };
+        layout.rects.extend(docked);
+        layout.rects.insert(self.main_widget_id(), main);
+
+        // Floating widgets go in z-order, each knowing the cursor and what lies beneath it.
         let focus_floats = self.floating_widgets.contains_key(&self.focus_current().widget_id());
-        let drawn_cursor =
-            (!focus_floats).then(|| self.compute_cursor(&ViewContext::new(env, &*self))).flatten();
-        let cursor = drawn_cursor.as_ref().map(|cursor| Position::from(cursor.primary.position));
-        let mut placed: Vec<Rect> = Vec::new();
-        let mut floating_ids: Vec<(WidgetId, u8)> = self
+        if !focus_floats {
+            layout.cursor = self.cursor_in(&layout, &ctx);
+        }
+        let cursor = layout.cursor.as_ref().map(|cursor| Position::from(cursor.primary.position));
+        let mut floating: Vec<(WidgetId, u8, Option<&FloatingWidget>)> = self
             .floating_widgets
             .iter()
-            .filter_map(|(id, fw)| fw.as_ref().map(|w| (*id, w.z_index)))
-            .collect();
-        floating_ids.sort_by_key(|(_, z_index)| *z_index);
-
-        for (id, _) in floating_ids {
-            let host = self.host_of(id);
-            // Placed and rendered in one detach, so a float draws exactly where it placed itself.
-            let placement = self.with_detached(id, |taken, window| {
-                let ctx = ViewContext::new(env, window);
-                let host =
-                    host.and_then(|host| window.get_focus_entry(host)).map(|host| host.widget());
-                let space =
-                    FloatSpace { full: area, main: remaining_area, cursor, beneath: &placed, host };
-                let placement = taken.as_floating_mut()?.place(space, &ctx);
-                if !placement.is_hidden() {
-                    for part in placement.parts() {
-                        Clear.render(*part, buffer);
-                        buffer.set_style(*part, background);
-                    }
-                    let current = taken.current_widget_context(id);
-                    taken.as_renderable_mut().render(placement.area(), buffer, &ctx, current);
+            .filter_map(|(id, slot)| match (slot, &self.detached) {
+                (Some(widget), _) => Some((*id, widget.z_index, Some(widget))),
+                (None, Some(DetachedWidget { widget_id, slot, .. })) if widget_id == id => {
+                    let DetachedSlot::Floating { z_index } = *slot else { return None };
+                    Some((*id, z_index, None))
                 }
-                Some(placement)
+                (None, _) => None,
+            })
+            .collect();
+        floating.sort_by_key(|(_, z_index, _)| *z_index);
+        let mut beneath: Vec<Rect> = Vec::new();
+        for (id, _, widget) in floating {
+            let host = self.host_of(id).and_then(|host| {
+                let widget = self.get_focus_entry(host)?.widget();
+                Some(FloatHost { widget, area: layout.area_of(host.widget_id()) })
             });
-            let Some(Some(placement)) = placement else {
-                tracing::error!("Skipping render for floating widget {id:?}: widget not found");
+            let space = FloatSpace { full, main, cursor, beneath: &beneath, host };
+            let placement = match (widget, in_flight) {
+                (Some(widget), _) => widget.widget.place(space, &ctx),
+                (None, Some(in_flight)) => in_flight.place(space, &ctx),
+                (None, None) => continue,
+            };
+            if !placement.is_hidden() {
+                beneath.extend_from_slice(placement.parts());
+                layout.rects.insert(id, placement.area());
+                layout.placements.insert(id, placement);
+            }
+            // Asked only where the widget out of its slot goes, which nothing above it changes.
+            if widget.is_none() {
+                break;
+            }
+        }
+        // A focused floating widget only has a cursor once it is placed.
+        if focus_floats {
+            layout.cursor = self.cursor_in(&layout, &ctx);
+        }
+        layout
+    }
+
+    /// Where the focused widget shows its cursor in `layout`, if it is in its slot and shows one.
+    fn cursor_in(&self, layout: &WindowLayout, ctx: &ViewContext) -> Option<CursorRenderInfo> {
+        let focused = self.focus_current();
+        let area = layout.area_of(focused.widget_id())?;
+        let cursor = self.get_focus_entry(focused)?.widget().cursor(area, ctx)?;
+        Some(CursorRenderInfo {
+            primary: PrimaryCursor {
+                position: (cursor.primary.x, cursor.primary.y),
+                style: cursor.style,
+                blink: cursor.blink,
+            },
+        })
+    }
+
+    /// Draws `layout` into `buffer`. Reads only.
+    pub fn paint(&self, env: &ViewEnv, layout: &WindowLayout, buffer: &mut Buffer) {
+        let ctx = ViewContext::new(env, self);
+        // Widgets draw over the theme's background, so a theme colours the whole window.
+        let background = env.configured.runtime.theme().get("ui.background");
+        buffer.set_style(layout.full, background);
+        for (id, rect) in layout.rects.iter() {
+            let (Some(widget), Some(mut current)) =
+                (self.renderable(*id), self.current_widget_context(*id))
+            else {
+                tracing::error!("Skipping render for widget {id:?}: widget not found");
                 continue;
             };
-            if placement.is_hidden() {
-                continue;
+            if let Some(placement) = layout.placements.get(id) {
+                for part in placement.parts() {
+                    Clear.render(*part, buffer);
+                    buffer.set_style(*part, background);
+                }
+                current.placement = Some(placement.clone());
             }
-            placed.extend_from_slice(placement.parts());
-            self.widget_rects.insert(id, placement.area());
-            self.drawn_parts.insert(id, placement.parts().to_vec());
+            widget.render(*rect, buffer, &ctx, current);
         }
+    }
 
-        // A focused floating widget only has a cursor once it is drawn.
-        if focus_floats {
-            self.compute_cursor(&ViewContext::new(env, &*self))
-        } else {
-            drawn_cursor
-        }
+    /// Lays the window out as it stands and draws it into `buffer`, returning the layout it drew.
+    ///
+    /// The layout is kept as what is on screen, for the mouse. Nothing else changes: whatever a
+    /// frame shows was settled before it.
+    pub fn draw(&mut self, env: &ViewEnv, buffer: &mut Buffer) -> &WindowLayout {
+        let layout = self.layout(env);
+        self.paint(env, &layout, buffer);
+        self.on_screen = layout;
+        &self.on_screen
     }
 
     /// The widget the floating widget `id` is attached to, if it is.
@@ -1583,43 +1705,6 @@ impl Window {
             .iter()
             .find(|attached| attached.floating_widget() == Some(FocusId::new(id)))
             .map(|attached| attached.host)
-    }
-
-    /// Detach `id`, render it into `rect` against a `&Window` with it absent (so
-    /// its window reads can't alias its own `&mut`), then
-    /// restore it and record its rect.
-    fn render_widget(
-        &mut self,
-        id: WidgetId,
-        rect: Rect,
-        env: &ViewEnv,
-        buffer: &mut ratatui::buffer::Buffer,
-    ) {
-        let rendered = self.with_detached(id, |taken, window| {
-            let current = taken.current_widget_context(id);
-            let ctx = ViewContext::new(env, window);
-            taken.as_renderable_mut().render(rect, buffer, &ctx, current);
-        });
-        if rendered.is_none() {
-            tracing::error!("Skipping render for widget {id:?}: widget not found");
-            return;
-        }
-        self.widget_rects.insert(id, rect);
-    }
-
-    pub fn compute_cursor(&self, ctx: &ViewContext) -> Option<CursorRenderInfo> {
-        let focused_id = self.focus_current();
-        let rect = self.widget_rects.get(&focused_id.widget_id())?;
-
-        let cursor =
-            self.get_focus_entry(focused_id).and_then(|entry| entry.widget().cursor(*rect, ctx))?;
-        Some(CursorRenderInfo {
-            primary: PrimaryCursor {
-                position: (cursor.primary.x, cursor.primary.y),
-                style: cursor.style,
-                blink: cursor.blink,
-            },
-        })
     }
 
     pub fn get_active_mode(&self) -> ModeId {
@@ -1683,7 +1768,7 @@ mod tests {
 
     impl Renderable for OtherWidget {
         fn render(
-            &mut self,
+            &self,
             _area: Rect,
             _buf: &mut Buffer,
             _ctx: &ViewContext,
@@ -1727,7 +1812,7 @@ mod tests {
 
     impl Renderable for Widget2 {
         fn render(
-            &mut self,
+            &self,
             _area: Rect,
             _buf: &mut Buffer,
             _ctx: &ViewContext,
@@ -1747,7 +1832,7 @@ mod tests {
     impl Focusable for Widget2 {}
 
     impl Floatable for Widget2 {
-        fn place(&mut self, _space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+        fn place(&self, _space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
             FloatPlacement::whole(Rect::new(0, 0, 4, 1))
         }
     }
@@ -1804,7 +1889,7 @@ mod tests {
 
     impl Renderable for Counter {
         fn render(
-            &mut self,
+            &self,
             _area: Rect,
             _buf: &mut Buffer,
             _ctx: &ViewContext,
@@ -1847,7 +1932,7 @@ mod tests {
 
     impl Renderable for SelfCloser {
         fn render(
-            &mut self,
+            &self,
             _area: Rect,
             _buf: &mut Buffer,
             _ctx: &ViewContext,
@@ -1983,7 +2068,7 @@ mod tests {
         assert_eq!(
             (selection.primary().anchor, selection.primary().head),
             (3, 3),
-            "a selection past the end of the rope is clamped by settling, not by rendering"
+            "a selection past the end of the rope is clamped by settling"
         );
     }
 
@@ -2027,6 +2112,24 @@ mod tests {
             1,
             50,
         );
+    }
+
+    #[test]
+    fn a_window_knows_where_its_widgets_go_while_one_of_them_is_out_of_its_slot() {
+        let mut window = make_window();
+        let (main, docked) = (window.main_widget_id(), 4242);
+        dock_other_widget(&mut window, docked);
+        let full = window.area();
+        let below = Rect { y: full.height - 1, height: 1, ..full };
+        let above = Rect { height: full.height - 1, ..full };
+        assert_eq!((window.area_of(main), window.area_of(docked)), (Some(above), Some(below)));
+
+        for out in [main, docked] {
+            let seen = window.with_detached(out, |_, window| {
+                (window.in_flight(), window.area_of(main), window.area_of(docked))
+            });
+            assert_eq!(seen, Some((Some(out), Some(above), Some(below))));
+        }
     }
 
     #[test]
@@ -2104,7 +2207,7 @@ mod tests {
         assert_eq!(window.iter_focus::<OtherWidget>().count(), 2, "two candidates now");
         assert!(window.main_ref::<OtherWidget>().is_some(), "still resolves to main, not the dock");
 
-        // Main mid-render reads as absent, like any detached widget.
+        // Main out of its slot reads as absent, like any detached widget.
         window
             .with_detached(window.main_widget_id(), |_, w| {
                 assert!(w.main_ref::<OtherWidget>().is_none(), "main in flight reads as absent");
@@ -2222,7 +2325,7 @@ mod tests {
     struct HostProbe(Arc<parking_lot::Mutex<Option<TypeId>>>);
 
     impl Renderable for HostProbe {
-        fn render(&mut self, _: Rect, _: &mut Buffer, _: &ViewContext, _: CurrentWidgetContext) {}
+        fn render(&self, _: Rect, _: &mut Buffer, _: &ViewContext, _: CurrentWidgetContext) {}
 
         fn as_any(&self) -> &dyn std::any::Any {
             self
@@ -2236,8 +2339,8 @@ mod tests {
     impl Focusable for HostProbe {}
 
     impl Floatable for HostProbe {
-        fn place(&mut self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
-            *self.0.lock() = space.host.map(|host| host.as_any().type_id());
+        fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+            *self.0.lock() = space.host.map(|host| host.widget.as_any().type_id());
             FloatPlacement::whole(Rect::new(0, 0, 4, 1))
         }
     }
@@ -2245,9 +2348,9 @@ mod tests {
     fn draw(window: &mut Window) {
         let env = crate::test::runtime::env(EditorConfig::default());
         let roots = ahash::AHashMap::default();
-        let view = ViewEnv::new(&env, WorkspaceSnapshot::new(PathBuf::new(), &roots));
-        let area = Rect::new(0, 0, window.width, window.height);
-        window.render(&view, &mut Buffer::empty(area), area);
+        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
+        let view = ViewEnv::new(&env, &workspace);
+        window.draw(&view, &mut Buffer::empty(window.area()));
     }
 
     #[test]
@@ -2272,11 +2375,12 @@ mod tests {
         let (live_config, _writer) = LiveConfig::new(Arc::new(after), Arc::new(runtime));
         let env = RuntimeEnv { live_config, ..env };
         let roots = ahash::AHashMap::default();
-        let view = ViewEnv::new(&env, WorkspaceSnapshot::new(PathBuf::new(), &roots));
-        let area = Rect::new(0, 0, window.width, window.height);
+        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
+        let view = ViewEnv::new(&env, &workspace);
+        let area = window.area();
         let mut buffer = Buffer::empty(area);
 
-        window.render(&view, &mut buffer, area);
+        window.draw(&view, &mut buffer);
 
         assert_eq!(buffer[(area.width - 1, area.height - 1)].bg, background, "past the text");
         assert_eq!(buffer[(3, 0)].bg, background, "inside the float");
@@ -2473,7 +2577,7 @@ mod tests {
         let mut window = make_window();
         let main = window.focused_widget();
         let floating = mount_floating(&mut window);
-        window.widget_rects.insert(floating.widget_id(), Rect::new(0, 0, 4, 1));
+        window.on_screen.rects.insert(floating.widget_id(), Rect::new(0, 0, 4, 1));
 
         assert_eq!(window.input_target(&click_at(1, 0)), Some(floating));
         assert_eq!(window.focused_widget(), main);
@@ -2485,7 +2589,7 @@ mod tests {
         let docked: WidgetId = 4545;
         dock_other_widget(&mut window, docked);
         let floating = mount_floating(&mut window);
-        window.widget_rects.insert(docked, Rect::new(0, 10, 10, 1));
+        window.on_screen.rects.insert(docked, Rect::new(0, 10, 10, 1));
 
         window.input_target(&click_at(1, 10));
 
@@ -2696,7 +2800,7 @@ mod tests {
 
     impl Renderable for QueueingWidget {
         fn render(
-            &mut self,
+            &self,
             _area: Rect,
             _buf: &mut Buffer,
             _ctx: &ViewContext,
@@ -3163,14 +3267,18 @@ mod tests {
     #[test]
     fn a_sibling_view_anchor_follows_an_edit_above_it() {
         let (mut a, mut b) = two_windows_on("one\ntwo\nthree\n");
-        editor_mut(&mut b).document.state.view_position.anchor = 8;
+        {
+            use crate::tui::widget::document::ViewPosition;
+            let view = ViewPosition { anchor: 8, ..ViewPosition::default() };
+            editor_mut(&mut b).document.set_view(view);
+        }
 
         for edit in edit(editor_mut(&mut a), 0, 0, Some("zero\n")) {
             assert!(b.follow_edit(&edit));
         }
 
         assert_eq!(
-            editor_mut(&mut b).document.state.view_position.anchor,
+            editor_mut(&mut b).document.saved_view().anchor,
             13,
             "the view still starts at `three`"
         );

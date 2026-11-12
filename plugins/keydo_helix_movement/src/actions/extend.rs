@@ -32,7 +32,7 @@ editor_action!(
     "Extend Line Up",
     "Extend the selection up by one logical line (`gj`/`gk` binding); soft-wrap-agnostic.",
     "Movement",
-    |editor, ctx| editor.move_line_up(count(ctx), Movement::Extend, &ctx.config().editor)
+    |editor, ctx, seat| editor.move_line_up(count(ctx), Movement::Extend, seat)
 );
 
 editor_action!(
@@ -41,7 +41,7 @@ editor_action!(
     "Extend Line Down",
     "Extend the selection down by one logical line (`gj`/`gk` binding); soft-wrap-agnostic.",
     "Movement",
-    |editor, ctx| editor.move_line_down(count(ctx), Movement::Extend, &ctx.config().editor)
+    |editor, ctx, seat| editor.move_line_down(count(ctx), Movement::Extend, seat)
 );
 
 editor_action!(
@@ -50,7 +50,7 @@ editor_action!(
     "Extend Visual Line Up",
     "Extend the selection up by one visual line (`j`/`k` binding); crosses soft-wrap boundaries and preserves the column across shorter lines.",
     "Movement",
-    |editor, ctx| editor.move_visual_line_up(count(ctx), Movement::Extend, &ctx.config().editor)
+    |editor, ctx, seat| editor.move_visual_line_up(count(ctx), Movement::Extend, seat)
 );
 
 editor_action!(
@@ -59,7 +59,7 @@ editor_action!(
     "Extend Visual Line Down",
     "Extend the selection down by one visual line (`j`/`k` binding); crosses soft-wrap boundaries and preserves the column across shorter lines.",
     "Movement",
-    |editor, ctx| editor.move_visual_line_down(count(ctx), Movement::Extend, &ctx.config().editor)
+    |editor, ctx, seat| editor.move_visual_line_down(count(ctx), Movement::Extend, seat)
 );
 
 editor_action!(
@@ -235,7 +235,7 @@ editor_action!(
     "Extend Half Page Up",
     "Extend the selection up by half of the viewport height.",
     "Movement",
-    |editor, ctx| editor.move_half_page_up(Movement::Extend, &ctx.config().editor)
+    |editor, ctx, seat| editor.move_half_page_up(Movement::Extend, seat)
 );
 
 editor_action!(
@@ -244,7 +244,7 @@ editor_action!(
     "Extend Half Page Down",
     "Extend the selection down by half of the viewport height.",
     "Movement",
-    |editor, ctx| editor.move_half_page_down(Movement::Extend, &ctx.config().editor)
+    |editor, ctx, seat| editor.move_half_page_down(Movement::Extend, seat)
 );
 
 editor_action!(
@@ -253,7 +253,7 @@ editor_action!(
     "Extend Page Up",
     "Extend the selection up by the viewport height.",
     "Movement",
-    |editor, ctx| editor.move_page_up(Movement::Extend, &ctx.config().editor)
+    |editor, ctx, seat| editor.move_page_up(Movement::Extend, seat)
 );
 
 editor_action!(
@@ -262,7 +262,7 @@ editor_action!(
     "Extend Page Down",
     "Extend the selection down by the viewport height.",
     "Movement",
-    |editor, ctx| editor.move_page_down(Movement::Extend, &ctx.config().editor)
+    |editor, ctx, seat| editor.move_page_down(Movement::Extend, seat)
 );
 
 editor_action!(
@@ -271,7 +271,7 @@ editor_action!(
     "Extend to Window Top",
     "Extend the selection to the top of the viewport.",
     "Movement",
-    |editor, ctx| editor.goto_window(ViewAlign::Top, Movement::Extend, &ctx.config().editor)
+    |editor, ctx, seat| editor.goto_window(ViewAlign::Top, Movement::Extend, seat)
 );
 
 editor_action!(
@@ -280,7 +280,7 @@ editor_action!(
     "Extend to Window Center",
     "Extend the selection to the middle of the viewport.",
     "Movement",
-    |editor, ctx| editor.goto_window(ViewAlign::Center, Movement::Extend, &ctx.config().editor)
+    |editor, ctx, seat| editor.goto_window(ViewAlign::Center, Movement::Extend, seat)
 );
 
 editor_action!(
@@ -289,7 +289,7 @@ editor_action!(
     "Extend to Window Bottom",
     "Extend the selection to the bottom of the viewport.",
     "Movement",
-    |editor, ctx| editor.goto_window(ViewAlign::Bottom, Movement::Extend, &ctx.config().editor)
+    |editor, ctx, seat| editor.goto_window(ViewAlign::Bottom, Movement::Extend, seat)
 );
 
 editor_action!(
@@ -307,12 +307,7 @@ editor_action!(
     "Extend Scroll Up",
     "Scroll the view up one line, extending the selection if the cursor is pulled along.",
     "View",
-    |editor, ctx| editor.scroll_view(
-        1,
-        Direction::Backward,
-        Movement::Extend,
-        &ctx.config().editor
-    )
+    |editor, ctx, seat| editor.scroll_view(1, Direction::Backward, Movement::Extend, seat)
 );
 
 editor_action!(
@@ -321,5 +316,5 @@ editor_action!(
     "Extend Scroll Down",
     "Scroll the view down one line, extending the selection if the cursor is pulled along.",
     "View",
-    |editor, ctx| editor.scroll_view(1, Direction::Forward, Movement::Extend, &ctx.config().editor)
+    |editor, ctx, seat| editor.scroll_view(1, Direction::Forward, Movement::Extend, seat)
 );

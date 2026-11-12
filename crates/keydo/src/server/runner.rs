@@ -359,8 +359,10 @@ pub struct ServerRunner {
     dispatch_sink: Arc<RunnerDispatchSink>,
     splash_factory: Option<crate::SplashFactory>,
     workspace_cache: WorkspaceCache,
-    /// Windows a handler wrote into, drained into the repaint set each pass round the loop.
+    /// Windows to settle and repaint: the ones a handler wrote into, and all of them on a redraw.
     written_to: HashSet<WindowId>,
+    /// Windows settled since they were written into, still to repaint.
+    settled: HashSet<WindowId>,
     /// Edits drained from their buffers and followed, not yet dispatched as `EditedBuffer`.
     unannounced: Vec<BufferEdit>,
     buffer_watcher: BufferWatcher,
@@ -392,6 +394,7 @@ impl ServerRunner {
             plugins,
             windows: Windows::default(),
             written_to: HashSet::new(),
+            settled: HashSet::new(),
             unannounced: Vec::new(),
             buffer_watcher,
             dispatch_sink,
@@ -577,7 +580,8 @@ impl ServerRunner {
                 }
             }
             ServerMsg::Dispatch { message: DispatchMessage::Redraw } => {
-                render_windows.extend(self.windows.ids());
+                // Whatever asked for this may have moved the text, which only a settle follows.
+                self.written_to.extend(self.windows.ids());
             }
             ServerMsg::Dispatch { message: DispatchMessage::Configure(change) } => {
                 let span = tracing::info_span!("configure", action = change.action().as_str());
@@ -705,8 +709,9 @@ impl ServerRunner {
 
     /// After each unit of work rather than per frame: an action may move a cursor and
     /// change the mode in either order, and only once it returns is the pair
-    /// consistent enough to settle against. What the settles queue is applied and the window
-    /// settled again until they queue nothing, at most [`SETTLE_PASSES`] times.
+    /// consistent enough to settle against. A frame only draws, so what it shows is whatever
+    /// the last settle left. What the settles queue is applied and the window settled again
+    /// until they queue nothing, at most [`SETTLE_PASSES`] times.
     fn settle_widgets(&mut self, window_id: WindowId) {
         let dispatch = self.bus();
         for _ in 0..SETTLE_PASSES {
@@ -722,38 +727,42 @@ impl ServerRunner {
                 window_state.window.settle_widgets(&factory, &workspace)
             };
             self.windows.insert(window_id, window_state);
+            // What was written into it is settled now, so it is not settled again for that.
+            if self.written_to.remove(&window_id) {
+                self.settled.insert(window_id);
+            }
             if ops.is_empty() {
                 return;
             }
             self.apply_queued_ops(ops).ok();
-            // Settled again right here, so not marked for the end-of-message pass.
-            self.written_to.remove(&window_id);
         }
         tracing::warn!(window_id, "settles still writing after {SETTLE_PASSES} passes");
+        if self.written_to.remove(&window_id) {
+            self.settled.insert(window_id);
+        }
     }
 
     /// Settles and announces until no window is left written into, returning the windows to
     /// repaint.
     fn settle_written(&mut self) -> HashSet<WindowId> {
-        let mut repaint = HashSet::new();
         for _ in 0..SETTLE_PASSES {
             let written_to: Vec<WindowId> = self.written_to.drain().collect();
             if written_to.is_empty() {
-                return repaint;
+                break;
             }
             for window_id in written_to {
-                if self.windows.contains_key(&window_id) {
-                    self.settle_widgets(window_id);
-                    repaint.insert(window_id);
-                }
+                self.settle_widgets(window_id);
+                self.settled.insert(window_id);
             }
             self.flush_buffer_events();
         }
         let unsettled: Vec<WindowId> = self.written_to.drain().collect();
         if !unsettled.is_empty() {
             tracing::warn!(windows = ?unsettled, "settles still writing across windows");
-            repaint.extend(unsettled.into_iter().filter(|id| self.windows.contains_key(id)));
+            self.settled.extend(unsettled);
         }
+        let mut repaint = std::mem::take(&mut self.settled);
+        repaint.retain(|window_id| self.windows.contains_key(window_id));
         repaint
     }
 
@@ -941,6 +950,7 @@ impl ServerRunner {
                         handler(ctx).context(InlineKeybindingSnafu)
                     });
                 self.apply_queued_ops(ops).ok();
+                self.settle_widgets(window_id);
                 result
             }
         }
@@ -1526,6 +1536,7 @@ impl ServerRunner {
         self.notify(Notification::error(message));
     }
 
+    /// Draws `window_id` as it stands; whatever it shows was settled after the last handler.
     fn do_render(
         &mut self,
         window_id: WindowId,
@@ -1533,19 +1544,11 @@ impl ServerRunner {
     {
         let window_state =
             self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
-
-        let area = ratatui::layout::Rect {
-            x: 0,
-            y: 0,
-            width: window_state.window.width,
-            height: window_state.window.height,
-        };
-        let mut buffer = ratatui::buffer::Buffer::empty(area);
-
+        let mut buffer = ratatui::buffer::Buffer::empty(window_state.window.area());
         let workspace =
             self.workspace_cache.snapshot(window_state.window.active_buffer_id, &self.env.buffers);
-        let view_env = ViewEnv::new(&self.env, workspace);
-        let cursor = window_state.window.render(&view_env, &mut buffer, area);
+        let view_env = ViewEnv::new(&self.env, &workspace);
+        let cursor = window_state.window.draw(&view_env, &mut buffer).cursor().cloned();
 
         Ok((buffer, cursor))
     }
@@ -2003,7 +2006,7 @@ mod tests {
 
     impl Renderable for FloatingProbe {
         fn render(
-            &mut self,
+            &self,
             _area: Rect,
             _buf: &mut Buffer,
             _ctx: &ViewContext,
@@ -2019,7 +2022,7 @@ mod tests {
     }
 
     impl Floatable for FloatingProbe {
-        fn place(&mut self, _space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+        fn place(&self, _space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
             FloatPlacement::whole(Rect::new(0, 0, 4, 1))
         }
     }
@@ -2286,7 +2289,7 @@ mod tests {
     fn noting_runner(
         then: &[(&'static str, &[Then])],
     ) -> (ServerRunner, WindowId, Log, mpsc::UnboundedReceiver<ServerMsg>) {
-        let (mut runner, dispatched) = test_runner();
+        let (mut runner, mut dispatched) = test_runner();
         let handle = memory_buffer(&runner, "hello");
         let buffer = runner.env.buffers.get_from_handle(&handle);
         let window_id = open_window_on(&mut runner, handle);
@@ -2334,6 +2337,8 @@ mod tests {
         }));
         let bus = runner.bus();
         runner.run_keybind(window_id, listen, &bus).expect("the listeners register");
+        // Off the loop here, so the selection the window's first settle announced went this way.
+        while dispatched.try_recv().is_ok() {}
 
         let mut actions = ActionRegistryBuilder::new();
         actions
@@ -2894,7 +2899,7 @@ mod tests {
 
     impl Renderable for Settler {
         fn render(
-            &mut self,
+            &self,
             _area: Rect,
             _buf: &mut Buffer,
             _ctx: &ViewContext,
@@ -3524,7 +3529,7 @@ mod tests {
 
     impl Renderable for Typist {
         fn render(
-            &mut self,
+            &self,
             _area: Rect,
             _buf: &mut Buffer,
             _ctx: &ViewContext,
@@ -3593,6 +3598,45 @@ mod tests {
 
         assert!(!repaint, "nothing to repaint");
         assert_eq!(settles.load(Ordering::SeqCst), 0, "and nothing settled");
+    }
+
+    #[tokio::test]
+    async fn a_redraw_settles_a_window() {
+        let (mut runner, _dispatched) = test_runner();
+        let window_id = open_window(&mut runner);
+        let settles = dock_settler(&mut runner, window_id, 4242, 0);
+
+        let redraw = ServerMsg::Dispatch { message: DispatchMessage::Redraw };
+        run_batch(&mut runner, VecDeque::from([redraw])).await;
+
+        assert_eq!(settles.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_window_settled_after_it_was_written_into_is_repainted_and_not_settled_again() {
+        let (mut runner, _dispatched) = test_runner();
+        let window_id = open_window(&mut runner);
+        let settles = dock_settler(&mut runner, window_id, 4242, 0);
+        let written = vec![(window_id, WindowOp::RemoveWidget { widget_id: 1 })];
+        runner.apply_queued_ops(written).expect("applied");
+
+        runner.settle_widgets(window_id);
+        let repaint = runner.settle_written();
+
+        assert_eq!(settles.load(Ordering::SeqCst), 1);
+        assert!(repaint.contains(&window_id));
+    }
+
+    #[tokio::test]
+    async fn an_inline_key_binding_settles_its_window() {
+        let (mut runner, _dispatched) = test_runner();
+        let window_id = open_window(&mut runner);
+        let settles = dock_settler(&mut runner, window_id, 4242, 0);
+        let (bus, ran) = (runner.bus(), Arc::new(AtomicUsize::new(0)));
+
+        runner.run_keybind(window_id, counting(&ran), &bus).expect("the binding runs");
+
+        assert_eq!(settles.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -3672,7 +3716,7 @@ mod tests {
 
     impl Renderable for Poked {
         fn render(
-            &mut self,
+            &self,
             _area: Rect,
             _buf: &mut Buffer,
             _ctx: &ViewContext,

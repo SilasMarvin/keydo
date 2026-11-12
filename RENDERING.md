@@ -7,42 +7,120 @@ The main render path is in `crates/keydo_core/src/tui/widget/document/mod.rs` an
 
 ## 0) Widget rendering overview (TUI)
 
-Rendering in keydo is widget-driven. Every widget implements `Renderable` and receives:
-- `area: Rect` (the allocated region),
+Rendering in keydo is widget-driven, and a frame only reads. Every widget implements `Renderable`,
+whose `render(&self, ..)` receives:
+- `area: Rect` (where it is drawn),
 - `buf: ratatui::buffer::Buffer` (the draw target),
-- `ctx: ViewContext` (config/theme/runtime access, plus live reads of the *other* widgets in
-  the window — see 0.1),
-- `current_widget_context: CurrentWidgetContext` (this widget's own id, type, and mode).
+- `ctx: ViewContext` (config/theme/runtime access, plus live reads of the window's widgets),
+- `current_widget_context: CurrentWidgetContext` (this widget's own id, type and mode, and for a
+  floating widget how it was placed).
 
-The last two are a pair: a widget cannot look itself up through `ctx`, so its own identity is
-handed to it directly. Section 0.1 explains why.
+Three things happen to a widget, and only the first two can change it:
 
-At runtime the UI layer composes widgets and calls their `render` methods. The editor path is:
-`Editor::render` -> `Document::render_with_context` -> `Document::render_text`. The document widget
-is therefore the main renderer for buffer content, but the same `Renderable` contract is used by
-other widgets (input line, status line, etc.).
+1. **A handler runs**: an action, an event or input, with `&mut self` and an `ExecutionContext`.
+2. **It settles**: `Renderable::settle`, with `&mut self`, after every handler and for every window
+   on a redraw. This is where state that depends on where the widget is drawn is saved.
+3. **A frame is laid out and drawn**, with `&self`.
 
-This matters because the document rendering code is *just another widget*; it doesn’t own the
-overall terminal frame and should never rely on global coordinates or side effects outside the
-`buf` and `area` it was given.
+The rule the rest of this section follows from: **nothing worked out from where a widget is drawn
+is stored on the widget.** Its area, its text area, where a character is on screen, where a popup
+goes: each is worked out when asked for, from the widget's state and its seat (0.1), by the same
+code whether a handler or the frame is asking. So a read between two frames says what the next
+frame shows, and there is no first frame to wait for.
 
-### 0.1) Reading other widgets: the detach invariant
+Some state does depend on where the widget is drawn *and* on its own past: the scroll position
+follows the cursor from where it last was. That state is saved by `settle` and changed by asking:
 
-A widget renders through `&mut self`, but `ViewContext::window()` hands it a `WindowView` backed
-by a live `&Window`. Those two borrows would alias, so for the duration of its own `render` (or its
-own event/input handler) the widget is **detached**: lifted out of its store slot, leaving `None`
-behind. The `&Window` therefore cannot reach it, and the two borrows are disjoint.
+| State | Asked for with | Worked out by | Saved by |
+|---|---|---|---|
+| A document's view | `Document::set_view`, `align_view`, or moving the cursor | `Document::laid` | `Document::settle_view` |
+| A popup's scroll | `Scroll::ask` | `Scroll::top` | `Scroll::settle` |
+
+Asking takes no size, so anything can ask, including a closure queued for another widget. Reading
+never saves: `Laid::view` and `Scroll::top` answer with what was asked for applied.
+
+### 0.1) Where a widget is: its seat
+
+A `Seat` (`tui/widget/mod.rs`) is a widget's area plus everything else outside the widget that
+decides its layout: the focused mode, the config and the gutter registry.
+
+- A draw gets one from `ViewContext::seat(area)`.
+- A handler gets its own widget's from `ExecutionContext::seat()`, and another docked or main
+  widget's from `seat_of(widget)`. Both are worked out from the window as it stands
+  (`Window::area_of`): its size, set when the terminal is resized, and what is docked.
+- A widget that owns something drawn inside it seats that: `Seat::at(area)`. A document is not a
+  widget and has no seat of its own, so whoever holds one passes the seat in. `Editor::settle`
+  passes its own. A picker passes its preview the part of its area the preview is drawn in
+  (`PreviewWidget::settle_in`), and the preview passes its document the inside of its border.
+- `ExecutionContext::seat_in(area)` is the seat of anything drawn in `area`, for a floating widget
+  that has asked where it goes.
+- A floating widget has no seat, because where it goes depends on what is beneath it. It asks
+  `ExecutionContext::place(self)` (0.3).
+
+`ExecutionContext::seat()` is `None` wherever the handler runs for no docked or main widget: a
+floating widget, a plugin's own action or event handler, an inline key binding. Those name the
+widget they mean with `seat_of`.
+
+### 0.2) Laying a window out and drawing it
+
+`crates/keydo_core/src/window/window.rs`
+
+- `Window::layout(&self, env) -> WindowLayout` works out where everything goes: docked widgets by
+  priority, the main widget in what is left, the focused widget's cursor, then floating widgets by
+  z-index, each told the cursor, its host and where the ones beneath it went (0.3).
+- `Window::paint(&self, env, &layout, buf)` draws that layout, in that order.
+- `Window::draw(&mut self, env, buf)` does both and keeps the layout as what is on screen. That is
+  the only thing a frame writes, and only the mouse reads it: a click is aimed at what was on
+  screen, whatever the window has become since (`Window::widget_at`).
+
+The runner settles a window after every handler that ran for it (`settle_widgets` in
+`crates/keydo/src/server/runner.rs`) and every window on `DispatchBus::redraw`, then draws. A
+frame therefore shows exactly what the last settle left, and drawing it twice, or not at all,
+changes nothing.
+
+Because a draw holds no widget out of its slot, a widget's `render` can read every widget in the
+window through `ctx.window()`, itself included.
+
+### 0.3) Floating widgets
+
+`Floatable::place(&self, space, ctx) -> FloatPlacement` says where a floating widget goes. `space`
+is a `FloatSpace`: the window, the main area, the cursor beneath it, where the floats beneath it
+went, and its host with the area the host is drawn in. A hidden placement is not blanked, drawn,
+hit by the mouse, or reported to the floats above it.
+
+`place` reads only, so what it works out cannot be left on the widget for `render`. It goes back
+with the placement instead: `FloatPlacement::keeping(value)`, read in `render` with
+`current_widget_context.kept::<T>()`. The completion panel keeps the rects of its list and its
+documentation this way, the toasts their heights.
+
+A floating widget that needs to know where it is from a handler, to settle a scroll against its
+height, calls `ExecutionContext::place(self)`. That places it as the window stands, beneath
+included, and costs a placement, so it is asked for only when there is something to settle
+(`HoverPanel::settle`).
+
+For popups beside the text, `keydo_core::tui::popup` places a float against a cell
+(`FloatSpace::beside`, within `FloatSpace::main`, clear of the docked widgets), frames it
+(`PopupFrame`), scrolls it (`Scroll`), and draws a framed panel of markdown (`MarkdownPanel`), laid
+out by `keydo_core::tui::markdown::Prose` with code highlighted by `FenceHighlighter`.
+
+### 0.4) Reading other widgets from a handler: the detach invariant
+
+A handler and a settle run through `&mut self`, while their context hands out a `WindowView` backed
+by a live `&Window`. Those two borrows would alias, so for the duration the widget is **detached**:
+lifted out of its store slot, leaving `None` behind. The `&Window` therefore cannot reach it, and
+the two borrows are disjoint. A draw detaches nothing.
 
 `crates/keydo_core/src/window/detach.rs`
 
-What a widget author can rely on:
+What a widget author can rely on, in a handler:
 
 - Every *other* widget in the window is readable: `read_focus` / `read_render` by handle,
   `iter_focus` / `iter_render` by type, `main_ref` for the window's primary surface.
 - Reading **yourself** returns `None` — you already hold your own `&mut`. This is not an error and
-  is logged only at debug level. Your own id/type/mode arrive via `CurrentWidgetContext`.
-- Identity reads (`focused_widget`, `main_widget`) stay correct even when they name the widget that
-  is currently detached. Nothing downstream carries a "who is detached" token.
+  is logged only at debug level.
+- Identity reads (`focused_widget`, `main_widget`) and layout (`seat`, `seat_of`, `place`) stay
+  correct even when they name the widget that is currently detached: the detach record keeps who
+  it is and where its slot sits. Nothing downstream carries a "who is detached" token.
 
 Guarantees, and where they are enforced:
 
@@ -54,8 +132,7 @@ Guarantees, and where they are enforced:
 - **Identity reads resolve through `Window::active_widget_optional`**, which consults the detach
   record before the store. A read that goes straight to the store misses the detached widget and
   answers with the wrong one. Store-direct reads are safe when they take `&mut Window`, which a
-  detach excludes; `Window::compute_cursor` takes `&self` and is safe only by running after the
-  render pass.
+  detach excludes.
 - The `Option` on the store slots (`docked_widgets`, `floating_widgets`, `main_widget`) exists only
   to make the hole representable. It is `pub(super)`; everything outside `window/` goes through
   `WindowView`.
@@ -64,62 +141,75 @@ Failure behavior: a handle to a removed widget reads as `None` (quiet, ordinary 
 whose widget changed type logs an error and reads as `None`; a restore that does not match the
 detach record logs an error and leaves the record in place.
 
-### 0.2) Render order, and what it means for cross-widget reads
+### 0.5) What is guaranteed, and what is not
 
-`Window::render` draws in this order: docked widgets (by priority), then the main widget, then
-floating widgets (by z-index).
+Guaranteed, and by what:
 
-`crates/keydo_core/src/window/window.rs`
+- **A frame changes no widget.** `Renderable::render`, `Floatable::place`, `Focusable::cursor`,
+  `GutterRenderer::on_line`, `Window::layout` and `Window::paint` all take `&self`, and the
+  `WindowView` a draw is given has no writes; a handler's `WindowContext` does.
+- **A read agrees with the frame after it.** The frame and every reader call the same functions:
+  `Document::laid` for text, `Window::layout` for the window.
+- **Where a view ends up does not depend on which frames were drawn**, only on the handlers that
+  ran, since only `settle` saves it and `settle` runs after each of them.
 
-A docked widget therefore renders **before** the main widget. That matters when a docked widget
-reads the editor:
+Not enforced by a type, so held by convention:
 
-- **Cursor and selection state is current**, having been updated by the action that ran before this
-  frame. A selection past the end of a shrunken buffer is clamped by `Document::settle`, which runs
-  before the frame, not by render.
-- **Viewport state is one frame stale.** `DocumentState::view_position` and `last_area` are stored
-  by `Document::render_with_context` (section 2), which has not run yet when a docked widget
-  renders.
+- A widget can still keep state behind a lock or an atomic and write it from `render`. Don't: it
+  brings back a frame that the next read disagrees with.
+- `place` and `render` should not read a clock or poll a worker for anything that changes the
+  layout. Deliver it as an event instead and change state in the handler (the toasts' expiry, the
+  fuzzy matcher's matches), so the layout is a function of state. Two widgets still read state
+  another thread writes: the LSP loading widget its servers' progress, and a picker on
+  `NoOpMatcher` (live grep) its rows.
+- A handler that changes what every window shows without writing to those windows (a plugin-wide
+  flag) settles only its own window. The others settle on their next handler or on a redraw;
+  dispatch one.
 
-This is why the status line's percentage tracks the cursor rather than the scroll offset. The view
-position the frame will use is a pure function of the document's state (`resolved_view`, section 2),
-so what is missing for a viewport indicator is only the text area, which arrives with the draw.
+Failure behavior: a document nobody settles is still laid out and drawn correctly, every frame,
+from the view it last saved. It only loses the history: the view follows the cursor from where it
+was last saved, not from what the last frame showed.
 
-A floating widget is placed and rendered in one detach: `Floatable::place` runs first, told the
-cursor, its host and where the floats below it drew, and returns a `FloatPlacement`; the window then
-blanks the placement's parts and renders the widget into its area straight after, so layout kept in
-`place` is current in `render`. A hidden placement is not blanked, rendered, hit by the mouse, or
-reported to the floats above it.
+What it costs: laying a document out walks every layout provider. That happens once per settle,
+so after every handler, and in a frame once for the paint, once for the cursor and once for each
+popup placed against a character.
 
-For popups beside the text, `keydo_core::tui::popup` places a float against a cell
-(`FloatSpace::beside`, within `FloatSpace::main`, clear of the docked widgets), frames it
-(`PopupFrame`), scrolls it (`Scroll`), and draws a framed panel of markdown (`MarkdownPanel`), laid
-out by `keydo_core::tui::markdown::Prose` with code highlighted by `FenceHighlighter`.
+How this evolves: split windows replace the dock arithmetic in `Window::docked_areas` with a layout
+tree, and nothing above `Window::area_of` changes. If laying out several times a frame shows up,
+the window can hand one `Laid` to the paint, the cursor and the popups.
 
 ## 1) High-level render pipeline (editor)
 
 **Entry points**
-- `Editor::render` delegates to `Document::render_with_context`.
+- `Editor::render` lays its document out in its seat and paints it:
+  `self.document.laid(&ctx.seat(area)).paint(buf, ctx, cursor_style)`.
   - `crates/keydo_core/src/tui/widget/editor/editor.rs`
-- `Document::render_with_context` is the primary editor render entry.
+- `Document::laid` and `Laid::paint` are the editor's layout and paint.
   - `crates/keydo_core/src/tui/widget/document/mod.rs`
 
 **Core flow**
-1. Read buffer + config + theme + syntax loader.
-2. Compute the gutter width, which fixes the text width.
+
+`Document::laid(&seat) -> Laid`:
+1. Read-lock the buffer.
+2. Ask the gutters how wide they are, which fixes the text area.
 3. `Document::layout_at` runs the layout providers and lowers them into a `ViewLayout`: the
    `TextFormat` plus every piece of inline text and every block of virtual lines (section 5).
    `ViewLayout::annotations` turns it into the `TextAnnotations` the formatter walks.
-4. Compute view state (scrolloff, anchor, offsets) with `resolved_view`, and store it.
-5. Collect decorations for the visible lines, which the new view position fixes (section 5.1).
+4. Work out the view (scrolloff, anchor, offsets) with `resolved_view` (section 2).
+
+`Laid::paint(buf, ctx, cursor_style)`:
+5. Collect decorations for the visible lines, which the view fixes (section 5.1).
 6. Create a `TextRenderer` bound to the ratatui buffer and viewport.
-7. `Document::render_text` iterates `VisibleText`, the formatted graphemes of the rows in view,
-   draws them, and lists each grapheme of the text with the cell it is shown in. Render stores the
-   cursor's as `DocumentState::cursor_cell`. `Editor::cursor` reads that cell, so the terminal
-   cursor is never a second calculation.
+7. `Document::render_text` iterates `VisibleText`, the formatted graphemes of the rows in view, and
+   draws them and the gutter beside them.
+
+`Editor::cursor` lays the document out the same way and asks for the cursor's cell
+(`Laid::cursor_cell`), so the terminal cursor is where the paint puts the character under it.
 
 Key structs involved:
-- `Document` (editor state + view position)
+- `Document` (selection + the saved view)
+- `Seat` (where it is drawn, and with what)
+- `Laid` (the document laid out in a seat: what a frame shows)
 - `DocumentFormatter` (stream of `FormattedGrapheme`)
 - `VisibleText` (the part of that stream a view shows) and `Viewport` (position to cell)
 - `TextRenderer` (draws graphemes into the TUI buffer)
@@ -131,54 +221,51 @@ Key structs involved:
 
 ## 2) Document view position and scrolling
 
-`DocumentState::view_position` controls the visible origin of the viewport:
+A `ViewPosition` is the visible origin of the viewport:
 - `anchor`: a char index that is the logical origin for visual computations.
 - `horizontal_offset` and `vertical_offset`: column/row offsets into the formatted view.
 
-`resolved_view` gives the position a frame uses: the stored one moved by a pending
-`align_on_next_render`, then scrolled by `updated_view_position` until the cursor is inside the
-scrolloff bounds, using `visual_offset_from_anchor` and `char_idx_at_visual_offset` from
-`crates/keydo_core/src/position.rs`. It takes the state by reference and changes nothing. Render
-stores what it returns and clears the pending alignment.
+A `Document` saves one, and an alignment asked for and not yet settled. Both are private.
+`resolved_view` gives the position a frame uses: the saved one moved by the alignment, then
+scrolled by `updated_view_position` until the cursor is inside the scrolloff bounds, using
+`visual_offset_from_anchor` and `char_idx_at_visual_offset` from
+`crates/keydo_core/src/position.rs`. It changes nothing. `Document::laid` calls it for every reader;
+`Document::settle_view` saves what it returns and spends the alignment.
 
 Important notes:
 - All visual positioning is computed by iterating `DocumentFormatter`, not by scanning raw text.
 - Soft wrap and virtual text lines affect visual row/column calculations.
 - If soft wrap is enabled, horizontal scrolling is forced to 0.
 - The anchor is adjusted to keep the cursor within scrolloff bounds.
-- Resolving a resolved view gives it back unchanged, so a second frame with no change between
-  draws the same rows.
-- A text area with no rows or no columns leaves the view, and a pending alignment, as they are.
+- Resolving a resolved view gives it back unchanged, so settling twice saves the same view.
+- A text area with no rows or no columns leaves the view, and an alignment asked for, as they are.
+- The view follows the cursor by the least it has to from where it was saved. That is why it has to
+  be saved after every handler: two moves settled once can end somewhere else than the same two
+  moves settled after each.
 
-### 2.1 Asking what the next frame shows
+### 2.1 Asking what a frame shows
 
-`Document::with_shown(config, |buffer, shown| ..)` hands an action every grapheme of the text the
-next frame shows, as `Shown { char_idx, cell, width }` in text order, with the buffer read-locked
-so the cells and the text are of one revision.
+`Document::laid(&seat)` is what an action reads the screen through:
 
-It is the frame's own code run early: `resolved_view` for the view position, then `VisibleText`
-and `shown_at` (`document/visible.rs`), which `render_text` also walks and lists its cells with.
-`Document::cell_of` reads the list the last frame made, for what is placed after that frame's
-text: the cursor, a popup beside a character.
+- `Laid::shown()`: every grapheme of the text in view, as `Shown { char_idx, cell, width }` in
+  text order.
+- `Laid::cell_of(char_idx)` and `Laid::cursor_cell()`: where one character is, if it is in view.
+- `Laid::view()`, `text_area()`, `layout()`, `text()`, `buffer()`: the view, the area clear of the
+  gutter, the layout to measure a motion against, and the text they are all of.
+
+It holds the buffer's read lock, so the cells and the text are of one revision; the caller must
+hold no guard on the buffer and take none while it lives.
+
+`shown` and `cell_of` walk `VisibleText` with `shown_at` (`document/visible.rs`), the walk
+`render_text` paints from.
 
 What a `Shown` is at the edges of the view:
 - A wide grapheme whose first column is the view's last is listed and not painted.
 - A grapheme cut by the view's left edge is not listed, though its remaining columns are styled.
 - The end of the text is listed, as a grapheme of no chars.
 
-What the query cannot know, because only the draw has it:
-- The text area. The query uses the last frame's, as `Document::with_layout` does. A terminal
-  resize, or anything that changes the gutter's width (an edit that adds a digit to the line
-  numbers, a mode a gutter's width depends on), handled in the same batch of input makes the
-  answer describe a frame of the old size.
-- The config the frame reads, where it differs from the snapshot the action was given.
-- Layout state that changes before the frame, such as inlay hints arriving.
-
 A selection the asking action itself left out of bounds is not clamped until the widget is
 settled, after the action.
-
-In each case every `char_idx` is still a grapheme of the text or its end, so what a caller
-anchors to chars is drawn in the right place.
 
 ## 3) Formatted graphemes (document -> render stream)
 
@@ -263,9 +350,9 @@ to agree.
 ## 5) Layout: inline text and virtual lines
 
 Anything that takes room on the screen comes from a layout provider. Plugins register one once and
-it is called synchronously — every frame, and again for every movement that has to know where a
-character sits (`Document::with_layout`), so a provider has to be cheap and to answer the same way
-for the same state.
+it is called synchronously whenever a document is laid out (`Document::laid`) — for every frame,
+every settle, and every handler that has to know where a character sits — so a provider has to be
+cheap and to answer the same way for the same state.
 
 `crates/keydo_core/src/tui/widget/document/layout.rs`
 
@@ -335,10 +422,9 @@ Important details:
 - **Positions are buffer coordinates** (doc line), never visual ones.
 - **Providers only add.** None reads another's output. Line highlights *patch* low→high, so a diff
   background composes under syntax foreground instead of erasing it.
-- **Decorations are collected after the view position is final** (`Document::frame_decorations`,
-  called from `render_with_context` once `updated_view_position` has run), so the lines a provider
-  is told are visible are the lines being drawn. Collecting them earlier painted the previous
-  viewport's lines on the first frame after a jump.
+- **Decorations are collected for the view being painted** (`Laid::decorations`, which reads the
+  view `Document::laid` worked out), so the lines a provider is told are visible are the lines
+  being drawn.
 
 Indentation guides are not decorations; they are drawn directly in
 `Document::render_text` via `TextRenderer::draw_indent_guides`. The `keydo_git` plugin
@@ -354,12 +440,16 @@ layout system.
 
 Key points:
 - Plugins register gutter renderers via `PluginRegistrar::register_gutter(renderer)`.
-- `Document::render_with_context` computes total gutter width for the active buffer and
-  reduces the text viewport accordingly.
-- For each visual line (including virtual lines inserted by annotations), the document
-  renderer calls each gutter renderer’s `on_line` callback if `enabled` is true.
-- Each `on_line` receives `ViewContext`, `GutterContext` (rope slice, view state, areas),
-  and `GutterLineContext` (doc/visual line, virtual/soft-wrap flags, selection/cursor info).
+- A renderer reads only: `enabled`, `width` and `on_line` all take `&self`. Its width is asked
+  whenever a document is laid out, by a handler as well as by a frame, since it decides where
+  the text is.
+- `Document::laid` asks the gutters enabled for the buffer how wide they are
+  (`GlobalGutterRegistry::active`) and takes that off the text area.
+- For each visual line (including virtual lines inserted by annotations), the paint calls each
+  active renderer’s `on_line`.
+- `enabled` and `width` receive a `GutterContext` (rope slice, marks, extension bags, the
+  document's area, line count, the focused mode). `on_line` receives it too, with `ViewContext` and
+  `GutterLineContext` (doc/visual line, virtual/soft-wrap flags, selection/cursor info).
 - Renderers push `GutterItem` values (ordered `Span<'static>`), which are sorted and
   rendered left-to-right into the gutter area.
 
@@ -469,13 +559,13 @@ positions computed from `DocumentFormatter`.
 
 ## 10) Rendering sequence summary (step-by-step)
 
-1. `Editor::render` -> `Document::render_with_context`.
+1. `Editor::render` -> `Document::laid` -> `Laid::paint`.
 2. The gutter width is computed, then `Document::layout_at` runs the layout providers and lowers
    them into a `ViewLayout`; its reservation is added to `TextAnnotations` as a line annotation.
-3. `resolved_view` gives the view position, from a pending alignment, `visual_offset_from_anchor`
-   and scrolloff. Render stores it.
-4. `Document::frame_decorations` runs the decoration providers for the lines now visible, and a
-   `TextRenderer` is constructed for the viewport.
+3. `resolved_view` gives the view position, from the saved one, an alignment asked for,
+   `visual_offset_from_anchor` and scrolloff. Nothing stores it: the last settle already did.
+4. `Laid::decorations` runs the decoration providers for the lines in view, and a `TextRenderer`
+   is constructed for the viewport.
 5. `Document::render_text` creates:
    - `VisibleText`: a `DocumentFormatter` starting at the previous block checkpoint, which skips
      the rows above the anchor's and stops at the end of the viewport.
@@ -490,7 +580,6 @@ positions computed from `DocumentFormatter`.
    - Choose styles (syntax style or virtual highlight).
    - Draw the grapheme via `TextRenderer::draw_grapheme`, or the decoration overlay standing in
      for it via `TextRenderer::draw_overlay_grapheme`.
-   - List a grapheme of the text with the cell it is shown in (`shown_at`).
 7. After the loop, render the final line's gutter, draw its indent guides, fill in gutter rows for
    the virtual rows below it, and draw its virtual lines. Only the rows of a block that are in view
    are drawn.

@@ -1,21 +1,22 @@
 //! Detaching a widget from the window store.
 //!
-//! While one widget holds an exclusive `&mut` (to render or handle an event),
-//! the runtime hands out a `&Window` so that widget can read every *other*
-//! widget: by handle ([`Window::read_focus`] / [`Window::read_render`]), by
-//! type ([`Window::iter_focus`] / [`Window::iter_render`]), or as the window's
-//! primary surface ([`Window::main_ref`]). To keep that
-//! borrow sound, the in-flight widget is *detached* — lifted out of its store
-//! slot, leaving `None` behind — so the `&Window` scans cannot reach it.
+//! While one widget holds an exclusive `&mut` (to settle, or to handle an action,
+//! an event or input), the runtime hands out a `&Window` so that widget can read
+//! every *other* widget: by handle ([`Window::read_focus`] / [`Window::read_render`]),
+//! by type ([`Window::iter_focus`] / [`Window::iter_render`]), or as the window's
+//! primary surface ([`Window::main_ref`]). To keep that borrow sound, the in-flight
+//! widget is *detached* — lifted out of its store slot, leaving `None` behind — so
+//! the `&Window` scans cannot reach it.
 //!
-//! Detaching also records the widget in [`Window::detached`]. Identity reads go
-//! through `Window::active_widget_optional`, which consults the record before the
-//! store, so they still answer while the slot is empty.
+//! Laying a window out and drawing it only read, so they detach nothing.
+//!
+//! Detaching also records the widget in [`Window::detached`]: who it is, and where
+//! its slot sits. Identity reads go through `Window::active_widget_optional` and
+//! layout through the slot, both consulting the record before the store, so they
+//! still answer while the slot is empty.
 //!
 //! Store-direct identity reads are safe when they take `&mut Window`, since a
-//! detach borrows the window for its whole duration. `Window::compute_cursor` is
-//! the exception: it takes `&self`, and is safe only because it runs after the
-//! render pass, with nothing detached.
+//! detach borrows the window for its whole duration.
 
 use std::any::Any;
 use std::any::TypeId;
@@ -23,6 +24,7 @@ use std::any::TypeId;
 use crate::mode::ModeId;
 use crate::tui::widget::CurrentWidget;
 use crate::tui::widget::CurrentWidgetContext;
+use crate::tui::widget::DockPosition;
 use crate::tui::widget::DockedEntry;
 use crate::tui::widget::DockedWidget;
 use crate::tui::widget::FloatingEntry;
@@ -48,10 +50,19 @@ use crate::window::Window;
 pub(super) struct DetachedWidget {
     pub(super) widget_id: WidgetId,
     pub(super) active: Option<ActiveWidget>,
+    /// Where its slot sits in the window, which laying the window out needs while it is out.
+    pub(super) slot: DetachedSlot,
 }
 
-/// A widget lifted out of its store slot for the duration of its own render or
-/// event/input handler. While it is held here the store slot is `None`, so a
+#[derive(Clone, Copy)]
+pub(super) enum DetachedSlot {
+    Docked { position: DockPosition, size: u16 },
+    Floating { z_index: u8 },
+    Main,
+}
+
+/// A widget lifted out of its store slot for the duration of its own settle or
+/// handler. While it is held here the store slot is `None`, so a
 /// `&Window` handed to a context cannot reach it via any of the reads below —
 /// which is what makes the `&Window` borrow sound against this widget's `&mut`.
 /// Always put it back with [`Window::restore_widget`].
@@ -81,13 +92,6 @@ impl TakenWidget {
                 FloatingEntry::RenderOnly(_) => None,
             },
             TakenWidget::Main(_, e) => Some(&mut *e.widget),
-        }
-    }
-
-    pub(crate) fn as_floating_mut(&mut self) -> Option<&mut FloatingEntry> {
-        match self {
-            TakenWidget::Floating(_, w) => Some(&mut w.widget),
-            TakenWidget::Docked(..) | TakenWidget::Main(..) => None,
         }
     }
 
@@ -139,7 +143,16 @@ impl TakenWidget {
         let active = self
             .current_mode()
             .map(|mode| ActiveWidget::new(FocusId::new(widget_id), self.widget_type(), mode));
-        DetachedWidget { widget_id, active }
+        let slot = match self {
+            TakenWidget::Docked(_, docked) => {
+                DetachedSlot::Docked { position: docked.position, size: docked.size }
+            }
+            TakenWidget::Floating(_, floating) => {
+                DetachedSlot::Floating { z_index: floating.z_index }
+            }
+            TakenWidget::Main(..) => DetachedSlot::Main,
+        };
+        DetachedWidget { widget_id, active, slot }
     }
 
     /// The per-widget render context for this detached widget, built from the
@@ -305,7 +318,7 @@ impl Window {
     }
 
     /// The main widget as `&W`, or `None` if the main widget isn't a `W` (a
-    /// splash screen, say) or is mid-render. This is the window's primary
+    /// splash screen, say) or is out of its slot. This is the window's primary
     /// surface — distinct from [`Window::focused_widget`], which follows
     /// overlays.
     ///

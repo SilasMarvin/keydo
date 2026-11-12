@@ -35,6 +35,15 @@ pub use view::*;
 /// the body runs, so fallible calls in the body use `?`.
 #[rustfmt::skip] // rustfmt mis-indents the `register_widget_action_in!` statement.
 macro_rules! editor_action {
+    // With a third name the action is handed the editor's seat, and does nothing without one.
+    ($action:ident, $id:literal, $title:literal, $desc:literal, $category:literal,
+     |$editor:ident, $ctx:ident, $seat:ident| $body:expr) => {
+        $crate::actions::editor_action!($action, $id, $title, $desc, $category, |$editor, $ctx| {
+            if let Some($seat) = &$ctx.seat() {
+                $body
+            }
+        });
+    };
     ($action:ident, $id:literal, $title:literal, $desc:literal, $category:literal,
      |$editor:ident, $ctx:ident| $body:expr) => {
         pub struct $action;

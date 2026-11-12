@@ -257,7 +257,7 @@ pub(crate) mod tests {
         struct DummyWidget;
         impl widget::Renderable for DummyWidget {
             fn render(
-                &mut self,
+                &self,
                 _area: ratatui::layout::Rect,
                 _buf: &mut ratatui::buffer::Buffer,
                 _ctx: &widget::ViewContext,

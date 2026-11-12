@@ -138,7 +138,7 @@ impl RenamePrompt {
 
 impl Renderable for RenamePrompt {
     fn render(
-        &mut self,
+        &self,
         area: Rect,
         buf: &mut Buffer,
         ctx: &ViewContext,
@@ -172,7 +172,7 @@ impl Focusable for RenamePrompt {
 }
 
 impl Floatable for RenamePrompt {
-    fn place(&mut self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+    fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
         FloatPlacement::whole(centered(space.full))
     }
 }
@@ -416,6 +416,9 @@ mod tests {
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::NoopDispatchSink;
     use keydo_core::test::runtime::Stage;
+    use keydo_core::tui::widget::FloatPlacement;
+    use keydo_core::tui::widget::Floatable;
+    use keydo_core::tui::widget::Seat;
     use keydo_core::tui::widget::document::layout::GlobalLayoutRegistry;
     use keydo_core::watch::FileWatcher;
     use keydo_core::window::WindowContext;
@@ -513,6 +516,22 @@ mod tests {
 
         fn layouts(&self) -> &Arc<GlobalLayoutRegistry> {
             unimplemented!("the prompt reads no layouts")
+        }
+
+        fn seat_in(&self, _area: Rect) -> Option<Seat> {
+            unimplemented!("the prompt asks where nothing is")
+        }
+
+        fn seat_of(&self, _widget: WidgetId) -> Option<Seat> {
+            unimplemented!("the prompt asks where nothing is")
+        }
+
+        fn seat(&self) -> Option<Seat> {
+            unimplemented!("the prompt asks where nothing is")
+        }
+
+        fn place(&self, _float: &dyn Floatable) -> Option<FloatPlacement> {
+            unimplemented!("the prompt asks where nothing is")
         }
 
         fn watcher(&self) -> &FileWatcher {

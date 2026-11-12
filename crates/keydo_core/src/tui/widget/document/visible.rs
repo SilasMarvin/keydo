@@ -1,7 +1,7 @@
 //! The walk a frame draws its text from, and the cells that walk puts the text in.
 //!
-//! Render and [`Document::with_shown`](super::Document::with_shown) both go through
-//! [`VisibleText`] and [`shown_at`], so what one says is on screen is what the other draws.
+//! The paint and [`Laid::shown`](super::Laid::shown) both go through [`VisibleText`] and
+//! [`shown_at`], so what one says is on screen is what the other draws.
 
 use ratatui::layout::Rect;
 use ropey::RopeSlice;

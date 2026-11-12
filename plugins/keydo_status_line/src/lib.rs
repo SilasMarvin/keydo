@@ -229,7 +229,7 @@ impl Renderable for StatusLineWidget {
     /// dropped. Smart truncation of an individual segment (e.g. a long path) is
     /// the segment's job, not the layout's; here we only guarantee no overlap.
     fn render(
-        &mut self,
+        &self,
         area: Rect,
         buf: &mut Buffer,
         ctx: &ViewContext,

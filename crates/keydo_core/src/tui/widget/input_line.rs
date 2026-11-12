@@ -89,7 +89,7 @@ impl InputLine {
         &mut self.text
     }
 
-    pub fn render_with<F>(&mut self, area: Rect, buf: &mut Buffer, _ctx: &ViewContext, f: F)
+    pub fn render_with<F>(&self, area: Rect, buf: &mut Buffer, _ctx: &ViewContext, f: F)
     where
         F: FnOnce(LineRenderParams<'_>) -> Line<'static>,
     {
@@ -180,7 +180,7 @@ impl InputLine {
 
 impl Renderable for InputLine {
     fn render(
-        &mut self,
+        &self,
         area: Rect,
         buf: &mut Buffer,
         _ctx: &ViewContext,

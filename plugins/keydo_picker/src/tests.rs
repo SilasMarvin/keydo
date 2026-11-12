@@ -1,5 +1,9 @@
 use std::any::Any;
+use std::any::TypeId;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::core::BufferSource;
@@ -14,6 +18,7 @@ use ropey::Rope;
 use crate::NucleoMatcher;
 use crate::PickerConfig;
 use crate::PickerItem;
+use crate::PickerRefresh;
 use crate::PickerRow;
 use crate::PickerState;
 use crate::PickerWidget;
@@ -148,4 +153,43 @@ fn the_state_hears_each_change_of_selection_once() {
     stage.handle(|ctx| picker.on_refresh(&(), ctx)).expect("refreshes");
 
     assert_eq!(picker.state().0, [Some(1), Some(3)]);
+}
+
+/// Passes each `PickerRefresh` it is sent on to whoever is waiting for one.
+struct Refreshes(Mutex<mpsc::Sender<()>>);
+
+impl DispatchSink for Refreshes {
+    fn dispatch(&self, message: DispatchMessage) {
+        if let DispatchMessage::Event(event) = message
+            && event.event_type == TypeId::of::<PickerRefresh>()
+        {
+            self.0.lock().expect("sender").send(()).ok();
+        }
+    }
+}
+
+#[test]
+fn a_pushed_item_is_listed_once_the_picker_hears_of_it_with_no_frame_drawn() {
+    let config = PickerConfig {
+        title: String::new(),
+        placeholder: String::new(),
+        columns: Vec::new(),
+        preview: None,
+        debounce_ms: 0,
+        recreate_injector_on_query_change: false,
+    };
+    let (heard, refreshes) = mpsc::channel();
+    let dispatch = DispatchBus::new(Arc::new(Refreshes(Mutex::new(heard))));
+    let (mut picker, injector) =
+        PickerWidget::<NucleoMatcher<Item>, Item>::new(config, None, None, dispatch);
+    let mut stage = stage();
+
+    injector.push(Item { id: 1, name: "one" });
+
+    // The matcher says when it has news, and again once a match it was not waited for is done.
+    while picker.selected_item().is_none() {
+        refreshes.recv_timeout(Duration::from_secs(10)).expect("the matcher says it has news");
+        stage.handle(|ctx| picker.on_refresh(&(), ctx)).expect("refreshes");
+    }
+    assert_eq!(picker.selected_item().map(|item| item.id), Some(1));
 }

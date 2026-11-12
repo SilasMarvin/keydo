@@ -57,7 +57,7 @@ impl SplashWidget {
 
 impl Renderable for SplashWidget {
     fn render(
-        &mut self,
+        &self,
         area: Rect,
         buf: &mut Buffer,
         ctx: &ViewContext,
