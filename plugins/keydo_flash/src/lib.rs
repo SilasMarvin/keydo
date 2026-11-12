@@ -1,0 +1,118 @@
+//! Jumping to a word on screen by typing the two-letter label drawn over it.
+//!
+//! [`JumpToWord`](actions::JumpToWord) and [`ExtendToWord`](actions::ExtendToWord) label every
+//! word the editor is showing and claim the next two keys. The labels are a [`Session`] the key
+//! claim owns, so they are drawn exactly as long as the keys are claimed. The editor's view holds
+//! only a weak handle to it, as [`Labels`].
+
+pub mod actions;
+mod labels;
+
+use std::sync::Arc;
+use std::sync::OnceLock;
+use std::sync::Weak;
+
+use keydo_core::config::EditorConfig;
+use keydo_core::extensions::Extensible;
+use keydo_core::plugin::Plugin;
+use keydo_core::plugin::PluginRegistrar;
+use keydo_core::plugin::PluginResult;
+use keydo_core::plugin::deps::ratatui::style::Modifier;
+use keydo_core::plugin::deps::ratatui::style::Style;
+use keydo_core::theme::Theme;
+use keydo_core::tui::widget::document::decoration::DecorationContext;
+use keydo_core::tui::widget::document::decoration::DecorationProvider;
+use keydo_core::tui::widget::document::decoration::DecorationSink;
+use keydo_core::tui::widget::editor::Editor;
+
+use crate::labels::Target;
+
+/// The theme key a label is drawn in.
+pub const LABEL_STYLE: &str = "ui.virtual.jump-label";
+
+/// Above any other plugin's overlay on the same grapheme.
+const LABEL_PRIORITY: i32 = 1000;
+
+/// The labels of one jump, from the action that drew them to the key that ends it.
+pub(crate) struct Session {
+    /// The buffer's mutation epoch when the words were found.
+    epoch: u64,
+    targets: Vec<Target>,
+    /// The first key of the label, once typed.
+    first: OnceLock<char>,
+}
+
+impl Session {
+    /// Labels the words the next frame of `editor` shows and has its view draw them, or `None`
+    /// with no word on screen.
+    pub(crate) fn begin(editor: &mut Editor, config: &EditorConfig) -> Option<Arc<Self>> {
+        let document = &editor.document;
+        let session = document.with_shown(config, |buffer, shown| {
+            let text = buffer.rope.slice(..);
+            let cursor = document.selection().primary().cursor(text);
+            let targets = labels::targets(text, shown, cursor);
+            (!targets.is_empty()).then(|| {
+                Arc::new(Self {
+                    epoch: buffer.history.mutation_epoch(),
+                    targets,
+                    first: OnceLock::new(),
+                })
+            })
+        })??;
+        editor.document.extensions_mut().insert(Labels(Arc::downgrade(&session)));
+        Some(session)
+    }
+
+    /// The targets a label typed from here can still name.
+    fn live(&self) -> impl Iterator<Item = &Target> {
+        let first = self.first.get().copied();
+        self.targets.iter().filter(move |target| first.is_none_or(|key| target.label[0] == key))
+    }
+}
+
+/// The session whose labels a view draws, held in the view's extensions.
+struct Labels(Weak<Session>);
+
+struct LabelProvider;
+
+impl DecorationProvider for LabelProvider {
+    fn enabled(&self, cx: &DecorationContext) -> bool {
+        cx.view_ext.contains::<Labels>()
+    }
+
+    fn decorate(&self, cx: &DecorationContext, sink: &mut DecorationSink) {
+        let Some(session) = cx.view_ext.get::<Labels>().and_then(|labels| labels.0.upgrade())
+        else {
+            return;
+        };
+        // An edit from elsewhere moved the words out from under the labels.
+        if session.epoch != cx.epoch {
+            return;
+        }
+        let style = label_style(cx.theme);
+        for target in session.live() {
+            for (char_idx, key) in target.cells() {
+                sink.overlay(char_idx, key.encode_utf8(&mut [0; 4]), style, LABEL_PRIORITY);
+            }
+        }
+    }
+}
+
+/// [`LABEL_STYLE`], or bold reversed text in a theme that does not name it.
+fn label_style(theme: &Theme) -> Style {
+    theme
+        .try_get_exact(LABEL_STYLE)
+        .unwrap_or_else(|| Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED))
+}
+
+pub struct FlashPlugin;
+
+impl Plugin for FlashPlugin {
+    fn setup(&mut self, registrar: &mut PluginRegistrar<'_, Self>) -> PluginResult {
+        registrar.register_decoration(LabelProvider);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

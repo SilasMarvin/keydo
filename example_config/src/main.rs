@@ -41,6 +41,7 @@ use keydo_core_actions::SaveBuffer;
 use keydo_core_actions::settings::SetSoftWrap;
 use keydo_core_actions::settings::Switch;
 use keydo_file_search::FileSearchPlugin;
+use keydo_flash::FlashPlugin;
 use keydo_git::BaseArgs;
 use keydo_git::GitPlugin;
 use keydo_git::OpenChangedFiles;
@@ -94,6 +95,8 @@ fn build_editor() -> Result<Keydo, Error> {
 
     builder.add_plugin(HelixMovementPlugin)?;
     builder.add_plugin(JumpListPlugin)?;
+    // Draws the labels `g w` jumps by.
+    builder.add_plugin(FlashPlugin)?;
 
     // Helix-style buffer search. Installs its own default layer binding `/`, `?`
     // (open the search prompt) and `n`/`N` (next/prev match; extend in select
