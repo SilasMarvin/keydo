@@ -12,7 +12,6 @@ use keydo_core::plugin::PluginResult;
 use keydo_picker::ColumnSpec;
 use keydo_picker::PickerConfig;
 use keydo_picker::PickerInjector;
-use keydo_picker::PickerRefresh;
 use keydo_picker::PickerWidget;
 use keydo_picker::preview::file::FilePreviewWidget;
 use keydo_picker::preview::file::FileTarget;
@@ -85,15 +84,7 @@ impl FileSearchPlugin {
         spawn_file_walker(root, injector);
 
         let Some(mut window) = ctx.current_window() else { return Ok(PluginActionOutcome::Done) };
-        let widget_handle = window.set_main_focus::<FileSearchPickerMode>(widget);
-        window.set_focus(widget_handle)?;
-
-        // TODO: Remove the need to add this here -- the picker should handle this kind of thing
-        window
-            .on::<PickerRefresh>()
-            .target_focus(widget_handle)
-            .call(FileSearchPickerWidget::on_refresh);
-
+        widget.open::<FileSearchPickerMode>(&mut window)?;
         Ok(PluginActionOutcome::Done)
     }
 }

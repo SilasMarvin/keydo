@@ -591,6 +591,26 @@ pub mod runtime {
             result
         }
 
+        /// Hands the window's widgets an `E` as the runner does; `true` when one of them took it.
+        pub fn tell<E: KeydoEvent>(&mut self, payload: E::Payload) -> bool {
+            let event = Event::new::<E>(payload);
+            let (heard, ops) = {
+                let workspace =
+                    self.workspace.snapshot(self.window.active_buffer_id, &self.env.buffers);
+                self.window.dispatch_widget_event(
+                    &event,
+                    &self.env,
+                    &self.dispatch,
+                    &workspace,
+                    &NoOtherWindows,
+                )
+            };
+            self.apply(ops);
+            self.settle();
+            self.flush();
+            heard.expect("the widgets handle the event")
+        }
+
         /// Hands `payload` to `plugged`'s handlers for `E`, as [`Self::deliver_event`] does.
         pub fn deliver<E: KeydoEvent, P: Plugin>(
             &mut self,

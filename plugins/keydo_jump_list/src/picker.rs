@@ -32,7 +32,6 @@ use keydo_picker::ColumnSpec;
 use keydo_picker::NucleoMatcher;
 use keydo_picker::PickerConfig;
 use keydo_picker::PickerItem;
-use keydo_picker::PickerRefresh;
 use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
 use keydo_picker::preview::buffer::BufferPreviewWidget;
@@ -183,9 +182,7 @@ impl JumpListPlugin {
         widget.replace_items(items(&jumps, current, &buffers, &root), |item| item.id);
 
         let Some(mut window) = ctx.current_window() else { return Ok(PluginActionOutcome::Done) };
-        let handle = window.set_main_focus::<JumpListMode>(widget);
-        window.set_focus(handle)?;
-        window.on::<PickerRefresh>().target_focus(handle).call(JumpListPicker::on_refresh);
+        widget.open::<JumpListMode>(&mut window)?;
         Ok(PluginActionOutcome::Done)
     }
 

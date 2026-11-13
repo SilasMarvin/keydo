@@ -127,6 +127,7 @@ pub struct Laid<'d> {
     mode: ModeId,
     layout: ViewLayout,
     area: Rect,
+    active_gutters: ActiveGutters,
     gutter_width: u16,
     text_area: Rect,
     view: ViewPosition,
@@ -207,8 +208,6 @@ impl Laid<'_> {
         let loader = render_ctx.runtime().syntax_loader();
         let doc = self.text();
         let (text_area, view) = (self.text_area, self.view);
-        let gutter_ctx = self.gutter_context();
-        let gutters = self.gutters.active(&gutter_ctx);
         let annotations = self.layout.annotations();
         let decorations = self.decorations(render_ctx);
 
@@ -229,8 +228,9 @@ impl Laid<'_> {
         );
         let (gutter_area, _) = split_gutter_area(self.area, self.gutter_width);
         let gutter = GutterPaint {
-            ctx: gutter_ctx,
-            gutters,
+            ctx: self.gutter_context(),
+            registry: &self.gutters,
+            active: &self.active_gutters,
             area: gutter_area,
             top_row: view.vertical_offset,
         };
@@ -274,7 +274,8 @@ impl Laid<'_> {
 /// The gutter beside the rows a paint draws.
 struct GutterPaint<'a> {
     ctx: GutterContext<'a>,
-    gutters: ActiveGutters<'a>,
+    registry: &'a GlobalGutterRegistry,
+    active: &'a ActiveGutters,
     area: Rect,
     /// The first row in view, counted as the text's rows are.
     top_row: usize,
@@ -315,7 +316,8 @@ impl Document {
         let buffer = self.buffer.read();
         let doc = buffer.rope.slice(..);
         let gutter_ctx = self.gutter_context(&buffer, seat.area, seat.mode);
-        let gutter_width = seat.gutters.active(&gutter_ctx).total_width().min(seat.area.width);
+        let active_gutters = seat.gutters.active(&gutter_ctx);
+        let gutter_width = active_gutters.total_width().min(seat.area.width);
         let (_, text_area) = split_gutter_area(seat.area, gutter_width);
         let layout = self.layout_at(&buffer, &seat.config.editor, text_area.width);
         let cursor = self.cursor_char(doc);
@@ -330,6 +332,7 @@ impl Document {
             mode: seat.mode,
             layout,
             area: seat.area,
+            active_gutters,
             gutter_width,
             text_area,
             view,
@@ -722,7 +725,7 @@ fn render_gutter_line(
     };
 
     let mut items: Vec<GutterItem> = Vec::new();
-    gutter.gutters.for_each(|renderer| {
+    gutter.registry.for_each(gutter.active, |renderer| {
         renderer.on_line(render_ctx, &gutter.ctx, &line_ctx, &mut items);
     });
     if items.is_empty() {

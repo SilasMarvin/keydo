@@ -359,7 +359,7 @@ pub struct ServerRunner {
     dispatch_sink: Arc<RunnerDispatchSink>,
     splash_factory: Option<crate::SplashFactory>,
     workspace_cache: WorkspaceCache,
-    /// Windows to settle and repaint: the ones a handler wrote into, and all of them on a redraw.
+    /// Windows a handler wrote into, to settle and repaint.
     written_to: HashSet<WindowId>,
     /// Windows settled since they were written into, still to repaint.
     settled: HashSet<WindowId>,
@@ -580,8 +580,7 @@ impl ServerRunner {
                 }
             }
             ServerMsg::Dispatch { message: DispatchMessage::Redraw } => {
-                // Whatever asked for this may have moved the text, which only a settle follows.
-                self.written_to.extend(self.windows.ids());
+                render_windows.extend(self.windows.ids());
             }
             ServerMsg::Dispatch { message: DispatchMessage::Configure(change) } => {
                 let span = tracing::info_span!("configure", action = change.action().as_str());
@@ -3601,15 +3600,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_redraw_settles_a_window() {
+    async fn a_redraw_repaints_a_window_and_settles_nothing() {
         let (mut runner, _dispatched) = test_runner();
         let window_id = open_window(&mut runner);
         let settles = dock_settler(&mut runner, window_id, 4242, 0);
+        let (mut batch, mut repaint) = (VecDeque::new(), HashSet::new());
 
         let redraw = ServerMsg::Dispatch { message: DispatchMessage::Redraw };
-        run_batch(&mut runner, VecDeque::from([redraw])).await;
+        runner.handle_at(0, redraw, &mut batch, &mut repaint).await;
 
-        assert_eq!(settles.load(Ordering::SeqCst), 1);
+        assert!(repaint.contains(&window_id));
+        assert_eq!(settles.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

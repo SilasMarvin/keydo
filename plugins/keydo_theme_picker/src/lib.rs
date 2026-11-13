@@ -36,7 +36,6 @@ use keydo_picker::ColumnSpec;
 use keydo_picker::NucleoMatcher;
 use keydo_picker::PickerConfig;
 use keydo_picker::PickerItem;
-use keydo_picker::PickerRefresh;
 use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
 
@@ -129,9 +128,7 @@ impl ThemePickerPlugin {
         widget.set_placement(Box::new(place));
 
         let Some(mut window) = ctx.current_window() else { return Ok(PluginActionOutcome::Done) };
-        let handle = window.add_floating_focus::<ThemePickerMode>(widget, PROMPT_Z);
-        window.set_focus(handle)?;
-        window.on::<PickerRefresh>().target_focus(handle).call(ThemePicker::on_refresh);
+        widget.open_floating::<ThemePickerMode>(&mut window, PROMPT_Z)?;
         Ok(PluginActionOutcome::Done)
     }
 }

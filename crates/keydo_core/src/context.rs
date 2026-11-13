@@ -79,8 +79,18 @@ pub trait ExecutionContext {
     /// stands. `None` for a floating widget, which has to be placed: see [`Self::place`].
     fn seat_of(&self, widget: WidgetId) -> Option<Seat>;
 
-    /// The seat of the widget this handler runs for; see [`Self::seat_of`].
+    /// The seat of the widget this handler runs for; see [`Self::seat_of`]. Inside
+    /// [`Self::seated`], the seat given there.
     fn seat(&self) -> Option<Seat>;
+
+    /// [`Self::seat`], or for a floating widget the seat `float` places itself in.
+    fn seat_or_place(&self, float: &dyn Floatable) -> Option<Seat> {
+        self.seat().or_else(|| self.seat_in(self.place(float)?.area()))
+    }
+
+    /// Runs `run` with [`Self::seat`] answering `seat`: how a widget runs one it draws inside
+    /// itself.
+    fn seated(&mut self, seat: Option<Seat>, run: &mut dyn FnMut(&mut dyn ExecutionContext));
 
     /// Where `float`, the floating widget this handler runs for, goes as the window stands.
     /// `None` when it is hidden.
@@ -129,6 +139,8 @@ pub struct ExecutionContextInner<'a> {
     /// The window this handler ran for, or `None` when it ran for no one window.
     window: Option<&'a Window>,
     lookup: &'a dyn WindowLookup,
+    /// The seat a widget gave the one it is running inside itself, while it runs it.
+    nested_seat: Option<Option<Seat>>,
     /// Deferred-write queue. Handlers push [`WindowOp`]s here via `window()`;
     /// [`Self::into_ops`] hands them back to the caller to apply.
     pending: Vec<(WindowId, WindowOp)>,
@@ -149,6 +161,7 @@ impl<'a> ExecutionContextInner<'a> {
             workspace_snapshot,
             window: None,
             lookup,
+            nested_seat: None,
             pending: Vec::new(),
         }
     }
@@ -190,6 +203,7 @@ impl<'a> ExecutionContextFactory<'a> {
             workspace_snapshot: workspace,
             window: Some(window),
             lookup: self.lookup,
+            nested_seat: None,
             pending: Vec::new(),
         }
     }
@@ -325,7 +339,16 @@ impl ExecutionContext for ExecutionContextInner<'_> {
     }
 
     fn seat(&self) -> Option<Seat> {
-        self.seat_of(self.window?.in_flight()?)
+        match &self.nested_seat {
+            Some(seat) => seat.clone(),
+            None => self.seat_of(self.window?.in_flight()?),
+        }
+    }
+
+    fn seated(&mut self, seat: Option<Seat>, run: &mut dyn FnMut(&mut dyn ExecutionContext)) {
+        let outer = self.nested_seat.replace(seat);
+        run(self);
+        self.nested_seat = outer;
     }
 
     fn place(&self, float: &dyn Floatable) -> Option<FloatPlacement> {

@@ -671,12 +671,13 @@ pub trait Renderable: Any + Send + Sync + 'static {
     /// Bring derived state back into agreement with its sources; gets no payload.
     ///
     /// The one place state that depends on where the widget is drawn is saved: a docked or main
-    /// widget reads its [`Seat`] from `ctx`, a floating one asks `ctx` to place it.
+    /// widget reads its [`Seat`] from `ctx`, a floating one asks `ctx` to place it, and one drawn
+    /// inside another reads the seat that one settles it in with `ctx.seated`.
     ///
     /// May act through `ctx`, but repeated settles with nothing changed in between must
     /// queue nothing: the window is settled again after its writes apply. The settling
     /// widget is detached, so reads of its own slot through `ctx` answer `None`. Runs after
-    /// every handler and on every redraw; gate anything expensive.
+    /// every handler; gate anything expensive.
     fn settle(
         &mut self,
         _ctx: &mut dyn ExecutionContext,

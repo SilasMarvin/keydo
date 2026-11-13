@@ -38,7 +38,6 @@ use keydo_picker::NoOpMatcher;
 use keydo_picker::PickerConfig;
 use keydo_picker::PickerInjector;
 use keydo_picker::PickerItem;
-use keydo_picker::PickerRefresh;
 use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
 use keydo_picker::QueryChangeCallback;
@@ -401,15 +400,7 @@ impl LiveGrepPlugin {
             PickerWidget::new(config, None, Some(on_query_change), dispatch.clone());
 
         let Some(mut window) = ctx.current_window() else { return Ok(PluginActionOutcome::Done) };
-        let handle = window.set_main_focus::<GrepPickerMode>(widget);
-        let _ = window.set_focus(handle);
-
-        // TODO: Remove the need to add this here -- the picker should handle this kind of thing
-        window
-            .on::<PickerRefresh>()
-            .target_focus(handle)
-            .call(PickerWidget::<NoOpMatcher<GrepItem>, GrepItem>::on_refresh);
-
+        widget.open::<GrepPickerMode>(&mut window)?;
         Ok(PluginActionOutcome::Done)
     }
 }
