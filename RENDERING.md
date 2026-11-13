@@ -188,12 +188,11 @@ Not enforced by a type, so held by convention:
 - A widget can still keep state behind a lock or an atomic and write it from `render`. Don't: it
   brings back a frame that the next read disagrees with.
 - `place` and `render` should not read a clock or poll a worker for anything that changes the
-  layout. Deliver it as an event instead and change state in the handler (the toasts' expiry, the
-  fuzzy matcher's matches), so the layout is a function of state. Two widgets still read state
-  another thread writes: the LSP loading widget its servers' progress, and a picker on
-  `NoOpMatcher` (live grep) its rows. The loading widget reads the progress in `place` and again
-  in `render`, so a frame can draw a server more or fewer than it was placed for. It draws only
-  inside its area either way.
+  layout. Deliver it as an event instead and change state in the handler (the toasts' expiry, a
+  picker's matches), so the layout is a function of state. One widget still reads state another
+  thread writes: the LSP loading widget, its servers' progress and the clock for its animation.
+  It reads the progress in `place` and again in `render`, so a frame can draw a server more or
+  fewer than it was placed for. It draws only inside its area either way.
 - A handler that changes what every window shows without writing to those windows (a plugin-wide
   flag) settles only its own window. A redraw paints the others correctly, since a frame works
   the view out from what was last saved; they save it on their next handler.
@@ -218,7 +217,9 @@ should do so before it asks for the cursor.
 How this evolves: split windows replace the dock arithmetic in `Window::docked_areas` with a layout
 tree, and nothing above `Window::area_of` changes. Editors side by side are widgets the window
 holds and places; a widget does not hold another widget. If laying out several times a frame
-shows up, the window can hand one `Laid` to the paint, the cursor and the popups.
+shows up, the window can hand one `Laid` to the paint, the cursor and the popups. A wake
+addressed to one widget, dropped once that widget is gone, would replace events addressed to a
+window that carry the id of the widget they are for, such as `PickerRefresh`.
 
 ## 1) High-level render pipeline (editor)
 

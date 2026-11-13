@@ -275,7 +275,7 @@ impl ExecutionContext for ExecutionContextInner<'_> {
             _ => self.lookup.window(window_id),
         };
         let view = WindowView::new(window?);
-        Some(WindowContext::new(view, window_id, &mut self.pending))
+        Some(WindowContext::new(view, &mut self.pending))
     }
 
     fn buffers(&self) -> &Arc<BufferStore> {

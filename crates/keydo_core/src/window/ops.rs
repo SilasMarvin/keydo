@@ -172,6 +172,11 @@ impl<'a> WindowView<'a> {
         self.window.area_of(widget)
     }
 
+    /// The window this reads.
+    pub fn id(&self) -> WindowId {
+        self.window.id
+    }
+
     /// The whole window.
     pub fn full(&self) -> Rect {
         self.window.full()
@@ -196,7 +201,6 @@ impl<'a> WindowView<'a> {
 /// that the runtime drains after the handler returns.
 pub struct WindowContext<'a> {
     view: WindowView<'a>,
-    window_id: WindowId,
     pending: &'a mut Vec<(WindowId, WindowOp)>,
 }
 
@@ -212,16 +216,12 @@ impl<'a> std::ops::Deref for WindowContext<'a> {
 }
 
 impl<'a> WindowContext<'a> {
-    pub fn new(
-        view: WindowView<'a>,
-        window_id: WindowId,
-        pending: &'a mut Vec<(WindowId, WindowOp)>,
-    ) -> Self {
-        Self { view, window_id, pending }
+    pub fn new(view: WindowView<'a>, pending: &'a mut Vec<(WindowId, WindowOp)>) -> Self {
+        Self { view, pending }
     }
 
     fn queue(&mut self, op: WindowOp) {
-        self.pending.push((self.window_id, op));
+        self.pending.push((self.view.id(), op));
     }
 
     /// See [`Window::write_extensions`]. Writes land at once, unlike the queued ops.

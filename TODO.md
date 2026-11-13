@@ -43,7 +43,7 @@
     - The file preview reads from disk, so a modified open file previews stale text at the right line number. `keydo_lsp`, `keydo_file_search` and the git pickers all have it
     - `ColumnSpec::header` is never rendered. Every picker passes column headers and no picker shows them
 
-16. Whether an event reaches one window or every window is invisible in the typing -- `on::<E>()` reads the same for both and the handler signature is identical. Only `KeydoEvent::addressed_to` decides, and 31 of the 32 events in the tree take the `None` default. A plugin handler can tell at runtime, since an unaddressed event runs it once with no window; a widget cannot, because an unaddressed event is dispatched once per window and `ctx.window_id()` is its own window either way. `PickerRefresh` carries an empty payload, so every picker widget in every window wakes on any picker's refresh with nothing to filter on
+16. Whether an event reaches one window or every window is invisible in the typing -- `on::<E>()` reads the same for both and the handler signature is identical. Only `KeydoEvent::addressed_to` decides, and 31 of the 32 events in the tree take the `None` default. A plugin handler can tell at runtime, since an unaddressed event runs it once with no window; a widget cannot, because an unaddressed event is dispatched once per window and `ctx.window_id()` is its own window either way
 
 17. Closed: `keydo_core::test::runtime`, behind the `test-support` feature, gives plugins a runtime on keydo's own languages and theme rather than the user's (`GlobalRuntime::built_in`) and a `Stage`: one window over one buffer whose handlers, settles and draws run the way the runner runs them. `HoverPanel::settle` is the first call site driven through it
 
