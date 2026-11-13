@@ -1,8 +1,8 @@
 use std::any::Any;
 use std::any::TypeId;
+use std::mem;
 use std::sync::Arc;
 
-use ratatui::layout::Rect;
 use url::Url;
 
 use crate::action::ActionRegistry;
@@ -72,9 +72,6 @@ pub trait ExecutionContext {
     fn globals(&self) -> &GlobalExtensions;
     fn layouts(&self) -> &Arc<GlobalLayoutRegistry>;
 
-    /// The seat of whatever is drawn in `area` of this handler's window.
-    fn seat_in(&self, area: Rect) -> Option<Seat>;
-
     /// The seat of the docked or main widget `widget` in this handler's window, as the window
     /// stands. `None` for a floating widget, which has to be placed: see [`Self::place`].
     fn seat_of(&self, widget: WidgetId) -> Option<Seat>;
@@ -84,9 +81,7 @@ pub trait ExecutionContext {
     fn seat(&self) -> Option<Seat>;
 
     /// [`Self::seat`], or for a floating widget the seat `float` places itself in.
-    fn seat_or_place(&self, float: &dyn Floatable) -> Option<Seat> {
-        self.seat().or_else(|| self.seat_in(self.place(float)?.area()))
-    }
+    fn seat_or_place(&self, float: &dyn Floatable) -> Option<Seat>;
 
     /// Runs `run` with [`Self::seat`] answering `seat`: how a widget runs one it draws inside
     /// itself.
@@ -139,8 +134,9 @@ pub struct ExecutionContextInner<'a> {
     /// The window this handler ran for, or `None` when it ran for no one window.
     window: Option<&'a Window>,
     lookup: &'a dyn WindowLookup,
-    /// The seat a widget gave the one it is running inside itself, while it runs it.
-    nested_seat: Option<Option<Seat>>,
+    /// The seat of the widget this handler runs for, or the one [`ExecutionContext::seated`]
+    /// gave.
+    seat: Option<Seat>,
     /// Deferred-write queue. Handlers push [`WindowOp`]s here via `window()`;
     /// [`Self::into_ops`] hands them back to the caller to apply.
     pending: Vec<(WindowId, WindowOp)>,
@@ -161,7 +157,7 @@ impl<'a> ExecutionContextInner<'a> {
             workspace_snapshot,
             window: None,
             lookup,
-            nested_seat: None,
+            seat: None,
             pending: Vec::new(),
         }
     }
@@ -196,14 +192,19 @@ impl<'a> ExecutionContextFactory<'a> {
     where
         'a: 'w,
     {
+        let configured = self.env.live_config.load();
+        let seat = window
+            .in_flight()
+            .and_then(|widget| window.area_of(widget))
+            .map(|area| Seat::in_window(window, area, &configured, self.env));
         ExecutionContextInner {
             env: self.env,
-            configured: self.env.live_config.load(),
+            configured,
             dispatch: self.dispatch,
             workspace_snapshot: workspace,
             window: Some(window),
             lookup: self.lookup,
-            nested_seat: None,
+            seat,
             pending: Vec::new(),
         }
     }
@@ -325,30 +326,27 @@ impl ExecutionContext for ExecutionContextInner<'_> {
         &self.env.globals
     }
 
-    fn seat_in(&self, area: Rect) -> Option<Seat> {
-        Some(Seat {
-            area,
-            mode: self.window?.focused_widget().mode,
-            config: Arc::clone(&self.configured.config),
-            gutters: Arc::clone(&self.env.gutters),
-        })
-    }
-
     fn seat_of(&self, widget: WidgetId) -> Option<Seat> {
-        self.seat_in(self.window?.area_of(widget)?)
+        let window = self.window?;
+        Some(Seat::in_window(window, window.area_of(widget)?, &self.configured, self.env))
     }
 
     fn seat(&self) -> Option<Seat> {
-        match &self.nested_seat {
-            Some(seat) => seat.clone(),
-            None => self.seat_of(self.window?.in_flight()?),
+        self.seat.clone()
+    }
+
+    fn seat_or_place(&self, float: &dyn Floatable) -> Option<Seat> {
+        if self.seat.is_some() {
+            return self.seat.clone();
         }
+        let area = self.place(float)?.area();
+        Some(Seat::in_window(self.window?, area, &self.configured, self.env))
     }
 
     fn seated(&mut self, seat: Option<Seat>, run: &mut dyn FnMut(&mut dyn ExecutionContext)) {
-        let outer = self.nested_seat.replace(seat);
+        let outer = mem::replace(&mut self.seat, seat);
         run(self);
-        self.nested_seat = outer;
+        self.seat = outer;
     }
 
     fn place(&self, float: &dyn Floatable) -> Option<FloatPlacement> {

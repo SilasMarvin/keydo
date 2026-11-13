@@ -712,33 +712,34 @@ impl ServerRunner {
     /// the last settle left. What the settles queue is applied and the window settled again
     /// until they queue nothing, at most [`SETTLE_PASSES`] times.
     fn settle_widgets(&mut self, window_id: WindowId) {
-        let dispatch = self.bus();
-        for _ in 0..SETTLE_PASSES {
-            // A settle clamps against the current text, and anything it fires follows the edits.
-            self.announce_edits();
-            // Out of the map so the factory's window lookup cannot alias it.
-            let Some(mut window_state) = self.windows.remove(&window_id) else { return };
-            let ops = {
-                let workspace = self
-                    .workspace_cache
-                    .snapshot(window_state.window.active_buffer_id, &self.env.buffers);
-                let factory = ExecutionContextFactory::new(&self.env, &dispatch, &self.windows);
-                window_state.window.settle_widgets(&factory, &workspace)
-            };
-            self.windows.insert(window_id, window_state);
-            // What was written into it is settled now, so it is not settled again for that.
-            if self.written_to.remove(&window_id) {
-                self.settled.insert(window_id);
-            }
-            if ops.is_empty() {
-                return;
-            }
-            self.apply_queued_ops(ops).ok();
+        let quiet = (0..SETTLE_PASSES).any(|_| self.settle_once(window_id));
+        if !quiet {
+            tracing::warn!(window_id, "settles still writing after {SETTLE_PASSES} passes");
         }
-        tracing::warn!(window_id, "settles still writing after {SETTLE_PASSES} passes");
+        // What was written into it is settled now, so it is not settled again for that.
         if self.written_to.remove(&window_id) {
             self.settled.insert(window_id);
         }
+    }
+
+    /// Settles `window_id` once and applies what its settles queued; `true` if that was nothing.
+    fn settle_once(&mut self, window_id: WindowId) -> bool {
+        // A settle clamps against the current text, and anything it fires follows the edits.
+        self.announce_edits();
+        let dispatch = self.bus();
+        // Out of the map so the factory's window lookup cannot alias it.
+        let Some(mut window_state) = self.windows.remove(&window_id) else { return true };
+        let ops = {
+            let workspace = self
+                .workspace_cache
+                .snapshot(window_state.window.active_buffer_id, &self.env.buffers);
+            let factory = ExecutionContextFactory::new(&self.env, &dispatch, &self.windows);
+            window_state.window.settle_widgets(&factory, &workspace)
+        };
+        self.windows.insert(window_id, window_state);
+        let quiet = ops.is_empty();
+        self.apply_queued_ops(ops).ok();
+        quiet
     }
 
     /// Settles and announces until no window is left written into, returning the windows to

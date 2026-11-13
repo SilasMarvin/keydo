@@ -49,9 +49,9 @@ decides its layout: the focused mode, the config and the gutter registry.
   widget's from `seat_of(widget)`. Both are worked out from the window as it stands
   (`Window::area_of`): its size, set when the terminal is resized, and what is docked.
 - A floating widget's seat is not the window's to give, because the widget decides where it goes
-  from what is beneath it. It asks `ExecutionContext::place(self)` (0.3), and
-  `ExecutionContext::seat_in(area)` is the seat of anything drawn in an area. A widget that may be
-  docked or floating asks `seat_or_place(self)`, which does whichever applies.
+  from what is beneath it. It asks `ExecutionContext::place(self)` for its placement (0.3), or
+  `seat_or_place(self)` for its seat. The second also answers for a docked or main widget, so a
+  widget that may be either asks that.
 - A widget that draws another inside itself seats it. In a draw it hands `render` the inner area.
   In a handler or a settle it runs the inner widget inside
   `ctx.seated(seat.at(inner_area), ..)`, and there `ctx.seat()` answers with that seat, so the
