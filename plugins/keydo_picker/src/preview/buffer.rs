@@ -5,20 +5,18 @@ use keydo_core::buffer::BufferId;
 use keydo_core::context::ExecutionContext;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
-use keydo_core::plugin::deps::ratatui::widgets::Block;
-use keydo_core::plugin::deps::ratatui::widgets::Borders;
 use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::selection::Selection;
 use keydo_core::tui::widget::CurrentWidgetContext;
 use keydo_core::tui::widget::Renderable;
-use keydo_core::tui::widget::Seat;
 use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::Document;
 use keydo_core::tui::widget::document::builder::DocumentBuilder;
 
 use crate::PickerItem;
 use crate::PreviewWidget;
+use crate::preview::frame;
 
 #[derive(Default)]
 enum PreviewState {
@@ -55,12 +53,6 @@ impl<T: PickerItem> BufferPreviewWidget<T> {
 }
 
 impl<T: PickerItem> PreviewWidget<T> for BufferPreviewWidget<T> {
-    fn settle_in(&mut self, seat: &Seat) {
-        if let PreviewState::Ready(document) = &mut self.state {
-            document.settle_view(&seat.at(frame().inner(seat.area)));
-        }
-    }
-
     fn update_selected_item(&mut self, item: Option<T>, query: &str) {
         self.state = match item {
             Some(item) => PreviewState::Pending((self.item_to_target)(&item)),
@@ -83,11 +75,6 @@ impl<T: PickerItem> PreviewWidget<T> for BufferPreviewWidget<T> {
             None => PreviewState::Closed,
         };
     }
-}
-
-/// The border the preview is drawn in.
-fn frame() -> Block<'static> {
-    Block::default().borders(Borders::ALL).title("Preview")
 }
 
 impl<T: PickerItem> Renderable for BufferPreviewWidget<T> {
@@ -114,11 +101,14 @@ impl<T: PickerItem> Renderable for BufferPreviewWidget<T> {
 
     fn settle(
         &mut self,
-        _ctx: &mut dyn ExecutionContext,
+        ctx: &mut dyn ExecutionContext,
         _current_widget_context: CurrentWidgetContext,
     ) {
         if let PreviewState::Ready(document) = &mut self.state {
             document.clamp_selection();
+            if let Some(seat) = ctx.seat() {
+                document.settle_view(&seat.at(frame().inner(seat.area)));
+            }
         }
     }
 

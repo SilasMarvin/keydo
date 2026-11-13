@@ -18,8 +18,8 @@ whose `render(&self, ..)` receives:
 Three things happen to a widget, and only the first two can change it:
 
 1. **A handler runs**: an action, an event or input, with `&mut self` and an `ExecutionContext`.
-2. **It settles**: `Renderable::settle`, with `&mut self`, after every handler and for every window
-   on a redraw. This is where state that depends on where the widget is drawn is saved.
+2. **It settles**: `Renderable::settle`, with `&mut self`, after every handler. This is where
+   state that depends on where the widget is drawn is saved.
 3. **A frame is laid out and drawn**, with `&self`.
 
 The rule the rest of this section follows from: **nothing worked out from where a widget is drawn
@@ -48,18 +48,21 @@ decides its layout: the focused mode, the config and the gutter registry.
 - A handler gets its own widget's from `ExecutionContext::seat()`, and another docked or main
   widget's from `seat_of(widget)`. Both are worked out from the window as it stands
   (`Window::area_of`): its size, set when the terminal is resized, and what is docked.
-- A widget that owns something drawn inside it seats that: `Seat::at(area)`. A document is not a
-  widget and has no seat of its own, so whoever holds one passes the seat in. `Editor::settle`
-  passes its own. A picker passes its preview the part of its area the preview is drawn in
-  (`PreviewWidget::settle_in`), and the preview passes its document the inside of its border.
-- `ExecutionContext::seat_in(area)` is the seat of anything drawn in `area`, for a floating widget
-  that has asked where it goes.
-- A floating widget has no seat, because where it goes depends on what is beneath it. It asks
-  `ExecutionContext::place(self)` (0.3).
+- A floating widget's seat is not the window's to give, because the widget decides where it goes
+  from what is beneath it. It asks `ExecutionContext::place(self)` (0.3), and
+  `ExecutionContext::seat_in(area)` is the seat of anything drawn in an area. A widget that may be
+  docked or floating asks `seat_or_place(self)`, which does whichever applies.
+- A widget that draws another inside itself seats it. In a draw it hands `render` the inner area.
+  In a handler or a settle it runs the inner widget inside
+  `ctx.seated(seat.at(inner_area), ..)`, and there `ctx.seat()` answers with that seat, so the
+  inner widget is written the same whether it is nested or not. A picker settles its preview this
+  way, and the preview seats its document inside its border.
+- A document is not a widget and has no seat of its own. Whoever holds one passes a seat to
+  `Document::laid` and `Document::settle_view`.
 
-`ExecutionContext::seat()` is `None` wherever the handler runs for no docked or main widget: a
-floating widget, a plugin's own action or event handler, an inline key binding. Those name the
-widget they mean with `seat_of`.
+`ExecutionContext::seat()` is `None` wherever the handler runs for no docked or main widget and
+nothing seated it: a floating widget, a plugin's own action or event handler, an inline key
+binding. Those name the widget they mean with `seat_of`.
 
 ### 0.2) Laying a window out and drawing it
 
@@ -74,9 +77,9 @@ widget they mean with `seat_of`.
   screen, whatever the window has become since (`Window::widget_at`).
 
 The runner settles a window after every handler that ran for it (`settle_widgets` in
-`crates/keydo/src/server/runner.rs`) and every window on `DispatchBus::redraw`, then draws. A
-frame therefore shows exactly what the last settle left, and drawing it twice, or not at all,
-changes nothing.
+`crates/keydo/src/server/runner.rs`), then draws. `DispatchBus::redraw` only draws. A frame
+therefore shows exactly what the last settle left, and drawing it twice, or not at all, changes
+nothing.
 
 Because a draw holds no widget out of its slot, a widget's `render` can read every widget in the
 window through `ctx.window()`, itself included.
@@ -163,8 +166,11 @@ Not enforced by a type, so held by convention:
   another thread writes: the LSP loading widget its servers' progress, and a picker on
   `NoOpMatcher` (live grep) its rows.
 - A handler that changes what every window shows without writing to those windows (a plugin-wide
-  flag) settles only its own window. The others settle on their next handler or on a redraw;
-  dispatch one.
+  flag) settles only its own window. A redraw paints the others correctly, since a frame works
+  the view out from what was last saved; they save it on their next handler.
+- A widget that runs another inside itself and forgets `ctx.seated` leaves `ctx.seat()` answering
+  for itself: its own seat when it is docked or main, so the inner widget settles against the
+  outer one's area, and `None` when it floats, so the inner widget saves nothing.
 
 Failure behavior: a document nobody settles is still laid out and drawn correctly, every frame,
 from the view it last saved. It only loses the history: the view follows the cursor from where it

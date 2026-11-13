@@ -1365,8 +1365,8 @@ fn the_mouse_points_at_what_was_last_drawn() {
     assert_eq!(at(&mut screen), Some(id));
 }
 
-/// The area a floating widget was told it goes in, and the rects beneath it.
-type Asked = Arc<Mutex<Option<(Rect, Vec<Rect>)>>>;
+/// The area a floating widget was told it goes in, the rects beneath it, and its seat's area.
+type Asked = Arc<Mutex<Option<(Rect, Vec<Rect>, Option<Rect>)>>>;
 
 /// Sits under the cursor, and keeps what it was told when it asked where it goes from its settle.
 struct UnderTheCursor {
@@ -1377,8 +1377,10 @@ impl Renderable for UnderTheCursor {
     fn render(&self, _: Rect, _: &mut TuiBuffer, _: &ViewContext, _: CurrentWidgetContext) {}
 
     fn settle(&mut self, ctx: &mut dyn ExecutionContext, _: CurrentWidgetContext) {
+        let seated = ctx.seat_or_place(&*self).map(|seat| seat.area);
         *self.asked.lock() = ctx.place(&*self).map(|placement| {
-            (placement.area(), placement.kept::<Vec<Rect>>().cloned().unwrap_or_default())
+            let beneath = placement.kept::<Vec<Rect>>().cloned().unwrap_or_default();
+            (placement.area(), beneath, seated)
         });
     }
 
@@ -1412,9 +1414,30 @@ fn a_floating_widget_asking_where_it_goes_is_told_where_the_frame_puts_it() {
 
     // The jump scrolls the view, and no frame has shown it when the widget asks.
     screen.act(|editor, _| editor.goto_line(60, Movement::Move));
-    let (area, beneath) = asked.lock().clone().expect("it has somewhere to go");
+    let (area, beneath, seated) = asked.lock().clone().expect("it has somewhere to go");
 
     let (x, y) = screen.draw().cursor.expect("the cursor is on screen");
     assert_eq!(area, Rect::new(x, y + 1, 3, 1));
     assert_eq!(beneath, [below], "the widget beneath it, and not the one above");
+    assert_eq!(seated, Some(area), "and it is seated where it goes");
+}
+
+#[test]
+fn a_widget_run_inside_another_is_seated_where_that_one_put_it() {
+    let mut screen = Screen::new("text\n", EditorConfig::default(), (40, 10));
+    let editor = screen.window().main_widget_id();
+    let inside = Rect::new(2, 1, 10, 4);
+
+    let (outer, inner, after) = screen
+        .stage
+        .act_on(editor, |_, ctx| {
+            let outer = ctx.seat().expect("the main widget is seated");
+            let mut inner = None;
+            ctx.seated(Some(outer.at(inside)), &mut |ctx| inner = ctx.seat().map(|seat| seat.area));
+            (outer.area, inner, ctx.seat().map(|seat| seat.area))
+        })
+        .expect("the main widget is there");
+
+    assert_eq!(inner, Some(inside));
+    assert_eq!(after, Some(outer), "and the outer widget is seated as it was");
 }

@@ -36,8 +36,9 @@ use crate::tui::widget::document::text_renderer::TextRenderer;
 
 /// A plugin-registered source of inline text and virtual lines.
 ///
-/// It runs on every frame and again for every movement that has to know where a character sits,
-/// so it has to be cheap and to answer the same way for the same state.
+/// It runs each time the document is laid out: after every handler, in every frame, and for
+/// every movement that has to know where a character sits. So it has to be cheap and to answer
+/// the same way for the same state.
 pub trait LayoutProvider: Send + Sync {
     /// A cheap early-out, so a provider with nothing to add costs one call.
     fn enabled(&self, _cx: &LayoutContext) -> bool {
@@ -59,8 +60,8 @@ pub struct LayoutContext<'a> {
     pub view_ext: &'a Extensions,
     /// The primary cursor's char index.
     pub cursor: usize,
-    /// How the host lays the text out: the width it has (the view's less its gutter, as the last
-    /// frame drew it), the tab width, and the soft-wrap settings. What a provider that lays out
+    /// How the host lays the text out: the width it has (the view's less its gutter, as the
+    /// window stands), the tab width, and the soft-wrap settings. What a provider that lays out
     /// text of its own has to match.
     pub format: &'a TextFormat,
     pub config: &'a EditorConfig,

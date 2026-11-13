@@ -46,11 +46,12 @@ impl GlobalGutterRegistry {
         gutters.push(renderer);
     }
 
-    /// The gutters with something to show in `ctx`, held for as long as they are asked.
-    pub fn active<'a>(&'a self, ctx: &GutterContext<'_>) -> ActiveGutters<'a> {
-        let gutters = self.gutters.read();
+    /// Which gutters have something to show in `ctx`, and the columns they take together.
+    pub fn active(&self, ctx: &GutterContext<'_>) -> ActiveGutters {
         let mut total_width = 0u16;
-        let active = gutters
+        let active = self
+            .gutters
+            .read()
             .iter()
             .map(|renderer| {
                 let width = if renderer.enabled(ctx) { renderer.width(ctx) } else { 0 };
@@ -58,7 +59,15 @@ impl GlobalGutterRegistry {
                 width > 0
             })
             .collect();
-        ActiveGutters { gutters, active, total_width }
+        ActiveGutters { active, total_width }
+    }
+
+    /// Asks each gutter `active` names, in the order they were registered.
+    pub fn for_each(&self, active: &ActiveGutters, mut f: impl FnMut(&dyn GutterRenderer)) {
+        let gutters = self.gutters.read();
+        for (renderer, _) in gutters.iter().zip(&active.active).filter(|(_, active)| **active) {
+            f(renderer.as_ref());
+        }
     }
 }
 
@@ -68,22 +77,16 @@ impl Default for GlobalGutterRegistry {
     }
 }
 
-pub struct ActiveGutters<'a> {
-    gutters: parking_lot::RwLockReadGuard<'a, Vec<Box<dyn GutterRenderer>>>,
+/// The gutters of a [`GlobalGutterRegistry`] with something to show, as it was asked.
+pub struct ActiveGutters {
     active: Vec<bool>,
     total_width: u16,
 }
 
-impl ActiveGutters<'_> {
+impl ActiveGutters {
     /// The columns they take together.
     pub fn total_width(&self) -> u16 {
         self.total_width
-    }
-
-    pub fn for_each(&self, mut f: impl FnMut(&dyn GutterRenderer)) {
-        for (renderer, _) in self.gutters.iter().zip(&self.active).filter(|(_, active)| **active) {
-            f(renderer.as_ref());
-        }
     }
 }
 

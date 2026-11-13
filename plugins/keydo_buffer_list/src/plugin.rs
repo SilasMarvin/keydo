@@ -15,7 +15,6 @@ use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_picker::ColumnSpec;
 use keydo_picker::PickerConfig;
-use keydo_picker::PickerRefresh;
 use keydo_picker::PickerWidget;
 use keydo_picker::preview::buffer::BufferPreviewWidget;
 use keydo_picker::preview::buffer::BufferTarget;
@@ -75,9 +74,7 @@ impl BufferListPlugin {
         widget.replace_items(open_buffers(&*ctx), |item| item.buffer_id);
 
         let Some(mut window) = ctx.current_window() else { return Ok(PluginActionOutcome::Done) };
-        let handle = window.set_main_focus::<BufferListMode>(widget);
-        window.set_focus(handle)?;
-        window.on::<PickerRefresh>().target_focus(handle).call(BufferListPicker::on_refresh);
+        let handle = widget.open::<BufferListMode>(&mut window)?;
         window.on::<OpenedBuffer>().target_focus(handle).call(relist);
         window.on::<ClosedBuffer>().target_focus(handle).call(relist);
         window.on::<ModifiedChanged>().target_focus(handle).call(relist);

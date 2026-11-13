@@ -16,15 +16,12 @@ use keydo_core::dispatch::DispatchBus;
 use keydo_core::live_config::LiveConfig;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
-use keydo_core::plugin::deps::ratatui::widgets::Block;
-use keydo_core::plugin::deps::ratatui::widgets::Borders;
 use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::selection::Selection;
 use keydo_core::syntax::Loader;
 use keydo_core::tui::widget::CurrentWidgetContext;
 use keydo_core::tui::widget::Renderable;
-use keydo_core::tui::widget::Seat;
 use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::Document;
 use keydo_core::tui::widget::document::builder::DocumentBuilder;
@@ -32,6 +29,7 @@ use keydo_core::tui::widget::document::builder::DocumentBuilder;
 use crate::PickerItem;
 use crate::PickerRefresh;
 use crate::PreviewWidget;
+use crate::preview::frame;
 
 const PREVIEW_MAX_BYTES: usize = 256 * 1024;
 const PREVIEW_MAX_LINES: usize = 400;
@@ -222,12 +220,6 @@ impl<T: PickerItem> FilePreviewWidget<T> {
 }
 
 impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
-    fn settle_in(&mut self, seat: &Seat) {
-        if let PreviewState::Ready { document, .. } = &mut self.preview_state {
-            document.settle_view(&seat.at(frame().inner(seat.area)));
-        }
-    }
-
     fn update_selected_item(&mut self, item: Option<T>, query: &str) {
         match item {
             Some(item) => {
@@ -295,11 +287,6 @@ impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
     }
 }
 
-/// The border the preview is drawn in.
-fn frame() -> Block<'static> {
-    Block::default().borders(Borders::ALL).title("Preview")
-}
-
 impl<T: PickerItem> Renderable for FilePreviewWidget<T> {
     fn render(
         &self,
@@ -336,11 +323,14 @@ impl<T: PickerItem> Renderable for FilePreviewWidget<T> {
 
     fn settle(
         &mut self,
-        _ctx: &mut dyn ExecutionContext,
+        ctx: &mut dyn ExecutionContext,
         _current_widget_context: CurrentWidgetContext,
     ) {
         if let PreviewState::Ready { document, .. } = &mut self.preview_state {
             document.clamp_selection();
+            if let Some(seat) = ctx.seat() {
+                document.settle_view(&seat.at(frame().inner(seat.area)));
+            }
         }
     }
 

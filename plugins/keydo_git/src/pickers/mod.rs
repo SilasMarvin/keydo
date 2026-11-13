@@ -18,7 +18,6 @@ use keydo_picker::PickerConfig;
 use keydo_picker::PickerInjector;
 use keydo_picker::PickerItem;
 use keydo_picker::PickerMatcher;
-use keydo_picker::PickerRefresh;
 use keydo_picker::PickerWidget;
 use serde::Deserialize;
 use serde::Serialize;
@@ -58,8 +57,8 @@ pub(crate) fn spawn_float_picker(
 }
 
 /// Build a nucleo picker from `config`, stream items into it via `walker` (which spawns its
-/// own worker), and mount it as the window's main focus wired for live refresh. Shared by the
-/// git pickers, which differ only in item type, columns, and how they enumerate rows.
+/// own worker), and open it as the window's main focus. Shared by the git pickers, which
+/// differ only in item type, columns, and how they enumerate rows.
 pub(crate) fn mount_picker<M, Item>(
     ctx: &mut dyn ExecutionContext,
     config: PickerConfig<Item>,
@@ -77,13 +76,7 @@ pub(crate) fn mount_picker<M, Item>(
     walker(root, injector);
 
     let Some(mut window) = ctx.current_window() else { return };
-    let handle = window.set_main_focus::<M>(widget);
-    if let Err(err) = window.set_focus(handle) {
+    if let Err(err) = widget.open::<M>(&mut window) {
         tracing::error!("failed to focus {} picker: {err}", M::TITLE);
-        return;
     }
-    window
-        .on::<PickerRefresh>()
-        .target_focus(handle)
-        .call(PickerWidget::<NucleoMatcher<Item>, Item>::on_refresh);
 }

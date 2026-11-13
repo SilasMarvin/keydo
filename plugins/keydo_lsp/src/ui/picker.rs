@@ -22,7 +22,6 @@ use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
 use keydo_picker::PickerItem;
 use keydo_picker::PickerMatcher;
-use keydo_picker::PickerRefresh;
 use keydo_picker::PickerWidget;
 use keydo_picker::preview::file::FilePreviewWidget;
 use keydo_picker::preview::file::FileTarget;
@@ -102,7 +101,7 @@ pub(crate) fn file_preview<T: Located>(ctx: &dyn ExecutionContext) -> FilePrevie
     )
 }
 
-/// Mounts `widget` as this window's main focus and keeps it refreshing as rows arrive.
+/// Opens `widget` as this window's main focus.
 pub(crate) fn focus<D, M, T>(ctx: &mut dyn ExecutionContext, widget: PickerWidget<M, T>, what: &str)
 where
     D: Mode<Widget = PickerWidget<M, T>>,
@@ -110,12 +109,9 @@ where
     T: PickerItem,
 {
     let Some(mut window) = ctx.current_window() else { return };
-    let handle = window.set_main_focus::<D>(widget);
-    if let Err(err) = window.set_focus(handle) {
+    if let Err(err) = widget.open::<D>(&mut window) {
         tracing::error!("failed to focus the {what} picker: {err}");
-        return;
     }
-    window.on::<PickerRefresh>().target_focus(handle).call(PickerWidget::<M, T>::on_refresh);
 }
 
 /// Opens the selected row in the window the picker was launched from, and closes the picker.

@@ -39,7 +39,7 @@
 14. Closed: opening a file shows the buffer already holding it (`BufferStore::holding_file`, symlinks resolved, previews and partial loads skipped), so two windows on one file share one buffer and one server document. A jump within the file already shown moves its editor instead of reading the file afresh, which used to drop its unsaved edits
 
 15. Fold what every floating picker reimplements into `keydo_picker`:
-    - `spawn_float` -- "build a `kdc --action` command, add the server and origin window, run it in a pane" -- is written out in seven plugins, and `mount` -- "make the widget, focus it, subscribe to `PickerRefresh`" -- in three. Moving them touches five plugins, which is why it is its own change
+    - `spawn_float` -- "build a `kdc --action` command, add the server and origin window, run it in a pane" -- is written out in seven plugins. Moving it touches each of them, which is why it is its own change
     - The file preview reads from disk, so a modified open file previews stale text at the right line number. `keydo_lsp`, `keydo_file_search` and the git pickers all have it
     - `ColumnSpec::header` is never rendered. Every picker passes column headers and no picker shows them
 

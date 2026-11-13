@@ -10,6 +10,7 @@ use keydo_core::action::WidgetActionResult;
 use keydo_core::context::ExecutionContext;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::event::KeydoEvent;
+use keydo_core::mode::Mode;
 use keydo_core::plugin::PluginResult;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
@@ -37,15 +38,18 @@ use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::input_line::InputLine;
+use keydo_core::window::FocusHandle;
+use keydo_core::window::WindowContext;
+use keydo_core::window::WindowError;
 use parking_lot::Mutex;
 use unicode_width::UnicodeWidthChar;
 use unicode_width::UnicodeWidthStr;
 
-/// How long [`PickerWidget::replace_items`] waits for the new items to be matched.
-const REPLACE_MATCH_TIMEOUT_MS: u64 = 10;
+/// How long a handler waits for a match under way, so the frame after it shows the matches.
+const MATCH_WAIT_MS: u64 = 10;
 
-/// How long a match still running is left before the picker looks at it again.
-const RUNNING_MATCH_RECHECK: Duration = Duration::from_millis(10);
+/// How long a match that outlasted the wait is left before the picker looks at it again.
+const RUNNING_MATCH_RECHECK: Duration = Duration::from_millis(100);
 
 pub mod matcher;
 pub mod preview;
@@ -198,9 +202,6 @@ fn fit_cell(s: &str, max_width: usize, truncate: CellTruncate) -> String {
 pub trait PreviewWidget<T: PickerItem>: Renderable {
     fn update_selected_item(&mut self, item: Option<T>, query: &str);
     fn apply_update(&mut self, _ctx: &mut dyn ExecutionContext) {}
-
-    /// Saves what depends on where the preview is drawn, which is in `seat`.
-    fn settle_in(&mut self, _seat: &Seat) {}
 }
 
 /// What a picker's owner keeps in it, told each time the selection changes.
@@ -262,6 +263,8 @@ where
     dispatch: DispatchBus,
     debounce_gen: Arc<AtomicU64>,
     refresh_pending: Arc<AtomicBool>,
+    /// Whether the match was still running when the picker last looked.
+    running: Arc<AtomicBool>,
     /// Whether a refresh for a match still running is already on its way.
     rechecking: Arc<AtomicBool>,
     pending_debounce_query: Arc<Mutex<Option<String>>>,
@@ -321,6 +324,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
             dispatch,
             debounce_gen: Arc::new(AtomicU64::new(0)),
             refresh_pending,
+            running: Arc::new(AtomicBool::new(false)),
             rechecking: Arc::new(AtomicBool::new(false)),
             pending_debounce_query: Arc::new(Mutex::new(None)),
             last_handled_query: String::new(),
@@ -330,6 +334,34 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
         };
 
         (widget, PickerInjector { inner: picker_injector })
+    }
+
+    /// Shows the picker as `window`'s main widget, focused and hearing its matcher.
+    pub fn open<D: Mode<Widget = Self>>(
+        self,
+        window: &mut WindowContext<'_>,
+    ) -> Result<FocusHandle<Self>, WindowError> {
+        let handle = window.set_main_focus::<D>(self);
+        Self::listen(window, handle)
+    }
+
+    /// [`Self::open`], floating at `z_index`.
+    pub fn open_floating<D: Mode<Widget = Self>>(
+        self,
+        window: &mut WindowContext<'_>,
+        z_index: u8,
+    ) -> Result<FocusHandle<Self>, WindowError> {
+        let handle = window.add_floating_focus::<D>(self, z_index);
+        Self::listen(window, handle)
+    }
+
+    fn listen(
+        window: &mut WindowContext<'_>,
+        handle: FocusHandle<Self>,
+    ) -> Result<FocusHandle<Self>, WindowError> {
+        window.on::<PickerRefresh>().target_focus(handle).call(Self::on_refresh);
+        window.set_focus(handle)?;
+        Ok(handle)
     }
 
     /// Where the picker goes when it floats in a window, drawn in a [`PopupFrame`]; the whole
@@ -395,9 +427,12 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
         Ok(WidgetActionOutcome::Done)
     }
 
-    pub fn on_refresh(&mut self, _: &(), ctx: &mut dyn ExecutionContext) -> PluginResult {
+    fn on_refresh(&mut self, _: &(), ctx: &mut dyn ExecutionContext) -> PluginResult {
         self.refresh_pending.store(false, Ordering::Release);
-        if self.matcher.tick(0) {
+        let running = self.matcher.tick(MATCH_WAIT_MS);
+        // In one order with `rechecking`, so a match left running always has a refresh coming.
+        self.running.store(running, Ordering::SeqCst);
+        if running {
             self.recheck();
         }
 
@@ -418,18 +453,18 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
         Ok(())
     }
 
-    /// Refreshes again shortly, for a match that was still running: the matcher's own word that
-    /// it has finished can be lost.
+    /// Refreshes again later if the match is still running then: the matcher's own word that it
+    /// has finished can be lost.
     fn recheck(&self) {
-        if self.rechecking.swap(true, Ordering::AcqRel) {
+        if self.rechecking.swap(true, Ordering::SeqCst) {
             return;
         }
-        let (rechecking, alive) = (Arc::clone(&self.rechecking), Arc::clone(&self.alive));
-        let dispatch = self.dispatch.clone();
+        let (rechecking, running) = (Arc::clone(&self.rechecking), Arc::clone(&self.running));
+        let (alive, dispatch) = (Arc::clone(&self.alive), self.dispatch.clone());
         std::thread::spawn(move || {
             std::thread::sleep(RUNNING_MATCH_RECHECK);
-            rechecking.store(false, Ordering::Release);
-            if alive.load(Ordering::Relaxed) {
+            rechecking.store(false, Ordering::SeqCst);
+            if alive.load(Ordering::Relaxed) && running.load(Ordering::SeqCst) {
                 dispatch.dispatch_event::<PickerRefresh>(());
             }
         });
@@ -447,7 +482,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
             self.injector.push(item);
         }
         // Matched now, so no frame or action sees the list empty.
-        self.matcher.tick(REPLACE_MATCH_TIMEOUT_MS);
+        self.matcher.tick(MATCH_WAIT_MS);
         let snapshot = self.matcher.snapshot();
         let count = snapshot.matched_item_count();
         let found = selected.and_then(|selected| {
@@ -511,8 +546,9 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
             self.last_selected_item = selected;
         }
 
-        if let Some(widget) = &mut self.config.preview {
-            widget.apply_update(ctx);
+        let seat = self.preview_seat(ctx);
+        if let Some(preview) = &mut self.config.preview {
+            ctx.seated(seat, &mut |ctx| preview.apply_update(ctx));
         }
     }
 }
@@ -557,12 +593,9 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Renderable for Picke
         ctx: &mut dyn ExecutionContext,
         current_widget_context: CurrentWidgetContext,
     ) {
-        let preview_seat = self.preview_seat(ctx);
-        if let Some(preview_widget) = &mut self.config.preview {
-            preview_widget.settle(ctx, current_widget_context);
-            if let Some(seat) = preview_seat {
-                preview_widget.settle_in(&seat);
-            }
+        let seat = self.preview_seat(ctx);
+        if let Some(preview) = &mut self.config.preview {
+            ctx.seated(seat, &mut |ctx| preview.settle(ctx, current_widget_context.clone()));
         }
     }
 
@@ -596,12 +629,9 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
     /// Where the preview is drawn as the window stands, if there is one.
     fn preview_seat(&self, ctx: &dyn ExecutionContext) -> Option<Seat> {
         self.config.preview.as_ref()?;
-        let area = match ctx.seat() {
-            Some(seat) => seat.area,
-            None => ctx.place(self)?.area(),
-        };
-        let (_, preview) = self.beside_preview(self.within_frame(area));
-        ctx.seat_in(preview?)
+        let seat = ctx.seat_or_place(self)?;
+        let (_, preview) = self.beside_preview(self.within_frame(seat.area));
+        Some(seat.at(preview?))
     }
 
     fn input_area(&self, area: Rect) -> Rect {

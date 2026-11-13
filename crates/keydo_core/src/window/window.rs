@@ -1562,13 +1562,22 @@ impl Window {
         entry.as_ref().filter(|_| main.widget_id() == id).map(FocusEntry::as_renderable)
     }
 
+    /// The type the widget `id` was added as, if it is in its slot.
+    fn widget_type(&self, id: WidgetId) -> Option<TypeId> {
+        if let Some(Some(docked)) = self.docked_widgets.get(&id) {
+            return Some(docked.widget.widget_type_id());
+        }
+        if let Some(Some(floating)) = self.floating_widgets.get(&id) {
+            return Some(floating.widget.widget_type_id());
+        }
+        let (main, entry) = &self.main_widget;
+        entry.as_ref().filter(|_| main.widget_id() == id).map(|entry| entry.widget_type)
+    }
+
     fn current_widget_context(&self, id: WidgetId) -> Option<CurrentWidgetContext> {
         let current = match self.active_widget_optional(FocusId::new(id)) {
             Some(active) => CurrentWidget::Focus(active),
-            None => {
-                let widget_type = self.renderable(id)?.as_any().type_id();
-                CurrentWidget::RenderOnly(WidgetInfo::new(id, widget_type))
-            }
+            None => CurrentWidget::RenderOnly(WidgetInfo::new(id, self.widget_type(id)?)),
         };
         Some(CurrentWidgetContext::new(current))
     }

@@ -534,6 +534,10 @@ mod tests {
             unimplemented!("the prompt asks where nothing is")
         }
 
+        fn seated(&mut self, _seat: Option<Seat>, _run: &mut dyn FnMut(&mut dyn ExecutionContext)) {
+            unimplemented!("the prompt draws nothing inside itself")
+        }
+
         fn watcher(&self) -> &FileWatcher {
             unimplemented!("the prompt watches no files")
         }
