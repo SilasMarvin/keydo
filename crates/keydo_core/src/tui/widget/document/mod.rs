@@ -9,7 +9,6 @@ use ropey::RopeSlice;
 
 use crate::buffer::core::Buffer;
 use crate::config::EditorConfig;
-use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
 use crate::extensions::Extensible;
 use crate::extensions::Extensions;
@@ -122,13 +121,10 @@ pub enum ViewAlign {
 pub struct Laid<'d> {
     document: &'d Document,
     buffer: RwLockReadGuard<'d, Buffer>,
-    config: Arc<GlobalConfig>,
-    gutters: Arc<GlobalGutterRegistry>,
-    mode: ModeId,
+    seat: Seat,
     layout: ViewLayout,
-    area: Rect,
     active_gutters: ActiveGutters,
-    gutter_width: u16,
+    gutter_area: Rect,
     text_area: Rect,
     view: ViewPosition,
     cursor: usize,
@@ -137,6 +133,11 @@ pub struct Laid<'d> {
 impl Laid<'_> {
     pub fn buffer(&self) -> &Buffer {
         &self.buffer
+    }
+
+    /// The seat it was laid out in.
+    pub fn seat(&self) -> &Seat {
+        &self.seat
     }
 
     pub fn text(&self) -> RopeSlice<'_> {
@@ -194,7 +195,7 @@ impl Laid<'_> {
     }
 
     fn gutter_context(&self) -> GutterContext<'_> {
-        self.document.gutter_context(&self.buffer, self.area, self.mode)
+        self.document.gutter_context(&self.buffer, self.seat.area, self.seat.mode)
     }
 
     /// Draws the document. Reads only.
@@ -222,16 +223,15 @@ impl Laid<'_> {
         let text_renderer = TextRenderer::new(
             buf,
             theme,
-            &self.config.editor,
+            &self.seat.config.editor,
             crate::position::Position::new(view.vertical_offset, view.horizontal_offset),
             text_area,
         );
-        let (gutter_area, _) = split_gutter_area(self.area, self.gutter_width);
         let gutter = GutterPaint {
             ctx: self.gutter_context(),
-            registry: &self.gutters,
+            registry: &self.seat.gutters,
             active: &self.active_gutters,
-            area: gutter_area,
+            area: self.gutter_area,
             top_row: view.vertical_offset,
         };
         self.document.render_text(
@@ -261,11 +261,11 @@ impl Laid<'_> {
             selection: &self.document.selection,
             marks: &self.buffer.marks,
             visible_doc_lines: visible_doc_lines(doc, self.view, self.text_area.height),
-            mode: self.mode,
+            mode: self.seat.mode,
             view_ext: self.document.extensions(),
             buffer_ext: self.buffer.extensions(),
             theme: render_ctx.runtime().theme(),
-            config: &self.config.editor,
+            config: &self.seat.config.editor,
         };
         LoweredDecorations::collect(render_ctx.decorations(), &cx)
     }
@@ -317,23 +317,18 @@ impl Document {
         let doc = buffer.rope.slice(..);
         let gutter_ctx = self.gutter_context(&buffer, seat.area, seat.mode);
         let active_gutters = seat.gutters.active(&gutter_ctx);
-        let gutter_width = active_gutters.total_width().min(seat.area.width);
-        let (_, text_area) = split_gutter_area(seat.area, gutter_width);
+        let (gutter_area, text_area) = split_gutter_area(seat.area, active_gutters.total_width());
         let layout = self.layout_at(&buffer, &seat.config.editor, text_area.width);
         let cursor = self.cursor_char(doc);
         let scrolloff = seat.config.editor.scrolloff as usize;
-        let view = resolved_view(self.view, self.align, cursor, doc, text_area, &layout, scrolloff)
-            .unwrap_or(self.view);
+        let view = resolved_view(self.view, self.align, cursor, doc, text_area, &layout, scrolloff);
         Laid {
             document: self,
             buffer,
-            config: Arc::clone(&seat.config),
-            gutters: Arc::clone(&seat.gutters),
-            mode: seat.mode,
+            seat: seat.clone(),
             layout,
-            area: seat.area,
             active_gutters,
-            gutter_width,
+            gutter_area,
             text_area,
             view,
             cursor,
@@ -871,8 +866,8 @@ fn anchor_for_aligned_cursor(
 }
 
 /// Where the view sits once it follows the cursor: `view` moved by a pending alignment, then
-/// scrolled until the cursor is inside the scrolloff bounds. `None` for a `text_area` with no room,
-/// which leaves the view where it is.
+/// scrolled until the cursor is inside the scrolloff bounds. A `text_area` with no room leaves
+/// it where it is.
 ///
 /// Resolving a resolved view gives it back unchanged, so settling twice saves the same view.
 fn resolved_view(
@@ -883,9 +878,9 @@ fn resolved_view(
     text_area: Rect,
     layout: &ViewLayout,
     scrolloff: usize,
-) -> Option<ViewPosition> {
+) -> ViewPosition {
     if text_area.is_empty() {
-        return None;
+        return view;
     }
     let text_fmt = layout.format();
     let annotations = layout.annotations();
@@ -900,7 +895,7 @@ fn resolved_view(
             &annotations,
         );
     }
-    Some(updated_view_position(view, cursor, doc, text_area, text_fmt, &annotations, scrolloff))
+    updated_view_position(view, cursor, doc, text_area, text_fmt, &annotations, scrolloff)
 }
 
 fn updated_view_position(

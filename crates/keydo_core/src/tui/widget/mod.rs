@@ -175,12 +175,7 @@ impl<'a> ViewContext<'a> {
 
     /// The seat of a widget drawn in `area`.
     pub fn seat(&self, area: Rect) -> Seat {
-        Seat {
-            area,
-            mode: self.window.focused_widget().mode,
-            config: Arc::clone(&self.frame.configured.config),
-            gutters: Arc::clone(&self.frame.env.gutters),
-        }
+        Seat::in_window(self.window, area, &self.frame.configured, self.frame.env)
     }
 }
 
@@ -195,6 +190,21 @@ pub struct Seat {
 }
 
 impl Seat {
+    /// The seat of whatever is drawn in `area` of `window`.
+    pub(crate) fn in_window(
+        window: &Window,
+        area: Rect,
+        configured: &ConfigSnapshot,
+        env: &RuntimeEnv,
+    ) -> Self {
+        Self {
+            area,
+            mode: window.focused_widget().mode,
+            config: Arc::clone(&configured.config),
+            gutters: Arc::clone(&env.gutters),
+        }
+    }
+
     /// This seat moved to `area`.
     pub fn at(&self, area: Rect) -> Self {
         Self { area, ..self.clone() }
@@ -260,14 +270,6 @@ pub struct FloatPlacement {
     parts: Vec<Rect>,
     kept: Option<Arc<dyn Any + Send + Sync>>,
 }
-
-impl PartialEq for FloatPlacement {
-    fn eq(&self, other: &Self) -> bool {
-        self.area == other.area && self.parts == other.parts
-    }
-}
-
-impl Eq for FloatPlacement {}
 
 impl std::fmt::Debug for FloatPlacement {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

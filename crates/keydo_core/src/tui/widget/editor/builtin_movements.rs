@@ -271,9 +271,7 @@ impl Editor {
     /// Move the cursor to the top, center, or bottom of the viewport
     /// (respecting scrolloff) without scrolling the view.
     pub fn goto_window(&mut self, align: ViewAlign, behaviour: Movement, seat: &Seat) {
-        let scrolloff = seat.config.editor.scrolloff as usize;
-        let selection =
-            self.selection_in_window(&self.document.laid(seat), align, behaviour, scrolloff);
+        let selection = self.selection_in_window(&self.document.laid(seat), align, behaviour);
         if let Some(selection) = selection {
             self.set_selection(selection);
         }
@@ -285,12 +283,12 @@ impl Editor {
         laid: &Laid<'_>,
         align: ViewAlign,
         behaviour: Movement,
-        scrolloff: usize,
     ) -> Option<Selection> {
         let height = laid.text_area().height as usize;
         if height == 0 {
             return None;
         }
+        let scrolloff = laid.seat().config.editor.scrolloff as usize;
         let scrolloff = scrolloff.min(height.saturating_sub(1) / 2);
         let view_pos = laid.view();
         let (slice, layout) = (laid.text(), laid.layout());

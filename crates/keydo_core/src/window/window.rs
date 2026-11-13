@@ -314,10 +314,34 @@ pub struct Window {
 pub struct WindowLayout {
     full: Rect,
     /// Every widget that is drawn and where, in the order they are drawn.
-    rects: IndexMap<WidgetId, Rect, RandomState>,
-    /// How each floating widget that is drawn was placed.
-    placements: IndexMap<WidgetId, FloatPlacement, RandomState>,
+    widgets: IndexMap<WidgetId, Placed, RandomState>,
     cursor: Option<CursorRenderInfo>,
+}
+
+/// Where one widget is drawn.
+#[derive(Clone)]
+enum Placed {
+    /// A docked or main widget, in the area the window gave it.
+    In(Rect),
+    /// A floating widget, as it placed itself.
+    Floating(FloatPlacement),
+}
+
+impl Placed {
+    fn area(&self) -> Rect {
+        match self {
+            Placed::In(area) => *area,
+            Placed::Floating(placement) => placement.area(),
+        }
+    }
+
+    /// Whether the widget draws in the cell `at`.
+    fn covers(&self, at: Position) -> bool {
+        match self {
+            Placed::In(area) => area.contains(at),
+            Placed::Floating(placement) => placement.parts().iter().any(|part| part.contains(at)),
+        }
+    }
 }
 
 impl WindowLayout {
@@ -328,19 +352,13 @@ impl WindowLayout {
 
     /// Where `widget` is drawn, if it is.
     pub fn area_of(&self, widget: WidgetId) -> Option<Rect> {
-        self.rects.get(&widget).copied()
+        self.widgets.get(&widget).map(Placed::area)
     }
 
     /// The topmost widget drawn in the cell at `x`, `y`.
     pub fn widget_at(&self, x: u16, y: u16) -> Option<WidgetId> {
         let at = Position { x, y };
-        self.rects.iter().rev().find_map(|(id, rect)| {
-            let hit = match self.placements.get(id) {
-                Some(placement) => placement.parts().iter().any(|part| part.contains(at)),
-                None => rect.contains(at),
-            };
-            hit.then_some(*id)
-        })
+        self.widgets.iter().rev().find(|(_, placed)| placed.covers(at)).map(|(id, _)| *id)
     }
 }
 
@@ -1507,13 +1525,12 @@ impl Window {
         let mut remaining = self.area();
         let mut areas = SmallVec::new();
         for (id, slot) in self.docked_widgets.iter() {
-            let (position, size) = match (slot, &self.detached) {
-                (Some(docked), _) => (docked.position, docked.size),
-                (None, Some(DetachedWidget { widget_id, slot, .. })) if widget_id == id => {
-                    let DetachedSlot::Docked { position, size } = *slot else { continue };
-                    (position, size)
-                }
-                (None, _) => continue,
+            let (position, size) = match slot {
+                Some(docked) => (docked.position, docked.size),
+                None => match self.detached_slot(*id) {
+                    Some(DetachedSlot::Docked { position, size }) => (position, size),
+                    _ => continue,
+                },
             };
             let (direction, first) = match position {
                 DockPosition::Top => (Direction::Vertical, true),
@@ -1551,35 +1568,27 @@ impl Window {
         self.detached.as_ref().map(|out| out.widget_id)
     }
 
-    fn renderable(&self, id: WidgetId) -> Option<&dyn Renderable> {
-        if let Some(Some(docked)) = self.docked_widgets.get(&id) {
-            return Some(docked.widget.as_renderable());
-        }
-        if let Some(Some(floating)) = self.floating_widgets.get(&id) {
-            return Some(floating.widget.as_renderable());
-        }
-        let (main, entry) = &self.main_widget;
-        entry.as_ref().filter(|_| main.widget_id() == id).map(FocusEntry::as_renderable)
+    /// Where the slot of the widget `id` sits, if that widget is out of it.
+    fn detached_slot(&self, id: WidgetId) -> Option<DetachedSlot> {
+        self.detached.as_ref().filter(|out| out.widget_id == id).map(|out| out.slot)
     }
 
-    /// The type the widget `id` was added as, if it is in its slot.
-    fn widget_type(&self, id: WidgetId) -> Option<TypeId> {
-        if let Some(Some(docked)) = self.docked_widgets.get(&id) {
-            return Some(docked.widget.widget_type_id());
-        }
-        if let Some(Some(floating)) = self.floating_widgets.get(&id) {
-            return Some(floating.widget.widget_type_id());
-        }
-        let (main, entry) = &self.main_widget;
-        entry.as_ref().filter(|_| main.widget_id() == id).map(|entry| entry.widget_type)
-    }
-
-    fn current_widget_context(&self, id: WidgetId) -> Option<CurrentWidgetContext> {
+    /// The widget `id` in its slot, and the context it is drawn with.
+    fn drawn(&self, id: WidgetId) -> Option<(&dyn Renderable, CurrentWidgetContext)> {
+        let (widget, widget_type) = if let Some(Some(docked)) = self.docked_widgets.get(&id) {
+            (docked.widget.as_renderable(), docked.widget.widget_type_id())
+        } else if let Some(Some(floating)) = self.floating_widgets.get(&id) {
+            (floating.widget.as_renderable(), floating.widget.widget_type_id())
+        } else {
+            let (main, entry) = &self.main_widget;
+            let entry = entry.as_ref().filter(|_| main.widget_id() == id)?;
+            (entry.as_renderable(), entry.widget_type)
+        };
         let current = match self.active_widget_optional(FocusId::new(id)) {
             Some(active) => CurrentWidget::Focus(active),
-            None => CurrentWidget::RenderOnly(WidgetInfo::new(id, self.widget_type(id)?)),
+            None => CurrentWidget::RenderOnly(WidgetInfo::new(id, widget_type)),
         };
-        Some(CurrentWidgetContext::new(current))
+        Some((widget, CurrentWidgetContext::new(current)))
     }
 
     /// Where everything in the window goes, as the window stands.
@@ -1598,7 +1607,10 @@ impl Window {
         float: &dyn Floatable,
     ) -> Option<FloatPlacement> {
         let id = self.in_flight()?;
-        self.layout_with(env, Some(float)).placements.swap_remove(&id)
+        match self.layout_with(env, Some(float)).widgets.swap_remove(&id)? {
+            Placed::Floating(placement) => Some(placement),
+            Placed::In(_) => None,
+        }
     }
 
     /// [`Self::layout`], with `in_flight` standing in for the floating widget out of its slot and
@@ -1608,8 +1620,8 @@ impl Window {
         let full = self.area();
         let (docked, main) = self.docked_areas();
         let mut layout = WindowLayout { full, ..WindowLayout::default() };
-        layout.rects.extend(docked);
-        layout.rects.insert(self.main_widget_id(), main);
+        layout.widgets.extend(docked.into_iter().map(|(id, area)| (id, Placed::In(area))));
+        layout.widgets.insert(self.main_widget_id(), Placed::In(main));
 
         // Floating widgets go in z-order, each knowing the cursor and what lies beneath it.
         let focus_floats = self.floating_widgets.contains_key(&self.focus_current().widget_id());
@@ -1620,13 +1632,12 @@ impl Window {
         let mut floating: Vec<(WidgetId, u8, Option<&FloatingWidget>)> = self
             .floating_widgets
             .iter()
-            .filter_map(|(id, slot)| match (slot, &self.detached) {
-                (Some(widget), _) => Some((*id, widget.z_index, Some(widget))),
-                (None, Some(DetachedWidget { widget_id, slot, .. })) if widget_id == id => {
-                    let DetachedSlot::Floating { z_index } = *slot else { return None };
-                    Some((*id, z_index, None))
-                }
-                (None, _) => None,
+            .filter_map(|(id, slot)| match slot {
+                Some(widget) => Some((*id, widget.z_index, Some(widget))),
+                None => match self.detached_slot(*id)? {
+                    DetachedSlot::Floating { z_index } => Some((*id, z_index, None)),
+                    _ => None,
+                },
             })
             .collect();
         floating.sort_by_key(|(_, z_index, _)| *z_index);
@@ -1644,8 +1655,7 @@ impl Window {
             };
             if !placement.is_hidden() {
                 beneath.extend_from_slice(placement.parts());
-                layout.rects.insert(id, placement.area());
-                layout.placements.insert(id, placement);
+                layout.widgets.insert(id, Placed::Floating(placement));
             }
             // Asked only where the widget out of its slot goes, which nothing above it changes.
             if widget.is_none() {
@@ -1679,21 +1689,19 @@ impl Window {
         // Widgets draw over the theme's background, so a theme colours the whole window.
         let background = env.configured.runtime.theme().get("ui.background");
         buffer.set_style(layout.full, background);
-        for (id, rect) in layout.rects.iter() {
-            let (Some(widget), Some(mut current)) =
-                (self.renderable(*id), self.current_widget_context(*id))
-            else {
+        for (id, placed) in layout.widgets.iter() {
+            let Some((widget, mut current)) = self.drawn(*id) else {
                 tracing::error!("Skipping render for widget {id:?}: widget not found");
                 continue;
             };
-            if let Some(placement) = layout.placements.get(id) {
+            if let Placed::Floating(placement) = placed {
                 for part in placement.parts() {
                     Clear.render(*part, buffer);
                     buffer.set_style(*part, background);
                 }
                 current.placement = Some(placement.clone());
             }
-            widget.render(*rect, buffer, &ctx, current);
+            widget.render(placed.area(), buffer, &ctx, current);
         }
     }
 
@@ -2586,7 +2594,7 @@ mod tests {
         let mut window = make_window();
         let main = window.focused_widget();
         let floating = mount_floating(&mut window);
-        window.on_screen.rects.insert(floating.widget_id(), Rect::new(0, 0, 4, 1));
+        window.on_screen.widgets.insert(floating.widget_id(), Placed::In(Rect::new(0, 0, 4, 1)));
 
         assert_eq!(window.input_target(&click_at(1, 0)), Some(floating));
         assert_eq!(window.focused_widget(), main);
@@ -2598,7 +2606,7 @@ mod tests {
         let docked: WidgetId = 4545;
         dock_other_widget(&mut window, docked);
         let floating = mount_floating(&mut window);
-        window.on_screen.rects.insert(docked, Rect::new(0, 10, 10, 1));
+        window.on_screen.widgets.insert(docked, Placed::In(Rect::new(0, 10, 10, 1)));
 
         window.input_target(&click_at(1, 10));
 

@@ -518,15 +518,15 @@ mod tests {
             unimplemented!("the prompt reads no layouts")
         }
 
-        fn seat_in(&self, _area: Rect) -> Option<Seat> {
-            unimplemented!("the prompt asks where nothing is")
-        }
-
         fn seat_of(&self, _widget: WidgetId) -> Option<Seat> {
             unimplemented!("the prompt asks where nothing is")
         }
 
         fn seat(&self) -> Option<Seat> {
+            unimplemented!("the prompt asks where nothing is")
+        }
+
+        fn seat_or_place(&self, _float: &dyn Floatable) -> Option<Seat> {
             unimplemented!("the prompt asks where nothing is")
         }
 
