@@ -163,10 +163,9 @@ Not enforced by a type, so held by convention:
 - A widget can still keep state behind a lock or an atomic and write it from `render`. Don't: it
   brings back a frame that the next read disagrees with.
 - `place` and `render` should not read a clock or poll a worker for anything that changes the
-  layout. Deliver it as an event instead and change state in the handler (the toasts' expiry, the
-  fuzzy matcher's matches), so the layout is a function of state. Two widgets still read state
-  another thread writes: the LSP loading widget its servers' progress, and a picker on
-  `NoOpMatcher` (live grep) its rows.
+  layout. Deliver it as an event instead and change state in the handler (the toasts' expiry, a
+  picker's matches), so the layout is a function of state. One widget still reads state another
+  thread writes: the LSP loading widget, its servers' progress and the clock for its animation.
 - A handler that changes what every window shows without writing to those windows (a plugin-wide
   flag) settles only its own window. A redraw paints the others correctly, since a frame works
   the view out from what was last saved; they save it on their next handler.

@@ -15,7 +15,6 @@ use std::sync::mpsc::Receiver;
 use std::sync::mpsc::Sender;
 
 use keydo_core::context::ExecutionContext;
-use keydo_core::dispatch::DispatchBus;
 use keydo_core::live_config::LiveConfig;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
@@ -32,7 +31,7 @@ use keydo_core::tui::widget::Seat;
 use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::highlight::highlight_lines;
 use keydo_picker::PickerItem;
-use keydo_picker::PickerRefresh;
+use keydo_picker::PickerRefresher;
 use keydo_picker::PreviewWidget;
 use parking_lot::Mutex;
 use ropey::Rope;
@@ -99,9 +98,12 @@ struct PreviewResult {
     prepared: Option<Prepared>,
 }
 
+#[derive(Default)]
 struct Shared {
     current_generation: u64,
     latest: Option<PreviewResult>,
+    /// Refreshes the picker once there is a result to apply.
+    refresh: Option<PickerRefresher>,
 }
 
 struct Request {
@@ -111,7 +113,6 @@ struct Request {
 
 fn worker_loop(
     rx: Receiver<Request>,
-    dispatch: DispatchBus,
     generation: Arc<AtomicU64>,
     shared: Arc<Mutex<Shared>>,
     live_config: LiveConfig,
@@ -141,14 +142,17 @@ fn worker_loop(
         if generation.load(Ordering::Relaxed) != result.generation {
             continue;
         }
-        {
+        let refresh = {
             let mut shared = shared.lock();
             if result.generation != shared.current_generation {
                 continue;
             }
             shared.latest = Some(result);
+            shared.refresh.clone()
+        };
+        if let Some(refresh) = refresh {
+            refresh.refresh();
         }
-        dispatch.dispatch_event::<PickerRefresh>(());
     }
 }
 
@@ -277,11 +281,10 @@ impl<T: PickerItem> GitDiffPreview<T> {
         let (preview, rx) = Self::detached(item_to_target);
         let generation = Arc::clone(&preview.generation);
         let shared = Arc::clone(&preview.shared);
-        let dispatch = ctx.dispatch().clone();
         let live_config = ctx.live_config().clone();
         std::thread::Builder::new()
             .name("keydo.git-diff-preview".into())
-            .spawn(move || worker_loop(rx, dispatch, generation, shared, live_config))
+            .spawn(move || worker_loop(rx, generation, shared, live_config))
             .expect("failed to spawn git diff preview worker");
         preview
     }
@@ -289,7 +292,7 @@ impl<T: PickerItem> GitDiffPreview<T> {
     /// The preview, and the requests it sends a worker.
     fn detached(item_to_target: ItemToTarget<T>) -> (Self, Receiver<Request>) {
         let (tx, rx) = std::sync::mpsc::channel();
-        let shared = Arc::new(Mutex::new(Shared { current_generation: 0, latest: None }));
+        let shared = Arc::new(Mutex::new(Shared::default()));
         let preview = Self {
             item_to_target,
             tx,
@@ -316,6 +319,10 @@ impl<T: PickerItem> GitDiffPreview<T> {
 }
 
 impl<T: PickerItem> PreviewWidget<T> for GitDiffPreview<T> {
+    fn refreshed_with(&mut self, refresh: PickerRefresher) {
+        self.shared.lock().refresh = Some(refresh);
+    }
+
     fn update_selected_item(&mut self, item: Option<T>, query: &str) {
         match item.and_then(|item| (self.item_to_target)(&item)) {
             Some(target) => {

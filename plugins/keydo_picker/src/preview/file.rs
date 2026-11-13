@@ -12,7 +12,6 @@ use keydo_core::buffer::disk::FileReadError;
 use keydo_core::buffer::store::BufferHandle;
 use keydo_core::buffer::tags;
 use keydo_core::context::ExecutionContext;
-use keydo_core::dispatch::DispatchBus;
 use keydo_core::live_config::LiveConfig;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
@@ -26,7 +25,7 @@ use keydo_core::tui::widget::document::Document;
 use keydo_core::tui::widget::document::builder::DocumentBuilder;
 
 use crate::PickerItem;
-use crate::PickerRefresh;
+use crate::PickerRefresher;
 use crate::PreviewWidget;
 use crate::preview::frame;
 
@@ -62,15 +61,12 @@ impl PreviewResult {
     }
 }
 
+#[derive(Default)]
 struct PreviewShared {
     current_generation: u64,
     latest: Option<PreviewResult>,
-}
-
-impl PreviewShared {
-    fn new() -> Self {
-        Self { current_generation: 0, latest: None }
-    }
+    /// Refreshes the picker once there is a result to apply.
+    refresh: Option<PickerRefresher>,
 }
 
 struct PreviewRequest {
@@ -80,7 +76,6 @@ struct PreviewRequest {
 
 fn preview_worker_loop(
     rx: Receiver<PreviewRequest>,
-    dispatch: DispatchBus,
     generation: Arc<AtomicU64>,
     shared: Arc<parking_lot::Mutex<PreviewShared>>,
     settings: LiveConfig,
@@ -105,14 +100,17 @@ fn preview_worker_loop(
             continue;
         }
 
-        {
+        let refresh = {
             let mut shared = shared.lock();
             if result.generation != shared.current_generation {
                 continue;
             }
             shared.latest = Some(result);
+            shared.refresh.clone()
+        };
+        if let Some(refresh) = refresh {
+            refresh.refresh();
         }
-        dispatch.dispatch_event::<PickerRefresh>(());
     }
 }
 
@@ -195,22 +193,15 @@ impl<T: PickerItem> FilePreviewWidget<T> {
     ) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
         let generation = Arc::new(AtomicU64::new(0));
-        let shared = Arc::new(parking_lot::Mutex::new(PreviewShared::new()));
+        let shared = Arc::new(parking_lot::Mutex::new(PreviewShared::default()));
         let generation_for_worker = Arc::clone(&generation);
         let shared_for_worker = Arc::clone(&shared);
         let settings = ctx.live_config().clone();
 
-        let dispatch_bus = ctx.dispatch().clone();
         std::thread::Builder::new()
             .name("keydo.picker-preview".into())
             .spawn(move || {
-                preview_worker_loop(
-                    rx,
-                    dispatch_bus,
-                    generation_for_worker,
-                    shared_for_worker,
-                    settings,
-                );
+                preview_worker_loop(rx, generation_for_worker, shared_for_worker, settings);
             })
             .expect("failed to spawn preview worker");
 
@@ -219,6 +210,10 @@ impl<T: PickerItem> FilePreviewWidget<T> {
 }
 
 impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
+    fn refreshed_with(&mut self, refresh: PickerRefresher) {
+        self.shared.lock().refresh = Some(refresh);
+    }
+
     fn update_selected_item(&mut self, item: Option<T>, query: &str) {
         match item {
             Some(item) => {

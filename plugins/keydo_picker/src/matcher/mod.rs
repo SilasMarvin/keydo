@@ -54,7 +54,7 @@ pub trait PickerSnapshot<T>: Send + Sync {
 /// and snapshot generation.
 pub trait PickerMatcher<T>: Send + Sync + 'static {
     /// Create a new matcher instance.
-    /// `notify` is called when items are pushed so the matcher can trigger a refresh.
+    /// `notify` is called, from any thread, whenever a tick would list something new.
     fn new(notify: Arc<dyn Fn() + Send + Sync>) -> Self;
 
     /// Returns a snapshot of the current matching results.

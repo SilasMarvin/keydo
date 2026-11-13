@@ -969,6 +969,11 @@ impl ServerRunner {
 
     /// Delivers an event to the window it is addressed to; true when that window needs a repaint.
     fn deliver_addressed(&mut self, window_id: WindowId, event: &Event) -> bool {
+        // Sent while the window was open and handled after it closed: nothing is left to tell.
+        if !self.windows.contains_key(&window_id) {
+            tracing::debug!(window_id, event = event.event_name, "event for a closed window");
+            return false;
+        }
         let dispatch = self.bus();
         let delivered = self.deliver_event(window_id, event, &dispatch);
         // A window no widget took the event in and no handler wrote into is left as it was.

@@ -209,6 +209,11 @@ impl<'a> WindowContext<'a> {
         Self { view, window_id, pending }
     }
 
+    /// The window this reads and writes.
+    pub fn id(&self) -> WindowId {
+        self.window_id
+    }
+
     fn queue(&mut self, op: WindowOp) {
         self.pending.push((self.window_id, op));
     }

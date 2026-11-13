@@ -1,6 +1,7 @@
-//! No-op matcher - stores all items, no filtering.
+//! A matcher that lists every item pushed to it, in order, whatever the query.
 
 use std::sync::Arc;
+use std::sync::Weak;
 
 use parking_lot::Mutex;
 
@@ -8,26 +9,28 @@ use crate::matcher::MatcherInjector;
 use crate::matcher::PickerMatcher;
 use crate::matcher::PickerSnapshot;
 
-// ── VecInjector ─────────────────────────────────────────────────────────────
+/// What was pushed and not yet listed.
+type Pushed<T> = Arc<Mutex<Vec<T>>>;
 
-/// Injector that stores items in a Vec.
+/// Pushes to a [`NoOpMatcher`] and says there is something to list, until the matcher restarts.
 pub struct VecInjector<T> {
-    items: Arc<Mutex<Vec<T>>>,
+    pushed: Weak<Mutex<Vec<T>>>,
+    notify: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl<T: Send + Sync + 'static> MatcherInjector<T> for VecInjector<T> {
     fn push(&self, entry: T) {
-        self.items.lock().push(entry);
+        let Some(pushed) = self.pushed.upgrade() else { return };
+        pushed.lock().push(entry);
+        (self.notify)();
     }
 }
 
-// ── VecSnapshot ─────────────────────────────────────────────────────────────
-
-pub struct VecSnapshot<T> {
-    items: Vec<T>,
+pub struct VecSnapshot<'a, T> {
+    items: &'a [T],
 }
 
-impl<T: Clone + Send + Sync> PickerSnapshot<T> for VecSnapshot<T> {
+impl<T: Clone + Send + Sync> PickerSnapshot<T> for VecSnapshot<'_, T> {
     fn matched_item_count(&self) -> usize {
         self.items.len()
     }
@@ -37,43 +40,43 @@ impl<T: Clone + Send + Sync> PickerSnapshot<T> for VecSnapshot<T> {
     }
 }
 
-// ── NoOpMatcher ────────────────────────────────────────────────────────────
-
-/// A matcher that stores all items and returns them all.
-/// No filtering, no fuzzy matching - just a list navigator.
+/// A list navigator: no filtering and no fuzzy matching.
 pub struct NoOpMatcher<T: Send + Sync + 'static> {
-    items: Arc<Mutex<Vec<T>>>,
+    pushed: Pushed<T>,
+    /// What a snapshot lists: everything pushed up to the last tick.
+    items: Vec<T>,
+    notify: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl<T: Send + Sync + Clone + 'static> PickerMatcher<T> for NoOpMatcher<T> {
-    fn new(_notify: Arc<dyn Fn() + Send + Sync>) -> Self {
-        let items = Arc::new(Mutex::new(Vec::new()));
-        Self { items }
+    fn new(notify: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self { pushed: Pushed::default(), items: Vec::new(), notify }
     }
 
-    fn snapshot(&self) -> Box<dyn PickerSnapshot<T>> {
-        Box::new(VecSnapshot { items: self.items.lock().clone() })
+    fn snapshot(&self) -> Box<dyn PickerSnapshot<T> + '_> {
+        Box::new(VecSnapshot { items: &self.items })
     }
 
     fn tick(&mut self, _timeout_ms: u64) -> bool {
-        // No-op: matching is synchronous and instantaneous.
+        self.items.append(&mut self.pushed.lock());
         false
     }
 
     fn restart(&mut self) -> Arc<dyn MatcherInjector<T>> {
-        self.items.lock().clear();
-        Arc::new(VecInjector { items: Arc::clone(&self.items) })
+        self.items.clear();
+        // Dropping the old list cuts off the injectors that push to it.
+        self.pushed = Pushed::default();
+        self.injector()
     }
 
     fn injector(&self) -> Arc<dyn MatcherInjector<T>> {
-        Arc::new(VecInjector { items: Arc::clone(&self.items) })
+        let pushed = Arc::downgrade(&self.pushed);
+        Arc::new(VecInjector { pushed, notify: Arc::clone(&self.notify) })
     }
 
     fn total_item_count(&self) -> usize {
-        self.items.lock().len()
+        self.items.len()
     }
 
-    fn set_query(&mut self, _query: &str) {
-        // No-op: no filtering based on query.
-    }
+    fn set_query(&mut self, _query: &str) {}
 }
