@@ -45,24 +45,23 @@ A `Seat` (`tui/widget/mod.rs`) is a widget's area plus everything else outside t
 decides its layout: the focused mode, the config and the gutter registry.
 
 - A draw gets one from `ViewContext::seat(area)`.
-- A handler gets its own widget's from `ExecutionContext::seat()`, and another docked or main
-  widget's from `seat_of(widget)`. Both are worked out from the window as it stands
-  (`Window::area_of`): its size, set when the terminal is resized, and what is docked.
-- A floating widget's seat is not the window's to give, because the widget decides where it goes
-  from what is beneath it. It asks `ExecutionContext::place(self)` for its placement (0.3), or
-  `seat_or_place(self)` for its seat. The second also answers for a docked or main widget, so a
-  widget that may be either asks that.
-- A widget that draws another inside itself seats it. In a draw it hands `render` the inner area.
-  In a handler or a settle it runs the inner widget inside
-  `ctx.seated(seat.at(inner_area), ..)`, and there `ctx.seat()` answers with that seat, so the
-  inner widget is written the same whether it is nested or not. A picker settles its preview this
-  way, and the preview seats its document inside its border.
-- A document is not a widget and has no seat of its own. Whoever holds one passes a seat to
-  `Document::laid` and `Document::settle_view`.
+- A handler gets its own widget's from `ExecutionContext::seat()`, whether the widget is docked,
+  main or floating. The window places the widget just before it lifts it out for the handler
+  (0.4), so the seat is as the window stood when the handler began. A handler that changes where
+  its own widget goes is given the new seat when the widget next settles.
+- A handler gets another docked or main widget's seat from `seat_of(widget)`, worked out from the
+  window as it stands (`Window::area_of`): its size, set when the terminal is resized, and what is
+  docked. `seat_of` is `None` for a floating widget: where one goes can depend on the widget that
+  is asking, its cursor above all, and that widget is out of its slot.
+- Only the window holds widgets. What a widget draws inside itself is a part of it, with no seat
+  of its own. The widget works out where the part goes and passes that in when it draws or
+  settles the part. A document is a part (`Document::laid`, `Document::settle_view`), and so are
+  an input line (`InputLine::render`, `cursor`) and a picker's preview (`PreviewWidget::render`
+  and `settle`), which seats its document inside its border. No part implements `Renderable`.
 
-`ExecutionContext::seat()` is `None` wherever the handler runs for no docked or main widget and
-nothing seated it: a floating widget, a plugin's own action or event handler, an inline key
-binding. Those name the widget they mean with `seat_of`.
+`ExecutionContext::seat()` is `None` when the widget is hidden, and wherever the handler runs for
+no widget: a plugin's own action or event handler, an inline key binding. Those name the widget
+they mean with `seat_of`.
 
 ### 0.2) Laying a window out and drawing it
 
@@ -96,10 +95,9 @@ with the placement instead: `FloatPlacement::keeping(value)`, read in `render` w
 `current_widget_context.kept::<T>()`. The completion panel keeps the rects of its list and its
 documentation this way, the toasts their heights.
 
-A floating widget that needs to know where it is from a handler, to settle a scroll against its
-height, calls `ExecutionContext::place(self)`. That places it as the window stands, beneath
-included, and costs a placement, so it is asked for only when there is something to settle
-(`HoverPanel::settle`).
+A floating widget's handler reads where it is from `ctx.seat()`, like any other widget's
+(`HoverPanel::settle`). Its `settle` is handed the placement too, so what `place` kept is there
+as it is in `render` (`CompletionPanel::settle`).
 
 For popups beside the text, `keydo_core::tui::popup` places a float against a cell
 (`FloatSpace::beside`, within `FloatSpace::main`, clear of the docked widgets), frames it
@@ -121,12 +119,16 @@ What a widget author can rely on, in a handler:
   `iter_focus` / `iter_render` by type, `main_ref` for the window's primary surface.
 - Reading **yourself** returns `None` — you already hold your own `&mut`. This is not an error and
   is logged only at debug level.
-- Identity reads (`focused_widget`, `main_widget`) and layout (`seat`, `seat_of`, `place`) stay
-  correct even when they name the widget that is currently detached: the detach record keeps who
-  it is and where its slot sits. Nothing downstream carries a "who is detached" token.
+- Identity reads (`focused_widget`, `main_widget`) and layout (`seat`, `seat_of`) stay correct
+  even when they name the widget that is currently detached: the detach record keeps who it is,
+  where it was placed and how it is docked. Nothing downstream carries a "who is detached" token.
 
 Guarantees, and where they are enforced:
 
+- **A widget's handler has its seat.** `Window::with_detached` places the widget while it is still
+  in its slot, and the context is built from that.
+- **A part is given where it is.** What a part draws or saves against where it is takes that as
+  an argument, so a widget cannot call it without deciding where the part goes.
 - **Exactly one widget is detached at a time.** `Window::with_detached` is the only way to detach;
   `take_widget` / `restore_widget` are private to `detach.rs` so the pair cannot be split across
   call sites. This is enforced by the borrow checker: `with_detached` hands its closure a `&Window`,
@@ -168,21 +170,28 @@ Not enforced by a type, so held by convention:
 - A handler that changes what every window shows without writing to those windows (a plugin-wide
   flag) settles only its own window. A redraw paints the others correctly, since a frame works
   the view out from what was last saved; they save it on their next handler.
-- A widget that runs another inside itself and forgets `ctx.seated` leaves `ctx.seat()` answering
-  for itself: its own seat when it is docked or main, so the inner widget settles against the
-  outer one's area, and `None` when it floats, so the inner widget saves nothing.
+- A part that takes an `ExecutionContext` can call `ctx.seat()` and get its widget's seat, which
+  is not its own. A part reads the seat it is passed.
 
 Failure behavior: a document nobody settles is still laid out and drawn correctly, every frame,
 from the view it last saved. It only loses the history: the view follows the cursor from where it
 was last saved, not from what the last frame showed.
 
-What it costs: laying a document out walks every layout provider. That happens once per settle,
-so after every handler, and in a frame once for the paint, once for the cursor and once for each
-popup placed against a character.
+What it costs: laying a document out walks every layout provider. The editor does that once per
+settle, so after every handler, and a frame once for the paint, once for the cursor and once for
+each popup placed against a character.
+
+A floating widget is placed before each handler and each settle run for it, along with the floats
+beneath it. The cursor beneath them is found only if one of them asks for it
+(`FloatSpace::cursor`), since finding it lays the editor's document out. So a hidden popup costs
+its own `place` and no layout, and a popup placed against the cursor costs a layout for each
+floating widget at or above it, each time the window settles. A `place` that returns hidden
+should do so before it asks for the cursor.
 
 How this evolves: split windows replace the dock arithmetic in `Window::docked_areas` with a layout
-tree, and nothing above `Window::area_of` changes. If laying out several times a frame shows up,
-the window can hand one `Laid` to the paint, the cursor and the popups.
+tree, and nothing above `Window::area_of` changes. Editors side by side are widgets the window
+holds and seats; a widget does not hold another widget. If laying out several times a frame
+shows up, the window can hand one `Laid` to the paint, the cursor and the popups.
 
 ## 1) High-level render pipeline (editor)
 

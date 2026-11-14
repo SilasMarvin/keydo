@@ -162,8 +162,8 @@ impl Renderable for RenamePrompt {
 }
 
 impl Focusable for RenamePrompt {
-    fn cursor(&self, area: Rect, ctx: &ViewContext) -> Option<Cursor> {
-        self.input.cursor(PopupFrame::inner(area), ctx)
+    fn cursor(&self, area: Rect, _ctx: &ViewContext) -> Option<Cursor> {
+        self.input.cursor(PopupFrame::inner(area))
     }
 
     fn handle_input(&mut self, input: &TerminalInput, ctx: &mut dyn ExecutionContext) {
@@ -416,8 +416,6 @@ mod tests {
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::NoopDispatchSink;
     use keydo_core::test::runtime::Stage;
-    use keydo_core::tui::widget::FloatPlacement;
-    use keydo_core::tui::widget::Floatable;
     use keydo_core::tui::widget::Seat;
     use keydo_core::tui::widget::document::layout::GlobalLayoutRegistry;
     use keydo_core::watch::FileWatcher;
@@ -524,18 +522,6 @@ mod tests {
 
         fn seat(&self) -> Option<Seat> {
             unimplemented!("the prompt asks where nothing is")
-        }
-
-        fn seat_or_place(&self, _float: &dyn Floatable) -> Option<Seat> {
-            unimplemented!("the prompt asks where nothing is")
-        }
-
-        fn place(&self, _float: &dyn Floatable) -> Option<FloatPlacement> {
-            unimplemented!("the prompt asks where nothing is")
-        }
-
-        fn seated(&mut self, _seat: Option<Seat>, _run: &mut dyn FnMut(&mut dyn ExecutionContext)) {
-            unimplemented!("the prompt draws nothing inside itself")
         }
 
         fn watcher(&self) -> &FileWatcher {

@@ -1,5 +1,4 @@
 use std::any::Any;
-use std::any::TypeId;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -10,8 +9,6 @@ use keydo_core::live_config::LiveConfigWriter;
 use keydo_core::test::runtime;
 use keydo_core::test::runtime::NoopDispatchSink;
 use keydo_core::test::runtime::Stage;
-use keydo_core::tui::widget::CurrentWidget;
-use keydo_core::tui::widget::WidgetInfo;
 use keydo_picker::PickerRow;
 use ropey::Rope;
 
@@ -83,11 +80,7 @@ impl Fixture {
     }
 
     fn settle(&mut self) {
-        let current = CurrentWidgetContext::new(CurrentWidget::RenderOnly(WidgetInfo::new(
-            0,
-            TypeId::of::<GitDiffPreview<File>>(),
-        )));
-        self.stage.handle(|ctx| self.preview.settle(ctx, current));
+        self.stage.handle(|ctx| self.preview.settle(None, ctx));
     }
 }
 

@@ -1026,6 +1026,8 @@ impl ServerRunner {
             });
         self.apply_queued_ops(ops).ok();
         plugin_event_result?;
+        // A widget is placed and run against text its window's editor has followed.
+        self.follow_edits();
 
         let active_buffer_id = self
             .windows
@@ -1374,6 +1376,8 @@ impl ServerRunner {
         // Writes a handler queued against a named window, now that nothing borrows the map.
         let queued = ctx.into_ops();
         self.apply_queued_ops(queued).ok();
+        // A widget is placed and run against text its window's editor has followed.
+        self.follow_edits();
 
         let window_ids: Vec<WindowId> = self.windows.ids().collect();
         for window_id in window_ids {
@@ -3662,6 +3666,40 @@ mod tests {
 
         assert!(repaint, "repainted");
         assert_eq!(settles.load(Ordering::SeqCst), 1, "after settling");
+    }
+
+    #[tokio::test]
+    async fn a_widget_takes_an_event_once_its_editor_has_followed_the_text() {
+        let (mut runner, _dispatched) = test_runner();
+        let handle = memory_buffer(&runner, "hello");
+        let window_id = open_window_on(&mut runner, handle.clone());
+        let editor = runner.windows.get(&window_id).expect("open").window.main_widget_id();
+        let seen = Arc::new(AtomicUsize::new(usize::MAX));
+        let saw = Arc::clone(&seen);
+        let listen = BindingInvocation::Inline(Arc::new(move |ctx| {
+            let saw = Arc::clone(&saw);
+            let mut window = ctx.current_window().expect("a window");
+            window.on::<Knock>().target_focus_raw::<Editor>(editor).call(
+                move |editor: &mut Editor, _: &WindowId| -> PluginResult {
+                    let text = editor.document.buffer.read().rope.clone();
+                    let cursor = editor.document.selection().primary().cursor(text.slice(..));
+                    saw.store(cursor, Ordering::SeqCst);
+                    Ok(())
+                },
+            );
+            Ok(())
+        }));
+        let bus = runner.bus();
+        runner.run_keybind(window_id, listen, &bus).expect("the listener registers");
+        let before = cursor(&runner, window_id);
+        // An edit no window made, as a plugin's handler for the same event makes one.
+        buffer_edit(&runner, &handle, 0, 0, "ab");
+
+        runner.deliver_addressed(window_id, &Event::new::<Knock>(window_id));
+
+        let after = cursor(&runner, window_id);
+        assert_ne!(after, before, "the edit moved the cursor");
+        assert_eq!(seen.load(Ordering::SeqCst), after, "and the widget saw it moved");
     }
 
     #[tokio::test]

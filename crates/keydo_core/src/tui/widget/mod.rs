@@ -239,12 +239,42 @@ pub struct FloatSpace<'a> {
     pub full: Rect,
     /// Where the main widget is drawn, clear of the docked widgets.
     pub main: Rect,
-    /// The cursor drawn beneath the floating widgets, when one is.
-    pub cursor: Option<Position>,
+    /// The cursor drawn beneath the floating widgets.
+    pub cursor: FloatCursor<'a>,
     /// Where the floating widgets drawn before this one drew, lowest first.
     pub beneath: &'a [Rect],
     /// The widget this one is attached to, when it is.
     pub host: Option<FloatHost<'a>>,
+}
+
+/// The cursor drawn beneath the floating widgets, found the first time a widget asks for it.
+#[derive(Clone, Copy)]
+pub struct FloatCursor<'a>(CursorSource<'a>);
+
+#[derive(Clone, Copy)]
+enum CursorSource<'a> {
+    At(Option<Position>),
+    Found(&'a dyn Fn() -> Option<Position>),
+}
+
+impl<'a> FloatCursor<'a> {
+    /// A cursor known to be at `cursor`; `None` for no cursor.
+    pub fn at(cursor: Option<Position>) -> FloatCursor<'static> {
+        FloatCursor(CursorSource::At(cursor))
+    }
+
+    /// A cursor `find` works out when it is asked for.
+    pub(crate) fn found(find: &'a dyn Fn() -> Option<Position>) -> Self {
+        FloatCursor(CursorSource::Found(find))
+    }
+
+    /// Where the cursor is, when one is drawn.
+    pub fn get(&self) -> Option<Position> {
+        match self.0 {
+            CursorSource::At(cursor) => cursor,
+            CursorSource::Found(find) => find(),
+        }
+    }
 }
 
 /// The widget a floating widget is attached to.
@@ -258,7 +288,7 @@ pub struct FloatHost<'a> {
 impl FloatSpace<'_> {
     /// `full` with nothing docked, no cursor, nothing beneath and no host.
     pub fn bare(full: Rect) -> FloatSpace<'static> {
-        FloatSpace { full, main: full, cursor: None, beneath: &[], host: None }
+        FloatSpace { full, main: full, cursor: FloatCursor::at(None), beneath: &[], host: None }
     }
 }
 
@@ -644,7 +674,7 @@ impl FloatingEntry {
 #[derive(Clone, Debug)]
 pub struct CurrentWidgetContext {
     pub widget: CurrentWidget,
-    /// Where a floating widget was placed, while it is drawn.
+    /// How a floating widget placed itself, in its `render` and its `settle`.
     pub placement: Option<FloatPlacement>,
 }
 
@@ -653,7 +683,7 @@ impl CurrentWidgetContext {
         Self { widget, placement: None }
     }
 
-    /// What this floating widget's placement kept for its `render`, if that was a `T`.
+    /// What this floating widget's placement kept, if that was a `T`.
     pub fn kept<T: Any>(&self) -> Option<&T> {
         self.placement.as_ref()?.kept()
     }
@@ -672,9 +702,8 @@ pub trait Renderable: Any + Send + Sync + 'static {
 
     /// Bring derived state back into agreement with its sources; gets no payload.
     ///
-    /// The one place state that depends on where the widget is drawn is saved: a docked or main
-    /// widget reads its [`Seat`] from `ctx`, a floating one asks `ctx` to place it, and one drawn
-    /// inside another reads the seat that one settles it in with `ctx.seated`.
+    /// The one place state that depends on where the widget is drawn is saved, against the
+    /// [`Seat`] `ctx` gives it.
     ///
     /// May act through `ctx`, but repeated settles with nothing changed in between must
     /// queue nothing: the window is settled again after its writes apply. The settling

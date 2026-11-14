@@ -206,7 +206,7 @@ pub mod panel {
         /// column.
         fn area(&self, space: FloatSpace<'_>) -> Rect {
             let most = Size { width: WIDTH, height: space.main.height };
-            self.panel().beside(&space, space.cursor, most, Side::Above)
+            self.panel().beside(&space, space.cursor.get(), most, Side::Above)
         }
 
         /// What it shows: a server's hover leads with the signature, fenced.
@@ -221,9 +221,8 @@ pub mod panel {
             if still_describes(self.asked_at, Self::cursor(ctx)) {
                 if self.scroll.is_asked() {
                     // Against where the panel now goes; hidden, nowhere.
-                    let placed = ctx.place(&*self);
                     let (shown, total) =
-                        placed.map(|placed| self.panel().rows(placed.area())).unwrap_or_default();
+                        ctx.seat().map(|seat| self.panel().rows(seat.area)).unwrap_or_default();
                     self.scroll.settle(shown, total);
                 }
                 return;
@@ -281,6 +280,7 @@ pub mod panel {
         use keydo_core::test::runtime::NoopDispatchSink;
         use keydo_core::test::runtime::Stage;
         use keydo_core::tui::popup::PopupFrame;
+        use keydo_core::tui::widget::FloatCursor;
         use ropey::Rope;
 
         use super::*;
@@ -293,8 +293,10 @@ pub mod panel {
         #[test]
         fn a_panel_sits_over_the_cursors_line() {
             let panel = HoverPanel::new("fn compute(n: i32) -> i32".into(), (1, 0));
-            let space =
-                FloatSpace { cursor: Some(Position::new(8, 20)), ..FloatSpace::bare(full()) };
+            let space = FloatSpace {
+                cursor: FloatCursor::at(Some(Position::new(8, 20))),
+                ..FloatSpace::bare(full())
+            };
 
             let area = panel.area(space);
 

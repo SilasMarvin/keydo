@@ -199,9 +199,16 @@ fn fit_cell(s: &str, max_width: usize, truncate: CellTruncate) -> String {
     }
 }
 
-pub trait PreviewWidget<T: PickerItem>: Renderable {
+/// What a picker shows beside its list for the selected item: a part of the picker.
+pub trait PreviewWidget<T: PickerItem>: Send + Sync + 'static {
     fn update_selected_item(&mut self, item: Option<T>, query: &str);
     fn apply_update(&mut self, _ctx: &mut dyn ExecutionContext) {}
+
+    /// Draws the preview into `area` as it stands. Reads only.
+    fn render(&self, area: Rect, buf: &mut Buffer, ctx: &ViewContext);
+
+    /// Saves what depends on `seat`, where the preview is drawn. `None` when it is not shown.
+    fn settle(&mut self, _seat: Option<&Seat>, _ctx: &mut dyn ExecutionContext) {}
 }
 
 /// What a picker's owner keeps in it, told each time the selection changes.
@@ -546,9 +553,8 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
             self.last_selected_item = selected;
         }
 
-        let seat = self.preview_seat(ctx);
         if let Some(preview) = &mut self.config.preview {
-            ctx.seated(seat, &mut |ctx| preview.apply_update(ctx));
+            preview.apply_update(ctx);
         }
     }
 }
@@ -559,7 +565,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Renderable for Picke
         area: Rect,
         buf: &mut Buffer,
         ctx: &ViewContext,
-        current_widget_context: CurrentWidgetContext,
+        _current_widget_context: CurrentWidgetContext,
     ) {
         let snapshot = self.matcher.snapshot();
         let framed = self.place.is_some();
@@ -578,24 +584,23 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Renderable for Picke
             input_area,
             buf,
             ctx,
-            current_widget_context.clone(),
         );
 
         if let Some(preview_area) = preview_area
             && let Some(preview_widget) = &self.config.preview
         {
-            preview_widget.render(preview_area, buf, ctx, current_widget_context);
+            preview_widget.render(preview_area, buf, ctx);
         }
     }
 
     fn settle(
         &mut self,
         ctx: &mut dyn ExecutionContext,
-        current_widget_context: CurrentWidgetContext,
+        _current_widget_context: CurrentWidgetContext,
     ) {
         let seat = self.preview_seat(ctx);
         if let Some(preview) = &mut self.config.preview {
-            ctx.seated(seat, &mut |ctx| preview.settle(ctx, current_widget_context.clone()));
+            preview.settle(seat.as_ref(), ctx);
         }
     }
 
@@ -629,7 +634,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
     /// Where the preview is drawn as the window stands, if there is one.
     fn preview_seat(&self, ctx: &dyn ExecutionContext) -> Option<Seat> {
         self.config.preview.as_ref()?;
-        let seat = ctx.seat_or_place(self)?;
+        let seat = ctx.seat()?;
         let (_, preview) = self.beside_preview(self.within_frame(seat.area));
         Some(seat.at(preview?))
     }
@@ -653,14 +658,13 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
         area: Rect,
         buf: &mut Buffer,
         ctx: &ViewContext,
-        current_widget_context: CurrentWidgetContext,
     ) {
         let layout = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Length(1), Constraint::Min(1)])
             .split(area);
 
-        input.render(layout[0], buf, ctx, current_widget_context);
+        input.render(layout[0], buf);
         buf.set_style(layout[0], ctx.runtime().theme().get("ui.text.focus"));
 
         let list_inner = if framed {
@@ -710,8 +714,8 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
 }
 
 impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Focusable for PickerWidget<M, T, S> {
-    fn cursor(&self, area: Rect, ctx: &ViewContext) -> Option<Cursor> {
-        self.input.cursor(self.input_area(area), ctx)
+    fn cursor(&self, area: Rect, _ctx: &ViewContext) -> Option<Cursor> {
+        self.input.cursor(self.input_area(area))
     }
 
     fn handle_input(

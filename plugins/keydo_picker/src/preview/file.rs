@@ -20,8 +20,7 @@ use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::selection::Selection;
 use keydo_core::syntax::Loader;
-use keydo_core::tui::widget::CurrentWidgetContext;
-use keydo_core::tui::widget::Renderable;
+use keydo_core::tui::widget::Seat;
 use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::Document;
 use keydo_core::tui::widget::document::builder::DocumentBuilder;
@@ -285,16 +284,8 @@ impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
             }
         }
     }
-}
 
-impl<T: PickerItem> Renderable for FilePreviewWidget<T> {
-    fn render(
-        &self,
-        area: Rect,
-        buf: &mut Buffer,
-        ctx: &ViewContext,
-        _current_widget_context: CurrentWidgetContext,
-    ) {
+    fn render(&self, area: Rect, buf: &mut Buffer, ctx: &ViewContext) {
         let preview_area = frame().inner(area);
         frame().render(area, buf);
 
@@ -321,25 +312,13 @@ impl<T: PickerItem> Renderable for FilePreviewWidget<T> {
         }
     }
 
-    fn settle(
-        &mut self,
-        ctx: &mut dyn ExecutionContext,
-        _current_widget_context: CurrentWidgetContext,
-    ) {
+    fn settle(&mut self, seat: Option<&Seat>, _ctx: &mut dyn ExecutionContext) {
         if let PreviewState::Ready { document, .. } = &mut self.preview_state {
             document.clamp_selection();
-            if let Some(seat) = ctx.seat() {
+            if let Some(seat) = seat {
                 document.settle_view(&seat.at(frame().inner(seat.area)));
             }
         }
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
     }
 }
 

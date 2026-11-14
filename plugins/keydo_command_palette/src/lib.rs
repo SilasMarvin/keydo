@@ -677,12 +677,12 @@ impl Renderable for CommandPaletteWidget {
 }
 
 impl Focusable for CommandPaletteWidget {
-    fn cursor(&self, area: Rect, ctx: &ViewContext) -> Option<Cursor> {
+    fn cursor(&self, area: Rect, _ctx: &ViewContext) -> Option<Cursor> {
         let layout = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Length(1), Constraint::Min(1)])
             .split(area);
-        self.input.cursor(layout[0], ctx)
+        self.input.cursor(layout[0])
     }
 
     fn handle_input(

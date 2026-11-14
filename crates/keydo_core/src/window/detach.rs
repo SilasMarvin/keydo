@@ -10,10 +10,13 @@
 //!
 //! Laying a window out and drawing it only read, so they detach nothing.
 //!
-//! Detaching also records the widget in [`Window::detached`]: who it is, and where
-//! its slot sits. Identity reads go through `Window::active_widget_optional` and
-//! layout through the slot, both consulting the record before the store, so they
-//! still answer while the slot is empty.
+//! A widget is placed just before it is lifted out, while the window can still ask it
+//! where it goes, and that is the seat its handler is given.
+//!
+//! Detaching also records the widget in [`Window::detached`]: who it is, where it was
+//! placed, and how it is docked. Identity reads go through
+//! `Window::active_widget_optional` and the split of the window through the record,
+//! both consulting it before the store, so they still answer while the slot is empty.
 //!
 //! Store-direct identity reads are safe when they take `&mut Window`, since a
 //! detach borrows the window for its whole duration.
@@ -32,11 +35,13 @@ use crate::tui::widget::FloatingWidget;
 use crate::tui::widget::FocusEntry;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::Renderable;
+use crate::tui::widget::ViewEnv;
 use crate::tui::widget::WidgetId;
 use crate::tui::widget::WidgetInfo;
 use crate::window::ActiveWidget;
 use crate::window::FocusHandle;
 use crate::window::FocusId;
+use crate::window::Placed;
 use crate::window::RenderHandle;
 use crate::window::Window;
 
@@ -50,15 +55,10 @@ use crate::window::Window;
 pub(super) struct DetachedWidget {
     pub(super) widget_id: WidgetId,
     pub(super) active: Option<ActiveWidget>,
-    /// Where its slot sits in the window, which laying the window out needs while it is out.
-    pub(super) slot: DetachedSlot,
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum DetachedSlot {
-    Docked { position: DockPosition, size: u16 },
-    Floating { z_index: u8 },
-    Main,
+    /// Where it went as it was lifted out. `None` when it was hidden.
+    pub(super) placed: Option<Placed>,
+    /// How a docked widget is docked, which splitting the window needs while it is out.
+    pub(super) docked: Option<(DockPosition, u16)>,
 }
 
 /// A widget lifted out of its store slot for the duration of its own settle or
@@ -138,21 +138,16 @@ impl TakenWidget {
 
     /// The record to hold in [`Window::detached`] while this widget is out, so
     /// window reads that would hit the emptied slot can answer from it instead.
-    fn detach_record(&self) -> DetachedWidget {
+    fn detach_record(&self, placed: Option<Placed>) -> DetachedWidget {
         let widget_id = self.widget_id();
         let active = self
             .current_mode()
             .map(|mode| ActiveWidget::new(FocusId::new(widget_id), self.widget_type(), mode));
-        let slot = match self {
-            TakenWidget::Docked(_, docked) => {
-                DetachedSlot::Docked { position: docked.position, size: docked.size }
-            }
-            TakenWidget::Floating(_, floating) => {
-                DetachedSlot::Floating { z_index: floating.z_index }
-            }
-            TakenWidget::Main(..) => DetachedSlot::Main,
+        let docked = match self {
+            TakenWidget::Docked(_, docked) => Some((docked.position, docked.size)),
+            TakenWidget::Floating(..) | TakenWidget::Main(..) => None,
         };
-        DetachedWidget { widget_id, active, slot }
+        DetachedWidget { widget_id, active, placed, docked }
     }
 
     /// The per-widget render context for this detached widget, built from the
@@ -176,8 +171,8 @@ impl TakenWidget {
 impl Window {
     /// Run `f` with `widget_id` detached: it gets an exclusive `&mut` to the
     /// widget plus a `&Window` that cannot reach it, which is what makes the two
-    /// borrows disjoint. The widget is always put back before this returns.
-    /// `None` if it isn't in the store.
+    /// borrows disjoint. The widget is placed first, while it is in its slot, and is
+    /// always put back before this returns. `None` if it isn't in the store.
     ///
     /// This is the only way to detach — [`Self::take_widget`] and
     /// [`Self::restore_widget`] are private to this module so the pair cannot be
@@ -186,10 +181,12 @@ impl Window {
     /// so there is no unwind guard.)
     pub(crate) fn with_detached<R>(
         &mut self,
+        env: &ViewEnv,
         widget_id: WidgetId,
         f: impl FnOnce(&mut TakenWidget, &Window) -> R,
     ) -> Option<R> {
-        let mut taken = self.take_widget(widget_id)?;
+        let placed = self.placed(env, widget_id);
+        let mut taken = self.take_widget(widget_id, placed)?;
         let result = f(&mut taken, self);
         self.restore_widget(taken);
         Some(result)
@@ -200,13 +197,13 @@ impl Window {
     ///
     /// Asserts rather than `debug_assert`s: a second detach overwrites the record,
     /// and the first restore then clears it, leaving a slot no read can resolve.
-    fn take_widget(&mut self, widget_id: WidgetId) -> Option<TakenWidget> {
+    fn take_widget(&mut self, widget_id: WidgetId, placed: Option<Placed>) -> Option<TakenWidget> {
         assert!(
             self.detached.is_none(),
             "nested detach: the detach record holds one widget at a time"
         );
         let taken = self.detach_from_store(widget_id)?;
-        self.detached = Some(taken.detach_record());
+        self.detached = Some(taken.detach_record(placed));
         Some(taken)
     }
 

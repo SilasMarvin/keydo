@@ -1,4 +1,5 @@
 use std::any::TypeId;
+use std::cell::LazyCell;
 use std::iter;
 use std::sync::Arc;
 
@@ -65,10 +66,10 @@ use crate::tui::widget::CurrentWidgetContext;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::DockedEntry;
 use crate::tui::widget::DockedWidget;
+use crate::tui::widget::FloatCursor;
 use crate::tui::widget::FloatHost;
 use crate::tui::widget::FloatPlacement;
 use crate::tui::widget::FloatSpace;
-use crate::tui::widget::Floatable;
 use crate::tui::widget::FloatingEntry;
 use crate::tui::widget::FloatingFocusEntry;
 use crate::tui::widget::FloatingWidget;
@@ -86,7 +87,6 @@ use crate::window::CursorRenderInfo;
 use crate::window::FocusHandle;
 use crate::window::PrimaryCursor;
 use crate::window::WindowOp;
-use crate::window::detach::DetachedSlot;
 use crate::window::detach::DetachedWidget;
 use crate::window::listener::EventListenerError;
 use crate::window::listener::RunnableEventListener;
@@ -320,7 +320,7 @@ pub struct WindowLayout {
 
 /// Where one widget is drawn.
 #[derive(Clone)]
-enum Placed {
+pub(crate) enum Placed {
     /// A docked or main widget, in the area the window gave it.
     In(Rect),
     /// A floating widget, as it placed itself.
@@ -328,10 +328,18 @@ enum Placed {
 }
 
 impl Placed {
-    fn area(&self) -> Rect {
+    pub(crate) fn area(&self) -> Rect {
         match self {
             Placed::In(area) => *area,
             Placed::Floating(placement) => placement.area(),
+        }
+    }
+
+    /// How a floating widget placed itself.
+    pub(crate) fn placement(&self) -> Option<&FloatPlacement> {
+        match self {
+            Placed::In(_) => None,
+            Placed::Floating(placement) => Some(placement),
         }
     }
 
@@ -1169,7 +1177,8 @@ impl Window {
         let mut all_ops = Vec::new();
         for widget_id in widget_ids {
             let settled = factory.with_widget(self, widget_id, workspace, |taken, ctx| {
-                let current = taken.current_widget_context(widget_id);
+                let mut current = taken.current_widget_context(widget_id);
+                current.placement = ctx.placement();
                 taken.as_renderable_mut().settle(ctx, current);
             });
             if let Some(((), ops)) = settled {
@@ -1527,8 +1536,8 @@ impl Window {
         for (id, slot) in self.docked_widgets.iter() {
             let (position, size) = match slot {
                 Some(docked) => (docked.position, docked.size),
-                None => match self.detached_slot(*id) {
-                    Some(DetachedSlot::Docked { position, size }) => (position, size),
+                None => match self.detached.as_ref().filter(|out| out.widget_id == *id) {
+                    Some(DetachedWidget { docked: Some(docked), .. }) => *docked,
                     _ => continue,
                 },
             };
@@ -1563,14 +1572,18 @@ impl Window {
         docked.into_iter().find(|(docked, _)| *docked == id).map(|(_, area)| area)
     }
 
-    /// The widget out of its slot for its own handler, if one is.
-    pub(crate) fn in_flight(&self) -> Option<WidgetId> {
-        self.detached.as_ref().map(|out| out.widget_id)
+    /// Where the widget out for its own handler was placed. `None` if hidden or nothing is out.
+    pub(crate) fn in_flight(&self) -> Option<&Placed> {
+        self.detached.as_ref()?.placed.as_ref()
     }
 
-    /// Where the slot of the widget `id` sits, if that widget is out of it.
-    fn detached_slot(&self, id: WidgetId) -> Option<DetachedSlot> {
-        self.detached.as_ref().filter(|out| out.widget_id == id).map(|out| out.slot)
+    /// Where the widget `id` goes, as the window stands. `None` when it is hidden or not here.
+    pub(crate) fn placed(&self, env: &ViewEnv, id: WidgetId) -> Option<Placed> {
+        if let Some(area) = self.area_of(id) {
+            return Some(Placed::In(area));
+        }
+        self.floating_widgets.get(&id)?.as_ref()?;
+        self.layout_through(env, Some(id)).widgets.swap_remove(&id)
     }
 
     /// The widget `id` in its slot, and the context it is drawn with.
@@ -1596,26 +1609,11 @@ impl Window {
     /// Reads only, so it answers the same whoever asks: the frame, or a handler between two
     /// frames.
     pub fn layout(&self, env: &ViewEnv) -> WindowLayout {
-        self.layout_with(env, None)
+        self.layout_through(env, None)
     }
 
-    /// Where `float`, the floating widget out of its slot for its own handler, goes as the window
-    /// stands. `None` when it is hidden, or no floating widget is out.
-    pub(crate) fn place_in_flight(
-        &self,
-        env: &ViewEnv,
-        float: &dyn Floatable,
-    ) -> Option<FloatPlacement> {
-        let id = self.in_flight()?;
-        match self.layout_with(env, Some(float)).widgets.swap_remove(&id)? {
-            Placed::Floating(placement) => Some(placement),
-            Placed::In(_) => None,
-        }
-    }
-
-    /// [`Self::layout`], with `in_flight` standing in for the floating widget out of its slot and
-    /// nothing above that widget placed.
-    fn layout_with(&self, env: &ViewEnv, in_flight: Option<&dyn Floatable>) -> WindowLayout {
+    /// [`Self::layout`], with nothing above the floating widget `last` placed.
+    fn layout_through(&self, env: &ViewEnv, last: Option<WidgetId>) -> WindowLayout {
         let ctx = ViewContext::new(env, self);
         let full = self.area();
         let (docked, main) = self.docked_areas();
@@ -1624,56 +1622,49 @@ impl Window {
         layout.widgets.insert(self.main_widget_id(), Placed::In(main));
 
         // Floating widgets go in z-order, each knowing the cursor and what lies beneath it.
-        let focus_floats = self.floating_widgets.contains_key(&self.focus_current().widget_id());
-        if !focus_floats {
-            layout.cursor = self.cursor_in(&layout, &ctx);
-        }
-        let cursor = layout.cursor.as_ref().map(|cursor| Position::from(cursor.primary.position));
-        let mut floating: Vec<(WidgetId, u8, Option<&FloatingWidget>)> = self
+        let focused = self.focus_current().widget_id();
+        let focus_floats = self.floating_widgets.contains_key(&focused);
+        // Found only if a floating widget asks or a frame shows it: finding it lays a document out.
+        let beneath_focus = layout.area_of(focused).filter(|_| !focus_floats);
+        let shown = LazyCell::new(|| self.cursor_in(beneath_focus?, &ctx));
+        let find = || shown.as_ref().map(|cursor| Position::from(cursor.primary.position));
+        let cursor = FloatCursor::found(&find);
+        let mut floating: Vec<(WidgetId, &FloatingWidget)> = self
             .floating_widgets
             .iter()
-            .filter_map(|(id, slot)| match slot {
-                Some(widget) => Some((*id, widget.z_index, Some(widget))),
-                None => match self.detached_slot(*id)? {
-                    DetachedSlot::Floating { z_index } => Some((*id, z_index, None)),
-                    _ => None,
-                },
-            })
+            .filter_map(|(id, slot)| Some((*id, slot.as_ref()?)))
             .collect();
-        floating.sort_by_key(|(_, z_index, _)| *z_index);
+        floating.sort_by_key(|(_, widget)| widget.z_index);
         let mut beneath: Vec<Rect> = Vec::new();
-        for (id, _, widget) in floating {
+        for (id, widget) in floating {
             let host = self.host_of(id).and_then(|host| {
                 let widget = self.get_focus_entry(host)?.widget();
                 Some(FloatHost { widget, area: layout.area_of(host.widget_id()) })
             });
             let space = FloatSpace { full, main, cursor, beneath: &beneath, host };
-            let placement = match (widget, in_flight) {
-                (Some(widget), _) => widget.widget.place(space, &ctx),
-                (None, Some(in_flight)) => in_flight.place(space, &ctx),
-                (None, None) => continue,
-            };
+            let placement = widget.widget.place(space, &ctx);
             if !placement.is_hidden() {
                 beneath.extend_from_slice(placement.parts());
                 layout.widgets.insert(id, Placed::Floating(placement));
             }
-            // Asked only where the widget out of its slot goes, which nothing above it changes.
-            if widget.is_none() {
+            if last == Some(id) {
                 break;
             }
         }
-        // A focused floating widget only has a cursor once it is placed.
-        if focus_floats {
-            layout.cursor = self.cursor_in(&layout, &ctx);
+        // Only a frame shows the cursor, and a focused floating widget has one once it is placed.
+        if last.is_none() {
+            layout.cursor = match layout.area_of(focused).filter(|_| focus_floats) {
+                Some(area) => self.cursor_in(area, &ctx),
+                None => shown.clone(),
+            };
         }
         layout
     }
 
-    /// Where the focused widget shows its cursor in `layout`, if it is in its slot and shows one.
-    fn cursor_in(&self, layout: &WindowLayout, ctx: &ViewContext) -> Option<CursorRenderInfo> {
-        let focused = self.focus_current();
-        let area = layout.area_of(focused.widget_id())?;
-        let cursor = self.get_focus_entry(focused)?.widget().cursor(area, ctx)?;
+    /// Where the focused widget shows its cursor when drawn in `area`, if it is in its slot and
+    /// shows one.
+    fn cursor_in(&self, area: Rect, ctx: &ViewContext) -> Option<CursorRenderInfo> {
+        let cursor = self.get_focus_entry(self.focus_current())?.widget().cursor(area, ctx)?;
         Some(CursorRenderInfo {
             primary: PrimaryCursor {
                 position: (cursor.primary.x, cursor.primary.y),
@@ -1743,6 +1734,8 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::OnceLock;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
 
     use crossterm::event::KeyCode;
     use crossterm::event::KeyEvent;
@@ -1771,10 +1764,13 @@ mod tests {
     use crate::tui::widget::CurrentWidgetContext;
     use crate::tui::widget::FloatPlacement;
     use crate::tui::widget::Floatable;
+    use crate::tui::widget::FloatingRenderOnlyEntry;
     use crate::tui::widget::RenderOnlyEntry;
     use crate::tui::widget::Renderable;
     use crate::tui::widget::ViewContext;
+    use crate::tui::widget::cursor::Cursor;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
+    use crate::window::TakenWidget;
     use crate::window::listener::EventListenerError;
 
     const OTHER_WIDGET_MODE_ID: &str = "test.window.other.mode";
@@ -2119,6 +2115,17 @@ mod tests {
         assert!(window.widget_any_mut(9999).is_none(), "unknown id is a no-op target");
     }
 
+    /// Runs `f` with the widget `id` out of its slot, as its own handler runs.
+    fn lifted<R>(
+        window: &mut Window,
+        id: WidgetId,
+        f: impl FnOnce(&mut TakenWidget, &Window) -> R,
+    ) -> Option<R> {
+        let roots = ahash::AHashMap::default();
+        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
+        window.with_detached(&ViewEnv::new(test_env(), &workspace), id, f)
+    }
+
     /// A second `OtherWidget`, docked and focusable, so scans have more than one
     /// candidate of the same type.
     fn dock_other_widget(window: &mut Window, id: WidgetId) {
@@ -2142,10 +2149,12 @@ mod tests {
         assert_eq!((window.area_of(main), window.area_of(docked)), (Some(above), Some(below)));
 
         for out in [main, docked] {
-            let seen = window.with_detached(out, |_, window| {
-                (window.in_flight(), window.area_of(main), window.area_of(docked))
+            let seen = lifted(&mut window, out, |_, window| {
+                let seated = window.in_flight().map(Placed::area);
+                (seated, window.area_of(main), window.area_of(docked))
             });
-            assert_eq!(seen, Some((Some(out), Some(above), Some(below))));
+            let seated = if out == main { above } else { below };
+            assert_eq!(seen, Some((Some(seated), Some(above), Some(below))));
         }
     }
 
@@ -2161,20 +2170,18 @@ mod tests {
         assert_eq!(window.iter_focus::<Widget2>().count(), 0, "absent type yields none");
 
         // While a widget is detached it must be invisible to the scans.
-        window
-            .with_detached(docked_id, |_, w| {
-                assert_eq!(w.iter_focus::<OtherWidget>().count(), 1, "detached one is excluded");
-            })
-            .expect("docked widget detaches");
+        lifted(&mut window, docked_id, |_, w| {
+            assert_eq!(w.iter_focus::<OtherWidget>().count(), 1, "detached one is excluded");
+        })
+        .expect("docked widget detaches");
         assert_eq!(window.iter_focus::<OtherWidget>().count(), 2, "restore re-exposes it");
 
         // Detaching the main widget excludes it too.
         let main_id = window.main_widget_id();
-        window
-            .with_detached(main_id, |_, w| {
-                assert_eq!(w.iter_focus::<OtherWidget>().count(), 1, "main excluded");
-            })
-            .expect("main widget detaches");
+        lifted(&mut window, main_id, |_, w| {
+            assert_eq!(w.iter_focus::<OtherWidget>().count(), 1, "main excluded");
+        })
+        .expect("main widget detaches");
         assert_eq!(window.iter_focus::<OtherWidget>().count(), 2, "main restored");
     }
 
@@ -2201,11 +2208,10 @@ mod tests {
         // A handle to the in-flight widget reads as absent: you already hold its
         // `&mut`.
         let docked_handle = handles[1];
-        window
-            .with_detached(docked_id, |_, w| {
-                assert!(w.read_focus(docked_handle).is_none(), "detached reads as absent");
-            })
-            .expect("detaches");
+        lifted(&mut window, docked_id, |_, w| {
+            assert!(w.read_focus(docked_handle).is_none(), "detached reads as absent");
+        })
+        .expect("detaches");
         assert!(window.read_focus(docked_handle).is_some(), "and comes back");
 
         // A removed widget's handle stops resolving.
@@ -2225,11 +2231,11 @@ mod tests {
         assert!(window.main_ref::<OtherWidget>().is_some(), "still resolves to main, not the dock");
 
         // Main out of its slot reads as absent, like any detached widget.
-        window
-            .with_detached(window.main_widget_id(), |_, w| {
-                assert!(w.main_ref::<OtherWidget>().is_none(), "main in flight reads as absent");
-            })
-            .expect("detaches");
+        let main = window.main_widget_id();
+        lifted(&mut window, main, |_, w| {
+            assert!(w.main_ref::<OtherWidget>().is_none(), "main in flight reads as absent");
+        })
+        .expect("detaches");
         assert!(window.main_ref::<OtherWidget>().is_some());
     }
 
@@ -2241,13 +2247,12 @@ mod tests {
         let expected = window.focused_widget();
         let main_id = window.main_widget_id();
 
-        window
-            .with_detached(main_id, |_, w| {
-                assert_eq!(w.focused_widget(), expected, "focus resolves via the detach record");
-                assert_eq!(w.main_widget_info(), expected, "so does main_widget_info");
-                assert_eq!(w.get_active_mode(), expected.mode, "and the active mode");
-            })
-            .expect("main widget detaches");
+        lifted(&mut window, main_id, |_, w| {
+            assert_eq!(w.focused_widget(), expected, "focus resolves via the detach record");
+            assert_eq!(w.main_widget_info(), expected, "so does main_widget_info");
+            assert_eq!(w.get_active_mode(), expected.mode, "and the active mode");
+        })
+        .expect("main widget detaches");
 
         assert_eq!(window.focused_widget(), expected, "unchanged once restored");
         assert_eq!(window.main_widget_info(), expected);
@@ -2268,11 +2273,10 @@ mod tests {
         let expected = window.focus_stack_most_recent();
         assert_eq!(expected.id, docked_focus, "the docked widget is most recent");
 
-        window
-            .with_detached(docked_id, |_, w| {
-                assert_eq!(w.focus_stack_most_recent(), expected, "detached entry still answers");
-            })
-            .expect("docked widget detaches");
+        lifted(&mut window, docked_id, |_, w| {
+            assert_eq!(w.focus_stack_most_recent(), expected, "detached entry still answers");
+        })
+        .expect("docked widget detaches");
         assert_eq!(window.focus_stack_most_recent(), expected, "unchanged once restored");
     }
 
@@ -2292,14 +2296,13 @@ mod tests {
         );
 
         let expected_focus = window.focused_widget();
-        window
-            .with_detached(render_id, |_, w| {
-                let detached = w.detached.as_ref().expect("a render-only detach is recorded");
-                assert_eq!(detached.widget_id, render_id);
-                assert!(detached.active.is_none(), "render-only widgets have no focus identity");
-                assert_eq!(w.focused_widget(), expected_focus, "focus is unaffected");
-            })
-            .expect("render-only widget detaches");
+        lifted(&mut window, render_id, |_, w| {
+            let detached = w.detached.as_ref().expect("a render-only detach is recorded");
+            assert_eq!(detached.widget_id, render_id);
+            assert!(detached.active.is_none(), "render-only widgets have no focus identity");
+            assert_eq!(w.focused_widget(), expected_focus, "focus is unaffected");
+        })
+        .expect("render-only widget detaches");
         assert!(window.detached.is_none(), "record cleared on restore");
     }
 
@@ -2319,11 +2322,10 @@ mod tests {
 
         // The detach record names the docked widget, not the focused one, so the
         // focus read must fall through to the live lookup.
-        window
-            .with_detached(docked_id, |_, w| {
-                assert_eq!(w.focused_widget(), expected, "still reports the focused main widget");
-            })
-            .expect("docked widget detaches");
+        lifted(&mut window, docked_id, |_, w| {
+            assert_eq!(w.focused_widget(), expected, "still reports the focused main widget");
+        })
+        .expect("docked widget detaches");
         assert_eq!(window.focused_widget(), expected);
     }
 
@@ -2360,6 +2362,71 @@ mod tests {
             *self.0.lock() = space.host.map(|host| host.widget.as_any().type_id());
             FloatPlacement::whole(Rect::new(0, 0, 4, 1))
         }
+    }
+
+    /// A main widget that counts how often it is asked where its cursor is.
+    struct CursorAsked(Arc<AtomicUsize>);
+
+    impl Renderable for CursorAsked {
+        fn render(&self, _: Rect, _: &mut Buffer, _: &ViewContext, _: CurrentWidgetContext) {}
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    impl Focusable for CursorAsked {
+        fn cursor(&self, _: Rect, _: &ViewContext) -> Option<Cursor> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            None
+        }
+    }
+
+    /// A floating widget that goes where the cursor beneath it is.
+    struct AtTheCursor;
+
+    impl Renderable for AtTheCursor {
+        fn render(&self, _: Rect, _: &mut Buffer, _: &ViewContext, _: CurrentWidgetContext) {}
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    impl Floatable for AtTheCursor {
+        fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+            let at = space.cursor.get().unwrap_or_default();
+            FloatPlacement::whole(Rect::new(at.x, at.y, 4, 1))
+        }
+    }
+
+    #[test]
+    fn placing_a_floating_widget_finds_the_cursor_only_if_one_beneath_it_asks() {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let main = FocusEntry::new(Box::new(CursorAsked(Arc::clone(&asked))), "test.cursor".into());
+        let mut window = Window::new(100, 40, main, Arc::new(NoopDispatchSink), None, None);
+        let float = |widget: Box<dyn Floatable>| {
+            FloatingEntry::RenderOnly(FloatingRenderOnlyEntry::new(widget))
+        };
+        let (below, asks, above) = (5001, 5002, 5003);
+        window.add_floating_widget_with_id(below, float(Box::new(HostProbe(Arc::default()))), 1);
+        window.add_floating_widget_with_id(asks, float(Box::new(AtTheCursor)), 2);
+        window.add_floating_widget_with_id(above, float(Box::new(HostProbe(Arc::default()))), 3);
+
+        let seated = lifted(&mut window, below, |_, window| window.in_flight().is_some());
+        assert_eq!(seated, Some(true));
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "nothing placed asked for the cursor");
+
+        lifted(&mut window, above, |_, _| ()).expect("it is in the window");
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "the widget beneath asked, once");
     }
 
     fn draw(window: &mut Window) {
@@ -2771,7 +2838,7 @@ mod tests {
         let id = attach_tally(&mut window, Lifetime::WhileInMode);
         let main = window.main_widget_id();
 
-        let seen = window.with_detached(main, |_, window| window.attachment::<Tally>(id).is_some());
+        let seen = lifted(&mut window, main, |_, window| window.attachment::<Tally>(id).is_some());
 
         assert_eq!(seen, Some(true));
     }
