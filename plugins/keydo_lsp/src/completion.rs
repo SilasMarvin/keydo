@@ -2284,7 +2284,7 @@ pub mod panel {
             name: Option<Position>,
             language: Option<&str>,
         ) -> Layout {
-            let at = labels_at(name, space.cursor, space.main);
+            let at = labels_at(name, space.cursor.get(), space.main);
             let size = Size { width: self.width(), height: self.height(space.main) };
             let list = space.beside(at, size, Side::Below);
             let below = at.is_some_and(|at| list.y > at.y);
@@ -2295,10 +2295,9 @@ pub mod panel {
             Layout { list, documentation }
         }
 
-        /// The rows of documentation shown and the rows there are, as the window stands.
-        fn documentation_rows(&self, ctx: &dyn ExecutionContext) -> Option<(u16, u16)> {
-            let placed = ctx.place(self)?;
-            let Placed { layout, language } = placed.kept()?;
+        /// The rows of documentation shown and the rows there are, where the panel is placed.
+        fn documentation_rows(&self, current: &CurrentWidgetContext) -> Option<(u16, u16)> {
+            let Placed { layout, language } = current.kept()?;
             let area = layout.documentation?;
             self.with_docs(language.as_deref(), |docs| docs.rows(area))
         }
@@ -2419,7 +2418,7 @@ pub mod panel {
             if !self.is_empty() && still_completing(ctx, self.start) {
                 if self.documentation_scroll.is_asked() {
                     // Against where the documentation now goes; with none shown, nowhere.
-                    let (shown, total) = self.documentation_rows(ctx).unwrap_or_default();
+                    let (shown, total) = self.documentation_rows(&current).unwrap_or_default();
                     self.documentation_scroll.settle(shown, total);
                 }
                 if let (Some(window_id), Some((key, item))) =
@@ -2530,6 +2529,8 @@ pub mod panel {
 
     #[cfg(test)]
     mod tests {
+        use keydo_core::tui::widget::FloatCursor;
+
         use super::*;
         use crate::completion::Landing;
         use crate::completion::landing;
@@ -2783,7 +2784,7 @@ pub mod panel {
         fn documented_at(full: Rect, (x, y): (u16, u16), documentation: &str) -> Layout {
             let cursor = Some(Position { x, y });
             documented(documentation).lay_out(
-                FloatSpace { cursor, ..FloatSpace::bare(full) },
+                FloatSpace { cursor: FloatCursor::at(cursor), ..FloatSpace::bare(full) },
                 None,
                 None,
             )
@@ -2899,8 +2900,10 @@ pub mod panel {
         #[test]
         fn only_the_list_and_its_documentation_are_drawn_in() {
             let list = documented("doc");
-            let space =
-                FloatSpace { cursor: Some(Position::new(10, 5)), ..FloatSpace::bare(full()) };
+            let space = FloatSpace {
+                cursor: FloatCursor::at(Some(Position::new(10, 5))),
+                ..FloatSpace::bare(full())
+            };
 
             let parts = list.lay_out(space, None, None).parts();
             let area = FloatPlacement::of_parts(parts.clone()).area();
@@ -2938,8 +2941,10 @@ pub mod panel {
         #[test]
         fn the_list_sits_under_the_line_being_typed_without_a_host() {
             let panel = panel_of(3);
-            let space =
-                FloatSpace { cursor: Some(Position::new(8, 20)), ..FloatSpace::bare(full()) };
+            let space = FloatSpace {
+                cursor: FloatCursor::at(Some(Position::new(8, 20))),
+                ..FloatSpace::bare(full())
+            };
 
             let x = 8 - PopupFrame::BORDER - PopupFrame::PADDING;
             assert_eq!(panel.lay_out(space, None, None).list.as_position(), (x, 21).into());

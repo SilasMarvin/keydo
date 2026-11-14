@@ -11,14 +11,12 @@ use crate::context::ExecutionContext;
 use crate::input::TextInputMapper;
 use crate::input::TextState;
 use crate::term::TerminalInput;
-use crate::tui::widget::CurrentWidgetContext;
-use crate::tui::widget::Focusable;
-use crate::tui::widget::Renderable;
 use crate::tui::widget::ViewContext;
 use crate::tui::widget::cursor::Cursor;
 use crate::tui::widget::cursor::CursorStyle;
 
-/// Simple single-line text input widget built on the shared TextState/intent pipeline.
+/// A single line of text input, built on the shared TextState/intent pipeline. A part of the
+/// widget that holds it, which passes it the area it is drawn in.
 pub struct InputLine {
     text: TextState,
     mapper: TextInputMapper,
@@ -178,14 +176,9 @@ impl InputLine {
     }
 }
 
-impl Renderable for InputLine {
-    fn render(
-        &self,
-        area: Rect,
-        buf: &mut Buffer,
-        _ctx: &ViewContext,
-        _current_widget_context: CurrentWidgetContext,
-    ) {
+impl InputLine {
+    /// Draws the line into `area`, inside its block when it has one.
+    pub fn render(&self, area: Rect, buf: &mut Buffer) {
         let inner = if let Some(block) = &self.block {
             let inner = block.inner(area);
             block.render(area, buf);
@@ -197,23 +190,10 @@ impl Renderable for InputLine {
         self.render_inner(inner, buf);
     }
 
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-}
-
-impl Focusable for InputLine {
-    fn cursor(&self, area: Rect, _ctx: &ViewContext) -> Option<Cursor> {
+    /// Where its cursor is when the line is drawn in `area`.
+    pub fn cursor(&self, area: Rect) -> Option<Cursor> {
         let inner = if let Some(block) = &self.block { block.inner(area) } else { area };
         self.cursor_position(inner)
-    }
-
-    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut dyn ExecutionContext) {
-        self.edit(input, ctx);
     }
 }
 

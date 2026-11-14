@@ -296,7 +296,7 @@ impl Focusable for Placed {}
 
 impl Floatable for Placed {
     fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
-        let cursor = space.cursor.map(|cursor| (cursor.x, cursor.y));
+        let cursor = space.cursor.get().map(|cursor| (cursor.x, cursor.y));
         *self.told.lock() = Some((cursor, space.beneath.to_vec()));
         match &self.parts {
             Some(parts) => FloatPlacement::of_parts(parts.clone()),
@@ -334,7 +334,7 @@ impl Renderable for Marker {
 impl Floatable for Marker {
     fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
         let placement = FloatPlacement::whole(Rect::new(0, 0, space.full.width, 1));
-        match space.cursor {
+        match space.cursor.get() {
             Some(cursor) => placement.keeping((cursor.x + 2, 0u16)),
             None => placement,
         }
@@ -1365,23 +1365,20 @@ fn the_mouse_points_at_what_was_last_drawn() {
     assert_eq!(at(&mut screen), Some(id));
 }
 
-/// The area a floating widget was told it goes in, the rects beneath it, and its seat's area.
-type Asked = Arc<Mutex<Option<(Rect, Vec<Rect>, Option<Rect>)>>>;
+/// The area of the seat a floating widget settled in, and the rects it was placed over.
+type Seated = Arc<Mutex<Option<(Rect, Vec<Rect>)>>>;
 
-/// Sits under the cursor, and keeps what it was told when it asked where it goes from its settle.
+/// Sits under the cursor, and keeps where it is seated each time it settles.
 struct UnderTheCursor {
-    asked: Asked,
+    seated: Seated,
 }
 
 impl Renderable for UnderTheCursor {
     fn render(&self, _: Rect, _: &mut TuiBuffer, _: &ViewContext, _: CurrentWidgetContext) {}
 
-    fn settle(&mut self, ctx: &mut dyn ExecutionContext, _: CurrentWidgetContext) {
-        let seated = ctx.seat_or_place(&*self).map(|seat| seat.area);
-        *self.asked.lock() = ctx.place(&*self).map(|placement| {
-            let beneath = placement.kept::<Vec<Rect>>().cloned().unwrap_or_default();
-            (placement.area(), beneath, seated)
-        });
+    fn settle(&mut self, ctx: &mut dyn ExecutionContext, current: CurrentWidgetContext) {
+        let beneath = current.kept::<Vec<Rect>>().cloned().unwrap_or_default();
+        *self.seated.lock() = ctx.seat().map(|seat| (seat.area, beneath));
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -1395,49 +1392,40 @@ impl Renderable for UnderTheCursor {
 
 impl Floatable for UnderTheCursor {
     fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
-        let Some(cursor) = space.cursor else { return FloatPlacement::hidden() };
+        let Some(cursor) = space.cursor.get() else { return FloatPlacement::hidden() };
         FloatPlacement::whole(Rect::new(cursor.x, cursor.y + 1, 3, 1))
             .keeping(space.beneath.to_vec())
     }
 }
 
 #[test]
-fn a_floating_widget_asking_where_it_goes_is_told_where_the_frame_puts_it() {
+fn a_floating_widget_settles_seated_where_the_frame_puts_it() {
     let mut screen = Screen::new(&numbered_lines(100), EditorConfig::default(), (40, 10));
     let below = Rect::new(30, 0, 4, 2);
     float(&mut screen, below, 0);
     float(&mut screen, Rect::new(20, 0, 4, 2), 2);
-    let asked = Arc::new(Mutex::new(None));
-    let asker = UnderTheCursor { asked: Arc::clone(&asked) };
-    let asker = FloatingEntry::RenderOnly(FloatingRenderOnlyEntry::new(Box::new(asker)));
-    screen.window().add_floating_widget_with_id(rand::random(), asker, 1);
+    let seated = Arc::new(Mutex::new(None));
+    let under = UnderTheCursor { seated: Arc::clone(&seated) };
+    let under = FloatingEntry::RenderOnly(FloatingRenderOnlyEntry::new(Box::new(under)));
+    screen.window().add_floating_widget_with_id(rand::random(), under, 1);
 
-    // The jump scrolls the view, and no frame has shown it when the widget asks.
+    // The jump scrolls the view, and no frame has shown it when the widget settles.
     screen.act(|editor, _| editor.goto_line(60, Movement::Move));
-    let (area, beneath, seated) = asked.lock().clone().expect("it has somewhere to go");
+    let (area, beneath) = seated.lock().clone().expect("it has somewhere to go");
 
     let (x, y) = screen.draw().cursor.expect("the cursor is on screen");
     assert_eq!(area, Rect::new(x, y + 1, 3, 1));
     assert_eq!(beneath, [below], "the widget beneath it, and not the one above");
-    assert_eq!(seated, Some(area), "and it is seated where it goes");
 }
 
 #[test]
-fn a_widget_run_inside_another_is_seated_where_that_one_put_it() {
+fn a_floating_widget_is_seated_for_its_own_handler() {
     let mut screen = Screen::new("text\n", EditorConfig::default(), (40, 10));
-    let editor = screen.window().main_widget_id();
-    let inside = Rect::new(2, 1, 10, 4);
+    let shown = Rect::new(5, 2, 10, 3);
+    let (shown_id, _) = float_in_parts(&mut screen, shown, None, 1);
+    let (hidden_id, _) = float_in_parts(&mut screen, Rect::default(), None, 2);
+    let mut seat = |id| screen.stage.act_on(id, |_, ctx| ctx.seat().map(|seat| seat.area));
 
-    let (outer, inner, after) = screen
-        .stage
-        .act_on(editor, |_, ctx| {
-            let outer = ctx.seat().expect("the main widget is seated");
-            let mut inner = None;
-            ctx.seated(Some(outer.at(inside)), &mut |ctx| inner = ctx.seat().map(|seat| seat.area));
-            (outer.area, inner, ctx.seat().map(|seat| seat.area))
-        })
-        .expect("the main widget is there");
-
-    assert_eq!(inner, Some(inside));
-    assert_eq!(after, Some(outer), "and the outer widget is seated as it was");
+    assert_eq!(seat(shown_id), Some(Some(shown)), "no frame has been drawn");
+    assert_eq!(seat(hidden_id), Some(None), "one that is hidden has no seat");
 }

@@ -818,13 +818,14 @@ pub mod panel {
 
         /// Over the line being typed, its text from where the signature first showed on that row.
         fn area(&self, space: FloatSpace<'_>, anchored: Option<Position>) -> Rect {
-            let text =
-                space.cursor.map(|cursor| anchored.filter(|at| at.y == cursor.y).unwrap_or(cursor));
             let Some(docs) =
                 self.signature.as_ref().map(Self::docs).filter(|docs| !docs.is_empty())
             else {
                 return Rect::default();
             };
+            let cursor = space.cursor.get();
+            let text =
+                cursor.map(|cursor| anchored.filter(|at| at.y == cursor.y).unwrap_or(cursor));
             let width = docs.wanted_width().min(WIDTH).min(space.main.width);
             let height = docs
                 .header_rows(width)
@@ -942,6 +943,7 @@ pub mod panel {
         use keydo_core::test::runtime;
         use keydo_core::test::runtime::NoopDispatchSink;
         use keydo_core::test::runtime::Stage;
+        use keydo_core::tui::widget::FloatCursor;
         use keydo_core::window::RenderHandle;
         use ropey::Rope;
 
@@ -957,7 +959,10 @@ pub mod panel {
             panel.show(Some(signature()), 1, Some(ModeId::new("test.insert")));
 
             let area = panel.area(
-                FloatSpace { cursor: Some(Position::new(8, 20)), ..FloatSpace::bare(full()) },
+                FloatSpace {
+                    cursor: FloatCursor::at(Some(Position::new(8, 20))),
+                    ..FloatSpace::bare(full())
+                },
                 None,
             );
 
@@ -966,7 +971,10 @@ pub mod panel {
         }
 
         fn at(x: u16, y: u16) -> FloatSpace<'static> {
-            FloatSpace { cursor: Some(Position::new(x, y)), ..FloatSpace::bare(full()) }
+            FloatSpace {
+                cursor: FloatCursor::at(Some(Position::new(x, y))),
+                ..FloatSpace::bare(full())
+            }
         }
 
         #[test]

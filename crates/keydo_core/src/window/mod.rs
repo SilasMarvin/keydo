@@ -28,6 +28,7 @@ pub use window::ActiveHandle;
 pub use window::ActiveWidget;
 pub use window::FocusId;
 pub use window::OriginContext;
+pub(crate) use window::Placed;
 pub use window::Window;
 pub use window::WindowClosed;
 pub use window::WindowCommandError;

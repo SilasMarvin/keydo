@@ -1,6 +1,5 @@
 use std::any::Any;
 use std::any::TypeId;
-use std::mem;
 use std::sync::Arc;
 
 use url::Url;
@@ -26,7 +25,6 @@ use crate::runtime::GlobalRuntime;
 use crate::selection::Selection;
 use crate::server::ServerSnapshot;
 use crate::tui::widget::FloatPlacement;
-use crate::tui::widget::Floatable;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::Seat;
 use crate::tui::widget::ViewEnv;
@@ -72,24 +70,11 @@ pub trait ExecutionContext {
     fn globals(&self) -> &GlobalExtensions;
     fn layouts(&self) -> &Arc<GlobalLayoutRegistry>;
 
-    /// The seat of the docked or main widget `widget` in this handler's window, as the window
-    /// stands. `None` for a floating widget, which has to be placed: see [`Self::place`].
-    fn seat_of(&self, widget: WidgetId) -> Option<Seat>;
-
-    /// The seat of the widget this handler runs for; see [`Self::seat_of`]. Inside
-    /// [`Self::seated`], the seat given there.
+    /// This handler's widget's seat as the handler began. `None` if hidden or run for no widget.
     fn seat(&self) -> Option<Seat>;
 
-    /// [`Self::seat`], or for a floating widget the seat `float` places itself in.
-    fn seat_or_place(&self, float: &dyn Floatable) -> Option<Seat>;
-
-    /// Runs `run` with [`Self::seat`] answering `seat`: how a widget runs one it draws inside
-    /// itself.
-    fn seated(&mut self, seat: Option<Seat>, run: &mut dyn FnMut(&mut dyn ExecutionContext));
-
-    /// Where `float`, the floating widget this handler runs for, goes as the window stands.
-    /// `None` when it is hidden.
-    fn place(&self, float: &dyn Floatable) -> Option<FloatPlacement>;
+    /// The docked or main widget `widget`'s seat as the window stands. `None` if it floats.
+    fn seat_of(&self, widget: WidgetId) -> Option<Seat>;
     fn watcher(&self) -> &FileWatcher;
 
     /// The window this handler ran for, or `None` when it ran for no one window.
@@ -134,8 +119,7 @@ pub struct ExecutionContextInner<'a> {
     /// The window this handler ran for, or `None` when it ran for no one window.
     window: Option<&'a Window>,
     lookup: &'a dyn WindowLookup,
-    /// The seat of the widget this handler runs for, or the one [`ExecutionContext::seated`]
-    /// gave.
+    /// The seat of the widget this handler runs for.
     seat: Option<Seat>,
     /// Deferred-write queue. Handlers push [`WindowOp`]s here via `window()`;
     /// [`Self::into_ops`] hands them back to the caller to apply.
@@ -160,6 +144,11 @@ impl<'a> ExecutionContextInner<'a> {
             seat: None,
             pending: Vec::new(),
         }
+    }
+
+    /// How the floating widget this handler runs for placed itself, for its `settle`.
+    pub(crate) fn placement(&self) -> Option<FloatPlacement> {
+        self.window?.in_flight()?.placement().cloned()
     }
 
     /// Consumes the context and hands back its queued ops, releasing the `&Window` borrow so
@@ -188,15 +177,14 @@ impl<'a> ExecutionContextFactory<'a> {
         &'w self,
         window: &'w Window,
         workspace: &'w WorkspaceSnapshot<'w>,
+        configured: Arc<ConfigSnapshot>,
     ) -> ExecutionContextInner<'w>
     where
         'a: 'w,
     {
-        let configured = self.env.live_config.load();
         let seat = window
             .in_flight()
-            .and_then(|widget| window.area_of(widget))
-            .map(|area| Seat::in_window(window, area, &configured, self.env));
+            .map(|placed| Seat::in_window(window, placed.area(), &configured, self.env));
         ExecutionContextInner {
             env: self.env,
             configured,
@@ -221,7 +209,7 @@ impl<'a> ExecutionContextFactory<'a> {
         workspace: &WorkspaceSnapshot<'_>,
         run: impl FnOnce(&mut ExecutionContextInner<'_>) -> R,
     ) -> (R, Vec<(WindowId, WindowOp)>) {
-        let mut ctx = self.build(window, workspace);
+        let mut ctx = self.build(window, workspace, self.env.live_config.load());
         let result = run(&mut ctx);
         (result, ctx.into_ops())
     }
@@ -233,8 +221,9 @@ impl<'a> ExecutionContextFactory<'a> {
         workspace: &WorkspaceSnapshot<'_>,
         run: impl FnOnce(&mut TakenWidget, &mut ExecutionContextInner<'_>) -> R,
     ) -> Option<(R, Vec<(WindowId, WindowOp)>)> {
-        window.with_detached(widget_id, |taken, window| {
-            let mut ctx = self.build(window, workspace);
+        let env = ViewEnv::new(self.env, workspace);
+        window.with_detached(&env, widget_id, |taken, window| {
+            let mut ctx = self.build(window, workspace, Arc::clone(&env.configured));
             let result = run(taken, &mut ctx);
             (result, ctx.into_ops())
         })
@@ -333,29 +322,6 @@ impl ExecutionContext for ExecutionContextInner<'_> {
 
     fn seat(&self) -> Option<Seat> {
         self.seat.clone()
-    }
-
-    fn seat_or_place(&self, float: &dyn Floatable) -> Option<Seat> {
-        if self.seat.is_some() {
-            return self.seat.clone();
-        }
-        let area = self.place(float)?.area();
-        Some(Seat::in_window(self.window?, area, &self.configured, self.env))
-    }
-
-    fn seated(&mut self, seat: Option<Seat>, run: &mut dyn FnMut(&mut dyn ExecutionContext)) {
-        let outer = mem::replace(&mut self.seat, seat);
-        run(self);
-        self.seat = outer;
-    }
-
-    fn place(&self, float: &dyn Floatable) -> Option<FloatPlacement> {
-        let env = ViewEnv {
-            env: self.env,
-            configured: Arc::clone(&self.configured),
-            workspace: self.workspace_snapshot,
-        };
-        self.window?.place_in_flight(&env, float)
     }
 
     fn layouts(&self) -> &Arc<GlobalLayoutRegistry> {

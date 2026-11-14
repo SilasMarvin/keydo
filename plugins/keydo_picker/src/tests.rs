@@ -17,8 +17,7 @@ use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::register_mode;
 use keydo_core::test::runtime;
 use keydo_core::test::runtime::Stage;
-use keydo_core::tui::widget::CurrentWidgetContext;
-use keydo_core::tui::widget::Renderable;
+use keydo_core::tui::widget::Seat;
 use keydo_core::tui::widget::ViewContext;
 use ropey::Rope;
 
@@ -311,38 +310,22 @@ fn a_pushed_item_is_listed_once_the_picker_hears_of_it_with_no_frame_drawn() {
     assert_eq!(picker.selected_item().map(|item| item.id), Some(1));
 }
 
-/// Where a preview was last drawn, and where it was seated when it last settled and was last
-/// updated.
+/// Where a preview was last drawn, and the seat it was last settled in.
 #[derive(Clone, Default)]
 struct Where {
     drawn: Arc<Mutex<Option<Rect>>>,
     seated: Arc<Mutex<Option<Rect>>>,
-    updated: Arc<Mutex<Option<Rect>>>,
 }
 
 impl PreviewWidget<Item> for Where {
     fn update_selected_item(&mut self, _item: Option<Item>, _query: &str) {}
 
-    fn apply_update(&mut self, ctx: &mut dyn ExecutionContext) {
-        *self.updated.lock().expect("updated") = ctx.seat().map(|seat| seat.area);
-    }
-}
-
-impl Renderable for Where {
-    fn render(&self, area: Rect, _: &mut Cells, _: &ViewContext, _: CurrentWidgetContext) {
+    fn render(&self, area: Rect, _: &mut Cells, _: &ViewContext) {
         *self.drawn.lock().expect("drawn") = Some(area);
     }
 
-    fn settle(&mut self, ctx: &mut dyn ExecutionContext, _: CurrentWidgetContext) {
-        *self.seated.lock().expect("seated") = ctx.seat().map(|seat| seat.area);
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
+    fn settle(&mut self, seat: Option<&Seat>, _: &mut dyn ExecutionContext) {
+        *self.seated.lock().expect("seated") = seat.map(|seat| seat.area);
     }
 }
 
@@ -370,7 +353,6 @@ fn a_preview_is_seated_where_the_picker_draws_it() {
 
     assert!(seated.is_some(), "it is seated before any frame is drawn");
     assert_eq!(seated, *preview.drawn.lock().expect("drawn"));
-    assert_eq!(seated, *preview.updated.lock().expect("updated"), "and when it is updated");
 }
 
 #[test]

@@ -319,14 +319,15 @@ impl<'a> MarkdownPanel<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::widget::FloatCursor;
 
     /// A 100 by 40 window, nothing docked, with the cursor drawn at `cursor`.
     fn space(cursor: Option<Position>) -> FloatSpace<'static> {
-        FloatSpace { cursor, ..FloatSpace::bare(Rect::new(0, 0, 100, 40)) }
+        FloatSpace { cursor: FloatCursor::at(cursor), ..FloatSpace::bare(Rect::new(0, 0, 100, 40)) }
     }
 
     fn beside_cursor(space: FloatSpace<'_>, width: u16, height: u16, side: Side) -> Rect {
-        space.beside(space.cursor, Size { width, height }, side)
+        space.beside(space.cursor.get(), Size { width, height }, side)
     }
 
     fn at(x: u16, y: u16) -> Option<Position> {
@@ -411,7 +412,8 @@ mod tests {
 
     #[test]
     fn a_popup_stays_inside_a_window_that_does_not_start_at_the_origin() {
-        let space = FloatSpace { cursor: at(12, 6), ..FloatSpace::bare(Rect::new(10, 5, 50, 20)) };
+        let cursor = FloatCursor::at(at(12, 6));
+        let space = FloatSpace { cursor, ..FloatSpace::bare(Rect::new(10, 5, 50, 20)) };
 
         let area = beside_cursor(space, 80, 5, Side::Above);
 
@@ -476,7 +478,8 @@ mod tests {
         let shown = panel(None, "one\n\ntwo\n\nthree");
         let space = FloatSpace { main: Rect::new(0, 0, 40, 6), ..space(at(2, 0)) };
 
-        let area = shown.beside(&space, space.cursor, Size { width: 40, height: 40 }, Side::Below);
+        let area =
+            shown.beside(&space, space.cursor.get(), Size { width: 40, height: 40 }, Side::Below);
 
         assert_eq!(area.height, 3 + PopupFrame::CHROME.height, "one, blank, two; not a blank last");
         assert_eq!(area.y, 1);
@@ -487,7 +490,8 @@ mod tests {
         let shown = panel(None, "one\n\ntwo\n\nthree");
         let space = FloatSpace { main: Rect::new(0, 0, 40, 7), ..space(at(2, 6)) };
 
-        let area = shown.beside(&space, space.cursor, Size { width: 40, height: 40 }, Side::Above);
+        let area =
+            shown.beside(&space, space.cursor.get(), Size { width: 40, height: 40 }, Side::Above);
 
         assert_eq!(area.bottom(), 6);
         assert_eq!(area.height, 3 + PopupFrame::CHROME.height);
