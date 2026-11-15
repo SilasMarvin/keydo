@@ -39,9 +39,25 @@ source = { git = "https://github.com/tree-sitter-grammars/tree-sitter-markdown",
 name = "markdown_inline"
 source = { git = "https://github.com/tree-sitter-grammars/tree-sitter-markdown", rev = "f969cd3ae3f9fbd4e43205431d0ae286014c05b5", subpath = "tree-sitter-markdown-inline" }
 
+[[language]]
+name = "lean"
+scope = "source.lean"
+file_types = ["lean"]
+language-servers = ["lean"]
+editor = { tab_width = 2, indent_with_tabs = false, text_width = 100 }
+
+[[grammar]]
+name = "lean"
+source = { git = "https://github.com/Julian/tree-sitter-lean", rev = "0d28e5d6e8c4755f5df7ef9bde3b6ec6f59fae94" }
+
 [language-server.rust-analyzer]
 command = "rust-analyzer"
 roots = ["Cargo.lock", "Cargo.toml"]
 
 [language-server.rust-analyzer.config]
 diagnostics.experimental.enable = true
+
+[language-server.lean]
+command = "lake"
+args = ["serve"]
+roots = ["lakefile.lean", "lakefile.toml"]
