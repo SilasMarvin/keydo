@@ -1,6 +1,7 @@
 //! What each side says it can do.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use gen_lsp_types::ClientCapabilities;
 use gen_lsp_types::ClientCodeActionKindOptions;
@@ -9,6 +10,9 @@ use gen_lsp_types::ClientCodeActionResolveOptions;
 use gen_lsp_types::ClientCompletionItemOptions;
 use gen_lsp_types::ClientCompletionItemResolveOptions;
 use gen_lsp_types::ClientInfo;
+use gen_lsp_types::ClientSemanticTokensRequestFullDelta;
+use gen_lsp_types::ClientSemanticTokensRequestOptions;
+use gen_lsp_types::ClientSemanticTokensRequestOptionsFull;
 use gen_lsp_types::ClientSignatureInformationOptions;
 use gen_lsp_types::ClientSignatureParameterInformationOptions;
 use gen_lsp_types::CodeActionClientCapabilities;
@@ -32,6 +36,7 @@ use gen_lsp_types::DocumentSymbolProvider;
 use gen_lsp_types::DocumentSymbolRequest;
 use gen_lsp_types::ExecuteCommandClientCapabilities;
 use gen_lsp_types::ExecuteCommandRequest;
+use gen_lsp_types::Full;
 use gen_lsp_types::HoverClientCapabilities;
 use gen_lsp_types::HoverProvider;
 use gen_lsp_types::HoverRequest;
@@ -49,6 +54,10 @@ use gen_lsp_types::RenameProvider;
 use gen_lsp_types::RenameRequest;
 use gen_lsp_types::Request;
 use gen_lsp_types::ResourceOperationKind;
+use gen_lsp_types::SemanticTokensClientCapabilities;
+use gen_lsp_types::SemanticTokensProvider;
+use gen_lsp_types::SemanticTokensRequest;
+use gen_lsp_types::SemanticTokensWorkspaceClientCapabilities;
 use gen_lsp_types::ServerCapabilities;
 use gen_lsp_types::SignatureHelpClientCapabilities;
 use gen_lsp_types::SignatureHelpRequest;
@@ -56,6 +65,7 @@ use gen_lsp_types::TextDocumentClientCapabilities;
 use gen_lsp_types::TextDocumentSync;
 use gen_lsp_types::TextDocumentSyncClientCapabilities;
 use gen_lsp_types::TextDocumentSyncKind;
+use gen_lsp_types::TokenFormat;
 use gen_lsp_types::Uri;
 use gen_lsp_types::WindowClientCapabilities;
 use gen_lsp_types::WorkspaceClientCapabilities;
@@ -66,6 +76,7 @@ use gen_lsp_types::WorkspaceSymbolRequest;
 use serde_json::Value;
 use serde_json::json;
 
+use crate::semantic;
 use crate::wire::decode;
 use crate::wire::uri;
 
@@ -141,6 +152,8 @@ pub struct Capabilities {
     pub pull_diagnostics: bool,
     /// The namespace a server files its pulled diagnostics under, if it named one.
     pub diagnostic_identifier: Option<String>,
+    /// Answers `textDocument/semanticTokens/full`, in the terms of its legend.
+    pub semantic_tokens: Option<semantic::Offer>,
 }
 
 impl Default for Capabilities {
@@ -168,6 +181,7 @@ impl Default for Capabilities {
             workspace_symbol: false,
             pull_diagnostics: false,
             diagnostic_identifier: None,
+            semantic_tokens: None,
         }
     }
 }
@@ -194,6 +208,23 @@ impl Capabilities {
         let completion = capabilities.completion_provider;
         let signature_help = capabilities.signature_help_provider;
         let execute_command = capabilities.execute_command_provider;
+        let semantic_tokens = capabilities.semantic_tokens_provider.and_then(|provider| {
+            let options = match provider {
+                SemanticTokensProvider::SemanticTokensOptions(options) => options,
+                SemanticTokensProvider::SemanticTokensRegistrationOptions(options) => {
+                    options.semantic_tokens_options
+                }
+            };
+            let delta = match options.full? {
+                Full::Bool(false) => return None,
+                Full::Bool(true) => false,
+                Full::SemanticTokensFullDelta(full) => full.delta == Some(true),
+            };
+            Some(semantic::Offer {
+                legend: Arc::new(semantic::Legend::read(&options.legend)),
+                delta,
+            })
+        });
         Self {
             sync,
             wants_open_close,
@@ -243,6 +274,7 @@ impl Capabilities {
                     }
                 }
             }),
+            semantic_tokens,
         }
     }
 }
@@ -287,6 +319,7 @@ features![
     Completion => CompletionRequest,
     InlayHint => InlayHintRequest,
     ExecuteCommand => ExecuteCommandRequest,
+    SemanticTokens => SemanticTokensRequest,
 ];
 
 impl Feature {
@@ -304,6 +337,7 @@ impl Feature {
             Self::Completion => capabilities.completion,
             Self::InlayHint => capabilities.inlay_hint,
             Self::ExecuteCommand => capabilities.execute_command,
+            Self::SemanticTokens => capabilities.semantic_tokens.is_some(),
         }
     }
 
@@ -321,6 +355,7 @@ impl Feature {
             Self::Completion => "completion",
             Self::InlayHint => "inlay hints",
             Self::ExecuteCommand => "running its own commands",
+            Self::SemanticTokens => "semantic highlighting",
         }
     }
 }
@@ -330,6 +365,9 @@ pub fn client(root: &Path, initialization_options: Option<Value>) -> InitializeP
     let workspace = WorkspaceClientCapabilities {
         diagnostics: Some(DiagnosticWorkspaceClientCapabilities { refresh_support: Some(true) }),
         inlay_hint: Some(InlayHintWorkspaceClientCapabilities { refresh_support: Some(true) }),
+        semantic_tokens: Some(SemanticTokensWorkspaceClientCapabilities {
+            refresh_support: Some(true),
+        }),
         symbol: Some(WorkspaceSymbolClientCapabilities {
             dynamic_registration: Some(false),
             ..Default::default()
@@ -433,6 +471,25 @@ pub fn client(root: &Path, initialization_options: Option<Value>) -> InitializeP
             }),
             context_support: Some(false),
             ..Default::default()
+        }),
+        // `augmentsSyntaxTokens`: tree-sitter draws comments, literals and punctuation.
+        semantic_tokens: Some(SemanticTokensClientCapabilities {
+            dynamic_registration: Some(false),
+            requests: ClientSemanticTokensRequestOptions {
+                range: None,
+                full: Some(
+                    ClientSemanticTokensRequestOptionsFull::ClientSemanticTokensRequestFullDelta(
+                        ClientSemanticTokensRequestFullDelta { delta: Some(true) },
+                    ),
+                ),
+            },
+            token_types: semantic::token_types(),
+            token_modifiers: semantic::token_modifiers(),
+            formats: vec![TokenFormat::Relative],
+            overlapping_token_support: Some(false),
+            multiline_token_support: Some(false),
+            server_cancel_support: Some(true),
+            augments_syntax_tokens: Some(true),
         }),
         definition: Some(DefinitionClientCapabilities {
             dynamic_registration: Some(false),
@@ -662,11 +719,15 @@ mod tests {
             (Feature::Completion, "completionProvider"),
             (Feature::InlayHint, "inlayHintProvider"),
             (Feature::ExecuteCommand, "executeCommandProvider"),
+            (Feature::SemanticTokens, "semanticTokensProvider"),
         ];
         // The least each capability can be and still offer its feature.
         let offering = |key: &str| match key {
             "signatureHelpProvider" | "completionProvider" => json!({}),
             "executeCommandProvider" => json!({ "commands": [] }),
+            "semanticTokensProvider" => {
+                json!({ "legend": { "tokenTypes": [], "tokenModifiers": [] }, "full": true })
+            }
             _ => json!(true),
         };
 
@@ -703,6 +764,7 @@ mod tests {
             (CompletionRequest::FEATURE, Feature::Completion),
             (InlayHintRequest::FEATURE, Feature::InlayHint),
             (ExecuteCommandRequest::FEATURE, Feature::ExecuteCommand),
+            (SemanticTokensRequest::FEATURE, Feature::SemanticTokens),
         ];
 
         assert_eq!(wiring.len(), Feature::ALL.len(), "every feature belongs in this table");

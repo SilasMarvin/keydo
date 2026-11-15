@@ -251,10 +251,10 @@ The config and the runtime built for it live in a `keydo_core::live_config::Live
 - A toggle reads the config it is applied to, so two queued toggles cancel out.
 - Only a theme can fail, to load; `GlobalRuntime::with_theme` loads it before anything moves, and
   on a failure the config stays as it was and the user gets a `UserNotification`.
-- The theme switches on the same syntax loader, which resolves highlights against the new
-  theme's scopes on each language's next use. Highlights resolved before the switch index the old
-  scopes; they draw in the wrong colours until resolved again, and never panic:
-  `Theme::highlight` is total.
+- The theme switches on the same syntax loader and changes nothing in it. Each grammar capture
+  is an interned `ScopeId` (`keydo_core::syntax::scope`) fixed when its queries compile, and each
+  `Theme` resolves an id to the style of the nearest scope it defines as it draws, so a highlight
+  from any snapshot draws in the current theme's colours.
 - Every window is settled after a change. State derived from an earlier snapshot (a diff
   highlighted on a worker) records the `revision` it was derived at and is derived again when it
   is behind.
@@ -268,9 +268,6 @@ their options in their constructors and have no settings.
 
 - Split `GlobalConfig` into the startup config and the live settings, and have
   `SettingAction::apply` take only the settings, so the type system enforces the constraint above.
-- Give each highlight capture a fixed id when queries compile, and have each `Theme` map those ids
-  to styles when it loads. A theme switch then changes nothing shared: no scope generation, no
-  re-highlighting, and a worker holding an old snapshot stays consistent.
 - Plugin settings: a typed extension map in the live settings (`settings.get::<LineNumbers>()`),
   with `SettingAction` applying to it the way it applies to core fields today.
 - When widgets that derive state from the config multiply, replace polling `revision` in `settle`

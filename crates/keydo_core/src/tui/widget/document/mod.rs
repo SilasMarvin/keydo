@@ -440,6 +440,7 @@ impl Document {
                 .collect(),
         );
         let mut range_style_cursor = decorations.range_styles();
+        let mut scope_style_cursor = decorations.scope_highlights();
 
         let mut formatter =
             DocumentFormatter::new_at_prev_checkpoint(doc, text_fmt, annotations, view_pos.anchor);
@@ -570,7 +571,14 @@ impl Document {
                 let overlay_style = range_style_cursor
                     .style_for(grapheme.char_idx)
                     .map_or(selection_overlay, |decoration| decoration.patch(selection_overlay));
-                GraphemeStyle { syntax_style: syntax_highlighter.style, overlay_style }
+                let syntax_style = scope_style_cursor.style_for(
+                    grapheme.char_idx,
+                    syntax_highlighter.innermost,
+                    syntax_highlighter.style,
+                    text_renderer.text_style,
+                    theme,
+                );
+                GraphemeStyle { syntax_style, overlay_style }
             };
 
             let is_virtual = grapheme.is_virtual();

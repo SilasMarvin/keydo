@@ -63,6 +63,24 @@ language the editor already knows leaves the rest of that language alone. Plain 
 replaced whole, not appended: writing `file_types` for a language you did not define from scratch
 replaces the built-in list rather than adding to it.
 
+## Semantic highlighting
+
+A server that offers semantic tokens colours what it knows each name to be: a parameter, a field,
+a tactic, a type. Its colours are merged into the grammar's rather than painted over them. A
+definite answer (a struct, a parameter, a built-in type) replaces the grammar's guess. A broad one
+(a keyword, a variable, a function) gives way where the grammar already says as much or more, so
+rust-analyzer's plain `keyword` over the grammar's `keyword.control.import` keeps the import
+colour. Comments, strings, numbers, operators and punctuation are always the grammar's, and so is
+code inside a doc comment.
+
+The colours come from your theme, under the same names the grammar uses: `variable.parameter`,
+`variable.other.member`, `type.builtin`, `keyword.control` and so on. A theme without a name falls
+back to the broader one, as it does for the grammar.
+
+One server colours a file: the first in the language's list that offers semantic tokens. The
+tokens are asked for when typing pauses and move with the text in between; a word typed onto the
+end of a name keeps its colour until the server answers again.
+
 ## When something is wrong
 
 - **The binary is not installed.** The editor says so once, per server, with the error the spawn

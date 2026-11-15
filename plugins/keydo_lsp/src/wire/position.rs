@@ -76,7 +76,7 @@ pub fn traverse(pos: Position, text: RopeSlice) -> Position {
 }
 
 /// A line's length in UTF-16 code units, not counting the break that ends it.
-fn line_len_utf16(text: RopeSlice, line: usize) -> usize {
+pub(crate) fn line_len_utf16(text: RopeSlice, line: usize) -> usize {
     let slice = text.line(line);
     let mut units = slice.len_utf16_cu();
     let mut chars = slice.chars_at(slice.len_chars());

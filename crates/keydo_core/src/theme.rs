@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 
 use keydo_loader::config::default_theme_dirs;
 use keydo_loader::merge_toml_values;
+use parking_lot::RwLock;
 use ratatui::style::Color;
 use ratatui::style::Modifier;
 use ratatui::style::Style;
@@ -21,6 +22,7 @@ use tracing::warn;
 
 use crate::config::ThemeConfig;
 use crate::syntax::Highlight;
+use crate::syntax::scope::ScopeId;
 
 pub static BASE16_DEFAULT_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
     let bytes = include_bytes!("../../../runtime/themes/base16.toml");
@@ -265,6 +267,17 @@ pub struct Theme {
     // tree-sitter highlight styles are stored in a Vec to optimize lookups
     scopes: Vec<String>,
     highlights: Vec<Style>,
+    resolved: ResolvedScopes,
+}
+
+/// Each [`ScopeId`]'s index into a theme's highlights, found on first draw.
+#[derive(Debug, Default)]
+struct ResolvedScopes(RwLock<Vec<Option<Option<u32>>>>);
+
+impl Clone for ResolvedScopes {
+    fn clone(&self) -> Self {
+        Self(RwLock::new(self.0.read().clone()))
+    }
 }
 
 /// A theme scope, named where a style is needed but the theme is not in hand, and resolved when
@@ -406,14 +419,30 @@ impl Theme {
         Highlight::new(u32::from_le_bytes([b, g, r, u8::MAX]) - 1)
     }
 
-    /// The style of `highlight`, or none for one resolved against another theme's scopes.
+    /// The style of `highlight`, or none for a scope this theme does not style.
     #[inline]
     pub fn highlight(&self, highlight: Highlight) -> Style {
         if let Some((red, green, blue)) = Self::decode_rgb_highlight(highlight) {
             Style::new().fg(Color::Rgb(red, green, blue))
         } else {
-            self.highlights.get(highlight.idx()).copied().unwrap_or_default()
+            ScopeId::of(highlight).and_then(|scope| self.scope_style(scope)).unwrap_or_default()
         }
+    }
+
+    /// The style of `scope`, or of the nearest scope it is beneath that this theme styles.
+    pub fn scope_style(&self, scope: ScopeId) -> Option<Style> {
+        let at = scope.index();
+        let known = self.resolved.0.read().get(at).copied().flatten();
+        let index = known.unwrap_or_else(|| {
+            let index = self.find_scope_index(scope.name()).map(|index| index as u32);
+            let mut resolved = self.resolved.0.write();
+            if resolved.len() <= at {
+                resolved.resize(at + 1, None);
+            }
+            resolved[at] = Some(index);
+            index
+        })?;
+        self.highlights.get(index as usize).copied()
     }
 
     #[inline]
@@ -434,6 +463,7 @@ impl Theme {
     }
 
     pub fn set(&mut self, scope: String, style: Style) {
+        self.resolved = ResolvedScopes::default();
         if self.styles.insert(scope.to_string(), style).is_some() {
             for (name, highlights) in self.scopes.iter().zip(self.highlights.iter_mut()) {
                 if *name == scope {
@@ -789,6 +819,32 @@ mod tests {
     fn a_highlight_past_the_theme_scopes_has_no_style() {
         let highlight = Highlight::new(Theme::rgb_highlight(0, 0, 0).get() - 1);
         assert_eq!(Theme::default().highlight(highlight), Style::default());
+    }
+
+    #[test]
+    fn a_scope_is_styled_as_the_theme_scope_matching_most_of_it() {
+        let toml = r##"
+            "keyword" = "#000001"
+            "keyword.control" = "#000002"
+            "keyword.control.import.alias" = "#000003"
+        "##;
+        let theme = Theme::from_toml(toml::from_str(toml).expect("valid toml")).0;
+        let fg = |name| theme.scope_style(ScopeId::intern(name)).and_then(|style| style.fg);
+
+        assert_eq!(fg("keyword.control.import"), Some(Color::Rgb(0, 0, 2)));
+        assert_eq!(fg("keyword.operator"), Some(Color::Rgb(0, 0, 1)));
+        assert_eq!(fg("comment"), None);
+    }
+
+    #[test]
+    fn a_style_set_after_a_scope_resolved_is_drawn() {
+        let mut theme = Theme::default();
+        let scope = ScopeId::intern("theme.test.set");
+        assert_eq!(theme.scope_style(scope), None);
+
+        theme.set("theme.test".into(), Style::new().fg(Color::Red));
+
+        assert_eq!(theme.highlight(scope.highlight()).fg, Some(Color::Red));
     }
 
     #[test]
