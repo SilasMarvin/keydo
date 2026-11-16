@@ -48,7 +48,6 @@ use crate::inlay::HintsStale;
 use crate::inlay::StaleHints;
 use crate::semantic::StaleTokens;
 use crate::semantic::TokensStale;
-use crate::semantic::rules::TokenRules;
 use crate::servers::CapabilitiesLearned;
 use crate::servers::EditReply;
 use crate::servers::LearnedCapabilities;
@@ -69,6 +68,7 @@ use crate::servers::watched::Watched;
 use crate::wire::capabilities;
 use crate::wire::capabilities::Capabilities;
 use crate::wire::capabilities::Sync;
+use crate::wire::capabilities::TokenNames;
 use crate::wire::decode;
 use crate::wire::jsonrpc::INVALID_PARAMS;
 use crate::wire::jsonrpc::METHOD_NOT_FOUND;
@@ -124,8 +124,8 @@ pub(crate) struct Session {
     documents: HashMap<String, OpenDocument>,
     /// The server's own settings, sent once with the handshake.
     initialization_options: Option<Value>,
-    /// How the server's semantic tokens are drawn.
-    token_rules: TokenRules,
+    /// The semantic token types and modifiers the server is told this client reads.
+    token_names: TokenNames,
     watcher: FileWatcher,
     /// Looks at watched files again; started with the first watch.
     rescans: Option<Rescans>,
@@ -211,7 +211,7 @@ impl Session {
             outgoing_queue,
             dispatch,
             initialization_options: config.initialization_options(),
-            token_rules: config.semantic_tokens.clone(),
+            token_names: config.semantic_tokens.names(),
             handshaken: false,
             queued: Vec::new(),
             pending: HashMap::new(),
@@ -236,7 +236,7 @@ impl Session {
             capabilities::client(
                 &self.key.root,
                 self.initialization_options.clone(),
-                &self.token_rules,
+                self.token_names.clone(),
             ),
         );
         if self.outgoing.send(request).is_err() {
@@ -424,8 +424,7 @@ impl Session {
             {
                 match result {
                     Ok(result) => {
-                        self.capabilities =
-                            Capabilities::from_initialize(result, &self.token_rules);
+                        self.capabilities = Capabilities::from_initialize(result);
                         self.dispatch.dispatch_event::<CapabilitiesLearned>(LearnedCapabilities {
                             server: self.key.clone(),
                             capabilities: self.capabilities.clone(),
@@ -776,6 +775,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::semantic::rules::TokenRules;
     use crate::servers::Answer;
     use crate::wire::jsonrpc::RequestId;
 

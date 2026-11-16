@@ -187,10 +187,8 @@ pub struct LspPlugin {
     in_flight: HashMap<(ServerKey, Feature, WindowId), i64>,
     /// The same for inlay hints, keyed by buffer: two files can be waiting on one server.
     in_flight_hints: HashMap<(ServerKey, BufferId), i64>,
-    /// Buffers whose semantic tokens are out of date, asked for when the editing stops.
-    stale_tokens: HashSet<BufferId>,
-    /// The server colouring each buffer, and where its tokens stand.
-    tokens: HashMap<BufferId, semantic::TokenState>,
+    /// Where every buffer's semantic tokens stand.
+    tokens: semantic::State,
     /// The same for pulled diagnostics, keyed by buffer. Left in place when the buffer closes:
     /// the answer is still stored for the path, and folding it clears the entry.
     in_flight_diagnostics: HashMap<(ServerKey, BufferId), i64>,
@@ -335,7 +333,7 @@ impl LspPlugin {
         for buffer_id in buffer_ids {
             self.diagnostics.due(buffer_id);
             self.stale_hints.insert(buffer_id);
-            self.stale_tokens.insert(buffer_id);
+            self.tokens.due(buffer_id);
         }
     }
 
@@ -459,7 +457,6 @@ impl LspPlugin {
     /// Tells the servers a file is gone once the last buffer holding it closes.
     fn on_buffer_closed(&mut self, buffer_id: &BufferId) -> PluginResult {
         self.edited_by.remove(buffer_id);
-        self.stale_tokens.remove(buffer_id);
         self.forget_tokens(*buffer_id);
         let Some(closed) = self.tracked.remove(buffer_id) else {
             return Ok(());
@@ -500,7 +497,7 @@ impl LspPlugin {
         self.showing_signature.retain(|_, server| server != attached);
         self.in_flight_workspace_symbols.retain(|(_, server), _| server != attached);
         self.in_flight_hints.retain(|(server, _), _| server != attached);
-        self.tokens.retain(|_, state| state.owner() != attached);
+        self.tokens.forget_server(attached);
         self.in_flight_diagnostics.retain(|(server, _), _| server != attached);
         self.in_flight_documentation.retain(|_, (server, _)| server != attached);
     }
@@ -673,6 +670,7 @@ impl LspPlugin {
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
         let attached = learned.server.clone();
+        self.learn_token_offer(&attached, learned.capabilities.semantic_tokens.as_ref());
         self.capabilities.insert(attached.clone(), learned.capabilities.clone());
         // The first moment this server can be asked anything.
         self.ask_again(&attached, ctx);
@@ -943,7 +941,7 @@ impl LspPlugin {
             self.drop_tokens_of(&attached);
             self.forget(&attached);
         }
-        if !self.stale_tokens.is_empty() {
+        if self.tokens.any_due() {
             self.settling.arm(ctx.dispatch());
         }
         // A server refuses everything while it indexes; becoming ready is when to ask again,

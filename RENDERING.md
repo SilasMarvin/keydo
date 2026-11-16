@@ -300,6 +300,11 @@ per-buffer `Extensions` bags — and pushes declarative items into a `Decoration
 - `range_highlight(range, style, priority)` — a style patched onto the text's own over a char
   range, such as a diagnostic's squiggle. Overlapping ranges merge low→high, so a foreground here
   replaces the syntax colour beneath it.
+- `scope_highlight(range, scope, merge, priority)` — names what a char range is as a theme scope
+  (`ScopeId`), drawn in place of the syntax highlight there. `ScopeMerge::Refine` gives way where
+  the innermost grammar capture is that scope or one beneath it; `Replace` always draws it. A scope
+  the theme does not style leaves the syntax highlight. The highest priority alone wins an overlap,
+  ranked only against other scope highlights; range highlights still patch on top.
 
 Important details:
 - **Positions are buffer coordinates** (doc line), never visual ones.
@@ -313,7 +318,8 @@ Important details:
 Indentation guides are not decorations; they are drawn directly in
 `Document::render_text` via `TextRenderer::draw_indent_guides`. The `keydo_git` plugin
 registers `DiffDecorationProvider` for the added and modified line tints of its inline diff, and
-`keydo_lsp` registers `DiagnosticDecorationProvider` for diagnostic squiggles.
+`keydo_lsp` registers `DiagnosticDecorationProvider` for diagnostic squiggles and
+`TokenDecoration` for semantic tokens.
 
 ## 6) Gutters: plugin-rendered margins
 

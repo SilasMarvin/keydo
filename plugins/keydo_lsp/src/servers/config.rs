@@ -108,6 +108,11 @@ impl Config {
         Self { definitions, by_language }
     }
 
+    /// The definition of the server named `name`.
+    pub fn server(&self, name: &str) -> Option<&ServerConfig> {
+        self.definitions.get(name)
+    }
+
     /// Servers configured for `language`, in the order the language named them.
     pub fn servers_for(&self, language: &str) -> Vec<(&str, &ServerConfig)> {
         let Some(names) = self.by_language.get(language) else {
@@ -194,10 +199,10 @@ mod tests {
         let config = Config::from_toml(&keydo_loader::config::default_lang_config());
 
         let rust_analyzer = &config.servers_for("rust")[0].1.semantic_tokens;
-        assert!(rust_analyzer.token_types().contains(&"builtinType".to_string()));
-        assert!(rust_analyzer.token_modifiers().contains(&"injected".to_string()));
+        assert!(rust_analyzer.names().types.contains(&"builtinType".to_string()));
+        assert!(rust_analyzer.names().modifiers.contains(&"injected".to_string()));
         let lean = &config.servers_for("lean")[0].1.semantic_tokens;
-        assert!(lean.token_types().contains(&"leanSorryLike".to_string()));
+        assert!(lean.names().types.contains(&"leanSorryLike".to_string()));
         assert_ne!(rust_analyzer, &TokenRules::default());
     }
 

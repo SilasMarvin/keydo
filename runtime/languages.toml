@@ -62,7 +62,11 @@ diagnostics.experimental.enable = true
 typeAlias = "type"
 union = "type"
 attribute = "attribute"
+builtinAttribute = "attribute"
 derive = "attribute"
+deriveHelper = "attribute"
+procMacro = "function.macro"
+toolModule = "namespace"
 builtinType = "type.builtin"
 selfKeyword = "variable.builtin"
 selfTypeKeyword = "type.builtin"
@@ -75,6 +79,7 @@ formatSpecifier = "string.special"
 "keyword.controlFlow" = { scope = "keyword.control", merge = "refine" }
 # Code in doc comments; the grammar draws the comment whole.
 "*.injected" = false
+"keyword.controlFlow.injected" = false
 
 [language-server.lean]
 command = "lake"

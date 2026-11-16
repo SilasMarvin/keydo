@@ -3,12 +3,17 @@
 //! Each token is a mark naming a theme scope, so it moves with the text until the next answer
 //! replaces it; the syntax layer decides where a token overrides tree-sitter.
 
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use gen_lsp_types::PartialResultParams;
+use gen_lsp_types::Position;
 use gen_lsp_types::SemanticTokensDeltaParams;
 use gen_lsp_types::SemanticTokensDeltaRequest;
 use gen_lsp_types::SemanticTokensParams;
+use gen_lsp_types::SemanticTokensRangeParams;
+use gen_lsp_types::SemanticTokensRangeRequest;
 use gen_lsp_types::SemanticTokensRequest;
 use gen_lsp_types::WorkDoneProgressParams;
 use keydo_core::buffer::BufferId;
@@ -24,143 +29,64 @@ use keydo_core::tui::widget::document::decoration::DecorationContext;
 use keydo_core::tui::widget::document::decoration::DecorationProvider;
 use keydo_core::tui::widget::document::decoration::DecorationSink;
 use keydo_stdx::range::Range;
-use ropey::RopeSlice;
-use serde::Deserialize;
-use serde_json::Value;
 
 use crate::LspPlugin;
+use crate::semantic::decode::Outcome;
+use crate::semantic::decode::outcome_of;
 use crate::semantic::rules::Legend;
 use crate::semantic::rules::Scope;
+use crate::semantic::rules::TokenRules;
 use crate::servers::Answer;
 use crate::servers::status::ServerKey;
+use crate::wire::capabilities::TokensOffer;
+use crate::wire::capabilities::TokensRequest;
 use crate::wire::position;
 
+pub mod decode;
 pub mod rules;
 
 const TOKEN_PRIORITY: i32 = 100;
 
-/// What a server offers: its legend, and whether it answers with edits to its last answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a server offers: its legend read through its rules, and how to ask.
+#[derive(Debug, Clone)]
 pub struct Offer {
     pub legend: Arc<Legend>,
-    pub delta: bool,
+    pub request: TokensRequest,
 }
 
-/// One token: the chars it covers and the scope it is drawn as.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Token {
-    pub range: Range,
-    pub scope: Scope,
-}
-
-/// Reads the relative encoding against `text`, the exact text the answer describes. A token
-/// whose type is not drawn, or that does not lie on its line, is left out.
-pub fn decode(data: &[u32], legend: &Legend, text: RopeSlice) -> Vec<Token> {
-    let mut tokens = Vec::with_capacity(data.len() / 5);
-    let (mut line, mut start) = (0usize, 0usize);
-    for [delta_line, delta_start, length, token_type, modifiers] in data.as_chunks::<5>().0 {
-        if *delta_line > 0 {
-            line += *delta_line as usize;
-            start = 0;
-        }
-        start += *delta_start as usize;
-        let Some(scope) = legend.scope(*token_type, *modifiers) else {
-            continue;
-        };
-        if line >= text.len_lines() {
-            break;
-        }
-        let line_units = position::line_len_utf16(text, line);
-        let end = start + *length as usize;
-        if *length == 0 || end > line_units {
-            continue;
-        }
-        let line_start = text.char_to_utf16_cu(text.line_to_char(line));
-        tokens.push(Token {
-            range: Range {
-                start: text.utf16_cu_to_char(line_start + start),
-                end: text.utf16_cu_to_char(line_start + end),
-            },
-            scope,
-        });
+impl Offer {
+    pub fn read(offer: &TokensOffer, rules: &TokenRules) -> Self {
+        Self { legend: Arc::new(Legend::read(&offer.legend, rules)), request: offer.request }
     }
-    tokens
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Edit {
-    start: u32,
-    delete_count: u32,
-    #[serde(default)]
-    data: Vec<u32>,
+/// Where every buffer's tokens stand.
+#[derive(Default)]
+pub struct State {
+    /// Buffers whose tokens are out of date, asked for when the editing stops.
+    stale: HashSet<BufferId>,
+    /// The server colouring each buffer, and where its tokens stand.
+    by_buffer: HashMap<BufferId, TokenState>,
+    /// What each server that offers tokens offers.
+    offers: HashMap<ServerKey, Offer>,
 }
 
-/// `previous` with a delta's edits applied, or `None` if they do not fit it.
-fn apply_edits(previous: &[u32], mut edits: Vec<Edit>) -> Option<Vec<u32>> {
-    edits.sort_by_key(|edit| edit.start);
-    let mut data = previous.to_vec();
-    let mut floor = 0;
-    for edit in &edits {
-        let end = edit.start.checked_add(edit.delete_count)? as usize;
-        if (edit.start as usize) < floor || end > previous.len() {
-            return None;
-        }
-        floor = end;
+impl State {
+    /// Marks `buffer_id`'s tokens to be asked for at the next quiet moment.
+    pub fn due(&mut self, buffer_id: BufferId) {
+        self.stale.insert(buffer_id);
     }
-    // From the back, so each edit's indices still describe `previous`.
-    for edit in edits.iter().rev() {
-        let start = edit.start as usize;
-        data.splice(start..start + edit.delete_count as usize, edit.data.iter().copied());
-    }
-    Some(data)
-}
 
-/// What a `full` or `full/delta` answer amounts to, read on the server's task.
-pub enum Outcome {
-    Tokens {
-        /// What the next delta is asked against, when the server gave it a name.
-        result_id: Option<String>,
-        data: Arc<Vec<u32>>,
-        tokens: Vec<Token>,
-    },
-    /// Edits that do not fit the answer they were said to be edits to.
-    Unfit,
-    Failed {
-        retry: bool,
-    },
-}
-
-fn outcome_of(
-    answer: Answer,
-    previous: Option<&[u32]>,
-    legend: &Legend,
-    text: RopeSlice,
-) -> Outcome {
-    let mut result = match answer {
-        Ok(result) => result,
-        Err(failed) => return Outcome::Failed { retry: failed.worth_asking_again() },
-    };
-    if result.is_null() {
-        return Outcome::Tokens { result_id: None, data: Arc::default(), tokens: Vec::new() };
+    /// Whether any buffer's tokens are waiting to be asked for.
+    pub fn any_due(&self) -> bool {
+        !self.stale.is_empty()
     }
-    let result_id = result.get("resultId").and_then(Value::as_str).map(str::to_string);
-    let data = if let Some(edits) = result.get_mut("edits").map(Value::take) {
-        let Some(previous) = previous else {
-            return Outcome::Unfit;
-        };
-        match Vec::<Edit>::deserialize(edits).ok().and_then(|edits| apply_edits(previous, edits)) {
-            Some(data) => data,
-            None => return Outcome::Unfit,
-        }
-    } else {
-        match result.get_mut("data").map(Value::take).map(Vec::<u32>::deserialize) {
-            Some(Ok(data)) => data,
-            _ => return Outcome::Failed { retry: false },
-        }
-    };
-    let tokens = decode(&data, legend, text);
-    Outcome::Tokens { result_id, data: Arc::new(data), tokens }
+
+    /// Forgets everything `server` said, once its buffers are handed on.
+    pub fn forget_server(&mut self, server: &ServerKey) {
+        self.offers.remove(server);
+        self.by_buffer.retain(|_, state| state.owner != *server);
+    }
 }
 
 /// A server said the tokens it gave may be out of date.
@@ -206,15 +132,13 @@ pub struct TokenState {
     previous: Option<Previous>,
     /// The version the tokens were last asked again at after the owner refused.
     retried_at: Option<u64>,
+    /// The tokens drawn are another server's, kept until this one answers.
+    inherited: bool,
 }
 
 impl TokenState {
-    fn new(owner: ServerKey) -> Self {
-        Self { owner, in_flight: None, previous: None, retried_at: None }
-    }
-
-    pub fn owner(&self) -> &ServerKey {
-        &self.owner
+    fn new(owner: ServerKey, inherited: bool) -> Self {
+        Self { owner, in_flight: None, previous: None, retried_at: None, inherited }
     }
 }
 
@@ -239,12 +163,26 @@ impl MarkNamespace for Tokens {
 }
 
 impl LspPlugin {
+    /// Reads what `server` offers through the rules its configuration gives.
+    pub(crate) fn learn_token_offer(&mut self, server: &ServerKey, offer: Option<&TokensOffer>) {
+        let Some(offer) = offer else {
+            self.tokens.offers.remove(server);
+            return;
+        };
+        let configured = self.config.server(&server.name).map(|config| &config.semantic_tokens);
+        let offer = match configured {
+            Some(rules) => Offer::read(offer, rules),
+            None => Offer::read(offer, &TokenRules::default()),
+        };
+        self.tokens.offers.insert(server.clone(), offer);
+    }
+
     /// The server that colours `buffer_id`: the first attached, in configured order, that has
     /// said what it can do and offers tokens.
     fn token_server(&self, buffer_id: BufferId) -> Option<(ServerKey, Offer)> {
         let tracked = self.tracked.get(&buffer_id)?;
         tracked.servers.iter().find_map(|attached| {
-            let offer = self.capabilities.get(attached)?.semantic_tokens.clone()?;
+            let offer = self.tokens.offers.get(attached)?.clone();
             Some((attached.clone(), offer))
         })
     }
@@ -252,7 +190,7 @@ impl LspPlugin {
     /// Asks each stale buffer's server for its tokens.
     pub(crate) fn pull_due_tokens(&mut self, ctx: &mut dyn ExecutionContext) {
         let dispatch = ctx.dispatch().clone();
-        for buffer_id in std::mem::take(&mut self.stale_tokens) {
+        for buffer_id in std::mem::take(&mut self.tokens.stale) {
             self.pull_tokens(buffer_id, ctx.buffers(), &dispatch);
         }
     }
@@ -264,12 +202,12 @@ impl LspPlugin {
             return;
         };
         let serving = self.token_server(buffer_id);
-        let handed_over = self
-            .tokens
-            .get(&buffer_id)
-            .is_some_and(|state| serving.as_ref().is_none_or(|(server, _)| *server != state.owner));
+        let handed_over =
+            self.tokens.by_buffer.get(&buffer_id).is_some_and(|state| {
+                serving.as_ref().is_none_or(|(server, _)| *server != state.owner)
+            });
         if handed_over
-            && let Some(old) = self.tokens.remove(&buffer_id)
+            && let Some(old) = self.tokens.by_buffer.remove(&buffer_id)
             && let Some(asked) = old.in_flight
         {
             self.servers.cancel(&old.owner, asked);
@@ -278,24 +216,39 @@ impl LspPlugin {
             buffer_arc.write().marks.get_mut::<Tokens>().clear();
             return;
         };
-        let Some(text_document) = self.tracked.get(&buffer_id).map(|tracked| tracked.document())
-        else {
+        let Some(tracked) = self.tracked.get(&buffer_id) else {
             return;
         };
-        let (rope, asked_at) = {
+        let (rope, asked_at, drawn) = {
             let buffer = buffer_arc.read();
-            (buffer.rope.clone(), buffer.history.mutation_epoch())
+            let drawn = buffer.marks.get::<Tokens>().is_some_and(|tree| !tree.is_empty());
+            (buffer.rope.clone(), buffer.history.mutation_epoch(), drawn)
         };
-        let state = self.tokens.entry(buffer_id).or_insert_with(|| TokenState::new(server.clone()));
+        // An edit the servers have not been told of yet; telling them marks this due again.
+        if self.sent.get(&tracked.path).is_none_or(|held| held.text != rope) {
+            self.tokens.stale.insert(buffer_id);
+            return;
+        }
+        let text_document = tracked.document();
+        let state = self
+            .tokens
+            .by_buffer
+            .entry(buffer_id)
+            .or_insert_with(|| TokenState::new(server.clone(), drawn));
         if let Some(asked) = state.in_flight.take() {
             self.servers.cancel(&server, asked);
         }
         let id = self.servers.next_request_id();
-        let previous = state.previous.as_ref().filter(|_| offer.delta);
+        let delta = matches!(offer.request, TokensRequest::Full { delta: true });
+        let previous = state.previous.as_ref().filter(|_| delta);
         let base = previous.map(|previous| Arc::clone(&previous.data));
         let legend = Arc::clone(&offer.legend);
         let dispatch = dispatch.clone();
         let answered_by = server.clone();
+        let whole = gen_lsp_types::Range {
+            start: Position { line: 0, character: 0 },
+            end: position::char_to_position(rope.slice(..), rope.len_chars()),
+        };
         // Dispatched even on failure, so the request stops counting as in flight.
         let reply = Box::new(move |answer: Answer| {
             let outcome =
@@ -310,8 +263,8 @@ impl LspPlugin {
         });
         let (work_done_progress_params, partial_result_params) =
             (WorkDoneProgressParams::default(), PartialResultParams::default());
-        match previous {
-            Some(previous) => {
+        match (offer.request, previous) {
+            (TokensRequest::Full { .. }, Some(previous)) => {
                 let params = SemanticTokensDeltaParams {
                     text_document,
                     previous_result_id: previous.result_id.clone(),
@@ -320,13 +273,22 @@ impl LspPlugin {
                 };
                 self.servers.request::<SemanticTokensDeltaRequest>(&server, id, &params, reply);
             }
-            None => {
+            (TokensRequest::Full { .. }, None) => {
                 let params = SemanticTokensParams {
                     text_document,
                     work_done_progress_params,
                     partial_result_params,
                 };
                 self.servers.request::<SemanticTokensRequest>(&server, id, &params, reply);
+            }
+            (TokensRequest::Range, _) => {
+                let params = SemanticTokensRangeParams {
+                    text_document,
+                    range: whole,
+                    work_done_progress_params,
+                    partial_result_params,
+                };
+                self.servers.request::<SemanticTokensRangeRequest>(&server, id, &params, reply);
             }
         }
         state.in_flight = Some(id);
@@ -338,7 +300,7 @@ impl LspPlugin {
         ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
         self.take_tokens(resolved, ctx.buffers());
-        if !self.stale_tokens.is_empty() {
+        if self.tokens.any_due() {
             self.settling.arm(ctx.dispatch());
         }
         Ok(())
@@ -346,7 +308,7 @@ impl LspPlugin {
 
     /// Holds on to an answer and, if it describes the text as it is, draws it.
     fn take_tokens(&mut self, resolved: &ResolvedTokens, buffers: &BufferStore) {
-        let Some(state) = self.tokens.get_mut(&resolved.buffer_id) else {
+        let Some(state) = self.tokens.by_buffer.get_mut(&resolved.buffer_id) else {
             return;
         };
         if state.owner != resolved.server || state.in_flight != Some(resolved.id) {
@@ -368,13 +330,14 @@ impl LspPlugin {
                 if !current {
                     return;
                 }
+                state.inherited = false;
                 let anchored =
                     tokens.iter().map(|token| (token.range, Tokens::defaults(), token.scope));
                 buffer_arc.write().marks.get_mut::<Tokens>().replace_all_with(anchored);
             }
             Outcome::Unfit => {
                 state.previous = None;
-                self.stale_tokens.insert(resolved.buffer_id);
+                self.tokens.stale.insert(resolved.buffer_id);
             }
             Outcome::Failed { retry } => {
                 // Once per version, so a server that always refuses cannot keep it asking.
@@ -382,7 +345,9 @@ impl LspPlugin {
                     && current
                     && state.retried_at.replace(resolved.asked_at) != Some(resolved.asked_at)
                 {
-                    self.stale_tokens.insert(resolved.buffer_id);
+                    self.tokens.stale.insert(resolved.buffer_id);
+                } else if std::mem::take(&mut state.inherited) {
+                    buffer_arc.write().marks.get_mut::<Tokens>().clear();
                 }
             }
         }
@@ -393,21 +358,25 @@ impl LspPlugin {
     pub(crate) fn drop_tokens_of(&mut self, server: &ServerKey) {
         let drawn: Vec<BufferId> = self
             .tokens
+            .by_buffer
             .iter()
             .filter(|(_, state)| state.owner == *server)
             .map(|(buffer_id, _)| *buffer_id)
             .collect();
         for buffer_id in drawn {
-            if let Some(asked) = self.tokens.remove(&buffer_id).and_then(|state| state.in_flight) {
+            let state = self.tokens.by_buffer.remove(&buffer_id);
+            if let Some(asked) = state.and_then(|state| state.in_flight) {
                 self.servers.cancel(server, asked);
             }
-            self.stale_tokens.insert(buffer_id);
+            self.tokens.stale.insert(buffer_id);
         }
+        self.tokens.offers.remove(server);
     }
 
     /// Forgets a closed buffer's tokens; its marks went with it.
     pub(crate) fn forget_tokens(&mut self, buffer_id: BufferId) {
-        if let Some(state) = self.tokens.remove(&buffer_id)
+        self.tokens.stale.remove(&buffer_id);
+        if let Some(state) = self.tokens.by_buffer.remove(&buffer_id)
             && let Some(asked) = state.in_flight
         {
             self.servers.cancel(&state.owner, asked);
@@ -418,10 +387,11 @@ impl LspPlugin {
     fn mark_stale_by(&mut self, server: &ServerKey) {
         let coloured = self
             .tokens
+            .by_buffer
             .iter()
             .filter(|(_, state)| state.owner == *server)
             .map(|(buffer_id, _)| *buffer_id);
-        self.stale_tokens.extend(coloured);
+        self.tokens.stale.extend(coloured);
     }
 
     pub(crate) fn on_tokens_stale(
@@ -466,152 +436,19 @@ impl DecorationProvider for TokenDecoration {
 mod tests {
     use std::sync::Arc;
 
-    use gen_lsp_types::SemanticTokensLegend;
     use keydo_core::buffer::core::Buffer;
     use keydo_core::syntax::Loader;
     use keydo_core::syntax::scope::ScopeId;
     use keydo_core::transaction::Transaction;
     use keydo_core::tui::widget::document::decoration::ScopeMerge;
     use ropey::Rope;
-    use serde_json::json;
 
     use super::*;
-    use crate::semantic::rules::TokenRules;
-    use crate::servers::RequestFailed;
+    use crate::Held;
+    use crate::semantic::decode::Token;
+    use crate::semantic::decode::tests::legend;
     use crate::tests::key;
     use crate::tests::track;
-    use crate::wire::capabilities::Capabilities;
-
-    fn legend(types: &[&str]) -> Legend {
-        let legend = SemanticTokensLegend {
-            token_types: types.iter().map(|name| (*name).to_string()).collect(),
-            token_modifiers: Vec::new(),
-        };
-        Legend::read(&legend, &TokenRules::default())
-    }
-
-    /// `(text, scope)` for each token decoded from `data` against `text`.
-    fn decoded(text: &str, data: &[u32], legend: &Legend) -> Vec<(String, &'static str)> {
-        let rope = Rope::from_str(text);
-        decode(data, legend, rope.slice(..))
-            .into_iter()
-            .map(|token| {
-                (rope.slice(token.range.start..token.range.end).to_string(), token.scope.id.name())
-            })
-            .collect()
-    }
-
-    #[test]
-    fn tokens_are_read_relative_to_the_one_before() {
-        let legend = legend(&["keyword", "variable"]);
-        let text = "def x := y\n  for i in z\n";
-        let data = [0, 0, 3, 0, 0, 0, 4, 1, 1, 0, 1, 2, 3, 0, 0, 0, 4, 1, 1, 0];
-
-        assert_eq!(
-            decoded(text, &data, &legend),
-            [
-                ("def".to_string(), "keyword"),
-                ("x".to_string(), "variable"),
-                ("for".to_string(), "keyword"),
-                ("i".to_string(), "variable"),
-            ]
-        );
-    }
-
-    #[test]
-    fn columns_are_utf16_so_a_name_after_an_astral_char_lands_on_it() {
-        let legend = legend(&["variable"]);
-        // `𝔸` is two UTF-16 units and one char; `α` is one of each.
-        let text = "𝔸 α := β\n";
-        let data = [0, 3, 1, 0, 0, 0, 5, 1, 0, 0];
-
-        assert_eq!(
-            decoded(text, &data, &legend),
-            [("α".to_string(), "variable"), ("β".to_string(), "variable")]
-        );
-    }
-
-    #[test]
-    fn a_token_the_grammar_keeps_still_moves_the_ones_after_it() {
-        let legend = legend(&["comment", "variable"]);
-        let text = "-- c\nx\n";
-        let data = [0, 0, 4, 0, 0, 1, 0, 1, 1, 0];
-
-        assert_eq!(decoded(text, &data, &legend), [("x".to_string(), "variable")]);
-    }
-
-    #[test]
-    fn a_token_off_the_end_of_its_line_or_the_file_is_left_out() {
-        let legend = legend(&["variable"]);
-        let text = "ab\ncd\n";
-        let data = [0, 1, 5, 0, 0, 1, 0, 2, 0, 0, 9, 0, 1, 0, 0];
-
-        assert_eq!(decoded(text, &data, &legend), [("cd".to_string(), "variable")]);
-    }
-
-    fn edit(start: u32, delete_count: u32, data: &[u32]) -> Edit {
-        Edit { start, delete_count, data: data.to_vec() }
-    }
-
-    #[test]
-    fn edits_apply_in_any_order_against_the_answer_they_edit() {
-        let previous = [1, 2, 3, 4, 5, 6];
-        let edits = vec![edit(4, 1, &[50, 51]), edit(0, 2, &[])];
-
-        assert_eq!(apply_edits(&previous, edits), Some(vec![3, 4, 50, 51, 6]));
-    }
-
-    #[test]
-    fn edits_that_overlap_or_run_past_the_answer_do_not_apply() {
-        let previous = [1, 2, 3, 4];
-
-        assert_eq!(apply_edits(&previous, vec![edit(3, 2, &[])]), None);
-        assert_eq!(apply_edits(&previous, vec![edit(0, 2, &[]), edit(1, 1, &[])]), None);
-        assert_eq!(apply_edits(&previous, vec![edit(4, 0, &[9])]), Some(vec![1, 2, 3, 4, 9]));
-    }
-
-    fn outcome(answer: Answer, previous: Option<&[u32]>) -> Outcome {
-        let rope = Rope::from_str("x y\n");
-        outcome_of(answer, previous, &legend(&["variable"]), rope.slice(..))
-    }
-
-    #[test]
-    fn a_delta_answer_is_read_as_edits_and_a_full_one_as_tokens() {
-        let previous = [0, 0, 1, 0, 0];
-        let delta = json!({ "resultId": "2", "edits": [{ "start": 5, "deleteCount": 0, "data": [0, 2, 1, 0, 0] }] });
-        let Outcome::Tokens { result_id, data, tokens } = outcome(Ok(delta), Some(&previous))
-        else {
-            panic!("the edits fit");
-        };
-        assert_eq!(result_id.as_deref(), Some("2"));
-        assert_eq!(*data, vec![0, 0, 1, 0, 0, 0, 2, 1, 0, 0]);
-        assert_eq!(tokens.len(), 2);
-
-        let full = json!({ "data": [0, 2, 1, 0, 0] });
-        let Outcome::Tokens { result_id, tokens, .. } = outcome(Ok(full), Some(&previous)) else {
-            panic!("a full answer to a delta question is still an answer");
-        };
-        assert_eq!(result_id, None);
-        assert_eq!(tokens.len(), 1);
-    }
-
-    #[test]
-    fn edits_with_nothing_to_edit_are_unfit() {
-        let delta = json!({ "edits": [] });
-        assert!(matches!(outcome(Ok(delta), None), Outcome::Unfit));
-    }
-
-    #[test]
-    fn a_failure_is_worth_retrying_only_when_the_protocol_says_so() {
-        let modified = RequestFailed::Server {
-            method: "textDocument/semanticTokens/full",
-            code: -32801,
-            message: String::new(),
-        };
-        assert!(matches!(outcome(Err(modified), None), Outcome::Failed { retry: true }));
-        let gone = RequestFailed::Disconnected { method: "textDocument/semanticTokens/full" };
-        assert!(matches!(outcome(Err(gone), None), Outcome::Failed { retry: false }));
-    }
 
     /// A plugin tracking one buffer against `servers`, all of which offer tokens.
     struct Fixture {
@@ -621,7 +458,10 @@ mod tests {
     }
 
     fn offer(delta: bool) -> Offer {
-        Offer { legend: Arc::new(legend(&["variable", "keyword"])), delta }
+        Offer {
+            legend: Arc::new(legend(&["variable", "keyword"])),
+            request: TokensRequest::Full { delta },
+        }
     }
 
     fn fixture(text: &str, servers: &[ServerKey]) -> Fixture {
@@ -632,10 +472,9 @@ mod tests {
         buffers.insert(buffer);
         let mut plugin = LspPlugin::default();
         track(&mut plugin, buffer_id, "/work/a.lean", servers.to_vec());
+        plugin.sent.insert("/work/a.lean".into(), Held { text: Rope::from_str(text), version: 0 });
         for server in servers {
-            let caps =
-                Capabilities { semantic_tokens: Some(offer(true)), ..Capabilities::default() };
-            plugin.capabilities.insert(server.clone(), caps);
+            plugin.tokens.offers.insert(server.clone(), offer(true));
         }
         Fixture { plugin, buffers, buffer_id }
     }
@@ -650,8 +489,9 @@ mod tests {
             let state = self
                 .plugin
                 .tokens
+                .by_buffer
                 .entry(self.buffer_id)
-                .or_insert_with(|| TokenState::new(server.clone()));
+                .or_insert_with(|| TokenState::new(server.clone(), false));
             assert_eq!(state.owner, *server, "only the owner answers");
             state.in_flight = Some(id);
             let resolved = ResolvedTokens {
@@ -667,7 +507,7 @@ mod tests {
         fn tokens(&self, result_id: &str, ranges: &[(usize, usize)]) -> Outcome {
             Outcome::Tokens {
                 result_id: Some(result_id.to_string()),
-                data: Arc::new(vec![result_id.len() as u32]),
+                data: Arc::default(),
                 tokens: ranges
                     .iter()
                     .map(|&(start, end)| Token {
@@ -754,7 +594,7 @@ mod tests {
         fixture.answer(&server, 2, epoch, late);
 
         assert_eq!(fixture.shown(), ["foo"], "the last drawn answer stays");
-        let state = &fixture.plugin.tokens[&fixture.buffer_id];
+        let state = &fixture.plugin.tokens.by_buffer[&fixture.buffer_id];
         assert_eq!(state.previous.as_ref().map(|previous| previous.result_id.as_str()), Some("22"));
     }
 
@@ -766,7 +606,8 @@ mod tests {
         let first = fixture.tokens("1", &[(0, 3)]);
         fixture.answer(&server, 1, epoch, first);
 
-        fixture.plugin.tokens.get_mut(&fixture.buffer_id).expect("owned").in_flight = Some(3);
+        fixture.plugin.tokens.by_buffer.get_mut(&fixture.buffer_id).expect("owned").in_flight =
+            Some(3);
         let superseded = ResolvedTokens {
             buffer_id: fixture.buffer_id,
             server: server.clone(),
@@ -777,7 +618,7 @@ mod tests {
         fixture.plugin.take_tokens(&superseded, &fixture.buffers);
 
         assert_eq!(fixture.shown(), ["foo"]);
-        assert_eq!(fixture.plugin.tokens[&fixture.buffer_id].in_flight, Some(3));
+        assert_eq!(fixture.plugin.tokens.by_buffer[&fixture.buffer_id].in_flight, Some(3));
     }
 
     #[test]
@@ -787,14 +628,14 @@ mod tests {
         let epoch = fixture.epoch();
 
         fixture.answer(&server, 1, epoch, Outcome::Failed { retry: true });
-        assert!(fixture.plugin.stale_tokens.contains(&fixture.buffer_id));
+        assert!(fixture.plugin.tokens.stale.contains(&fixture.buffer_id));
 
-        fixture.plugin.stale_tokens.clear();
+        fixture.plugin.tokens.stale.clear();
         fixture.answer(&server, 2, epoch, Outcome::Failed { retry: true });
-        assert!(fixture.plugin.stale_tokens.is_empty(), "not twice for the same text");
+        assert!(fixture.plugin.tokens.stale.is_empty(), "not twice for the same text");
 
         fixture.answer(&server, 3, epoch, Outcome::Failed { retry: false });
-        assert!(fixture.plugin.stale_tokens.is_empty());
+        assert!(fixture.plugin.tokens.stale.is_empty());
     }
 
     #[test]
@@ -807,20 +648,20 @@ mod tests {
 
         fixture.answer(&server, 2, epoch, Outcome::Unfit);
 
-        assert!(fixture.plugin.tokens[&fixture.buffer_id].previous.is_none());
-        assert!(fixture.plugin.stale_tokens.contains(&fixture.buffer_id));
+        assert!(fixture.plugin.tokens.by_buffer[&fixture.buffer_id].previous.is_none());
+        assert!(fixture.plugin.tokens.stale.contains(&fixture.buffer_id));
         assert_eq!(fixture.shown(), ["foo"], "what is drawn stays until a full answer");
     }
 
     fn owner(fixture: &Fixture) -> Option<&ServerKey> {
-        fixture.plugin.tokens.get(&fixture.buffer_id).map(TokenState::owner)
+        fixture.plugin.tokens.by_buffer.get(&fixture.buffer_id).map(|state| &state.owner)
     }
 
     #[test]
     fn the_first_server_in_order_draws_and_takes_over_when_it_arrives() {
         let (first, second) = (key("lean"), key("other"));
         let mut fixture = fixture("foo bar\n", &[first.clone(), second.clone()]);
-        fixture.plugin.capabilities.remove(&first);
+        fixture.plugin.tokens.offers.remove(&first);
         let (buffers, dispatch) = (Arc::clone(&fixture.buffers), crate::tests::silent());
 
         fixture.plugin.pull_tokens(fixture.buffer_id, &buffers, &dispatch);
@@ -830,14 +671,13 @@ mod tests {
         fixture.answer(&second, 1, epoch, drawn);
         assert_eq!(fixture.shown(), ["foo"]);
 
-        let caps = Capabilities { semantic_tokens: Some(offer(false)), ..Capabilities::default() };
-        fixture.plugin.capabilities.insert(first.clone(), caps);
+        fixture.plugin.tokens.offers.insert(first.clone(), offer(false));
         fixture.plugin.pull_tokens(fixture.buffer_id, &buffers, &dispatch);
 
         assert_eq!(owner(&fixture), Some(&first));
-        assert!(fixture.plugin.tokens[&fixture.buffer_id].previous.is_none());
+        assert!(fixture.plugin.tokens.by_buffer[&fixture.buffer_id].previous.is_none());
         assert_eq!(fixture.shown(), ["foo"], "drawn until the new server answers");
-        let id = fixture.plugin.tokens[&fixture.buffer_id].in_flight.expect("asked");
+        let id = fixture.plugin.tokens.by_buffer[&fixture.buffer_id].in_flight.expect("asked");
         let taken_over = fixture.tokens("2", &[(4, 7)]);
         fixture.answer(&first, id, epoch, taken_over);
         assert_eq!(fixture.shown(), ["bar"]);
@@ -851,16 +691,61 @@ mod tests {
         fixture.plugin.pull_tokens(fixture.buffer_id, &buffers, &dispatch);
         let epoch = fixture.epoch();
         let drawn = fixture.tokens("1", &[(0, 3)]);
-        let id = fixture.plugin.tokens[&fixture.buffer_id].in_flight.expect("asked");
+        let id = fixture.plugin.tokens.by_buffer[&fixture.buffer_id].in_flight.expect("asked");
         fixture.answer(&first, id, epoch, drawn);
 
         fixture.plugin.drop_tokens_of(&first);
         fixture.plugin.forget(&first);
         assert_eq!(fixture.shown(), ["foo"]);
-        assert!(fixture.plugin.stale_tokens.contains(&fixture.buffer_id));
+        assert!(fixture.plugin.tokens.stale.contains(&fixture.buffer_id));
 
         fixture.plugin.pull_tokens(fixture.buffer_id, &buffers, &dispatch);
         assert_eq!(owner(&fixture), Some(&second));
+    }
+
+    #[test]
+    fn a_server_that_cannot_answer_for_tokens_it_inherited_clears_them() {
+        let (first, second) = (key("lean"), key("other"));
+        let mut fixture = fixture("foo bar\n", &[first.clone(), second.clone()]);
+        let (buffers, dispatch) = (Arc::clone(&fixture.buffers), crate::tests::silent());
+        fixture.plugin.pull_tokens(fixture.buffer_id, &buffers, &dispatch);
+        let epoch = fixture.epoch();
+        let id = fixture.plugin.tokens.by_buffer[&fixture.buffer_id].in_flight.expect("asked");
+        let drawn = fixture.tokens("1", &[(0, 3)]);
+        fixture.answer(&first, id, epoch, drawn);
+
+        fixture.plugin.drop_tokens_of(&first);
+        fixture.plugin.pull_tokens(fixture.buffer_id, &buffers, &dispatch);
+        let id = fixture.plugin.tokens.by_buffer[&fixture.buffer_id].in_flight.expect("asked");
+        fixture.answer(&second, id, epoch, Outcome::Failed { retry: false });
+
+        assert!(fixture.shown().is_empty());
+    }
+
+    #[test]
+    fn tokens_are_not_asked_for_text_the_servers_have_not_been_told_of() {
+        let server = key("lean");
+        let mut fixture = fixture("foo\n", std::slice::from_ref(&server));
+        let (buffers, dispatch) = (Arc::clone(&fixture.buffers), crate::tests::silent());
+
+        fixture.type_over(3, 3, "d");
+        fixture.plugin.pull_tokens(fixture.buffer_id, &buffers, &dispatch);
+
+        assert_eq!(owner(&fixture), None, "nothing asked");
+        assert!(fixture.plugin.tokens.stale.contains(&fixture.buffer_id), "asked once told");
+    }
+
+    #[test]
+    fn a_server_answering_only_ranges_is_asked_for_the_whole_document() {
+        let server = key("lean");
+        let mut fixture = fixture("foo\n", std::slice::from_ref(&server));
+        let ranged = Offer { request: TokensRequest::Range, ..offer(true) };
+        fixture.plugin.tokens.offers.insert(server.clone(), ranged);
+        let (buffers, dispatch) = (Arc::clone(&fixture.buffers), crate::tests::silent());
+
+        fixture.plugin.pull_tokens(fixture.buffer_id, &buffers, &dispatch);
+
+        assert!(fixture.plugin.tokens.by_buffer[&fixture.buffer_id].in_flight.is_some());
     }
 
     #[test]
@@ -889,9 +774,9 @@ mod tests {
         fixture.answer(&first, 1, epoch, drawn);
 
         fixture.plugin.mark_stale_by(&second);
-        assert!(fixture.plugin.stale_tokens.is_empty());
+        assert!(fixture.plugin.tokens.stale.is_empty());
         fixture.plugin.mark_stale_by(&first);
-        assert!(fixture.plugin.stale_tokens.contains(&fixture.buffer_id));
+        assert!(fixture.plugin.tokens.stale.contains(&fixture.buffer_id));
     }
 
     #[test]

@@ -1,7 +1,9 @@
 //! Which scope each token a server sends is drawn as: the standard token types, with the rules a
 //! server's `semantic-tokens` table adds over them.
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
+use std::collections::HashSet;
 
 use gen_lsp_types::SemanticTokensLegend;
 use keydo_core::syntax::scope::ScopeId;
@@ -11,31 +13,31 @@ use keydo_core::tui::widget::document::decoration::ScopeMerge::Replace;
 use serde::Deserialize;
 use serde::Deserializer;
 
-/// The standard token types, the theme scope each is drawn as, and how it meets the grammar's
-/// highlight. A broad claim refines what the grammar says; a definite one replaces it. Comments,
-/// strings, numbers, regexps and operators are left out: a server's token spans the whole of one,
-/// over the grammar's escapes, interpolations and injected text, and knows nothing more of it.
-const STANDARD: &[(&str, &str, ScopeMerge)] = &[
-    ("namespace", "namespace", Replace),
-    ("type", "type", Replace),
-    ("class", "type", Replace),
-    ("struct", "type", Replace),
-    ("interface", "type", Replace),
-    ("enum", "type.enum", Replace),
-    ("typeParameter", "type.parameter", Replace),
-    ("parameter", "variable.parameter", Replace),
-    ("variable", "variable", Refine),
-    ("variable.readonly", "constant", Replace),
-    ("property", "variable.other.member", Replace),
-    ("event", "variable.other.member", Replace),
-    ("enumMember", "type.enum.variant", Replace),
-    ("function", "function", Refine),
-    ("method", "function.method", Replace),
-    ("macro", "function.macro", Replace),
-    ("keyword", "keyword", Refine),
-    ("modifier", "keyword.storage.modifier", Refine),
-    ("decorator", "attribute", Replace),
-    ("label", "label", Replace),
+use crate::wire::capabilities::TokenNames;
+
+/// Each standard selector, the scope it draws as and how, or `None` to leave it to the grammar.
+const STANDARD: &[(&str, Option<(&str, ScopeMerge)>)] = &[
+    ("namespace", Some(("namespace", Replace))),
+    ("type", Some(("type", Replace))),
+    ("class", Some(("type", Replace))),
+    ("struct", Some(("type", Replace))),
+    ("interface", Some(("type", Replace))),
+    ("enum", Some(("type.enum", Replace))),
+    ("typeParameter", Some(("type.parameter", Replace))),
+    ("parameter", Some(("variable.parameter", Replace))),
+    ("variable", Some(("variable", Refine))),
+    // Servers mean different things by it: a constant, a `const` binding, a builtin literal.
+    ("variable.readonly", None),
+    ("property", Some(("variable.other.member", Replace))),
+    ("event", Some(("variable.other.member", Replace))),
+    ("enumMember", Some(("type.enum.variant", Replace))),
+    ("function", Some(("function", Refine))),
+    ("method", Some(("function.method", Replace))),
+    ("macro", Some(("function.macro", Replace))),
+    ("keyword", Some(("keyword", Refine))),
+    ("modifier", Some(("keyword.storage.modifier", Refine))),
+    ("decorator", Some(("attribute", Replace))),
+    ("label", Some(("label", Replace))),
 ];
 
 /// The scope a token is drawn as, and how it meets the grammar's highlight.
@@ -61,9 +63,14 @@ impl Selector {
             "*" => None,
             name => Some(name.to_string()),
         };
-        let modifiers: Vec<String> = parts.map(str::to_string).collect();
-        if modifiers.iter().any(String::is_empty) {
-            return None;
+        let mut modifiers: Vec<String> = Vec::new();
+        for modifier in parts {
+            if modifier.is_empty() {
+                return None;
+            }
+            if !modifiers.iter().any(|named| named == modifier) {
+                modifiers.push(modifier.to_string());
+            }
         }
         Some(Self { token_type, modifiers })
     }
@@ -74,13 +81,15 @@ impl Selector {
 struct Rule {
     selector: Selector,
     draw: Option<Scope>,
+    /// From the server's table rather than the standard rules.
+    from_server: bool,
 }
 
-/// How one server's tokens are drawn. Of the rules a token matches, the one naming the most of
-/// its modifiers wins, then one naming its type over `*`, then the later.
+/// How one server's tokens are drawn. Of the rules a token matches, the server's own win over
+/// the standard ones; then the one naming the most of its modifiers, then one naming its type
+/// over `*`, then the one whose key sorts last.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenRules {
-    /// The standard rules, then the server's own.
     rules: Vec<Rule>,
 }
 
@@ -88,9 +97,10 @@ impl Default for TokenRules {
     fn default() -> Self {
         let rules = STANDARD
             .iter()
-            .map(|(selector, scope, merge)| Rule {
+            .map(|(selector, draw)| Rule {
                 selector: Selector::parse(selector).expect("a standard selector"),
-                draw: Some(Scope { id: ScopeId::intern(scope), merge: *merge }),
+                draw: draw.map(|(scope, merge)| Scope { id: ScopeId::intern(scope), merge }),
+                from_server: false,
             })
             .collect();
         Self { rules }
@@ -106,59 +116,61 @@ impl TokenRules {
                 tracing::warn!("semantic-tokens: `{key}` is not `type.modifier`; ignoring it");
                 continue;
             };
-            match read_draw(&value) {
-                Ok(draw) => rules.rules.push(Rule { selector, draw }),
+            match read_draw(value) {
+                Ok(draw) => rules.rules.push(Rule { selector, draw, from_server: true }),
                 Err(reason) => tracing::warn!("semantic-tokens: `{key}` {reason}; ignoring it"),
             }
         }
         rules
     }
 
-    /// The token types to tell the server this client draws.
-    pub fn token_types(&self) -> Vec<String> {
-        let mut types: Vec<String> = Vec::new();
-        for name in self.rules.iter().filter_map(|rule| rule.selector.token_type.as_ref()) {
-            if !types.contains(name) {
-                types.push(name.clone());
-            }
-        }
-        types
-    }
-
-    /// The token modifiers to tell the server this client reads.
-    pub fn token_modifiers(&self) -> Vec<String> {
-        let mut modifiers: Vec<String> = Vec::new();
-        for name in self.rules.iter().flat_map(|rule| &rule.selector.modifiers) {
-            if !modifiers.contains(name) {
-                modifiers.push(name.clone());
-            }
-        }
-        modifiers
+    /// The token types and modifiers to tell the server this client reads.
+    pub fn names(&self) -> TokenNames {
+        let mut seen = HashSet::new();
+        let types = self
+            .rules
+            .iter()
+            .filter_map(|rule| rule.selector.token_type.as_deref())
+            .filter(|name| seen.insert(*name))
+            .map(str::to_string)
+            .collect();
+        let mut seen = HashSet::new();
+        let modifiers = self
+            .rules
+            .iter()
+            .flat_map(|rule| &rule.selector.modifiers)
+            .filter(|name| seen.insert(name.as_str()))
+            .cloned()
+            .collect();
+        TokenNames { types, modifiers }
     }
 }
 
+/// A `{ scope, merge }` entry.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DrawTable {
+    scope: String,
+    #[serde(default = "replace")]
+    merge: ScopeMerge,
+}
+
+fn replace() -> ScopeMerge {
+    Replace
+}
+
 /// A scope name, `{ scope, merge }`, or `false` for the grammar's.
-fn read_draw(value: &toml::Value) -> Result<Option<Scope>, String> {
-    let (scope, merge) = match value {
+fn read_draw(value: toml::Value) -> Result<Option<Scope>, String> {
+    let DrawTable { scope, merge } = match value {
         toml::Value::Boolean(false) => return Ok(None),
-        toml::Value::String(scope) => (scope.as_str(), Replace),
-        toml::Value::Table(table) => {
-            let Some(scope) = table.get("scope").and_then(toml::Value::as_str) else {
-                return Err("has no `scope`".to_string());
-            };
-            let merge = match table.get("merge").map(toml::Value::as_str) {
-                None | Some(Some("replace")) => Replace,
-                Some(Some("refine")) => Refine,
-                Some(_) => return Err("has a `merge` other than \"refine\" or \"replace\"".into()),
-            };
-            (scope, merge)
-        }
+        toml::Value::String(scope) => DrawTable { scope, merge: Replace },
+        table @ toml::Value::Table(_) => table.try_into().map_err(|error| format!("{error}"))?,
         _ => return Err("is not a scope, a `{ scope, merge }` table, or `false`".to_string()),
     };
     if scope.is_empty() {
         return Err("names no scope".to_string());
     }
-    Ok(Some(Scope { id: ScopeId::intern(scope), merge }))
+    Ok(Some(Scope { id: ScopeId::intern(&scope), merge }))
 }
 
 impl<'de> Deserialize<'de> for TokenRules {
@@ -196,23 +208,25 @@ impl Legend {
             .token_types
             .iter()
             .map(|name| {
-                let mut ranked: Vec<((usize, bool, usize), Candidate)> = rules
+                let mut ranked: Vec<((bool, u32, bool, usize), Candidate)> = rules
                     .rules
                     .iter()
                     .enumerate()
                     .filter(|(_, rule)| rule.selector.token_type.as_ref().is_none_or(|t| t == name))
                     .filter_map(|(order, rule)| {
-                        let modifiers = &rule.selector.modifiers;
                         // A modifier the server never sends cannot be matched.
-                        let needs = modifiers
+                        let needs = rule
+                            .selector
+                            .modifiers
                             .iter()
                             .map(bit_of)
                             .try_fold(0u32, |needs, bit| Some(needs | 1 << bit?))?;
-                        let rank = (modifiers.len(), rule.selector.token_type.is_some(), order);
+                        let typed = rule.selector.token_type.is_some();
+                        let rank = (rule.from_server, needs.count_ones(), typed, order);
                         Some((rank, Candidate { needs, draw: rule.draw }))
                     })
                     .collect();
-                ranked.sort_by(|(a, _), (b, _)| b.cmp(a));
+                ranked.sort_by_key(|(rank, _)| Reverse(*rank));
                 ranked.into_iter().map(|(_, candidate)| candidate).collect()
             })
             .collect();
@@ -322,11 +336,50 @@ mod tests {
     }
 
     #[test]
-    fn a_standard_modifier_is_drawn() {
+    fn a_readonly_variable_is_left_to_the_grammar() {
         let legend = legend(&TokenRules::default(), &["variable"], &["declaration", "readonly"]);
 
-        assert_eq!(drawn(&legend, 0, 0b10), Some("constant"));
+        assert_eq!(drawn(&legend, 0, 0b10), None);
         assert_eq!(drawn(&legend, 0, 0b01), Some("variable"));
+    }
+
+    #[test]
+    fn a_server_rule_wins_over_a_standard_one_naming_more_modifiers() {
+        let rules = rules(
+            r#"
+            variable = "variable.other"
+            "*.injected" = false
+            "#,
+        );
+        let legend = legend(&rules, &["variable", "keyword"], &["readonly", "injected"]);
+
+        assert_eq!(drawn(&legend, 0, 0b01), Some("variable.other"));
+        assert_eq!(drawn(&legend, 1, 0b10), None);
+        assert_eq!(drawn(&legend, 0, 0b11), None, "the server's rule naming more modifiers");
+    }
+
+    #[test]
+    fn a_modifier_named_twice_counts_once() {
+        let rules = rules(
+            r#"
+            "keyword.a.a" = "keyword.control"
+            "keyword.b" = "keyword.operator"
+            "#,
+        );
+        let legend = legend(&rules, &["keyword"], &["a", "b"]);
+
+        assert_eq!(drawn(&legend, 0, 0b11), Some("keyword.operator"), "the key sorting last");
+    }
+
+    #[test]
+    fn a_modifier_past_the_first_thirty_two_is_never_matched() {
+        let rules = rules(r#""function.last" = "function.builtin""#);
+        let mut modifiers: Vec<String> = (0..32).map(|bit| format!("m{bit}")).collect();
+        modifiers.push("last".to_string());
+        let modifiers: Vec<&str> = modifiers.iter().map(String::as_str).collect();
+        let legend = legend(&rules, &["function"], &modifiers);
+
+        assert_eq!(drawn(&legend, 0, u32::MAX), Some("function"));
     }
 
     #[test]
@@ -349,15 +402,20 @@ mod tests {
             "#,
         );
 
-        assert_eq!(rules.rules.len(), TokenRules::default().rules.len() + 1);
+        let legend = legend(&rules, &["const", "builtinType", "lifetime", "union", "static"], &[]);
+
+        assert_eq!(drawn(&legend, 0, 0), Some("constant"));
+        for token_type in 1..5 {
+            assert_eq!(drawn(&legend, token_type, 0), None);
+        }
     }
 
     #[test]
     fn the_client_says_it_understands_every_type_and_modifier_a_rule_names() {
-        let rules = rules(r#""keyword.controlFlow" = "keyword.control""#);
+        let names = rules(r#""keyword.controlFlow" = "keyword.control""#).names();
 
-        assert!(rules.token_types().contains(&"enumMember".to_string()));
-        assert_eq!(rules.token_types().iter().filter(|name| *name == "keyword").count(), 1);
-        assert_eq!(rules.token_modifiers(), ["readonly", "controlFlow"]);
+        assert!(names.types.contains(&"enumMember".to_string()));
+        assert_eq!(names.types.iter().filter(|name| *name == "keyword").count(), 1);
+        assert_eq!(names.modifiers, ["readonly", "controlFlow"]);
     }
 }

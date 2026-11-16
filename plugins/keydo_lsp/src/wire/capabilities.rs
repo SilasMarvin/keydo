@@ -1,7 +1,6 @@
 //! What each side says it can do.
 
 use std::path::Path;
-use std::sync::Arc;
 
 use gen_lsp_types::ClientCapabilities;
 use gen_lsp_types::ClientCodeActionKindOptions;
@@ -13,6 +12,7 @@ use gen_lsp_types::ClientInfo;
 use gen_lsp_types::ClientSemanticTokensRequestFullDelta;
 use gen_lsp_types::ClientSemanticTokensRequestOptions;
 use gen_lsp_types::ClientSemanticTokensRequestOptionsFull;
+use gen_lsp_types::ClientSemanticTokensRequestOptionsRange;
 use gen_lsp_types::ClientSignatureInformationOptions;
 use gen_lsp_types::ClientSignatureParameterInformationOptions;
 use gen_lsp_types::CodeActionClientCapabilities;
@@ -55,6 +55,8 @@ use gen_lsp_types::RenameRequest;
 use gen_lsp_types::Request;
 use gen_lsp_types::ResourceOperationKind;
 use gen_lsp_types::SemanticTokensClientCapabilities;
+use gen_lsp_types::SemanticTokensLegend;
+use gen_lsp_types::SemanticTokensOptionsRange;
 use gen_lsp_types::SemanticTokensProvider;
 use gen_lsp_types::SemanticTokensRequest;
 use gen_lsp_types::SemanticTokensWorkspaceClientCapabilities;
@@ -76,9 +78,6 @@ use gen_lsp_types::WorkspaceSymbolRequest;
 use serde_json::Value;
 use serde_json::json;
 
-use crate::semantic;
-use crate::semantic::rules::Legend;
-use crate::semantic::rules::TokenRules;
 use crate::wire::decode;
 use crate::wire::uri;
 
@@ -154,8 +153,30 @@ pub struct Capabilities {
     pub pull_diagnostics: bool,
     /// The namespace a server files its pulled diagnostics under, if it named one.
     pub diagnostic_identifier: Option<String>,
-    /// Answers `textDocument/semanticTokens/full`, in the terms of its legend.
-    pub semantic_tokens: Option<semantic::Offer>,
+    pub semantic_tokens: Option<TokensOffer>,
+}
+
+/// How a server answers for a whole document's semantic tokens, in the terms of its legend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokensOffer {
+    pub legend: SemanticTokensLegend,
+    pub request: TokensRequest,
+}
+
+/// Which request a whole document's semantic tokens are asked with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokensRequest {
+    /// `full`, and `full/delta` against its last answer if `delta`.
+    Full { delta: bool },
+    /// `range`, over the whole document, from a server that answers no other.
+    Range,
+}
+
+/// The token types and modifiers a client tells a server it reads.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TokenNames {
+    pub types: Vec<String>,
+    pub modifiers: Vec<String>,
 }
 
 impl Default for Capabilities {
@@ -198,15 +219,14 @@ macro_rules! offered {
 impl Capabilities {
     /// Reads the `capabilities` object out of an `initialize` result, leaving out what does not
     /// read.
-    /// What a server offers, reading its token legend through `token_rules`.
-    pub fn from_initialize(mut result: Value, token_rules: &TokenRules) -> Self {
+    pub fn from_initialize(mut result: Value) -> Self {
         let Some(capabilities) = result.get_mut("capabilities").map(Value::take) else {
             return Self::default();
         };
-        Self::from_server(decode::pruned(capabilities), token_rules)
+        Self::from_server(decode::pruned(capabilities))
     }
 
-    fn from_server(capabilities: ServerCapabilities, token_rules: &TokenRules) -> Self {
+    fn from_server(capabilities: ServerCapabilities) -> Self {
         let (sync, wants_open_close) = document_sync(capabilities.text_document_sync.as_ref());
         let completion = capabilities.completion_provider;
         let signature_help = capabilities.signature_help_provider;
@@ -218,15 +238,21 @@ impl Capabilities {
                     options.semantic_tokens_options
                 }
             };
-            let delta = match options.full? {
-                Full::Bool(false) => return None,
-                Full::Bool(true) => false,
-                Full::SemanticTokensFullDelta(full) => full.delta == Some(true),
+            let request = match (options.full, options.range) {
+                (Some(Full::Bool(true)), _) => TokensRequest::Full { delta: false },
+                (Some(Full::SemanticTokensFullDelta(full)), _) => {
+                    TokensRequest::Full { delta: full.delta == Some(true) }
+                }
+                (
+                    _,
+                    Some(
+                        SemanticTokensOptionsRange::Bool(true)
+                        | SemanticTokensOptionsRange::Object(_),
+                    ),
+                ) => TokensRequest::Range,
+                _ => return None,
             };
-            Some(semantic::Offer {
-                legend: Arc::new(Legend::read(&options.legend, token_rules)),
-                delta,
-            })
+            Some(TokensOffer { legend: options.legend, request })
         });
         Self {
             sync,
@@ -367,7 +393,7 @@ impl Feature {
 pub fn client(
     root: &Path,
     initialization_options: Option<Value>,
-    token_rules: &TokenRules,
+    token_names: TokenNames,
 ) -> InitializeParams {
     let workspace = WorkspaceClientCapabilities {
         diagnostics: Some(DiagnosticWorkspaceClientCapabilities { refresh_support: Some(true) }),
@@ -483,15 +509,15 @@ pub fn client(
         semantic_tokens: Some(SemanticTokensClientCapabilities {
             dynamic_registration: Some(false),
             requests: ClientSemanticTokensRequestOptions {
-                range: None,
+                range: Some(ClientSemanticTokensRequestOptionsRange::Bool(true)),
                 full: Some(
                     ClientSemanticTokensRequestOptionsFull::ClientSemanticTokensRequestFullDelta(
                         ClientSemanticTokensRequestFullDelta { delta: Some(true) },
                     ),
                 ),
             },
-            token_types: token_rules.token_types(),
-            token_modifiers: token_rules.token_modifiers(),
+            token_types: token_names.types,
+            token_modifiers: token_names.modifiers,
             formats: vec![TokenFormat::Relative],
             overlapping_token_support: Some(false),
             multiline_token_support: Some(false),
@@ -542,7 +568,7 @@ mod tests {
     use super::*;
 
     fn read(result: Value) -> Capabilities {
-        Capabilities::from_initialize(result, &TokenRules::default())
+        Capabilities::from_initialize(result)
     }
 
     /// What a wiring table says about `feature`, or a failure naming the feature it left out.
@@ -639,7 +665,7 @@ mod tests {
 
     #[test]
     fn the_client_says_it_fetches_an_items_extra_edits_on_accept() {
-        let sent = serde_json::to_value(client(Path::new("/work"), None, &TokenRules::default()))
+        let sent = serde_json::to_value(client(Path::new("/work"), None, TokenNames::default()))
             .expect("serializes");
         let resolvable = &sent["capabilities"]["textDocument"]["completion"]["completionItem"]["resolveSupport"]
             ["properties"];
@@ -783,5 +809,33 @@ mod tests {
         for (asked, feature) in wiring {
             assert_eq!(asked, feature, "{} is asked by another feature's request", feature.label());
         }
+    }
+
+    fn tokens_offered(provider: Value) -> Option<TokensRequest> {
+        let legend = json!({ "tokenTypes": [], "tokenModifiers": [] });
+        let mut provider = provider;
+        provider["legend"] = legend;
+        read(json!({ "capabilities": { "semanticTokensProvider": provider } }))
+            .semantic_tokens
+            .map(|offer| offer.request)
+    }
+
+    #[test]
+    fn a_server_answering_only_ranges_is_asked_for_the_whole_document_as_one() {
+        assert_eq!(
+            tokens_offered(json!({ "full": { "delta": true }, "range": true })),
+            Some(TokensRequest::Full { delta: true })
+        );
+        assert_eq!(
+            tokens_offered(json!({ "full": true })),
+            Some(TokensRequest::Full { delta: false })
+        );
+        assert_eq!(tokens_offered(json!({ "range": true })), Some(TokensRequest::Range));
+        assert_eq!(
+            tokens_offered(json!({ "full": false, "range": {} })),
+            Some(TokensRequest::Range)
+        );
+        assert_eq!(tokens_offered(json!({ "full": false, "range": false })), None);
+        assert_eq!(tokens_offered(json!({})), None);
     }
 }

@@ -18,6 +18,7 @@ use std::ops::Range;
 use parking_lot::RwLock;
 use ratatui::style::Style;
 use ropey::RopeSlice;
+use serde::Deserialize;
 
 use crate::buffer::BufferId;
 use crate::config::EditorConfig;
@@ -82,10 +83,12 @@ pub struct RangeHighlight {
     pub priority: i32,
 }
 
-/// How a [`ScopeHighlight`] meets the syntax highlight beneath it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How a [`ScopeHighlight`] meets the syntax highlight beneath it, judged by the innermost
+/// grammar capture's scope name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ScopeMerge {
-    /// Drawn unless the syntax highlight is the scope or one beneath it, which says as much and
+    /// Drawn unless the innermost capture is the scope or one beneath it, which says as much and
     /// more.
     Refine,
     /// Drawn whatever the syntax highlight is.
@@ -93,7 +96,12 @@ pub enum ScopeMerge {
 }
 
 /// A char range named as one scope and drawn in place of the syntax highlight there, as its
-/// [`ScopeMerge`] says. A scope the theme does not style leaves the syntax highlight be.
+/// [`ScopeMerge`] says: the text's base style patched with the scope's, the syntax style
+/// dropped. A scope the theme does not style leaves the syntax highlight be.
+///
+/// Where scope highlights overlap, the highest `priority` (then the later emitted) alone decides
+/// the stretch; a lower one beneath is not consulted when the winner refines. Priorities rank
+/// scope highlights only, apart from range and line highlights.
 pub struct ScopeHighlight {
     /// Half-open char range in the document.
     pub range: Range<usize>,
@@ -177,7 +185,7 @@ pub struct LoweredDecorations {
     /// Disjoint char ranges, sorted by start, each with its covering styles merged low→high.
     ranges: Vec<(Range<usize>, Style)>,
     /// Disjoint char ranges, sorted by start, each with the scope that won it.
-    scopes: Vec<(Range<usize>, (ScopeId, ScopeMerge))>,
+    scopes: Vec<(Range<usize>, ScopeClaim)>,
 }
 
 impl LoweredDecorations {
@@ -224,36 +232,37 @@ impl LoweredDecorations {
     }
 }
 
-fn flatten_ranges(mut highlights: Vec<RangeHighlight>) -> Vec<(Range<usize>, Style)> {
-    highlights.retain(|h| !h.range.is_empty());
-    if highlights.is_empty() {
-        return Vec::new();
-    }
-
+/// Each stretch of text over which the set of `items` covering it holds still, with what `reduce`
+/// makes of that set (indices into `items`, in the order they opened); adjacent equal stretches
+/// are joined.
+fn sweep<H, T: PartialEq>(
+    items: &[H],
+    range: impl Fn(&H) -> &Range<usize>,
+    mut reduce: impl FnMut(&[usize]) -> T,
+) -> Vec<(Range<usize>, T)> {
     // (position, +1 open / -1 close, index); closes sort before opens at the same position.
-    let mut events: Vec<(usize, i8, usize)> = Vec::with_capacity(highlights.len() * 2);
-    for (i, h) in highlights.iter().enumerate() {
-        events.push((h.range.start, 1, i));
-        events.push((h.range.end, -1, i));
+    let mut events: Vec<(usize, i8, usize)> = Vec::with_capacity(items.len() * 2);
+    for (i, item) in items.iter().enumerate() {
+        let range = range(item);
+        if !range.is_empty() {
+            events.push((range.start, 1, i));
+            events.push((range.end, -1, i));
+        }
     }
     // The index is part of the key: an unstable sort promises nothing about equal ones.
     events.sort_unstable_by_key(|&(pos, delta, at)| (pos, delta, at));
 
-    let mut segments: Vec<(Range<usize>, Style)> = Vec::new();
+    let mut segments: Vec<(Range<usize>, T)> = Vec::new();
     let mut active: Vec<usize> = Vec::new();
-    let mut prev = events[0].0;
+    let mut prev = events.first().map_or(0, |event| event.0);
     let mut i = 0;
     while i < events.len() {
         let pos = events[i].0;
         if pos > prev && !active.is_empty() {
-            // Sink index breaks a priority tie: the later of two equal claims lands on top.
-            active.sort_by_key(|&idx| (highlights[idx].priority, idx));
-            let style = active
-                .iter()
-                .fold(Style::default(), |merged, &idx| merged.patch(highlights[idx].style));
+            let value = reduce(&active);
             match segments.last_mut() {
-                Some((range, last)) if range.end == prev && *last == style => range.end = pos,
-                _ => segments.push((prev..pos, style)),
+                Some((range, last)) if range.end == prev && *last == value => range.end = pos,
+                _ => segments.push((prev..pos, value)),
             }
         }
         while i < events.len() && events[i].0 == pos {
@@ -270,59 +279,59 @@ fn flatten_ranges(mut highlights: Vec<RangeHighlight>) -> Vec<(Range<usize>, Sty
     segments
 }
 
+/// The covering styles of each stretch, patched low to high priority.
+fn flatten_ranges(highlights: Vec<RangeHighlight>) -> Vec<(Range<usize>, Style)> {
+    let mut order = Vec::new();
+    sweep(
+        &highlights,
+        |h| &h.range,
+        |active| {
+            order.clear();
+            order.extend_from_slice(active);
+            // Sink index breaks a priority tie: the later of two equal claims lands on top.
+            order.sort_by_key(|&idx| (highlights[idx].priority, idx));
+            order.iter().fold(Style::default(), |merged, &idx| merged.patch(highlights[idx].style))
+        },
+    )
+}
+
 /// The scope winning each stretch of text: the highest priority, and the later of equals.
-fn flatten_scopes(
-    mut highlights: Vec<ScopeHighlight>,
-) -> Vec<(Range<usize>, (ScopeId, ScopeMerge))> {
-    highlights.retain(|h| !h.range.is_empty());
-    if highlights.is_empty() {
-        return Vec::new();
-    }
+fn flatten_scopes(highlights: Vec<ScopeHighlight>) -> Vec<(Range<usize>, ScopeClaim)> {
+    sweep(
+        &highlights,
+        |h| &h.range,
+        |active| {
+            let winner = active
+                .iter()
+                .copied()
+                .max_by_key(|&idx| (highlights[idx].priority, idx))
+                .expect("a stretch is only reduced while something covers it");
+            ScopeClaim { scope: highlights[winner].scope, merge: highlights[winner].merge }
+        },
+    )
+}
 
-    let mut events: Vec<(usize, i8, usize)> = Vec::with_capacity(highlights.len() * 2);
-    for (i, h) in highlights.iter().enumerate() {
-        events.push((h.range.start, 1, i));
-        events.push((h.range.end, -1, i));
-    }
-    events.sort_unstable_by_key(|&(pos, delta, at)| (pos, delta, at));
+/// The scope a stretch of text is drawn as, and how.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ScopeClaim {
+    scope: ScopeId,
+    merge: ScopeMerge,
+}
 
-    let mut segments: Vec<(Range<usize>, (ScopeId, ScopeMerge))> = Vec::new();
-    let mut active: Vec<usize> = Vec::new();
-    let mut prev = events[0].0;
-    let mut i = 0;
-    while i < events.len() {
-        let pos = events[i].0;
-        let winner = active.iter().copied().max_by_key(|&idx| (highlights[idx].priority, idx));
-        if pos > prev
-            && let Some(winner) = winner
-        {
-            let scope = (highlights[winner].scope, highlights[winner].merge);
-            match segments.last_mut() {
-                Some((range, last)) if range.end == prev && *last == scope => range.end = pos,
-                _ => segments.push((prev..pos, scope)),
-            }
-        }
-        while i < events.len() && events[i].0 == pos {
-            let (_, delta, idx) = events[i];
-            if delta > 0 {
-                active.push(idx);
-            } else {
-                active.retain(|&a| a != idx);
-            }
-            i += 1;
-        }
-        prev = pos;
-    }
-    segments
+/// A syntax scope last checked against a refining scope, and whether it refines it.
+#[derive(Clone, Copy)]
+struct Refinement {
+    syntax: ScopeId,
+    scope: ScopeId,
+    refines: bool,
 }
 
 /// Draws scope highlights into syntax highlighting as graphemes draw; `char_idx` must be
 /// non-decreasing across calls.
 pub struct ScopeStyleCursor<'a> {
-    segments: &'a [(Range<usize>, (ScopeId, ScopeMerge))],
+    segments: &'a [(Range<usize>, ScopeClaim)],
     idx: usize,
-    /// The last syntax scope checked against a refining scope, and whether it refines it.
-    last: Option<(ScopeId, ScopeId, bool)>,
+    last: Option<Refinement>,
 }
 
 impl ScopeStyleCursor<'_> {
@@ -342,19 +351,20 @@ impl ScopeStyleCursor<'_> {
             }
             self.idx += 1;
         }
-        let Some((range, (scope, merge))) = self.segments.get(self.idx) else {
+        let Some((range, claim)) = self.segments.get(self.idx) else {
             return syntax_style;
         };
         if !range.contains(&char_idx) {
             return syntax_style;
         }
-        if *merge == ScopeMerge::Refine
+        let ScopeClaim { scope, merge } = *claim;
+        if merge == ScopeMerge::Refine
             && let Some(syntax) = syntax
-            && self.refines(syntax, *scope)
+            && self.refines(syntax, scope)
         {
             return syntax_style;
         }
-        match theme.scope_style(*scope) {
+        match theme.scope_style(scope) {
             Some(style) => base.patch(style),
             None => syntax_style,
         }
@@ -362,14 +372,10 @@ impl ScopeStyleCursor<'_> {
 
     fn refines(&mut self, syntax: ScopeId, scope: ScopeId) -> bool {
         match self.last {
-            Some((last_syntax, last_scope, refines))
-                if last_syntax == syntax && last_scope == scope =>
-            {
-                refines
-            }
+            Some(last) if last.syntax == syntax && last.scope == scope => last.refines,
             _ => {
                 let refines = syntax.is_within(scope);
-                self.last = Some((syntax, scope, refines));
+                self.last = Some(Refinement { syntax, scope, refines });
                 refines
             }
         }

@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering;
 
 use parking_lot::RwLock;
 
@@ -21,9 +23,12 @@ struct Interner {
 
 // Scope names are a small, fixed vocabulary, so each is leaked once and lives for the process.
 static INTERNER: LazyLock<RwLock<Interner>> = LazyLock::new(RwLock::default);
+/// How many names are interned, read without the lock.
+static INTERNED: AtomicU32 = AtomicU32::new(0);
 
 impl ScopeId {
-    /// The id of `name`, the same for every call with the same name.
+    /// The id of `name`, the same for every call with the same name. Each name is kept for the
+    /// life of the process, so names come from grammars and config, never from a server.
     pub fn intern(name: &str) -> Self {
         if let Some(id) = INTERNER.read().ids.get(name) {
             return *id;
@@ -32,13 +37,15 @@ impl ScopeId {
         if let Some(id) = interner.ids.get(name) {
             return *id;
         }
-        let id = ScopeId(u32::try_from(interner.names.len()).expect("fewer than 2^32 scopes"));
+        let id = ScopeId(u32::try_from(interner.names.len()).expect("fewer scopes than a u32"));
         let name: &'static str = Box::leak(name.into());
         interner.names.push(name);
         interner.ids.insert(name, id);
+        INTERNED.store(id.0 + 1, Ordering::Release);
         id
     }
 
+    /// The name this id was interned from.
     pub fn name(self) -> &'static str {
         INTERNER.read().names[self.0 as usize]
     }
@@ -59,14 +66,14 @@ impl ScopeId {
     }
 
     /// The highlight a grammar capture of this scope is reported as.
-    pub fn highlight(self) -> Highlight {
+    pub(crate) fn highlight(self) -> Highlight {
         Highlight::new(self.0)
     }
 
     /// The scope a grammar reported `highlight` for, if it names one.
-    pub fn of(highlight: Highlight) -> Option<Self> {
+    pub(crate) fn of(highlight: Highlight) -> Option<Self> {
         let id = highlight.get();
-        ((id as usize) < INTERNER.read().names.len()).then_some(ScopeId(id))
+        (id < INTERNED.load(Ordering::Acquire)).then_some(ScopeId(id))
     }
 }
 
