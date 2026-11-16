@@ -261,22 +261,32 @@ impl Loader {
 pub struct Theme {
     name: String,
 
-    // UI styles are stored in a HashMap
     styles: HashMap<String, Style>,
-
-    // tree-sitter highlight styles are stored in a Vec to optimize lookups
-    scopes: Vec<String>,
-    highlights: Vec<Style>,
     resolved: ResolvedScopes,
 }
 
-/// Each [`ScopeId`]'s index into a theme's highlights, found on first draw.
-#[derive(Debug, Default)]
-struct ResolvedScopes(RwLock<Vec<Option<Option<u32>>>>);
+/// What a [`ScopeId`] resolves to in one theme.
+#[derive(Debug, Clone, Copy, Default)]
+enum Resolved {
+    #[default]
+    Unresolved,
+    Unstyled,
+    Styled(Style),
+}
+
+/// Each [`ScopeId`]'s style, found on first draw.
+#[derive(Default)]
+struct ResolvedScopes(RwLock<Vec<Resolved>>);
 
 impl Clone for ResolvedScopes {
     fn clone(&self) -> Self {
         Self(RwLock::new(self.0.read().clone()))
+    }
+}
+
+impl std::fmt::Debug for ResolvedScopes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ResolvedScopes").field(&self.0.read().len()).finish()
     }
 }
 
@@ -360,12 +370,8 @@ impl<'de> Deserialize<'de> for Theme {
     }
 }
 
-fn build_theme_values(
-    mut values: Map<String, Value>,
-) -> (HashMap<String, Style>, Vec<String>, Vec<Style>, Vec<String>) {
+fn build_theme_values(mut values: Map<String, Value>) -> (HashMap<String, Style>, Vec<String>) {
     let mut styles = HashMap::new();
-    let mut scopes = Vec::new();
-    let mut highlights = Vec::new();
 
     let mut warnings = Vec::new();
 
@@ -382,72 +388,44 @@ fn build_theme_values(
     // remove inherits from value to prevent errors
     let _ = values.remove("inherits");
     styles.reserve(values.len());
-    scopes.reserve(values.len());
-    highlights.reserve(values.len());
     for (name, style_value) in values {
         let mut style = Style::default();
         if let Err(err) = palette.parse_style(&mut style, style_value) {
             warnings.push(format!("Failed to parse style for key {name:?}. {err}"));
         }
-
-        // these are used both as UI and as highlights
-        styles.insert(name.clone(), style);
-        scopes.push(name);
-        highlights.push(style);
+        styles.insert(name, style);
     }
 
-    (styles, scopes, highlights, warnings)
+    (styles, warnings)
 }
 
 impl Theme {
-    /// To allow `Highlight` to represent arbitrary RGB colors without turning it into an enum,
-    /// we interpret the last 256^3 numbers as RGB.
-    const RGB_START: u32 = (u32::MAX << (8 + 8 + 8)) - 1 - (u32::MAX - Highlight::MAX);
-
-    /// Interpret a Highlight with the RGB foreground
-    fn decode_rgb_highlight(highlight: Highlight) -> Option<(u8, u8, u8)> {
-        (highlight.get() > Self::RGB_START).then(|| {
-            let [b, g, r, ..] = (highlight.get() + 1).to_le_bytes();
-            (r, g, b)
-        })
-    }
-
-    /// Create a Highlight that represents an RGB color
-    pub fn rgb_highlight(r: u8, g: u8, b: u8) -> Highlight {
-        // -1 because highlight is "non-max": u32::MAX is reserved for the null pointer
-        // optimization.
-        Highlight::new(u32::from_le_bytes([b, g, r, u8::MAX]) - 1)
-    }
-
     /// The style of `highlight`, or none for a scope this theme does not style.
     #[inline]
     pub fn highlight(&self, highlight: Highlight) -> Style {
-        if let Some((red, green, blue)) = Self::decode_rgb_highlight(highlight) {
-            Style::new().fg(Color::Rgb(red, green, blue))
-        } else {
-            ScopeId::of(highlight).and_then(|scope| self.scope_style(scope)).unwrap_or_default()
-        }
+        ScopeId::of(highlight).and_then(|scope| self.scope_style(scope)).unwrap_or_default()
     }
 
     /// The style of `scope`, or of the nearest scope it is beneath that this theme styles.
     pub fn scope_style(&self, scope: ScopeId) -> Option<Style> {
         let at = scope.index();
-        let known = self.resolved.0.read().get(at).copied().flatten();
-        let index = known.unwrap_or_else(|| {
-            let index = self.find_scope_index(scope.name()).map(|index| index as u32);
-            let mut resolved = self.resolved.0.write();
-            if resolved.len() <= at {
-                resolved.resize(at + 1, None);
+        let known = self.resolved.0.read().get(at).copied().unwrap_or_default();
+        let resolved = match known {
+            Resolved::Unresolved => {
+                let found = self.try_get(scope.name()).map_or(Resolved::Unstyled, Resolved::Styled);
+                let mut resolved = self.resolved.0.write();
+                if resolved.len() <= at {
+                    resolved.resize(at + 1, Resolved::Unresolved);
+                }
+                resolved[at] = found;
+                found
             }
-            resolved[at] = Some(index);
-            index
-        })?;
-        self.highlights.get(index as usize).copied()
-    }
-
-    #[inline]
-    pub fn scope(&self, index: usize) -> &str {
-        &self.scopes[index]
+            known => known,
+        };
+        match resolved {
+            Resolved::Styled(style) => Some(style),
+            Resolved::Unresolved | Resolved::Unstyled => None,
+        }
     }
 
     pub fn name(&self) -> &str {
@@ -464,16 +442,7 @@ impl Theme {
 
     pub fn set(&mut self, scope: String, style: Style) {
         self.resolved = ResolvedScopes::default();
-        if self.styles.insert(scope.to_string(), style).is_some() {
-            for (name, highlights) in self.scopes.iter().zip(self.highlights.iter_mut()) {
-                if *name == scope {
-                    *highlights = style;
-                }
-            }
-        } else {
-            self.scopes.push(scope);
-            self.highlights.push(style);
-        }
+        self.styles.insert(scope, style);
     }
 
     /// Get the style of a scope, falling back to dot separated broader
@@ -489,28 +458,6 @@ impl Theme {
     /// will return `None`, even if `ui.text` is.
     pub fn try_get_exact(&self, scope: &str) -> Option<Style> {
         self.styles.get(scope).copied()
-    }
-
-    #[inline]
-    pub fn scopes(&self) -> &[String] {
-        &self.scopes
-    }
-
-    pub fn find_scope_index_exact(&self, scope: &str) -> Option<usize> {
-        self.scopes().iter().position(|s| s == scope)
-    }
-
-    pub fn find_scope_index(&self, mut scope: &str) -> Option<usize> {
-        loop {
-            if let Some(highlight) = self.find_scope_index_exact(scope) {
-                return Some(highlight);
-            }
-            if let Some(new_end) = scope.rfind('.') {
-                scope = &scope[..new_end];
-            } else {
-                return None;
-            }
-        }
     }
 
     pub fn is_16_color(&self) -> bool {
@@ -529,9 +476,9 @@ impl Theme {
     }
 
     fn from_keys(toml_keys: Map<String, Value>) -> (Self, Vec<String>) {
-        let (styles, scopes, highlights, load_errors) = build_theme_values(toml_keys);
+        let (styles, load_errors) = build_theme_values(toml_keys);
 
-        let theme = Self { styles, scopes, highlights, ..Default::default() };
+        let theme = Self { styles, ..Default::default() };
         (theme, load_errors)
     }
 }
@@ -778,47 +725,12 @@ mod tests {
         );
     }
 
-    // tests for parsing an RGB `Highlight`
-
     #[test]
-    fn convert_to_and_from() {
-        let (r, g, b) = (0xFF, 0xFE, 0xFA);
-        let highlight = Theme::rgb_highlight(r, g, b);
-        assert_eq!(Theme::decode_rgb_highlight(highlight), Some((r, g, b)));
-    }
-
-    /// make sure we can store all the colors at the end
-    #[test]
-    fn full_numeric_range() {
-        assert_eq!(Highlight::MAX - Theme::RGB_START, 256_u32.pow(3));
-    }
-
-    #[test]
-    fn retrieve_color() {
-        // color in the middle
-        let (r, g, b) = (0x14, 0xAA, 0xF7);
+    fn a_highlight_naming_no_scope_has_no_style() {
         assert_eq!(
-            Theme::default().highlight(Theme::rgb_highlight(r, g, b)),
-            Style::new().fg(Color::Rgb(r, g, b))
+            Theme::default().highlight(Highlight::new(Highlight::MAX - 1)),
+            Style::default()
         );
-        // pure black
-        let (r, g, b) = (0x00, 0x00, 0x00);
-        assert_eq!(
-            Theme::default().highlight(Theme::rgb_highlight(r, g, b)),
-            Style::new().fg(Color::Rgb(r, g, b))
-        );
-        // pure white
-        let (r, g, b) = (0xff, 0xff, 0xff);
-        assert_eq!(
-            Theme::default().highlight(Theme::rgb_highlight(r, g, b)),
-            Style::new().fg(Color::Rgb(r, g, b))
-        );
-    }
-
-    #[test]
-    fn a_highlight_past_the_theme_scopes_has_no_style() {
-        let highlight = Highlight::new(Theme::rgb_highlight(0, 0, 0).get() - 1);
-        assert_eq!(Theme::default().highlight(highlight), Style::default());
     }
 
     #[test]

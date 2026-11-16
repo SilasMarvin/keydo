@@ -1,7 +1,6 @@
 //! What each side says it can do.
 
 use std::path::Path;
-use std::sync::Arc;
 
 use gen_lsp_types::ClientCapabilities;
 use gen_lsp_types::ClientCodeActionKindOptions;
@@ -13,6 +12,7 @@ use gen_lsp_types::ClientInfo;
 use gen_lsp_types::ClientSemanticTokensRequestFullDelta;
 use gen_lsp_types::ClientSemanticTokensRequestOptions;
 use gen_lsp_types::ClientSemanticTokensRequestOptionsFull;
+use gen_lsp_types::ClientSemanticTokensRequestOptionsRange;
 use gen_lsp_types::ClientSignatureInformationOptions;
 use gen_lsp_types::ClientSignatureParameterInformationOptions;
 use gen_lsp_types::CodeActionClientCapabilities;
@@ -55,6 +55,8 @@ use gen_lsp_types::RenameRequest;
 use gen_lsp_types::Request;
 use gen_lsp_types::ResourceOperationKind;
 use gen_lsp_types::SemanticTokensClientCapabilities;
+use gen_lsp_types::SemanticTokensLegend;
+use gen_lsp_types::SemanticTokensOptionsRange;
 use gen_lsp_types::SemanticTokensProvider;
 use gen_lsp_types::SemanticTokensRequest;
 use gen_lsp_types::SemanticTokensWorkspaceClientCapabilities;
@@ -76,7 +78,6 @@ use gen_lsp_types::WorkspaceSymbolRequest;
 use serde_json::Value;
 use serde_json::json;
 
-use crate::semantic;
 use crate::wire::decode;
 use crate::wire::uri;
 
@@ -152,8 +153,30 @@ pub struct Capabilities {
     pub pull_diagnostics: bool,
     /// The namespace a server files its pulled diagnostics under, if it named one.
     pub diagnostic_identifier: Option<String>,
-    /// Answers `textDocument/semanticTokens/full`, in the terms of its legend.
-    pub semantic_tokens: Option<semantic::Offer>,
+    pub semantic_tokens: Option<TokensOffer>,
+}
+
+/// How a server answers for a whole document's semantic tokens, in the terms of its legend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokensOffer {
+    pub legend: SemanticTokensLegend,
+    pub request: TokensRequest,
+}
+
+/// Which request a whole document's semantic tokens are asked with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokensRequest {
+    /// `full`, and `full/delta` against its last answer if `delta`.
+    Full { delta: bool },
+    /// `range`, over the whole document, from a server that answers no other.
+    Range,
+}
+
+/// The token types and modifiers a client tells a server it reads.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TokenNames {
+    pub types: Vec<String>,
+    pub modifiers: Vec<String>,
 }
 
 impl Default for Capabilities {
@@ -215,15 +238,21 @@ impl Capabilities {
                     options.semantic_tokens_options
                 }
             };
-            let delta = match options.full? {
-                Full::Bool(false) => return None,
-                Full::Bool(true) => false,
-                Full::SemanticTokensFullDelta(full) => full.delta == Some(true),
+            let request = match (options.full, options.range) {
+                (Some(Full::Bool(true)), _) => TokensRequest::Full { delta: false },
+                (Some(Full::SemanticTokensFullDelta(full)), _) => {
+                    TokensRequest::Full { delta: full.delta == Some(true) }
+                }
+                (
+                    _,
+                    Some(
+                        SemanticTokensOptionsRange::Bool(true)
+                        | SemanticTokensOptionsRange::Object(_),
+                    ),
+                ) => TokensRequest::Range,
+                _ => return None,
             };
-            Some(semantic::Offer {
-                legend: Arc::new(semantic::Legend::read(&options.legend)),
-                delta,
-            })
+            Some(TokensOffer { legend: options.legend, request })
         });
         Self {
             sync,
@@ -361,7 +390,11 @@ impl Feature {
 }
 
 /// What this client tells a server it can do, in the `initialize` request.
-pub fn client(root: &Path, initialization_options: Option<Value>) -> InitializeParams {
+pub fn client(
+    root: &Path,
+    initialization_options: Option<Value>,
+    token_names: TokenNames,
+) -> InitializeParams {
     let workspace = WorkspaceClientCapabilities {
         diagnostics: Some(DiagnosticWorkspaceClientCapabilities { refresh_support: Some(true) }),
         inlay_hint: Some(InlayHintWorkspaceClientCapabilities { refresh_support: Some(true) }),
@@ -476,15 +509,15 @@ pub fn client(root: &Path, initialization_options: Option<Value>) -> InitializeP
         semantic_tokens: Some(SemanticTokensClientCapabilities {
             dynamic_registration: Some(false),
             requests: ClientSemanticTokensRequestOptions {
-                range: None,
+                range: Some(ClientSemanticTokensRequestOptionsRange::Bool(true)),
                 full: Some(
                     ClientSemanticTokensRequestOptionsFull::ClientSemanticTokensRequestFullDelta(
                         ClientSemanticTokensRequestFullDelta { delta: Some(true) },
                     ),
                 ),
             },
-            token_types: semantic::token_types(),
-            token_modifiers: semantic::token_modifiers(),
+            token_types: token_names.types,
+            token_modifiers: token_names.modifiers,
             formats: vec![TokenFormat::Relative],
             overlapping_token_support: Some(false),
             multiline_token_support: Some(false),
@@ -534,6 +567,10 @@ mod tests {
 
     use super::*;
 
+    fn read(result: Value) -> Capabilities {
+        Capabilities::from_initialize(result)
+    }
+
     /// What a wiring table says about `feature`, or a failure naming the feature it left out.
     fn keyed(wiring: &[(Feature, &'static str)], feature: Feature) -> &'static str {
         wiring
@@ -544,12 +581,12 @@ mod tests {
 
     /// The capabilities a server sent under `textDocumentSync`.
     fn sync(value: Value) -> Capabilities {
-        Capabilities::from_initialize(json!({ "capabilities": { "textDocumentSync": value } }))
+        read(json!({ "capabilities": { "textDocumentSync": value } }))
     }
 
     #[test]
     fn a_server_that_says_nothing_offers_nothing_but_still_takes_documents() {
-        let capabilities = Capabilities::from_initialize(json!({}));
+        let capabilities = read(json!({}));
 
         assert_eq!(capabilities, Capabilities::default());
         assert_eq!(capabilities.sync, Sync::Full, "a silent server is still sent its documents");
@@ -558,7 +595,7 @@ mod tests {
 
     #[test]
     fn the_namespace_a_server_files_pulled_diagnostics_under_is_read() {
-        let capabilities = Capabilities::from_initialize(json!({
+        let capabilities = read(json!({
             "capabilities": {
                 "diagnosticProvider": {
                     "identifier": "rust-analyzer",
@@ -574,7 +611,7 @@ mod tests {
 
     #[test]
     fn a_server_that_names_no_namespace_still_serves_diagnostics() {
-        let capabilities = Capabilities::from_initialize(json!({
+        let capabilities = read(json!({
             "capabilities": {
                 "diagnosticProvider": { "interFileDependencies": false, "workspaceDiagnostics": false }
             }
@@ -586,7 +623,7 @@ mod tests {
 
     #[test]
     fn a_capability_counts_as_offered_whether_it_is_true_or_an_options_object() {
-        let capabilities = Capabilities::from_initialize(json!({
+        let capabilities = read(json!({
             "capabilities": {
                 "hoverProvider": true,
                 "renameProvider": { "prepareProvider": true },
@@ -599,13 +636,13 @@ mod tests {
 
     #[test]
     fn whether_a_server_resolves_code_actions_is_read_from_the_options_object() {
-        let resolves = Capabilities::from_initialize(json!({
+        let resolves = read(json!({
             "capabilities": { "codeActionProvider": { "resolveProvider": true } }
         }));
         assert!(resolves.code_action && resolves.code_action_resolve);
 
         for bare in [json!(true), json!({ "codeActionKinds": ["quickfix"] })] {
-            let read = Capabilities::from_initialize(json!({
+            let read = read(json!({
                 "capabilities": { "codeActionProvider": bare }
             }));
             assert!(read.code_action, "{bare} still offers code actions");
@@ -615,12 +652,12 @@ mod tests {
 
     #[test]
     fn whether_a_server_resolves_completion_items_is_read_from_the_options_object() {
-        let resolves = Capabilities::from_initialize(json!({
+        let resolves = read(json!({
             "capabilities": { "completionProvider": { "resolveProvider": true } }
         }));
         assert!(resolves.completion && resolves.completion_resolve);
 
-        let bare = Capabilities::from_initialize(json!({
+        let bare = read(json!({
             "capabilities": { "completionProvider": { "triggerCharacters": ["."] } }
         }));
         assert!(bare.completion && !bare.completion_resolve);
@@ -628,7 +665,8 @@ mod tests {
 
     #[test]
     fn the_client_says_it_fetches_an_items_extra_edits_on_accept() {
-        let sent = serde_json::to_value(client(Path::new("/work"), None)).expect("serializes");
+        let sent = serde_json::to_value(client(Path::new("/work"), None, TokenNames::default()))
+            .expect("serializes");
         let resolvable = &sent["capabilities"]["textDocument"]["completion"]["completionItem"]["resolveSupport"]
             ["properties"];
 
@@ -637,7 +675,7 @@ mod tests {
 
     #[test]
     fn a_capability_that_does_not_read_costs_only_itself() {
-        let capabilities = Capabilities::from_initialize(json!({
+        let capabilities = read(json!({
             "capabilities": {
                 "hoverProvider": true,
                 "completionProvider": { "triggerCharacters": "." },
@@ -653,7 +691,7 @@ mod tests {
 
     #[test]
     fn a_capability_explicitly_refused_is_not_offered() {
-        let capabilities = Capabilities::from_initialize(json!({
+        let capabilities = read(json!({
             "capabilities": { "hoverProvider": false, "definitionProvider": null }
         }));
 
@@ -666,7 +704,7 @@ mod tests {
     #[test]
     fn each_sync_kind_is_read_as_the_kind_it_is() {
         let read = |capabilities| {
-            Capabilities::from_initialize(json!({
+            read(json!({
                 "capabilities": { "textDocumentSync": capabilities }
             }))
             .sync
@@ -735,7 +773,7 @@ mod tests {
 
         for &feature in Feature::ALL {
             let key = keyed(&wiring, feature);
-            let only = Capabilities::from_initialize(json!({
+            let only = read(json!({
                 "capabilities": { key: offering(key) }
             }));
             for &other in Feature::ALL {
@@ -771,5 +809,33 @@ mod tests {
         for (asked, feature) in wiring {
             assert_eq!(asked, feature, "{} is asked by another feature's request", feature.label());
         }
+    }
+
+    fn tokens_offered(provider: Value) -> Option<TokensRequest> {
+        let legend = json!({ "tokenTypes": [], "tokenModifiers": [] });
+        let mut provider = provider;
+        provider["legend"] = legend;
+        read(json!({ "capabilities": { "semanticTokensProvider": provider } }))
+            .semantic_tokens
+            .map(|offer| offer.request)
+    }
+
+    #[test]
+    fn a_server_answering_only_ranges_is_asked_for_the_whole_document_as_one() {
+        assert_eq!(
+            tokens_offered(json!({ "full": { "delta": true }, "range": true })),
+            Some(TokensRequest::Full { delta: true })
+        );
+        assert_eq!(
+            tokens_offered(json!({ "full": true })),
+            Some(TokensRequest::Full { delta: false })
+        );
+        assert_eq!(tokens_offered(json!({ "range": true })), Some(TokensRequest::Range));
+        assert_eq!(
+            tokens_offered(json!({ "full": false, "range": {} })),
+            Some(TokensRequest::Range)
+        );
+        assert_eq!(tokens_offered(json!({ "full": false, "range": false })), None);
+        assert_eq!(tokens_offered(json!({})), None);
     }
 }

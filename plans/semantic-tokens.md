@@ -104,7 +104,8 @@ scope it defines, cached per id; switching themes no longer reconfigures grammar
   scope or beneath it; `ScopeMerge::Replace` always draws the scope. A scope the theme does not
   style leaves the syntax highlight be.
 - Lowering flattens them into disjoint sorted segments; the highest priority wins an overlap, the
-  later item a tie. There is no patching, since a segment is one scope.
+  later item a tie. There is no patching, since a segment is one scope, and a refining winner that
+  gives way shows the syntax highlight, never a lower scope highlight beneath it.
 - `LoweredDecorations::scope_highlights()` returns a cursor like `RangeStyleCursor`.
 
 `highlight.rs`: `SyntaxHighlighter` keeps the innermost active capture's `ScopeId` alongside the
@@ -114,17 +115,21 @@ Decorations and selection still patch on top, so diagnostics and selections are 
 
 This is a general seam: any plugin with better knowledge of what a range is can name it.
 
-## keydo_lsp: `semantic.rs`
+## keydo_lsp: `semantic/`
 
 **Capabilities.** The client sends `textDocument.semanticTokens` with `dynamicRegistration:
-false`, `requests: {full: {delta: true}}`, `formats: [relative]`, the token types and modifiers in the mapping table,
-`overlappingTokenSupport: false`, `multilineTokenSupport: false`, `augmentsSyntaxTokens: true`;
-and `workspace.semanticTokens.refreshSupport: true`. A server's `semanticTokensProvider` is read
-into its legend and whether it offers `full` and `delta`. A new `Feature::SemanticTokens`.
+false`, `requests: {full: {delta: true}, range: true}`, `formats: [relative]`, the token types
+and modifiers its rules name, `overlappingTokenSupport: false`, `multilineTokenSupport: false`,
+`serverCancelSupport: true`, `augmentsSyntaxTokens: true`; and
+`workspace.semanticTokens.refreshSupport: true`. `wire::capabilities` reads a server's
+`semanticTokensProvider` into its raw legend and how to ask: `full`, with `delta` or not, or
+`range` over the whole document when it offers nothing else. The plugin reads that legend through
+the server's configured rules when it learns the capabilities. A new `Feature::SemanticTokens`.
 
 **When to ask.** A buffer becomes stale when it is opened on a server, edited, or the server sends
 `workspace/semanticTokens/refresh` or becomes ready; stale buffers are asked at settle, as
-`pull_due_hints` does. Per buffer, one `TokenState` holds the owning server, the request in flight (cancelled by the
+`pull_due_hints` does, but only once the servers hold the buffer's text: an edit not yet sent
+leaves the buffer stale for the settle after it is. Per buffer, one `TokenState` holds the owning server, the request in flight (cancelled by the
 next), the owner's last answer for delta, and the version last retried. A failure leaves the
 marks as they are. One the server says is worth asking again (`ContentModified`, `ServerCancelled`,
 as `worth_asking_again` reads them) makes the buffer stale again if its text has not changed,
@@ -147,7 +152,7 @@ token whose type maps to nothing, or that runs off its line, is skipped.
 **Storage.** `MarkNamespace` `Tokens`, payload the scope and its merge policy. An answer replaces
 the buffer's tokens with `replace_all_with`. A buffer closing drops its state; a server leaving
 drops its state but leaves its tokens drawn until the next server answers, or clears them if no
-server is left.
+server is left or the next one fails without asking again.
 
 **Drawing.** `TokenDecoration` implements `DecorationProvider`: enabled when the buffer has
 tokens, it emits `scope_highlight` for the valid tokens in the visible range.
@@ -160,10 +165,19 @@ the old tokens stay drawn until the new server answers.
 
 ## Mapping table
 
-The standard LSP types only; any other type a server declares is unmapped and left to the
-grammar. A server's own types (rust-analyzer's `builtinType`, `selfKeyword`, `lifetime`; Lean's
-`leanSorryLike`) and modifiers (`controlFlow`) belong to that server's configuration, which is
-the next step: a table per server in `languages.toml` merged over this one.
+Built in, for every server: the standard LSP types below, and `variable.readonly` left to the
+grammar, since servers use it for a constant, a `const` binding and a builtin literal alike.
+A server's own types and modifiers are rules in its `[language-server.<name>.semantic-tokens]`
+table (`semantic/rules.rs`), keyed by a VSCode-style selector: `type`, `type.modifier...`, or
+`*.modifier...`. A value is a scope (merged by replacing), `{ scope, merge }`, or `false` to leave
+the tokens to the grammar. Of the rules a token matches, a server's own win over the built-in
+ones; then the one naming the most of its modifiers, then one naming its type over `*`, then the
+key sorting last. Each legend is read through its server's rules once, into each type's candidate rules in
+winning order. The client advertises every type and modifier a rule names.
+
+rust-analyzer's table ships its own types (`builtinType`, `selfKeyword`, `lifetime`, `derive`,
+`const`, `static`, `formatSpecifier`, ...), `keyword.controlFlow` as a refining `keyword.control`,
+and `*.injected = false` with `keyword.controlFlow.injected = false`. Lean's ships `leanSorryLike`.
 
 | Token type | Scope | Merge |
 | --- | --- | --- |
@@ -187,14 +201,13 @@ Unmapped on purpose: `comment`, `string`, `number`, `regexp`, `operator`. A serv
 the whole of one, over the grammar's escapes, interpolations and injected text, and knows nothing
 more of it than the grammar does.
 
-Modifiers: `injected` (rust-analyzer's) drops the token, since it lies inside text the grammar
-draws as a whole, such as a doc comment's example; it moves to rust-analyzer's configuration with
-the rest. The standard modifiers are ignored; `defaultLibrary` in particular covers all of a
-standard library, not builtins.
+The standard modifiers other than `readonly` have no built-in rule; `defaultLibrary` in particular
+covers all of a standard library, not builtins.
 
 ## Not doing, and why
 
-- **`range` requests.** Whole-file answers mean a scroll needs no question, as with inlay hints.
+- **`range` requests for the viewport.** A server offering only `range` is asked for the whole
+  document. Whole-file answers mean a scroll needs no question, as with inlay hints.
   The cost falls on Lean, which answers `full` only once the whole file has elaborated: after an
   edit near the top of a long file the new colours wait for elaboration to reach the bottom.
   Nothing flashes meanwhile, since the previous answer's marks stay and move with the edits. If
@@ -208,9 +221,14 @@ standard library, not builtins.
   the typing pause (Lean on a file that elaborates slowly) can have each request cancelled by the
   next during steady typing, so colours update only once typing stops for long enough. If that
   shows up in use, the evolution is to map a late answer through the edits since it was asked.
-- **A setting to turn it off.** Tokens only win where they disagree with tree-sitter, so a server
-  making highlighting worse is a mapping bug to fix, not a preference. If one appears, the
-  evolution is `[language-server.<name>] semantic-tokens = false`, read where `Config` is.
+- **Per-server tables for servers not shipped.** clangd, gopls, typescript-language-server,
+  basedpyright and others draw their standard types as they are; their own types
+  (`selfParameter`, `member`, `concept`, ...) and `defaultLibrary` mappings belong in their tables
+  once they are configured.
+- **Multi-line tokens.** The client says it reads none; a server that sends one anyway has it
+  dropped rather than clipped per line.
+- **A setting to turn it all off.** A server's table can turn off any type with `false`; there is
+  no single switch for a server's tokens.
 
 ## Testing
 

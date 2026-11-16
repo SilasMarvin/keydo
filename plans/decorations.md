@@ -28,7 +28,8 @@ renderer can affect output. They are **not interchangeable** — they decompose 
 | `TextAnnotations` (inline / overlay / line) | insert virtual text | n/a | **yes** | exists, internal (`text_annotation.rs:300`) |
 
 There is no fourth. Every decoration is some mix of **paint** (1), **restyle** (2), and
-**reflow** (3).
+**reflow** (3). Restyle has since gained a second, narrower form: `scope_highlight`, which names a
+range's theme scope for the syntax highlighting to draw (RENDERING.md section 5).
 
 **Decision: expose paint + restyle now; do NOT expose reflow yet.**
 
