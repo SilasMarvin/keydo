@@ -8,7 +8,6 @@ use std::sync::Arc;
 use gen_lsp_types::PartialResultParams;
 use gen_lsp_types::SemanticTokensDeltaParams;
 use gen_lsp_types::SemanticTokensDeltaRequest;
-use gen_lsp_types::SemanticTokensLegend;
 use gen_lsp_types::SemanticTokensParams;
 use gen_lsp_types::SemanticTokensRequest;
 use gen_lsp_types::WorkDoneProgressParams;
@@ -20,107 +19,25 @@ use keydo_core::event::KeydoEvent;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::mark::MarkOptions;
 use keydo_core::plugin::PluginResult;
-use keydo_core::syntax::scope::ScopeId;
 use keydo_core::transaction::Assoc;
 use keydo_core::tui::widget::document::decoration::DecorationContext;
 use keydo_core::tui::widget::document::decoration::DecorationProvider;
 use keydo_core::tui::widget::document::decoration::DecorationSink;
-use keydo_core::tui::widget::document::decoration::ScopeMerge;
-use keydo_core::tui::widget::document::decoration::ScopeMerge::Refine;
-use keydo_core::tui::widget::document::decoration::ScopeMerge::Replace;
 use keydo_stdx::range::Range;
 use ropey::RopeSlice;
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::LspPlugin;
+use crate::semantic::rules::Legend;
+use crate::semantic::rules::Scope;
 use crate::servers::Answer;
 use crate::servers::status::ServerKey;
 use crate::wire::position;
 
+pub mod rules;
+
 const TOKEN_PRIORITY: i32 = 100;
-
-/// The standard token types, the theme scope each is drawn as, and how it meets the grammar's
-/// highlight. A broad claim refines what the grammar says; a definite one replaces it. Comments,
-/// strings, numbers, regexps and operators are left out: a server's token spans the whole of one,
-/// over the grammar's escapes, interpolations and injected text, and knows nothing more of it.
-const SCOPES: &[(&str, &str, ScopeMerge)] = &[
-    ("namespace", "namespace", Replace),
-    ("type", "type", Replace),
-    ("class", "type", Replace),
-    ("struct", "type", Replace),
-    ("interface", "type", Replace),
-    ("enum", "type.enum", Replace),
-    ("typeParameter", "type.parameter", Replace),
-    ("parameter", "variable.parameter", Replace),
-    ("variable", "variable", Refine),
-    ("property", "variable.other.member", Replace),
-    ("event", "variable.other.member", Replace),
-    ("enumMember", "type.enum.variant", Replace),
-    ("function", "function", Refine),
-    ("method", "function.method", Replace),
-    ("macro", "function.macro", Replace),
-    ("keyword", "keyword", Refine),
-    ("modifier", "keyword.storage.modifier", Refine),
-    ("decorator", "attribute", Replace),
-    ("label", "label", Replace),
-];
-
-/// rust-analyzer's mark on code inside another, such as a doc comment's example; the grammar
-/// draws it as part of the outer text.
-const INJECTED: &str = "injected";
-
-/// The token types this client tells servers it understands.
-pub fn token_types() -> Vec<String> {
-    SCOPES.iter().map(|(name, ..)| (*name).to_string()).collect()
-}
-
-/// The token modifiers this client tells servers it understands.
-pub fn token_modifiers() -> Vec<String> {
-    vec![INJECTED.to_string()]
-}
-
-/// The scope a token is drawn as, and how it meets the grammar's highlight.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Scope {
-    pub id: ScopeId,
-    pub merge: ScopeMerge,
-}
-
-/// A server's legend, read into the scope each of its token types is drawn as.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Legend {
-    scopes: Vec<Option<Scope>>,
-    /// The bit that marks a token as inside other text, if the server has one.
-    injected: Option<u32>,
-}
-
-impl Legend {
-    pub fn read(legend: &SemanticTokensLegend) -> Self {
-        let scopes = legend
-            .token_types
-            .iter()
-            .map(|name| {
-                let (_, scope, merge) = SCOPES.iter().find(|(known, ..)| known == name)?;
-                Some(Scope { id: ScopeId::intern(scope), merge: *merge })
-            })
-            .collect();
-        let injected = legend
-            .token_modifiers
-            .iter()
-            .position(|name| name == INJECTED)
-            .and_then(|bit| u32::try_from(bit).ok())
-            .filter(|bit| *bit < u32::BITS);
-        Self { scopes, injected }
-    }
-
-    fn scope(&self, token_type: u32, modifiers: u32) -> Option<Scope> {
-        if self.injected.is_some_and(|bit| modifiers & (1 << bit) != 0) {
-            return None;
-        }
-        *self.scopes.get(token_type as usize)?
-    }
-}
 
 /// What a server offers: its legend, and whether it answers with edits to its last answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -549,23 +466,28 @@ impl DecorationProvider for TokenDecoration {
 mod tests {
     use std::sync::Arc;
 
+    use gen_lsp_types::SemanticTokensLegend;
     use keydo_core::buffer::core::Buffer;
     use keydo_core::syntax::Loader;
+    use keydo_core::syntax::scope::ScopeId;
     use keydo_core::transaction::Transaction;
+    use keydo_core::tui::widget::document::decoration::ScopeMerge;
     use ropey::Rope;
     use serde_json::json;
 
     use super::*;
+    use crate::semantic::rules::TokenRules;
     use crate::servers::RequestFailed;
     use crate::tests::key;
     use crate::tests::track;
     use crate::wire::capabilities::Capabilities;
 
-    fn legend(types: &[&str], modifiers: &[&str]) -> Legend {
-        Legend::read(&SemanticTokensLegend {
+    fn legend(types: &[&str]) -> Legend {
+        let legend = SemanticTokensLegend {
             token_types: types.iter().map(|name| (*name).to_string()).collect(),
-            token_modifiers: modifiers.iter().map(|name| (*name).to_string()).collect(),
-        })
+            token_modifiers: Vec::new(),
+        };
+        Legend::read(&legend, &TokenRules::default())
     }
 
     /// `(text, scope)` for each token decoded from `data` against `text`.
@@ -579,39 +501,9 @@ mod tests {
             .collect()
     }
 
-    fn scope_name(legend: &Legend, token_type: u32, modifiers: u32) -> Option<&'static str> {
-        legend.scope(token_type, modifiers).map(|scope| scope.id.name())
-    }
-
-    #[test]
-    fn a_legend_draws_the_types_it_knows_and_leaves_the_rest_to_the_grammar() {
-        let legend = legend(&["keyword", "comment", "builtinType"], &[]);
-
-        assert_eq!(scope_name(&legend, 0, 0), Some("keyword"));
-        assert_eq!(scope_name(&legend, 1, 0), None, "comments are tree-sitter's");
-        assert_eq!(scope_name(&legend, 2, 0), None, "a type outside the standard");
-        assert_eq!(scope_name(&legend, 3, 0), None, "a type past the legend");
-    }
-
-    #[test]
-    fn a_broad_type_refines_the_grammar_and_a_definite_one_replaces_it() {
-        let legend = legend(&["keyword", "struct"], &[]);
-
-        assert_eq!(legend.scope(0, 0).map(|scope| scope.merge), Some(ScopeMerge::Refine));
-        assert_eq!(legend.scope(1, 0).map(|scope| scope.merge), Some(ScopeMerge::Replace));
-    }
-
-    #[test]
-    fn a_token_inside_other_text_is_left_to_the_grammar() {
-        let legend = legend(&["function"], &["async", INJECTED]);
-
-        assert_eq!(scope_name(&legend, 0, 0b10), None);
-        assert_eq!(scope_name(&legend, 0, 0b01), Some("function"));
-    }
-
     #[test]
     fn tokens_are_read_relative_to_the_one_before() {
-        let legend = legend(&["keyword", "variable"], &[]);
+        let legend = legend(&["keyword", "variable"]);
         let text = "def x := y\n  for i in z\n";
         let data = [0, 0, 3, 0, 0, 0, 4, 1, 1, 0, 1, 2, 3, 0, 0, 0, 4, 1, 1, 0];
 
@@ -628,7 +520,7 @@ mod tests {
 
     #[test]
     fn columns_are_utf16_so_a_name_after_an_astral_char_lands_on_it() {
-        let legend = legend(&["variable"], &[]);
+        let legend = legend(&["variable"]);
         // `𝔸` is two UTF-16 units and one char; `α` is one of each.
         let text = "𝔸 α := β\n";
         let data = [0, 3, 1, 0, 0, 0, 5, 1, 0, 0];
@@ -641,7 +533,7 @@ mod tests {
 
     #[test]
     fn a_token_the_grammar_keeps_still_moves_the_ones_after_it() {
-        let legend = legend(&["comment", "variable"], &[]);
+        let legend = legend(&["comment", "variable"]);
         let text = "-- c\nx\n";
         let data = [0, 0, 4, 0, 0, 1, 0, 1, 1, 0];
 
@@ -650,7 +542,7 @@ mod tests {
 
     #[test]
     fn a_token_off_the_end_of_its_line_or_the_file_is_left_out() {
-        let legend = legend(&["variable"], &[]);
+        let legend = legend(&["variable"]);
         let text = "ab\ncd\n";
         let data = [0, 1, 5, 0, 0, 1, 0, 2, 0, 0, 9, 0, 1, 0, 0];
 
@@ -680,7 +572,7 @@ mod tests {
 
     fn outcome(answer: Answer, previous: Option<&[u32]>) -> Outcome {
         let rope = Rope::from_str("x y\n");
-        outcome_of(answer, previous, &legend(&["variable"], &[]), rope.slice(..))
+        outcome_of(answer, previous, &legend(&["variable"]), rope.slice(..))
     }
 
     #[test]
@@ -729,7 +621,7 @@ mod tests {
     }
 
     fn offer(delta: bool) -> Offer {
-        Offer { legend: Arc::new(legend(&["variable", "keyword"], &[])), delta }
+        Offer { legend: Arc::new(legend(&["variable", "keyword"])), delta }
     }
 
     fn fixture(text: &str, servers: &[ServerKey]) -> Fixture {

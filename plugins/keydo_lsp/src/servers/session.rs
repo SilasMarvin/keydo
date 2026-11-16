@@ -48,6 +48,7 @@ use crate::inlay::HintsStale;
 use crate::inlay::StaleHints;
 use crate::semantic::StaleTokens;
 use crate::semantic::TokensStale;
+use crate::semantic::rules::TokenRules;
 use crate::servers::CapabilitiesLearned;
 use crate::servers::EditReply;
 use crate::servers::LearnedCapabilities;
@@ -55,6 +56,7 @@ use crate::servers::Notice;
 use crate::servers::OnAnswer;
 use crate::servers::Outbound;
 use crate::servers::RequestFailed;
+use crate::servers::config::ServerConfig;
 use crate::servers::status::Activity;
 use crate::servers::status::ServerKey;
 use crate::servers::status::ServerStatusChanged;
@@ -122,6 +124,8 @@ pub(crate) struct Session {
     documents: HashMap<String, OpenDocument>,
     /// The server's own settings, sent once with the handshake.
     initialization_options: Option<Value>,
+    /// How the server's semantic tokens are drawn.
+    token_rules: TokenRules,
     watcher: FileWatcher,
     /// Looks at watched files again; started with the first watch.
     rescans: Option<Rescans>,
@@ -197,7 +201,7 @@ impl Session {
         outgoing_queue: mpsc::UnboundedReceiver<Outbound>,
         dispatch: DispatchBus,
         watcher: FileWatcher,
-        initialization_options: Option<Value>,
+        config: &ServerConfig,
     ) -> Self {
         Self {
             key,
@@ -206,7 +210,8 @@ impl Session {
             incoming: connection.incoming,
             outgoing_queue,
             dispatch,
-            initialization_options,
+            initialization_options: config.initialization_options(),
+            token_rules: config.semantic_tokens.clone(),
             handshaken: false,
             queued: Vec::new(),
             pending: HashMap::new(),
@@ -228,7 +233,11 @@ impl Session {
     pub(crate) async fn run(mut self) -> Ended {
         let request = Message::ask::<InitializeRequest>(
             INITIALIZE_ID,
-            capabilities::client(&self.key.root, self.initialization_options.clone()),
+            capabilities::client(
+                &self.key.root,
+                self.initialization_options.clone(),
+                &self.token_rules,
+            ),
         );
         if self.outgoing.send(request).is_err() {
             tracing::error!(server = %self.key.name, "connection closed before initialize was sent");
@@ -415,7 +424,8 @@ impl Session {
             {
                 match result {
                     Ok(result) => {
-                        self.capabilities = Capabilities::from_initialize(result);
+                        self.capabilities =
+                            Capabilities::from_initialize(result, &self.token_rules);
                         self.dispatch.dispatch_event::<CapabilitiesLearned>(LearnedCapabilities {
                             server: self.key.clone(),
                             capabilities: self.capabilities.clone(),
@@ -830,6 +840,13 @@ mod tests {
 
     /// A session and the ends a fake server holds, with nothing driving it.
     fn session_for(name: &str, root: &str, options: Option<Value>) -> (Session, Harness) {
+        let config = ServerConfig {
+            command: name.to_string(),
+            args: Vec::new(),
+            config: options.map(|options| toml::Value::try_from(options).expect("toml settings")),
+            roots: Vec::new(),
+            semantic_tokens: TokenRules::default(),
+        };
         let (outgoing, from_session) = mpsc::unbounded_channel();
         let (to_session, incoming) = mpsc::unbounded_channel();
         let (notices_tx, notices) = mpsc::unbounded_channel();
@@ -847,7 +864,7 @@ mod tests {
             notices,
             dispatch,
             watcher.clone(),
-            options,
+            &config,
         );
         let harness =
             Harness { outbound: notices_tx, to_session, from_session, events, key, watcher };

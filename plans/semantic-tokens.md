@@ -114,7 +114,7 @@ Decorations and selection still patch on top, so diagnostics and selections are 
 
 This is a general seam: any plugin with better knowledge of what a range is can name it.
 
-## keydo_lsp: `semantic.rs`
+## keydo_lsp: `semantic/`
 
 **Capabilities.** The client sends `textDocument.semanticTokens` with `dynamicRegistration:
 false`, `requests: {full: {delta: true}}`, `formats: [relative]`, the token types and modifiers in the mapping table,
@@ -160,10 +160,18 @@ the old tokens stay drawn until the new server answers.
 
 ## Mapping table
 
-The standard LSP types only; any other type a server declares is unmapped and left to the
-grammar. A server's own types (rust-analyzer's `builtinType`, `selfKeyword`, `lifetime`; Lean's
-`leanSorryLike`) and modifiers (`controlFlow`) belong to that server's configuration, which is
-the next step: a table per server in `languages.toml` merged over this one.
+Built in, for every server: the standard LSP types below, and `variable.readonly` as `constant`.
+A server's own types and modifiers are rules in its `[language-server.<name>.semantic-tokens]`
+table (`semantic/rules.rs`), keyed by a VSCode-style selector: `type`, `type.modifier...`, or
+`*.modifier...`. A value is a scope (merged by replacing), `{ scope, merge }`, or `false` to leave
+the tokens to the grammar. Of the rules a token matches, the one naming the most of its modifiers
+wins, then one naming its type over `*`, then the later; a server's rules come after the built-in
+ones. Each legend is read through its server's rules once, into each type's candidate rules in
+winning order. The client advertises every type and modifier a rule names.
+
+rust-analyzer's table ships its own types (`builtinType`, `selfKeyword`, `lifetime`, `derive`,
+`const`, `static`, `formatSpecifier`, ...), `keyword.controlFlow` as a refining `keyword.control`,
+and `*.injected = false`. Lean's ships `leanSorryLike`.
 
 | Token type | Scope | Merge |
 | --- | --- | --- |
@@ -187,10 +195,8 @@ Unmapped on purpose: `comment`, `string`, `number`, `regexp`, `operator`. A serv
 the whole of one, over the grammar's escapes, interpolations and injected text, and knows nothing
 more of it than the grammar does.
 
-Modifiers: `injected` (rust-analyzer's) drops the token, since it lies inside text the grammar
-draws as a whole, such as a doc comment's example; it moves to rust-analyzer's configuration with
-the rest. The standard modifiers are ignored; `defaultLibrary` in particular covers all of a
-standard library, not builtins.
+The standard modifiers other than `readonly` have no built-in rule; `defaultLibrary` in particular
+covers all of a standard library, not builtins.
 
 ## Not doing, and why
 
@@ -208,9 +214,8 @@ standard library, not builtins.
   the typing pause (Lean on a file that elaborates slowly) can have each request cancelled by the
   next during steady typing, so colours update only once typing stops for long enough. If that
   shows up in use, the evolution is to map a late answer through the edits since it was asked.
-- **A setting to turn it off.** Tokens only win where they disagree with tree-sitter, so a server
-  making highlighting worse is a mapping bug to fix, not a preference. If one appears, the
-  evolution is `[language-server.<name>] semantic-tokens = false`, read where `Config` is.
+- **A setting to turn it all off.** A server's table can turn off any type with `false`; there is
+  no single switch for a server's tokens.
 
 ## Testing
 

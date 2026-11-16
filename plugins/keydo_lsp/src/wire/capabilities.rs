@@ -77,6 +77,8 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::semantic;
+use crate::semantic::rules::Legend;
+use crate::semantic::rules::TokenRules;
 use crate::wire::decode;
 use crate::wire::uri;
 
@@ -196,14 +198,15 @@ macro_rules! offered {
 impl Capabilities {
     /// Reads the `capabilities` object out of an `initialize` result, leaving out what does not
     /// read.
-    pub fn from_initialize(mut result: Value) -> Self {
+    /// What a server offers, reading its token legend through `token_rules`.
+    pub fn from_initialize(mut result: Value, token_rules: &TokenRules) -> Self {
         let Some(capabilities) = result.get_mut("capabilities").map(Value::take) else {
             return Self::default();
         };
-        Self::from_server(decode::pruned(capabilities))
+        Self::from_server(decode::pruned(capabilities), token_rules)
     }
 
-    fn from_server(capabilities: ServerCapabilities) -> Self {
+    fn from_server(capabilities: ServerCapabilities, token_rules: &TokenRules) -> Self {
         let (sync, wants_open_close) = document_sync(capabilities.text_document_sync.as_ref());
         let completion = capabilities.completion_provider;
         let signature_help = capabilities.signature_help_provider;
@@ -221,7 +224,7 @@ impl Capabilities {
                 Full::SemanticTokensFullDelta(full) => full.delta == Some(true),
             };
             Some(semantic::Offer {
-                legend: Arc::new(semantic::Legend::read(&options.legend)),
+                legend: Arc::new(Legend::read(&options.legend, token_rules)),
                 delta,
             })
         });
@@ -361,7 +364,11 @@ impl Feature {
 }
 
 /// What this client tells a server it can do, in the `initialize` request.
-pub fn client(root: &Path, initialization_options: Option<Value>) -> InitializeParams {
+pub fn client(
+    root: &Path,
+    initialization_options: Option<Value>,
+    token_rules: &TokenRules,
+) -> InitializeParams {
     let workspace = WorkspaceClientCapabilities {
         diagnostics: Some(DiagnosticWorkspaceClientCapabilities { refresh_support: Some(true) }),
         inlay_hint: Some(InlayHintWorkspaceClientCapabilities { refresh_support: Some(true) }),
@@ -483,8 +490,8 @@ pub fn client(root: &Path, initialization_options: Option<Value>) -> InitializeP
                     ),
                 ),
             },
-            token_types: semantic::token_types(),
-            token_modifiers: semantic::token_modifiers(),
+            token_types: token_rules.token_types(),
+            token_modifiers: token_rules.token_modifiers(),
             formats: vec![TokenFormat::Relative],
             overlapping_token_support: Some(false),
             multiline_token_support: Some(false),
@@ -534,6 +541,10 @@ mod tests {
 
     use super::*;
 
+    fn read(result: Value) -> Capabilities {
+        Capabilities::from_initialize(result, &TokenRules::default())
+    }
+
     /// What a wiring table says about `feature`, or a failure naming the feature it left out.
     fn keyed(wiring: &[(Feature, &'static str)], feature: Feature) -> &'static str {
         wiring
@@ -544,12 +555,12 @@ mod tests {
 
     /// The capabilities a server sent under `textDocumentSync`.
     fn sync(value: Value) -> Capabilities {
-        Capabilities::from_initialize(json!({ "capabilities": { "textDocumentSync": value } }))
+        read(json!({ "capabilities": { "textDocumentSync": value } }))
     }
 
     #[test]
     fn a_server_that_says_nothing_offers_nothing_but_still_takes_documents() {
-        let capabilities = Capabilities::from_initialize(json!({}));
+        let capabilities = read(json!({}));
 
         assert_eq!(capabilities, Capabilities::default());
         assert_eq!(capabilities.sync, Sync::Full, "a silent server is still sent its documents");
@@ -558,7 +569,7 @@ mod tests {
 
     #[test]
     fn the_namespace_a_server_files_pulled_diagnostics_under_is_read() {
-        let capabilities = Capabilities::from_initialize(json!({
+        let capabilities = read(json!({
             "capabilities": {
                 "diagnosticProvider": {
                     "identifier": "rust-analyzer",
@@ -574,7 +585,7 @@ mod tests {
 
     #[test]
     fn a_server_that_names_no_namespace_still_serves_diagnostics() {
-        let capabilities = Capabilities::from_initialize(json!({
+        let capabilities = read(json!({
             "capabilities": {
                 "diagnosticProvider": { "interFileDependencies": false, "workspaceDiagnostics": false }
             }
@@ -586,7 +597,7 @@ mod tests {
 
     #[test]
     fn a_capability_counts_as_offered_whether_it_is_true_or_an_options_object() {
-        let capabilities = Capabilities::from_initialize(json!({
+        let capabilities = read(json!({
             "capabilities": {
                 "hoverProvider": true,
                 "renameProvider": { "prepareProvider": true },
@@ -599,13 +610,13 @@ mod tests {
 
     #[test]
     fn whether_a_server_resolves_code_actions_is_read_from_the_options_object() {
-        let resolves = Capabilities::from_initialize(json!({
+        let resolves = read(json!({
             "capabilities": { "codeActionProvider": { "resolveProvider": true } }
         }));
         assert!(resolves.code_action && resolves.code_action_resolve);
 
         for bare in [json!(true), json!({ "codeActionKinds": ["quickfix"] })] {
-            let read = Capabilities::from_initialize(json!({
+            let read = read(json!({
                 "capabilities": { "codeActionProvider": bare }
             }));
             assert!(read.code_action, "{bare} still offers code actions");
@@ -615,12 +626,12 @@ mod tests {
 
     #[test]
     fn whether_a_server_resolves_completion_items_is_read_from_the_options_object() {
-        let resolves = Capabilities::from_initialize(json!({
+        let resolves = read(json!({
             "capabilities": { "completionProvider": { "resolveProvider": true } }
         }));
         assert!(resolves.completion && resolves.completion_resolve);
 
-        let bare = Capabilities::from_initialize(json!({
+        let bare = read(json!({
             "capabilities": { "completionProvider": { "triggerCharacters": ["."] } }
         }));
         assert!(bare.completion && !bare.completion_resolve);
@@ -628,7 +639,8 @@ mod tests {
 
     #[test]
     fn the_client_says_it_fetches_an_items_extra_edits_on_accept() {
-        let sent = serde_json::to_value(client(Path::new("/work"), None)).expect("serializes");
+        let sent = serde_json::to_value(client(Path::new("/work"), None, &TokenRules::default()))
+            .expect("serializes");
         let resolvable = &sent["capabilities"]["textDocument"]["completion"]["completionItem"]["resolveSupport"]
             ["properties"];
 
@@ -637,7 +649,7 @@ mod tests {
 
     #[test]
     fn a_capability_that_does_not_read_costs_only_itself() {
-        let capabilities = Capabilities::from_initialize(json!({
+        let capabilities = read(json!({
             "capabilities": {
                 "hoverProvider": true,
                 "completionProvider": { "triggerCharacters": "." },
@@ -653,7 +665,7 @@ mod tests {
 
     #[test]
     fn a_capability_explicitly_refused_is_not_offered() {
-        let capabilities = Capabilities::from_initialize(json!({
+        let capabilities = read(json!({
             "capabilities": { "hoverProvider": false, "definitionProvider": null }
         }));
 
@@ -666,7 +678,7 @@ mod tests {
     #[test]
     fn each_sync_kind_is_read_as_the_kind_it_is() {
         let read = |capabilities| {
-            Capabilities::from_initialize(json!({
+            read(json!({
                 "capabilities": { "textDocumentSync": capabilities }
             }))
             .sync
@@ -735,7 +747,7 @@ mod tests {
 
         for &feature in Feature::ALL {
             let key = keyed(&wiring, feature);
-            let only = Capabilities::from_initialize(json!({
+            let only = read(json!({
                 "capabilities": { key: offering(key) }
             }));
             for &other in Feature::ALL {

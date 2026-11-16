@@ -334,7 +334,7 @@ impl Servers {
             outbound_rx,
             dispatch.clone(),
             watcher.clone(),
-            config.initialization_options(),
+            config,
         );
         server_states().set(key.clone(), id, State::Starting);
         dispatch.dispatch_event::<ServerStatusChanged>(());
@@ -465,6 +465,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::semantic::rules::TokenRules;
 
     /// A bus that goes nowhere.
     struct Silent;
@@ -623,6 +624,7 @@ mod tests {
             args: Vec::new(),
             config: None,
             roots: Vec::new(),
+            semantic_tokens: TokenRules::default(),
         };
         let key = ServerKey { name: "missing".into(), root: PathBuf::from(".") };
         let result = servers.ensure_started(&key, &config, &bus(), &watcher());
@@ -639,6 +641,7 @@ mod tests {
             args: Vec::new(),
             config: None,
             roots: Vec::new(),
+            semantic_tokens: TokenRules::default(),
         };
         let key = ServerKey { name: "cat".into(), root: PathBuf::from(".") };
 

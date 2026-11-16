@@ -81,6 +81,23 @@ One server colours a file: the first in the language's list that offers semantic
 tokens are asked for when typing pauses and move with the text in between; a word typed onto the
 end of a name keeps its colour until the server answers again.
 
+The standard token types are drawn for every server. A server's own types, and its modifiers, are
+drawn as its `semantic-tokens` table says. Each key is a token type, optionally followed by
+modifiers (`*` for any type); each value is a scope, a `{ scope, merge }` table, or `false` to
+leave those tokens to the grammar. `merge` is `"replace"` unless set to `"refine"`, which gives way
+where the grammar's highlight is the scope or one beneath it.
+
+```toml
+[language-server.rust-analyzer.semantic-tokens]
+builtinType = "type.builtin"
+"keyword.controlFlow" = { scope = "keyword.control", merge = "refine" }
+"*.injected" = false
+```
+
+Of the keys a token matches, the one naming the most of its modifiers wins, then one naming its
+type over `*`. A key in your own `languages.toml` replaces the same key shipped with the editor,
+and `false` turns off a standard type for that server.
+
 ## When something is wrong
 
 - **The binary is not installed.** The editor says so once, per server, with the error the spawn

@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use serde::Deserialize;
 use snafu::Snafu;
 
+use crate::semantic::rules::TokenRules;
+
 #[derive(Debug, Snafu)]
 pub enum ConfigError {
     #[snafu(display("Reading languages.toml: {source}"))]
@@ -24,6 +26,9 @@ pub struct ServerConfig {
     /// Files that mark a project root, searched upward from the file, in the order given.
     #[serde(default)]
     pub roots: Vec<String>,
+    /// How the server's semantic tokens are drawn, over the standard types.
+    #[serde(default, rename = "semantic-tokens")]
+    pub semantic_tokens: TokenRules,
 }
 
 impl ServerConfig {
@@ -185,6 +190,18 @@ mod tests {
     }
 
     #[test]
+    fn the_shipped_servers_draw_their_own_token_types() {
+        let config = Config::from_toml(&keydo_loader::config::default_lang_config());
+
+        let rust_analyzer = &config.servers_for("rust")[0].1.semantic_tokens;
+        assert!(rust_analyzer.token_types().contains(&"builtinType".to_string()));
+        assert!(rust_analyzer.token_modifiers().contains(&"injected".to_string()));
+        let lean = &config.servers_for("lean")[0].1.semantic_tokens;
+        assert!(lean.token_types().contains(&"leanSorryLike".to_string()));
+        assert_ne!(rust_analyzer, &TokenRules::default());
+    }
+
+    #[test]
     fn a_server_with_no_settings_has_no_options() {
         let config = parse(
             r#"
@@ -260,6 +277,7 @@ mod tests {
             args: Vec::new(),
             config: None,
             roots: vec!["Cargo.toml".into()],
+            semantic_tokens: TokenRules::default(),
         };
         let root = config.root_for(&deep.join("a.rs"), dir.path());
         assert_eq!(root, project, "the marker's directory wins over the editor's root");
@@ -281,6 +299,7 @@ mod tests {
             args: Vec::new(),
             config: None,
             roots: vec!["Cargo.lock".into(), "Cargo.toml".into()],
+            semantic_tokens: TokenRules::default(),
         };
         assert_eq!(
             config.root_for(&member.join("src").join("lib.rs"), dir.path()),
@@ -305,6 +324,7 @@ mod tests {
             args: Vec::new(),
             config: None,
             roots: vec!["Cargo.lock".into(), "Cargo.toml".into()],
+            semantic_tokens: TokenRules::default(),
         };
         assert_eq!(config.root_for(&excluded.join("src").join("lib.rs"), dir.path()), excluded);
     }
@@ -317,14 +337,20 @@ mod tests {
             args: Vec::new(),
             config: None,
             roots: vec!["Cargo.toml".into()],
+            semantic_tokens: TokenRules::default(),
         };
         assert_eq!(config.root_for(&dir.path().join("loose.rs"), dir.path()), dir.path());
     }
 
     #[test]
     fn a_server_with_no_markers_takes_the_editor_root_as_is() {
-        let config =
-            ServerConfig { command: "x".into(), args: Vec::new(), config: None, roots: Vec::new() };
+        let config = ServerConfig {
+            command: "x".into(),
+            args: Vec::new(),
+            config: None,
+            roots: Vec::new(),
+            semantic_tokens: TokenRules::default(),
+        };
         let fallback = Path::new("/work");
         assert_eq!(config.root_for(Path::new("/work/deep/a.rs"), fallback), fallback);
     }

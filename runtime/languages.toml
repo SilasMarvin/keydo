@@ -57,7 +57,29 @@ roots = ["Cargo.lock", "Cargo.toml"]
 [language-server.rust-analyzer.config]
 diagnostics.experimental.enable = true
 
+# rust-analyzer's own token types and modifiers, over the standard ones.
+[language-server.rust-analyzer.semantic-tokens]
+typeAlias = "type"
+union = "type"
+attribute = "attribute"
+derive = "attribute"
+builtinType = "type.builtin"
+selfKeyword = "variable.builtin"
+selfTypeKeyword = "type.builtin"
+lifetime = "label"
+const = "constant"
+constParameter = "constant"
+static = "constant"
+boolean = "constant.builtin.boolean"
+formatSpecifier = "string.special"
+"keyword.controlFlow" = { scope = "keyword.control", merge = "refine" }
+# Code in doc comments; the grammar draws the comment whole.
+"*.injected" = false
+
 [language-server.lean]
 command = "lake"
 args = ["serve"]
 roots = ["lakefile.lean", "lakefile.toml"]
+
+[language-server.lean.semantic-tokens]
+leanSorryLike = "keyword.control.exception"
