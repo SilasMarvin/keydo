@@ -28,7 +28,6 @@ use crate::test::runtime::NoopDispatchSink;
 use crate::test::runtime::Stage;
 use crate::theme::ThemedStyle;
 use crate::tui::widget::CurrentWidgetContext;
-use crate::tui::widget::FloatPlacement;
 use crate::tui::widget::FloatSpace;
 use crate::tui::widget::Floatable;
 use crate::tui::widget::FloatingEntry;
@@ -293,46 +292,10 @@ impl Renderable for Placed {
 impl Focusable for Placed {}
 
 impl Floatable for Placed {
-    fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+    fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> Option<Rect> {
         let cursor = space.cursor.get().map(|cursor| (cursor.x, cursor.y));
         *self.told.lock() = Some((cursor, space.beneath.to_vec()));
-        FloatPlacement::whole(self.rect)
-    }
-}
-
-/// Takes the top row, and marks the cell two right of the cursor it was placed against.
-#[derive(Default)]
-struct Marker;
-
-impl Renderable for Marker {
-    fn render(
-        &self,
-        _area: Rect,
-        buf: &mut TuiBuffer,
-        _ctx: &ViewContext,
-        current: CurrentWidgetContext,
-    ) {
-        if let Some(mark) = current.kept::<(u16, u16)>() {
-            buf[*mark].set_symbol("*");
-        }
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-}
-
-impl Floatable for Marker {
-    fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
-        let placement = FloatPlacement::whole(Rect::new(0, 0, space.full.width, 1));
-        match space.cursor.get() {
-            Some(cursor) => placement.keeping((cursor.x + 2, 0u16)),
-            None => placement,
-        }
+        Some(self.rect)
     }
 }
 
@@ -928,22 +891,6 @@ fn a_floating_widgets_area_is_blanked_before_it_draws() {
     assert_eq!(screen.draw().rows[0], "    a = run();");
 }
 
-#[test]
-fn what_a_floating_widget_works_out_placing_itself_is_there_when_it_draws() {
-    let mut screen = Screen::new("let a = run();\n", EditorConfig::default(), (40, 10));
-    screen.act(|editor, _, _| editor.set_selection(Selection::point(8)));
-    let float = FloatingRenderOnlyEntry::new(Box::new(Marker));
-    screen.window().add_floating_widget_with_id(
-        rand::random(),
-        FloatingEntry::RenderOnly(float),
-        1,
-    );
-
-    let frame = screen.draw();
-
-    assert_eq!(frame.rows[0].chars().nth(10), Some('*'), "two right of the cursor at 8");
-}
-
 /// Placed nowhere, yet draws a mark at the top left whenever it is rendered.
 struct Nowhere;
 
@@ -970,8 +917,8 @@ impl Renderable for Nowhere {
 impl Focusable for Nowhere {}
 
 impl Floatable for Nowhere {
-    fn place(&self, _space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
-        FloatPlacement::hidden()
+    fn place(&self, _space: FloatSpace<'_>, _ctx: &ViewContext) -> Option<Rect> {
+        None
     }
 }
 
@@ -1347,8 +1294,8 @@ fn the_mouse_points_at_what_was_last_drawn() {
     assert_eq!(at(&mut screen), Some(id));
 }
 
-/// Where a floating widget was seated when it settled, and the rects it was placed over.
-type Seated = Arc<Mutex<Option<(Rect, Vec<Rect>)>>>;
+/// Where a floating widget was seated when it settled.
+type Seated = Arc<Mutex<Option<Rect>>>;
 
 /// Sits under the cursor, and keeps where it is seated each time it settles.
 struct UnderTheCursor {
@@ -1358,9 +1305,8 @@ struct UnderTheCursor {
 impl Renderable for UnderTheCursor {
     fn render(&self, _: Rect, _: &mut TuiBuffer, _: &ViewContext, _: CurrentWidgetContext) {}
 
-    fn settle(&mut self, ctx: &mut dyn ExecutionContext, current: CurrentWidgetContext) {
-        let beneath = current.kept::<Vec<Rect>>().cloned().unwrap_or_default();
-        *self.seated.lock() = ctx.seat().map(|seat| (seat, beneath));
+    fn settle(&mut self, ctx: &mut dyn ExecutionContext, _: CurrentWidgetContext) {
+        *self.seated.lock() = ctx.seat();
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -1373,19 +1319,15 @@ impl Renderable for UnderTheCursor {
 }
 
 impl Floatable for UnderTheCursor {
-    fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
-        let Some(cursor) = space.cursor.get() else { return FloatPlacement::hidden() };
-        FloatPlacement::whole(Rect::new(cursor.x, cursor.y + 1, 3, 1))
-            .keeping(space.beneath.to_vec())
+    fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> Option<Rect> {
+        let cursor = space.cursor.get()?;
+        Some(Rect::new(cursor.x, cursor.y + 1, 3, 1))
     }
 }
 
 #[test]
 fn a_floating_widget_settles_seated_where_the_frame_puts_it() {
     let mut screen = Screen::new(&numbered_lines(100), EditorConfig::default(), (40, 10));
-    let below = Rect::new(30, 0, 4, 2);
-    float(&mut screen, below, 0);
-    float(&mut screen, Rect::new(20, 0, 4, 2), 2);
     let seated = Arc::new(Mutex::new(None));
     let under = UnderTheCursor { seated: Arc::clone(&seated) };
     let under = FloatingEntry::RenderOnly(FloatingRenderOnlyEntry::new(Box::new(under)));
@@ -1393,11 +1335,10 @@ fn a_floating_widget_settles_seated_where_the_frame_puts_it() {
 
     // The jump scrolls the view, and no frame has shown it when the widget settles.
     screen.act(|editor, _, _| editor.goto_line(60, Movement::Move));
-    let (area, beneath) = seated.lock().clone().expect("it has somewhere to go");
+    let area = seated.lock().expect("it has somewhere to go");
 
     let (x, y) = screen.draw().cursor.expect("the cursor is on screen");
     assert_eq!(area, Rect::new(x, y + 1, 3, 1));
-    assert_eq!(beneath, [below], "the widget beneath it, and not the one above");
 }
 
 /// Hidden, and keeps where it is told the widget `of` is drawn.
@@ -1419,9 +1360,9 @@ impl Renderable for Asks {
 }
 
 impl Floatable for Asks {
-    fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+    fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> Option<Rect> {
         *self.told.lock() = Some(space.seat_of(self.of));
-        FloatPlacement::hidden()
+        None
     }
 }
 

@@ -25,7 +25,6 @@ use crate::position::pos_at_coords;
 use crate::runtime::GlobalRuntime;
 use crate::selection::Selection;
 use crate::server::ServerSnapshot;
-use crate::tui::widget::FloatPlacement;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::ViewContext;
 use crate::tui::widget::ViewEnv;
@@ -34,7 +33,6 @@ use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
 use crate::tui::widget::document::gutter::GlobalGutterRegistry;
 use crate::tui::widget::document::layout::GlobalLayoutRegistry;
 use crate::watch::FileWatcher;
-use crate::window::Placed;
 use crate::window::TakenWidget;
 use crate::window::Window;
 use crate::window::WindowContext;
@@ -150,11 +148,6 @@ impl<'a> ExecutionContextInner<'a> {
         }
     }
 
-    /// How the floating widget this handler runs for placed itself, for its `settle`.
-    pub(crate) fn placement(&self) -> Option<FloatPlacement> {
-        self.window?.in_flight()?.placement().cloned()
-    }
-
     /// Consumes the context and hands back its queued ops, releasing the `&Window` borrow so
     /// the caller can re-borrow `&mut Window` to apply them.
     pub fn into_ops(self) -> Vec<(WindowId, WindowOp)> {
@@ -186,7 +179,7 @@ impl<'a> ExecutionContextFactory<'a> {
             dispatch: self.dispatch,
             window: Some(window),
             lookup: self.lookup,
-            seat: window.in_flight().map(Placed::area),
+            seat: window.in_flight(),
             pending: Vec::new(),
         }
     }

@@ -29,7 +29,6 @@ use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::term::TerminalInput;
 use keydo_core::tui::popup::PopupFrame;
 use keydo_core::tui::widget::CurrentWidgetContext;
-use keydo_core::tui::widget::FloatPlacement;
 use keydo_core::tui::widget::FloatSpace;
 use keydo_core::tui::widget::Floatable;
 use keydo_core::tui::widget::Focusable;
@@ -799,13 +798,13 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Focusable for Picker
 }
 
 impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Floatable for PickerWidget<M, T, S> {
-    fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
-        let Some(place) = &self.place else { return FloatPlacement::whole(space.full) };
+    fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> Option<Rect> {
+        let Some(place) = &self.place else { return Some(space.full) };
         let matched = self.matcher.snapshot().matched_item_count().max(1);
         // The input line above the matches, inside the frame.
         let chrome = 1 + PopupFrame::CHROME.height;
         let rows = u16::try_from(matched).unwrap_or(u16::MAX).saturating_add(chrome);
-        FloatPlacement::whole(place(&space, rows))
+        Some(place(&space, rows))
     }
 }
 

@@ -274,58 +274,12 @@ impl FloatSpace<'_> {
     }
 }
 
-/// Where a floating widget goes: the area it renders into, and whatever placing it worked out
-/// that its `render` needs.
-#[derive(Clone)]
-pub struct FloatPlacement {
-    area: Rect,
-    kept: Option<Arc<dyn Any + Send + Sync>>,
-}
-
-impl std::fmt::Debug for FloatPlacement {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FloatPlacement").field("area", &self.area).finish_non_exhaustive()
-    }
-}
-
-impl FloatPlacement {
-    /// All of `area`; hidden when it is empty.
-    pub fn whole(area: Rect) -> Self {
-        Self { area, kept: None }
-    }
-
-    /// Keeps `value` for the widget's `render`, which is handed the placement back in
-    /// [`CurrentWidgetContext::kept`].
-    pub fn keeping<T: Any + Send + Sync>(mut self, value: T) -> Self {
-        self.kept = Some(Arc::new(value));
-        self
-    }
-
-    /// What [`Self::keeping`] kept, if it was a `T`.
-    pub fn kept<T: Any>(&self) -> Option<&T> {
-        self.kept.as_deref()?.downcast_ref()
-    }
-
-    /// Nowhere: nothing is blanked, drawn or hit.
-    pub fn hidden() -> Self {
-        Self::whole(Rect::default())
-    }
-
-    pub fn area(&self) -> Rect {
-        self.area
-    }
-
-    pub fn is_hidden(&self) -> bool {
-        self.area.is_empty()
-    }
-}
-
 pub trait Floatable: Renderable {
-    /// Where it goes in `space`; unless hidden, it renders into that area.
+    /// Where it goes in `space`. `None` or an empty area hides it: nothing is blanked, drawn
+    /// or hit.
     ///
-    /// Reads only, so a handler asking where it is and the frame get the same answer. What it
-    /// works out for its `render` goes back with the placement: [`FloatPlacement::keeping`].
-    fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> FloatPlacement;
+    /// Reads only, so a handler asking where it is and the frame get the same answer.
+    fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> Option<Rect>;
 }
 
 pub trait FloatableFocusable: Focusable + Floatable {}
@@ -630,7 +584,7 @@ impl FloatingEntry {
         }
     }
 
-    pub(crate) fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> FloatPlacement {
+    pub(crate) fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> Option<Rect> {
         match self {
             FloatingEntry::RenderOnly(entry) => entry.widget.place(space, ctx),
             FloatingEntry::Focus(entry) => entry.widget.place(space, ctx),
@@ -641,18 +595,11 @@ impl FloatingEntry {
 #[derive(Clone, Debug)]
 pub struct CurrentWidgetContext {
     pub widget: CurrentWidget,
-    /// How a floating widget placed itself, in its `render` and its `settle`.
-    pub placement: Option<FloatPlacement>,
 }
 
 impl CurrentWidgetContext {
     pub fn new(widget: CurrentWidget) -> Self {
-        Self { widget, placement: None }
-    }
-
-    /// What this floating widget's placement kept, if that was a `T`.
-    pub fn kept<T: Any>(&self) -> Option<&T> {
-        self.placement.as_ref()?.kept()
+        Self { widget }
     }
 }
 

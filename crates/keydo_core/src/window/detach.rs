@@ -24,6 +24,8 @@
 use std::any::Any;
 use std::any::TypeId;
 
+use ratatui::layout::Rect;
+
 use crate::mode::ModeId;
 use crate::tui::widget::CurrentWidget;
 use crate::tui::widget::CurrentWidgetContext;
@@ -41,7 +43,6 @@ use crate::tui::widget::WidgetInfo;
 use crate::window::ActiveWidget;
 use crate::window::FocusHandle;
 use crate::window::FocusId;
-use crate::window::Placed;
 use crate::window::RenderHandle;
 use crate::window::Window;
 
@@ -56,7 +57,7 @@ pub(super) struct DetachedWidget {
     pub(super) widget_id: WidgetId,
     pub(super) active: Option<ActiveWidget>,
     /// Where it went as it was lifted out. `None` when it was hidden.
-    pub(super) placed: Option<Placed>,
+    pub(super) placed: Option<Rect>,
     /// How a docked widget is docked, which splitting the window needs while it is out.
     pub(super) docked: Option<(DockPosition, u16)>,
 }
@@ -138,7 +139,7 @@ impl TakenWidget {
 
     /// The record to hold in [`Window::detached`] while this widget is out, so
     /// window reads that would hit the emptied slot can answer from it instead.
-    fn detach_record(&self, placed: Option<Placed>) -> DetachedWidget {
+    fn detach_record(&self, placed: Option<Rect>) -> DetachedWidget {
         let widget_id = self.widget_id();
         let active = self
             .current_mode()
@@ -197,7 +198,7 @@ impl Window {
     ///
     /// Asserts rather than `debug_assert`s: a second detach overwrites the record,
     /// and the first restore then clears it, leaving a slot no read can resolve.
-    fn take_widget(&mut self, widget_id: WidgetId, placed: Option<Placed>) -> Option<TakenWidget> {
+    fn take_widget(&mut self, widget_id: WidgetId, placed: Option<Rect>) -> Option<TakenWidget> {
         assert!(
             self.detached.is_none(),
             "nested detach: the detach record holds one widget at a time"

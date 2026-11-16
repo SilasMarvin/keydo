@@ -12,8 +12,7 @@ whose `render(&self, ..)` receives:
 - `area: Rect` (where it is drawn),
 - `buf: ratatui::buffer::Buffer` (the draw target),
 - `ctx: ViewContext` (config/theme/runtime access, plus live reads of the window's widgets),
-- `current_widget_context: CurrentWidgetContext` (this widget's own id, type and mode, and for a
-  floating widget how it was placed).
+- `current_widget_context: CurrentWidgetContext` (this widget's own id, type and mode).
 
 Three things happen to a widget, and only the first two can change it:
 
@@ -90,23 +89,21 @@ window through `ctx.window()`, itself included.
 
 ### 0.3) Floating widgets
 
-`Floatable::place(&self, space, ctx) -> FloatPlacement` says where a floating widget goes: one
-rectangle. `space` is a `FloatSpace`: the window, the main area, the cursor beneath it, where the
-floats beneath it went, its host with the area the host is drawn in, and where any widget placed
-before it is drawn (`FloatSpace::seat_of`). A hidden placement is not blanked, drawn, hit by the
-mouse, or reported to the floats above it.
+`Floatable::place(&self, space, ctx) -> Option<Rect>` says where a floating widget goes: one
+rectangle, or `None` to hide it. `space` is a `FloatSpace`: the window, the main area, the cursor
+beneath it, where the floats beneath it went, its host with the area the host is drawn in, and
+where any widget placed before it is drawn (`FloatSpace::seat_of`). A hidden widget is not
+blanked, drawn, hit by the mouse, or reported to the floats above it.
+
+That rectangle is all `place` hands on. `render` is given it as `area`, a handler reads it from
+`ctx.seat()` (`HoverPanel::settle`, `CompletionDocs::settle`), and whatever else a draw needs it
+works out from the widget's state and that area, as `place` did. The toasts work out how tall
+each one is in both (`ToastWidget::heights`).
 
 A widget that draws in two places is two widgets. The completion list and the documentation
 beside it are `CompletionPanel` and `CompletionDocs`: the documentation is placed after the list,
 asks where the list went with `space.seat_of`, and reads what the list has chosen through
 `ctx.window()`.
-
-`place` reads only, so what it works out cannot be left on the widget for `render`. It goes back
-with the placement instead: `FloatPlacement::keeping(value)`, read in `render` with
-`current_widget_context.kept::<T>()`. The toasts keep their heights this way.
-
-A floating widget's handler reads where it is from `ctx.seat()`, like any other widget's
-(`HoverPanel::settle`, `CompletionDocs::settle`).
 
 For popups beside the text, `keydo_core::tui::popup` places a float against a cell
 (`FloatSpace::beside`, within `FloatSpace::main`, clear of the docked widgets), frames it
@@ -175,6 +172,8 @@ Not enforced by a type, so held by convention:
   layout. Deliver it as an event instead and change state in the handler (the toasts' expiry, a
   picker's matches), so the layout is a function of state. One widget still reads state another
   thread writes: the LSP loading widget, its servers' progress and the clock for its animation.
+  It reads the progress in `place` and again in `render`, so a frame can draw a server more or
+  fewer than it was placed for. It draws only inside its area either way.
 - A handler that changes what every window shows without writing to those windows (a plugin-wide
   flag) settles only its own window. A redraw paints the others correctly, since a frame works
   the view out from what was last saved; they save it on their next handler.

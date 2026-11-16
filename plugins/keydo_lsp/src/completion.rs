@@ -2050,7 +2050,6 @@ pub mod panel {
     use keydo_core::tui::popup::Side;
     use keydo_core::tui::widget::CurrentWidget;
     use keydo_core::tui::widget::CurrentWidgetContext;
-    use keydo_core::tui::widget::FloatPlacement;
     use keydo_core::tui::widget::FloatSpace;
     use keydo_core::tui::widget::Floatable;
     use keydo_core::tui::widget::Focusable;
@@ -2545,8 +2544,8 @@ pub mod panel {
     impl Focusable for CompletionPanel {}
 
     impl Floatable for CompletionPanel {
-        fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> FloatPlacement {
-            FloatPlacement::whole(self.list_area(space, self.name_cell(space, ctx)))
+        fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> Option<Rect> {
+            Some(self.list_area(space, self.name_cell(space, ctx)))
         }
     }
 
@@ -2603,14 +2602,11 @@ pub mod panel {
 
     impl Floatable for CompletionDocs {
         /// Beside the list that is up, when its chosen item has documentation and there is room.
-        fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> FloatPlacement {
+        fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> Option<Rect> {
             let window = ctx.window();
-            let beside =
-                window.iter_focus::<CompletionPanel>().next().and_then(|(handle, list)| {
-                    let area = space.seat_of(handle.id().widget_id())?;
-                    list.documentation_beside(space, area, completed_language(&window).as_deref())
-                });
-            beside.map_or_else(FloatPlacement::hidden, FloatPlacement::whole)
+            let (handle, list) = window.iter_focus::<CompletionPanel>().next()?;
+            let area = space.seat_of(handle.id().widget_id())?;
+            list.documentation_beside(space, area, completed_language(&window).as_deref())
         }
     }
 

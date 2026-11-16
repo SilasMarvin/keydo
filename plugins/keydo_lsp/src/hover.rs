@@ -134,7 +134,6 @@ pub mod panel {
     use keydo_core::tui::popup::Side;
     use keydo_core::tui::widget::CurrentWidget;
     use keydo_core::tui::widget::CurrentWidgetContext;
-    use keydo_core::tui::widget::FloatPlacement;
     use keydo_core::tui::widget::FloatSpace;
     use keydo_core::tui::widget::Floatable;
     use keydo_core::tui::widget::Focusable;
@@ -263,8 +262,8 @@ pub mod panel {
     impl Focusable for HoverPanel {}
 
     impl Floatable for HoverPanel {
-        fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
-            FloatPlacement::whole(self.area(space))
+        fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> Option<Rect> {
+            Some(self.area(space))
         }
     }
 

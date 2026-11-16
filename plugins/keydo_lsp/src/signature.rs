@@ -724,7 +724,6 @@ pub mod panel {
     use keydo_core::tui::popup::PopupFrame;
     use keydo_core::tui::popup::Side;
     use keydo_core::tui::widget::CurrentWidgetContext;
-    use keydo_core::tui::widget::FloatPlacement;
     use keydo_core::tui::widget::FloatSpace;
     use keydo_core::tui::widget::Floatable;
     use keydo_core::tui::widget::Renderable;
@@ -928,8 +927,8 @@ pub mod panel {
     }
 
     impl Floatable for SignaturePanel {
-        fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> FloatPlacement {
-            FloatPlacement::whole(self.area(space, self.anchored(space, ctx)))
+        fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> Option<Rect> {
+            Some(self.area(space, self.anchored(space, ctx)))
         }
     }
 
