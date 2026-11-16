@@ -19,7 +19,6 @@ use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::selection::Selection;
 use keydo_core::syntax::Loader;
-use keydo_core::tui::widget::Seat;
 use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::Document;
 use keydo_core::tui::widget::document::builder::DocumentBuilder;
@@ -302,16 +301,16 @@ impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
                 Paragraph::new("Binary file").render(preview_area, buf);
             }
             PreviewState::Ready { document, .. } => {
-                document.laid(&ctx.seat(preview_area)).paint(buf, ctx, None);
+                document.laid(preview_area, ctx).paint(buf, None);
             }
         }
     }
 
-    fn settle(&mut self, seat: Option<&Seat>, _ctx: &mut dyn ExecutionContext) {
+    fn settle(&mut self, area: Option<Rect>, ctx: &mut dyn ExecutionContext) {
         if let PreviewState::Ready { document, .. } = &mut self.preview_state {
             document.clamp_selection();
-            if let Some(seat) = seat {
-                document.settle_view(&seat.at(frame().inner(seat.area)));
+            if let (Some(area), Some(view)) = (area, ctx.view()) {
+                document.settle_view(frame().inner(area), &view);
             }
         }
     }

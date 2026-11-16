@@ -193,7 +193,7 @@ pub mod runtime {
 
     use parking_lot::Mutex;
     use ratatui::buffer::Buffer as Cells;
-    use ratatui::layout::Rect;
+    use ropey::Rope;
 
     use crate::action::ActionInvocation;
     use crate::action::ActionRegistry;
@@ -201,6 +201,7 @@ pub mod runtime {
     use crate::attachment::Attachment;
     use crate::attachment::AttachmentFlow;
     use crate::buffer::core::Buffer;
+    use crate::buffer::core::BufferSource;
     use crate::buffer::events::BufferEdit;
     use crate::buffer::events::ClosedBuffer;
     use crate::buffer::events::EditedBuffer;
@@ -227,7 +228,6 @@ pub mod runtime {
     use crate::keymap::default_leader_sequence;
     use crate::live_config::LiveConfig;
     use crate::live_config::LiveConfigWriter;
-    use crate::mode::ModeId;
     use crate::multiplexer::CommandTemplate;
     use crate::multiplexer::MultiplexerConfig;
     use crate::plugin::Plugin;
@@ -240,7 +240,6 @@ pub mod runtime {
     use crate::settings::SettingChange;
     use crate::theme::BASE16_DEFAULT;
     use crate::tui::widget::Focusable;
-    use crate::tui::widget::Seat;
     use crate::tui::widget::ViewContext;
     use crate::tui::widget::ViewEnv;
     use crate::tui::widget::WidgetId;
@@ -276,9 +275,15 @@ pub mod runtime {
         })
     }
 
-    /// A seat of `area` with no gutters, for a document laid out on its own.
-    pub fn seat(editor: EditorConfig, area: Rect) -> Seat {
-        Seat { area, mode: ModeId::new("test"), config: config(editor), gutters: Arc::default() }
+    /// Runs `read` with the view of an empty window configured with `editor`, for a document
+    /// laid out on its own.
+    pub fn viewing<R>(editor: EditorConfig, read: impl FnOnce(&ViewContext<'_>) -> R) -> R {
+        let buffer = Buffer::from_rope_with_source(
+            BufferSource::Memory { name: "viewing".into() },
+            Rope::new(),
+            None,
+        );
+        Stage::new(env(editor), buffer, Arc::new(NoopDispatchSink)).view(read)
     }
 
     /// [`env`], and the writer that changes its config, as the runner holds it.

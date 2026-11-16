@@ -114,6 +114,7 @@ impl CurrentWidget {
 
 /// Everything a widget may read that is *not* the live window. Paired with a
 /// `&Window` to form a per-widget [`ViewContext`].
+#[derive(Clone)]
 pub struct ViewEnv<'a> {
     pub env: &'a RuntimeEnv,
     /// What every widget of the frame draws with.
@@ -169,45 +170,12 @@ impl<'a> ViewContext<'a> {
         &self.frame.env.keymaps
     }
 
+    pub fn gutters(&self) -> &GlobalGutterRegistry {
+        &self.frame.env.gutters
+    }
+
     pub fn window(&self) -> WindowView<'_> {
         WindowView::new(self.window)
-    }
-
-    /// The seat of a widget drawn in `area`.
-    pub fn seat(&self, area: Rect) -> Seat {
-        Seat::in_window(self.window, area, &self.frame.configured, self.frame.env)
-    }
-}
-
-/// Where a widget is drawn, and everything else outside it that decides how it is laid out.
-#[derive(Clone)]
-pub struct Seat {
-    pub area: Rect,
-    /// The focused widget's mode.
-    pub mode: ModeId,
-    pub config: Arc<GlobalConfig>,
-    pub gutters: Arc<GlobalGutterRegistry>,
-}
-
-impl Seat {
-    /// The seat of whatever is drawn in `area` of `window`.
-    pub(crate) fn in_window(
-        window: &Window,
-        area: Rect,
-        configured: &ConfigSnapshot,
-        env: &RuntimeEnv,
-    ) -> Self {
-        Self {
-            area,
-            mode: window.focused_widget().mode,
-            config: Arc::clone(&configured.config),
-            gutters: Arc::clone(&env.gutters),
-        }
-    }
-
-    /// This seat moved to `area`.
-    pub fn at(&self, area: Rect) -> Self {
-        Self { area, ..self.clone() }
     }
 }
 
@@ -703,7 +671,7 @@ pub trait Renderable: Any + Send + Sync + 'static {
     /// Bring derived state back into agreement with its sources; gets no payload.
     ///
     /// The one place state that depends on where the widget is drawn is saved, against the
-    /// [`Seat`] `ctx` gives it.
+    /// area `ctx.seat()` gives it.
     ///
     /// May act through `ctx`, but repeated settles with nothing changed in between must
     /// queue nothing: the window is settled again after its writes apply. The settling

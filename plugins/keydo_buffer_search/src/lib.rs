@@ -379,8 +379,10 @@ fn open(
     };
     let editor_handle = active.handle;
     let origin_selection = editor.document.selection().clone();
-    let Some(seat) = ctx.seat() else { return Ok(WidgetActionOutcome::Done) };
-    let origin_view = editor.document.laid(&seat).view();
+    let (Some(area), Some(view)) = (ctx.seat(), ctx.view()) else {
+        return Ok(WidgetActionOutcome::Done);
+    };
+    let origin_view = editor.document.laid(area, &view).view();
     let buffer_id = editor.document.buffer.read().id;
 
     let widget = SearchPrompt::new(editor_handle, buffer_id, origin_selection, origin_view, mode);

@@ -73,7 +73,8 @@ fn label_words(
     ctx: &mut dyn ExecutionContext,
     behaviour: Movement,
 ) -> WidgetActionOutcome<Editor> {
-    let Some(session) = ctx.seat().and_then(|seat| Session::begin(editor, &seat)) else {
+    let seated = ctx.seat().zip(ctx.view());
+    let Some(session) = seated.and_then(|(area, view)| Session::begin(editor, area, &view)) else {
         return WidgetActionOutcome::Done;
     };
     WidgetActionOutcome::claim(move |editor, ctx, chord| {

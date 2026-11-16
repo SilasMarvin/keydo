@@ -27,7 +27,6 @@ use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::syntax::Syntax;
-use keydo_core::tui::widget::Seat;
 use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::highlight::highlight_lines;
 use keydo_picker::PickerItem;
@@ -385,7 +384,7 @@ impl<T: PickerItem> PreviewWidget<T> for GitDiffPreview<T> {
         }
     }
 
-    fn settle(&mut self, _seat: Option<&Seat>, ctx: &mut dyn ExecutionContext) {
+    fn settle(&mut self, _area: Option<Rect>, ctx: &mut dyn ExecutionContext) {
         let revision = ctx.config_snapshot().revision;
         self.state = match mem::replace(&mut self.state, PreviewState::Idle) {
             PreviewState::Ready(prepared) if prepared.revision < revision => {

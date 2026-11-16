@@ -2274,7 +2274,7 @@ pub mod panel {
         fn name_cell(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> Option<Position> {
             let host = space.host?;
             let editor = host.widget.as_any().downcast_ref::<Editor>()?;
-            editor.document.laid(&ctx.seat(host.area?)).cell_of(self.start)
+            editor.document.laid(host.area?, ctx).cell_of(self.start)
         }
 
         /// The list under the name's line with its labels under the name, documentation beside.

@@ -12,7 +12,6 @@ use crate::config::EditorConfig;
 use crate::dispatch::DispatchBus;
 use crate::extensions::Extensible;
 use crate::extensions::Extensions;
-use crate::mode::ModeId;
 use crate::movement::last_nonblank_line;
 use crate::position::Position;
 use crate::position::char_idx_at_visual_offset;
@@ -27,7 +26,6 @@ use crate::theme::Theme;
 use crate::theme::ThemedStyle;
 use crate::transaction::Assoc;
 use crate::transaction::ChangeSet;
-use crate::tui::widget::Seat;
 use crate::tui::widget::ViewContext;
 use crate::tui::widget::cursor::CursorStyle;
 use crate::tui::widget::document::decoration::DecorationContext;
@@ -113,7 +111,7 @@ pub enum ViewAlign {
     Bottom,
 }
 
-/// A document laid out in a seat: what a frame drawn now shows, which is what [`Self::paint`]
+/// A document laid out in an area: what a frame drawn now shows, which is what [`Self::paint`]
 /// draws.
 ///
 /// Holds the buffer's read lock: the caller must hold no guard on it and take none while this
@@ -121,7 +119,8 @@ pub enum ViewAlign {
 pub struct Laid<'d> {
     document: &'d Document,
     buffer: RwLockReadGuard<'d, Buffer>,
-    seat: Seat,
+    area: Rect,
+    ctx: &'d ViewContext<'d>,
     layout: ViewLayout,
     active_gutters: ActiveGutters,
     gutter_area: Rect,
@@ -135,9 +134,9 @@ impl Laid<'_> {
         &self.buffer
     }
 
-    /// The seat it was laid out in.
-    pub fn seat(&self) -> &Seat {
-        &self.seat
+    /// The rows kept between the cursor and the edge of the view.
+    pub fn scrolloff(&self) -> usize {
+        self.ctx.config().editor.scrolloff as usize
     }
 
     pub fn text(&self) -> RopeSlice<'_> {
@@ -195,16 +194,12 @@ impl Laid<'_> {
     }
 
     fn gutter_context(&self) -> GutterContext<'_> {
-        self.document.gutter_context(&self.buffer, self.seat.area, self.seat.mode)
+        self.document.gutter_context(&self.buffer, self.area, self.ctx)
     }
 
     /// Draws the document. Reads only.
-    pub fn paint(
-        &self,
-        buf: &mut TuiBuffer,
-        render_ctx: &ViewContext,
-        cursor_style: Option<CursorStyle>,
-    ) {
+    pub fn paint(&self, buf: &mut TuiBuffer, cursor_style: Option<CursorStyle>) {
+        let render_ctx = self.ctx;
         let theme = render_ctx.runtime().theme();
         let loader = render_ctx.runtime().syntax_loader();
         let doc = self.text();
@@ -223,13 +218,13 @@ impl Laid<'_> {
         let text_renderer = TextRenderer::new(
             buf,
             theme,
-            &self.seat.config.editor,
+            &self.ctx.config().editor,
             crate::position::Position::new(view.vertical_offset, view.horizontal_offset),
             text_area,
         );
         let gutter = GutterPaint {
             ctx: self.gutter_context(),
-            registry: &self.seat.gutters,
+            registry: self.ctx.gutters(),
             active: &self.active_gutters,
             area: self.gutter_area,
             top_row: view.vertical_offset,
@@ -261,11 +256,11 @@ impl Laid<'_> {
             selection: &self.document.selection,
             marks: &self.buffer.marks,
             visible_doc_lines: visible_doc_lines(doc, self.view, self.text_area.height),
-            mode: self.seat.mode,
+            mode: self.ctx.window().focused_widget().mode,
             view_ext: self.document.extensions(),
             buffer_ext: self.buffer.extensions(),
             theme: render_ctx.runtime().theme(),
-            config: &self.seat.config.editor,
+            config: &self.ctx.config().editor,
         };
         LoweredDecorations::collect(render_ctx.decorations(), &cx)
     }
@@ -311,21 +306,23 @@ impl Document {
         save::save_buffer(Arc::clone(&self.buffer), dispatch);
     }
 
-    /// This document as a frame drawn now in `seat` shows it. Saves nothing.
-    pub fn laid(&self, seat: &Seat) -> Laid<'_> {
+    /// This document as a frame drawn now in `area` shows it. Saves nothing.
+    pub fn laid<'d>(&'d self, area: Rect, ctx: &'d ViewContext<'d>) -> Laid<'d> {
         let buffer = self.buffer.read();
         let doc = buffer.rope.slice(..);
-        let gutter_ctx = self.gutter_context(&buffer, seat.area, seat.mode);
-        let active_gutters = seat.gutters.active(&gutter_ctx);
-        let (gutter_area, text_area) = split_gutter_area(seat.area, active_gutters.total_width());
-        let layout = self.layout_at(&buffer, &seat.config.editor, text_area.width);
+        let gutter_ctx = self.gutter_context(&buffer, area, ctx);
+        let active_gutters = ctx.gutters().active(&gutter_ctx);
+        let (gutter_area, text_area) = split_gutter_area(area, active_gutters.total_width());
+        let editor = &ctx.config().editor;
+        let layout = self.layout_at(&buffer, editor, text_area.width);
         let cursor = self.cursor_char(doc);
-        let scrolloff = seat.config.editor.scrolloff as usize;
+        let scrolloff = editor.scrolloff as usize;
         let view = resolved_view(self.view, self.align, cursor, doc, text_area, &layout, scrolloff);
         Laid {
             document: self,
             buffer,
-            seat: seat.clone(),
+            area,
+            ctx,
             layout,
             active_gutters,
             gutter_area,
@@ -337,9 +334,9 @@ impl Document {
 
     /// Saves where the view sits now, spending an alignment asked for. The view follows the
     /// cursor from where it was last saved, so this has to follow every handler.
-    pub fn settle_view(&mut self, seat: &Seat) {
-        let laid = self.laid(seat);
-        // A seat with no room leaves the view, and an alignment asked for, waiting for one.
+    pub fn settle_view(&mut self, area: Rect, ctx: &ViewContext) {
+        let laid = self.laid(area, ctx);
+        // An area with no room leaves the view, and an alignment asked for, waiting for one.
         if laid.text_area.is_empty() {
             return;
         }
@@ -370,7 +367,7 @@ impl Document {
         &'a self,
         buffer: &'a Buffer,
         area: Rect,
-        mode: ModeId,
+        ctx: &ViewContext,
     ) -> GutterContext<'a> {
         let doc = buffer.rope.slice(..);
         GutterContext {
@@ -382,7 +379,7 @@ impl Document {
             area,
             doc_line_count: doc.len_lines(),
             line_number_offset: buffer.line_number_offset(),
-            mode,
+            mode: ctx.window().focused_widget().mode,
         }
     }
 
@@ -1072,15 +1069,21 @@ mod test {
         doc
     }
 
+    const AREA: Rect = Rect::new(0, 0, 20, 10);
+
+    /// Runs `read` with the view of a window on the default config.
+    fn viewing<R>(read: impl FnOnce(&ViewContext<'_>) -> R) -> R {
+        crate::test::runtime::viewing(EditorConfig::default(), read)
+    }
+
     #[test]
     fn a_document_nobody_settles_is_laid_out_the_same_every_time() {
         let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
         let mut doc = doc_with_buffer(&text, Selection::point(0));
         doc.selection = Selection::point(doc.buffer.read().rope.line_to_char(50));
         doc.align_view(ViewAlign::Center);
-        let seat = crate::test::runtime::seat(EditorConfig::default(), Rect::new(0, 0, 20, 10));
-
-        let cells: Vec<_> = (0..2).map(|_| doc.laid(&seat).cursor_cell()).collect();
+        let cells: Vec<_> =
+            viewing(|view| (0..2).map(|_| doc.laid(AREA, view).cursor_cell()).collect());
 
         assert_eq!(cells, [Some((0, 5).into()); 2], "centred, both times");
         assert_eq!(doc.saved_view(), ViewPosition::default(), "and nothing was saved");
@@ -1092,30 +1095,29 @@ mod test {
         let mut doc = doc_with_buffer(&text, Selection::point(0));
         doc.selection = Selection::point(doc.buffer.read().rope.line_to_char(50));
         doc.align_view(ViewAlign::Center);
-        let seat = crate::test::runtime::seat(EditorConfig::default(), Rect::new(0, 0, 20, 10));
-        let laid_out = doc.laid(&seat).view();
+        let laid_out = viewing(|view| doc.laid(AREA, view).view());
 
-        doc.settle_view(&seat);
+        viewing(|view| doc.settle_view(AREA, view));
 
         assert_eq!(doc.saved_view(), laid_out);
         assert_eq!(doc.align, None);
-        assert_eq!(doc.laid(&seat).view(), laid_out, "a settled view is laid out where it is");
+        let again = viewing(|view| doc.laid(AREA, view).view());
+        assert_eq!(again, laid_out, "a settled view is laid out where it is");
     }
 
     #[test]
     fn two_moves_settled_once_can_end_elsewhere_than_settled_after_each() {
         let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
-        let seat = crate::test::runtime::seat(EditorConfig::default(), Rect::new(0, 0, 20, 10));
         let view_after = |settle_between: bool| {
             let mut doc = doc_with_buffer(&text, Selection::point(0));
             let buffer = Arc::clone(&doc.buffer);
             let line = |line| Selection::point(buffer.read().rope.line_to_char(line));
             doc.selection = line(60);
             if settle_between {
-                doc.settle_view(&seat);
+                viewing(|view| doc.settle_view(AREA, view));
             }
             doc.selection = line(56);
-            doc.settle_view(&seat);
+            viewing(|view| doc.settle_view(AREA, view));
             doc.saved_view()
         };
 
@@ -1124,14 +1126,11 @@ mod test {
     }
 
     #[test]
-    fn a_seat_with_no_room_leaves_the_view_and_the_alignment_waiting() {
+    fn an_area_with_no_room_leaves_the_view_and_the_alignment_waiting() {
         let mut doc = doc_with_buffer("one\ntwo\n", Selection::point(4));
         doc.align_view(ViewAlign::Center);
 
-        doc.settle_view(&crate::test::runtime::seat(
-            EditorConfig::default(),
-            Rect::new(0, 0, 20, 0),
-        ));
+        viewing(|view| doc.settle_view(Rect::new(0, 0, 20, 0), view));
 
         assert_eq!(doc.align, Some(ViewAlign::Center));
         assert_eq!(doc.saved_view(), ViewPosition::default());

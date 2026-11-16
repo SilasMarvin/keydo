@@ -35,11 +35,12 @@ pub use view::*;
 /// the body runs, so fallible calls in the body use `?`.
 #[rustfmt::skip] // rustfmt mis-indents the `register_widget_action_in!` statement.
 macro_rules! editor_action {
-    // With a third name the action is handed the editor's seat, and does nothing without one.
+    // With two more names the action is handed where the editor is drawn and its window's
+    // view, and does nothing without them.
     ($action:ident, $id:literal, $title:literal, $desc:literal, $category:literal,
-     |$editor:ident, $ctx:ident, $seat:ident| $body:expr) => {
+     |$editor:ident, $ctx:ident, $area:ident, $view:ident| $body:expr) => {
         $crate::actions::editor_action!($action, $id, $title, $desc, $category, |$editor, $ctx| {
-            if let Some($seat) = &$ctx.seat() {
+            if let (Some($area), Some($view)) = ($ctx.seat(), &$ctx.view()) {
                 $body
             }
         });
@@ -76,8 +77,8 @@ macro_rules! editor_action {
 pub(crate) use editor_action;
 
 /// The keybind's count prefix as the editor wrappers' `u16`, defaulting to 1.
-pub(crate) fn count(ctx: &mut dyn keydo_core::context::ExecutionContext) -> u16 {
-    ctx.current_window()
-        .and_then(|window| window.pending_keys().count)
+pub(crate) fn count(ctx: &dyn keydo_core::context::ExecutionContext) -> u16 {
+    ctx.view()
+        .and_then(|view| view.window().pending_keys().count)
         .map_or(1, |count| count.get().min(u16::MAX as usize) as u16)
 }

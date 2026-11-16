@@ -41,10 +41,9 @@ never saves: `Laid::view` and `Scroll::top` answer with what was asked for appli
 
 ### 0.1) Where a widget is: its seat
 
-A `Seat` (`tui/widget/mod.rs`) is a widget's area plus everything else outside the widget that
-decides its layout: the focused mode, the config and the gutter registry.
+A widget's seat is the rectangle it is drawn in, a `Rect`.
 
-- A draw gets one from `ViewContext::seat(area)`.
+- `render` and `Focusable::cursor` are handed it as `area`.
 - A handler gets its own widget's from `ExecutionContext::seat()`, whether the widget is docked,
   main or floating. The window places the widget just before it lifts it out for the handler
   (0.4), so the seat is as the window stood when the handler began. A handler that changes where
@@ -57,11 +56,17 @@ decides its layout: the focused mode, the config and the gutter registry.
   of its own. The widget works out where the part goes and passes that in when it draws or
   settles the part. A document is a part (`Document::laid`, `Document::settle_view`), and so are
   an input line (`InputLine::render`, `cursor`) and a picker's preview (`PreviewWidget::render`
-  and `settle`), which seats its document inside its border. No part implements `Renderable`.
+  and `settle`), which draws its document inside its border. No part implements `Renderable`.
 
 `ExecutionContext::seat()` is `None` when the widget is hidden, and wherever the handler runs for
 no widget: a plugin's own action or event handler, an inline key binding. Those name the widget
 they mean with `seat_of`.
+
+Everything else a layout depends on comes from the `ViewContext`: the config, the gutters and the
+focused widget's mode. `Document::laid(area, ctx)` takes both. A draw is handed a `ViewContext`; a
+handler asks for its window's with `ExecutionContext::view()`, which is `None` when the handler
+runs for no window. The view borrows the context, so a handler reads through it
+(`view.window()`) and takes `ctx.current_window()` to write once it is done with the view.
 
 ### 0.2) Laying a window out and drawing it
 
@@ -196,14 +201,14 @@ shows up, the window can hand one `Laid` to the paint, the cursor and the popups
 
 **Entry points**
 - `Editor::render` lays its document out in its seat and paints it:
-  `self.document.laid(&ctx.seat(area)).paint(buf, ctx, cursor_style)`.
+  `self.document.laid(area, ctx).paint(buf, cursor_style)`.
   - `crates/keydo_core/src/tui/widget/editor/editor.rs`
 - `Document::laid` and `Laid::paint` are the editor's layout and paint.
   - `crates/keydo_core/src/tui/widget/document/mod.rs`
 
 **Core flow**
 
-`Document::laid(&seat) -> Laid`:
+`Document::laid(area, ctx) -> Laid`:
 1. Read-lock the buffer.
 2. Ask the gutters how wide they are, which fixes the text area.
 3. `Document::layout_at` runs the layout providers and lowers them into a `ViewLayout`: the
@@ -211,7 +216,7 @@ shows up, the window can hand one `Laid` to the paint, the cursor and the popups
    `ViewLayout::annotations` turns it into the `TextAnnotations` the formatter walks.
 4. Work out the view (scrolloff, anchor, offsets) with `resolved_view` (section 2).
 
-`Laid::paint(buf, ctx, cursor_style)`:
+`Laid::paint(buf, cursor_style)`:
 5. Collect decorations for the visible lines, which the view fixes (section 5.1).
 6. Create a `TextRenderer` bound to the ratatui buffer and viewport.
 7. `Document::render_text` iterates `VisibleText`, the formatted graphemes of the rows in view, and
@@ -222,8 +227,7 @@ shows up, the window can hand one `Laid` to the paint, the cursor and the popups
 
 Key structs involved:
 - `Document` (selection + the saved view)
-- `Seat` (where it is drawn, and with what)
-- `Laid` (the document laid out in a seat: what a frame shows)
+- `Laid` (the document laid out in an area: what a frame shows)
 - `DocumentFormatter` (stream of `FormattedGrapheme`)
 - `VisibleText` (the part of that stream a view shows) and `Viewport` (position to cell)
 - `TextRenderer` (draws graphemes into the TUI buffer)
@@ -259,7 +263,7 @@ Important notes:
 
 ### 2.1 Asking what a frame shows
 
-`Document::laid(&seat)` is what an action reads the screen through:
+`Document::laid(area, ctx)` is what an action reads the screen through:
 
 - `Laid::shown()`: every grapheme of the text in view, as `Shown { char_idx, cell, width }` in
   text order.

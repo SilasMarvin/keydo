@@ -34,7 +34,6 @@ use keydo_core::tui::widget::FloatSpace;
 use keydo_core::tui::widget::Floatable;
 use keydo_core::tui::widget::Focusable;
 use keydo_core::tui::widget::Renderable;
-use keydo_core::tui::widget::Seat;
 use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::cursor::Cursor;
@@ -254,8 +253,8 @@ pub trait PreviewWidget<T: PickerItem>: Send + Sync + 'static {
     /// Draws the preview into `area` as it stands. Reads only.
     fn render(&self, area: Rect, buf: &mut Buffer, ctx: &ViewContext);
 
-    /// Saves what depends on `seat`, where the preview is drawn. `None` when it is not shown.
-    fn settle(&mut self, _seat: Option<&Seat>, _ctx: &mut dyn ExecutionContext) {}
+    /// Saves what depends on `area`, where the preview is drawn. `None` when it is not shown.
+    fn settle(&mut self, _area: Option<Rect>, _ctx: &mut dyn ExecutionContext) {}
 }
 
 /// What a picker's owner keeps in it, told each time the selection changes.
@@ -669,9 +668,9 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Renderable for Picke
         ctx: &mut dyn ExecutionContext,
         _current_widget_context: CurrentWidgetContext,
     ) {
-        let seat = self.preview_seat(ctx);
+        let area = self.preview_area(ctx);
         if let Some(preview) = &mut self.config.preview {
-            preview.settle(seat.as_ref(), ctx);
+            preview.settle(area, ctx);
         }
     }
 
@@ -703,11 +702,10 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
     }
 
     /// Where the preview is drawn as the window stands, if there is one.
-    fn preview_seat(&self, ctx: &dyn ExecutionContext) -> Option<Seat> {
+    fn preview_area(&self, ctx: &dyn ExecutionContext) -> Option<Rect> {
         self.config.preview.as_ref()?;
-        let seat = ctx.seat()?;
-        let (_, preview) = self.beside_preview(self.within_frame(seat.area));
-        Some(seat.at(preview?))
+        let (_, preview) = self.beside_preview(self.within_frame(ctx.seat()?));
+        preview
     }
 
     fn input_area(&self, area: Rect) -> Rect {

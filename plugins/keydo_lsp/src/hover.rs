@@ -222,7 +222,7 @@ pub mod panel {
                 if self.scroll.is_asked() {
                     // Against where the panel now goes; hidden, nowhere.
                     let (shown, total) =
-                        ctx.seat().map(|seat| self.panel().rows(seat.area)).unwrap_or_default();
+                        ctx.seat().map(|area| self.panel().rows(area)).unwrap_or_default();
                     self.scroll.settle(shown, total);
                 }
                 return;

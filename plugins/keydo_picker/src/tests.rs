@@ -19,7 +19,6 @@ use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::register_mode;
 use keydo_core::test::runtime;
 use keydo_core::test::runtime::Stage;
-use keydo_core::tui::widget::Seat;
 use keydo_core::tui::widget::ViewContext;
 use keydo_core::window::WindowId;
 use ropey::Rope;
@@ -472,7 +471,7 @@ fn a_query_that_has_stood_for_the_debounce_is_handed_over_once() {
     assert_eq!(handed_over.load(Ordering::SeqCst), 1);
 }
 
-/// Where a preview was last drawn, and the seat it was last settled in.
+/// Where a preview was last drawn, and where it was last settled.
 #[derive(Clone, Default)]
 struct Where {
     drawn: Arc<Mutex<Option<Rect>>>,
@@ -486,8 +485,8 @@ impl PreviewWidget<Item> for Where {
         *self.drawn.lock().expect("drawn") = Some(area);
     }
 
-    fn settle(&mut self, seat: Option<&Seat>, _: &mut dyn ExecutionContext) {
-        *self.seated.lock().expect("seated") = seat.map(|seat| seat.area);
+    fn settle(&mut self, area: Option<Rect>, _: &mut dyn ExecutionContext) {
+        *self.seated.lock().expect("seated") = area;
     }
 }
 

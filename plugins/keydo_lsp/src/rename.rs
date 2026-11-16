@@ -416,7 +416,7 @@ mod tests {
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::NoopDispatchSink;
     use keydo_core::test::runtime::Stage;
-    use keydo_core::tui::widget::Seat;
+    use keydo_core::tui::widget::ViewContext;
     use keydo_core::tui::widget::document::layout::GlobalLayoutRegistry;
     use keydo_core::watch::FileWatcher;
     use keydo_core::window::WindowContext;
@@ -516,12 +516,16 @@ mod tests {
             unimplemented!("the prompt reads no layouts")
         }
 
-        fn seat_of(&self, _widget: WidgetId) -> Option<Seat> {
+        fn seat_of(&self, _widget: WidgetId) -> Option<Rect> {
             unimplemented!("the prompt asks where nothing is")
         }
 
-        fn seat(&self) -> Option<Seat> {
+        fn seat(&self) -> Option<Rect> {
             unimplemented!("the prompt asks where nothing is")
+        }
+
+        fn view(&self) -> Option<ViewContext<'_>> {
+            unimplemented!("the prompt lays nothing out")
         }
 
         fn watcher(&self) -> &FileWatcher {
