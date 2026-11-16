@@ -642,6 +642,11 @@ impl LspPlugin {
         );
     }
 
+    /// Whether the servers have been told `path` holds `text`, so an answer about it is current.
+    pub(crate) fn servers_hold(&self, path: &Path, text: &Rope) -> bool {
+        self.sent.get(path).is_some_and(|held| held.text == *text)
+    }
+
     /// How `attached` asked to be told about edits. A server that has not finished its
     /// handshake has not said, and the protocol's own default is the whole document.
     fn sync_kind(&self, attached: &ServerKey) -> Sync {
