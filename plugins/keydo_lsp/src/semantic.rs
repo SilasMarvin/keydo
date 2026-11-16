@@ -40,18 +40,16 @@ use crate::wire::position;
 
 const TOKEN_PRIORITY: i32 = 100;
 
-/// Token types this client draws, the theme scope each is drawn as, and how it meets the
-/// grammar's highlight. Types where tree-sitter does as well or better (comments, literals,
-/// operators, punctuation) are left out, so a server's word on them never replaces the grammar's.
-/// A broad claim refines what the grammar says; a definite one replaces it.
+/// The standard token types, the theme scope each is drawn as, and how it meets the grammar's
+/// highlight. A broad claim refines what the grammar says; a definite one replaces it. Comments,
+/// strings, numbers, regexps and operators are left out: a server's token spans the whole of one,
+/// over the grammar's escapes, interpolations and injected text, and knows nothing more of it.
 const SCOPES: &[(&str, &str, ScopeMerge)] = &[
     ("namespace", "namespace", Replace),
     ("type", "type", Replace),
     ("class", "type", Replace),
     ("struct", "type", Replace),
     ("interface", "type", Replace),
-    ("typeAlias", "type", Replace),
-    ("union", "type", Replace),
     ("enum", "type.enum", Replace),
     ("typeParameter", "type.parameter", Replace),
     ("parameter", "variable.parameter", Replace),
@@ -65,23 +63,8 @@ const SCOPES: &[(&str, &str, ScopeMerge)] = &[
     ("keyword", "keyword", Refine),
     ("modifier", "keyword.storage.modifier", Refine),
     ("decorator", "attribute", Replace),
-    ("attribute", "attribute", Replace),
-    ("derive", "attribute", Replace),
     ("label", "label", Replace),
-    ("builtinType", "type.builtin", Replace),
-    ("selfKeyword", "variable.builtin", Replace),
-    ("selfTypeKeyword", "type.builtin", Replace),
-    ("lifetime", "label", Replace),
-    ("const", "constant", Replace),
-    ("constParameter", "constant", Replace),
-    ("static", "constant", Replace),
-    ("boolean", "constant.builtin.boolean", Replace),
-    ("formatSpecifier", "string.special", Replace),
-    ("leanSorryLike", "keyword.control.exception", Replace),
 ];
-
-/// rust-analyzer's mark on `return`, `if`, `loop` and the like.
-const CONTROL_FLOW: &str = "controlFlow";
 
 /// rust-analyzer's mark on code inside another, such as a doc comment's example; the grammar
 /// draws it as part of the outer text.
@@ -94,7 +77,7 @@ pub fn token_types() -> Vec<String> {
 
 /// The token modifiers this client tells servers it understands.
 pub fn token_modifiers() -> Vec<String> {
-    vec![CONTROL_FLOW.to_string(), INJECTED.to_string()]
+    vec![INJECTED.to_string()]
 }
 
 /// The scope a token is drawn as, and how it meets the grammar's highlight.
@@ -108,12 +91,8 @@ pub struct Scope {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Legend {
     scopes: Vec<Option<Scope>>,
-    /// The bit that marks a keyword as control flow, if the server has one.
-    control_flow: Option<u32>,
     /// The bit that marks a token as inside other text, if the server has one.
     injected: Option<u32>,
-    keyword: ScopeId,
-    control_keyword: ScopeId,
 }
 
 impl Legend {
@@ -126,33 +105,20 @@ impl Legend {
                 Some(Scope { id: ScopeId::intern(scope), merge: *merge })
             })
             .collect();
-        let bit = |modifier: &str| {
-            legend
-                .token_modifiers
-                .iter()
-                .position(|name| name == modifier)
-                .and_then(|bit| u32::try_from(bit).ok())
-                .filter(|bit| *bit < u32::BITS)
-        };
-        Self {
-            scopes,
-            control_flow: bit(CONTROL_FLOW),
-            injected: bit(INJECTED),
-            keyword: ScopeId::intern("keyword"),
-            control_keyword: ScopeId::intern("keyword.control"),
-        }
+        let injected = legend
+            .token_modifiers
+            .iter()
+            .position(|name| name == INJECTED)
+            .and_then(|bit| u32::try_from(bit).ok())
+            .filter(|bit| *bit < u32::BITS);
+        Self { scopes, injected }
     }
 
     fn scope(&self, token_type: u32, modifiers: u32) -> Option<Scope> {
-        let has = |bit: Option<u32>| bit.is_some_and(|bit| modifiers & (1 << bit) != 0);
-        if has(self.injected) {
+        if self.injected.is_some_and(|bit| modifiers & (1 << bit) != 0) {
             return None;
         }
-        let scope = (*self.scopes.get(token_type as usize)?)?;
-        if has(self.control_flow) && scope.id == self.keyword {
-            return Some(Scope { id: self.control_keyword, ..scope });
-        }
-        Some(scope)
+        *self.scopes.get(token_type as usize)?
     }
 }
 
@@ -619,11 +585,11 @@ mod tests {
 
     #[test]
     fn a_legend_draws_the_types_it_knows_and_leaves_the_rest_to_the_grammar() {
-        let legend = legend(&["keyword", "comment", "leanSorryLike"], &[]);
+        let legend = legend(&["keyword", "comment", "builtinType"], &[]);
 
         assert_eq!(scope_name(&legend, 0, 0), Some("keyword"));
         assert_eq!(scope_name(&legend, 1, 0), None, "comments are tree-sitter's");
-        assert_eq!(scope_name(&legend, 2, 0), Some("keyword.control.exception"));
+        assert_eq!(scope_name(&legend, 2, 0), None, "a type outside the standard");
         assert_eq!(scope_name(&legend, 3, 0), None, "a type past the legend");
     }
 
@@ -636,17 +602,8 @@ mod tests {
     }
 
     #[test]
-    fn a_control_flow_keyword_is_drawn_as_control_flow() {
-        let legend = legend(&["keyword", "function"], &["async", CONTROL_FLOW]);
-
-        assert_eq!(scope_name(&legend, 0, 0b10), Some("keyword.control"));
-        assert_eq!(scope_name(&legend, 0, 0b01), Some("keyword"));
-        assert_eq!(scope_name(&legend, 1, 0b10), Some("function"), "only keywords take it");
-    }
-
-    #[test]
     fn a_token_inside_other_text_is_left_to_the_grammar() {
-        let legend = legend(&["function"], &[CONTROL_FLOW, INJECTED]);
+        let legend = legend(&["function"], &["async", INJECTED]);
 
         assert_eq!(scope_name(&legend, 0, 0b10), None);
         assert_eq!(scope_name(&legend, 0, 0b01), Some("function"));

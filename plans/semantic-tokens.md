@@ -7,7 +7,7 @@ Status: done.
 A language server's semantic tokens are merged into syntax highlighting, not painted over it. Each
 token type carries a merge policy. A broad claim (`keyword`, `variable`, `function`, `modifier`)
 refines: it replaces tree-sitter's style only where tree-sitter's capture is not the same scope or
-one beneath it. A definite claim (`struct`, `parameter`, `builtinType`, ...) replaces: the server
+one beneath it. A definite claim (`struct`, `parameter`, `enumMember`, ...) replaces: the server
 knows what the name is, and tree-sitter's guess from capitalisation does not get to win because it
 is more specific. Tokens are held in marks that move with edits, and a word typed at
 either end of a token joins it, so a word being typed keeps one colour until the next answer.
@@ -160,45 +160,37 @@ the old tokens stay drawn until the new server answers.
 
 ## Mapping table
 
-Types (standard, then rust-analyzer's, then Lean's); unlisted types are unmapped.
+The standard LSP types only; any other type a server declares is unmapped and left to the
+grammar. A server's own types (rust-analyzer's `builtinType`, `selfKeyword`, `lifetime`; Lean's
+`leanSorryLike`) and modifiers (`controlFlow`) belong to that server's configuration, which is
+the next step: a table per server in `languages.toml` merged over this one.
 
 | Token type | Scope | Merge |
 | --- | --- | --- |
 | `namespace` | `namespace` | replace |
-| `type`, `class`, `struct`, `interface`, `typeAlias`, `union` | `type` | replace |
+| `type`, `class`, `struct`, `interface` | `type` | replace |
 | `enum` | `type.enum` | replace |
 | `typeParameter` | `type.parameter` | replace |
 | `parameter` | `variable.parameter` | replace |
 | `variable` | `variable` | refine |
-| `property` | `variable.other.member` | replace |
+| `property`, `event` | `variable.other.member` | replace |
 | `enumMember` | `type.enum.variant` | replace |
 | `function` | `function` | refine |
 | `method` | `function.method` | replace |
 | `macro` | `function.macro` | replace |
 | `keyword` | `keyword` | refine |
 | `modifier` | `keyword.storage.modifier` | refine |
-| `decorator`, `attribute`, `derive` | `attribute` | replace |
+| `decorator` | `attribute` | replace |
 | `label` | `label` | replace |
-| `event` | `variable.other.member` | replace |
-| `builtinType` | `type.builtin` | replace |
-| `selfKeyword` | `variable.builtin` | replace |
-| `selfTypeKeyword` | `type.builtin` | replace |
-| `lifetime` | `label` | replace |
-| `const`, `constParameter`, `static` | `constant` | replace |
-| `boolean` | `constant.builtin.boolean` | replace |
-| `formatSpecifier` | `string.special` | replace |
-| `leanSorryLike` | `keyword.control.exception` | replace |
 
-Unmapped on purpose: `comment`, `string`, `number`, `regexp`, `operator`, `character`,
-`escapeSequence`, `invalidEscapeSequence`, rust-analyzer's punctuation types (`angle`,
-`arithmetic`, `attributeBracket`, `bitwise`, `brace`, `bracket`, `colon`, `comma`, `comparison`,
-`dot`, `logical`, `macroBang`, `negation`, `parenthesis`, `punctuation`, `semicolon`),
-`unresolvedReference`, `generic`, `builtinAttribute`, `toolModule`, `deriveHelper`, `procMacro`.
+Unmapped on purpose: `comment`, `string`, `number`, `regexp`, `operator`. A server's token spans
+the whole of one, over the grammar's escapes, interpolations and injected text, and knows nothing
+more of it than the grammar does.
 
-Modifiers: `controlFlow` turns `keyword` into `keyword.control`. `injected` drops the token, since
-it lies inside text the grammar draws as a whole, such as a doc comment's example. Others are
-ignored;
-`defaultLibrary` in particular covers all of a standard library, not builtins.
+Modifiers: `injected` (rust-analyzer's) drops the token, since it lies inside text the grammar
+draws as a whole, such as a doc comment's example; it moves to rust-analyzer's configuration with
+the rest. The standard modifiers are ignored; `defaultLibrary` in particular covers all of a
+standard library, not builtins.
 
 ## Not doing, and why
 
