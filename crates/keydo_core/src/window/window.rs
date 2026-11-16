@@ -347,7 +347,7 @@ impl Placed {
     fn covers(&self, at: Position) -> bool {
         match self {
             Placed::In(area) => area.contains(at),
-            Placed::Floating(placement) => placement.parts().iter().any(|part| part.contains(at)),
+            Placed::Floating(placement) => placement.area().contains(at),
         }
     }
 }
@@ -1636,15 +1636,18 @@ impl Window {
             .collect();
         floating.sort_by_key(|(_, widget)| widget.z_index);
         let mut beneath: Vec<Rect> = Vec::new();
+        let mut placed: Vec<(WidgetId, Rect)> =
+            layout.widgets.iter().map(|(id, placed)| (*id, placed.area())).collect();
         for (id, widget) in floating {
             let host = self.host_of(id).and_then(|host| {
                 let widget = self.get_focus_entry(host)?.widget();
                 Some(FloatHost { widget, area: layout.area_of(host.widget_id()) })
             });
-            let space = FloatSpace { full, main, cursor, beneath: &beneath, host };
+            let space = FloatSpace { full, main, cursor, beneath: &beneath, host, placed: &placed };
             let placement = widget.widget.place(space, &ctx);
             if !placement.is_hidden() {
-                beneath.extend_from_slice(placement.parts());
+                beneath.push(placement.area());
+                placed.push((id, placement.area()));
                 layout.widgets.insert(id, Placed::Floating(placement));
             }
             if last == Some(id) {
@@ -1686,10 +1689,8 @@ impl Window {
                 continue;
             };
             if let Placed::Floating(placement) = placed {
-                for part in placement.parts() {
-                    Clear.render(*part, buffer);
-                    buffer.set_style(*part, background);
-                }
+                Clear.render(placement.area(), buffer);
+                buffer.set_style(placement.area(), background);
                 current.placement = Some(placement.clone());
             }
             widget.render(placed.area(), buffer, &ctx, current);

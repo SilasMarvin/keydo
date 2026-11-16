@@ -269,8 +269,6 @@ type Told = Arc<Mutex<Option<(Option<(u16, u16)>, Vec<Rect>)>>>;
 struct Placed {
     rect: Rect,
     told: Told,
-    /// The parts it draws in, when not its whole rect.
-    parts: Option<Vec<Rect>>,
 }
 
 impl Renderable for Placed {
@@ -298,10 +296,7 @@ impl Floatable for Placed {
     fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
         let cursor = space.cursor.get().map(|cursor| (cursor.x, cursor.y));
         *self.told.lock() = Some((cursor, space.beneath.to_vec()));
-        match &self.parts {
-            Some(parts) => FloatPlacement::of_parts(parts.clone()),
-            None => FloatPlacement::whole(self.rect),
-        }
+        FloatPlacement::whole(self.rect)
     }
 }
 
@@ -851,18 +846,13 @@ fn a_view_aligned_row_stays_at_the_left_edge_when_the_text_scrolls() {
 
 /// Floats a `Placed` taking `rect` at `z_index`, and hands back what it is told.
 fn float(screen: &mut Screen, rect: Rect, z_index: u8) -> Told {
-    float_in_parts(screen, rect, None, z_index).1
+    float_with_id(screen, rect, z_index).1
 }
 
-/// As [`float`], drawing in `parts` of `rect` when given; hands back its id too.
-fn float_in_parts(
-    screen: &mut Screen,
-    rect: Rect,
-    parts: Option<Vec<Rect>>,
-    z_index: u8,
-) -> (WidgetId, Told) {
+/// As [`float`], handing back its id too.
+fn float_with_id(screen: &mut Screen, rect: Rect, z_index: u8) -> (WidgetId, Told) {
     let told = Arc::new(Mutex::new(None));
-    let placed = Placed { rect, told: Arc::clone(&told), parts };
+    let placed = Placed { rect, told: Arc::clone(&told) };
     let float = FloatingFocusEntry::new(Box::new(placed), ModeId::new("test.placed"));
     let id = rand::random();
     screen.window().add_floating_widget_with_id(id, FloatingEntry::Focus(float), z_index);
@@ -939,15 +929,6 @@ fn a_floating_widgets_area_is_blanked_before_it_draws() {
 }
 
 #[test]
-fn only_the_parts_a_floating_widget_draws_in_are_blanked() {
-    let mut screen = Screen::new("let a = run();\n", EditorConfig::default(), (40, 10));
-    let parts = vec![Rect::new(0, 0, 3, 1), Rect::new(8, 0, 2, 1)];
-    float_in_parts(&mut screen, Rect::new(0, 0, 10, 1), Some(parts), 1);
-
-    assert_eq!(screen.draw().rows[0], "    a =   n();");
-}
-
-#[test]
 fn what_a_floating_widget_works_out_placing_itself_is_there_when_it_draws() {
     let mut screen = Screen::new("let a = run();\n", EditorConfig::default(), (40, 10));
     screen.act(|editor, _, _| editor.set_selection(Selection::point(8)));
@@ -1008,32 +989,6 @@ fn a_floating_widget_placed_nowhere_is_not_blanked_rendered_hit_or_kept_clear_of
     assert_ne!(screen.window().widget_at(1, 0).map(|widget| widget.id.widget_id()), Some(id));
     let beneath = above.lock().as_ref().map(|(_, beneath)| beneath.clone());
     assert_eq!(beneath, Some(Vec::new()), "nothing beneath the float above it");
-}
-
-#[test]
-fn the_mouse_reaches_past_a_floating_widget_where_it_draws_nothing() {
-    let mut screen = Screen::new("let a = run();\n", EditorConfig::default(), (40, 10));
-    let parts = vec![Rect::new(0, 0, 3, 1)];
-    let (id, _) = float_in_parts(&mut screen, Rect::new(0, 0, 10, 3), Some(parts), 1);
-    screen.draw();
-
-    let window = screen.window();
-    let at = |x, y| window.widget_at(x, y).map(|widget| widget.id.widget_id());
-
-    assert_eq!(at(1, 0), Some(id));
-    assert_eq!(at(5, 2), Some(window.main_widget_id()));
-}
-
-#[test]
-fn only_the_parts_a_floating_widget_draws_in_are_kept_clear_of() {
-    let mut screen = Screen::new("text\n", EditorConfig::default(), (40, 10));
-    let parts = vec![Rect::new(0, 2, 4, 1), Rect::new(6, 2, 4, 5)];
-    float_in_parts(&mut screen, Rect::new(0, 2, 10, 5), Some(parts.clone()), 1);
-    let told = float(&mut screen, Rect::new(0, 8, 10, 1), 2);
-
-    screen.draw();
-
-    assert_eq!(told.lock().as_ref().map(|(_, beneath)| beneath.clone()), Some(parts));
 }
 
 /// What the editor says it shows, asked before any frame draws it. Checked against the screen cell
@@ -1384,7 +1339,7 @@ fn the_mouse_points_at_what_was_last_drawn() {
     let mut screen = Screen::new("text\n", EditorConfig::default(), (40, 10));
     screen.draw();
 
-    let (id, _) = float_in_parts(&mut screen, Rect::new(0, 0, 10, 3), None, 1);
+    let (id, _) = float_with_id(&mut screen, Rect::new(0, 0, 10, 3), 1);
     let at = |screen: &mut Screen| screen.window().widget_at(1, 0).map(|hit| hit.id.widget_id());
 
     assert_ne!(at(&mut screen), Some(id), "it is not on screen yet");
@@ -1445,12 +1400,62 @@ fn a_floating_widget_settles_seated_where_the_frame_puts_it() {
     assert_eq!(beneath, [below], "the widget beneath it, and not the one above");
 }
 
+/// Hidden, and keeps where it is told the widget `of` is drawn.
+struct Asks {
+    of: WidgetId,
+    told: Arc<Mutex<Option<Option<Rect>>>>,
+}
+
+impl Renderable for Asks {
+    fn render(&self, _: Rect, _: &mut TuiBuffer, _: &ViewContext, _: CurrentWidgetContext) {}
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl Floatable for Asks {
+    fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+        *self.told.lock() = Some(space.seat_of(self.of));
+        FloatPlacement::hidden()
+    }
+}
+
+#[test]
+fn a_floating_widget_is_told_where_the_widgets_placed_before_it_went() {
+    let mut screen = Screen::new("text\n", EditorConfig::default(), (40, 10));
+    let below = Rect::new(5, 2, 10, 3);
+    let (below_id, _) = float_with_id(&mut screen, below, 1);
+    let (above_id, _) = float_with_id(&mut screen, Rect::new(0, 8, 4, 1), 3);
+    let main_id = screen.window().main_widget_id();
+    let asked: Vec<_> = [below_id, main_id, above_id]
+        .into_iter()
+        .map(|of| {
+            let told = Arc::new(Mutex::new(None));
+            let asks = Box::new(Asks { of, told: Arc::clone(&told) });
+            let asks = FloatingEntry::RenderOnly(FloatingRenderOnlyEntry::new(asks));
+            screen.window().add_floating_widget_with_id(rand::random(), asks, 2);
+            told
+        })
+        .collect();
+
+    screen.draw();
+
+    let main = screen.window().area_of(main_id);
+    let told: Vec<_> = asked.iter().map(|told| told.lock().expect("it was placed")).collect();
+    assert_eq!(told, [Some(below), main, None], "the one beneath, the editor, not the one above");
+}
+
 #[test]
 fn a_floating_widget_is_seated_for_its_own_handler() {
     let mut screen = Screen::new("text\n", EditorConfig::default(), (40, 10));
     let shown = Rect::new(5, 2, 10, 3);
-    let (shown_id, _) = float_in_parts(&mut screen, shown, None, 1);
-    let (hidden_id, _) = float_in_parts(&mut screen, Rect::default(), None, 2);
+    let (shown_id, _) = float_with_id(&mut screen, shown, 1);
+    let (hidden_id, _) = float_with_id(&mut screen, Rect::default(), 2);
     let mut seat = |id| screen.stage.act_on(id, |_, ctx| ctx.seat());
 
     assert_eq!(seat(shown_id), Some(Some(shown)), "no frame has been drawn");

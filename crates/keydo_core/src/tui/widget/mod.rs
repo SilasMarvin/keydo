@@ -213,6 +213,8 @@ pub struct FloatSpace<'a> {
     pub beneath: &'a [Rect],
     /// The widget this one is attached to, when it is.
     pub host: Option<FloatHost<'a>>,
+    /// Where each widget placed before this one is drawn: read with [`Self::seat_of`].
+    pub placed: &'a [(WidgetId, Rect)],
 }
 
 /// The cursor drawn beneath the floating widgets, found the first time a widget asks for it.
@@ -256,39 +258,40 @@ pub struct FloatHost<'a> {
 impl FloatSpace<'_> {
     /// `full` with nothing docked, no cursor, nothing beneath and no host.
     pub fn bare(full: Rect) -> FloatSpace<'static> {
-        FloatSpace { full, main: full, cursor: FloatCursor::at(None), beneath: &[], host: None }
+        FloatSpace {
+            full,
+            main: full,
+            cursor: FloatCursor::at(None),
+            beneath: &[],
+            host: None,
+            placed: &[],
+        }
+    }
+
+    /// Where `widget` is drawn, if it is docked, main, or floats beneath this one.
+    pub fn seat_of(&self, widget: WidgetId) -> Option<Rect> {
+        self.placed.iter().find(|(placed, _)| *placed == widget).map(|(_, area)| *area)
     }
 }
 
-/// Where a floating widget goes: the area it renders into, the parts it draws in, and whatever
-/// placing it worked out that its `render` needs.
+/// Where a floating widget goes: the area it renders into, and whatever placing it worked out
+/// that its `render` needs.
 #[derive(Clone)]
 pub struct FloatPlacement {
     area: Rect,
-    parts: Vec<Rect>,
     kept: Option<Arc<dyn Any + Send + Sync>>,
 }
 
 impl std::fmt::Debug for FloatPlacement {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FloatPlacement")
-            .field("area", &self.area)
-            .field("parts", &self.parts)
-            .finish_non_exhaustive()
+        f.debug_struct("FloatPlacement").field("area", &self.area).finish_non_exhaustive()
     }
 }
 
 impl FloatPlacement {
     /// All of `area`; hidden when it is empty.
     pub fn whole(area: Rect) -> Self {
-        Self::of_parts([area])
-    }
-
-    /// Only `parts`, rendering into the area that spans them.
-    pub fn of_parts(parts: impl IntoIterator<Item = Rect>) -> Self {
-        let parts: Vec<Rect> = parts.into_iter().filter(|part| !part.is_empty()).collect();
-        let area = parts.iter().copied().reduce(Rect::union).unwrap_or_default();
-        Self { area, parts, kept: None }
+        Self { area, kept: None }
     }
 
     /// Keeps `value` for the widget's `render`, which is handed the placement back in
@@ -305,15 +308,11 @@ impl FloatPlacement {
 
     /// Nowhere: nothing is blanked, drawn or hit.
     pub fn hidden() -> Self {
-        Self { area: Rect::default(), parts: Vec::new(), kept: None }
+        Self::whole(Rect::default())
     }
 
     pub fn area(&self) -> Rect {
         self.area
-    }
-
-    pub fn parts(&self) -> &[Rect] {
-        &self.parts
     }
 
     pub fn is_hidden(&self) -> bool {

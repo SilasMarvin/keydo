@@ -90,19 +90,23 @@ window through `ctx.window()`, itself included.
 
 ### 0.3) Floating widgets
 
-`Floatable::place(&self, space, ctx) -> FloatPlacement` says where a floating widget goes. `space`
-is a `FloatSpace`: the window, the main area, the cursor beneath it, where the floats beneath it
-went, and its host with the area the host is drawn in. A hidden placement is not blanked, drawn,
-hit by the mouse, or reported to the floats above it.
+`Floatable::place(&self, space, ctx) -> FloatPlacement` says where a floating widget goes: one
+rectangle. `space` is a `FloatSpace`: the window, the main area, the cursor beneath it, where the
+floats beneath it went, its host with the area the host is drawn in, and where any widget placed
+before it is drawn (`FloatSpace::seat_of`). A hidden placement is not blanked, drawn, hit by the
+mouse, or reported to the floats above it.
+
+A widget that draws in two places is two widgets. The completion list and the documentation
+beside it are `CompletionPanel` and `CompletionDocs`: the documentation is placed after the list,
+asks where the list went with `space.seat_of`, and reads what the list has chosen through
+`ctx.window()`.
 
 `place` reads only, so what it works out cannot be left on the widget for `render`. It goes back
 with the placement instead: `FloatPlacement::keeping(value)`, read in `render` with
-`current_widget_context.kept::<T>()`. The completion panel keeps the rects of its list and its
-documentation this way, the toasts their heights.
+`current_widget_context.kept::<T>()`. The toasts keep their heights this way.
 
 A floating widget's handler reads where it is from `ctx.seat()`, like any other widget's
-(`HoverPanel::settle`). Its `settle` is handed the placement too, so what `place` kept is there
-as it is in `render` (`CompletionPanel::settle`).
+(`HoverPanel::settle`, `CompletionDocs::settle`).
 
 For popups beside the text, `keydo_core::tui::popup` places a float against a cell
 (`FloatSpace::beside`, within `FloatSpace::main`, clear of the docked widgets), frames it
