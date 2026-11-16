@@ -24,6 +24,7 @@ use gen_lsp_types::PublishDiagnosticsParams;
 use gen_lsp_types::RegistrationParams;
 use gen_lsp_types::RegistrationRequest;
 use gen_lsp_types::Request;
+use gen_lsp_types::SemanticTokensRefreshRequest;
 use gen_lsp_types::ShutdownRequest;
 use gen_lsp_types::UnregistrationParams;
 use gen_lsp_types::UnregistrationRequest;
@@ -45,6 +46,8 @@ use crate::diagnostic::PublishedDiagnostics;
 use crate::diagnostic::StaleDiagnostics;
 use crate::inlay::HintsStale;
 use crate::inlay::StaleHints;
+use crate::semantic::StaleTokens;
+use crate::semantic::TokensStale;
 use crate::servers::CapabilitiesLearned;
 use crate::servers::EditReply;
 use crate::servers::LearnedCapabilities;
@@ -484,6 +487,12 @@ impl Session {
             LspRequestMethod::WorkspaceInlayHintRefresh => {
                 let _ = self.outgoing.send(Message::answer::<InlayHintRefreshRequest>(id, ()));
                 self.dispatch.dispatch_event::<HintsStale>(StaleHints { server: self.key.clone() });
+                return;
+            }
+            LspRequestMethod::WorkspaceSemanticTokensRefresh => {
+                let _ = self.outgoing.send(Message::answer::<SemanticTokensRefreshRequest>(id, ()));
+                self.dispatch
+                    .dispatch_event::<TokensStale>(StaleTokens { server: self.key.clone() });
                 return;
             }
             LspRequestMethod::WorkspaceApplyEdit => {

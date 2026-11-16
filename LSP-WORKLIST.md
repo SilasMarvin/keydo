@@ -75,6 +75,8 @@ what needs it; items here name those by TODO number.
 
 - [x] 18. Done: read-only requests go to every attached server and the answers are merged, as
   plans/lsp-fan-out.md describes.
+- [x] 30. Done: semantic tokens are drawn into syntax highlighting as scope highlights, each type
+  refining or replacing tree-sitter's capture, as plans/semantic-tokens.md describes.
 - [x] 19. Done: floating widgets are placed knowing the cursor, the panels beneath them and the
   widget they are attached to (`FloatSpace`). The completion list sits under the line with its
   labels under the name being completed, as Neovim's does, and hover and the signature panel sit

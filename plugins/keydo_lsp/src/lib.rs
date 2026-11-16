@@ -11,6 +11,7 @@ pub mod hover;
 mod inlay;
 pub mod references;
 pub mod rename;
+mod semantic;
 mod servers;
 mod settle;
 pub mod signature;
@@ -88,6 +89,9 @@ use crate::inlay::HintsResolved;
 use crate::inlay::HintsStale;
 use crate::references::ReferencesResolved;
 use crate::rename::RenameResolved;
+use crate::semantic::TokenDecoration;
+use crate::semantic::TokensResolved;
+use crate::semantic::TokensStale;
 use crate::servers::CapabilitiesLearned;
 use crate::servers::LearnedCapabilities;
 use crate::servers::Notice;
@@ -183,6 +187,10 @@ pub struct LspPlugin {
     in_flight: HashMap<(ServerKey, Feature, WindowId), i64>,
     /// The same for inlay hints, keyed by buffer: two files can be waiting on one server.
     in_flight_hints: HashMap<(ServerKey, BufferId), i64>,
+    /// Buffers whose semantic tokens are out of date, asked for when the editing stops.
+    stale_tokens: HashSet<BufferId>,
+    /// The server colouring each buffer, and where its tokens stand.
+    tokens: HashMap<BufferId, semantic::TokenState>,
     /// The same for pulled diagnostics, keyed by buffer. Left in place when the buffer closes:
     /// the answer is still stored for the path, and folding it clears the entry.
     in_flight_diagnostics: HashMap<(ServerKey, BufferId), i64>,
@@ -327,6 +335,7 @@ impl LspPlugin {
         for buffer_id in buffer_ids {
             self.diagnostics.due(buffer_id);
             self.stale_hints.insert(buffer_id);
+            self.stale_tokens.insert(buffer_id);
         }
     }
 
@@ -335,6 +344,7 @@ impl LspPlugin {
         if self.settling.is_current(*generation) {
             self.pull_due_diagnostics(ctx);
             self.pull_due_hints(ctx);
+            self.pull_due_tokens(ctx);
         }
         Ok(())
     }
@@ -449,6 +459,8 @@ impl LspPlugin {
     /// Tells the servers a file is gone once the last buffer holding it closes.
     fn on_buffer_closed(&mut self, buffer_id: &BufferId) -> PluginResult {
         self.edited_by.remove(buffer_id);
+        self.stale_tokens.remove(buffer_id);
+        self.forget_tokens(*buffer_id);
         let Some(closed) = self.tracked.remove(buffer_id) else {
             return Ok(());
         };
@@ -488,6 +500,7 @@ impl LspPlugin {
         self.showing_signature.retain(|_, server| server != attached);
         self.in_flight_workspace_symbols.retain(|(_, server), _| server != attached);
         self.in_flight_hints.retain(|(server, _), _| server != attached);
+        self.tokens.retain(|_, state| state.owner() != attached);
         self.in_flight_diagnostics.retain(|(server, _), _| server != attached);
         self.in_flight_documentation.retain(|_, (server, _)| server != attached);
     }
@@ -927,7 +940,11 @@ impl LspPlugin {
         for attached in gone {
             tracing::debug!(server = %attached.name, "no longer running; forgetting what it said");
             self.drop_hints_of(&attached, ctx.buffers());
+            self.drop_tokens_of(&attached);
             self.forget(&attached);
+        }
+        if !self.stale_tokens.is_empty() {
+            self.settling.arm(ctx.dispatch());
         }
         // A server refuses everything while it indexes; becoming ready is when to ask again,
         // each time it does.
@@ -1024,8 +1041,11 @@ impl Plugin for LspPlugin {
         registrar.on::<CompletionImportsResolved>().call(Self::on_completion_imports_resolved);
         registrar.on::<HintsResolved>().call(Self::on_hints_resolved);
         registrar.on::<HintsStale>().call(Self::on_hints_stale);
+        registrar.on::<TokensResolved>().call(Self::on_tokens_resolved);
+        registrar.on::<TokensStale>().call(Self::on_tokens_stale);
 
         registrar.register_decoration(DiagnosticDecorationProvider);
+        registrar.register_decoration(TokenDecoration);
         registrar.register_layout(DiagnosticLineLayout);
         registrar.register_layout(inlay::InlayLayout);
         registrar.register_gutter(DiagnosticGutter);

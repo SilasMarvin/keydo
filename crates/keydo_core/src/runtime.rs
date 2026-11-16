@@ -60,15 +60,13 @@ impl GlobalRuntime {
     ) -> GlobalRuntimeResult<Self> {
         let config: Configuration = languages.try_into().context(LanguageConfigSnafu)?;
         let syntax_loader = syntax::Loader::new(config).context(syntax::GlobsetSnafu)?;
-        syntax_loader.set_scopes(theme_manager.theme().scopes().to_vec());
         Ok(Self { theme_manager, syntax_loader: Arc::new(syntax_loader) })
     }
 
-    /// Moves the shared loader to `theme`, returning the runtime to replace this one.
-    #[must_use = "the shared loader has moved to the returned runtime's theme"]
+    /// This runtime with `theme` in place of its own, sharing its loader.
+    #[must_use = "the theme is only in the returned runtime"]
     pub fn with_theme(&self, theme: &ThemeConfig) -> GlobalRuntimeResult<Self> {
         let theme_manager = ThemeManager::new(theme)?;
-        self.syntax_loader.set_scopes(theme_manager.theme().scopes().to_vec());
         Ok(Self { theme_manager, syntax_loader: Arc::clone(&self.syntax_loader) })
     }
 

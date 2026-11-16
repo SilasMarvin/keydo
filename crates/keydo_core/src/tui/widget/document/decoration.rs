@@ -1,4 +1,5 @@
-//! The decoration seam: a pull-provider registry plugins use to paint over the text render.
+//! The decoration seam: a pull-provider registry plugins use to paint over the text render and
+//! to name scopes the syntax highlighting draws.
 //!
 //! A provider is registered once (mirroring [`GlobalGutterRegistry`]) and called
 //! synchronously during render, after the view has settled where it sits. It reads state from
@@ -26,6 +27,7 @@ use crate::mode::ModeId;
 use crate::selection::Selection;
 use crate::syntax::Language;
 use crate::syntax::Syntax;
+use crate::syntax::scope::ScopeId;
 use crate::theme::Theme;
 
 /// A plugin-registered painter over the text render.
@@ -39,7 +41,7 @@ pub trait DecorationProvider: Send + Sync {
 }
 
 /// Read-only editor state borrowed for one frame. Scoped to the one (buffer, view) being
-/// rendered. Providers resolve theme keys themselves, so the sink receives concrete styles.
+/// rendered. Styles a provider paints are resolved by the provider; scopes it names, by the draw.
 pub struct DecorationContext<'a> {
     pub buffer_id: BufferId,
     pub text: RopeSlice<'a>,
@@ -80,11 +82,32 @@ pub struct RangeHighlight {
     pub priority: i32,
 }
 
+/// How a [`ScopeHighlight`] meets the syntax highlight beneath it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeMerge {
+    /// Drawn unless the syntax highlight is the scope or one beneath it, which says as much and
+    /// more.
+    Refine,
+    /// Drawn whatever the syntax highlight is.
+    Replace,
+}
+
+/// A char range named as one scope and drawn in place of the syntax highlight there, as its
+/// [`ScopeMerge`] says. A scope the theme does not style leaves the syntax highlight be.
+pub struct ScopeHighlight {
+    /// Half-open char range in the document.
+    pub range: Range<usize>,
+    pub scope: ScopeId,
+    pub merge: ScopeMerge,
+    pub priority: i32,
+}
+
 /// Declarative, owned items emitted by a provider. One Vec per kind; the host lowers.
 #[derive(Default)]
 pub struct DecorationSink {
     pub line_highlights: Vec<LineHighlight>,
     pub range_highlights: Vec<RangeHighlight>,
+    pub scope_highlights: Vec<ScopeHighlight>,
 }
 
 impl DecorationSink {
@@ -96,6 +119,17 @@ impl DecorationSink {
     /// An inline style patched onto the text's own; a fg here erases syntax highlighting.
     pub fn range_highlight(&mut self, range: Range<usize>, style: Style, priority: i32) {
         self.range_highlights.push(RangeHighlight { range, style, priority });
+    }
+
+    /// Names what `range` is, for the syntax highlighting to draw; see [`ScopeHighlight`].
+    pub fn scope_highlight(
+        &mut self,
+        range: Range<usize>,
+        scope: ScopeId,
+        merge: ScopeMerge,
+        priority: i32,
+    ) {
+        self.scope_highlights.push(ScopeHighlight { range, scope, merge, priority });
     }
 }
 
@@ -142,6 +176,8 @@ pub struct LoweredDecorations {
     line_bg: HashMap<usize, Style>,
     /// Disjoint char ranges, sorted by start, each with its covering styles merged low→high.
     ranges: Vec<(Range<usize>, Style)>,
+    /// Disjoint char ranges, sorted by start, each with the scope that won it.
+    scopes: Vec<(Range<usize>, (ScopeId, ScopeMerge))>,
 }
 
 impl LoweredDecorations {
@@ -165,7 +201,16 @@ impl LoweredDecorations {
                 .or_insert(h.style);
         }
 
-        Self { line_bg, ranges: flatten_ranges(sink.range_highlights) }
+        Self {
+            line_bg,
+            ranges: flatten_ranges(sink.range_highlights),
+            scopes: flatten_scopes(sink.scope_highlights),
+        }
+    }
+
+    /// Walks this frame's scope highlights in render order.
+    pub fn scope_highlights(&self) -> ScopeStyleCursor<'_> {
+        ScopeStyleCursor { segments: &self.scopes, idx: 0, last: None }
     }
 
     /// Walks this frame's inline range styles in render order.
@@ -223,6 +268,112 @@ fn flatten_ranges(mut highlights: Vec<RangeHighlight>) -> Vec<(Range<usize>, Sty
         prev = pos;
     }
     segments
+}
+
+/// The scope winning each stretch of text: the highest priority, and the later of equals.
+fn flatten_scopes(
+    mut highlights: Vec<ScopeHighlight>,
+) -> Vec<(Range<usize>, (ScopeId, ScopeMerge))> {
+    highlights.retain(|h| !h.range.is_empty());
+    if highlights.is_empty() {
+        return Vec::new();
+    }
+
+    let mut events: Vec<(usize, i8, usize)> = Vec::with_capacity(highlights.len() * 2);
+    for (i, h) in highlights.iter().enumerate() {
+        events.push((h.range.start, 1, i));
+        events.push((h.range.end, -1, i));
+    }
+    events.sort_unstable_by_key(|&(pos, delta, at)| (pos, delta, at));
+
+    let mut segments: Vec<(Range<usize>, (ScopeId, ScopeMerge))> = Vec::new();
+    let mut active: Vec<usize> = Vec::new();
+    let mut prev = events[0].0;
+    let mut i = 0;
+    while i < events.len() {
+        let pos = events[i].0;
+        let winner = active.iter().copied().max_by_key(|&idx| (highlights[idx].priority, idx));
+        if pos > prev
+            && let Some(winner) = winner
+        {
+            let scope = (highlights[winner].scope, highlights[winner].merge);
+            match segments.last_mut() {
+                Some((range, last)) if range.end == prev && *last == scope => range.end = pos,
+                _ => segments.push((prev..pos, scope)),
+            }
+        }
+        while i < events.len() && events[i].0 == pos {
+            let (_, delta, idx) = events[i];
+            if delta > 0 {
+                active.push(idx);
+            } else {
+                active.retain(|&a| a != idx);
+            }
+            i += 1;
+        }
+        prev = pos;
+    }
+    segments
+}
+
+/// Draws scope highlights into syntax highlighting as graphemes draw; `char_idx` must be
+/// non-decreasing across calls.
+pub struct ScopeStyleCursor<'a> {
+    segments: &'a [(Range<usize>, (ScopeId, ScopeMerge))],
+    idx: usize,
+    /// The last syntax scope checked against a refining scope, and whether it refines it.
+    last: Option<(ScopeId, ScopeId, bool)>,
+}
+
+impl ScopeStyleCursor<'_> {
+    /// The style to draw `char_idx` in, given the syntax highlighter's innermost scope and style
+    /// there and the text's base style.
+    pub fn style_for(
+        &mut self,
+        char_idx: usize,
+        syntax: Option<ScopeId>,
+        syntax_style: Style,
+        base: Style,
+        theme: &Theme,
+    ) -> Style {
+        while let Some((range, _)) = self.segments.get(self.idx) {
+            if char_idx < range.end {
+                break;
+            }
+            self.idx += 1;
+        }
+        let Some((range, (scope, merge))) = self.segments.get(self.idx) else {
+            return syntax_style;
+        };
+        if !range.contains(&char_idx) {
+            return syntax_style;
+        }
+        if *merge == ScopeMerge::Refine
+            && let Some(syntax) = syntax
+            && self.refines(syntax, *scope)
+        {
+            return syntax_style;
+        }
+        match theme.scope_style(*scope) {
+            Some(style) => base.patch(style),
+            None => syntax_style,
+        }
+    }
+
+    fn refines(&mut self, syntax: ScopeId, scope: ScopeId) -> bool {
+        match self.last {
+            Some((last_syntax, last_scope, refines))
+                if last_syntax == syntax && last_scope == scope =>
+            {
+                refines
+            }
+            _ => {
+                let refines = syntax.is_within(scope);
+                self.last = Some((syntax, scope, refines));
+                refines
+            }
+        }
+    }
 }
 
 /// Styles graphemes as they draw; `char_idx` must be non-decreasing across calls.
@@ -345,5 +496,160 @@ mod tests {
         assert_eq!(bg.bg, Some(Color::Green), "higher priority bg wins");
         assert_eq!(bg.fg, Some(Color::Red), "lower priority fg preserved — patch, not replace");
         assert!(lowered.line_background(1).is_none(), "unhighlighted line has no bg");
+    }
+
+    mod scope_layer {
+        use ratatui::style::Color;
+        use ratatui::style::Modifier;
+        use ratatui::style::Style;
+
+        use super::super::*;
+
+        fn theme() -> Theme {
+            let toml = r##"
+                "variable" = "#000001"
+                "variable.parameter" = "#000002"
+                "keyword" = { fg = "#000003", modifiers = ["bold"] }
+                "keyword.control.import" = "#000004"
+                "type" = "#000005"
+                "type.builtin" = "#000006"
+            "##;
+            Theme::from_toml(toml::from_str(toml).expect("valid toml")).0
+        }
+
+        fn id(name: &str) -> ScopeId {
+            ScopeId::intern(name)
+        }
+
+        fn fg(theme: &Theme, name: &str) -> Option<Color> {
+            theme.scope_style(id(name)).and_then(|style| style.fg)
+        }
+
+        /// Draws `at` under `sink`, with `syntax` as the syntax highlighter's innermost scope.
+        fn draw(sink: DecorationSink, theme: &Theme, at: usize, syntax: Option<&str>) -> Style {
+            let lowered = LoweredDecorations::lower(sink);
+            let innermost = syntax.map(id);
+            let syntax_style = innermost
+                .map_or(Style::default(), |scope| theme.scope_style(scope).unwrap_or_default());
+            lowered.scope_highlights().style_for(
+                at,
+                innermost,
+                syntax_style,
+                Style::default(),
+                theme,
+            )
+        }
+
+        fn sink(range: Range<usize>, scope: &str, merge: ScopeMerge) -> DecorationSink {
+            let mut sink = DecorationSink::default();
+            sink.scope_highlight(range, id(scope), merge, 0);
+            sink
+        }
+
+        #[test]
+        fn a_scope_draws_where_syntax_has_nothing() {
+            let theme = theme();
+            let sink = sink(0..3, "keyword", ScopeMerge::Refine);
+
+            assert_eq!(draw(sink, &theme, 1, None).fg, fg(&theme, "keyword"));
+        }
+
+        #[test]
+        fn a_scope_replaces_a_syntax_highlight_it_contradicts() {
+            let theme = theme();
+            let sink = sink(0..3, "variable", ScopeMerge::Refine);
+
+            let style = draw(sink, &theme, 1, Some("keyword"));
+            assert_eq!(style.fg, fg(&theme, "variable"));
+            assert!(!style.add_modifier.contains(Modifier::BOLD), "nothing of the keyword is kept");
+        }
+
+        #[test]
+        fn a_more_specific_scope_replaces_a_broader_syntax_highlight() {
+            let theme = theme();
+            let sink = sink(0..3, "variable.parameter", ScopeMerge::Refine);
+
+            assert_eq!(
+                draw(sink, &theme, 1, Some("variable")).fg,
+                fg(&theme, "variable.parameter")
+            );
+        }
+
+        #[test]
+        fn a_refining_scope_keeps_a_syntax_highlight_beneath_it() {
+            let theme = theme();
+            let sink = sink(0..3, "keyword", ScopeMerge::Refine);
+
+            let style = draw(sink, &theme, 1, Some("keyword.control.import"));
+            assert_eq!(style.fg, fg(&theme, "keyword.control.import"));
+        }
+
+        #[test]
+        fn a_replacing_scope_draws_over_a_syntax_highlight_beneath_it() {
+            let theme = theme();
+            let sink = sink(0..3, "type", ScopeMerge::Replace);
+
+            assert_eq!(draw(sink, &theme, 1, Some("type.builtin")).fg, fg(&theme, "type"));
+        }
+
+        #[test]
+        fn scopes_are_compared_as_captured_not_as_the_theme_styles_them() {
+            let theme = theme();
+            let lowered =
+                LoweredDecorations::lower(sink(0..3, "keyword.control", ScopeMerge::Refine));
+            // Styled as plain `keyword`, inside an outer italic layer.
+            let syntax_style = theme.get("keyword").add_modifier(Modifier::ITALIC);
+
+            let style = lowered.scope_highlights().style_for(
+                1,
+                Some(id("keyword.control.repeat")),
+                syntax_style,
+                Style::default(),
+                &theme,
+            );
+            assert_eq!(style, syntax_style, "the capture is beneath the scope, so it stays");
+        }
+
+        #[test]
+        fn a_scope_the_theme_cannot_draw_leaves_syntax_alone() {
+            let theme = theme();
+            let sink = sink(0..3, "label", ScopeMerge::Replace);
+
+            assert_eq!(draw(sink, &theme, 1, Some("keyword")).fg, fg(&theme, "keyword"));
+        }
+
+        #[test]
+        fn outside_every_range_syntax_draws_unchanged() {
+            let theme = theme();
+            let sink = sink(2..4, "variable", ScopeMerge::Refine);
+            let lowered = LoweredDecorations::lower(sink);
+
+            let keyword = Some(id("keyword"));
+            let keyword_style = theme.scope_style(id("keyword")).expect("styled");
+            let mut cursor = lowered.scope_highlights();
+            let styles: Vec<Style> = (1..5)
+                .map(|at| cursor.style_for(at, keyword, keyword_style, Style::default(), &theme))
+                .collect();
+            assert_eq!(styles[0], keyword_style);
+            assert_eq!(styles[1].fg, fg(&theme, "variable"));
+            assert_eq!(styles[2].fg, fg(&theme, "variable"));
+            assert_eq!(styles[3], keyword_style, "the range is half-open");
+        }
+
+        #[test]
+        fn the_higher_priority_scope_wins_an_overlap_and_the_later_a_tie() {
+            let theme = theme();
+            let mut sink = DecorationSink::default();
+            sink.scope_highlight(0..6, id("type"), ScopeMerge::Refine, 5);
+            sink.scope_highlight(0..6, id("variable"), ScopeMerge::Refine, 0);
+            sink.scope_highlight(4..6, id("keyword"), ScopeMerge::Refine, 5);
+
+            let lowered = LoweredDecorations::lower(sink);
+            let mut cursor = lowered.scope_highlights();
+            let mut at =
+                |pos| cursor.style_for(pos, None, Style::default(), Style::default(), &theme).fg;
+            assert_eq!(at(1), fg(&theme, "type"), "higher priority");
+            assert_eq!(at(5), fg(&theme, "keyword"), "equal priority, later");
+        }
     }
 }

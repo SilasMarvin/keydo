@@ -14,6 +14,7 @@ use crate::syntax::HighlightEvent;
 use crate::syntax::Highlighter;
 use crate::syntax::Loader;
 use crate::syntax::Syntax;
+use crate::syntax::scope::ScopeId;
 use crate::theme::Theme;
 
 /// Tracks the running syntax style while walking a document's highlight events.
@@ -26,6 +27,8 @@ pub(crate) struct SyntaxHighlighter<'h, 'r, 't> {
     theme: &'t Theme,
     text_style: Style,
     pub(crate) style: Style,
+    /// The scope of the most deeply nested highlight in `style`, if any.
+    pub(crate) innermost: Option<ScopeId>,
 }
 
 impl<'h, 'r, 't> SyntaxHighlighter<'h, 'r, 't> {
@@ -35,7 +38,8 @@ impl<'h, 'r, 't> SyntaxHighlighter<'h, 'r, 't> {
         theme: &'t Theme,
         text_style: Style,
     ) -> Self {
-        let mut highlighter = Self { inner, text, pos: 0, theme, style: text_style, text_style };
+        let mut highlighter =
+            Self { inner, text, pos: 0, theme, style: text_style, text_style, innermost: None };
         highlighter.update_pos();
         highlighter
     }
@@ -66,6 +70,7 @@ impl<'h, 'r, 't> SyntaxHighlighter<'h, 'r, 't> {
 
         self.style =
             highlights.fold(base, |acc, highlight| acc.patch(self.theme.highlight(highlight)));
+        self.innermost = highlighter.active_highlights().next_back().and_then(ScopeId::of);
         self.update_pos();
     }
 }
