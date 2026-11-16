@@ -8,7 +8,6 @@ use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::selection::Selection;
-use keydo_core::tui::widget::Seat;
 use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::Document;
 use keydo_core::tui::widget::document::builder::DocumentBuilder;
@@ -84,17 +83,15 @@ impl<T: PickerItem> PreviewWidget<T> for BufferPreviewWidget<T> {
             PreviewState::NoMatches => Paragraph::new("No matches.").render(preview_area, buf),
             PreviewState::Pending(_) => {}
             PreviewState::Closed => Paragraph::new("Buffer closed.").render(preview_area, buf),
-            PreviewState::Ready(document) => {
-                document.laid(&ctx.seat(preview_area)).paint(buf, ctx, None)
-            }
+            PreviewState::Ready(document) => document.laid(preview_area, ctx).paint(buf, None),
         }
     }
 
-    fn settle(&mut self, seat: Option<&Seat>, _ctx: &mut dyn ExecutionContext) {
+    fn settle(&mut self, area: Option<Rect>, ctx: &mut dyn ExecutionContext) {
         if let PreviewState::Ready(document) = &mut self.state {
             document.clamp_selection();
-            if let Some(seat) = seat {
-                document.settle_view(&seat.at(frame().inner(seat.area)));
+            if let (Some(area), Some(view)) = (area, ctx.view()) {
+                document.settle_view(frame().inner(area), &view);
             }
         }
     }

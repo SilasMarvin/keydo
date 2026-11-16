@@ -74,6 +74,7 @@ use crate::completion::CompletionDocsResolved;
 use crate::completion::CompletionDocsWanted;
 use crate::completion::CompletionImportsResolved;
 use crate::completion::CompletionResolved;
+use crate::completion::panel::CompletionDocs;
 use crate::diagnostic::Counts;
 use crate::diagnostic::DiagnosticsPublished;
 use crate::diagnostic::DiagnosticsReported;
@@ -972,7 +973,8 @@ impl LspPlugin {
         Ok(())
     }
 
-    /// Puts this window's loading indicator and signature panel in place.
+    /// Puts this window's loading indicator, signature panel and completion documentation in
+    /// place.
     fn on_window_opened(
         &mut self,
         window_id: &WindowId,
@@ -983,6 +985,7 @@ impl LspPlugin {
             return Ok(());
         };
         window.add_floating_render_only(LoadingWidget::new(), panel::LOADING_Z);
+        window.add_floating_render_only(CompletionDocs::default(), panel::COMPLETION_DOCS_Z);
         let signature = window.add_floating_render_only(SignaturePanel::new(), panel::SIGNATURE_Z);
         self.signature_panels.insert(*window_id, signature);
         Ok(())

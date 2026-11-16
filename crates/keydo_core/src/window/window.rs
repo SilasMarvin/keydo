@@ -68,7 +68,6 @@ use crate::tui::widget::DockedEntry;
 use crate::tui::widget::DockedWidget;
 use crate::tui::widget::FloatCursor;
 use crate::tui::widget::FloatHost;
-use crate::tui::widget::FloatPlacement;
 use crate::tui::widget::FloatSpace;
 use crate::tui::widget::FloatingEntry;
 use crate::tui::widget::FloatingFocusEntry;
@@ -314,42 +313,8 @@ pub struct Window {
 pub struct WindowLayout {
     full: Rect,
     /// Every widget that is drawn and where, in the order they are drawn.
-    widgets: IndexMap<WidgetId, Placed, RandomState>,
+    widgets: IndexMap<WidgetId, Rect, RandomState>,
     cursor: Option<CursorRenderInfo>,
-}
-
-/// Where one widget is drawn.
-#[derive(Clone)]
-pub(crate) enum Placed {
-    /// A docked or main widget, in the area the window gave it.
-    In(Rect),
-    /// A floating widget, as it placed itself.
-    Floating(FloatPlacement),
-}
-
-impl Placed {
-    pub(crate) fn area(&self) -> Rect {
-        match self {
-            Placed::In(area) => *area,
-            Placed::Floating(placement) => placement.area(),
-        }
-    }
-
-    /// How a floating widget placed itself.
-    pub(crate) fn placement(&self) -> Option<&FloatPlacement> {
-        match self {
-            Placed::In(_) => None,
-            Placed::Floating(placement) => Some(placement),
-        }
-    }
-
-    /// Whether the widget draws in the cell `at`.
-    fn covers(&self, at: Position) -> bool {
-        match self {
-            Placed::In(area) => area.contains(at),
-            Placed::Floating(placement) => placement.parts().iter().any(|part| part.contains(at)),
-        }
-    }
 }
 
 impl WindowLayout {
@@ -360,13 +325,13 @@ impl WindowLayout {
 
     /// Where `widget` is drawn, if it is.
     pub fn area_of(&self, widget: WidgetId) -> Option<Rect> {
-        self.widgets.get(&widget).map(Placed::area)
+        self.widgets.get(&widget).copied()
     }
 
     /// The topmost widget drawn in the cell at `x`, `y`.
     pub fn widget_at(&self, x: u16, y: u16) -> Option<WidgetId> {
         let at = Position { x, y };
-        self.widgets.iter().rev().find(|(_, placed)| placed.covers(at)).map(|(id, _)| *id)
+        self.widgets.iter().rev().find(|(_, area)| area.contains(at)).map(|(id, _)| *id)
     }
 }
 
@@ -1177,8 +1142,7 @@ impl Window {
         let mut all_ops = Vec::new();
         for widget_id in widget_ids {
             let settled = factory.with_widget(self, widget_id, workspace, |taken, ctx| {
-                let mut current = taken.current_widget_context(widget_id);
-                current.placement = ctx.placement();
+                let current = taken.current_widget_context(widget_id);
                 taken.as_renderable_mut().settle(ctx, current);
             });
             if let Some(((), ops)) = settled {
@@ -1573,14 +1537,14 @@ impl Window {
     }
 
     /// Where the widget out for its own handler was placed. `None` if hidden or nothing is out.
-    pub(crate) fn in_flight(&self) -> Option<&Placed> {
-        self.detached.as_ref()?.placed.as_ref()
+    pub(crate) fn in_flight(&self) -> Option<Rect> {
+        self.detached.as_ref()?.placed
     }
 
     /// Where the widget `id` goes, as the window stands. `None` when it is hidden or not here.
-    pub(crate) fn placed(&self, env: &ViewEnv, id: WidgetId) -> Option<Placed> {
+    pub(crate) fn placed(&self, env: &ViewEnv, id: WidgetId) -> Option<Rect> {
         if let Some(area) = self.area_of(id) {
-            return Some(Placed::In(area));
+            return Some(area);
         }
         self.floating_widgets.get(&id)?.as_ref()?;
         self.layout_through(env, Some(id)).widgets.swap_remove(&id)
@@ -1618,8 +1582,8 @@ impl Window {
         let full = self.area();
         let (docked, main) = self.docked_areas();
         let mut layout = WindowLayout { full, ..WindowLayout::default() };
-        layout.widgets.extend(docked.into_iter().map(|(id, area)| (id, Placed::In(area))));
-        layout.widgets.insert(self.main_widget_id(), Placed::In(main));
+        layout.widgets.extend(docked);
+        layout.widgets.insert(self.main_widget_id(), main);
 
         // Floating widgets go in z-order, each knowing the cursor and what lies beneath it.
         let focused = self.focus_current().widget_id();
@@ -1636,16 +1600,19 @@ impl Window {
             .collect();
         floating.sort_by_key(|(_, widget)| widget.z_index);
         let mut beneath: Vec<Rect> = Vec::new();
+        let mut placed: Vec<(WidgetId, Rect)> =
+            layout.widgets.iter().map(|(id, area)| (*id, *area)).collect();
         for (id, widget) in floating {
             let host = self.host_of(id).and_then(|host| {
                 let widget = self.get_focus_entry(host)?.widget();
                 Some(FloatHost { widget, area: layout.area_of(host.widget_id()) })
             });
-            let space = FloatSpace { full, main, cursor, beneath: &beneath, host };
-            let placement = widget.widget.place(space, &ctx);
-            if !placement.is_hidden() {
-                beneath.extend_from_slice(placement.parts());
-                layout.widgets.insert(id, Placed::Floating(placement));
+            let space = FloatSpace { full, main, cursor, beneath: &beneath, host, placed: &placed };
+            let area = widget.widget.place(space, &ctx).filter(|area| !area.is_empty());
+            if let Some(area) = area {
+                beneath.push(area);
+                placed.push((id, area));
+                layout.widgets.insert(id, area);
             }
             if last == Some(id) {
                 break;
@@ -1680,19 +1647,17 @@ impl Window {
         // Widgets draw over the theme's background, so a theme colours the whole window.
         let background = env.configured.runtime.theme().get("ui.background");
         buffer.set_style(layout.full, background);
-        for (id, placed) in layout.widgets.iter() {
-            let Some((widget, mut current)) = self.drawn(*id) else {
+        for (id, area) in layout.widgets.iter() {
+            let Some((widget, current)) = self.drawn(*id) else {
                 tracing::error!("Skipping render for widget {id:?}: widget not found");
                 continue;
             };
-            if let Placed::Floating(placement) = placed {
-                for part in placement.parts() {
-                    Clear.render(*part, buffer);
-                    buffer.set_style(*part, background);
-                }
-                current.placement = Some(placement.clone());
+            // A floating widget draws over what is beneath it, on a blank of its own.
+            if self.floating_widgets.contains_key(id) {
+                Clear.render(*area, buffer);
+                buffer.set_style(*area, background);
             }
-            widget.render(placed.area(), buffer, &ctx, current);
+            widget.render(*area, buffer, &ctx, current);
         }
     }
 
@@ -1762,7 +1727,6 @@ mod tests {
     use crate::test::runtime::NoopDispatchSink;
     use crate::theme::NOCTIS_BORDO;
     use crate::tui::widget::CurrentWidgetContext;
-    use crate::tui::widget::FloatPlacement;
     use crate::tui::widget::Floatable;
     use crate::tui::widget::FloatingRenderOnlyEntry;
     use crate::tui::widget::RenderOnlyEntry;
@@ -1845,8 +1809,8 @@ mod tests {
     impl Focusable for Widget2 {}
 
     impl Floatable for Widget2 {
-        fn place(&self, _space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
-            FloatPlacement::whole(Rect::new(0, 0, 4, 1))
+        fn place(&self, _space: FloatSpace<'_>, _ctx: &ViewContext) -> Option<Rect> {
+            Some(Rect::new(0, 0, 4, 1))
         }
     }
 
@@ -2150,7 +2114,7 @@ mod tests {
 
         for out in [main, docked] {
             let seen = lifted(&mut window, out, |_, window| {
-                let seated = window.in_flight().map(Placed::area);
+                let seated = window.in_flight();
                 (seated, window.area_of(main), window.area_of(docked))
             });
             let seated = if out == main { above } else { below };
@@ -2358,9 +2322,9 @@ mod tests {
     impl Focusable for HostProbe {}
 
     impl Floatable for HostProbe {
-        fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+        fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> Option<Rect> {
             *self.0.lock() = space.host.map(|host| host.widget.as_any().type_id());
-            FloatPlacement::whole(Rect::new(0, 0, 4, 1))
+            Some(Rect::new(0, 0, 4, 1))
         }
     }
 
@@ -2402,9 +2366,9 @@ mod tests {
     }
 
     impl Floatable for AtTheCursor {
-        fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+        fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> Option<Rect> {
             let at = space.cursor.get().unwrap_or_default();
-            FloatPlacement::whole(Rect::new(at.x, at.y, 4, 1))
+            Some(Rect::new(at.x, at.y, 4, 1))
         }
     }
 
@@ -2661,7 +2625,7 @@ mod tests {
         let mut window = make_window();
         let main = window.focused_widget();
         let floating = mount_floating(&mut window);
-        window.on_screen.widgets.insert(floating.widget_id(), Placed::In(Rect::new(0, 0, 4, 1)));
+        window.on_screen.widgets.insert(floating.widget_id(), Rect::new(0, 0, 4, 1));
 
         assert_eq!(window.input_target(&click_at(1, 0)), Some(floating));
         assert_eq!(window.focused_widget(), main);
@@ -2673,7 +2637,7 @@ mod tests {
         let docked: WidgetId = 4545;
         dock_other_widget(&mut window, docked);
         let floating = mount_floating(&mut window);
-        window.on_screen.widgets.insert(docked, Placed::In(Rect::new(0, 10, 10, 1)));
+        window.on_screen.widgets.insert(docked, Rect::new(0, 10, 10, 1));
 
         window.input_target(&click_at(1, 10));
 

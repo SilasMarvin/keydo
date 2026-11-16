@@ -114,6 +114,7 @@ impl CurrentWidget {
 
 /// Everything a widget may read that is *not* the live window. Paired with a
 /// `&Window` to form a per-widget [`ViewContext`].
+#[derive(Clone)]
 pub struct ViewEnv<'a> {
     pub env: &'a RuntimeEnv,
     /// What every widget of the frame draws with.
@@ -169,45 +170,12 @@ impl<'a> ViewContext<'a> {
         &self.frame.env.keymaps
     }
 
+    pub fn gutters(&self) -> &GlobalGutterRegistry {
+        &self.frame.env.gutters
+    }
+
     pub fn window(&self) -> WindowView<'_> {
         WindowView::new(self.window)
-    }
-
-    /// The seat of a widget drawn in `area`.
-    pub fn seat(&self, area: Rect) -> Seat {
-        Seat::in_window(self.window, area, &self.frame.configured, self.frame.env)
-    }
-}
-
-/// Where a widget is drawn, and everything else outside it that decides how it is laid out.
-#[derive(Clone)]
-pub struct Seat {
-    pub area: Rect,
-    /// The focused widget's mode.
-    pub mode: ModeId,
-    pub config: Arc<GlobalConfig>,
-    pub gutters: Arc<GlobalGutterRegistry>,
-}
-
-impl Seat {
-    /// The seat of whatever is drawn in `area` of `window`.
-    pub(crate) fn in_window(
-        window: &Window,
-        area: Rect,
-        configured: &ConfigSnapshot,
-        env: &RuntimeEnv,
-    ) -> Self {
-        Self {
-            area,
-            mode: window.focused_widget().mode,
-            config: Arc::clone(&configured.config),
-            gutters: Arc::clone(&env.gutters),
-        }
-    }
-
-    /// This seat moved to `area`.
-    pub fn at(&self, area: Rect) -> Self {
-        Self { area, ..self.clone() }
     }
 }
 
@@ -245,6 +213,8 @@ pub struct FloatSpace<'a> {
     pub beneath: &'a [Rect],
     /// The widget this one is attached to, when it is.
     pub host: Option<FloatHost<'a>>,
+    /// Where each widget placed before this one is drawn: read with [`Self::seat_of`].
+    pub placed: &'a [(WidgetId, Rect)],
 }
 
 /// The cursor drawn beneath the floating widgets, found the first time a widget asks for it.
@@ -288,77 +258,28 @@ pub struct FloatHost<'a> {
 impl FloatSpace<'_> {
     /// `full` with nothing docked, no cursor, nothing beneath and no host.
     pub fn bare(full: Rect) -> FloatSpace<'static> {
-        FloatSpace { full, main: full, cursor: FloatCursor::at(None), beneath: &[], host: None }
-    }
-}
-
-/// Where a floating widget goes: the area it renders into, the parts it draws in, and whatever
-/// placing it worked out that its `render` needs.
-#[derive(Clone)]
-pub struct FloatPlacement {
-    area: Rect,
-    parts: Vec<Rect>,
-    kept: Option<Arc<dyn Any + Send + Sync>>,
-}
-
-impl std::fmt::Debug for FloatPlacement {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FloatPlacement")
-            .field("area", &self.area)
-            .field("parts", &self.parts)
-            .finish_non_exhaustive()
-    }
-}
-
-impl FloatPlacement {
-    /// All of `area`; hidden when it is empty.
-    pub fn whole(area: Rect) -> Self {
-        Self::of_parts([area])
+        FloatSpace {
+            full,
+            main: full,
+            cursor: FloatCursor::at(None),
+            beneath: &[],
+            host: None,
+            placed: &[],
+        }
     }
 
-    /// Only `parts`, rendering into the area that spans them.
-    pub fn of_parts(parts: impl IntoIterator<Item = Rect>) -> Self {
-        let parts: Vec<Rect> = parts.into_iter().filter(|part| !part.is_empty()).collect();
-        let area = parts.iter().copied().reduce(Rect::union).unwrap_or_default();
-        Self { area, parts, kept: None }
-    }
-
-    /// Keeps `value` for the widget's `render`, which is handed the placement back in
-    /// [`CurrentWidgetContext::kept`].
-    pub fn keeping<T: Any + Send + Sync>(mut self, value: T) -> Self {
-        self.kept = Some(Arc::new(value));
-        self
-    }
-
-    /// What [`Self::keeping`] kept, if it was a `T`.
-    pub fn kept<T: Any>(&self) -> Option<&T> {
-        self.kept.as_deref()?.downcast_ref()
-    }
-
-    /// Nowhere: nothing is blanked, drawn or hit.
-    pub fn hidden() -> Self {
-        Self { area: Rect::default(), parts: Vec::new(), kept: None }
-    }
-
-    pub fn area(&self) -> Rect {
-        self.area
-    }
-
-    pub fn parts(&self) -> &[Rect] {
-        &self.parts
-    }
-
-    pub fn is_hidden(&self) -> bool {
-        self.area.is_empty()
+    /// Where `widget` is drawn, if it is docked, main, or floats beneath this one.
+    pub fn seat_of(&self, widget: WidgetId) -> Option<Rect> {
+        self.placed.iter().find(|(placed, _)| *placed == widget).map(|(_, area)| *area)
     }
 }
 
 pub trait Floatable: Renderable {
-    /// Where it goes in `space`; unless hidden, it renders into that area.
+    /// Where it goes in `space`. `None` or an empty area hides it: nothing is blanked, drawn
+    /// or hit.
     ///
-    /// Reads only, so a handler asking where it is and the frame get the same answer. What it
-    /// works out for its `render` goes back with the placement: [`FloatPlacement::keeping`].
-    fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> FloatPlacement;
+    /// Reads only, so a handler asking where it is and the frame get the same answer.
+    fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> Option<Rect>;
 }
 
 pub trait FloatableFocusable: Focusable + Floatable {}
@@ -663,7 +584,7 @@ impl FloatingEntry {
         }
     }
 
-    pub(crate) fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> FloatPlacement {
+    pub(crate) fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> Option<Rect> {
         match self {
             FloatingEntry::RenderOnly(entry) => entry.widget.place(space, ctx),
             FloatingEntry::Focus(entry) => entry.widget.place(space, ctx),
@@ -674,18 +595,11 @@ impl FloatingEntry {
 #[derive(Clone, Debug)]
 pub struct CurrentWidgetContext {
     pub widget: CurrentWidget,
-    /// How a floating widget placed itself, in its `render` and its `settle`.
-    pub placement: Option<FloatPlacement>,
 }
 
 impl CurrentWidgetContext {
     pub fn new(widget: CurrentWidget) -> Self {
-        Self { widget, placement: None }
-    }
-
-    /// What this floating widget's placement kept, if that was a `T`.
-    pub fn kept<T: Any>(&self) -> Option<&T> {
-        self.placement.as_ref()?.kept()
+        Self { widget }
     }
 }
 
@@ -703,7 +617,7 @@ pub trait Renderable: Any + Send + Sync + 'static {
     /// Bring derived state back into agreement with its sources; gets no payload.
     ///
     /// The one place state that depends on where the widget is drawn is saved, against the
-    /// [`Seat`] `ctx` gives it.
+    /// area `ctx.seat()` gives it.
     ///
     /// May act through `ctx`, but repeated settles with nothing changed in between must
     /// queue nothing: the window is settled again after its writes apply. The settling

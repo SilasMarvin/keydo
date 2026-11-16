@@ -8,6 +8,7 @@
 //! [`crate::movement`], plus `align_*`/`scroll_*` for operations that move
 //! the viewport instead of the cursor.
 
+use ratatui::layout::Rect;
 use ropey::RopeSlice;
 use smallvec::SmallVec;
 
@@ -32,7 +33,7 @@ use crate::selection::Range;
 use crate::selection::Selection;
 use crate::transaction::Change;
 use crate::transaction::Transaction;
-use crate::tui::widget::Seat;
+use crate::tui::widget::ViewContext;
 use crate::tui::widget::document::Laid;
 use crate::tui::widget::document::ViewAlign;
 use crate::tui::widget::document::ViewPosition;
@@ -70,11 +71,12 @@ impl Editor {
         count: u16,
         dir: Direction,
         behaviour: Movement,
-        seat: &Seat,
+        area: Rect,
+        ctx: &ViewContext,
         motion: VerticalMotion,
     ) {
         let selection = {
-            let laid = self.document.laid(seat);
+            let laid = self.document.laid(area, ctx);
             let mut annotations = laid.layout().annotations();
             self.document.selection().clone().transform(|range| {
                 motion(
@@ -92,23 +94,41 @@ impl Editor {
     }
 
     /// Move the cursor up by logical lines.
-    pub fn move_line_up(&mut self, count: u16, behaviour: Movement, seat: &Seat) {
-        self.move_line(count, Direction::Backward, behaviour, seat, move_vertically);
+    pub fn move_line_up(&mut self, count: u16, behaviour: Movement, area: Rect, ctx: &ViewContext) {
+        self.move_line(count, Direction::Backward, behaviour, area, ctx, move_vertically);
     }
 
     /// Move the cursor down by logical lines.
-    pub fn move_line_down(&mut self, count: u16, behaviour: Movement, seat: &Seat) {
-        self.move_line(count, Direction::Forward, behaviour, seat, move_vertically);
+    pub fn move_line_down(
+        &mut self,
+        count: u16,
+        behaviour: Movement,
+        area: Rect,
+        ctx: &ViewContext,
+    ) {
+        self.move_line(count, Direction::Forward, behaviour, area, ctx, move_vertically);
     }
 
     /// Move the cursor up by visual rows.
-    pub fn move_visual_line_up(&mut self, count: u16, behaviour: Movement, seat: &Seat) {
-        self.move_line(count, Direction::Backward, behaviour, seat, move_vertically_visual);
+    pub fn move_visual_line_up(
+        &mut self,
+        count: u16,
+        behaviour: Movement,
+        area: Rect,
+        ctx: &ViewContext,
+    ) {
+        self.move_line(count, Direction::Backward, behaviour, area, ctx, move_vertically_visual);
     }
 
     /// Move the cursor down by visual rows.
-    pub fn move_visual_line_down(&mut self, count: u16, behaviour: Movement, seat: &Seat) {
-        self.move_line(count, Direction::Forward, behaviour, seat, move_vertically_visual);
+    pub fn move_visual_line_down(
+        &mut self,
+        count: u16,
+        behaviour: Movement,
+        area: Rect,
+        ctx: &ViewContext,
+    ) {
+        self.move_line(count, Direction::Forward, behaviour, area, ctx, move_vertically_visual);
     }
 
     /// Apply a word motion to every range in the selection. With
@@ -244,34 +264,40 @@ impl Editor {
         self.transform_selection(|doc, range| movement::goto_column(doc, range, column, behaviour));
     }
 
-    /// Move the cursor up by half the rows the seat shows.
-    pub fn move_half_page_up(&mut self, behaviour: Movement, seat: &Seat) {
-        let lines = (seat.area.height / 2).max(1);
-        self.move_line(lines, Direction::Backward, behaviour, seat, move_vertically);
+    /// Move the cursor up by half the rows its area shows.
+    pub fn move_half_page_up(&mut self, behaviour: Movement, area: Rect, ctx: &ViewContext) {
+        let lines = (area.height / 2).max(1);
+        self.move_line(lines, Direction::Backward, behaviour, area, ctx, move_vertically);
     }
 
-    /// Move the cursor down by half the rows the seat shows.
-    pub fn move_half_page_down(&mut self, behaviour: Movement, seat: &Seat) {
-        let lines = (seat.area.height / 2).max(1);
-        self.move_line(lines, Direction::Forward, behaviour, seat, move_vertically);
+    /// Move the cursor down by half the rows its area shows.
+    pub fn move_half_page_down(&mut self, behaviour: Movement, area: Rect, ctx: &ViewContext) {
+        let lines = (area.height / 2).max(1);
+        self.move_line(lines, Direction::Forward, behaviour, area, ctx, move_vertically);
     }
 
-    /// Move the cursor up by the rows the seat shows.
-    pub fn move_page_up(&mut self, behaviour: Movement, seat: &Seat) {
-        let lines = seat.area.height.max(1);
-        self.move_line(lines, Direction::Backward, behaviour, seat, move_vertically);
+    /// Move the cursor up by the rows its area shows.
+    pub fn move_page_up(&mut self, behaviour: Movement, area: Rect, ctx: &ViewContext) {
+        let lines = area.height.max(1);
+        self.move_line(lines, Direction::Backward, behaviour, area, ctx, move_vertically);
     }
 
-    /// Move the cursor down by the rows the seat shows.
-    pub fn move_page_down(&mut self, behaviour: Movement, seat: &Seat) {
-        let lines = seat.area.height.max(1);
-        self.move_line(lines, Direction::Forward, behaviour, seat, move_vertically);
+    /// Move the cursor down by the rows its area shows.
+    pub fn move_page_down(&mut self, behaviour: Movement, area: Rect, ctx: &ViewContext) {
+        let lines = area.height.max(1);
+        self.move_line(lines, Direction::Forward, behaviour, area, ctx, move_vertically);
     }
 
     /// Move the cursor to the top, center, or bottom of the viewport
     /// (respecting scrolloff) without scrolling the view.
-    pub fn goto_window(&mut self, align: ViewAlign, behaviour: Movement, seat: &Seat) {
-        let selection = self.selection_in_window(&self.document.laid(seat), align, behaviour);
+    pub fn goto_window(
+        &mut self,
+        align: ViewAlign,
+        behaviour: Movement,
+        area: Rect,
+        ctx: &ViewContext,
+    ) {
+        let selection = self.selection_in_window(&self.document.laid(area, ctx), align, behaviour);
         if let Some(selection) = selection {
             self.set_selection(selection);
         }
@@ -288,7 +314,7 @@ impl Editor {
         if height == 0 {
             return None;
         }
-        let scrolloff = laid.seat().config.editor.scrolloff as usize;
+        let scrolloff = laid.scrolloff();
         let scrolloff = scrolloff.min(height.saturating_sub(1) / 2);
         let view_pos = laid.view();
         let (slice, layout) = (laid.text(), laid.layout());
@@ -356,9 +382,9 @@ impl Editor {
 
     /// Horizontally center the viewport on the cursor. No-op when soft wrap
     /// is enabled (there is no horizontal scrolling to align).
-    pub fn align_view_middle(&mut self, seat: &Seat) {
+    pub fn align_view_middle(&mut self, area: Rect, ctx: &ViewContext) {
         let view = {
-            let laid = self.document.laid(seat);
+            let laid = self.document.laid(area, ctx);
             let format = laid.layout().format();
             if format.soft_wrap {
                 return;
@@ -385,19 +411,20 @@ impl Editor {
         lines: u16,
         direction: Direction,
         behaviour: Movement,
-        seat: &Seat,
+        area: Rect,
+        ctx: &ViewContext,
     ) {
-        let height = seat.area.height as usize;
+        let height = area.height as usize;
         if height == 0 || lines == 0 {
             return;
         }
-        let scrolloff = seat.config.editor.scrolloff as usize;
+        let scrolloff = ctx.config().editor.scrolloff as usize;
         let scrolloff_top = scrolloff.min(height.saturating_sub(1) / 2);
         let scrolloff_bottom = scrolloff.min(height / 2);
 
         let document = &self.document;
         let (view, selection) = {
-            let laid = document.laid(seat);
+            let laid = document.laid(area, ctx);
             let view_pos = laid.view();
             let (slice, layout) = (laid.text(), laid.layout());
             let text_fmt = layout.format();
@@ -893,13 +920,18 @@ mod test {
         )
     }
 
-    /// A 20 by 10 seat with no gutters.
-    fn seat(config: &EditorConfig) -> Seat {
-        seat_of(config, 20, 10)
+    /// Runs `run` with a 20 by 10 area and the view of a window configured with `config`.
+    fn seated<R>(config: &EditorConfig, run: impl FnOnce(Rect, &ViewContext<'_>) -> R) -> R {
+        seated_in(config, 20, 10, run)
     }
 
-    fn seat_of(config: &EditorConfig, width: u16, height: u16) -> Seat {
-        runtime::seat(config.clone(), Rect::new(0, 0, width, height))
+    fn seated_in<R>(
+        config: &EditorConfig,
+        width: u16,
+        height: u16,
+        run: impl FnOnce(Rect, &ViewContext<'_>) -> R,
+    ) -> R {
+        runtime::viewing(config.clone(), |view| run(Rect::new(0, 0, width, height), view))
     }
 
     fn test_config() -> EditorConfig {
@@ -929,14 +961,14 @@ mod test {
         pos - slice.line_to_char(slice.char_to_line(pos))
     }
 
-    fn j(editor: &mut Editor, seat: &Seat) {
-        editor.move_visual_line_down(1, Movement::Move, seat);
+    fn j(editor: &mut Editor, config: &EditorConfig) {
+        seated(config, |area, view| editor.move_visual_line_down(1, Movement::Move, area, view));
     }
-    fn gj(editor: &mut Editor, seat: &Seat) {
-        editor.move_line_down(1, Movement::Move, seat);
+    fn gj(editor: &mut Editor, config: &EditorConfig) {
+        seated(config, |area, view| editor.move_line_down(1, Movement::Move, area, view));
     }
-    fn gk(editor: &mut Editor, seat: &Seat) {
-        editor.move_line_up(1, Movement::Move, seat);
+    fn gk(editor: &mut Editor, config: &EditorConfig) {
+        seated(config, |area, view| editor.move_line_up(1, Movement::Move, area, view));
     }
 
     #[test]
@@ -946,20 +978,26 @@ mod test {
         editor.set_selection(Selection::point(line(&editor, 5)));
 
         // A cursor still inside the scrolloff bounds stays put.
-        editor.scroll_view(1, Direction::Forward, Movement::Move, &seat(&config));
+        seated(&config, |area, view| {
+            editor.scroll_view(1, Direction::Forward, Movement::Move, area, view)
+        });
         assert_eq!(editor.document.saved_view().anchor, line(&editor, 1));
         assert_eq!(cursor_line(&editor), 5);
 
         // Scrolling the top edge (anchor + scrolloff) past the cursor pulls
         // the cursor along to the edge.
-        editor.scroll_view(4, Direction::Forward, Movement::Move, &seat(&config));
+        seated(&config, |area, view| {
+            editor.scroll_view(4, Direction::Forward, Movement::Move, area, view)
+        });
         assert_eq!(editor.document.saved_view().anchor, line(&editor, 5));
         assert_eq!(cursor_line(&editor), 7);
 
         // Same on the way back up: the bottom edge is
         // anchor + height - 1 - scrolloff.
         editor.set_selection(Selection::point(line(&editor, 12)));
-        editor.scroll_view(1, Direction::Backward, Movement::Move, &seat(&config));
+        seated(&config, |area, view| {
+            editor.scroll_view(1, Direction::Backward, Movement::Move, area, view)
+        });
         assert_eq!(editor.document.saved_view().anchor, line(&editor, 4));
         assert_eq!(cursor_line(&editor), 11);
     }
@@ -970,7 +1008,9 @@ mod test {
         let config = test_config();
         editor.set_selection(Selection::point(0));
 
-        editor.scroll_view(5, Direction::Forward, Movement::Extend, &seat(&config));
+        seated(&config, |area, view| {
+            editor.scroll_view(5, Direction::Forward, Movement::Extend, area, view)
+        });
         let range = editor.document.selection().primary();
         assert_eq!(range.anchor, 0);
         assert_eq!(cursor_line(&editor), 7);
@@ -978,7 +1018,9 @@ mod test {
         // The Move flavour collapses the pulled selection to a point.
         editor.set_selection(Selection::point(0));
         editor.document.set_view(ViewPosition::default());
-        editor.scroll_view(5, Direction::Forward, Movement::Move, &seat(&config));
+        seated(&config, |area, view| {
+            editor.scroll_view(5, Direction::Forward, Movement::Move, area, view)
+        });
         let range = editor.document.selection().primary();
         assert_eq!(range.anchor, range.head);
         assert_eq!(cursor_line(&editor), 7);
@@ -993,18 +1035,26 @@ mod test {
         editor.document.set_view(ViewPosition { anchor, ..ViewPosition::default() });
 
         // Top/Bottom respect scrolloff; Center splits the full viewport.
-        editor.goto_window(ViewAlign::Top, Movement::Move, &seat(&config));
+        seated(&config, |area, view| {
+            editor.goto_window(ViewAlign::Top, Movement::Move, area, view)
+        });
         assert_eq!(cursor_line(&editor), 7);
-        editor.goto_window(ViewAlign::Center, Movement::Move, &seat(&config));
+        seated(&config, |area, view| {
+            editor.goto_window(ViewAlign::Center, Movement::Move, area, view)
+        });
         assert_eq!(cursor_line(&editor), 9);
-        editor.goto_window(ViewAlign::Bottom, Movement::Move, &seat(&config));
+        seated(&config, |area, view| {
+            editor.goto_window(ViewAlign::Bottom, Movement::Move, area, view)
+        });
         assert_eq!(cursor_line(&editor), 12);
 
         // Extend keeps the selection anchored at the original position;
         // extending backward keeps the grapheme under the original cursor
         // selected, so the anchor sits one past it.
         editor.set_selection(Selection::point(line(&editor, 9)));
-        editor.goto_window(ViewAlign::Top, Movement::Extend, &seat(&config));
+        seated(&config, |area, view| {
+            editor.goto_window(ViewAlign::Top, Movement::Extend, area, view)
+        });
         let range = editor.document.selection().primary();
         assert_eq!(range.anchor, line(&editor, 9) + 1);
         assert_eq!(cursor_line(&editor), 7);
@@ -1017,11 +1067,17 @@ mod test {
         let mut editor = editor("a\nb\nc\nd\n");
         let config = EditorConfig { scrolloff: 0, ..test_config() };
 
-        editor.goto_window(ViewAlign::Top, Movement::Move, &seat(&config));
+        seated(&config, |area, view| {
+            editor.goto_window(ViewAlign::Top, Movement::Move, area, view)
+        });
         assert_eq!(cursor_line(&editor), 0);
-        editor.goto_window(ViewAlign::Center, Movement::Move, &seat(&config));
+        seated(&config, |area, view| {
+            editor.goto_window(ViewAlign::Center, Movement::Move, area, view)
+        });
         assert_eq!(cursor_line(&editor), 2);
-        editor.goto_window(ViewAlign::Bottom, Movement::Move, &seat(&config));
+        seated(&config, |area, view| {
+            editor.goto_window(ViewAlign::Bottom, Movement::Move, area, view)
+        });
         assert_eq!(cursor_line(&editor), 4);
     }
 
@@ -1033,19 +1089,19 @@ mod test {
 
         // Cursor at column 50 in a width-20 viewport: scroll to 50 - 20/2.
         editor.set_selection(Selection::point(50));
-        editor.align_view_middle(&seat(&config));
+        seated(&config, |area, view| editor.align_view_middle(area, view));
         assert_eq!(editor.document.saved_view().horizontal_offset, 40);
 
         // Near the line start there is nothing to scroll.
         editor.set_selection(Selection::point(5));
-        editor.align_view_middle(&seat(&config));
+        seated(&config, |area, view| editor.align_view_middle(area, view));
         assert_eq!(editor.document.saved_view().horizontal_offset, 0);
 
         // With soft wrap there is no horizontal scrolling to align: no-op.
         let mut soft_wrap_config = test_config();
         soft_wrap_config.soft_wrap.enable = true;
         editor.set_selection(Selection::point(50));
-        editor.align_view_middle(&seat(&soft_wrap_config));
+        seated(&soft_wrap_config, |area, view| editor.align_view_middle(area, view));
         assert_eq!(editor.document.saved_view().horizontal_offset, 0);
     }
 
@@ -1055,19 +1111,19 @@ mod test {
         let config = test_config();
         editor.set_selection(Selection::point(4));
 
-        j(&mut editor, &seat(&config));
+        j(&mut editor, &config);
         assert_eq!(cursor_line(&editor), 1);
         assert_eq!(cursor_col(&editor), 2);
 
-        j(&mut editor, &seat(&config));
+        j(&mut editor, &config);
         assert_eq!(cursor_line(&editor), 2);
         assert_eq!(cursor_col(&editor), 4);
 
-        j(&mut editor, &seat(&config));
+        j(&mut editor, &config);
         assert_eq!(cursor_line(&editor), 3);
         assert_eq!(cursor_col(&editor), 2);
 
-        j(&mut editor, &seat(&config));
+        j(&mut editor, &config);
         assert_eq!(cursor_line(&editor), 4);
         assert_eq!(cursor_col(&editor), 4);
     }
@@ -1091,7 +1147,7 @@ mod test {
         widen(&mut editor);
 
         for (line, col) in [(1, 2), (2, 4), (3, 2), (4, 4)] {
-            j(&mut editor, &seat(&config));
+            j(&mut editor, &config);
             widen(&mut editor);
             assert_eq!(cursor_line(&editor), line);
             assert_eq!(cursor_col(&editor), col);
@@ -1115,7 +1171,9 @@ mod test {
         config.soft_wrap.enable = true;
         editor.set_selection(Selection::point(13));
 
-        j(&mut editor, &seat_of(&config, 12, 10));
+        seated_in(&config, 12, 10, |area, view| {
+            editor.move_visual_line_down(1, Movement::Move, area, view)
+        });
         assert_eq!(
             editor
                 .document
@@ -1125,7 +1183,9 @@ mod test {
             22,
         );
 
-        j(&mut editor, &seat_of(&config, 12, 10));
+        seated_in(&config, 12, 10, |area, view| {
+            editor.move_visual_line_down(1, Movement::Move, area, view)
+        });
         assert_eq!(
             editor
                 .document
@@ -1143,7 +1203,7 @@ mod test {
         editor.set_selection(Selection::point(4));
 
         let original_anchor = editor.document.selection().primary().anchor;
-        editor.move_visual_line_down(1, Movement::Extend, &seat(&config));
+        seated(&config, |area, view| editor.move_visual_line_down(1, Movement::Extend, area, view));
         // Anchor stays put even though the head moves down.
         assert_eq!(editor.document.selection().primary().anchor, original_anchor);
         assert_eq!(cursor_line(&editor), 1);
@@ -1161,9 +1221,9 @@ mod test {
         let config = test_config();
         editor.set_selection(Selection::point(4));
 
-        gj(&mut editor, &seat(&config));
+        gj(&mut editor, &config);
         assert_eq!(cursor_col(&editor), 2);
-        gk(&mut editor, &seat(&config));
+        gk(&mut editor, &config);
         // Sticky column restored on the wider line.
         assert_eq!(cursor_col(&editor), 4);
     }
@@ -1178,8 +1238,8 @@ mod test {
         editor.set_selection(Selection::point(4));
 
         // Build up a sticky col by jumping down twice.
-        j(&mut editor, &seat(&config));
-        j(&mut editor, &seat(&config));
+        j(&mut editor, &config);
+        j(&mut editor, &config);
         assert_eq!(
             editor.document.selection().primary().old_visual_position,
             Some(Position::new(0, 4))
@@ -1205,7 +1265,7 @@ mod test {
             0,
         ));
 
-        editor.move_visual_line_down(1, Movement::Move, &seat(&config));
+        seated(&config, |area, view| editor.move_visual_line_down(1, Movement::Move, area, view));
 
         // Each range should land on its expected line with the expected
         // sticky column, independently. Cursor 1 should jump from line 0

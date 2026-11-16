@@ -21,7 +21,6 @@ use keydo_core::plugin::deps::ratatui::widgets::Borders;
 use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::tui::widget::CurrentWidgetContext;
-use keydo_core::tui::widget::FloatPlacement;
 use keydo_core::tui::widget::FloatSpace;
 use keydo_core::tui::widget::Floatable;
 use keydo_core::tui::widget::Renderable;
@@ -218,10 +217,9 @@ impl Renderable for LoadingWidget {
         area: Rect,
         buf: &mut Buffer,
         ctx: &ViewContext,
-        current_widget_context: CurrentWidgetContext,
+        _current_widget_context: CurrentWidgetContext,
     ) {
-        // The servers its placement found getting ready.
-        let Some(rows) = current_widget_context.kept::<Vec<Row>>() else { return };
+        let rows = Self::rows();
         let theme = ctx.runtime().theme();
         let accent = theme.get("ui.notification.info");
         let text_style = theme.get("ui.notification.text");
@@ -275,13 +273,12 @@ fn area_for(rows: usize, main: Rect) -> Rect {
 }
 
 impl Floatable for LoadingWidget {
-    fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> FloatPlacement {
+    fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> Option<Rect> {
         let rows = Self::rows();
         if !shows(ctx.window().main_ref::<Editor>().is_some(), rows.len()) {
-            return FloatPlacement::hidden();
+            return None;
         }
-        let area = area_for(rows.len(), space.main);
-        FloatPlacement::whole(area).keeping(rows)
+        Some(area_for(rows.len(), space.main))
     }
 }
 

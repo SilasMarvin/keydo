@@ -724,7 +724,6 @@ pub mod panel {
     use keydo_core::tui::popup::PopupFrame;
     use keydo_core::tui::popup::Side;
     use keydo_core::tui::widget::CurrentWidgetContext;
-    use keydo_core::tui::widget::FloatPlacement;
     use keydo_core::tui::widget::FloatSpace;
     use keydo_core::tui::widget::Floatable;
     use keydo_core::tui::widget::Renderable;
@@ -789,11 +788,11 @@ pub mod panel {
                 self.anchor = None;
                 return;
             };
-            let editor = ctx.current_window().map(|window| window.main_widget().id.widget_id());
-            let seat = editor.and_then(|editor| ctx.seat_of(editor));
-            let cursor = ctx.current_window().zip(seat).and_then(|(window, seat)| {
+            let cursor = ctx.view().and_then(|view| {
+                let window = view.window();
+                let area = ctx.seat_of(window.main_widget().id.widget_id())?;
                 let editor = window.main_ref::<Editor>()?;
-                let laid = editor.document.laid(&seat);
+                let laid = editor.document.laid(area, &view);
                 let cursor = editor.document.selection().primary().cursor(laid.text());
                 let row = |char_idx| laid.cell_of(char_idx).map(|cell| cell.y);
                 let held = self.anchor.as_ref().is_some_and(|(held, at)| {
@@ -813,7 +812,7 @@ pub mod panel {
             let (_, at) = self.anchor.as_ref()?;
             let window = ctx.window();
             let editor = window.main_ref::<Editor>()?;
-            editor.document.laid(&ctx.seat(space.main)).cell_of(*at)
+            editor.document.laid(space.main, ctx).cell_of(*at)
         }
 
         /// Over the line being typed, its text from where the signature first showed on that row.
@@ -928,8 +927,8 @@ pub mod panel {
     }
 
     impl Floatable for SignaturePanel {
-        fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> FloatPlacement {
-            FloatPlacement::whole(self.area(space, self.anchored(space, ctx)))
+        fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> Option<Rect> {
+            Some(self.area(space, self.anchored(space, ctx)))
         }
     }
 

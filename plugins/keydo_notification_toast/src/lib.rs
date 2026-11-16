@@ -25,7 +25,6 @@ use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::plugin::deps::ratatui::widgets::Wrap;
 use keydo_core::tui::popup::NOTIFICATION_Z;
 use keydo_core::tui::widget::CurrentWidgetContext;
-use keydo_core::tui::widget::FloatPlacement;
 use keydo_core::tui::widget::FloatSpace;
 use keydo_core::tui::widget::Floatable;
 use keydo_core::tui::widget::Renderable;
@@ -127,18 +126,15 @@ impl ToastWidget {
     }
 }
 
-/// The heights of the newest toasts a placement found room for.
-struct Heights(Vec<u16>);
-
 impl Renderable for ToastWidget {
     fn render(
         &self,
         area: Rect,
         buf: &mut Buffer,
         ctx: &ViewContext,
-        current_widget_context: CurrentWidgetContext,
+        _current_widget_context: CurrentWidgetContext,
     ) {
-        let Some(Heights(heights)) = current_widget_context.kept() else { return };
+        let heights = self.heights(area.width, area.height);
         let constraints = heights.iter().copied().map(Constraint::Length);
         let rects =
             Layout::default().direction(Direction::Vertical).constraints(constraints).split(area);
@@ -180,9 +176,18 @@ impl Renderable for ToastWidget {
 
 impl Floatable for ToastWidget {
     /// Top right, as tall as the toasts still up that fit.
-    fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
+    fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> Option<Rect> {
         let full = space.full;
         let width = full.width.min(TOAST_WIDTH);
+        let height = self.heights(width, full.height).iter().sum();
+        let x = full.x + full.width.saturating_sub(width);
+        Some(Rect { x, y: full.y, width, height })
+    }
+}
+
+impl ToastWidget {
+    /// How tall each of the newest toasts is at `width`, for as many as fit in `room` rows.
+    fn heights(&self, width: u16, room: u16) -> Vec<u16> {
         let inner_width = width.saturating_sub(2);
         let mut total_height = 0u16;
         let mut heights = Vec::new();
@@ -191,15 +196,13 @@ impl Floatable for ToastWidget {
             let paragraph = Paragraph::new(entry.message.as_str()).wrap(Wrap { trim: false });
             let lines = paragraph.line_count(inner_width).max(1);
             let height = (lines as u16).saturating_add(2);
-            if total_height.saturating_add(height) > full.height {
+            if total_height.saturating_add(height) > room {
                 break;
             }
             heights.push(height);
             total_height = total_height.saturating_add(height);
         }
-        let x = full.x + full.width.saturating_sub(width);
-        FloatPlacement::whole(Rect { x, y: full.y, width, height: total_height })
-            .keeping(Heights(heights))
+        heights
     }
 }
 
@@ -267,7 +270,8 @@ mod tests {
 
     fn is_up(stage: &mut Stage, toasts: &ToastWidget) -> bool {
         let full = stage.window().area();
-        !stage.view(|ctx| toasts.place(FloatSpace::bare(full), ctx)).is_hidden()
+        let placed = stage.view(|ctx| toasts.place(FloatSpace::bare(full), ctx));
+        placed.is_some_and(|area| !area.is_empty())
     }
 
     #[test]
@@ -311,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn placing_keeps_a_height_for_each_toast_there_is_room_for() {
+    fn it_is_as_tall_as_the_toasts_there_is_room_for_and_draws_those() {
         let mut stage = stage();
         let mut toasts = ToastWidget::new(Duration::from_secs(60), 3);
         for message in ["one", "two", "three", "four"] {
@@ -320,10 +324,10 @@ mod tests {
         }
 
         let full = stage.window().area();
-        let placed = stage.view(|ctx| toasts.place(FloatSpace::bare(full), ctx));
+        let placed = stage.view(|ctx| toasts.place(FloatSpace::bare(full), ctx)).expect("shown");
 
-        let Some(Heights(heights)) = placed.kept() else { panic!("no heights were kept") };
-        assert_eq!(heights, &[3, 3, 3], "the three newest, a line and its border each");
-        assert_eq!(placed.area().height, 9);
+        assert_eq!(placed.height, 9, "the three newest, a line and its border each");
+        let drawn = toasts.heights(placed.width, placed.height);
+        assert_eq!(drawn, [3, 3, 3], "a draw in that area works out the same three");
     }
 }

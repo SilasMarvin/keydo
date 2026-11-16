@@ -16,10 +16,11 @@ use keydo_core::extensions::Extensible;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
+use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::style::Modifier;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::theme::Theme;
-use keydo_core::tui::widget::Seat;
+use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::decoration::DecorationContext;
 use keydo_core::tui::widget::document::decoration::DecorationProvider;
 use keydo_core::tui::widget::document::decoration::DecorationSink;
@@ -43,11 +44,11 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    /// Labels the words `editor` shows in `seat` and has its view draw them, or `None` with no
+    /// Labels the words `editor` shows in `area` and has its view draw them, or `None` with no
     /// word on screen.
-    pub(crate) fn begin(editor: &mut Editor, seat: &Seat) -> Option<Arc<Self>> {
+    pub(crate) fn begin(editor: &mut Editor, area: Rect, ctx: &ViewContext) -> Option<Arc<Self>> {
         let session = {
-            let laid = editor.document.laid(seat);
+            let laid = editor.document.laid(area, ctx);
             let text = laid.text();
             let cursor = editor.document.selection().primary().cursor(text);
             let targets = labels::targets(text, &laid.shown(), cursor);

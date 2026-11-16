@@ -134,7 +134,6 @@ pub mod panel {
     use keydo_core::tui::popup::Side;
     use keydo_core::tui::widget::CurrentWidget;
     use keydo_core::tui::widget::CurrentWidgetContext;
-    use keydo_core::tui::widget::FloatPlacement;
     use keydo_core::tui::widget::FloatSpace;
     use keydo_core::tui::widget::Floatable;
     use keydo_core::tui::widget::Focusable;
@@ -222,7 +221,7 @@ pub mod panel {
                 if self.scroll.is_asked() {
                     // Against where the panel now goes; hidden, nowhere.
                     let (shown, total) =
-                        ctx.seat().map(|seat| self.panel().rows(seat.area)).unwrap_or_default();
+                        ctx.seat().map(|area| self.panel().rows(area)).unwrap_or_default();
                     self.scroll.settle(shown, total);
                 }
                 return;
@@ -263,8 +262,8 @@ pub mod panel {
     impl Focusable for HoverPanel {}
 
     impl Floatable for HoverPanel {
-        fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
-            FloatPlacement::whole(self.area(space))
+        fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> Option<Rect> {
+            Some(self.area(space))
         }
     }
 

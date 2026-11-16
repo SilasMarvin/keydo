@@ -1833,7 +1833,6 @@ mod tests {
     use keydo_core::tui::widget::CurrentWidgetContext;
     use keydo_core::tui::widget::DockPosition;
     use keydo_core::tui::widget::DockedEntry;
-    use keydo_core::tui::widget::FloatPlacement;
     use keydo_core::tui::widget::FloatSpace;
     use keydo_core::tui::widget::Floatable;
     use keydo_core::tui::widget::Focusable;
@@ -2026,8 +2025,8 @@ mod tests {
     }
 
     impl Floatable for FloatingProbe {
-        fn place(&self, _space: FloatSpace<'_>, _ctx: &ViewContext) -> FloatPlacement {
-            FloatPlacement::whole(Rect::new(0, 0, 4, 1))
+        fn place(&self, _space: FloatSpace<'_>, _ctx: &ViewContext) -> Option<Rect> {
+            Some(Rect::new(0, 0, 4, 1))
         }
     }
 
