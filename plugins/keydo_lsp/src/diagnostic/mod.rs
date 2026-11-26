@@ -436,7 +436,16 @@ impl LspPlugin {
         let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
             return;
         };
-        let asked_at_epoch = document_version(buffer_arc.read().history.mutation_epoch());
+        let (rope, epoch) = {
+            let buffer = buffer_arc.read();
+            (buffer.rope.clone(), buffer.history.mutation_epoch())
+        };
+        // An edit the servers have not been told of yet; telling them marks this due again.
+        if !self.servers_hold(&path, &rope) {
+            self.diagnostics.due(buffer_id);
+            return;
+        }
+        let asked_at_epoch = document_version(epoch);
         let dispatch = ctx.dispatch().clone();
         for attached in servers {
             let Some(caps) = self.capabilities.get(&attached).filter(|caps| caps.pull_diagnostics)
@@ -1396,7 +1405,9 @@ mod tracker_tests {
 #[cfg(test)]
 mod pull_tests {
     use keydo_core::buffer::events::OpenedBuffer;
+    use ropey::Rope;
 
+    use crate::Held;
     use crate::servers::Outbound;
     use crate::sync_tests::Serving;
     use crate::wire::capabilities::Capabilities;
@@ -1425,5 +1436,24 @@ mod pull_tests {
         assert_eq!(method, "textDocument/diagnostic");
         assert_eq!(params["identifier"], "rust-analyzer");
         assert_eq!(params["previousResultId"], "r1");
+    }
+
+    #[test]
+    fn diagnostics_are_not_asked_for_text_the_servers_have_not_been_told_of() {
+        let mut serving = Serving::new("fn main() {}\n");
+        let (server, buffer_id) = (serving.server.clone(), serving.buffer_id());
+        let caps = Capabilities { pull_diagnostics: true, ..Capabilities::default() };
+        serving.plugged.plugin().capabilities.insert(server, caps);
+        serving.deliver::<OpenedBuffer>(buffer_id);
+        while serving.received.try_recv().is_ok() {}
+        let plugin = serving.plugged.plugin();
+        let path = plugin.tracked[&buffer_id].path.clone();
+        let behind = Held { text: Rope::from_str("fn mai() {}\n"), version: 0 };
+        plugin.sent.insert(path, behind);
+
+        serving.stage.handle(|ctx| plugin.pull_diagnostics(buffer_id, ctx));
+
+        assert!(serving.received.try_recv().is_err(), "nothing asked");
+        assert!(plugin.diagnostics.take_due().contains(&buffer_id), "asked once told");
     }
 }

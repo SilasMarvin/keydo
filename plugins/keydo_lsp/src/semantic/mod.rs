@@ -225,7 +225,7 @@ impl LspPlugin {
             (buffer.rope.clone(), buffer.history.mutation_epoch(), drawn)
         };
         // An edit the servers have not been told of yet; telling them marks this due again.
-        if self.sent.get(&tracked.path).is_none_or(|held| held.text != rope) {
+        if !self.servers_hold(&tracked.path, &rope) {
             self.tokens.stale.insert(buffer_id);
             return;
         }

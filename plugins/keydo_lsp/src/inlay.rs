@@ -134,12 +134,17 @@ impl LspPlugin {
         let Some(buffer_arc) = buffers.get(buffer_id) else {
             return;
         };
-        // The end of the text itself: without a trailing newline the last line has content.
-        let (end, asked_at) = {
+        let (rope, asked_at) = {
             let buffer = buffer_arc.read();
-            let text = buffer.rope.slice(..);
-            (position::char_to_position(text, text.len_chars()), buffer.history.mutation_epoch())
+            (buffer.rope.clone(), buffer.history.mutation_epoch())
         };
+        // An edit the servers have not been told of yet; telling them marks this due again.
+        if !self.servers_hold(&tracked.path, &rope) {
+            self.stale_hints.insert(buffer_id);
+            return;
+        }
+        // The end of the text itself: without a trailing newline the last line has content.
+        let end = position::char_to_position(rope.slice(..), rope.len_chars());
         let text_document = tracked.document();
         let servers = tracked.servers.clone();
         for attached in servers {
@@ -285,6 +290,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::Held;
     use crate::servers::Outbound;
     use crate::tests::key;
     use crate::tests::sent;
@@ -350,6 +356,8 @@ mod tests {
         buffers.insert(buffer);
         let mut plugin = LspPlugin::default();
         track(&mut plugin, buffer_id, "/work/a.rs", servers.to_vec());
+        let held = Held { text: Rope::from_str("let total = f(1);\n"), version: 0 };
+        plugin.sent.insert("/work/a.rs".into(), held);
         for server in servers {
             let caps = Capabilities { inlay_hint: true, ..Capabilities::default() };
             plugin.capabilities.insert(server.clone(), caps);
@@ -508,6 +516,20 @@ mod tests {
         assert_eq!(asked.len(), 2);
         assert_eq!(cancelled, [asked[0]], "the first question is withdrawn by the second");
         assert!(sent(&mut to_silent).is_empty(), "a server without hints is not asked");
+    }
+
+    #[test]
+    fn hints_are_not_asked_for_text_the_servers_have_not_been_told_of() {
+        let server = key("rust-analyzer");
+        let mut fixture = fixture(std::slice::from_ref(&server));
+        let mut to_server = fixture.plugin.servers.connect(server);
+        let behind = Held { text: Rope::from_str("let tota = f(1);\n"), version: 0 };
+        fixture.plugin.sent.insert("/work/a.rs".into(), behind);
+
+        fixture.plugin.pull_hints(fixture.buffer_id, &fixture.buffers, &silent());
+
+        assert!(sent(&mut to_server).is_empty(), "nothing asked");
+        assert!(fixture.plugin.stale_hints.contains(&fixture.buffer_id), "asked once told");
     }
 
     #[test]
