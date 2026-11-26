@@ -35,11 +35,12 @@ pub use view::*;
 /// the body runs, so fallible calls in the body use `?`.
 #[rustfmt::skip] // rustfmt mis-indents the `register_widget_action_in!` statement.
 macro_rules! editor_action {
-    // With two more names the action is handed where the editor is drawn and its window's
-    // view, and does nothing without them.
+    // With three more names the action is handed where the editor is drawn, its mode and its
+    // window's view, and does nothing without the area and the view.
     ($action:ident, $id:literal, $title:literal, $desc:literal, $category:literal,
-     |$editor:ident, $ctx:ident, $area:ident, $view:ident| $body:expr) => {
+     |$editor:ident, $ctx:ident, $area:ident, $mode:ident, $view:ident| $body:expr) => {
         $crate::actions::editor_action!($action, $id, $title, $desc, $category, |$editor, $ctx| {
+            let $mode = $ctx.mode();
             if let (Some($area), Some($view)) = ($ctx.area(), &$ctx.view()) {
                 $body
             }

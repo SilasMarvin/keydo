@@ -272,7 +272,7 @@ impl Renderable for Editor {
     ) {
         let cursor_style =
             current_widget_context.widget.get_mode().map(|mode| self.movement.cursor_style(&mode));
-        self.document.laid(area, ctx).paint(buf, cursor_style);
+        self.document.laid(area, current_widget_context.mode(), ctx).paint(buf, cursor_style);
     }
 
     fn settle(
@@ -288,7 +288,7 @@ impl Renderable for Editor {
         }
         // The view follows the cursor once nothing else moves it.
         if let (Some(area), Some(view)) = (ctx.area(), ctx.view()) {
-            self.document.settle_view(area, &view);
+            self.document.settle_view(area, current_widget_context.mode(), &view);
         }
         self.announce_selection(ctx);
     }
@@ -304,7 +304,10 @@ impl Renderable for Editor {
 
 impl Focusable for Editor {
     fn cursor(&self, area: Rect, ctx: &ViewContext) -> Option<Cursor> {
-        let position = self.document.laid(area, ctx).cursor_cell()?;
+        let position = self
+            .document
+            .laid(area, Some(ctx.window().focused_widget().mode), ctx)
+            .cursor_cell()?;
         let style = self.movement.cursor_style(&ctx.window().focused_widget().mode);
         Some(Cursor::new(position).style(style))
     }

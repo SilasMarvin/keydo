@@ -306,7 +306,7 @@ impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
                 Paragraph::new("Binary file").render(preview_area, buf);
             }
             PreviewState::Ready { document, .. } => {
-                document.laid(preview_area, ctx).paint(buf, None);
+                document.laid(preview_area, None, ctx).paint(buf, None);
             }
         }
     }
@@ -315,7 +315,7 @@ impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
         if let PreviewState::Ready { document, .. } = &mut self.preview_state {
             document.clamp_selection();
             if let (Some(area), Some(view)) = (area, ctx.view()) {
-                document.settle_view(frame().inner(area), &view);
+                document.settle_view(frame().inner(area), None, &view);
             }
         }
     }

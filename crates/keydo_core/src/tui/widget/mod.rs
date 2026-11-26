@@ -209,6 +209,8 @@ pub struct FloatSpace<'a> {
     pub main: Rect,
     /// The cursor drawn beneath the floating widgets.
     pub cursor: FloatCursor<'a>,
+    /// Where each widget that does not float is drawn: the docked widgets and the main widget.
+    pub tiled: &'a [(WidgetId, Rect)],
     /// Where each floating widget placed before this one is drawn, lowest first.
     pub beneath: &'a [(WidgetId, Rect)],
     /// The widget this one is attached to, when it is.
@@ -249,6 +251,7 @@ impl<'a> FloatCursor<'a> {
 #[derive(Clone, Copy)]
 pub struct FloatHost<'a> {
     pub widget: &'a dyn Focusable,
+    pub mode: ModeId,
     /// Where it is drawn, when it is drawn beneath the floating widget.
     pub area: Option<Rect>,
 }
@@ -256,13 +259,20 @@ pub struct FloatHost<'a> {
 impl FloatSpace<'_> {
     /// `full` with nothing docked, no cursor, nothing beneath and no host.
     pub fn bare(full: Rect) -> FloatSpace<'static> {
-        FloatSpace { full, main: full, cursor: FloatCursor::at(None), beneath: &[], host: None }
+        FloatSpace {
+            full,
+            main: full,
+            cursor: FloatCursor::at(None),
+            tiled: &[],
+            beneath: &[],
+            host: None,
+        }
     }
 
-    /// Where the floating widget `widget` is drawn, if it was placed beneath this one. A docked
-    /// or main widget is answered by [`WindowView::area_of`].
+    /// Where `widget` is drawn, if it is docked, main, or floats beneath this one.
     pub fn area_of(&self, widget: WidgetId) -> Option<Rect> {
-        self.beneath.iter().find(|(beneath, _)| *beneath == widget).map(|(_, area)| *area)
+        let mut drawn = self.tiled.iter().chain(self.beneath);
+        drawn.find(|(drawn, _)| *drawn == widget).map(|(_, area)| *area)
     }
 }
 
@@ -592,6 +602,19 @@ pub struct CurrentWidgetContext {
 impl CurrentWidgetContext {
     pub fn new(widget: CurrentWidget) -> Self {
         Self { widget }
+    }
+
+    /// The widget being drawn or settled.
+    pub fn id(&self) -> WidgetId {
+        match self.widget {
+            CurrentWidget::RenderOnly(info) => info.id,
+            CurrentWidget::Focus(active) => active.id.widget_id(),
+        }
+    }
+
+    /// Its mode; `None` for a widget that takes no keys.
+    pub fn mode(&self) -> Option<ModeId> {
+        self.widget.get_mode()
     }
 }
 

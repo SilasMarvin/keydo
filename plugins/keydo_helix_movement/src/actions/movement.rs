@@ -31,7 +31,13 @@ editor_action!(
     "Move Line Up",
     "Move the cursor up by one logical line; soft-wrap-agnostic.",
     "Movement",
-    |editor, ctx, area, view| editor.move_line_up(count(ctx), Movement::Move, area, view)
+    |editor, ctx, area, mode, view| editor.move_line_up(
+        count(ctx),
+        Movement::Move,
+        area,
+        mode,
+        view
+    )
 );
 
 editor_action!(
@@ -40,7 +46,13 @@ editor_action!(
     "Move Line Down",
     "Move the cursor down by one logical line; soft-wrap-agnostic.",
     "Movement",
-    |editor, ctx, area, view| editor.move_line_down(count(ctx), Movement::Move, area, view)
+    |editor, ctx, area, mode, view| editor.move_line_down(
+        count(ctx),
+        Movement::Move,
+        area,
+        mode,
+        view
+    )
 );
 
 editor_action!(
@@ -49,7 +61,13 @@ editor_action!(
     "Move Visual Line Up",
     "Move the cursor up by one visual line; crosses soft-wrap boundaries and preserves the column across shorter lines.",
     "Movement",
-    |editor, ctx, area, view| editor.move_visual_line_up(count(ctx), Movement::Move, area, view)
+    |editor, ctx, area, mode, view| editor.move_visual_line_up(
+        count(ctx),
+        Movement::Move,
+        area,
+        mode,
+        view
+    )
 );
 
 editor_action!(
@@ -58,7 +76,13 @@ editor_action!(
     "Move Visual Line Down",
     "Move the cursor down by one visual line; crosses soft-wrap boundaries and preserves the column across shorter lines.",
     "Movement",
-    |editor, ctx, area, view| editor.move_visual_line_down(count(ctx), Movement::Move, area, view)
+    |editor, ctx, area, mode, view| editor.move_visual_line_down(
+        count(ctx),
+        Movement::Move,
+        area,
+        mode,
+        view
+    )
 );
 
 editor_action!(
@@ -243,7 +267,7 @@ editor_action!(
     "Move Half Page Up",
     "Move the cursor up by half of the viewport height.",
     "Movement",
-    |editor, ctx, area, view| editor.move_half_page_up(Movement::Move, area, view)
+    |editor, ctx, area, mode, view| editor.move_half_page_up(Movement::Move, area, mode, view)
 );
 
 editor_action!(
@@ -252,7 +276,7 @@ editor_action!(
     "Move Half Page Down",
     "Move the cursor down by half of the viewport height.",
     "Movement",
-    |editor, ctx, area, view| editor.move_half_page_down(Movement::Move, area, view)
+    |editor, ctx, area, mode, view| editor.move_half_page_down(Movement::Move, area, mode, view)
 );
 
 editor_action!(
@@ -261,7 +285,7 @@ editor_action!(
     "Move Page Up",
     "Move the cursor up by the viewport height.",
     "Movement",
-    |editor, ctx, area, view| editor.move_page_up(Movement::Move, area, view)
+    |editor, ctx, area, mode, view| editor.move_page_up(Movement::Move, area, mode, view)
 );
 
 editor_action!(
@@ -270,7 +294,7 @@ editor_action!(
     "Move Page Down",
     "Move the cursor down by the viewport height.",
     "Movement",
-    |editor, ctx, area, view| editor.move_page_down(Movement::Move, area, view)
+    |editor, ctx, area, mode, view| editor.move_page_down(Movement::Move, area, mode, view)
 );
 
 editor_action!(
@@ -279,7 +303,13 @@ editor_action!(
     "Go to Window Top",
     "Move the cursor to the top of the viewport.",
     "Movement",
-    |editor, ctx, area, view| editor.goto_window(ViewAlign::Top, Movement::Move, area, view)
+    |editor, ctx, area, mode, view| editor.goto_window(
+        ViewAlign::Top,
+        Movement::Move,
+        area,
+        mode,
+        view
+    )
 );
 
 editor_action!(
@@ -288,7 +318,13 @@ editor_action!(
     "Go to Window Center",
     "Move the cursor to the middle of the viewport.",
     "Movement",
-    |editor, ctx, area, view| editor.goto_window(ViewAlign::Center, Movement::Move, area, view)
+    |editor, ctx, area, mode, view| editor.goto_window(
+        ViewAlign::Center,
+        Movement::Move,
+        area,
+        mode,
+        view
+    )
 );
 
 editor_action!(
@@ -297,7 +333,13 @@ editor_action!(
     "Go to Window Bottom",
     "Move the cursor to the bottom of the viewport.",
     "Movement",
-    |editor, ctx, area, view| editor.goto_window(ViewAlign::Bottom, Movement::Move, area, view)
+    |editor, ctx, area, mode, view| editor.goto_window(
+        ViewAlign::Bottom,
+        Movement::Move,
+        area,
+        mode,
+        view
+    )
 );
 
 editor_action!(

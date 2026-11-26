@@ -163,17 +163,17 @@ impl<'a> WindowView<'a> {
     }
 
     /// Where the docked or main widget `widget` is drawn, as the window stands. `None` for a
-    /// floating widget: inside [`Floatable::place`], [`FloatSpace::area_of`] answers for those
-    /// placed beneath.
+    /// floating widget: inside [`Floatable::place`], [`FloatSpace::area_of`] answers for every
+    /// widget beneath.
     ///
     /// [`FloatSpace::area_of`]: crate::tui::widget::FloatSpace::area_of
     pub fn area_of(&self, widget: WidgetId) -> Option<Rect> {
         self.window.area_of(widget)
     }
 
-    /// The window's `(width, height)` in cells.
-    pub fn window_size(&self) -> (u16, u16) {
-        (self.window.width, self.window.height)
+    /// The whole window.
+    pub fn full(&self) -> Rect {
+        self.window.full()
     }
 
     /// The window's focused widget, never a floating attachment. Correct even while it is detached.
@@ -313,27 +313,30 @@ impl<'a> WindowContext<'a> {
 
     /// Mounts `widget` attached to `host` for `lifetime`, on the terms of [`Self::attach`]. Its
     /// bindings in `M` lie over `host`'s and any attached before it; it never takes focus, and
-    /// comes down as it comes off.
-    pub fn attach_floating<M: crate::mode::Mode, H: Focusable>(
+    /// comes down as it comes off. The handle can host a render-only attachment.
+    pub fn attach_floating_focus<M: crate::mode::Mode, H: Focusable>(
         &mut self,
         host: ActiveHandle<H>,
         widget: M::Widget,
         z_index: u8,
         lifetime: Lifetime,
-    ) -> FocusHandle<M::Widget>
+    ) -> ActiveHandle<M::Widget>
     where
         M::Widget: Focusable + Floatable,
     {
         let focus_id = FocusId::new(rand::random());
-        let entry = FloatingFocusEntry::new(Box::new(widget), ModeId::new(M::ID));
+        let mode = ModeId::new(M::ID);
+        let entry = FloatingFocusEntry::new(Box::new(widget), mode);
         let attached =
             Attached::floating(host.handle.id(), host.mode, lifetime, focus_id.widget_id());
         self.queue(WindowOp::AttachFloating { attached, widget: entry.into(), z_index });
-        FocusHandle::new(focus_id)
+        ActiveHandle { handle: FocusHandle::new(focus_id), mode }
     }
 
     /// Mounts `widget`, which takes no keys, attached to `host` for `lifetime`, on the terms of
-    /// [`Self::attach`]. It comes down as it comes off, and its [`FloatSpace::host`] is `host`.
+    /// [`Self::attach`]. It comes down as it comes off, is placed just above `host` whatever the
+    /// z-indexes, and its [`FloatSpace::host`] is `host`. `host` may itself be a floating
+    /// attachment, for as long as it is up: `lifetime` must not then need it focused.
     ///
     /// [`FloatSpace::host`]: crate::tui::widget::FloatSpace::host
     pub fn attach_floating_render_only<T: Renderable + Floatable, H: Focusable>(
@@ -346,7 +349,8 @@ impl<'a> WindowContext<'a> {
         let widget_id = rand::random();
         let entry =
             FloatingRenderOnlyEntry { widget: Box::new(widget), widget_type: TypeId::of::<T>() };
-        let attached = Attached::floating(host.handle.id(), host.mode, lifetime, widget_id);
+        let attached =
+            Attached::floating_render_only(host.handle.id(), host.mode, lifetime, widget_id);
         self.queue(WindowOp::AttachFloating { attached, widget: entry.into(), z_index });
         RenderHandle::new(widget_id)
     }

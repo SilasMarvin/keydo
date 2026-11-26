@@ -790,9 +790,10 @@ pub mod panel {
             };
             let cursor = ctx.view().and_then(|view| {
                 let window = view.window();
-                let area = window.area_of(window.main_widget().id.widget_id())?;
+                let main = window.main_widget();
+                let area = window.area_of(main.id.widget_id())?;
                 let editor = window.main_ref::<Editor>()?;
-                let laid = editor.document.laid(area, &view);
+                let laid = editor.document.laid(area, Some(main.mode), &view);
                 let cursor = editor.document.selection().primary().cursor(laid.text());
                 let row = |char_idx| laid.cell_of(char_idx).map(|cell| cell.y);
                 let held = self.anchor.as_ref().is_some_and(|(held, at)| {
@@ -812,7 +813,8 @@ pub mod panel {
             let (_, at) = self.anchor.as_ref()?;
             let window = ctx.window();
             let editor = window.main_ref::<Editor>()?;
-            editor.document.laid(space.main, ctx).cell_of(*at)
+            let mode = Some(window.main_widget().mode);
+            editor.document.laid(space.main, mode, ctx).cell_of(*at)
         }
 
         /// Over the line being typed, its text from where the signature first showed on that row.

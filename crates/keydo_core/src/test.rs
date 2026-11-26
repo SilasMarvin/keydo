@@ -716,7 +716,7 @@ pub mod runtime {
             let workspace =
                 self.workspace.snapshot(self.window.active_buffer_id, &self.env.buffers);
             let view = ViewEnv::new(&self.env, &workspace);
-            let mut cells = Cells::empty(self.window.area());
+            let mut cells = Cells::empty(self.window.full());
             let cursor = self.window.draw(&view, &mut cells).cursor().cloned();
             (cells, cursor)
         }

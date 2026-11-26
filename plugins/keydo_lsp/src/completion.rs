@@ -2050,7 +2050,6 @@ pub mod panel {
     use keydo_core::tui::popup::Scroll;
     use keydo_core::tui::popup::ScrollDirection;
     use keydo_core::tui::popup::Side;
-    use keydo_core::tui::widget::CurrentWidget;
     use keydo_core::tui::widget::CurrentWidgetContext;
     use keydo_core::tui::widget::FloatSpace;
     use keydo_core::tui::widget::Floatable;
@@ -2078,7 +2077,6 @@ pub mod panel {
     use super::reselect;
     use super::still_completing;
     use crate::servers::status::ServerKey;
-    use crate::ui::panel::COMPLETION_DOCS_Z;
     use crate::ui::panel::COMPLETION_Z;
 
     /// The widest a label and its detail are drawn before they are cut short.
@@ -2347,7 +2345,7 @@ pub mod panel {
         fn name_cell(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> Option<Position> {
             let host = space.host?;
             let editor = host.widget.as_any().downcast_ref::<Editor>()?;
-            editor.document.laid(host.area?, ctx).cell_of(self.start)
+            editor.document.laid(host.area?, Some(host.mode), ctx).cell_of(self.start)
         }
 
         /// Under the name's line, with its labels under the name.
@@ -2373,24 +2371,28 @@ pub mod panel {
         }
     }
 
-    /// Mounts `list` over `editor` with its documentation beside it, both up while the editor
-    /// stays focused in the mode it is in.
+    /// Mounts `list` over `editor` while the editor stays focused in the mode it is in, with its
+    /// documentation attached to it.
     pub(crate) fn mount(
         window: &mut WindowContext<'_>,
         editor: ActiveHandle<Editor>,
         list: CompletionPanel,
     ) {
+        let in_editor = editor.handle;
         let lifetime = Lifetime::WhileFocusedInMode;
-        let host = editor.clone();
-        let list = window.attach_floating::<CompletionList, _>(host, list, COMPLETION_Z, lifetime);
+        let list =
+            window.attach_floating_focus::<CompletionList, _>(editor, list, COMPLETION_Z, lifetime);
+        let handle = list.handle;
         let docs = CompletionDocs {
-            list,
-            editor: editor.handle,
+            list: handle,
+            editor: in_editor,
             scroll: Scroll::default(),
             scrolled: None,
         };
-        let docs = window.attach_floating_render_only(editor, docs, COMPLETION_DOCS_Z, lifetime);
-        window.with_focus(list, move |list| list.docs = Some(docs));
+        // Up for exactly as long as the list is.
+        let docs =
+            window.attach_floating_render_only(list, docs, COMPLETION_Z, Lifetime::UntilDetached);
+        window.with_focus(handle, move |list| list.docs = Some(docs));
     }
 
     /// Asks `docs` to move half the height it is shown at.
@@ -2507,10 +2509,8 @@ pub mod panel {
                 }
                 return;
             }
-            if let CurrentWidget::Focus(this) = current.widget
-                && let Some(mut window) = ctx.current_window()
-            {
-                window.remove_widget(this.id.widget_id());
+            if let Some(mut window) = ctx.current_window() {
+                window.remove_widget(current.id());
             }
         }
 
@@ -2592,9 +2592,8 @@ pub mod panel {
     }
 
     impl Renderable for CompletionDocs {
-        /// Starts another item's documentation from the top, and settles a scroll asked for;
-        /// gone once its list is.
-        fn settle(&mut self, ctx: &mut dyn ExecutionContext, current: CurrentWidgetContext) {
+        /// Starts another item's documentation from the top, and settles a scroll asked for.
+        fn settle(&mut self, ctx: &mut dyn ExecutionContext, _: CurrentWidgetContext) {
             let shown = ctx.view().and_then(|view| {
                 let window = view.window();
                 let (list, language) = self.list(&window)?;
@@ -2603,14 +2602,7 @@ pub mod panel {
                     .and_then(|area| list.with_docs(language.as_deref(), |docs| docs.rows(area)));
                 Some((list.chosen().map(|(item, _)| item.key()), rows))
             });
-            let Some((chosen, rows)) = shown else {
-                if let CurrentWidget::RenderOnly(this) = current.widget
-                    && let Some(mut window) = ctx.current_window()
-                {
-                    window.remove_widget(this.id);
-                }
-                return;
-            };
+            let (chosen, rows) = shown.unwrap_or_default();
             if chosen != self.scrolled {
                 self.scrolled = chosen;
                 self.scroll = Scroll::default();
@@ -2653,8 +2645,7 @@ pub mod panel {
         fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> Option<Rect> {
             let window = ctx.window();
             let (list, language) = self.list(&window)?;
-            let area = space.area_of(self.list.id().widget_id())?;
-            list.documentation_beside(space, area, language.as_deref())
+            list.documentation_beside(space, space.host?.area?, language.as_deref())
         }
     }
 

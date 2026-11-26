@@ -57,7 +57,9 @@ impl LineNumberGutter {
         Self { config }
     }
 
-    fn relative_enabled_for_mode(&self, mode: ModeId) -> bool {
+    /// A document drawn in no mode, such as a preview, is numbered absolutely.
+    fn relative_enabled_for_mode(&self, mode: Option<ModeId>) -> bool {
+        let Some(mode) = mode else { return false };
         let relative = match &self.config {
             LineNumberConfig::Relative { relative, .. } => relative,
             LineNumberConfig::Hybrid { relative, .. } => relative,

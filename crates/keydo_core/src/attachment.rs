@@ -192,8 +192,9 @@ impl<A: Attachment> AnyAttachment for A {
 pub(crate) enum Body {
     /// `None` while the state is out running one of its actions or its settle.
     State { scope: KeyScope, state: Option<Box<dyn AnyAttachment>> },
-    /// A floating widget; one that takes focus is bound in its own mode.
-    Floating(WidgetId),
+    /// A floating widget. One that takes keys is bound in its own mode; one that does not binds
+    /// nothing, and may be attached to another attached widget.
+    Floating { widget: WidgetId, keys: bool },
 }
 
 /// One attachment on a widget.
@@ -227,8 +228,23 @@ impl Attached {
         lifetime: Lifetime,
         widget: WidgetId,
     ) -> Self {
-        let body = Body::Floating(widget);
+        let body = Body::Floating { widget, keys: true };
         Self { id: AttachmentId::next(), host, lifetime, mode, depth: 0, joined: true, body }
+    }
+
+    pub(crate) fn floating_render_only(
+        host: FocusId,
+        mode: ModeId,
+        lifetime: Lifetime,
+        widget: WidgetId,
+    ) -> Self {
+        let body = Body::Floating { widget, keys: false };
+        Self { id: AttachmentId::next(), host, lifetime, mode, depth: 0, joined: true, body }
+    }
+
+    /// Whether it binds keys over its host's.
+    pub(crate) fn takes_keys(&self) -> bool {
+        matches!(self.body, Body::State { .. } | Body::Floating { keys: true, .. })
     }
 
     /// Whether its host's modes still hold it; `modes` is `None` when the host is gone.
@@ -258,13 +274,13 @@ impl Attached {
             Body::State { scope: KeyScope::Attachment { attachment_type, .. }, .. } => {
                 Some(*attachment_type)
             }
-            Body::State { scope: KeyScope::Mode { .. }, .. } | Body::Floating(_) => None,
+            Body::State { scope: KeyScope::Mode { .. }, .. } | Body::Floating { .. } => None,
         }
     }
 
     pub(crate) fn floating_widget(&self) -> Option<WidgetId> {
         match self.body {
-            Body::Floating(widget) => Some(widget),
+            Body::Floating { widget, .. } => Some(widget),
             Body::State { .. } => None,
         }
     }

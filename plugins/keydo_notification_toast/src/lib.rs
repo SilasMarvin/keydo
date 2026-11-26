@@ -269,7 +269,7 @@ mod tests {
     }
 
     fn is_up(stage: &mut Stage, toasts: &ToastWidget) -> bool {
-        let full = stage.window().area();
+        let full = stage.window().full();
         let placed = stage.view(|ctx| toasts.place(FloatSpace::bare(full), ctx));
         placed.is_some_and(|area| !area.is_empty())
     }
@@ -323,7 +323,7 @@ mod tests {
             stage.handle(|ctx| toasts.on_notification(&toast, ctx)).expect("it takes the toast");
         }
 
-        let full = stage.window().area();
+        let full = stage.window().full();
         let placed = stage.view(|ctx| toasts.place(FloatSpace::bare(full), ctx)).expect("shown");
 
         assert_eq!(placed.height, 9, "the three newest, a line and its border each");

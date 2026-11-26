@@ -1548,7 +1548,7 @@ impl ServerRunner {
     {
         let window_state =
             self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
-        let mut buffer = ratatui::buffer::Buffer::empty(window_state.window.area());
+        let mut buffer = ratatui::buffer::Buffer::empty(window_state.window.full());
         let workspace =
             self.workspace_cache.snapshot(window_state.window.active_buffer_id, &self.env.buffers);
         let view_env = ViewEnv::new(&self.env, &workspace);
@@ -2515,13 +2515,13 @@ mod tests {
             BindingInvocation::Inline(Arc::new(move |ctx| {
                 let probe = FloatingProbe { hits: Arc::clone(&hits) };
                 let mut window = ctx.current_window().expect("a window");
-                let handle = window.attach_floating::<FloatingMode, _>(
+                let handle = window.attach_floating_focus::<FloatingMode, _>(
                     anchor,
                     probe,
                     200,
                     Lifetime::WhileFocusedInMode,
                 );
-                *mounted.lock().unwrap() = Some(handle.id().widget_id());
+                *mounted.lock().unwrap() = Some(handle.handle.id().widget_id());
                 Ok(())
             }))
         };

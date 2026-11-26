@@ -118,7 +118,8 @@ pub struct GutterContext<'a> {
     pub area: Rect,
     pub doc_line_count: usize,
     pub line_number_offset: usize,
-    pub mode: ModeId,
+    /// The mode of the widget the document is drawn in; `None` for one that takes no keys.
+    pub mode: Option<ModeId>,
 }
 
 pub fn split_gutter_area(area: Rect, gutter_width: u16) -> (Rect, Rect) {

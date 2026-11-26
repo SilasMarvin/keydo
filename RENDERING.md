@@ -62,8 +62,12 @@ A widget's area is the rectangle it is drawn in, a `Rect`.
 no widget: a plugin's own action or event handler, an inline key binding. Those name the widget
 they mean with `WindowView::area_of`.
 
-Everything else a layout depends on comes from the `ViewContext`: the config, the gutters and the
-focused widget's mode. `Document::laid(area, ctx)` takes both. A draw is handed a `ViewContext`; a
+A document is also laid out for a mode, which picks its gutters and decorations: the mode of the
+widget it is drawn in, or `None` for one that takes no keys, such as a picker's preview. A widget
+gets its own from `CurrentWidgetContext::mode()` in `render` and `settle`, a handler from
+`ExecutionContext::mode()`, and a float laying out its host from `FloatHost::mode`. Everything
+else comes from the `ViewContext`: the config and the gutters. `Document::laid(area, mode, ctx)`
+takes all three, so no layout depends on which widget has focus. A draw is handed a `ViewContext`; a
 handler asks for its window's with `ExecutionContext::view()`, which is `None` when the handler
 runs for no window. The view borrows the context, so a handler reads through it
 (`view.window()`) and takes `ctx.current_window()` to write once it is done with the view.
@@ -92,9 +96,13 @@ window through `ctx.window()`, itself included.
 
 `Floatable::place(&self, space, ctx) -> Option<Rect>` says where a floating widget goes: one
 rectangle, or `None` to hide it. `space` is a `FloatSpace`: the window, the main area, the cursor
-beneath it, each float placed beneath it with where it went (`FloatSpace::beneath`, read one by
-id with `FloatSpace::area_of`), and its host with the area the host is drawn in. A hidden widget
-is not blanked, drawn, hit by the mouse, or reported to the floats above it.
+beneath it, where the docked and main widgets are drawn (`tiled`), each float placed beneath it
+with where it went (`beneath`), and its host with its mode and the area it is drawn in.
+`FloatSpace::area_of` answers for any of those widgets by id. A hidden widget is not blanked,
+drawn, hit by the mouse, or reported to the floats above it.
+
+Floats are placed and drawn by z-index, except that one attached to another float goes just above
+its host. So a float always knows where its host went, whatever their z-indexes.
 
 That rectangle is all `place` hands on. `render` is given it as `area`, a handler reads it from
 `ctx.area()` (`HoverPanel::settle`, `CompletionDocs::settle`), and whatever else a draw needs it
@@ -102,12 +110,13 @@ works out from the widget's state and that area, as `place` did. The toasts work
 each one is in both (`ToastWidget::heights`).
 
 A widget that draws in two places is two widgets. The completion list and the documentation
-beside it are `CompletionPanel` and `CompletionDocs`, mounted together on the editor
-(`panel::mount`): the list with `WindowContext::attach_floating`, the documentation with
-`attach_floating_render_only`, so both come down when the editor leaves its mode. Each holds the
-other's handle. The documentation is placed above the list, asks where the list went with
-`space.area_of`, reads what it has chosen with `read_focus`, and removes itself when it settles
-with the list gone.
+beside it are `CompletionPanel` and `CompletionDocs` (`panel::mount`). The list is attached to the
+editor with `WindowContext::attach_floating_focus`, so it comes down when the editor leaves its
+mode. The documentation is attached to the list with `attach_floating_render_only`, so it comes
+down with the list. A render-only float takes no keys, so it may be attached to a float that is
+itself attached; one that takes keys may not, since its bindings would have nothing to lie over.
+The documentation is placed beside its host's area, and reads what the list has chosen through
+the list's handle; the list holds the documentation's handle to forward its scroll.
 
 For popups beside the text, `keydo_core::tui::popup` places a float against a cell
 (`FloatSpace::beside`, within `FloatSpace::main`, clear of the docked widgets), frames it
@@ -209,14 +218,14 @@ shows up, the window can hand one `Laid` to the paint, the cursor and the popups
 
 **Entry points**
 - `Editor::render` lays its document out in its area and paints it:
-  `self.document.laid(area, ctx).paint(buf, cursor_style)`.
+  `self.document.laid(area, current.mode(), ctx).paint(buf, cursor_style)`.
   - `crates/keydo_core/src/tui/widget/editor/editor.rs`
 - `Document::laid` and `Laid::paint` are the editor's layout and paint.
   - `crates/keydo_core/src/tui/widget/document/mod.rs`
 
 **Core flow**
 
-`Document::laid(area, ctx) -> Laid`:
+`Document::laid(area, mode, ctx) -> Laid`:
 1. Read-lock the buffer.
 2. Ask the gutters how wide they are, which fixes the text area.
 3. `Document::layout_at` runs the layout providers and lowers them into a `ViewLayout`: the
@@ -271,7 +280,7 @@ Important notes:
 
 ### 2.1 Asking what a frame shows
 
-`Document::laid(area, ctx)` is what an action reads the screen through:
+`Document::laid(area, mode, ctx)` is what an action reads the screen through:
 
 - `Laid::shown()`: every grapheme of the text in view, as `Shown { char_idx, cell, width }` in
   text order.
@@ -280,7 +289,8 @@ Important notes:
   gutter, the layout to measure a motion against, and the text they are all of.
 
 It holds the buffer's read lock, so the cells and the text are of one revision; the caller must
-hold no guard on the buffer and take none while it lives.
+not write the buffer while it lives. The lock is taken recursively, so another read of the same
+buffer, a gutter laying it out again say, does not wait on a queued writer.
 
 `shown` and `cell_of` walk `VisibleText` with `shown_at` (`document/visible.rs`), the walk
 `render_text` paints from.
@@ -428,7 +438,7 @@ synchronously every frame — the same pull-registry shape as gutters (section 6
   context via `ViewContext::decorations()`. Plugins register with
   `PluginRegistrar::register_decoration`.
 
-A provider reads `DecorationContext` — rope and its mutation epoch, selection, mode, resolved
+A provider reads `DecorationContext` — rope and its mutation epoch, selection, the mode it is drawn in, resolved
 language and syntax tree, the visible doc-line range, theme, editor config, and the per-view and
 per-buffer `Extensions` bags — and pushes declarative items into a `DecorationSink`:
 
@@ -479,7 +489,7 @@ Key points:
 - For each visual line (including virtual lines inserted by annotations), the paint calls each
   active renderer’s `on_line`.
 - `enabled` and `width` receive a `GutterContext` (rope slice, marks, extension bags, the
-  document's area, line count, the focused mode). `on_line` receives it too, with `ViewContext` and
+  document's area, line count, the mode it is drawn in). `on_line` receives it too, with `ViewContext` and
   `GutterLineContext` (doc/visual line, virtual/soft-wrap flags, selection/cursor info).
 - Renderers push `GutterItem` values (ordered `Span<'static>`), which are sorted and
   rendered left-to-right into the gutter area.

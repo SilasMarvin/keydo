@@ -45,7 +45,7 @@ pub fn move_line_down(
     ctx: &mut dyn keydo_core::context::ExecutionContext,
 ) -> WidgetActionResult<Editor> {
     if let (Some(area), Some(view)) = (ctx.area(), ctx.view()) {
-        editor.move_line_down(payload.params.count, Movement::Move, area, &view);
+        editor.move_line_down(payload.params.count, Movement::Move, area, ctx.mode(), &view);
     }
     Ok(WidgetActionOutcome::Done)
 }
@@ -82,7 +82,7 @@ pub fn move_line_up(
     ctx: &mut dyn keydo_core::context::ExecutionContext,
 ) -> WidgetActionResult<Editor> {
     if let (Some(area), Some(view)) = (ctx.area(), ctx.view()) {
-        editor.move_line_up(payload.params.count, Movement::Move, area, &view);
+        editor.move_line_up(payload.params.count, Movement::Move, area, ctx.mode(), &view);
     }
     Ok(WidgetActionOutcome::Done)
 }

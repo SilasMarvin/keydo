@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 use std::sync::Weak;
 
 use keydo_core::extensions::Extensible;
+use keydo_core::mode::ModeId;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
@@ -44,11 +45,16 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    /// Labels the words `editor` shows in `area` and has its view draw them, or `None` with no
-    /// word on screen.
-    pub(crate) fn begin(editor: &mut Editor, area: Rect, ctx: &ViewContext) -> Option<Arc<Self>> {
+    /// Labels the words `editor` shows in `area` in `mode`, and has its view draw them, or `None`
+    /// with no word on screen.
+    pub(crate) fn begin(
+        editor: &mut Editor,
+        area: Rect,
+        mode: Option<ModeId>,
+        ctx: &ViewContext,
+    ) -> Option<Arc<Self>> {
         let session = {
-            let laid = editor.document.laid(area, ctx);
+            let laid = editor.document.laid(area, mode, ctx);
             let text = laid.text();
             let cursor = editor.document.selection().primary().cursor(text);
             let targets = labels::targets(text, &laid.shown(), cursor);

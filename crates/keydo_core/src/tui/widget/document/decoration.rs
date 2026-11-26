@@ -62,7 +62,8 @@ pub struct DecorationContext<'a> {
     /// Document lines in the viewport, `first..last` (half-open). A scoping hint for cheap
     /// per-line work; the draw clips off-screen output, so it need not be exact.
     pub visible_doc_lines: Range<usize>,
-    pub mode: ModeId,
+    /// The mode of the widget the document is drawn in; `None` for one that takes no keys.
+    pub mode: Option<ModeId>,
     /// Per-view (Document) bag — e.g. a per-view toggle.
     pub view_ext: &'a Extensions,
     /// Per-buffer (Buffer) bag — e.g. cached diff hunks.

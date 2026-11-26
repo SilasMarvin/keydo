@@ -411,6 +411,7 @@ mod tests {
     use keydo_core::keymap::ParamsSource;
     use keydo_core::live_config::ConfigSnapshot;
     use keydo_core::live_config::LiveConfig;
+    use keydo_core::mode::ModeId;
     use keydo_core::server::ServerSnapshot;
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::NoopDispatchSink;
@@ -517,6 +518,10 @@ mod tests {
 
         fn area(&self) -> Option<Rect> {
             unimplemented!("the prompt asks where nothing is")
+        }
+
+        fn mode(&self) -> Option<ModeId> {
+            unimplemented!("the prompt asks for no mode")
         }
 
         fn view(&self) -> Option<ViewContext<'_>> {

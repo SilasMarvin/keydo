@@ -83,7 +83,9 @@ impl<T: PickerItem> PreviewWidget<T> for BufferPreviewWidget<T> {
             PreviewState::NoMatches => Paragraph::new("No matches.").render(preview_area, buf),
             PreviewState::Pending(_) => {}
             PreviewState::Closed => Paragraph::new("Buffer closed.").render(preview_area, buf),
-            PreviewState::Ready(document) => document.laid(preview_area, ctx).paint(buf, None),
+            PreviewState::Ready(document) => {
+                document.laid(preview_area, None, ctx).paint(buf, None)
+            }
         }
     }
 
@@ -91,7 +93,7 @@ impl<T: PickerItem> PreviewWidget<T> for BufferPreviewWidget<T> {
         if let PreviewState::Ready(document) = &mut self.state {
             document.clamp_selection();
             if let (Some(area), Some(view)) = (area, ctx.view()) {
-                document.settle_view(frame().inner(area), &view);
+                document.settle_view(frame().inner(area), None, &view);
             }
         }
     }

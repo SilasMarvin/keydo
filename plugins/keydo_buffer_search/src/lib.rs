@@ -382,7 +382,7 @@ fn open(
     let (Some(area), Some(view)) = (ctx.area(), ctx.view()) else {
         return Ok(WidgetActionOutcome::Done);
     };
-    let origin_view = editor.document.laid(area, &view).view();
+    let origin_view = editor.document.laid(area, ctx.mode(), &view).view();
     let buffer_id = editor.document.buffer.read().id;
 
     let widget = SearchPrompt::new(editor_handle, buffer_id, origin_selection, origin_view, mode);

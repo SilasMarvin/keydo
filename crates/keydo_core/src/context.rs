@@ -20,6 +20,7 @@ use crate::extensions::GlobalExtensions;
 use crate::keymap::KeymapRegistry;
 use crate::live_config::ConfigSnapshot;
 use crate::live_config::LiveConfig;
+use crate::mode::ModeId;
 use crate::position::Position;
 use crate::position::pos_at_coords;
 use crate::runtime::GlobalRuntime;
@@ -74,6 +75,10 @@ pub trait ExecutionContext {
     /// no widget.
     fn area(&self) -> Option<Rect>;
 
+    /// The mode of this handler's widget, as the handler began. `None` if it takes no keys or the
+    /// handler runs for no widget.
+    fn mode(&self) -> Option<ModeId>;
+
     /// What this handler's window is laid out and drawn with. `None` when it ran for no window.
     fn view(&self) -> Option<ViewContext<'_>>;
     fn watcher(&self) -> &FileWatcher;
@@ -119,8 +124,9 @@ pub struct ExecutionContextInner<'a> {
     /// The window this handler ran for, or `None` when it ran for no one window.
     window: Option<&'a Window>,
     lookup: &'a dyn WindowLookup,
-    /// Where the widget this handler runs for is drawn.
+    /// Where the widget this handler runs for is drawn, and its mode.
     area: Option<Rect>,
+    mode: Option<ModeId>,
     /// Deferred-write queue. Handlers push [`WindowOp`]s here via `window()`;
     /// [`Self::into_ops`] hands them back to the caller to apply.
     pending: Vec<(WindowId, WindowOp)>,
@@ -140,6 +146,7 @@ impl<'a> ExecutionContextInner<'a> {
             window: None,
             lookup,
             area: None,
+            mode: None,
             pending: Vec::new(),
         }
     }
@@ -176,6 +183,7 @@ impl<'a> ExecutionContextFactory<'a> {
             window: Some(window),
             lookup: self.lookup,
             area: window.in_flight(),
+            mode: window.in_flight_mode(),
             pending: Vec::new(),
         }
     }
@@ -300,6 +308,10 @@ impl ExecutionContext for ExecutionContextInner<'_> {
 
     fn area(&self) -> Option<Rect> {
         self.area
+    }
+
+    fn mode(&self) -> Option<ModeId> {
+        self.mode
     }
 
     fn view(&self) -> Option<ViewContext<'_>> {

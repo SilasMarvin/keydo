@@ -132,7 +132,6 @@ pub mod panel {
     use keydo_core::tui::popup::Scroll;
     use keydo_core::tui::popup::ScrollDirection;
     use keydo_core::tui::popup::Side;
-    use keydo_core::tui::widget::CurrentWidget;
     use keydo_core::tui::widget::CurrentWidgetContext;
     use keydo_core::tui::widget::FloatSpace;
     use keydo_core::tui::widget::Floatable;
@@ -226,10 +225,8 @@ pub mod panel {
                 }
                 return;
             }
-            if let CurrentWidget::Focus(this) = current.widget
-                && let Some(mut window) = ctx.current_window()
-            {
-                window.remove_widget(this.id.widget_id());
+            if let Some(mut window) = ctx.current_window() {
+                window.remove_widget(current.id());
             }
         }
 
@@ -544,7 +541,7 @@ impl LspPlugin {
         }
         // Core drops the mount if the editor has left the mode it was asked in.
         let hover = panel::HoverPanel::new(contents, asked_at);
-        window.attach_floating::<HoverPopup, _>(
+        window.attach_floating_focus::<HoverPopup, _>(
             anchor,
             hover,
             HOVER_Z,

@@ -376,7 +376,7 @@ mod tests {
             area: Rect::default(),
             doc_line_count: rope.len_lines(),
             line_number_offset: 0,
-            mode: keydo_core::mode::ModeId::new("normal"),
+            mode: Some(keydo_core::mode::ModeId::new("normal")),
         };
 
         let line = line_chars(rope.slice(..), 0).expect("the only line");
@@ -549,7 +549,7 @@ mod layout_tests {
             syntax: None,
             selection: &selection,
             visible_doc_lines: 0..1,
-            mode: keydo_core::mode::ModeId::new("normal"),
+            mode: Some(keydo_core::mode::ModeId::new("normal")),
             view_ext: &view_ext,
             buffer_ext: &buffer_ext,
             marks: &marks,
