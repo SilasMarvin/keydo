@@ -287,7 +287,7 @@ impl Renderable for Editor {
             self.normalize_selection(&mode);
         }
         // The view follows the cursor once nothing else moves it.
-        if let (Some(area), Some(view)) = (ctx.seat(), ctx.view()) {
+        if let (Some(area), Some(view)) = (ctx.area(), ctx.view()) {
             self.document.settle_view(area, &view);
         }
         self.announce_selection(ctx);

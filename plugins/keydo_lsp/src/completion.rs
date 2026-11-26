@@ -32,7 +32,6 @@ use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
 use keydo_core::action::WidgetTarget;
-use keydo_core::attachment::Lifetime;
 use keydo_core::buffer::BufferId;
 use keydo_core::buffer::events::BufferEdit;
 use keydo_core::context::ExecutionContext;
@@ -64,7 +63,6 @@ use crate::apply;
 use crate::servers::RequestFailed;
 use crate::servers::status::ServerKey;
 use crate::signature::typed;
-use crate::ui::panel::COMPLETION_Z;
 use crate::wire::capabilities::Capabilities;
 use crate::wire::capabilities::Feature;
 use crate::wire::decode;
@@ -816,14 +814,7 @@ impl LspPlugin {
                 window.with_focus(list, move |list| list.show(bucket, start, &prefix));
             }
             // Core drops the mount if the editor has left the mode it was typing in.
-            Landing::Mount(anchor, list) => {
-                window.attach_floating::<CompletionList, _>(
-                    anchor,
-                    *list,
-                    COMPLETION_Z,
-                    Lifetime::WhileFocusedInMode,
-                );
-            }
+            Landing::Mount(anchor, list) => panel::mount(&mut window, anchor, *list),
         }
         Ok(())
     }
@@ -1116,6 +1107,7 @@ mod tests {
     use keydo_core::transaction::Transaction;
     use keydo_core::tui::popup::PopupFrame;
     use keydo_core::tui::widget::editor::Editor;
+    use keydo_core::window::WindowView;
     use ropey::Rope;
     use serde_json::json;
 
@@ -1124,7 +1116,6 @@ mod tests {
     use crate::servers::Outbound;
     use crate::sync_tests::Serving;
     use crate::tests;
-    use crate::ui::panel::COMPLETION_DOCS_Z;
 
     fn completing_server() -> crate::servers::status::ServerKey {
         crate::servers::status::ServerKey {
@@ -1730,9 +1721,7 @@ mod tests {
         serving.stage.handle(|ctx| {
             let mut window = ctx.current_window().expect("a window");
             let editor = window.focused_widget().typed::<Editor>().expect("the editor");
-            let list = panel::CompletionPanel::new(bucket, start, "");
-            let lifetime = Lifetime::WhileFocusedInMode;
-            window.attach_floating::<CompletionList, _>(editor, list, COMPLETION_Z, lifetime);
+            panel::mount(&mut window, editor, panel::CompletionPanel::new(bucket, start, ""));
         });
         serving.pump();
     }
@@ -1834,9 +1823,7 @@ mod tests {
         serving.stage.handle(|ctx| {
             let mut window = ctx.current_window().expect("a window");
             let editor = window.focused_widget().typed::<Editor>().expect("the editor");
-            let list = panel::CompletionPanel::new(bucket, 0, "");
-            let lifetime = Lifetime::WhileFocusedInMode;
-            window.attach_floating::<CompletionList, _>(editor, list, COMPLETION_Z, lifetime);
+            panel::mount(&mut window, editor, panel::CompletionPanel::new(bucket, 0, ""));
         });
 
         let plugin = serving.plugged.plugin();
@@ -1897,10 +1884,7 @@ mod tests {
         serving.stage.handle(|ctx| {
             let mut window = ctx.current_window().expect("a window");
             let editor = window.focused_widget().typed::<Editor>().expect("the editor");
-            let list = panel::CompletionPanel::new(bucket, 0, "");
-            let lifetime = Lifetime::WhileFocusedInMode;
-            window.attach_floating::<CompletionList, _>(editor, list, COMPLETION_Z, lifetime);
-            window.add_floating_render_only(panel::CompletionDocs::default(), COMPLETION_DOCS_Z);
+            panel::mount(&mut window, editor, panel::CompletionPanel::new(bucket, 0, ""));
         });
         serving.pump();
     }
@@ -1916,6 +1900,23 @@ mod tests {
             let list = widget.as_any_mut().downcast_mut::<panel::CompletionPanel>().expect("it");
             list.scroll_documentation_down(id, &(), ctx).map(|_| ())
         });
+    }
+
+    #[tokio::test]
+    async fn the_documentation_comes_down_with_its_list() {
+        let mut serving = Serving::new("fn main() {}\n");
+        documented_listing(&mut serving, &["push"], "Appends.");
+        let docs = |serving: &Serving| {
+            WindowView::new(serving.stage.window()).iter_render::<panel::CompletionDocs>().count()
+        };
+        assert_eq!(docs(&serving), 1, "mounted with the list");
+
+        serving.stage.handle(|ctx| {
+            let list = open_list(ctx.current_window_id().expect("a window"), ctx).expect("a list");
+            ctx.current_window().expect("a window").remove_widget(list.id().widget_id());
+        });
+
+        assert_eq!(docs(&serving), 0);
     }
 
     #[tokio::test]
@@ -2031,6 +2032,7 @@ pub mod panel {
     use gen_lsp_types::CompletionItem;
     use keydo_core::action::WidgetActionOutcome;
     use keydo_core::action::WidgetActionResult;
+    use keydo_core::attachment::Lifetime;
     use keydo_core::context::ExecutionContext;
     use keydo_core::plugin::deps::ratatui::buffer::Buffer;
     use keydo_core::plugin::deps::ratatui::layout::Position;
@@ -2057,11 +2059,16 @@ pub mod panel {
     use keydo_core::tui::widget::ViewContext;
     use keydo_core::tui::widget::WidgetId;
     use keydo_core::tui::widget::editor::Editor;
+    use keydo_core::window::ActiveHandle;
+    use keydo_core::window::FocusHandle;
+    use keydo_core::window::RenderHandle;
+    use keydo_core::window::WindowContext;
     use keydo_core::window::WindowView;
     use unicode_segmentation::UnicodeSegmentation;
 
     use super::Asked;
     use super::CompletionDocsWanted;
+    use super::CompletionList;
     use super::Item;
     use super::ItemKey;
     use super::WantedDocs;
@@ -2071,6 +2078,8 @@ pub mod panel {
     use super::reselect;
     use super::still_completing;
     use crate::servers::status::ServerKey;
+    use crate::ui::panel::COMPLETION_DOCS_Z;
+    use crate::ui::panel::COMPLETION_Z;
 
     /// The widest a label and its detail are drawn before they are cut short.
     const LABEL_MAX_WIDTH: usize = 32;
@@ -2103,11 +2112,15 @@ pub mod panel {
         typed: String,
         /// How wide the widest label and the widest kind among the rows are.
         columns: (usize, usize),
+        /// The documentation drawn beside it.
+        docs: Option<RenderHandle<CompletionDocs>>,
     }
 
-    /// The chosen offer's documentation, drawn beside the list while one is up.
-    #[derive(Default)]
+    /// The chosen offer's documentation, drawn beside its list.
     pub struct CompletionDocs {
+        list: FocusHandle<CompletionPanel>,
+        /// The editor the list completes in, whose language the signatures are written in.
+        editor: FocusHandle<Editor>,
         scroll: Scroll,
         /// The item the scroll is for; another one starts from the top.
         scrolled: Option<ItemKey>,
@@ -2137,6 +2150,7 @@ pub mod panel {
                 asking: None,
                 typed: String::new(),
                 columns: (0, 0),
+                docs: None,
             };
             list.show(bucket, start, typed);
             list
@@ -2275,7 +2289,7 @@ pub mod panel {
             _: &(),
             ctx: &mut dyn ExecutionContext,
         ) -> WidgetActionResult<Self> {
-            scroll_documentation(ScrollDirection::Down, ctx);
+            scroll_documentation(self.docs, ScrollDirection::Down, ctx);
             Ok(WidgetActionOutcome::Done)
         }
 
@@ -2285,7 +2299,7 @@ pub mod panel {
             _: &(),
             ctx: &mut dyn ExecutionContext,
         ) -> WidgetActionResult<Self> {
-            scroll_documentation(ScrollDirection::Up, ctx);
+            scroll_documentation(self.docs, ScrollDirection::Up, ctx);
             Ok(WidgetActionOutcome::Done)
         }
 
@@ -2359,18 +2373,46 @@ pub mod panel {
         }
     }
 
-    /// Asks the documentation beside the list to move half the height it is shown at.
-    fn scroll_documentation(direction: ScrollDirection, ctx: &mut dyn ExecutionContext) {
-        let Some(mut window) = ctx.current_window() else { return };
-        let docs = window.iter_render::<CompletionDocs>().next().map(|(handle, _)| handle);
-        if let Some(docs) = docs {
+    /// Mounts `list` over `editor` with its documentation beside it, both up while the editor
+    /// stays focused in the mode it is in.
+    pub(crate) fn mount(
+        window: &mut WindowContext<'_>,
+        editor: ActiveHandle<Editor>,
+        list: CompletionPanel,
+    ) {
+        let lifetime = Lifetime::WhileFocusedInMode;
+        let host = editor.clone();
+        let list = window.attach_floating::<CompletionList, _>(host, list, COMPLETION_Z, lifetime);
+        let docs = CompletionDocs {
+            list,
+            editor: editor.handle,
+            scroll: Scroll::default(),
+            scrolled: None,
+        };
+        let docs = window.attach_floating_render_only(editor, docs, COMPLETION_DOCS_Z, lifetime);
+        window.with_focus(list, move |list| list.docs = Some(docs));
+    }
+
+    /// Asks `docs` to move half the height it is shown at.
+    fn scroll_documentation(
+        docs: Option<RenderHandle<CompletionDocs>>,
+        direction: ScrollDirection,
+        ctx: &mut dyn ExecutionContext,
+    ) {
+        if let (Some(docs), Some(mut window)) = (docs, ctx.current_window()) {
             window.with_render(docs, move |docs| docs.scroll.ask(direction));
         }
     }
 
-    /// The language of the text `window`'s list completes, which its signatures are written in.
-    fn completed_language(window: &WindowView<'_>) -> Option<String> {
-        window.main_ref::<Editor>().and_then(Editor::language_name)
+    impl CompletionDocs {
+        /// Its list, and the language the list's signatures are written in.
+        fn list<'w>(
+            &self,
+            window: &'w WindowView<'_>,
+        ) -> Option<(&'w CompletionPanel, Option<String>)> {
+            let list = window.read_focus(self.list)?;
+            Some((list, window.read_focus(self.editor).and_then(Editor::language_name)))
+        }
     }
 
     /// The cell the list's labels start in: under the name, below the cursor's row if it wrapped.
@@ -2550,18 +2592,25 @@ pub mod panel {
     }
 
     impl Renderable for CompletionDocs {
-        /// Starts another item's documentation from the top, and settles a scroll asked for.
-        fn settle(&mut self, ctx: &mut dyn ExecutionContext, _: CurrentWidgetContext) {
+        /// Starts another item's documentation from the top, and settles a scroll asked for;
+        /// gone once its list is.
+        fn settle(&mut self, ctx: &mut dyn ExecutionContext, current: CurrentWidgetContext) {
             let shown = ctx.view().and_then(|view| {
                 let window = view.window();
-                let (_, list) = window.iter_focus::<CompletionPanel>().next()?;
-                let language = completed_language(&window);
+                let (list, language) = self.list(&window)?;
                 let rows = ctx
-                    .seat()
+                    .area()
                     .and_then(|area| list.with_docs(language.as_deref(), |docs| docs.rows(area)));
                 Some((list.chosen().map(|(item, _)| item.key()), rows))
             });
-            let (chosen, rows) = shown.unwrap_or_default();
+            let Some((chosen, rows)) = shown else {
+                if let CurrentWidget::RenderOnly(this) = current.widget
+                    && let Some(mut window) = ctx.current_window()
+                {
+                    window.remove_widget(this.id);
+                }
+                return;
+            };
             if chosen != self.scrolled {
                 self.scrolled = chosen;
                 self.scroll = Scroll::default();
@@ -2581,8 +2630,7 @@ pub mod panel {
             _current: CurrentWidgetContext,
         ) {
             let window = ctx.window();
-            let Some((_, list)) = window.iter_focus::<CompletionPanel>().next() else { return };
-            let language = completed_language(&window);
+            let Some((list, language)) = self.list(&window) else { return };
             let theme = ctx.runtime().theme();
             let highlight = FenceHighlighter::new(ctx.runtime().syntax_loader(), theme);
             let scroll = Some(&self.scroll);
@@ -2601,12 +2649,12 @@ pub mod panel {
     }
 
     impl Floatable for CompletionDocs {
-        /// Beside the list that is up, when its chosen item has documentation and there is room.
+        /// Beside its list, when the chosen item has documentation and there is room.
         fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> Option<Rect> {
             let window = ctx.window();
-            let (handle, list) = window.iter_focus::<CompletionPanel>().next()?;
-            let area = space.seat_of(handle.id().widget_id())?;
-            list.documentation_beside(space, area, completed_language(&window).as_deref())
+            let (list, language) = self.list(&window)?;
+            let area = space.area_of(self.list.id().widget_id())?;
+            list.documentation_beside(space, area, language.as_deref())
         }
     }
 

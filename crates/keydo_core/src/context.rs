@@ -72,11 +72,7 @@ pub trait ExecutionContext {
 
     /// Where this handler's widget is drawn, as the handler began. `None` if hidden or run for
     /// no widget.
-    fn seat(&self) -> Option<Rect>;
-
-    /// Where the docked or main widget `widget` is drawn, as the window stands. `None` if it
-    /// floats.
-    fn seat_of(&self, widget: WidgetId) -> Option<Rect>;
+    fn area(&self) -> Option<Rect>;
 
     /// What this handler's window is laid out and drawn with. `None` when it ran for no window.
     fn view(&self) -> Option<ViewContext<'_>>;
@@ -124,7 +120,7 @@ pub struct ExecutionContextInner<'a> {
     window: Option<&'a Window>,
     lookup: &'a dyn WindowLookup,
     /// Where the widget this handler runs for is drawn.
-    seat: Option<Rect>,
+    area: Option<Rect>,
     /// Deferred-write queue. Handlers push [`WindowOp`]s here via `window()`;
     /// [`Self::into_ops`] hands them back to the caller to apply.
     pending: Vec<(WindowId, WindowOp)>,
@@ -143,7 +139,7 @@ impl<'a> ExecutionContextInner<'a> {
             dispatch,
             window: None,
             lookup,
-            seat: None,
+            area: None,
             pending: Vec::new(),
         }
     }
@@ -179,7 +175,7 @@ impl<'a> ExecutionContextFactory<'a> {
             dispatch: self.dispatch,
             window: Some(window),
             lookup: self.lookup,
-            seat: window.in_flight(),
+            area: window.in_flight(),
             pending: Vec::new(),
         }
     }
@@ -302,12 +298,8 @@ impl ExecutionContext for ExecutionContextInner<'_> {
         &self.view.env.globals
     }
 
-    fn seat_of(&self, widget: WidgetId) -> Option<Rect> {
-        self.window?.area_of(widget)
-    }
-
-    fn seat(&self) -> Option<Rect> {
-        self.seat
+    fn area(&self) -> Option<Rect> {
+        self.area
     }
 
     fn view(&self) -> Option<ViewContext<'_>> {

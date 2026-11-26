@@ -632,7 +632,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
     /// Where the preview is drawn as the window stands, if there is one.
     fn preview_area(&self, ctx: &dyn ExecutionContext) -> Option<Rect> {
         self.config.preview.as_ref()?;
-        let (_, preview) = self.beside_preview(self.within_frame(ctx.seat()?));
+        let (_, preview) = self.beside_preview(self.within_frame(ctx.area()?));
         preview
     }
 

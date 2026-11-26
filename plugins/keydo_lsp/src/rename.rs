@@ -148,7 +148,7 @@ impl Renderable for RenamePrompt {
         let style = theme.get("ui.text");
         let text = self.input.text();
         let inner = PopupFrame::inner(area);
-        self.input.render_with(inner, buf, ctx, |_| Line::from(Span::styled(text, style)));
+        self.input.render_with(inner, buf, |_| Line::from(Span::styled(text, style)));
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -515,11 +515,7 @@ mod tests {
             unimplemented!("the prompt reads no layouts")
         }
 
-        fn seat_of(&self, _widget: WidgetId) -> Option<Rect> {
-            unimplemented!("the prompt asks where nothing is")
-        }
-
-        fn seat(&self) -> Option<Rect> {
+        fn area(&self) -> Option<Rect> {
             unimplemented!("the prompt asks where nothing is")
         }
 

@@ -921,11 +921,11 @@ mod test {
     }
 
     /// Runs `run` with a 20 by 10 area and the view of a window configured with `config`.
-    fn seated<R>(config: &EditorConfig, run: impl FnOnce(Rect, &ViewContext<'_>) -> R) -> R {
-        seated_in(config, 20, 10, run)
+    fn laid_out<R>(config: &EditorConfig, run: impl FnOnce(Rect, &ViewContext<'_>) -> R) -> R {
+        laid_out_in(config, 20, 10, run)
     }
 
-    fn seated_in<R>(
+    fn laid_out_in<R>(
         config: &EditorConfig,
         width: u16,
         height: u16,
@@ -962,13 +962,13 @@ mod test {
     }
 
     fn j(editor: &mut Editor, config: &EditorConfig) {
-        seated(config, |area, view| editor.move_visual_line_down(1, Movement::Move, area, view));
+        laid_out(config, |area, view| editor.move_visual_line_down(1, Movement::Move, area, view));
     }
     fn gj(editor: &mut Editor, config: &EditorConfig) {
-        seated(config, |area, view| editor.move_line_down(1, Movement::Move, area, view));
+        laid_out(config, |area, view| editor.move_line_down(1, Movement::Move, area, view));
     }
     fn gk(editor: &mut Editor, config: &EditorConfig) {
-        seated(config, |area, view| editor.move_line_up(1, Movement::Move, area, view));
+        laid_out(config, |area, view| editor.move_line_up(1, Movement::Move, area, view));
     }
 
     #[test]
@@ -978,7 +978,7 @@ mod test {
         editor.set_selection(Selection::point(line(&editor, 5)));
 
         // A cursor still inside the scrolloff bounds stays put.
-        seated(&config, |area, view| {
+        laid_out(&config, |area, view| {
             editor.scroll_view(1, Direction::Forward, Movement::Move, area, view)
         });
         assert_eq!(editor.document.saved_view().anchor, line(&editor, 1));
@@ -986,7 +986,7 @@ mod test {
 
         // Scrolling the top edge (anchor + scrolloff) past the cursor pulls
         // the cursor along to the edge.
-        seated(&config, |area, view| {
+        laid_out(&config, |area, view| {
             editor.scroll_view(4, Direction::Forward, Movement::Move, area, view)
         });
         assert_eq!(editor.document.saved_view().anchor, line(&editor, 5));
@@ -995,7 +995,7 @@ mod test {
         // Same on the way back up: the bottom edge is
         // anchor + height - 1 - scrolloff.
         editor.set_selection(Selection::point(line(&editor, 12)));
-        seated(&config, |area, view| {
+        laid_out(&config, |area, view| {
             editor.scroll_view(1, Direction::Backward, Movement::Move, area, view)
         });
         assert_eq!(editor.document.saved_view().anchor, line(&editor, 4));
@@ -1008,7 +1008,7 @@ mod test {
         let config = test_config();
         editor.set_selection(Selection::point(0));
 
-        seated(&config, |area, view| {
+        laid_out(&config, |area, view| {
             editor.scroll_view(5, Direction::Forward, Movement::Extend, area, view)
         });
         let range = editor.document.selection().primary();
@@ -1018,7 +1018,7 @@ mod test {
         // The Move flavour collapses the pulled selection to a point.
         editor.set_selection(Selection::point(0));
         editor.document.set_view(ViewPosition::default());
-        seated(&config, |area, view| {
+        laid_out(&config, |area, view| {
             editor.scroll_view(5, Direction::Forward, Movement::Move, area, view)
         });
         let range = editor.document.selection().primary();
@@ -1035,15 +1035,15 @@ mod test {
         editor.document.set_view(ViewPosition { anchor, ..ViewPosition::default() });
 
         // Top/Bottom respect scrolloff; Center splits the full viewport.
-        seated(&config, |area, view| {
+        laid_out(&config, |area, view| {
             editor.goto_window(ViewAlign::Top, Movement::Move, area, view)
         });
         assert_eq!(cursor_line(&editor), 7);
-        seated(&config, |area, view| {
+        laid_out(&config, |area, view| {
             editor.goto_window(ViewAlign::Center, Movement::Move, area, view)
         });
         assert_eq!(cursor_line(&editor), 9);
-        seated(&config, |area, view| {
+        laid_out(&config, |area, view| {
             editor.goto_window(ViewAlign::Bottom, Movement::Move, area, view)
         });
         assert_eq!(cursor_line(&editor), 12);
@@ -1052,7 +1052,7 @@ mod test {
         // extending backward keeps the grapheme under the original cursor
         // selected, so the anchor sits one past it.
         editor.set_selection(Selection::point(line(&editor, 9)));
-        seated(&config, |area, view| {
+        laid_out(&config, |area, view| {
             editor.goto_window(ViewAlign::Top, Movement::Extend, area, view)
         });
         let range = editor.document.selection().primary();
@@ -1067,15 +1067,15 @@ mod test {
         let mut editor = editor("a\nb\nc\nd\n");
         let config = EditorConfig { scrolloff: 0, ..test_config() };
 
-        seated(&config, |area, view| {
+        laid_out(&config, |area, view| {
             editor.goto_window(ViewAlign::Top, Movement::Move, area, view)
         });
         assert_eq!(cursor_line(&editor), 0);
-        seated(&config, |area, view| {
+        laid_out(&config, |area, view| {
             editor.goto_window(ViewAlign::Center, Movement::Move, area, view)
         });
         assert_eq!(cursor_line(&editor), 2);
-        seated(&config, |area, view| {
+        laid_out(&config, |area, view| {
             editor.goto_window(ViewAlign::Bottom, Movement::Move, area, view)
         });
         assert_eq!(cursor_line(&editor), 4);
@@ -1089,19 +1089,19 @@ mod test {
 
         // Cursor at column 50 in a width-20 viewport: scroll to 50 - 20/2.
         editor.set_selection(Selection::point(50));
-        seated(&config, |area, view| editor.align_view_middle(area, view));
+        laid_out(&config, |area, view| editor.align_view_middle(area, view));
         assert_eq!(editor.document.saved_view().horizontal_offset, 40);
 
         // Near the line start there is nothing to scroll.
         editor.set_selection(Selection::point(5));
-        seated(&config, |area, view| editor.align_view_middle(area, view));
+        laid_out(&config, |area, view| editor.align_view_middle(area, view));
         assert_eq!(editor.document.saved_view().horizontal_offset, 0);
 
         // With soft wrap there is no horizontal scrolling to align: no-op.
         let mut soft_wrap_config = test_config();
         soft_wrap_config.soft_wrap.enable = true;
         editor.set_selection(Selection::point(50));
-        seated(&soft_wrap_config, |area, view| editor.align_view_middle(area, view));
+        laid_out(&soft_wrap_config, |area, view| editor.align_view_middle(area, view));
         assert_eq!(editor.document.saved_view().horizontal_offset, 0);
     }
 
@@ -1171,7 +1171,7 @@ mod test {
         config.soft_wrap.enable = true;
         editor.set_selection(Selection::point(13));
 
-        seated_in(&config, 12, 10, |area, view| {
+        laid_out_in(&config, 12, 10, |area, view| {
             editor.move_visual_line_down(1, Movement::Move, area, view)
         });
         assert_eq!(
@@ -1183,7 +1183,7 @@ mod test {
             22,
         );
 
-        seated_in(&config, 12, 10, |area, view| {
+        laid_out_in(&config, 12, 10, |area, view| {
             editor.move_visual_line_down(1, Movement::Move, area, view)
         });
         assert_eq!(
@@ -1203,7 +1203,9 @@ mod test {
         editor.set_selection(Selection::point(4));
 
         let original_anchor = editor.document.selection().primary().anchor;
-        seated(&config, |area, view| editor.move_visual_line_down(1, Movement::Extend, area, view));
+        laid_out(&config, |area, view| {
+            editor.move_visual_line_down(1, Movement::Extend, area, view)
+        });
         // Anchor stays put even though the head moves down.
         assert_eq!(editor.document.selection().primary().anchor, original_anchor);
         assert_eq!(cursor_line(&editor), 1);
@@ -1265,7 +1267,7 @@ mod test {
             0,
         ));
 
-        seated(&config, |area, view| editor.move_visual_line_down(1, Movement::Move, area, view));
+        laid_out(&config, |area, view| editor.move_visual_line_down(1, Movement::Move, area, view));
 
         // Each range should land on its expected line with the expected
         // sticky column, independently. Cursor 1 should jump from line 0

@@ -209,12 +209,10 @@ pub struct FloatSpace<'a> {
     pub main: Rect,
     /// The cursor drawn beneath the floating widgets.
     pub cursor: FloatCursor<'a>,
-    /// Where the floating widgets drawn before this one drew, lowest first.
-    pub beneath: &'a [Rect],
+    /// Where each floating widget placed before this one is drawn, lowest first.
+    pub beneath: &'a [(WidgetId, Rect)],
     /// The widget this one is attached to, when it is.
     pub host: Option<FloatHost<'a>>,
-    /// Where each widget placed before this one is drawn: read with [`Self::seat_of`].
-    pub placed: &'a [(WidgetId, Rect)],
 }
 
 /// The cursor drawn beneath the floating widgets, found the first time a widget asks for it.
@@ -258,19 +256,13 @@ pub struct FloatHost<'a> {
 impl FloatSpace<'_> {
     /// `full` with nothing docked, no cursor, nothing beneath and no host.
     pub fn bare(full: Rect) -> FloatSpace<'static> {
-        FloatSpace {
-            full,
-            main: full,
-            cursor: FloatCursor::at(None),
-            beneath: &[],
-            host: None,
-            placed: &[],
-        }
+        FloatSpace { full, main: full, cursor: FloatCursor::at(None), beneath: &[], host: None }
     }
 
-    /// Where `widget` is drawn, if it is docked, main, or floats beneath this one.
-    pub fn seat_of(&self, widget: WidgetId) -> Option<Rect> {
-        self.placed.iter().find(|(placed, _)| *placed == widget).map(|(_, area)| *area)
+    /// Where the floating widget `widget` is drawn, if it was placed beneath this one. A docked
+    /// or main widget is answered by [`WindowView::area_of`].
+    pub fn area_of(&self, widget: WidgetId) -> Option<Rect> {
+        self.beneath.iter().find(|(beneath, _)| *beneath == widget).map(|(_, area)| *area)
     }
 }
 
@@ -617,7 +609,7 @@ pub trait Renderable: Any + Send + Sync + 'static {
     /// Bring derived state back into agreement with its sources; gets no payload.
     ///
     /// The one place state that depends on where the widget is drawn is saved, against the
-    /// area `ctx.seat()` gives it.
+    /// area `ctx.area()` gives it.
     ///
     /// May act through `ctx`, but repeated settles with nothing changed in between must
     /// queue nothing: the window is settled again after its writes apply. The settling

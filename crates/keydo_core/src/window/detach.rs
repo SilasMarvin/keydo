@@ -11,7 +11,7 @@
 //! Laying a window out and drawing it only read, so they detach nothing.
 //!
 //! A widget is placed just before it is lifted out, while the window can still ask it
-//! where it goes, and that is the seat its handler is given.
+//! where it goes, and that is the area its handler is given.
 //!
 //! Detaching also records the widget in [`Window::detached`]: who it is, where it was
 //! placed, and how it is docked. Identity reads go through

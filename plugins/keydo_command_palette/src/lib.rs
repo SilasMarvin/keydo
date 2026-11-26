@@ -488,7 +488,7 @@ impl Renderable for CommandPaletteWidget {
         let input_style = ctx.runtime().theme().get("ui.text.focus");
         buf.set_style(left_layout[0], input_style);
         let line = self.build_input_line(ctx);
-        self.input.render_with(left_layout[0], buf, ctx, |_| line);
+        self.input.render_with(left_layout[0], buf, |_| line);
 
         let list_block = Block::default().borders(Borders::ALL).title("Commands");
         let list_area = list_block.inner(left_layout[1]);

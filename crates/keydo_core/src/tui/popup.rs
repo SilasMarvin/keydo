@@ -77,7 +77,7 @@ impl FloatSpace<'_> {
         let short = room(prefer) < size.height && room(prefer.other()) > room(prefer);
         let side = if short { prefer.other() } else { prefer };
         let placed = place(side);
-        let clear = |rect: Rect| !self.beneath.iter().any(|taken| taken.intersects(rect));
+        let clear = |rect: Rect| !self.beneath.iter().any(|(_, taken)| taken.intersects(rect));
         let other = place(side.other());
         if !clear(placed) && clear(other) && other.height >= LEAST_HEIGHT.min(size.height) {
             return other;
@@ -394,7 +394,7 @@ mod tests {
 
     #[test]
     fn a_popup_keeps_clear_of_one_already_up_when_the_other_side_holds_it() {
-        let signature = [Rect::new(0, 30, 70, 3)];
+        let signature = [(1, Rect::new(0, 30, 70, 3))];
         let space = FloatSpace { beneath: &signature, ..space(at(0, 33)) };
 
         let completion = beside_cursor(space, 60, 12, Side::Below);
@@ -404,7 +404,7 @@ mod tests {
 
     #[test]
     fn a_popup_with_nowhere_clear_to_go_takes_its_own_side() {
-        let signature = [Rect::new(0, 2, 70, 3)];
+        let signature = [(1, Rect::new(0, 2, 70, 3))];
         let space = FloatSpace { beneath: &signature, ..space(at(0, 1)) };
 
         assert_eq!(beside_cursor(space, 60, 12, Side::Below).y, 2, "one row above holds nothing");

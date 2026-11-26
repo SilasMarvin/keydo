@@ -3,6 +3,7 @@ use std::marker::PhantomData;
 
 use parking_lot::RwLockReadGuard;
 use parking_lot::RwLockWriteGuard;
+use ratatui::layout::Rect;
 use snafu::location;
 
 use super::pending_keys::PendingKeysSnapshot;
@@ -161,6 +162,15 @@ impl<'a> WindowView<'a> {
         self.window.read_extensions()
     }
 
+    /// Where the docked or main widget `widget` is drawn, as the window stands. `None` for a
+    /// floating widget: inside [`Floatable::place`], [`FloatSpace::area_of`] answers for those
+    /// placed beneath.
+    ///
+    /// [`FloatSpace::area_of`]: crate::tui::widget::FloatSpace::area_of
+    pub fn area_of(&self, widget: WidgetId) -> Option<Rect> {
+        self.window.area_of(widget)
+    }
+
     /// The window's `(width, height)` in cells.
     pub fn window_size(&self) -> (u16, u16) {
         (self.window.width, self.window.height)
@@ -316,9 +326,29 @@ impl<'a> WindowContext<'a> {
     {
         let focus_id = FocusId::new(rand::random());
         let entry = FloatingFocusEntry::new(Box::new(widget), ModeId::new(M::ID));
-        let attached = Attached::floating(host.handle.id(), host.mode, lifetime, focus_id);
-        self.queue(WindowOp::AttachFloating { attached, widget: entry, z_index });
+        let attached =
+            Attached::floating(host.handle.id(), host.mode, lifetime, focus_id.widget_id());
+        self.queue(WindowOp::AttachFloating { attached, widget: entry.into(), z_index });
         FocusHandle::new(focus_id)
+    }
+
+    /// Mounts `widget`, which takes no keys, attached to `host` for `lifetime`, on the terms of
+    /// [`Self::attach`]. It comes down as it comes off, and its [`FloatSpace::host`] is `host`.
+    ///
+    /// [`FloatSpace::host`]: crate::tui::widget::FloatSpace::host
+    pub fn attach_floating_render_only<T: Renderable + Floatable, H: Focusable>(
+        &mut self,
+        host: ActiveHandle<H>,
+        widget: T,
+        z_index: u8,
+        lifetime: Lifetime,
+    ) -> RenderHandle<T> {
+        let widget_id = rand::random();
+        let entry =
+            FloatingRenderOnlyEntry { widget: Box::new(widget), widget_type: TypeId::of::<T>() };
+        let attached = Attached::floating(host.handle.id(), host.mode, lifetime, widget_id);
+        self.queue(WindowOp::AttachFloating { attached, widget: entry.into(), z_index });
+        RenderHandle::new(widget_id)
     }
 
     /// Takes the attachment `handle` names off its widget.

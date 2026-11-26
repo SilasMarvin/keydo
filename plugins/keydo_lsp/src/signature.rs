@@ -790,7 +790,7 @@ pub mod panel {
             };
             let cursor = ctx.view().and_then(|view| {
                 let window = view.window();
-                let area = ctx.seat_of(window.main_widget().id.widget_id())?;
+                let area = window.area_of(window.main_widget().id.widget_id())?;
                 let editor = window.main_ref::<Editor>()?;
                 let laid = editor.document.laid(area, &view);
                 let cursor = editor.document.selection().primary().cursor(laid.text());

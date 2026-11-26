@@ -329,7 +329,7 @@ impl Renderable for SearchPrompt {
 
         let text = self.input.text();
         let line = Line::from(Span::styled(text, text_style));
-        self.input.render_with(input_area, buf, ctx, |_| line);
+        self.input.render_with(input_area, buf, |_| line);
 
         if let Some(status) = status {
             let muted = theme.get("ui.text.muted");
@@ -379,7 +379,7 @@ fn open(
     };
     let editor_handle = active.handle;
     let origin_selection = editor.document.selection().clone();
-    let (Some(area), Some(view)) = (ctx.seat(), ctx.view()) else {
+    let (Some(area), Some(view)) = (ctx.area(), ctx.view()) else {
         return Ok(WidgetActionOutcome::Done);
     };
     let origin_view = editor.document.laid(area, &view).view();

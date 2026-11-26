@@ -13,6 +13,7 @@ use crate::keymap::KeyScope;
 use crate::mode::ModeId;
 use crate::mode::ModeStack;
 use crate::tui::widget::Focusable;
+use crate::tui::widget::WidgetId;
 use crate::window::FocusId;
 
 /// State attached to a widget, whose bindings lie over the widget's while it is attached.
@@ -191,8 +192,8 @@ impl<A: Attachment> AnyAttachment for A {
 pub(crate) enum Body {
     /// `None` while the state is out running one of its actions or its settle.
     State { scope: KeyScope, state: Option<Box<dyn AnyAttachment>> },
-    /// A floating widget, bound in its own mode.
-    Floating(FocusId),
+    /// A floating widget; one that takes focus is bound in its own mode.
+    Floating(WidgetId),
 }
 
 /// One attachment on a widget.
@@ -224,7 +225,7 @@ impl Attached {
         host: FocusId,
         mode: ModeId,
         lifetime: Lifetime,
-        widget: FocusId,
+        widget: WidgetId,
     ) -> Self {
         let body = Body::Floating(widget);
         Self { id: AttachmentId::next(), host, lifetime, mode, depth: 0, joined: true, body }
@@ -261,7 +262,7 @@ impl Attached {
         }
     }
 
-    pub(crate) fn floating_widget(&self) -> Option<FocusId> {
+    pub(crate) fn floating_widget(&self) -> Option<WidgetId> {
         match self.body {
             Body::Floating(widget) => Some(widget),
             Body::State { .. } => None,

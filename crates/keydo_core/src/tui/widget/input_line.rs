@@ -11,7 +11,6 @@ use crate::context::ExecutionContext;
 use crate::input::TextInputMapper;
 use crate::input::TextState;
 use crate::term::TerminalInput;
-use crate::tui::widget::ViewContext;
 use crate::tui::widget::cursor::Cursor;
 use crate::tui::widget::cursor::CursorStyle;
 
@@ -87,7 +86,7 @@ impl InputLine {
         &mut self.text
     }
 
-    pub fn render_with<F>(&self, area: Rect, buf: &mut Buffer, _ctx: &ViewContext, f: F)
+    pub fn render_with<F>(&self, area: Rect, buf: &mut Buffer, f: F)
     where
         F: FnOnce(LineRenderParams<'_>) -> Line<'static>,
     {

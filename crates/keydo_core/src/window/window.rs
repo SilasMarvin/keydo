@@ -70,7 +70,6 @@ use crate::tui::widget::FloatCursor;
 use crate::tui::widget::FloatHost;
 use crate::tui::widget::FloatSpace;
 use crate::tui::widget::FloatingEntry;
-use crate::tui::widget::FloatingFocusEntry;
 use crate::tui::widget::FloatingWidget;
 use crate::tui::widget::FocusEntry;
 use crate::tui::widget::FocusEntryMut;
@@ -784,16 +783,11 @@ impl Window {
 
     /// Mounts `widget` as a floating attachment, unless its host refuses it. Returns whether it
     /// mounted.
-    fn attach_floating(
-        &mut self,
-        attached: Attached,
-        widget: FloatingFocusEntry,
-        z_index: u8,
-    ) -> bool {
-        let Some(focus_id) = attached.floating_widget() else { return false };
+    fn attach_floating(&mut self, attached: Attached, widget: FloatingEntry, z_index: u8) -> bool {
+        let Some(widget_id) = attached.floating_widget() else { return false };
         let mounted = self.attach(attached);
         if mounted {
-            self.add_floating_widget_with_id(focus_id.widget_id(), widget.into(), z_index);
+            self.add_floating_widget_with_id(widget_id, widget, z_index);
         }
         mounted
     }
@@ -822,7 +816,7 @@ impl Window {
                 tracing::error!(id = ?attached.id, "attachment retired while its state was out");
             }
             Body::Floating(widget) => {
-                self.remove_widget(widget.widget_id());
+                self.remove_widget(widget);
             }
         }
     }
@@ -850,11 +844,15 @@ impl Window {
     /// Whether keys reach `focus_id` now: it is focused, or a live floating attachment.
     pub fn takes_keys(&self, focus_id: FocusId) -> bool {
         self.focus_current() == focus_id
-            || self.live_attachments().any(|attached| attached.floating_widget() == Some(focus_id))
+            || self
+                .live_attachments()
+                .any(|attached| attached.floating_widget() == Some(focus_id.widget_id()))
     }
 
     fn is_attached_widget(&self, focus_id: FocusId) -> bool {
-        self.attachments.iter().any(|attached| attached.floating_widget() == Some(focus_id))
+        self.attachments
+            .iter()
+            .any(|attached| attached.floating_widget() == Some(focus_id.widget_id()))
     }
 
     /// The attachments whose bindings lie over the focused widget's now, oldest first.
@@ -884,7 +882,10 @@ impl Window {
                     top
                 }
                 Body::Floating(widget) => {
-                    let Some(widget) = self.active_widget_optional(*widget) else { continue };
+                    // A render-only widget has no mode, and binds nothing.
+                    let Some(widget) = self.active_widget_optional(FocusId::new(*widget)) else {
+                        continue;
+                    };
                     let mut top = keymaps.build_trie(KeyScope::Mode {
                         widget_type: widget.widget_type,
                         mode: widget.mode,
@@ -1000,9 +1001,8 @@ impl Window {
     }
 
     pub(crate) fn remove_widget(&mut self, widget_id: WidgetId) -> bool {
-        self.attachments.retain(|attached| {
-            attached.floating_widget().is_none_or(|widget| widget.widget_id() != widget_id)
-        });
+        self.attachments
+            .retain(|attached| attached.floating_widget().is_none_or(|widget| widget != widget_id));
         let focused_id = self.focus_current();
         let was_focused = focused_id.widget_id() == widget_id;
         let focus_id =
@@ -1599,19 +1599,16 @@ impl Window {
             .filter_map(|(id, slot)| Some((*id, slot.as_ref()?)))
             .collect();
         floating.sort_by_key(|(_, widget)| widget.z_index);
-        let mut beneath: Vec<Rect> = Vec::new();
-        let mut placed: Vec<(WidgetId, Rect)> =
-            layout.widgets.iter().map(|(id, area)| (*id, *area)).collect();
+        let mut beneath: Vec<(WidgetId, Rect)> = Vec::new();
         for (id, widget) in floating {
             let host = self.host_of(id).and_then(|host| {
                 let widget = self.get_focus_entry(host)?.widget();
                 Some(FloatHost { widget, area: layout.area_of(host.widget_id()) })
             });
-            let space = FloatSpace { full, main, cursor, beneath: &beneath, host, placed: &placed };
+            let space = FloatSpace { full, main, cursor, beneath: &beneath, host };
             let area = widget.widget.place(space, &ctx).filter(|area| !area.is_empty());
             if let Some(area) = area {
-                beneath.push(area);
-                placed.push((id, area));
+                beneath.push((id, area));
                 layout.widgets.insert(id, area);
             }
             if last == Some(id) {
@@ -1676,7 +1673,7 @@ impl Window {
     fn host_of(&self, id: WidgetId) -> Option<FocusId> {
         self.attachments
             .iter()
-            .find(|attached| attached.floating_widget() == Some(FocusId::new(id)))
+            .find(|attached| attached.floating_widget() == Some(id))
             .map(|attached| attached.host)
     }
 
@@ -1728,6 +1725,7 @@ mod tests {
     use crate::theme::NOCTIS_BORDO;
     use crate::tui::widget::CurrentWidgetContext;
     use crate::tui::widget::Floatable;
+    use crate::tui::widget::FloatingFocusEntry;
     use crate::tui::widget::FloatingRenderOnlyEntry;
     use crate::tui::widget::RenderOnlyEntry;
     use crate::tui::widget::Renderable;
@@ -2114,11 +2112,11 @@ mod tests {
 
         for out in [main, docked] {
             let seen = lifted(&mut window, out, |_, window| {
-                let seated = window.in_flight();
-                (seated, window.area_of(main), window.area_of(docked))
+                let in_flight = window.in_flight();
+                (in_flight, window.area_of(main), window.area_of(docked))
             });
-            let seated = if out == main { above } else { below };
-            assert_eq!(seen, Some((Some(seated), Some(above), Some(below))));
+            let expected = if out == main { above } else { below };
+            assert_eq!(seen, Some((Some(expected), Some(above), Some(below))));
         }
     }
 
@@ -2297,10 +2295,17 @@ mod tests {
     fn mount_floating(window: &mut Window) -> FocusId {
         let floating = FocusId::new(rand::random());
         let host = window.focused_widget();
-        let attached =
-            Attached::floating(host.id, host.mode, Lifetime::WhileFocusedInMode, floating);
+        let attached = Attached::floating(
+            host.id,
+            host.mode,
+            Lifetime::WhileFocusedInMode,
+            floating.widget_id(),
+        );
         let entry = FloatingFocusEntry::new(Box::new(Widget2), WIDGET2_MODE.into());
-        assert!(window.attach_floating(attached, entry, 10), "the host is focused in its mode");
+        assert!(
+            window.attach_floating(attached, entry.into(), 10),
+            "the host is focused in its mode"
+        );
         floating
     }
 
@@ -2385,8 +2390,8 @@ mod tests {
         window.add_floating_widget_with_id(asks, float(Box::new(AtTheCursor)), 2);
         window.add_floating_widget_with_id(above, float(Box::new(HostProbe(Arc::default()))), 3);
 
-        let seated = lifted(&mut window, below, |_, window| window.in_flight().is_some());
-        assert_eq!(seated, Some(true));
+        let has_area = lifted(&mut window, below, |_, window| window.in_flight().is_some());
+        assert_eq!(has_area, Some(true));
         assert_eq!(asked.load(Ordering::SeqCst), 0, "nothing placed asked for the cursor");
 
         lifted(&mut window, above, |_, _| ()).expect("it is in the window");
@@ -2405,15 +2410,11 @@ mod tests {
     fn the_window_and_its_floats_are_drawn_on_the_theme_background() {
         let mut window = window_with_editor_main("text\n");
         let host = window.focused_widget();
-        let attached = Attached::floating(
-            host.id,
-            host.mode,
-            Lifetime::WhileFocusedInMode,
-            FocusId::new(rand::random()),
-        );
+        let attached =
+            Attached::floating(host.id, host.mode, Lifetime::WhileFocusedInMode, rand::random());
         let probe = HostProbe(Arc::new(parking_lot::Mutex::new(None)));
         let entry = FloatingFocusEntry::new(Box::new(probe), WIDGET2_MODE.into());
-        assert!(window.attach_floating(attached, entry, 10));
+        assert!(window.attach_floating(attached, entry.into(), 10));
         let env = crate::test::runtime::env(EditorConfig::default());
         let before = GlobalConfig::clone(&env.live_config.load().config);
         let after = GlobalConfig { theme: ThemeConfig::new(NOCTIS_BORDO), ..before };
@@ -2440,15 +2441,55 @@ mod tests {
         let told = Arc::new(parking_lot::Mutex::new(None));
         let host = window.focused_widget();
         let floating = FocusId::new(rand::random());
-        let attached =
-            Attached::floating(host.id, host.mode, Lifetime::WhileFocusedInMode, floating);
+        let attached = Attached::floating(
+            host.id,
+            host.mode,
+            Lifetime::WhileFocusedInMode,
+            floating.widget_id(),
+        );
         let entry =
             FloatingFocusEntry::new(Box::new(HostProbe(Arc::clone(&told))), WIDGET2_MODE.into());
-        assert!(window.attach_floating(attached, entry, 10));
+        assert!(window.attach_floating(attached, entry.into(), 10));
 
         draw(&mut window);
 
         assert_eq!(*told.lock(), Some(TypeId::of::<Editor>()));
+    }
+
+    /// Attaches a render-only [`HostProbe`] to the focused widget, returning its id.
+    fn attach_render_only(
+        window: &mut Window,
+        told: &Arc<parking_lot::Mutex<Option<TypeId>>>,
+    ) -> WidgetId {
+        let host = window.focused_widget();
+        let widget_id = rand::random();
+        let attached = Attached::floating(host.id, host.mode, Lifetime::WhileInMode, widget_id);
+        let entry = FloatingRenderOnlyEntry::new(Box::new(HostProbe(Arc::clone(told))));
+        assert!(window.attach_floating(attached, FloatingEntry::RenderOnly(entry), 10));
+        widget_id
+    }
+
+    #[test]
+    fn a_render_only_attachment_is_placed_knowing_its_host() {
+        let mut window = window_with_editor_main("text\n");
+        let told = Arc::new(parking_lot::Mutex::new(None));
+        attach_render_only(&mut window, &told);
+
+        draw(&mut window);
+
+        assert_eq!(*told.lock(), Some(TypeId::of::<Editor>()));
+    }
+
+    #[test]
+    fn a_render_only_attachment_comes_down_when_its_host_leaves_its_mode() {
+        let mut window = make_window();
+        let widget_id = attach_render_only(&mut window, &Arc::default());
+
+        let focus_id = window.main_focus_id();
+        apply(&mut window, WindowOp::SetMode { focus_id, mode: OTHER_WIDGET_ALT_MODE_ID.into() });
+
+        assert!(!window.floating_widgets.contains_key(&widget_id));
+        assert!(window.attachments.is_empty());
     }
 
     #[test]
@@ -2479,7 +2520,7 @@ mod tests {
         id
     }
 
-    fn live_floating_ids(window: &Window) -> Vec<FocusId> {
+    fn live_floating_ids(window: &Window) -> Vec<WidgetId> {
         window.live_attachments().filter_map(Attached::floating_widget).collect()
     }
 
@@ -2517,7 +2558,7 @@ mod tests {
         let floating = mount_floating(&mut window);
 
         assert_eq!(window.focused_widget(), main, "focus stays on the widget underneath");
-        assert_eq!(live_floating_ids(&window), vec![floating]);
+        assert_eq!(live_floating_ids(&window), vec![floating.widget_id()]);
         let mode = window.active_widget(floating).mode;
         assert_eq!(mode, ModeId::new(WIDGET2_MODE), "in the floating widget's own mode");
     }
@@ -2533,7 +2574,7 @@ mod tests {
         assert!(live_floating_ids(&window).is_empty());
 
         apply(&mut window, WindowOp::PopMode { focus_id });
-        assert_eq!(live_floating_ids(&window), vec![floating]);
+        assert_eq!(live_floating_ids(&window), vec![floating.widget_id()]);
     }
 
     #[test]
@@ -2581,10 +2622,14 @@ mod tests {
         window.push_mode_for(handle.id(), ModeId::new(OTHER_WIDGET_ALT_MODE_ID)).unwrap();
 
         let floating = FocusId::new(rand::random());
-        let attached =
-            Attached::floating(host.id, host.mode, Lifetime::WhileFocusedInMode, floating);
+        let attached = Attached::floating(
+            host.id,
+            host.mode,
+            Lifetime::WhileFocusedInMode,
+            floating.widget_id(),
+        );
         let entry = FloatingFocusEntry::new(Box::new(Widget2), WIDGET2_MODE.into());
-        let mounted = window.attach_floating(attached, entry, 10);
+        let mounted = window.attach_floating(attached, entry.into(), 10);
 
         assert!(!mounted);
         assert!(!is_mounted(&window, floating));
@@ -2777,7 +2822,7 @@ mod tests {
 
         assert_eq!(order.len(), 3);
         assert_eq!((order[0], order[2]), (older, newer));
-        assert_eq!(window.attachments[1].floating_widget(), Some(floating));
+        assert_eq!(window.attachments[1].floating_widget(), Some(floating.widget_id()));
     }
 
     #[test]

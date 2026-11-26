@@ -40,7 +40,7 @@ macro_rules! editor_action {
     ($action:ident, $id:literal, $title:literal, $desc:literal, $category:literal,
      |$editor:ident, $ctx:ident, $area:ident, $view:ident| $body:expr) => {
         $crate::actions::editor_action!($action, $id, $title, $desc, $category, |$editor, $ctx| {
-            if let (Some($area), Some($view)) = ($ctx.seat(), &$ctx.view()) {
+            if let (Some($area), Some($view)) = ($ctx.area(), &$ctx.view()) {
                 $body
             }
         });

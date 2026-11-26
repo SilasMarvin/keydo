@@ -6,6 +6,7 @@ use crate::buffer::store::BufferHandle;
 use crate::mode::ModeId;
 use crate::selection::Selection;
 use crate::tui::widget::DockPosition;
+use crate::tui::widget::FloatingEntry;
 use crate::tui::widget::FloatingFocusEntry;
 use crate::tui::widget::FloatingRenderOnlyEntry;
 use crate::tui::widget::FocusEntry;
@@ -49,7 +50,7 @@ pub enum WindowOp {
     },
     AttachFloating {
         attached: Attached,
-        widget: FloatingFocusEntry,
+        widget: FloatingEntry,
         z_index: u8,
     },
     Detach {

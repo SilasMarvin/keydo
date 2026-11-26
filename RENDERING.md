@@ -23,7 +23,7 @@ Three things happen to a widget, and only the first two can change it:
 
 The rule the rest of this section follows from: **nothing worked out from where a widget is drawn
 is stored on the widget.** Its area, its text area, where a character is on screen, where a popup
-goes: each is worked out when asked for, from the widget's state and its seat (0.1), by the same
+goes: each is worked out when asked for, from the widget's state and its area (0.1), by the same
 code whether a handler or the frame is asking. So a read between two frames says what the next
 frame shows, and there is no first frame to wait for.
 
@@ -38,28 +38,29 @@ follows the cursor from where it last was. That state is saved by `settle` and c
 Asking takes no size, so anything can ask, including a closure queued for another widget. Reading
 never saves: `Laid::view` and `Scroll::top` answer with what was asked for applied.
 
-### 0.1) Where a widget is: its seat
+### 0.1) Where a widget is: its area
 
-A widget's seat is the rectangle it is drawn in, a `Rect`.
+A widget's area is the rectangle it is drawn in, a `Rect`.
 
 - `render` and `Focusable::cursor` are handed it as `area`.
-- A handler gets its own widget's from `ExecutionContext::seat()`, whether the widget is docked,
+- A handler gets its own widget's from `ExecutionContext::area()`, whether the widget is docked,
   main or floating. The window places the widget just before it lifts it out for the handler
-  (0.4), so the seat is as the window stood when the handler began. A handler that changes where
-  its own widget goes is given the new seat when the widget next settles.
-- A handler gets another docked or main widget's seat from `seat_of(widget)`, worked out from the
-  window as it stands (`Window::area_of`): its size, set when the terminal is resized, and what is
-  docked. `seat_of` is `None` for a floating widget: where one goes can depend on the widget that
-  is asking, its cursor above all, and that widget is out of its slot.
-- Only the window holds widgets. What a widget draws inside itself is a part of it, with no seat
+  (0.4), so the area is as the window stood when the handler began. A handler that changes where
+  its own widget goes is given the new area when the widget next settles.
+- Anything holding a `WindowView` gets a docked or main widget's area from
+  `WindowView::area_of(widget)`, worked out from the window as it stands: its size, set when the
+  terminal is resized, and what is docked. `area_of` is `None` for a floating widget: where one
+  goes can depend on the widget that is asking, its cursor above all, and that widget is out of
+  its slot. Inside `place`, `FloatSpace::area_of` answers for the floats placed beneath (0.3).
+- Only the window holds widgets. What a widget draws inside itself is a part of it, with no area
   of its own. The widget works out where the part goes and passes that in when it draws or
   settles the part. A document is a part (`Document::laid`, `Document::settle_view`), and so are
   an input line (`InputLine::render`, `cursor`) and a picker's preview (`PreviewWidget::render`
   and `settle`), which draws its document inside its border. No part implements `Renderable`.
 
-`ExecutionContext::seat()` is `None` when the widget is hidden, and wherever the handler runs for
+`ExecutionContext::area()` is `None` when the widget is hidden, and wherever the handler runs for
 no widget: a plugin's own action or event handler, an inline key binding. Those name the widget
-they mean with `seat_of`.
+they mean with `WindowView::area_of`.
 
 Everything else a layout depends on comes from the `ViewContext`: the config, the gutters and the
 focused widget's mode. `Document::laid(area, ctx)` takes both. A draw is handed a `ViewContext`; a
@@ -91,19 +92,22 @@ window through `ctx.window()`, itself included.
 
 `Floatable::place(&self, space, ctx) -> Option<Rect>` says where a floating widget goes: one
 rectangle, or `None` to hide it. `space` is a `FloatSpace`: the window, the main area, the cursor
-beneath it, where the floats beneath it went, its host with the area the host is drawn in, and
-where any widget placed before it is drawn (`FloatSpace::seat_of`). A hidden widget is not
-blanked, drawn, hit by the mouse, or reported to the floats above it.
+beneath it, each float placed beneath it with where it went (`FloatSpace::beneath`, read one by
+id with `FloatSpace::area_of`), and its host with the area the host is drawn in. A hidden widget
+is not blanked, drawn, hit by the mouse, or reported to the floats above it.
 
 That rectangle is all `place` hands on. `render` is given it as `area`, a handler reads it from
-`ctx.seat()` (`HoverPanel::settle`, `CompletionDocs::settle`), and whatever else a draw needs it
+`ctx.area()` (`HoverPanel::settle`, `CompletionDocs::settle`), and whatever else a draw needs it
 works out from the widget's state and that area, as `place` did. The toasts work out how tall
 each one is in both (`ToastWidget::heights`).
 
 A widget that draws in two places is two widgets. The completion list and the documentation
-beside it are `CompletionPanel` and `CompletionDocs`: the documentation is placed after the list,
-asks where the list went with `space.seat_of`, and reads what the list has chosen through
-`ctx.window()`.
+beside it are `CompletionPanel` and `CompletionDocs`, mounted together on the editor
+(`panel::mount`): the list with `WindowContext::attach_floating`, the documentation with
+`attach_floating_render_only`, so both come down when the editor leaves its mode. Each holds the
+other's handle. The documentation is placed above the list, asks where the list went with
+`space.area_of`, reads what it has chosen with `read_focus`, and removes itself when it settles
+with the list gone.
 
 For popups beside the text, `keydo_core::tui::popup` places a float against a cell
 (`FloatSpace::beside`, within `FloatSpace::main`, clear of the docked widgets), frames it
@@ -125,13 +129,13 @@ What a widget author can rely on, in a handler:
   `iter_focus` / `iter_render` by type, `main_ref` for the window's primary surface.
 - Reading **yourself** returns `None` — you already hold your own `&mut`. This is not an error and
   is logged only at debug level.
-- Identity reads (`focused_widget`, `main_widget`) and layout (`seat`, `seat_of`) stay correct
+- Identity reads (`focused_widget`, `main_widget`) and layout (`area`, `area_of`) stay correct
   even when they name the widget that is currently detached: the detach record keeps who it is,
   where it was placed and how it is docked. Nothing downstream carries a "who is detached" token.
 
 Guarantees, and where they are enforced:
 
-- **A widget's handler has its seat.** `Window::with_detached` places the widget while it is still
+- **A widget's handler has its area.** `Window::with_detached` places the widget while it is still
   in its slot, and the context is built from that.
 - **A part is given where it is.** What a part draws or saves against where it is takes that as
   an argument, so a widget cannot call it without deciding where the part goes.
@@ -178,8 +182,8 @@ Not enforced by a type, so held by convention:
 - A handler that changes what every window shows without writing to those windows (a plugin-wide
   flag) settles only its own window. A redraw paints the others correctly, since a frame works
   the view out from what was last saved; they save it on their next handler.
-- A part that takes an `ExecutionContext` can call `ctx.seat()` and get its widget's seat, which
-  is not its own. A part reads the seat it is passed.
+- A part that takes an `ExecutionContext` can call `ctx.area()` and get its widget's area, which
+  is not its own. A part reads the area it is passed.
 
 Failure behavior: a document nobody settles is still laid out and drawn correctly, every frame,
 from the view it last saved. It only loses the history: the view follows the cursor from where it
@@ -198,13 +202,13 @@ should do so before it asks for the cursor.
 
 How this evolves: split windows replace the dock arithmetic in `Window::docked_areas` with a layout
 tree, and nothing above `Window::area_of` changes. Editors side by side are widgets the window
-holds and seats; a widget does not hold another widget. If laying out several times a frame
+holds and places; a widget does not hold another widget. If laying out several times a frame
 shows up, the window can hand one `Laid` to the paint, the cursor and the popups.
 
 ## 1) High-level render pipeline (editor)
 
 **Entry points**
-- `Editor::render` lays its document out in its seat and paints it:
+- `Editor::render` lays its document out in its area and paints it:
   `self.document.laid(area, ctx).paint(buf, cursor_style)`.
   - `crates/keydo_core/src/tui/widget/editor/editor.rs`
 - `Document::laid` and `Laid::paint` are the editor's layout and paint.

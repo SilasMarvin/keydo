@@ -313,7 +313,7 @@ fn a_pushed_item_is_listed_once_the_picker_hears_of_it_with_no_frame_drawn() {
 #[derive(Clone, Default)]
 struct Where {
     drawn: Arc<Mutex<Option<Rect>>>,
-    seated: Arc<Mutex<Option<Rect>>>,
+    settled: Arc<Mutex<Option<Rect>>>,
 }
 
 impl PreviewWidget<Item> for Where {
@@ -324,7 +324,7 @@ impl PreviewWidget<Item> for Where {
     }
 
     fn settle(&mut self, area: Option<Rect>, _: &mut dyn ExecutionContext) {
-        *self.seated.lock().expect("seated") = area;
+        *self.settled.lock().expect("settled") = area;
     }
 }
 
@@ -338,7 +338,7 @@ fn previewing(preview: &Where) -> (Picker, Stage) {
 }
 
 #[test]
-fn a_preview_is_seated_where_the_picker_draws_it() {
+fn a_preview_settles_where_the_picker_draws_it() {
     let preview = Where::default();
     let (picker, mut stage) = previewing(&preview);
 
@@ -346,16 +346,16 @@ fn a_preview_is_seated_where_the_picker_draws_it() {
         let mut window = ctx.current_window().expect("a window");
         picker.open::<Picking>(&mut window).expect("the picker opens");
     });
-    let seated = *preview.seated.lock().expect("seated");
+    let settled = *preview.settled.lock().expect("settled");
     assert!(stage.tell::<PickerRefresh>(()), "the picker takes it");
     stage.draw();
 
-    assert!(seated.is_some(), "it is seated before any frame is drawn");
-    assert_eq!(seated, *preview.drawn.lock().expect("drawn"));
+    assert!(settled.is_some(), "it settles before any frame is drawn");
+    assert_eq!(settled, *preview.drawn.lock().expect("drawn"));
 }
 
 #[test]
-fn the_preview_of_a_floating_picker_is_seated_where_the_picker_draws_it() {
+fn the_preview_of_a_floating_picker_settles_where_the_picker_draws_it() {
     let preview = Where::default();
     let (mut picker, mut stage) = previewing(&preview);
     picker.set_placement(Box::new(|_, _| Rect::new(4, 2, 40, 12)));
@@ -364,9 +364,9 @@ fn the_preview_of_a_floating_picker_is_seated_where_the_picker_draws_it() {
         let mut window = ctx.current_window().expect("a window");
         picker.open_floating::<Picking>(&mut window, 10).expect("the picker opens");
     });
-    let seated = *preview.seated.lock().expect("seated");
+    let settled = *preview.settled.lock().expect("settled");
     stage.draw();
 
-    assert!(seated.is_some(), "it is seated before any frame is drawn");
-    assert_eq!(seated, *preview.drawn.lock().expect("drawn"));
+    assert!(settled.is_some(), "it settles before any frame is drawn");
+    assert_eq!(settled, *preview.drawn.lock().expect("drawn"));
 }

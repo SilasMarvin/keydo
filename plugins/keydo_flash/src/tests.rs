@@ -51,7 +51,7 @@ fn begin(stage: &mut Stage) -> Arc<Session> {
     stage
         .act(|editor: &mut Editor, _, ctx| {
             let view = ctx.view().expect("it runs for the window");
-            Session::begin(editor, ctx.seat().expect("the editor is seated"), &view)
+            Session::begin(editor, ctx.area().expect("the editor is shown"), &view)
         })
         .expect("a word on screen")
 }
@@ -227,7 +227,7 @@ fn nothing_is_claimed_with_no_word_on_screen() {
 
     let session = stage.act(|editor: &mut Editor, _, ctx| {
         let view = ctx.view().expect("it runs for the window");
-        Session::begin(editor, ctx.seat().expect("the editor is seated"), &view)
+        Session::begin(editor, ctx.area().expect("the editor is shown"), &view)
     });
 
     assert!(session.is_none());
