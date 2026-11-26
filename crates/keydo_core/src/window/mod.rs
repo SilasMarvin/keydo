@@ -16,6 +16,7 @@ pub use commands::WindowOp;
 pub use cursor::CursorRenderInfo;
 pub use cursor::PrimaryCursor;
 pub(crate) use detach::TakenWidget;
+pub use handle::AttachedFloat;
 pub use handle::FocusHandle;
 pub use handle::RenderHandle;
 pub use ops::WindowContext;

@@ -259,7 +259,12 @@ pub mod panel {
     impl Focusable for HoverPanel {}
 
     impl Floatable for HoverPanel {
-        fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> Option<Rect> {
+        fn place(
+            &self,
+            space: FloatSpace<'_>,
+            _ctx: &ViewContext,
+            _: CurrentWidgetContext,
+        ) -> Option<Rect> {
             Some(self.area(space))
         }
     }

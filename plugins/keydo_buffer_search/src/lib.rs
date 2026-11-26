@@ -348,7 +348,7 @@ impl Renderable for SearchPrompt {
 }
 
 impl Focusable for SearchPrompt {
-    fn cursor(&self, area: Rect, _ctx: &ViewContext) -> Option<Cursor> {
+    fn cursor(&self, area: Rect, _ctx: &ViewContext, _: CurrentWidgetContext) -> Option<Cursor> {
         self.input.cursor(area)
     }
 

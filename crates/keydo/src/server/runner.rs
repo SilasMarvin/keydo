@@ -2025,7 +2025,12 @@ mod tests {
     }
 
     impl Floatable for FloatingProbe {
-        fn place(&self, _space: FloatSpace<'_>, _ctx: &ViewContext) -> Option<Rect> {
+        fn place(
+            &self,
+            _space: FloatSpace<'_>,
+            _ctx: &ViewContext,
+            _: CurrentWidgetContext,
+        ) -> Option<Rect> {
             Some(Rect::new(0, 0, 4, 1))
         }
     }

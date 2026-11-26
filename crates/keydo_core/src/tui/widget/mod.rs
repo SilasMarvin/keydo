@@ -22,6 +22,7 @@ use crate::term::TerminalInput;
 use crate::tui::widget::document::decoration::GlobalDecorationRegistry;
 use crate::tui::widget::document::gutter::GlobalGutterRegistry;
 use crate::window::ActiveWidget;
+use crate::window::FocusId;
 use crate::window::Window;
 use crate::window::WindowView;
 use crate::workspace::WorkspaceSnapshot;
@@ -250,6 +251,7 @@ impl<'a> FloatCursor<'a> {
 /// The widget a floating widget is attached to.
 #[derive(Clone, Copy)]
 pub struct FloatHost<'a> {
+    pub id: FocusId,
     pub widget: &'a dyn Focusable,
     pub mode: ModeId,
     /// Where it is drawn, when it is drawn beneath the floating widget.
@@ -281,7 +283,12 @@ pub trait Floatable: Renderable {
     /// or hit.
     ///
     /// Reads only, so a handler asking where it is and the frame get the same answer.
-    fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> Option<Rect>;
+    fn place(
+        &self,
+        space: FloatSpace<'_>,
+        ctx: &ViewContext,
+        current: CurrentWidgetContext,
+    ) -> Option<Rect>;
 }
 
 pub trait FloatableFocusable: Focusable + Floatable {}
@@ -586,10 +593,15 @@ impl FloatingEntry {
         }
     }
 
-    pub(crate) fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> Option<Rect> {
+    pub(crate) fn place(
+        &self,
+        space: FloatSpace<'_>,
+        ctx: &ViewContext,
+        current: CurrentWidgetContext,
+    ) -> Option<Rect> {
         match self {
-            FloatingEntry::RenderOnly(entry) => entry.widget.place(space, ctx),
-            FloatingEntry::Focus(entry) => entry.widget.place(space, ctx),
+            FloatingEntry::RenderOnly(entry) => entry.widget.place(space, ctx, current),
+            FloatingEntry::Focus(entry) => entry.widget.place(space, ctx, current),
         }
     }
 }
@@ -654,7 +666,14 @@ pub trait Focusable: Renderable {
 
     fn on_blur(&mut self) {}
 
-    fn cursor(&self, _area: Rect, _ctx: &ViewContext) -> Option<Cursor> {
+    /// Where it shows its cursor when drawn in `area`, if it shows one. Asked only of the
+    /// focused widget.
+    fn cursor(
+        &self,
+        _area: Rect,
+        _ctx: &ViewContext,
+        _current: CurrentWidgetContext,
+    ) -> Option<Cursor> {
         None
     }
 

@@ -64,7 +64,8 @@ they mean with `WindowView::area_of`.
 
 A document is also laid out for a mode, which picks its gutters and decorations: the mode of the
 widget it is drawn in, or `None` for one that takes no keys, such as a picker's preview. A widget
-gets its own from `CurrentWidgetContext::mode()` in `render` and `settle`, a handler from
+gets its own from `CurrentWidgetContext::mode()` in `render`, `settle`, `place` and `cursor`, all
+of which are handed one, a handler from
 `ExecutionContext::mode()`, and a float laying out its host from `FloatHost::mode`. Everything
 else comes from the `ViewContext`: the config and the gutters. `Document::laid(area, mode, ctx)`
 takes all three, so no layout depends on which widget has focus. A draw is handed a `ViewContext`; a
@@ -94,15 +95,16 @@ window through `ctx.window()`, itself included.
 
 ### 0.3) Floating widgets
 
-`Floatable::place(&self, space, ctx) -> Option<Rect>` says where a floating widget goes: one
+`Floatable::place(&self, space, ctx, current) -> Option<Rect>` says where a floating widget goes: one
 rectangle, or `None` to hide it. `space` is a `FloatSpace`: the window, the main area, the cursor
 beneath it, where the docked and main widgets are drawn (`tiled`), each float placed beneath it
-with where it went (`beneath`), and its host with its mode and the area it is drawn in.
+with where it went (`beneath`), and its host with its id, its mode and the area it is drawn in.
 `FloatSpace::area_of` answers for any of those widgets by id. A hidden widget is not blanked,
 drawn, hit by the mouse, or reported to the floats above it.
 
 Floats are placed and drawn by z-index, except that one attached to another float goes just above
-its host. So a float always knows where its host went, whatever their z-indexes.
+its host. So a float always knows where its host went, whatever their z-indexes. Floats settle in
+the same order, so a float settles after the one it is attached to.
 
 That rectangle is all `place` hands on. `render` is given it as `area`, a handler reads it from
 `ctx.area()` (`HoverPanel::settle`, `CompletionDocs::settle`), and whatever else a draw needs it
@@ -112,8 +114,9 @@ each one is in both (`ToastWidget::heights`).
 A widget that draws in two places is two widgets. The completion list and the documentation
 beside it are `CompletionPanel` and `CompletionDocs` (`panel::mount`). The list is attached to the
 editor with `WindowContext::attach_floating_focus`, so it comes down when the editor leaves its
-mode. The documentation is attached to the list with `attach_floating_render_only`, so it comes
-down with the list. A render-only float takes no keys, so it may be attached to a float that is
+mode. The documentation is attached to the list with `attach_floating_render_only_to`, which takes
+the `AttachedFloat` the list's attach returned and no lifetime, so it comes down with the
+list. A render-only float takes no keys, so it may be attached to a float that is
 itself attached; one that takes keys may not, since its bindings would have nothing to lie over.
 The documentation is placed beside its host's area, and reads what the list has chosen through
 the list's handle; the list holds the documentation's handle to forward its scroll.

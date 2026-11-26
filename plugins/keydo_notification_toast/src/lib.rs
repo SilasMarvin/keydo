@@ -176,7 +176,12 @@ impl Renderable for ToastWidget {
 
 impl Floatable for ToastWidget {
     /// Top right, as tall as the toasts still up that fit.
-    fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> Option<Rect> {
+    fn place(
+        &self,
+        space: FloatSpace<'_>,
+        _ctx: &ViewContext,
+        _: CurrentWidgetContext,
+    ) -> Option<Rect> {
         let full = space.full;
         let width = full.width.min(TOAST_WIDTH);
         let height = self.heights(width, full.height).iter().sum();
@@ -260,6 +265,8 @@ mod tests {
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::NoopDispatchSink;
     use keydo_core::test::runtime::Stage;
+    use keydo_core::tui::widget::CurrentWidget;
+    use keydo_core::tui::widget::WidgetInfo;
 
     use super::*;
 
@@ -268,9 +275,15 @@ mod tests {
         Stage::new(runtime::env(EditorConfig::default()), buffer, Arc::new(NoopDispatchSink))
     }
 
+    /// The toasts as the window holds them.
+    fn current() -> CurrentWidgetContext {
+        let info = WidgetInfo::new(0, TypeId::of::<ToastWidget>());
+        CurrentWidgetContext::new(CurrentWidget::RenderOnly(info))
+    }
+
     fn is_up(stage: &mut Stage, toasts: &ToastWidget) -> bool {
         let full = stage.window().full();
-        let placed = stage.view(|ctx| toasts.place(FloatSpace::bare(full), ctx));
+        let placed = stage.view(|ctx| toasts.place(FloatSpace::bare(full), ctx, current()));
         placed.is_some_and(|area| !area.is_empty())
     }
 
@@ -324,7 +337,8 @@ mod tests {
         }
 
         let full = stage.window().full();
-        let placed = stage.view(|ctx| toasts.place(FloatSpace::bare(full), ctx)).expect("shown");
+        let placed =
+            stage.view(|ctx| toasts.place(FloatSpace::bare(full), ctx, current())).expect("shown");
 
         assert_eq!(placed.height, 9, "the three newest, a line and its border each");
         let drawn = toasts.heights(placed.width, placed.height);

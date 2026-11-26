@@ -303,20 +303,20 @@ impl Renderable for Editor {
 }
 
 impl Focusable for Editor {
-    fn cursor(&self, area: Rect, ctx: &ViewContext) -> Option<Cursor> {
-        let position = self
-            .document
-            .laid(area, Some(ctx.window().focused_widget().mode), ctx)
-            .cursor_cell()?;
-        let style = self.movement.cursor_style(&ctx.window().focused_widget().mode);
-        Some(Cursor::new(position).style(style))
+    fn cursor(
+        &self,
+        area: Rect,
+        ctx: &ViewContext,
+        current: CurrentWidgetContext,
+    ) -> Option<Cursor> {
+        let mode = current.mode()?;
+        let position = self.document.laid(area, Some(mode), ctx).cursor_cell()?;
+        Some(Cursor::new(position).style(self.movement.cursor_style(&mode)))
     }
 
     fn handle_input(&mut self, input: &TerminalInput, ctx: &mut dyn ExecutionContext) {
         // An editor is only ever driven by input inside a window.
-        let Some(mode) = ctx.current_window().map(|window| window.focused_widget().mode) else {
-            return;
-        };
+        let Some(mode) = ctx.mode() else { return };
         let outcome = {
             let buffer_guard = self.document.buffer.read();
             let view = EditorView {

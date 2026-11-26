@@ -161,7 +161,7 @@ impl Renderable for RenamePrompt {
 }
 
 impl Focusable for RenamePrompt {
-    fn cursor(&self, area: Rect, _ctx: &ViewContext) -> Option<Cursor> {
+    fn cursor(&self, area: Rect, _ctx: &ViewContext, _: CurrentWidgetContext) -> Option<Cursor> {
         self.input.cursor(PopupFrame::inner(area))
     }
 
@@ -171,7 +171,12 @@ impl Focusable for RenamePrompt {
 }
 
 impl Floatable for RenamePrompt {
-    fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> Option<Rect> {
+    fn place(
+        &self,
+        space: FloatSpace<'_>,
+        _ctx: &ViewContext,
+        _: CurrentWidgetContext,
+    ) -> Option<Rect> {
         Some(centered(space.full))
     }
 }

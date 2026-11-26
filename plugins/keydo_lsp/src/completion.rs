@@ -2389,9 +2389,7 @@ pub mod panel {
             scroll: Scroll::default(),
             scrolled: None,
         };
-        // Up for exactly as long as the list is.
-        let docs =
-            window.attach_floating_render_only(list, docs, COMPLETION_Z, Lifetime::UntilDetached);
+        let docs = window.attach_floating_render_only_to(list, docs, COMPLETION_Z);
         window.with_focus(handle, move |list| list.docs = Some(docs));
     }
 
@@ -2586,7 +2584,12 @@ pub mod panel {
     impl Focusable for CompletionPanel {}
 
     impl Floatable for CompletionPanel {
-        fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> Option<Rect> {
+        fn place(
+            &self,
+            space: FloatSpace<'_>,
+            ctx: &ViewContext,
+            _: CurrentWidgetContext,
+        ) -> Option<Rect> {
             Some(self.list_area(space, self.name_cell(space, ctx)))
         }
     }
@@ -2642,7 +2645,12 @@ pub mod panel {
 
     impl Floatable for CompletionDocs {
         /// Beside its list, when the chosen item has documentation and there is room.
-        fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> Option<Rect> {
+        fn place(
+            &self,
+            space: FloatSpace<'_>,
+            ctx: &ViewContext,
+            _: CurrentWidgetContext,
+        ) -> Option<Rect> {
             let window = ctx.window();
             let (list, language) = self.list(&window)?;
             list.documentation_beside(space, space.host?.area?, language.as_deref())

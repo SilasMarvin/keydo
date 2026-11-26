@@ -677,7 +677,7 @@ impl Renderable for CommandPaletteWidget {
 }
 
 impl Focusable for CommandPaletteWidget {
-    fn cursor(&self, area: Rect, _ctx: &ViewContext) -> Option<Cursor> {
+    fn cursor(&self, area: Rect, _ctx: &ViewContext, _: CurrentWidgetContext) -> Option<Cursor> {
         let layout = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Length(1), Constraint::Min(1)])

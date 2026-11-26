@@ -228,16 +228,7 @@ impl Attached {
         lifetime: Lifetime,
         widget: WidgetId,
     ) -> Self {
-        let body = Body::Floating { widget, keys: true };
-        Self { id: AttachmentId::next(), host, lifetime, mode, depth: 0, joined: true, body }
-    }
-
-    pub(crate) fn floating_render_only(
-        host: FocusId,
-        mode: ModeId,
-        lifetime: Lifetime,
-        widget: WidgetId,
-    ) -> Self {
+        // Whether it takes keys is set from its entry as it is mounted.
         let body = Body::Floating { widget, keys: false };
         Self { id: AttachmentId::next(), host, lifetime, mode, depth: 0, joined: true, body }
     }

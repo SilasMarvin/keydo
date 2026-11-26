@@ -929,7 +929,12 @@ pub mod panel {
     }
 
     impl Floatable for SignaturePanel {
-        fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> Option<Rect> {
+        fn place(
+            &self,
+            space: FloatSpace<'_>,
+            ctx: &ViewContext,
+            _: CurrentWidgetContext,
+        ) -> Option<Rect> {
             Some(self.area(space, self.anchored(space, ctx)))
         }
     }

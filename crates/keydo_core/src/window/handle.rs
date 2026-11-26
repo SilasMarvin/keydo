@@ -13,6 +13,7 @@ use std::hash::Hash;
 use std::hash::Hasher;
 use std::marker::PhantomData;
 
+use crate::mode::ModeId;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::Renderable;
 use crate::tui::widget::WidgetId;
@@ -111,3 +112,20 @@ impl<T: Focusable> Hash for FocusHandle<T> {
         self.id.hash(state);
     }
 }
+
+/// A floating widget attached to another, which a render-only widget can be attached to in turn
+/// with [`WindowContext::attach_floating_render_only_to`].
+///
+/// [`WindowContext::attach_floating_render_only_to`]: crate::window::WindowContext::attach_floating_render_only_to
+pub struct AttachedFloat<T: Focusable> {
+    pub handle: FocusHandle<T>,
+    pub(crate) mode: ModeId,
+}
+
+impl<T: Focusable> Clone for AttachedFloat<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: Focusable> Copy for AttachedFloat<T> {}

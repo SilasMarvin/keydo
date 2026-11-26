@@ -711,7 +711,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
 }
 
 impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Focusable for PickerWidget<M, T, S> {
-    fn cursor(&self, area: Rect, _ctx: &ViewContext) -> Option<Cursor> {
+    fn cursor(&self, area: Rect, _ctx: &ViewContext, _: CurrentWidgetContext) -> Option<Cursor> {
         self.input.cursor(self.input_area(area))
     }
 
@@ -755,7 +755,12 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Focusable for Picker
 }
 
 impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Floatable for PickerWidget<M, T, S> {
-    fn place(&self, space: FloatSpace<'_>, _ctx: &ViewContext) -> Option<Rect> {
+    fn place(
+        &self,
+        space: FloatSpace<'_>,
+        _ctx: &ViewContext,
+        _: CurrentWidgetContext,
+    ) -> Option<Rect> {
         let Some(place) = &self.place else { return Some(space.full) };
         let matched = self.matcher.snapshot().matched_item_count().max(1);
         // The input line above the matches, inside the frame.

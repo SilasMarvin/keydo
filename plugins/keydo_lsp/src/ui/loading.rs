@@ -273,7 +273,12 @@ fn area_for(rows: usize, main: Rect) -> Rect {
 }
 
 impl Floatable for LoadingWidget {
-    fn place(&self, space: FloatSpace<'_>, ctx: &ViewContext) -> Option<Rect> {
+    fn place(
+        &self,
+        space: FloatSpace<'_>,
+        ctx: &ViewContext,
+        _: CurrentWidgetContext,
+    ) -> Option<Rect> {
         let rows = Self::rows();
         if !shows(ctx.window().main_ref::<Editor>().is_some(), rows.len()) {
             return None;
