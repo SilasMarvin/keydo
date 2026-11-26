@@ -756,8 +756,8 @@ impl Window {
         // A mistake in how the attachment was made, not its host moving on.
         let misuse = match nested {
             true if attached.takes_keys() => Some("it is attached to another widget"),
-            true if attached.lifetime == Lifetime::WhileFocusedInMode => {
-                Some("it is attached to another widget, so is never focused")
+            true if attached.lifetime != Lifetime::UntilDetached => {
+                Some("it is attached to another widget, so lives only as long as that does")
             }
             _ => None,
         };
@@ -2669,6 +2669,16 @@ mod tests {
         assert!(!is_mounted(&window, host));
         assert!(!window.floating_widgets.contains_key(&child));
         assert!(window.attachments.is_empty());
+    }
+
+    #[test]
+    fn an_attachment_on_a_floating_one_bound_to_its_mode_is_refused() {
+        let mut window = window_with_editor_main("text\n");
+        let floating = mount_floating(&mut window);
+
+        let (_, _, mounted) = attach_to_float(&mut window, floating, 11, Lifetime::WhileInMode);
+
+        assert!(!mounted, "only attach_floating_render_only_to nests, for as long as its host");
     }
 
     #[test]

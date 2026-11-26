@@ -272,6 +272,26 @@ pub struct GitDiffPreview<T: PickerItem> {
 }
 
 impl<T: PickerItem> GitDiffPreview<T> {
+    /// Takes in what the last load finished, once it has.
+    fn take_update(&mut self) {
+        let generation = match self.state {
+            PreviewState::Loading(generation) | PreviewState::Restyling { generation, .. } => {
+                generation
+            }
+            _ => return,
+        };
+        if let Some(result) = self.shared.lock().latest.take()
+            && result.generation == generation
+        {
+            self.state = match result {
+                PreviewResult { prepared: Some(prepared), .. } if !prepared.rows.is_empty() => {
+                    PreviewState::Ready(prepared)
+                }
+                _ => PreviewState::Empty,
+            };
+        }
+    }
+
     pub fn new(item_to_target: ItemToTarget<T>, ctx: &dyn ExecutionContext) -> Self {
         let (preview, rx) = Self::detached(item_to_target);
         let generation = Arc::clone(&preview.generation);
@@ -329,25 +349,6 @@ impl<T: PickerItem> PreviewWidget<T> for GitDiffPreview<T> {
         }
     }
 
-    fn apply_update(&mut self, _ctx: &mut dyn ExecutionContext) {
-        let generation = match self.state {
-            PreviewState::Loading(generation) | PreviewState::Restyling { generation, .. } => {
-                generation
-            }
-            _ => return,
-        };
-        if let Some(result) = self.shared.lock().latest.take()
-            && result.generation == generation
-        {
-            self.state = match result {
-                PreviewResult { prepared: Some(prepared), .. } if !prepared.rows.is_empty() => {
-                    PreviewState::Ready(prepared)
-                }
-                _ => PreviewState::Empty,
-            };
-        }
-    }
-
     fn render(&self, area: Rect, buf: &mut Buffer, ctx: &ViewContext) {
         let title = match &self.state {
             PreviewState::Ready(prepared) | PreviewState::Restyling { prepared, .. } => {
@@ -378,6 +379,7 @@ impl<T: PickerItem> PreviewWidget<T> for GitDiffPreview<T> {
     }
 
     fn settle(&mut self, _area: Option<Rect>, ctx: &mut dyn ExecutionContext) {
+        self.take_update();
         let revision = ctx.config_snapshot().revision;
         self.state = match mem::replace(&mut self.state, PreviewState::Idle) {
             PreviewState::Ready(prepared) if prepared.revision < revision => {

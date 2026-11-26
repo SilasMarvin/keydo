@@ -200,12 +200,12 @@ fn fit_cell(s: &str, max_width: usize, truncate: CellTruncate) -> String {
 /// What a picker shows beside its list for the selected item: a part of the picker.
 pub trait PreviewWidget<T: PickerItem>: Send + Sync + 'static {
     fn update_selected_item(&mut self, item: Option<T>, query: &str);
-    fn apply_update(&mut self, _ctx: &mut dyn ExecutionContext) {}
 
     /// Draws the preview into `area` as it stands. Reads only.
     fn render(&self, area: Rect, buf: &mut Buffer, ctx: &ViewContext);
 
-    /// Saves what depends on `area`, where the preview is drawn. `None` when it is not shown.
+    /// Takes in what it loaded and saves what depends on `area`, where the preview is drawn.
+    /// `None` when it is not shown.
     fn settle(&mut self, _area: Option<Rect>, _ctx: &mut dyn ExecutionContext) {}
 }
 
@@ -408,14 +408,14 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
         &mut self,
         _: WidgetId,
         _: &(),
-        ctx: &mut dyn ExecutionContext,
+        _: &mut dyn ExecutionContext,
     ) -> WidgetActionResult<Self> {
         let max = self.matcher.snapshot().matched_item_count();
         if max == 0 {
             return Ok(WidgetActionOutcome::Done);
         }
         self.selected_index = (self.selected_index + 1).min(max.saturating_sub(1));
-        self.update_preview(ctx);
+        self.update_preview();
         Ok(WidgetActionOutcome::Done)
     }
 
@@ -423,16 +423,16 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
         &mut self,
         _: WidgetId,
         _: &(),
-        ctx: &mut dyn ExecutionContext,
+        _: &mut dyn ExecutionContext,
     ) -> WidgetActionResult<Self> {
         if self.selected_index > 0 {
             self.selected_index -= 1;
         }
-        self.update_preview(ctx);
+        self.update_preview();
         Ok(WidgetActionOutcome::Done)
     }
 
-    fn on_refresh(&mut self, _: &(), ctx: &mut dyn ExecutionContext) -> PluginResult {
+    fn on_refresh(&mut self, _: &(), _: &mut dyn ExecutionContext) -> PluginResult {
         self.refresh_pending.store(false, Ordering::Release);
         let running = self.matcher.tick(MATCH_WAIT_MS);
         // In one order with `rechecking`, so a match left running always has a refresh coming.
@@ -454,7 +454,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
             self.handle_query_change(query);
         }
 
-        self.update_preview(ctx);
+        self.update_preview();
         Ok(())
     }
 
@@ -541,7 +541,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
         }
     }
 
-    fn update_preview(&mut self, ctx: &mut dyn ExecutionContext) {
+    fn update_preview(&mut self) {
         let selected = self.selected_item();
         if selected != self.last_selected_item {
             self.state.selected(selected.as_ref());
@@ -549,10 +549,6 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
                 widget.update_selected_item(selected.clone(), &self.input.text());
             }
             self.last_selected_item = selected;
-        }
-
-        if let Some(preview) = &mut self.config.preview {
-            preview.apply_update(ctx);
         }
     }
 }

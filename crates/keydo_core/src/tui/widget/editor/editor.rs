@@ -271,7 +271,7 @@ impl Renderable for Editor {
         current_widget_context: CurrentWidgetContext,
     ) {
         let cursor_style =
-            current_widget_context.widget.get_mode().map(|mode| self.movement.cursor_style(&mode));
+            current_widget_context.mode().map(|mode| self.movement.cursor_style(&mode));
         self.document.laid(area, current_widget_context.mode(), ctx).paint(buf, cursor_style);
     }
 
@@ -283,7 +283,7 @@ impl Renderable for Editor {
         // Clamp before widening: widening reads grapheme boundaries, so the selection
         // has to be in bounds first.
         self.document.clamp_selection();
-        if let Some(mode) = current_widget_context.widget.get_mode() {
+        if let Some(mode) = current_widget_context.mode() {
             self.normalize_selection(&mode);
         }
         // The view follows the cursor once nothing else moves it.

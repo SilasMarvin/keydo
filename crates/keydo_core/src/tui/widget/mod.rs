@@ -606,9 +606,9 @@ impl FloatingEntry {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct CurrentWidgetContext {
-    pub widget: CurrentWidget,
+    pub(crate) widget: CurrentWidget,
 }
 
 impl CurrentWidgetContext {
@@ -616,7 +616,7 @@ impl CurrentWidgetContext {
         Self { widget }
     }
 
-    /// The widget being drawn or settled.
+    /// The widget this is handed to.
     pub fn id(&self) -> WidgetId {
         match self.widget {
             CurrentWidget::RenderOnly(info) => info.id,

@@ -67,6 +67,7 @@ impl Editor {
     }
 
     /// Apply a vertical motion to every range.
+    #[allow(clippy::too_many_arguments)]
     fn move_line(
         &mut self,
         count: u16,

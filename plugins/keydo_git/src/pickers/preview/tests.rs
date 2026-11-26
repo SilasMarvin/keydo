@@ -70,7 +70,7 @@ impl Fixture {
         };
         self.preview.shared.lock().latest =
             Some(PreviewResult { generation, prepared: Some(prepared) });
-        self.stage.handle(|ctx| self.preview.apply_update(ctx));
+        self.stage.handle(|ctx| self.preview.settle(None, ctx));
     }
 
     /// Stores the config as it is, as any setting change would.

@@ -182,6 +182,9 @@ Guaranteed, and by what:
 
 Not enforced by a type, so held by convention:
 
+- A `Laid` holds its buffer's read lock until it is dropped. Borrowck stops `&mut Document` while
+  one lives, not a write through another handle to the same buffer, which would wait forever.
+
 - A widget can still keep state behind a lock or an atomic and write it from `render`. Don't: it
   brings back a frame that the next read disagrees with.
 - `place` and `render` should not read a clock or poll a worker for anything that changes the

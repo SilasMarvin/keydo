@@ -188,6 +188,47 @@ pub struct FilePreviewWidget<T: PickerItem> {
 }
 
 impl<T: PickerItem> FilePreviewWidget<T> {
+    /// Takes in what the last load finished, once it has.
+    fn take_update(&mut self, ctx: &mut dyn ExecutionContext) {
+        let generation = match self.preview_state {
+            PreviewState::Loading(generation) => generation,
+            _ => return,
+        };
+
+        if let Some(result) = self.shared.lock().latest.take()
+            && result.generation == generation
+        {
+            if result.binary {
+                self.preview_state = PreviewState::Binary;
+            } else if let Some(error) = result.error {
+                self.preview_state = PreviewState::Error(error);
+            } else if let Some(buffer) = result.buffer {
+                let handle = match keydo_core::context::insert_buffer(ctx, buffer, false) {
+                    Ok(handle) => handle,
+                    Err(e) => {
+                        self.preview_state =
+                            PreviewState::Error(format!("Failed to insert buffer: {e}"));
+                        return;
+                    }
+                };
+                let buffer_id = handle.id();
+                let buffer_arc = ctx.buffers().get(buffer_id).expect("preview buffer inserted");
+
+                let center_line_char = result
+                    .center_line
+                    .and_then(|line| buffer_arc.read().rope.try_line_to_char(line).ok());
+
+                let mut builder = DocumentBuilder::new(buffer_arc, Arc::clone(ctx.layouts()));
+                if let Some(center_line_char) = center_line_char {
+                    builder =
+                        builder.selection(Selection::point(center_line_char)).center_on_selection();
+                }
+                let document = builder.build();
+                self.preview_state = PreviewState::Ready { document, _handle: handle };
+            }
+        }
+    }
+
     pub fn new(
         item_to_file_target: Box<dyn Fn(&T) -> FileTarget + Send + Sync + 'static>,
         ctx: &dyn ExecutionContext,
@@ -244,46 +285,6 @@ impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
         }
     }
 
-    fn apply_update(&mut self, ctx: &mut dyn ExecutionContext) {
-        let generation = match self.preview_state {
-            PreviewState::Loading(generation) => generation,
-            _ => return,
-        };
-
-        if let Some(result) = self.shared.lock().latest.take()
-            && result.generation == generation
-        {
-            if result.binary {
-                self.preview_state = PreviewState::Binary;
-            } else if let Some(error) = result.error {
-                self.preview_state = PreviewState::Error(error);
-            } else if let Some(buffer) = result.buffer {
-                let handle = match keydo_core::context::insert_buffer(ctx, buffer, false) {
-                    Ok(handle) => handle,
-                    Err(e) => {
-                        self.preview_state =
-                            PreviewState::Error(format!("Failed to insert buffer: {e}"));
-                        return;
-                    }
-                };
-                let buffer_id = handle.id();
-                let buffer_arc = ctx.buffers().get(buffer_id).expect("preview buffer inserted");
-
-                let center_line_char = result
-                    .center_line
-                    .and_then(|line| buffer_arc.read().rope.try_line_to_char(line).ok());
-
-                let mut builder = DocumentBuilder::new(buffer_arc, Arc::clone(ctx.layouts()));
-                if let Some(center_line_char) = center_line_char {
-                    builder =
-                        builder.selection(Selection::point(center_line_char)).center_on_selection();
-                }
-                let document = builder.build();
-                self.preview_state = PreviewState::Ready { document, _handle: handle };
-            }
-        }
-    }
-
     fn render(&self, area: Rect, buf: &mut Buffer, ctx: &ViewContext) {
         let preview_area = frame().inner(area);
         frame().render(area, buf);
@@ -312,6 +313,7 @@ impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
     }
 
     fn settle(&mut self, area: Option<Rect>, ctx: &mut dyn ExecutionContext) {
+        self.take_update(ctx);
         if let PreviewState::Ready { document, .. } = &mut self.preview_state {
             document.clamp_selection();
             if let (Some(area), Some(view)) = (area, ctx.view()) {
