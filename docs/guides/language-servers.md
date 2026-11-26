@@ -84,9 +84,9 @@ end of a name keeps its colour until the server answers again.
 
 The standard token types are drawn for every server. A server's own types, and its modifiers, are
 drawn as its `semantic-tokens` table says. The server is told the client reads every type and
-modifier a key names, even one set to `false`, and only those. Each key is a token type, optionally followed by
-modifiers (`*` for any type); each value is a scope, a `{ scope, merge }` table, or `false` to
-leave those tokens to the grammar. `merge` is `"replace"` unless set to `"refine"`, which gives way
+modifier a key names, even one set to `false`, and only those. Each key is a token type,
+optionally followed by modifiers (`*` for any type); each value is a scope, a `{ scope, merge }`
+table, or `false` to leave those tokens to the grammar. `merge` is `"replace"` unless set to `"refine"`, which gives way
 where the grammar's highlight is the scope or one beneath it.
 
 ```toml

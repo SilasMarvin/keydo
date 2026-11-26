@@ -76,6 +76,30 @@ constParameter = "constant"
 static = "constant"
 boolean = "constant.builtin.boolean"
 formatSpecifier = "string.special"
+character = "constant.character"
+escapeSequence = "constant.character.escape"
+macroBang = "function.macro"
+attributeBracket = "attribute"
+# Sent only with rust-analyzer's `semanticHighlighting.operator.specialization` on.
+arithmetic = "operator"
+bitwise = "operator"
+comparison = "operator"
+logical = "operator"
+negation = "operator"
+# Sent only with rust-analyzer's `semanticHighlighting.punctuation` on.
+punctuation = "punctuation"
+angle = "punctuation.bracket"
+brace = "punctuation.bracket"
+bracket = "punctuation.bracket"
+parenthesis = "punctuation.bracket"
+colon = "punctuation.delimiter"
+comma = "punctuation.delimiter"
+dot = "punctuation.delimiter"
+semicolon = "punctuation.delimiter"
+# Names rust-analyzer could not resolve or classify; the grammar's guess stands.
+generic = false
+unresolvedReference = false
+invalidEscapeSequence = false
 "keyword.controlFlow" = { scope = "keyword.control", merge = "refine" }
 # Code in doc comments; the grammar draws the comment whole.
 "*.injected" = false
