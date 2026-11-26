@@ -30,6 +30,7 @@ use keydo_core::context::ExecutionContextFactory;
 use keydo_core::context::ExecutionContextInner;
 use keydo_core::context::RuntimeEnv;
 use keydo_core::context::WindowLookup;
+use keydo_core::dispatch::Delayed;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::dispatch::DispatchMessage;
 use keydo_core::dispatch::DispatchSink;
@@ -86,6 +87,8 @@ use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::oneshot;
+use tokio::time::Instant;
+use tokio::time::sleep_until;
 use tokio_serde::formats::MessagePack;
 
 use crate::server::watch::BufferWatcher;
@@ -300,6 +303,10 @@ pub enum ServerMsg {
     Disk {
         buffer_id: BufferId,
         check: DiskCheck,
+    },
+    /// A timer's event that has come due, handled unless its timer was cancelled since.
+    TimerDue {
+        delayed: Delayed,
     },
 }
 
@@ -597,25 +604,15 @@ impl ServerRunner {
                 }
             }
             ServerMsg::Dispatch { message: DispatchMessage::Event(event) } => {
-                match event.addressed_to() {
-                    Some(window_id) => {
-                        let span = tracing::info_span!("window_event", window_id = window_id);
-                        let _guard = span.enter();
-                        if self.deliver_addressed(window_id, &event) {
-                            render_windows.insert(window_id);
-                        }
-                    }
-                    None => {
-                        let span = tracing::info_span!("windowless_dispatch");
-                        let _guard = span.enter();
-                        if let Err(err) = self.handle_windowless_event(&event) {
-                            tracing::error!("Dispatch error: {err:#}");
-                        }
-                        // Any window could be showing what this was about.
-                        render_windows.extend(self.windows.ids());
-                    }
+                self.handle_event(&event, render_windows);
+            }
+            ServerMsg::Dispatch { message: DispatchMessage::Later(delayed) } => {
+                self.schedule(delayed);
+            }
+            ServerMsg::TimerDue { delayed } => {
+                if let Some(event) = delayed.into_event() {
+                    self.handle_event(&event, render_windows);
                 }
-                self.flush_buffer_events();
             }
             ServerMsg::Dispatch { message: DispatchMessage::Action { window_id, invocation } } => {
                 let span = tracing::info_span!("window_action", window_id = window_id);
@@ -642,6 +639,39 @@ impl ServerRunner {
             }
             ServerMsg::Disk { buffer_id, check } => self.settle_disk(buffer_id, check),
         }
+    }
+
+    fn handle_event(&mut self, event: &Event, render_windows: &mut HashSet<WindowId>) {
+        match event.addressed_to() {
+            Some(window_id) => {
+                let span = tracing::info_span!("window_event", window_id = window_id);
+                let _guard = span.enter();
+                if self.deliver_addressed(window_id, event) {
+                    render_windows.insert(window_id);
+                }
+            }
+            None => {
+                let span = tracing::info_span!("windowless_dispatch");
+                let _guard = span.enter();
+                if let Err(err) = self.handle_windowless_event(event) {
+                    tracing::error!("Dispatch error: {err:#}");
+                }
+                // Any window could be showing what this was about.
+                render_windows.extend(self.windows.ids());
+            }
+        }
+        self.flush_buffer_events();
+    }
+
+    /// Queues `delayed` on the channel once it is due, behind whatever was sent before then.
+    fn schedule(&self, delayed: Delayed) {
+        let tx = self.dispatch_sink.tx.clone();
+        tokio::spawn(async move {
+            sleep_until(Instant::from_std(delayed.due())).await;
+            if tx.send(ServerMsg::TimerDue { delayed }).is_err() {
+                tracing::debug!("a timer came due after the run loop had gone");
+            }
+        });
     }
 
     async fn handle_init(
@@ -1692,7 +1722,9 @@ impl Unhandled {
     fn send(&mut self, message: DispatchMessage) {
         let sent = Sent { depth: self.depth + 1, message };
         match sent.message {
-            DispatchMessage::Event(_) | DispatchMessage::Redraw => self.events.push_back(sent),
+            DispatchMessage::Event(_) | DispatchMessage::Redraw | DispatchMessage::Later(_) => {
+                self.events.push_back(sent);
+            }
             DispatchMessage::Action { .. }
             | DispatchMessage::ServerAction { .. }
             | DispatchMessage::Configure(_) => self.newest_actions.push(sent),
@@ -1817,6 +1849,7 @@ mod tests {
     use keydo_core::buffer::store::canonical;
     use keydo_core::config::EditorConfig;
     use keydo_core::context::ExecutionContext;
+    use keydo_core::dispatch::Timer;
     use keydo_core::event::KeydoEvent;
     use keydo_core::keymap::Binding;
     use keydo_core::keymap::KeyScope;
@@ -2265,7 +2298,14 @@ mod tests {
         Tell(&'static str),
         /// Types into the window's buffer; the edit is noted as `edited` when it is announced.
         Edit,
+        /// Dispatches the event that notes this name once it is due, at once, and lets it fire.
+        After(&'static str),
+        /// [`Then::After`], keeping the timer where the test can cancel it.
+        Arm(&'static str, &'static Armed),
     }
+
+    /// The timers a note armed, for a test to cancel.
+    type Armed = Mutex<Vec<Timer>>;
 
     type Log = Arc<Mutex<Vec<String>>>;
 
@@ -2284,6 +2324,18 @@ mod tests {
                     Then::Act(name) => ctx.dispatch().dispatch_action_to(window_id, note(name)),
                     Then::Tell(name) => {
                         ctx.dispatch().dispatch_event::<Heard>((window_id, name.to_string()));
+                    }
+                    Then::After(name) => {
+                        let heard = (window_id, name.to_string());
+                        ctx.dispatch()
+                            .dispatch_event_after::<Heard>(Duration::ZERO, heard)
+                            .detach();
+                    }
+                    Then::Arm(name, armed) => {
+                        let heard = (window_id, name.to_string());
+                        let timer =
+                            ctx.dispatch().dispatch_event_after::<Heard>(Duration::ZERO, heard);
+                        armed.lock().expect("armed").push(timer);
                     }
                     Then::Edit => {
                         let mut buffer = self.buffer.write();
@@ -2424,6 +2476,43 @@ mod tests {
         run_batch(&mut runner, keys(window_id, "ab")).await;
 
         assert_eq!(*log.lock().expect("log"), ["a", "first", "second", "third", "x", "b"]);
+    }
+
+    /// The next timer to come due, skipping whatever else reaches the channel first.
+    async fn timer_due(dispatched: &mut mpsc::UnboundedReceiver<ServerMsg>) -> ServerMsg {
+        loop {
+            match dispatched.recv().await.expect("the runner holds the channel") {
+                due @ ServerMsg::TimerDue { .. } => return due,
+                _ => continue,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_timer_is_handled_once_it_comes_due_and_not_with_what_was_sent_beside_it() {
+        let (mut runner, window_id, log, mut dispatched) =
+            noting_runner(&[("a", &[Then::After("late"), Then::Tell("now")]), ("b", &[])]);
+
+        run_batch(&mut runner, keys(window_id, "ab")).await;
+        assert_eq!(*log.lock().expect("log"), ["a", "now", "b"]);
+
+        let due = timer_due(&mut dispatched).await;
+        run_batch(&mut runner, VecDeque::from([due])).await;
+        assert_eq!(*log.lock().expect("log"), ["a", "now", "b", "late"]);
+    }
+
+    #[tokio::test]
+    async fn a_timer_cancelled_after_it_came_due_is_not_handled() {
+        static ARMED: Armed = Mutex::new(Vec::new());
+        let (mut runner, window_id, log, mut dispatched) =
+            noting_runner(&[("a", &[Then::Arm("late", &ARMED)])]);
+        run_batch(&mut runner, keys(window_id, "a")).await;
+        let due = timer_due(&mut dispatched).await;
+
+        ARMED.lock().expect("armed").clear();
+        run_batch(&mut runner, VecDeque::from([due])).await;
+
+        assert_eq!(*log.lock().expect("log"), ["a"]);
     }
 
     #[tokio::test]

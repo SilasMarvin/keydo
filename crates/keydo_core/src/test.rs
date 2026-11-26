@@ -217,6 +217,7 @@ pub mod runtime {
     use crate::context::ExecutionContextInner;
     use crate::context::RuntimeEnv;
     use crate::context::WindowLookup;
+    use crate::dispatch::Delayed;
     use crate::dispatch::DispatchBus;
     use crate::dispatch::DispatchMessage;
     use crate::dispatch::DispatchSink;
@@ -322,6 +323,7 @@ pub mod runtime {
         events: Mutex<Vec<Event>>,
         actions: Mutex<Vec<ActionInvocation>>,
         configures: Mutex<Vec<SettingChange>>,
+        later: Mutex<Vec<Delayed>>,
     }
 
     impl Recorder {
@@ -339,6 +341,11 @@ pub mod runtime {
         pub fn take_configures(&self) -> Vec<SettingChange> {
             mem::take(&mut self.configures.lock())
         }
+
+        /// The timers armed since last asked, oldest first, for a test to count or fire.
+        pub fn take_later(&self) -> Vec<Delayed> {
+            mem::take(&mut self.later.lock())
+        }
     }
 
     impl DispatchSink for Recorder {
@@ -347,7 +354,50 @@ pub mod runtime {
                 DispatchMessage::Event(event) => self.events.lock().push(event),
                 DispatchMessage::Action { invocation, .. } => self.actions.lock().push(invocation),
                 DispatchMessage::Configure(change) => self.configures.lock().push(change),
+                DispatchMessage::Later(delayed) => self.later.lock().push(delayed),
                 DispatchMessage::ServerAction { .. } | DispatchMessage::Redraw => {}
+            }
+        }
+    }
+
+    /// Holds each timer's event until [`Self::fire`], and passes everything else to `inner`.
+    pub struct Timers {
+        inner: Arc<dyn DispatchSink>,
+        pending: Mutex<Vec<Delayed>>,
+    }
+
+    impl Timers {
+        pub fn new(inner: Arc<dyn DispatchSink>) -> Self {
+            Self { inner, pending: Mutex::default() }
+        }
+
+        /// Takes every timer armed by now, soonest due first.
+        ///
+        /// Timers due together come in the order they were armed. That order is this fake's;
+        /// the runner promises none for them.
+        pub fn take(&self) -> Vec<Delayed> {
+            let mut armed = mem::take(&mut *self.pending.lock());
+            armed.sort_by_key(Delayed::due);
+            armed
+        }
+
+        /// Sends `inner` the event of every timer armed by now and not cancelled, in the order
+        /// [`Self::take`] gives, without waiting for any; returns how many it sent.
+        pub fn fire(&self) -> usize {
+            let mut fired = 0;
+            for event in self.take().into_iter().filter_map(Delayed::into_event) {
+                self.inner.dispatch(DispatchMessage::Event(event));
+                fired += 1;
+            }
+            fired
+        }
+    }
+
+    impl DispatchSink for Timers {
+        fn dispatch(&self, message: DispatchMessage) {
+            match message {
+                DispatchMessage::Later(delayed) => self.pending.lock().push(delayed),
+                message => self.inner.dispatch(message),
             }
         }
     }
@@ -411,14 +461,18 @@ pub mod runtime {
         window: Window,
         buffer: BufferHandle,
         dispatch: DispatchBus,
+        timers: Arc<Timers>,
         workspace: WorkspaceCache,
         /// Edits followed but not yet announced or taken by [`Stage::edits`].
         unannounced: Vec<BufferEdit>,
     }
 
     impl Stage {
-        /// An 80 by 24 window showing `buffer`, its dispatches handed to `sink`.
+        /// An 80 by 24 window showing `buffer`, its dispatches handed to `sink` but for its
+        /// timers, which [`Self::fire_timers`] fires.
         pub fn new(env: RuntimeEnv, buffer: Buffer, sink: Arc<dyn DispatchSink>) -> Self {
+            let timers = Arc::new(Timers::new(sink));
+            let sink: Arc<dyn DispatchSink> = timers.clone();
             let buffer = env.buffers.insert(buffer);
             let shown = env.buffers.get_from_handle(&buffer);
             let window = Window::new_with_active_buffer(
@@ -436,6 +490,7 @@ pub mod runtime {
                 window,
                 buffer,
                 dispatch: DispatchBus::new(sink),
+                timers,
                 workspace: WorkspaceCache::rooted_at(std::env::temp_dir()),
                 unannounced: Vec::new(),
             }
@@ -596,14 +651,36 @@ pub mod runtime {
             result
         }
 
+        /// The bus a handler on the stage is given, for what the test builds outside one.
+        pub fn dispatch(&self) -> &DispatchBus {
+            &self.dispatch
+        }
+
+        /// Hands the window's widgets, as [`Self::tell`] does, the event of every timer armed by
+        /// now that is not cancelled when its turn comes, in the order [`Timers::take`] gives;
+        /// returns how many it handed over.
+        pub fn fire_timers(&mut self) -> usize {
+            let mut fired = 0;
+            for delayed in self.timers.take() {
+                if let Some(event) = delayed.into_event() {
+                    self.tell_event(&event);
+                    fired += 1;
+                }
+            }
+            fired
+        }
+
         /// Hands the window's widgets an `E` as the runner does; `true` when one of them took it.
         pub fn tell<E: KeydoEvent>(&mut self, payload: E::Payload) -> bool {
-            let event = Event::new::<E>(payload);
+            self.tell_event(&Event::new::<E>(payload))
+        }
+
+        fn tell_event(&mut self, event: &Event) -> bool {
             let (heard, ops) = {
                 let workspace =
                     self.workspace.snapshot(self.window.active_buffer_id, &self.env.buffers);
                 self.window.dispatch_widget_event(
-                    &event,
+                    event,
                     &self.env,
                     &self.dispatch,
                     &workspace,

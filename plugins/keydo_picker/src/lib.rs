@@ -2,7 +2,6 @@ use std::any::Any;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -10,6 +9,7 @@ use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::context::ExecutionContext;
 use keydo_core::dispatch::DispatchBus;
+use keydo_core::dispatch::Timer;
 use keydo_core::event::KeydoEvent;
 use keydo_core::mode::Mode;
 use keydo_core::plugin::PluginResult;
@@ -41,7 +41,6 @@ use keydo_core::window::FocusHandle;
 use keydo_core::window::WindowContext;
 use keydo_core::window::WindowError;
 use keydo_core::window::WindowId;
-use parking_lot::Mutex;
 use unicode_width::UnicodeWidthChar;
 use unicode_width::UnicodeWidthStr;
 
@@ -71,34 +70,76 @@ impl KeydoEvent for PickerRefresh {
     }
 }
 
+/// A picker's query has stood for its debounce.
+struct PickerQueryDue;
+
+impl KeydoEvent for PickerQueryDue {
+    type Payload = QueryDue;
+
+    fn addressed_to(due: &QueryDue) -> Option<WindowId> {
+        Some(due.window)
+    }
+}
+
+/// The picker, of those in `window`, whose query is due.
+struct QueryDue {
+    window: WindowId,
+    widget: WidgetId,
+}
+
 /// Refreshes a picker from any thread, from when the picker is shown in a window until it closes.
 #[derive(Clone)]
 pub struct PickerRefresher {
     dispatch: DispatchBus,
     window: Arc<OnceLock<WindowId>>,
     closed: Arc<AtomicBool>,
+    /// The picker's own widget, once it is in its window.
+    widget: Arc<OnceLock<WidgetId>>,
 }
 
 impl PickerRefresher {
     fn new(dispatch: DispatchBus) -> Self {
         let (window, closed) = (Arc::new(OnceLock::new()), Arc::new(AtomicBool::new(false)));
-        Self { dispatch, window, closed }
+        Self { dispatch, window, closed, widget: Arc::new(OnceLock::new()) }
     }
 
     /// Asks the picker's window to refresh it. Before the picker is shown this does nothing,
     /// since showing it refreshes it, and nor does it once the picker has closed.
     pub fn refresh(&self) {
+        if let Some(window) = self.window() {
+            self.dispatch.dispatch_event::<PickerRefresh>(window);
+        }
+    }
+
+    /// [`Self::refresh`] once `delay` has passed, unless the timer is dropped first.
+    fn refresh_after(&self, delay: Duration) -> Option<Timer> {
+        let window = self.window()?;
+        Some(self.dispatch.dispatch_event_after::<PickerRefresh>(delay, window))
+    }
+
+    /// Tells the picker its query is due once `delay` has passed, unless the timer is dropped
+    /// first.
+    fn query_due_after(&self, delay: Duration) -> Option<Timer> {
+        let (window, widget) = (self.window()?, *self.widget.get()?);
+        let due = QueryDue { window, widget };
+        Some(self.dispatch.dispatch_event_after::<PickerQueryDue>(delay, due))
+    }
+
+    /// The window the picker is shown in, while it is open.
+    fn window(&self) -> Option<WindowId> {
         if self.closed.load(Ordering::Acquire) {
-            return;
+            return None;
         }
-        if let Some(window) = self.window.get() {
-            self.dispatch.dispatch_event::<PickerRefresh>(*window);
-        }
+        self.window.get().copied()
     }
 
     fn shown_in(&self, window: WindowId) {
         self.window.set(window).ok();
         self.refresh();
+    }
+
+    fn mounted_as(&self, widget: WidgetId) {
+        self.widget.set(widget).ok();
     }
 
     fn close(&self) {
@@ -313,17 +354,12 @@ where
     on_cancel: Option<CancelCallback>,
     on_query_change: Option<QueryChangeCallback<T>>,
     refresh: PickerRefresher,
-    /// How many times the query has been edited.
-    edits: Arc<AtomicU64>,
     /// Whether the matcher has asked for a refresh that has not run.
     refresh_pending: Arc<AtomicBool>,
-    /// Whether the match was still running when the picker last looked.
-    running: Arc<AtomicBool>,
-    /// Whether a refresh for a match still running is already on its way.
-    rechecking: Arc<AtomicBool>,
-    /// A query that has stood for the debounce and not been handed to `on_query_change`, and
-    /// the edit it was typed in.
-    due_query: Arc<Mutex<Option<(u64, String)>>>,
+    /// Refreshes again while the match is still running.
+    recheck: Option<Timer>,
+    /// Says the query has stood for the debounce; replaced by each edit.
+    debounce: Option<Timer>,
     place: Option<PlaceCallback>,
     state: S,
 }
@@ -377,11 +413,9 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
             on_cancel,
             on_query_change,
             refresh,
-            edits: Arc::new(AtomicU64::new(0)),
             refresh_pending,
-            running: Arc::new(AtomicBool::new(false)),
-            rechecking: Arc::new(AtomicBool::new(false)),
-            due_query: Arc::new(Mutex::new(None)),
+            recheck: None,
+            debounce: None,
             place: None,
             state,
         };
@@ -394,8 +428,10 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
         self,
         window: &mut WindowContext<'_>,
     ) -> Result<FocusHandle<Self>, WindowError> {
-        self.refresh.shown_in(window.id());
+        let refresh = self.refresh.clone();
+        refresh.shown_in(window.id());
         let handle = window.set_main_focus::<D>(self);
+        refresh.mounted_as(handle.id().widget_id());
         Self::listen(window, handle)
     }
 
@@ -405,8 +441,10 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
         window: &mut WindowContext<'_>,
         z_index: u8,
     ) -> Result<FocusHandle<Self>, WindowError> {
-        self.refresh.shown_in(window.id());
+        let refresh = self.refresh.clone();
+        refresh.shown_in(window.id());
         let handle = window.add_floating_focus::<D>(self, z_index);
+        refresh.mounted_as(handle.id().widget_id());
         Self::listen(window, handle)
     }
 
@@ -415,6 +453,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
         handle: FocusHandle<Self>,
     ) -> Result<FocusHandle<Self>, WindowError> {
         window.on::<PickerRefresh>().target_focus(handle).call(Self::on_refresh);
+        window.on::<PickerQueryDue>().target_focus(handle).call(Self::on_query_due);
         window.set_focus(handle)?;
         Ok(handle)
     }
@@ -485,39 +524,21 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
     fn on_refresh(&mut self, _: &WindowId, _: &mut dyn ExecutionContext) -> PluginResult {
         self.refresh_pending.store(false, Ordering::Release);
         let running = self.matcher.tick(MATCH_WAIT_MS);
-        // In one order with `rechecking`, so a match left running always has a refresh coming.
-        self.running.store(running, Ordering::SeqCst);
-        if running {
-            self.recheck();
-        }
-
-        let due = self.due_query.lock().take();
-        // A query typed over since it came due is not what the picker shows any more.
-        if let Some((edit, query)) = due
-            && edit == self.edits.load(Ordering::Relaxed)
-        {
-            self.hand_over(&query);
-        }
-
+        // The matcher's own word that a match has finished can be lost.
+        self.recheck =
+            if running { self.refresh.refresh_after(RUNNING_MATCH_RECHECK) } else { None };
         self.update_preview();
         Ok(())
     }
 
-    /// Refreshes again later if the match is still running then: the matcher's own word that it
-    /// has finished can be lost.
-    fn recheck(&self) {
-        if self.rechecking.swap(true, Ordering::SeqCst) {
-            return;
+    /// Hands the query over once it has stood for the debounce; an edit since cancels the timer.
+    fn on_query_due(&mut self, due: &QueryDue, _ctx: &mut dyn ExecutionContext) -> PluginResult {
+        if self.refresh.widget.get() != Some(&due.widget) || self.refresh.window().is_none() {
+            return Ok(());
         }
-        let (rechecking, running) = (Arc::clone(&self.rechecking), Arc::clone(&self.running));
-        let refresh = self.refresh.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(RUNNING_MATCH_RECHECK);
-            rechecking.store(false, Ordering::SeqCst);
-            if running.load(Ordering::SeqCst) {
-                refresh.refresh();
-            }
-        });
+        self.debounce = None;
+        self.hand_over(&self.input.text());
+        Ok(())
     }
 
     /// Replaces every item, keeping selected the item with the same `key`, or else the same row.
@@ -577,21 +598,12 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
         if self.config.recreate_injector_on_query_change {
             self.injector = PickerInjector { inner: self.matcher.restart() };
         }
-        let edit = self.edits.fetch_add(1, Ordering::Relaxed) + 1;
         if self.config.debounce_ms == 0 {
             self.hand_over(&query);
             return;
         }
         let debounce = Duration::from_millis(self.config.debounce_ms);
-        let (edits, due) = (Arc::clone(&self.edits), Arc::clone(&self.due_query));
-        let refresh = self.refresh.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(debounce);
-            if edits.load(Ordering::Relaxed) == edit {
-                *due.lock() = Some((edit, query));
-                refresh.refresh();
-            }
-        });
+        self.debounce = self.refresh.query_due_after(debounce);
     }
 
     /// Asks the picker's owner for what `query` lists.

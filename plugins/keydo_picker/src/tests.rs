@@ -2,8 +2,6 @@ use std::any::Any;
 use std::any::TypeId;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -19,6 +17,7 @@ use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::register_mode;
 use keydo_core::test::runtime;
 use keydo_core::test::runtime::Stage;
+use keydo_core::test::runtime::Timers;
 use keydo_core::tui::widget::ViewContext;
 use keydo_core::window::WindowId;
 use ropey::Rope;
@@ -186,13 +185,27 @@ struct Refreshes(Mutex<mpsc::Sender<WindowId>>);
 
 impl DispatchSink for Refreshes {
     fn dispatch(&self, message: DispatchMessage) {
-        if let DispatchMessage::Event(event) = message
-            && event.event_type == TypeId::of::<PickerRefresh>()
-        {
-            let window = event.payload.downcast_ref().expect("the window to refresh");
-            self.0.lock().expect("sender").send(*window).ok();
+        match message {
+            DispatchMessage::Event(event) if event.event_type == TypeId::of::<PickerRefresh>() => {
+                let window = event.payload.downcast_ref().expect("the window to refresh");
+                self.0.lock().expect("sender").send(*window).ok();
+            }
+            DispatchMessage::Later(_) => unreachable!("the `Timers` around it holds the timers"),
+            _ => {}
         }
     }
+}
+
+/// The refreshes a picker under test has asked for, and its timers, fired by hand.
+struct Sent {
+    refreshes: mpsc::Receiver<WindowId>,
+    timers: Arc<Timers>,
+}
+
+fn sending() -> (DispatchBus, Sent) {
+    let (heard, refreshes) = mpsc::channel();
+    let timers = Arc::new(Timers::new(Arc::new(Refreshes(Mutex::new(heard)))));
+    (DispatchBus::new(timers.clone()), Sent { refreshes, timers })
 }
 
 /// Lists its one item once a tick has waited for the match, and says the match is still running
@@ -253,29 +266,28 @@ impl PickerMatcher<Item> for Scripted {
     fn set_query(&mut self, _query: &str) {}
 }
 
-/// A picker shown in [`WINDOW`], what pushes to it, and the refreshes it asks for from here on.
+/// A picker shown in [`WINDOW`], what pushes to it, and what it sends from here on.
 fn shown<M: PickerMatcher<Item>>(
     config: PickerConfig<Item>,
     on_query_change: Option<QueryChangeCallback<Item>>,
-) -> (PickerWidget<M, Item>, PickerInjector<Item>, mpsc::Receiver<WindowId>) {
-    let (heard, refreshes) = mpsc::channel();
-    let dispatch = DispatchBus::new(Arc::new(Refreshes(Mutex::new(heard))));
+) -> (PickerWidget<M, Item>, PickerInjector<Item>, Sent) {
+    let (dispatch, sent) = sending();
     let (picker, injector) = PickerWidget::new(config, None, on_query_change, dispatch);
     picker.refresh.shown_in(WINDOW);
-    refreshes.try_recv().expect("showing it refreshes it");
-    (picker, injector, refreshes)
+    sent.refreshes.try_recv().expect("showing it refreshes it");
+    (picker, injector, sent)
 }
 
-/// A picker on a [`Scripted`] matcher, and the refreshes it asks for.
-fn scripted() -> (PickerWidget<Scripted, Item>, mpsc::Receiver<WindowId>) {
-    let (picker, _, refreshes) = shown(config(), None);
-    (picker, refreshes)
+/// A picker on a [`Scripted`] matcher, and what it sends.
+fn scripted() -> (PickerWidget<Scripted, Item>, Sent) {
+    let (picker, _, sent) = shown(config(), None);
+    (picker, sent)
 }
 
 #[test]
 fn a_refresh_waits_for_the_match_under_way() {
     let mut stage = stage();
-    let (mut picker, _refreshes) = scripted();
+    let (mut picker, _sent) = scripted();
 
     stage.handle(|ctx| picker.on_refresh(&WINDOW, ctx)).expect("refreshes");
 
@@ -285,18 +297,31 @@ fn a_refresh_waits_for_the_match_under_way() {
 #[test]
 fn a_match_that_outlasts_the_wait_is_looked_at_again() {
     let mut stage = stage();
-    let (mut picker, refreshes) = scripted();
+    let (mut picker, sent) = scripted();
     picker.matcher.running = 1;
 
     stage.handle(|ctx| picker.on_refresh(&WINDOW, ctx)).expect("refreshes");
+    assert!(sent.refreshes.try_recv().is_err(), "not before the recheck is due");
 
-    refreshes.recv_timeout(Duration::from_secs(10)).expect("the picker asks to look again");
+    assert_eq!(sent.timers.fire(), 1);
+    assert_eq!(sent.refreshes.try_recv(), Ok(WINDOW), "the picker asks to look again");
+}
+
+#[test]
+fn a_match_found_finished_is_not_looked_at_again() {
+    let mut stage = stage();
+    let (mut picker, sent) = scripted();
+    picker.matcher.running = 1;
+    stage.handle(|ctx| picker.on_refresh(&WINDOW, ctx)).expect("refreshes");
+
+    stage.handle(|ctx| picker.on_refresh(&WINDOW, ctx)).expect("refreshes");
+
+    assert_eq!(sent.timers.fire(), 0, "the recheck the running match armed is cancelled");
 }
 
 #[test]
 fn an_opened_picker_takes_its_own_refreshes() {
-    let (heard, refreshes) = mpsc::channel();
-    let dispatch = DispatchBus::new(Arc::new(Refreshes(Mutex::new(heard))));
+    let (dispatch, Sent { refreshes, .. }) = sending();
     let (picker, injector) = Picker::new(config(), None, None, dispatch);
     let mut stage = stage();
     stage.handle(|ctx| {
@@ -316,8 +341,7 @@ fn an_opened_picker_takes_its_own_refreshes() {
 
 #[test]
 fn a_picker_asks_for_nothing_until_it_is_shown_and_then_asks_its_own_window() {
-    let (heard, refreshes) = mpsc::channel();
-    let dispatch = DispatchBus::new(Arc::new(Refreshes(Mutex::new(heard))));
+    let (dispatch, Sent { refreshes, .. }) = sending();
     let (mut picker, _) = Picker::new(config(), None, None, dispatch);
     let mut stage = stage();
     let window = stage.window().id;
@@ -334,14 +358,15 @@ fn a_picker_asks_for_nothing_until_it_is_shown_and_then_asks_its_own_window() {
 
 #[test]
 fn a_pushed_item_is_listed_once_the_picker_hears_of_it_with_no_frame_drawn() {
-    let (mut picker, injector, refreshes) = shown::<NucleoMatcher<Item>>(config(), None);
+    let (mut picker, injector, sent) = shown::<NucleoMatcher<Item>>(config(), None);
     let mut stage = stage();
 
     injector.push(Item { id: 1, name: "one" });
 
     // The matcher says when it has news, and again once a match it was not waited for is done.
     while picker.selected_item().is_none() {
-        refreshes.recv_timeout(Duration::from_secs(10)).expect("the matcher says it has news");
+        sent.timers.fire();
+        sent.refreshes.recv_timeout(Duration::from_secs(10)).expect("the matcher has news");
         stage.handle(|ctx| picker.on_refresh(&WINDOW, ctx)).expect("refreshes");
     }
     assert_eq!(picker.selected_item().map(|item| item.id), Some(1));
@@ -349,13 +374,13 @@ fn a_pushed_item_is_listed_once_the_picker_hears_of_it_with_no_frame_drawn() {
 
 #[test]
 fn an_item_pushed_to_a_list_matcher_is_listed_once_the_picker_hears_of_it() {
-    let (mut picker, injector, refreshes) = shown::<NoOpMatcher<Item>>(config(), None);
+    let (mut picker, injector, sent) = shown::<NoOpMatcher<Item>>(config(), None);
     let mut stage = stage();
 
     injector.push(Item { id: 1, name: "one" });
     assert!(picker.selected_item().is_none(), "a snapshot lists what the last refresh took in");
 
-    refreshes.recv_timeout(Duration::from_secs(10)).expect("the matcher says it has news");
+    sent.refreshes.recv_timeout(Duration::from_secs(10)).expect("the matcher says it has news");
     stage.handle(|ctx| picker.on_refresh(&WINDOW, ctx)).expect("refreshes");
     assert_eq!(picker.selected_item().map(|item| item.id), Some(1));
 }
@@ -383,36 +408,74 @@ fn lists_only_what_was_pushed_since_the_restart<M: PickerMatcher<Item>>() {
 /// A picker that lists what its owner pushes for each query.
 type Asking = PickerWidget<NoOpMatcher<Item>, Item>;
 
-/// A picker that hands its query over after `debounce_ms`, what pushes to it, and how often it
-/// has handed one over.
-fn debounced(
-    debounce_ms: u64,
-) -> (Asking, PickerInjector<Item>, mpsc::Receiver<WindowId>, Arc<AtomicUsize>) {
-    let handed_over = Arc::new(AtomicUsize::new(0));
-    let count = Arc::clone(&handed_over);
-    let on_query_change: QueryChangeCallback<Item> = Arc::new(move |_, _| {
-        count.fetch_add(1, Ordering::SeqCst);
+struct AskingMode;
+
+register_mode! {
+    AskingMode {
+        const ID: &'static str = "keydo_picker.tests.asking";
+        const TITLE: &'static str = "Asking";
+        const DESCRIPTION: &'static str = "A picker under test that asks for each query";
+        type Widget = Asking;
+    }
+}
+
+/// The queries a picker has handed over, oldest first.
+type HandedOver = Arc<Mutex<Vec<String>>>;
+
+/// A picker that hands its query over once it has stood for the debounce, and the queries it
+/// has handed over.
+fn debounced(dispatch: DispatchBus) -> (Asking, PickerInjector<Item>, HandedOver) {
+    let handed_over = HandedOver::default();
+    let queries = Arc::clone(&handed_over);
+    let on_query_change: QueryChangeCallback<Item> = Arc::new(move |query, _| {
+        queries.lock().expect("queries").push(query.to_string());
     });
-    let config = PickerConfig { debounce_ms, recreate_injector_on_query_change: true, ..config() };
-    let (picker, injector, refreshes) = shown(config, Some(on_query_change));
-    (picker, injector, refreshes, handed_over)
+    let config =
+        PickerConfig { debounce_ms: 60_000, recreate_injector_on_query_change: true, ..config() };
+    let (picker, injector) = PickerWidget::new(config, None, Some(on_query_change), dispatch);
+    (picker, injector, handed_over)
+}
+
+/// Floats a [`debounced`] picker in the stage's window, focused, on the stage's bus.
+fn ask_in(stage: &mut Stage) -> HandedOver {
+    let (picker, _, handed_over) = debounced(stage.dispatch().clone());
+    stage.handle(|ctx| {
+        let mut window = ctx.current_window().expect("a window");
+        picker.open_floating::<AskingMode>(&mut window, 10).expect("the picker opens");
+    });
+    handed_over
+}
+
+/// Types `query` into the focused picker, as an edit of its input does.
+fn type_query(stage: &mut Stage, query: &str) {
+    stage.act(|picker: &mut Asking, _, _| {
+        picker.input.set_text(query);
+        picker.query_edited();
+    });
+}
+
+fn handed_over(queries: &HandedOver) -> Vec<String> {
+    queries.lock().expect("queries").clone()
 }
 
 #[test]
 fn a_query_is_not_handed_over_before_it_has_stood_for_the_debounce() {
-    let (mut picker, _, _refreshes, handed_over) = debounced(60_000);
     let mut stage = stage();
+    let queries = ask_in(&mut stage);
 
-    picker.input.set_text("a");
-    picker.query_edited();
-    stage.handle(|ctx| picker.on_refresh(&WINDOW, ctx)).expect("refreshes");
+    type_query(&mut stage, "a");
+    let window = stage.window().id;
+    stage.tell::<PickerRefresh>(window);
 
-    assert_eq!(handed_over.load(Ordering::SeqCst), 0);
+    assert!(handed_over(&queries).is_empty());
 }
 
 #[test]
 fn what_a_query_listed_goes_as_soon_as_the_query_is_edited() {
-    let (mut picker, injector, _refreshes, _) = debounced(60_000);
+    let (dispatch, sent) = sending();
+    let (mut picker, injector, _) = debounced(dispatch);
+    picker.refresh.shown_in(WINDOW);
+    sent.refreshes.try_recv().expect("showing it refreshes it");
     let mut stage = stage();
     injector.push(Item { id: 1, name: "one" });
     stage.handle(|ctx| picker.on_refresh(&WINDOW, ctx)).expect("refreshes");
@@ -425,56 +488,74 @@ fn what_a_query_listed_goes_as_soon_as_the_query_is_edited() {
 }
 
 #[test]
-fn a_query_typed_over_since_it_came_due_is_not_handed_over() {
-    let (mut picker, _, _refreshes, handed_over) = debounced(60_000);
+fn a_query_that_has_stood_for_the_debounce_is_handed_over_once() {
     let mut stage = stage();
-    picker.input.set_text("a");
-    picker.query_edited();
-    let typed_over = picker.edits.load(Ordering::SeqCst);
-    picker.input.set_text("ab");
-    picker.query_edited();
+    let queries = ask_in(&mut stage);
+    type_query(&mut stage, "a");
 
-    *picker.due_query.lock() = Some((typed_over, "a".into()));
-    stage.handle(|ctx| picker.on_refresh(&WINDOW, ctx)).expect("refreshes");
+    assert_eq!(stage.fire_timers(), 1);
+    assert_eq!(stage.fire_timers(), 0);
 
-    assert_eq!(handed_over.load(Ordering::SeqCst), 0);
+    assert_eq!(handed_over(&queries), ["a"]);
+}
+
+#[test]
+fn typing_within_the_debounce_waits_for_the_query_typed_last() {
+    let mut stage = stage();
+    let queries = ask_in(&mut stage);
+    type_query(&mut stage, "a");
+
+    type_query(&mut stage, "ab");
+    stage.fire_timers();
+
+    assert_eq!(handed_over(&queries), ["ab"], "the query typed over is not");
+}
+
+#[test]
+fn each_picker_in_a_window_hands_over_only_its_own_query() {
+    let mut stage = stage();
+    let first = ask_in(&mut stage);
+    type_query(&mut stage, "a");
+    let second = ask_in(&mut stage);
+    type_query(&mut stage, "b");
+
+    assert_eq!(stage.fire_timers(), 2);
+
+    assert_eq!(handed_over(&first), ["a"]);
+    assert_eq!(handed_over(&second), ["b"]);
+}
+
+#[test]
+fn a_closed_picker_hands_over_no_query() {
+    let mut stage = stage();
+    let queries = ask_in(&mut stage);
+    type_query(&mut stage, "a");
+
+    stage.act(|picker: &mut Asking, _, _| picker.close());
+    stage.fire_timers();
+
+    assert!(handed_over(&queries).is_empty());
 }
 
 #[test]
 fn a_closed_picker_asks_for_nothing() {
-    let (picker, injector, refreshes) = shown::<NoOpMatcher<Item>>(config(), None);
+    let (picker, injector, sent) = shown::<NoOpMatcher<Item>>(config(), None);
 
     picker.close();
     injector.push(Item { id: 1, name: "one" });
 
-    assert!(refreshes.try_recv().is_err());
+    assert!(sent.refreshes.try_recv().is_err());
 }
 
 #[test]
 fn a_picker_that_is_gone_asks_for_nothing() {
-    let (picker, _, refreshes) = shown::<NoOpMatcher<Item>>(config(), None);
+    let (picker, _, sent) = shown::<NoOpMatcher<Item>>(config(), None);
     let refresh = picker.refresh.clone();
 
     drop(picker);
     refresh.refresh();
 
-    assert!(refreshes.try_recv().is_err());
-}
-
-#[test]
-fn a_query_that_has_stood_for_the_debounce_is_handed_over_once() {
-    let (mut picker, _, refreshes, handed_over) = debounced(1);
-    let mut stage = stage();
-
-    picker.input.set_text("a");
-    picker.query_edited();
-    while handed_over.load(Ordering::SeqCst) == 0 {
-        refreshes.recv_timeout(Duration::from_secs(10)).expect("the debounce asks for a refresh");
-        stage.handle(|ctx| picker.on_refresh(&WINDOW, ctx)).expect("refreshes");
-    }
-    stage.handle(|ctx| picker.on_refresh(&WINDOW, ctx)).expect("refreshes");
-
-    assert_eq!(handed_over.load(Ordering::SeqCst), 1);
+    assert!(sent.refreshes.try_recv().is_err());
 }
 
 /// Where a preview was last drawn, and where it was last settled.

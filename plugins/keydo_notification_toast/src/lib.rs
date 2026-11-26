@@ -1,10 +1,9 @@
 use std::collections::VecDeque;
-use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use keydo_core::context::ExecutionContext;
+use keydo_core::dispatch::Timer;
 use keydo_core::event::KeydoEvent;
 use keydo_core::notification::Notification;
 use keydo_core::notification::NotificationLevel;
@@ -53,23 +52,19 @@ struct ToastWidget {
     notifications: VecDeque<ToastEntry>,
     duration: Duration,
     max_visible: usize,
-    refresh_generation: Arc<AtomicU64>,
+    /// Says so when the soonest toast is due.
+    expiry: Option<Timer>,
 }
 
 impl ToastWidget {
     fn new(duration: Duration, max_visible: usize) -> Self {
-        Self {
-            notifications: VecDeque::new(),
-            duration,
-            max_visible,
-            refresh_generation: Arc::new(AtomicU64::new(0)),
-        }
+        Self { notifications: VecDeque::new(), duration, max_visible, expiry: None }
     }
 
     fn on_notification(
         &mut self,
         notification: &Notification,
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
         self.prune_expired();
         let entry = ToastEntry {
@@ -81,16 +76,13 @@ impl ToastWidget {
         while self.notifications.len() > self.max_visible {
             self.notifications.pop_back();
         }
-        self.schedule_refresh(ctx);
+        self.arm_expiry(ctx);
         Ok(())
     }
 
-    fn on_expired(
-        &mut self,
-        _: &(),
-        _ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) -> PluginResult {
+    fn on_expired(&mut self, _: &(), ctx: &mut dyn ExecutionContext) -> PluginResult {
         self.prune_expired();
+        self.arm_expiry(ctx);
         Ok(())
     }
 
@@ -99,29 +91,12 @@ impl ToastWidget {
         self.notifications.retain(|entry| entry.expires_at > now);
     }
 
-    /// Says so at each deadline, so an expired toast is dropped and the screen drawn without it.
-    fn schedule_refresh(&mut self, ctx: &mut dyn keydo_core::context::ExecutionContext) {
-        let mut deadlines: Vec<Instant> =
-            self.notifications.iter().map(|entry| entry.expires_at).collect();
-        if deadlines.is_empty() {
-            return;
-        }
-        deadlines.sort_unstable();
-
-        // Supersedes any timer already running.
-        let generation = self.refresh_generation.fetch_add(1, Ordering::Relaxed) + 1;
-        let generation_guard = Arc::clone(&self.refresh_generation);
-        let dispatch = ctx.dispatch().clone();
-
-        std::thread::spawn(move || {
-            for deadline in deadlines {
-                let delay = deadline.saturating_duration_since(Instant::now());
-                std::thread::sleep(delay);
-                if generation_guard.load(Ordering::Relaxed) != generation {
-                    return;
-                }
-                dispatch.dispatch_event::<ToastExpired>(());
-            }
+    /// Says so when the soonest toast is due, so it is dropped and the screen drawn without it.
+    fn arm_expiry(&mut self, ctx: &mut dyn ExecutionContext) {
+        let soonest = self.notifications.iter().map(|entry| entry.expires_at).min();
+        self.expiry = soonest.map(|due| {
+            let delay = due.saturating_duration_since(Instant::now());
+            ctx.dispatch().dispatch_event_after::<ToastExpired>(delay, ())
         });
     }
 }
@@ -239,7 +214,7 @@ impl NotificationToastPlugin {
     fn on_window_opened(
         &mut self,
         window_id: &WindowId,
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
+        ctx: &mut dyn ExecutionContext,
     ) -> PluginResult {
         let max_visible = self.max_visible;
         let widget = ToastWidget::new(self.duration, max_visible);
@@ -255,13 +230,10 @@ impl NotificationToastPlugin {
 #[cfg(test)]
 mod tests {
     use std::any::TypeId;
-    use std::sync::Mutex;
-    use std::sync::mpsc;
+    use std::sync::Arc;
 
     use keydo_core::buffer::core::Buffer as TextBuffer;
     use keydo_core::config::EditorConfig;
-    use keydo_core::dispatch::DispatchMessage;
-    use keydo_core::dispatch::DispatchSink;
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::NoopDispatchSink;
     use keydo_core::test::runtime::Stage;
@@ -300,31 +272,49 @@ mod tests {
         assert!(!is_up(&mut stage, &toasts));
     }
 
-    /// Says so when it is sent a `ToastExpired`.
-    struct Expiries(Mutex<mpsc::Sender<()>>);
+    /// A stage whose window shows toasts that are up for `duration`, as the plugin mounts them.
+    fn toasting(duration: Duration) -> Stage {
+        let mut stage = stage();
+        let window = stage.window().id;
+        let mut plugin = NotificationToastPlugin::new(duration, 3);
+        stage.handle(|ctx| plugin.on_window_opened(&window, ctx)).expect("the toasts mount");
+        stage
+    }
 
-    impl DispatchSink for Expiries {
-        fn dispatch(&self, message: DispatchMessage) {
-            if let DispatchMessage::Event(event) = message
-                && event.event_type == TypeId::of::<ToastExpired>()
-            {
-                self.0.lock().expect("sender").send(()).ok();
-            }
-        }
+    fn shows(stage: &mut Stage, text: &str) -> bool {
+        stage.draw().iter().any(|row| row.contains(text))
     }
 
     #[test]
-    fn a_toast_says_when_its_time_is_up() {
-        let (heard, expiries) = mpsc::channel();
-        let buffer = TextBuffer::builder().scratch("toasts").build().expect("buffer");
-        let env = runtime::env(EditorConfig::default());
-        let mut stage = Stage::new(env, buffer, Arc::new(Expiries(Mutex::new(heard))));
-        let mut toasts = ToastWidget::new(Duration::ZERO, 3);
-        let saved = Notification::info("saved");
+    fn a_toast_is_taken_down_once_its_timer_fires() {
+        let mut stage = toasting(Duration::ZERO);
+        stage.tell::<UserNotification>(Notification::info("saved"));
+        assert!(shows(&mut stage, "saved"));
 
-        stage.handle(|ctx| toasts.on_notification(&saved, ctx)).expect("it takes the toast");
+        assert_eq!(stage.fire_timers(), 1, "one timer, for the soonest toast");
 
-        expiries.recv_timeout(Duration::from_secs(10)).expect("its timer says its time is up");
+        assert!(!shows(&mut stage, "saved"));
+    }
+
+    #[test]
+    fn a_toast_told_early_that_its_time_is_up_stays_up_and_waits_again() {
+        let mut stage = toasting(Duration::from_secs(60));
+        stage.tell::<UserNotification>(Notification::info("saved"));
+
+        assert_eq!(stage.fire_timers(), 1);
+
+        assert!(shows(&mut stage, "saved"), "its time has not passed");
+        assert_eq!(stage.fire_timers(), 1, "so it waits for it again");
+    }
+
+    #[test]
+    fn once_every_toast_is_down_nothing_is_waited_for() {
+        let mut stage = toasting(Duration::ZERO);
+        stage.tell::<UserNotification>(Notification::info("saved"));
+
+        stage.fire_timers();
+
+        assert_eq!(stage.fire_timers(), 0, "the last toast down leaves no timer");
     }
 
     #[test]

@@ -179,6 +179,13 @@ Guaranteed, and by what:
   `Document::laid` for text, `Window::layout` for the window.
 - **Where a view ends up does not depend on which frames were drawn**, only on the handlers that
   ran, since only `settle` saves it and `settle` runs after each of them.
+- **A timer's event is handled once it is due, or never.** `DispatchBus::dispatch_event_after`
+  returns a `Timer`. Once due, the runner queues the event behind everything already sent, as if
+  another thread sent it then, and it is handled from there like any event. The runner checks the
+  timer as it comes to handle the event (`ServerMsg::TimerDue`), so a timer cancelled or dropped
+  before then never delivers, even when its event was already queued. `Timer::detach` lets it fire
+  with nothing holding it. Tests fire timers without waiting with `Stage::fire_timers` or
+  `test::runtime::Timers`.
 
 Not enforced by a type, so held by convention:
 
@@ -188,8 +195,9 @@ Not enforced by a type, so held by convention:
 - A widget can still keep state behind a lock or an atomic and write it from `render`. Don't: it
   brings back a frame that the next read disagrees with.
 - `place` and `render` should not read a clock or poll a worker for anything that changes the
-  layout. Deliver it as an event instead and change state in the handler (the toasts' expiry, a
-  picker's matches), so the layout is a function of state. One widget still reads state another
+  layout. Deliver it as an event instead and change state in the handler (a picker's matches), and
+  for time a timer's event (the toasts' expiry, a picker's debounce), so the layout is a function
+  of state. One widget still reads state another
   thread writes: the LSP loading widget, its servers' progress and the clock for its animation.
   It reads the progress in `place` and again in `render`, so a frame can draw a server more or
   fewer than it was placed for. It draws only inside its area either way.

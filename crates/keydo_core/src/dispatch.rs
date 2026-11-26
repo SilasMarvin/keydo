@@ -1,4 +1,8 @@
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use std::time::Instant;
 
 use crate::action::ActionInvocation;
 use crate::event::Event;
@@ -21,6 +25,55 @@ pub enum DispatchMessage {
     Redraw,
     /// Changes a setting for every window, between handlers.
     Configure(SettingChange),
+    /// Its event, sent once it is due unless its [`Timer`] has been cancelled or dropped.
+    Later(Delayed),
+}
+
+/// An event held back until it is due, by [`DispatchBus::dispatch_event_after`].
+#[derive(Debug)]
+pub struct Delayed {
+    due: Instant,
+    event: Event,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Delayed {
+    pub fn due(&self) -> Instant {
+        self.due
+    }
+
+    /// The event, unless its timer has been cancelled or dropped by now.
+    pub fn into_event(self) -> Option<Event> {
+        (!self.cancelled.load(Ordering::Acquire)).then_some(self.event)
+    }
+}
+
+/// An event on its way later; dropping it cancels the event.
+#[must_use = "dropping a timer cancels its event; detach it to let it fire"]
+#[derive(Debug)]
+pub struct Timer {
+    /// `None` once detached.
+    cancelled: Option<Arc<AtomicBool>>,
+}
+
+impl Timer {
+    /// Cancels the event, as dropping the timer does.
+    pub fn cancel(self) {
+        drop(self);
+    }
+
+    /// Lets the event be handled though nothing holds the timer.
+    pub fn detach(mut self) {
+        self.cancelled = None;
+    }
+}
+
+impl Drop for Timer {
+    fn drop(&mut self) {
+        if let Some(cancelled) = &self.cancelled {
+            cancelled.store(true, Ordering::Release);
+        }
+    }
 }
 
 pub trait DispatchSink: Send + Sync {
@@ -34,6 +87,11 @@ pub trait DispatchSink: Send + Sync {
 /// action is handled with everything it leads to before the action sent after it. Sent from any
 /// other task or thread, including one a handler spawned, a message is queued behind everything
 /// already sent. Where the code runs decides, not the bus.
+///
+/// An event sent with [`Self::dispatch_event_after`] is queued once it is due, behind everything
+/// already sent, as if sent then from another thread. Whether its [`Timer`] was cancelled or
+/// dropped is checked as the loop comes to handle it, so a cancelled timer never delivers, even
+/// one that had come due.
 #[derive(Clone)]
 pub struct DispatchBus {
     sink: Arc<dyn DispatchSink>,
@@ -50,6 +108,22 @@ impl DispatchBus {
         E::Payload: Send + Sync + 'static,
     {
         self.sink.dispatch(DispatchMessage::Event(Event::new::<E>(payload)));
+    }
+
+    /// Dispatches an event once `delay` has passed, unless the returned timer is dropped first.
+    ///
+    /// Timers that come due at the same moment reach the loop in no promised order.
+    pub fn dispatch_event_after<E: KeydoEvent>(&self, delay: Duration, payload: E::Payload) -> Timer
+    where
+        E::Payload: Send + Sync + 'static,
+    {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let timer = Timer { cancelled: Some(Arc::clone(&cancelled)) };
+        // A delay past what an `Instant` can hold never comes due.
+        let Some(due) = Instant::now().checked_add(delay) else { return timer };
+        let event = Event::new::<E>(payload);
+        self.sink.dispatch(DispatchMessage::Later(Delayed { due, event, cancelled }));
+        timer
     }
 
     /// Runs an action in a named window, dropping it if that window has closed.
@@ -72,3 +146,6 @@ impl DispatchBus {
         self.sink.dispatch(DispatchMessage::Configure(change));
     }
 }
+
+#[cfg(test)]
+mod tests;
