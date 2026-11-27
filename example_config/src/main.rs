@@ -48,6 +48,7 @@ use keydo_helix_movement::HelixMovementFactory;
 use keydo_helix_movement::HelixMovementPlugin;
 use keydo_helix_movement::actions::modes::ExitInsertMode;
 use keydo_jump_list::JumpListPlugin;
+use keydo_lean::LeanPlugin;
 use keydo_line_numbers::LineNumberConfig;
 use keydo_line_numbers::LineNumberPlugin;
 use keydo_line_numbers::RelativeConfig;
@@ -104,6 +105,7 @@ fn build_editor() -> Result<Keydo, Error> {
         .add_plugin(BufferSearchPlugin)?
         .add_plugin(GitPlugin::new())?
         .add_plugin(LspPlugin::new())?
+        .add_plugin(LeanPlugin::new())?
         .add_plugin(NotificationToastPlugin::new(Duration::from_secs(3), 3))?
         .add_plugin(SavedToastPlugin)?
         .add_plugin(FileSearchPlugin::new())?

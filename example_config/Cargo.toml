@@ -16,6 +16,7 @@ keydo_buffer_list = { path = "../plugins/keydo_buffer_list" }
 keydo_git = { path = "../plugins/keydo_git" }
 keydo_live_grep = { path = "../plugins/keydo_live_grep" }
 keydo_lsp = { path = "../plugins/keydo_lsp" }
+keydo_lean = { path = "../plugins/keydo_lean" }
 keydo_line_numbers = { path = "../plugins/keydo_line_numbers" }
 keydo_helix_movement = { path = "../plugins/keydo_helix_movement" }
 keydo_jump_list = { path = "../plugins/keydo_jump_list" }

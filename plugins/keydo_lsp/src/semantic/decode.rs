@@ -292,12 +292,13 @@ pub(crate) mod tests {
     #[test]
     fn a_failure_is_worth_retrying_only_when_the_protocol_says_so() {
         let modified = RequestFailed::Server {
-            method: "textDocument/semanticTokens/full",
+            method: "textDocument/semanticTokens/full".into(),
             code: -32801,
             message: String::new(),
         };
         assert!(matches!(outcome(Err(modified), None), Outcome::Failed { retry: true }));
-        let gone = RequestFailed::Disconnected { method: "textDocument/semanticTokens/full" };
+        let gone =
+            RequestFailed::Disconnected { method: "textDocument/semanticTokens/full".into() };
         assert!(matches!(outcome(Err(gone), None), Outcome::Failed { retry: false }));
     }
 }

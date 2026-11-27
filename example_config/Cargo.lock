@@ -2814,6 +2814,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "keydo_lean"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "keydo_core",
+ "keydo_lsp",
+ "keydo_stdx",
+ "ropey",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "keydo_line_numbers"
 version = "0.0.1"
 dependencies = [
@@ -2981,6 +2994,7 @@ dependencies = [
  "keydo_git",
  "keydo_helix_movement",
  "keydo_jump_list",
+ "keydo_lean",
  "keydo_line_numbers",
  "keydo_live_grep",
  "keydo_lsp",
