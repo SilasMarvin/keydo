@@ -5,6 +5,7 @@ pub mod session;
 pub mod status;
 mod watched;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::Mutex;
@@ -142,6 +143,9 @@ impl Notice {
 
 pub type Answer = Result<Value, RequestFailed>;
 
+/// A request's method: the protocol's own are static, a plugin's custom ones are not.
+pub type Method = Cow<'static, str>;
+
 /// A server finished its handshake and said what it can do.
 pub struct CapabilitiesLearned;
 
@@ -159,13 +163,13 @@ pub struct LearnedCapabilities {
 pub enum RequestFailed {
     #[snafu(display("{method} failed: {message}"))]
     Server {
-        method: &'static str,
+        method: Method,
         /// The JSON-RPC error code.
         code: i64,
         message: String,
     },
     #[snafu(display("{method} was dropped: the server connection ended"))]
-    Disconnected { method: &'static str },
+    Disconnected { method: Method },
     /// Superseded by a newer question.
     #[snafu(display("superseded"))]
     Cancelled,
@@ -193,7 +197,7 @@ pub enum Outbound {
     /// `reply` runs exactly once: with the answer, or when the session ends without one.
     Request {
         id: i64,
-        method: &'static str,
+        method: Method,
         params: Value,
         reply: OnAnswer,
     },
@@ -235,7 +239,7 @@ impl Drop for EditReply {
 
 /// A request's reply that answers `Disconnected` if it is dropped without having been called.
 struct Owed {
-    method: &'static str,
+    method: Method,
     reply: Option<OnAnswer>,
 }
 
@@ -250,7 +254,7 @@ impl Owed {
 impl Drop for Owed {
     fn drop(&mut self) {
         if let Some(reply) = self.reply.take() {
-            reply(Err(RequestFailed::Disconnected { method: self.method }));
+            reply(Err(RequestFailed::Disconnected { method: std::mem::take(&mut self.method) }));
         }
     }
 }
@@ -381,11 +385,21 @@ impl Servers {
         params: &R::Params,
         reply: OnAnswer,
     ) {
-        let method = R::METHOD.as_str();
-        let params = jsonrpc::to_wire(params);
+        self.request_method(key, id, R::METHOD.as_str().into(), jsonrpc::to_wire(params), reply);
+    }
+
+    /// Asks `method`, which need not be one the protocol names.
+    pub fn request_method(
+        &mut self,
+        key: &ServerKey,
+        id: i64,
+        method: Method,
+        params: Value,
+        reply: OnAnswer,
+    ) {
         // Lost without an answer (a session that panicked, a request that reached a session as
         // it ended), the reply is still owed one.
-        let owed = Owed { method, reply: Some(reply) };
+        let owed = Owed { method: method.clone(), reply: Some(reply) };
         let reply: OnAnswer = Box::new(move |answer| owed.pay(answer));
         // Handed back, it is dropped, which answers it.
         let _ = self.send_back(key, Outbound::Request { id, method, params, reply });
@@ -531,7 +545,7 @@ mod tests {
         let answers = answers.lock().expect("not poisoned");
         assert!(matches!(
             answers.as_slice(),
-            [Err(RequestFailed::Disconnected { method: "textDocument/hover" })]
+            [Err(RequestFailed::Disconnected { method })] if method == "textDocument/hover"
         ));
     }
 
@@ -611,7 +625,7 @@ mod tests {
 
         let reply = answered.lock().expect("not poisoned").take().expect("the reply ran");
         assert!(
-            matches!(reply, Err(RequestFailed::Disconnected { method: "textDocument/hover" })),
+            matches!(reply, Err(RequestFailed::Disconnected { method }) if method == "textDocument/hover"),
             "and said why, rather than leaving the caller waiting"
         );
     }
