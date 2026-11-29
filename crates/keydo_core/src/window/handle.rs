@@ -3,8 +3,7 @@
 //! A handle is an id plus a phantom widget type. The type is what lets a context hand back a `&W`
 //! without the caller downcasting; the id is the whole of the identity. Only core makes one.
 //!
-//! Do not replace the impls below with a derive. A derive bounds each impl on `W`, which widgets
-//! do not satisfy, so the handles would silently stop being `Copy`, `Eq` or `Hash`.
+//! The impls are by hand: a derive would bound them on `W`, which widgets do not satisfy.
 
 use std::any::TypeId;
 use std::hash::Hash;

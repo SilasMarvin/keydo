@@ -799,6 +799,7 @@ pub mod runtime {
                 }
             }
             for retarget in self.env.buffers().take_retargeted() {
+                self.window.follow_retarget(&retarget, &self.env);
                 self.dispatch.dispatch_event::<RetargetedBuffer>(retarget);
             }
             for buffer_id in self.env.buffers().take_closed() {

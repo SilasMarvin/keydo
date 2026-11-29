@@ -237,10 +237,9 @@ impl Window {
     }
 
     /// Every widget in the window: the main widget, then docked, then floating.
-    pub(crate) fn widget_ids(&self) -> Vec<WidgetId> {
+    pub(crate) fn widget_ids(&self) -> impl Iterator<Item = WidgetId> + '_ {
         std::iter::once(self.main_widget.0.widget_id())
             .chain(self.docked_widgets.keys().copied())
             .chain(self.floating_widgets.keys().copied())
-            .collect()
     }
 }

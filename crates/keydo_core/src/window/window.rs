@@ -60,7 +60,6 @@ use crate::keymap::KeymapRegistry;
 use crate::keymap::KeymapTrie;
 use crate::mode::ModeId;
 use crate::mode::ModeStack;
-use crate::mode::mode_registry;
 use crate::server::ServerAction;
 use crate::term::TerminalEvent;
 use crate::term::TerminalInput;
@@ -131,24 +130,6 @@ pub enum WindowError {
         mode: &'static str,
         expected: TypeId,
         actual: TypeId,
-    },
-
-    #[snafu(display("Unknown mode id {mode}"))]
-    UnknownModeId {
-        #[snafu(implicit)]
-        location: Location,
-        mode: ModeId,
-    },
-
-    #[snafu(display(
-        "Mode {mode} is registered for widget type {actual_widget:?}, expected {expected_widget:?}"
-    ))]
-    IncompatibleModeWidget {
-        #[snafu(implicit)]
-        location: Location,
-        mode: ModeId,
-        expected_widget: TypeId,
-        actual_widget: TypeId,
     },
 
     #[snafu(display("Widget {widget_id:?} is attached to another, and never takes focus"))]
@@ -229,12 +210,7 @@ pub struct Window {
     /// The directory keydo started in.
     cwd: PathBuf,
     listeners: EventListeners,
-    // Widget slots are `Some` except for the one widget currently settling or
-    // handling something: that one is *detached* (lifted out, leaving `None`)
-    // for the duration of its own `&mut` call, so a `&Window` handed to its
-    // execution context can scan every *other* widget via
-    // `read_focus`/`iter_focus`/`main_ref` without aliasing it. See
-    // `window/detach.rs`.
+    // `None` only for the widget out for its own call; see `window/detach.rs`.
     pub(super) docked_widgets: IndexMap<WidgetId, Option<DockedWidget>, RandomState>,
     pub(super) floating_widgets: IndexMap<WidgetId, Option<FloatingWidget>, RandomState>,
     pub(super) main_widget: (FocusId, Option<FocusEntry>),
@@ -277,8 +253,12 @@ impl WindowLayout {
     }
 
     /// Every widget that is drawn and where, in the order they are drawn.
-    pub fn placed(&self) -> Vec<Placed> {
-        self.placed.clone()
+    pub fn placed(&self) -> &[Placed] {
+        &self.placed
+    }
+
+    pub(crate) fn into_placed(self) -> Vec<Placed> {
+        self.placed
     }
 
     /// The topmost widget drawn in the cell at `x`, `y`.
@@ -1329,6 +1309,20 @@ impl Window {
         self.focus_replace(old_main_id, focus_id);
     }
 
+    /// Roots the window again from its buffer, after the file it shows moved.
+    pub fn follow_retarget(
+        &mut self,
+        retarget: &crate::buffer::events::Retarget,
+        env: &RuntimeEnv,
+    ) {
+        if self.active_buffer_id != Some(retarget.buffer_id) {
+            return;
+        }
+        if let Some(buffer) = env.buffers.get(retarget.buffer_id) {
+            self.active_root = crate::workspace::root_of(&buffer.read(), &self.cwd);
+        }
+    }
+
     /// Roots the window at `cwd` where it was rooted at `was` for want of a file.
     #[cfg(any(feature = "test-support", test))]
     pub(crate) fn reroot(&mut self, was: &std::path::Path, cwd: &std::path::Path) {
@@ -1364,12 +1358,6 @@ impl Window {
     }
 
     fn push_mode_for(&mut self, focus_id: FocusId, mode: ModeId) -> Result<(), WindowError> {
-        let Some(widget_type) = self.get_focus_entry(focus_id).map(|e| e.widget_type()) else {
-            return MissingFocusWidgetSnafu { widget_id: focus_id.widget_id() }.fail();
-        };
-        // Validated at enqueue time; we re-check here defensively in case the
-        // mode registry changed between push and drain.
-        self.validate_mode_for_widget(mode, widget_type)?;
         let Some(mut entry) = self.get_focus_entry_mut(focus_id) else {
             return MissingFocusWidgetSnafu { widget_id: focus_id.widget_id() }.fail();
         };
@@ -1379,10 +1367,6 @@ impl Window {
     }
 
     fn set_mode_for(&mut self, focus_id: FocusId, mode: ModeId) -> Result<(), WindowError> {
-        let Some(widget_type) = self.get_focus_entry(focus_id).map(|e| e.widget_type()) else {
-            return MissingFocusWidgetSnafu { widget_id: focus_id.widget_id() }.fail();
-        };
-        self.validate_mode_for_widget(mode, widget_type)?;
         let Some(mut entry) = self.get_focus_entry_mut(focus_id) else {
             return MissingFocusWidgetSnafu { widget_id: focus_id.widget_id() }.fail();
         };
@@ -1404,25 +1388,6 @@ impl Window {
         let popped = entry.modes_mut().pop();
         self.prune_attachments();
         Ok(popped)
-    }
-
-    fn validate_mode_for_widget(
-        &self,
-        mode: ModeId,
-        widget_type: TypeId,
-    ) -> Result<(), WindowError> {
-        let Some(metadata) = mode_registry().get(mode) else {
-            return UnknownModeIdSnafu { mode }.fail();
-        };
-        ensure!(
-            metadata.widget_type == widget_type,
-            IncompatibleModeWidgetSnafu {
-                mode,
-                expected_widget: widget_type,
-                actual_widget: metadata.widget_type
-            }
-        );
-        Ok(())
     }
 
     /// Resolve which focus target should receive `input`. A mouse-down moves
@@ -2987,15 +2952,6 @@ mod tests {
         let popped = window.pop_mode_for(focus_id).unwrap();
         assert_eq!(popped, None);
         assert_eq!(window.get_active_mode(), ModeId::new(OTHER_WIDGET_MODE_ID));
-    }
-
-    #[test]
-    fn push_mode_rejects_incompatible_mode() {
-        let mut window = make_window();
-        let focus_id = window.main_focus_id();
-
-        let err = window.push_mode_for(focus_id, ModeId::new(WIDGET2_MODE)).unwrap_err();
-        assert!(matches!(err, WindowError::IncompatibleModeWidget { .. }));
     }
 
     // ----- Event dispatch -----

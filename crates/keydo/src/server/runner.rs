@@ -1478,6 +1478,9 @@ impl ServerRunner {
             }
         }
         for retarget in self.env.buffers().take_retargeted() {
+            for (_, state) in self.windows.iter_mut() {
+                state.window.follow_retarget(&retarget, &self.env);
+            }
             bus.dispatch_event::<RetargetedBuffer>(retarget);
         }
         for buffer_id in self.env.buffers().take_closed() {

@@ -505,16 +505,16 @@ impl<'a, S: Windowed> Ctx<'a, S> {
         }
     }
 
-    /// Every widget placed by the time this is asked, and where. In a handler or a draw that is
-    /// the whole window; while a floating widget is placed, the docked and main widgets and the
-    /// floating widgets placed before it.
+    /// Every widget placed by the time this is asked, and where. In a draw that is the whole
+    /// window; while a floating widget is placed, the docked and main widgets and the floating
+    /// widgets placed before it. In a handler it is the window laid out without the widget out
+    /// for the call, so a float placed against that widget can answer otherwise than the frame.
     pub fn placed(self) -> impl Iterator<Item = Placed> + 'a {
         let at = self.home();
-        let placed = match at.pass {
-            Some(pass) => pass.placed.to_vec(),
-            None => at.window.layout(self.rt).placed(),
-        };
-        placed.into_iter()
+        match at.pass {
+            Some(pass) => PlacedIter::Pass(pass.placed.iter()),
+            None => PlacedIter::Laid(at.window.layout(self.rt).into_placed().into_iter()),
+        }
     }
 
     /// Where `id` is drawn, as [`Ctx::placed`] answers. `None`: drawn nowhere, not in this
@@ -527,7 +527,8 @@ impl<'a, S: Windowed> Ctx<'a, S> {
         }
     }
 
-    /// Where the focused widget shows its cursor, if it is drawn and shows one.
+    /// Where the focused widget shows its cursor, if it is drawn and shows one. In a handler for
+    /// the focused widget, `None`: it is out of its slot.
     pub fn cursor(self) -> Option<Position> {
         let at = self.home();
         match at.pass {
@@ -551,7 +552,7 @@ impl<'a, S: Windowed> Ctx<'a, S> {
     /// Every widget of type `W` but the one out for this call, in no meaningful order.
     pub fn read_all<W: Renderable>(self) -> impl Iterator<Item = (Handle<W>, &'a W)> + 'a {
         let window = self.window();
-        window.widget_ids().into_iter().filter_map(move |id| {
+        window.widget_ids().filter_map(move |id| {
             let widget = window.widget_any(id)?.downcast_ref::<W>()?;
             Some((Handle::new(id), widget))
         })
@@ -631,6 +632,23 @@ impl<W: Focusable> Ctx<'_, Of<W>> {
     /// Its mode as the frame is drawn, or as the call began.
     pub fn mode(self) -> ModeId {
         self.own.mount.mode
+    }
+}
+
+/// [`Ctx::placed`], borrowed from a layout pass or owned from a layout made for the call.
+enum PlacedIter<'a> {
+    Pass(std::slice::Iter<'a, Placed>),
+    Laid(std::vec::IntoIter<Placed>),
+}
+
+impl Iterator for PlacedIter<'_> {
+    type Item = Placed;
+
+    fn next(&mut self) -> Option<Placed> {
+        match self {
+            PlacedIter::Pass(placed) => placed.next().copied(),
+            PlacedIter::Laid(placed) => placed.next(),
+        }
     }
 }
 
