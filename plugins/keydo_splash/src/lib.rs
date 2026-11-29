@@ -1,3 +1,5 @@
+use keydo_core::context::Ctx;
+use keydo_core::context::Of;
 use keydo_core::keymap::BindingInvocation;
 use keydo_core::mode::ModeId;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
@@ -11,11 +13,10 @@ use keydo_core::plugin::deps::ratatui::widgets::Row;
 use keydo_core::plugin::deps::ratatui::widgets::Table;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::register_mode;
-use keydo_core::tui::widget::CurrentWidgetContext;
+use keydo_core::tui::widget::Focus;
 use keydo_core::tui::widget::FocusEntry;
 use keydo_core::tui::widget::Focusable;
 use keydo_core::tui::widget::Renderable;
-use keydo_core::tui::widget::ViewContext;
 
 const INLINE_ACTION_TITLE: &str = "Inline Action";
 const COLUMN_SPACING: u16 = 5;
@@ -56,13 +57,9 @@ impl SplashWidget {
 }
 
 impl Renderable for SplashWidget {
-    fn render(
-        &self,
-        area: Rect,
-        buf: &mut Buffer,
-        ctx: &ViewContext,
-        _current_widget_context: CurrentWidgetContext,
-    ) {
+    type Mount = Focus;
+
+    fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, Of<Self>>) {
         if area.width == 0 || area.height == 0 {
             return;
         }
@@ -149,18 +146,10 @@ impl Renderable for SplashWidget {
             table.render(actions_area, buf);
         }
     }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
 }
 
 impl Focusable for SplashWidget {}
 
 pub fn build_splash_factory() -> FocusEntry {
-    FocusEntry::new(Box::new(SplashWidget::new()), ModeId::new(SPLASH_MODE_ID))
+    FocusEntry::new::<Splash>(SplashWidget::new())
 }
