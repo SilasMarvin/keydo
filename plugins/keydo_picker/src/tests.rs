@@ -8,7 +8,9 @@ use std::time::Duration;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::core::BufferSource;
 use keydo_core::config::EditorConfig;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::dispatch::DispatchMessage;
 use keydo_core::dispatch::DispatchSink;
@@ -18,7 +20,6 @@ use keydo_core::register_mode;
 use keydo_core::test::runtime;
 use keydo_core::test::runtime::Stage;
 use keydo_core::test::runtime::Timers;
-use keydo_core::tui::widget::ViewContext;
 use keydo_core::window::WindowId;
 use ropey::Rope;
 
@@ -168,14 +169,13 @@ fn stage() -> Stage {
 
 #[test]
 fn the_state_hears_each_change_of_selection_once() {
-    let mut stage = stage();
     let mut picker = hearing_picker();
     picker.replace_items(items(&[(1, "a"), (2, "b"), (3, "c")]), |item| item.id);
 
-    stage.handle(|ctx| picker.on_refresh(&WINDOW, ctx)).expect("refreshes");
+    picker.on_refresh(&()).expect("refreshes");
     picker.select(|item| item.id == 3);
-    stage.handle(|ctx| picker.on_refresh(&WINDOW, ctx)).expect("refreshes");
-    stage.handle(|ctx| picker.on_refresh(&WINDOW, ctx)).expect("refreshes");
+    picker.on_refresh(&()).expect("refreshes");
+    picker.on_refresh(&()).expect("refreshes");
 
     assert_eq!(picker.state().0, [Some(1), Some(3)]);
 }
@@ -187,8 +187,8 @@ impl DispatchSink for Refreshes {
     fn dispatch(&self, message: DispatchMessage) {
         match message {
             DispatchMessage::Event(event) if event.event_type == TypeId::of::<PickerRefresh>() => {
-                let window = event.payload.downcast_ref().expect("the window to refresh");
-                self.0.lock().expect("sender").send(*window).ok();
+                let window = event.window().expect("the window to refresh");
+                self.0.lock().expect("sender").send(window).ok();
             }
             DispatchMessage::Later(_) => unreachable!("the `Timers` around it holds the timers"),
             _ => {}
@@ -286,21 +286,19 @@ fn scripted() -> (PickerWidget<Scripted, Item>, Sent) {
 
 #[test]
 fn a_refresh_waits_for_the_match_under_way() {
-    let mut stage = stage();
     let (mut picker, _sent) = scripted();
 
-    stage.handle(|ctx| picker.on_refresh(&WINDOW, ctx)).expect("refreshes");
+    picker.on_refresh(&()).expect("refreshes");
 
     assert_eq!(picker.selected_item().map(|item| item.id), Some(1));
 }
 
 #[test]
 fn a_match_that_outlasts_the_wait_is_looked_at_again() {
-    let mut stage = stage();
     let (mut picker, sent) = scripted();
     picker.matcher.running = 1;
 
-    stage.handle(|ctx| picker.on_refresh(&WINDOW, ctx)).expect("refreshes");
+    picker.on_refresh(&()).expect("refreshes");
     assert!(sent.refreshes.try_recv().is_err(), "not before the recheck is due");
 
     assert_eq!(sent.timers.fire(), 1);
@@ -309,12 +307,11 @@ fn a_match_that_outlasts_the_wait_is_looked_at_again() {
 
 #[test]
 fn a_match_found_finished_is_not_looked_at_again() {
-    let mut stage = stage();
     let (mut picker, sent) = scripted();
     picker.matcher.running = 1;
-    stage.handle(|ctx| picker.on_refresh(&WINDOW, ctx)).expect("refreshes");
+    picker.on_refresh(&()).expect("refreshes");
 
-    stage.handle(|ctx| picker.on_refresh(&WINDOW, ctx)).expect("refreshes");
+    picker.on_refresh(&()).expect("refreshes");
 
     assert_eq!(sent.timers.fire(), 0, "the recheck the running match armed is cancelled");
 }
@@ -324,17 +321,14 @@ fn an_opened_picker_takes_its_own_refreshes() {
     let (dispatch, Sent { refreshes, .. }) = sending();
     let (picker, injector) = Picker::new(config(), None, None, dispatch);
     let mut stage = stage();
-    stage.handle(|ctx| {
-        let mut window = ctx.current_window().expect("a window");
-        picker.open::<Picking>(&mut window).expect("the picker opens");
-    });
-    let listed = |stage: &mut Stage| stage.act(|picker: &mut Picker, _, _| picker.selected_item());
+    stage.handle(|ctx| picker.open::<Picking>(ctx));
+    let listed = |stage: &mut Stage| stage.act(|picker: &mut Picker, _| picker.selected_item());
 
     injector.push(Item { id: 1, name: "one" });
 
     while listed(&mut stage).is_none() {
         refreshes.recv_timeout(Duration::from_secs(10)).expect("the matcher says it has news");
-        assert!(stage.tell::<PickerRefresh>(WINDOW), "the picker takes it");
+        assert!(stage.tell::<PickerRefresh>(()), "the picker takes it");
     }
     assert_eq!(listed(&mut stage).map(|item| item.id), Some(1));
 }
@@ -349,17 +343,13 @@ fn a_picker_asks_for_nothing_until_it_is_shown_and_then_asks_its_own_window() {
     picker.replace_items(items(&[(1, "a"), (2, "b")]), |item| item.id);
     assert!(refreshes.try_recv().is_err(), "it is not shown yet");
 
-    stage.handle(|ctx| {
-        let mut window = ctx.current_window().expect("a window");
-        picker.open::<Picking>(&mut window).expect("the picker opens");
-    });
+    stage.handle(|ctx| picker.open::<Picking>(ctx));
     assert_eq!(refreshes.try_recv(), Ok(window), "showing it refreshes it, in its window");
 }
 
 #[test]
 fn a_pushed_item_is_listed_once_the_picker_hears_of_it_with_no_frame_drawn() {
     let (mut picker, injector, sent) = shown::<NucleoMatcher<Item>>(config(), None);
-    let mut stage = stage();
 
     injector.push(Item { id: 1, name: "one" });
 
@@ -367,7 +357,7 @@ fn a_pushed_item_is_listed_once_the_picker_hears_of_it_with_no_frame_drawn() {
     while picker.selected_item().is_none() {
         sent.timers.fire();
         sent.refreshes.recv_timeout(Duration::from_secs(10)).expect("the matcher has news");
-        stage.handle(|ctx| picker.on_refresh(&WINDOW, ctx)).expect("refreshes");
+        picker.on_refresh(&()).expect("refreshes");
     }
     assert_eq!(picker.selected_item().map(|item| item.id), Some(1));
 }
@@ -375,13 +365,12 @@ fn a_pushed_item_is_listed_once_the_picker_hears_of_it_with_no_frame_drawn() {
 #[test]
 fn an_item_pushed_to_a_list_matcher_is_listed_once_the_picker_hears_of_it() {
     let (mut picker, injector, sent) = shown::<NoOpMatcher<Item>>(config(), None);
-    let mut stage = stage();
 
     injector.push(Item { id: 1, name: "one" });
     assert!(picker.selected_item().is_none(), "a snapshot lists what the last refresh took in");
 
     sent.refreshes.recv_timeout(Duration::from_secs(10)).expect("the matcher says it has news");
-    stage.handle(|ctx| picker.on_refresh(&WINDOW, ctx)).expect("refreshes");
+    picker.on_refresh(&()).expect("refreshes");
     assert_eq!(picker.selected_item().map(|item| item.id), Some(1));
 }
 
@@ -439,16 +428,13 @@ fn debounced(dispatch: DispatchBus) -> (Asking, PickerInjector<Item>, HandedOver
 /// Floats a [`debounced`] picker in the stage's window, focused, on the stage's bus.
 fn ask_in(stage: &mut Stage) -> HandedOver {
     let (picker, _, handed_over) = debounced(stage.dispatch().clone());
-    stage.handle(|ctx| {
-        let mut window = ctx.current_window().expect("a window");
-        picker.open_floating::<AskingMode>(&mut window, 10).expect("the picker opens");
-    });
+    stage.handle(|ctx| picker.open_floating::<AskingMode>(ctx, 10));
     handed_over
 }
 
 /// Types `query` into the focused picker, as an edit of its input does.
 fn type_query(stage: &mut Stage, query: &str) {
-    stage.act(|picker: &mut Asking, _, _| {
+    stage.act(|picker: &mut Asking, _| {
         picker.input.set_text(query);
         picker.query_edited();
     });
@@ -464,8 +450,7 @@ fn a_query_is_not_handed_over_before_it_has_stood_for_the_debounce() {
     let queries = ask_in(&mut stage);
 
     type_query(&mut stage, "a");
-    let window = stage.window().id;
-    stage.tell::<PickerRefresh>(window);
+    stage.tell::<PickerRefresh>(());
 
     assert!(handed_over(&queries).is_empty());
 }
@@ -476,9 +461,8 @@ fn what_a_query_listed_goes_as_soon_as_the_query_is_edited() {
     let (mut picker, injector, _) = debounced(dispatch);
     picker.refresh.shown_in(WINDOW);
     sent.refreshes.try_recv().expect("showing it refreshes it");
-    let mut stage = stage();
     injector.push(Item { id: 1, name: "one" });
-    stage.handle(|ctx| picker.on_refresh(&WINDOW, ctx)).expect("refreshes");
+    picker.on_refresh(&()).expect("refreshes");
     assert!(picker.selected_item().is_some());
 
     picker.input.set_text("a");
@@ -531,7 +515,7 @@ fn a_closed_picker_hands_over_no_query() {
     let queries = ask_in(&mut stage);
     type_query(&mut stage, "a");
 
-    stage.act(|picker: &mut Asking, _, _| picker.close());
+    stage.act(|picker: &mut Asking, _| picker.close());
     stage.fire_timers();
 
     assert!(handed_over(&queries).is_empty());
@@ -568,11 +552,11 @@ struct Where {
 impl PreviewWidget<Item> for Where {
     fn update_selected_item(&mut self, _item: Option<Item>, _query: &str) {}
 
-    fn render(&self, area: Rect, _: &mut Cells, _: &ViewContext) {
+    fn render(&self, area: Rect, _: &mut Cells, _: Ctx<'_, InWindow>) {
         *self.drawn.lock().expect("drawn") = Some(area);
     }
 
-    fn settle(&mut self, area: Option<Rect>, _: &mut dyn ExecutionContext) {
+    fn settle(&mut self, area: Option<Rect>, _: &mut CtxMut<'_, InWindow>) {
         *self.settled.lock().expect("settled") = area;
     }
 }
@@ -591,12 +575,9 @@ fn a_preview_settles_where_the_picker_draws_it() {
     let preview = Where::default();
     let (picker, mut stage) = previewing(&preview);
 
-    stage.handle(|ctx| {
-        let mut window = ctx.current_window().expect("a window");
-        picker.open::<Picking>(&mut window).expect("the picker opens");
-    });
+    stage.handle(|ctx| picker.open::<Picking>(ctx));
     let settled = *preview.settled.lock().expect("settled");
-    assert!(stage.tell::<PickerRefresh>(WINDOW), "the picker takes it");
+    assert!(stage.tell::<PickerRefresh>(()), "the picker takes it");
     stage.draw();
 
     assert!(settled.is_some(), "it settles before any frame is drawn");
@@ -609,10 +590,7 @@ fn the_preview_of_a_floating_picker_settles_where_the_picker_draws_it() {
     let (mut picker, mut stage) = previewing(&preview);
     picker.set_placement(Box::new(|_, _| Rect::new(4, 2, 40, 12)));
 
-    stage.handle(|ctx| {
-        let mut window = ctx.current_window().expect("a window");
-        picker.open_floating::<Picking>(&mut window, 10).expect("the picker opens");
-    });
+    stage.handle(|ctx| picker.open_floating::<Picking>(ctx, 10));
     let settled = *preview.settled.lock().expect("settled");
     stage.draw();
 

@@ -2,13 +2,15 @@
 use std::sync::Arc;
 
 use keydo_core::buffer::BufferId;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::CtxScope;
+use keydo_core::context::InWindow;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
 use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::selection::Selection;
-use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::Document;
 use keydo_core::tui::widget::document::builder::DocumentBuilder;
 
@@ -46,7 +48,7 @@ pub struct BufferPreviewWidget<T: PickerItem> {
 
 impl<T: PickerItem> BufferPreviewWidget<T> {
     /// Takes in what the last load finished, once it has.
-    fn take_update(&mut self, ctx: &mut dyn ExecutionContext) {
+    fn take_update<S: CtxScope>(&mut self, ctx: Ctx<'_, S>) {
         let PreviewState::Pending(target) = &self.state else { return };
         self.state = match ctx.buffers().get(target.buffer) {
             Some(buffer) => {
@@ -75,7 +77,7 @@ impl<T: PickerItem> PreviewWidget<T> for BufferPreviewWidget<T> {
         };
     }
 
-    fn render(&self, area: Rect, buf: &mut Buffer, ctx: &ViewContext) {
+    fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, InWindow>) {
         let preview_area = frame().inner(area);
         frame().render(area, buf);
 
@@ -90,12 +92,12 @@ impl<T: PickerItem> PreviewWidget<T> for BufferPreviewWidget<T> {
         }
     }
 
-    fn settle(&mut self, area: Option<Rect>, ctx: &mut dyn ExecutionContext) {
-        self.take_update(ctx);
+    fn settle(&mut self, area: Option<Rect>, ctx: &mut CtxMut<'_, InWindow>) {
+        self.take_update(ctx.read_only());
         if let PreviewState::Ready(document) = &mut self.state {
             document.clamp_selection();
-            if let (Some(area), Some(view)) = (area, ctx.view()) {
-                document.settle_view(frame().inner(area), None, &view);
+            if let Some(area) = area {
+                document.settle_view(frame().inner(area), None, ctx.read_only());
             }
         }
     }

@@ -11,7 +11,10 @@ use keydo_core::buffer::core::BufferBuilderError;
 use keydo_core::buffer::disk::FileReadError;
 use keydo_core::buffer::store::BufferHandle;
 use keydo_core::buffer::tags;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::CtxScope;
+use keydo_core::context::InWindow;
 use keydo_core::live_config::LiveConfig;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
@@ -19,7 +22,6 @@ use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::selection::Selection;
 use keydo_core::syntax::Loader;
-use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::Document;
 use keydo_core::tui::widget::document::builder::DocumentBuilder;
 
@@ -187,7 +189,7 @@ pub struct FilePreviewWidget<T: PickerItem> {
 
 impl<T: PickerItem> FilePreviewWidget<T> {
     /// Takes in what the last load finished, once it has.
-    fn take_update(&mut self, ctx: &mut dyn ExecutionContext) {
+    fn take_update(&mut self, ctx: &mut CtxMut<'_, InWindow>) {
         let generation = match self.preview_state {
             PreviewState::Loading(generation) => generation,
             _ => return,
@@ -201,16 +203,8 @@ impl<T: PickerItem> FilePreviewWidget<T> {
             } else if let Some(error) = result.error {
                 self.preview_state = PreviewState::Error(error);
             } else if let Some(buffer) = result.buffer {
-                let handle = match keydo_core::context::insert_buffer(ctx, buffer, false) {
-                    Ok(handle) => handle,
-                    Err(e) => {
-                        self.preview_state =
-                            PreviewState::Error(format!("Failed to insert buffer: {e}"));
-                        return;
-                    }
-                };
-                let buffer_id = handle.id();
-                let buffer_arc = ctx.buffers().get(buffer_id).expect("preview buffer inserted");
+                let handle = ctx.insert_buffer(buffer);
+                let buffer_arc = ctx.buffers().get_from_handle(&handle);
 
                 let center_line_char = result
                     .center_line
@@ -227,9 +221,9 @@ impl<T: PickerItem> FilePreviewWidget<T> {
         }
     }
 
-    pub fn new(
+    pub fn new<S: CtxScope>(
         item_to_file_target: Box<dyn Fn(&T) -> FileTarget + Send + Sync + 'static>,
-        ctx: &dyn ExecutionContext,
+        ctx: Ctx<'_, S>,
     ) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
         let generation = Arc::new(AtomicU64::new(0));
@@ -280,7 +274,7 @@ impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
         }
     }
 
-    fn render(&self, area: Rect, buf: &mut Buffer, ctx: &ViewContext) {
+    fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, InWindow>) {
         let preview_area = frame().inner(area);
         frame().render(area, buf);
 
@@ -307,12 +301,12 @@ impl<T: PickerItem> PreviewWidget<T> for FilePreviewWidget<T> {
         }
     }
 
-    fn settle(&mut self, area: Option<Rect>, ctx: &mut dyn ExecutionContext) {
+    fn settle(&mut self, area: Option<Rect>, ctx: &mut CtxMut<'_, InWindow>) {
         self.take_update(ctx);
         if let PreviewState::Ready { document, .. } = &mut self.preview_state {
             document.clamp_selection();
-            if let (Some(area), Some(view)) = (area, ctx.view()) {
-                document.settle_view(frame().inner(area), None, &view);
+            if let Some(area) = area {
+                document.settle_view(frame().inner(area), None, ctx.read_only());
             }
         }
     }

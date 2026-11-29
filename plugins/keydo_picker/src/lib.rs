@@ -7,7 +7,10 @@ use std::time::Duration;
 
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
+use keydo_core::context::Of;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::dispatch::Timer;
 use keydo_core::event::KeydoEvent;
@@ -28,18 +31,14 @@ use keydo_core::plugin::deps::ratatui::widgets::StatefulWidget;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::term::TerminalInput;
 use keydo_core::tui::popup::PopupFrame;
-use keydo_core::tui::widget::CurrentWidgetContext;
-use keydo_core::tui::widget::FloatSpace;
 use keydo_core::tui::widget::Floatable;
+use keydo_core::tui::widget::Focus;
 use keydo_core::tui::widget::Focusable;
 use keydo_core::tui::widget::Renderable;
-use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::cursor::Cursor;
 use keydo_core::tui::widget::input_line::InputLine;
-use keydo_core::window::FocusHandle;
-use keydo_core::window::WindowContext;
-use keydo_core::window::WindowError;
+use keydo_core::window::Handle;
 use keydo_core::window::WindowId;
 use unicode_width::UnicodeWidthChar;
 use unicode_width::UnicodeWidthStr;
@@ -59,15 +58,12 @@ pub use matcher::NucleoMatcher;
 pub use matcher::PickerMatcher;
 pub use matcher::PickerSnapshot;
 
-/// The pickers of the window it names have something new to show.
+/// The pickers of the window it is sent to have something new to show.
 pub(crate) struct PickerRefresh;
 
 impl KeydoEvent for PickerRefresh {
-    type Payload = WindowId;
-
-    fn addressed_to(window: &WindowId) -> Option<WindowId> {
-        Some(*window)
-    }
+    type Payload = ();
+    type Scope = InWindow;
 }
 
 /// A picker's query has stood for its debounce.
@@ -75,15 +71,11 @@ struct PickerQueryDue;
 
 impl KeydoEvent for PickerQueryDue {
     type Payload = QueryDue;
-
-    fn addressed_to(due: &QueryDue) -> Option<WindowId> {
-        Some(due.window)
-    }
+    type Scope = InWindow;
 }
 
-/// The picker, of those in `window`, whose query is due.
+/// The picker, of those in the window it is sent to, whose query is due.
 struct QueryDue {
-    window: WindowId,
     widget: WidgetId,
 }
 
@@ -107,22 +99,21 @@ impl PickerRefresher {
     /// since showing it refreshes it, and nor does it once the picker has closed.
     pub fn refresh(&self) {
         if let Some(window) = self.window() {
-            self.dispatch.dispatch_event::<PickerRefresh>(window);
+            self.dispatch.dispatch_in::<PickerRefresh>(window, ());
         }
     }
 
     /// [`Self::refresh`] once `delay` has passed, unless the timer is dropped first.
     fn refresh_after(&self, delay: Duration) -> Option<Timer> {
         let window = self.window()?;
-        Some(self.dispatch.dispatch_event_after::<PickerRefresh>(delay, window))
+        Some(self.dispatch.dispatch_in_after::<PickerRefresh>(window, delay, ()))
     }
 
     /// Tells the picker its query is due once `delay` has passed, unless the timer is dropped
     /// first.
     fn query_due_after(&self, delay: Duration) -> Option<Timer> {
         let (window, widget) = (self.window()?, *self.widget.get()?);
-        let due = QueryDue { window, widget };
-        Some(self.dispatch.dispatch_event_after::<PickerQueryDue>(delay, due))
+        Some(self.dispatch.dispatch_in_after::<PickerQueryDue>(window, delay, QueryDue { widget }))
     }
 
     /// The window the picker is shown in, while it is open.
@@ -290,11 +281,11 @@ pub trait PreviewWidget<T: PickerItem>: Send + Sync + 'static {
     fn bind_refresher(&mut self, _refresh: PickerRefresher) {}
 
     /// Draws the preview into `area` as it stands. Reads only.
-    fn render(&self, area: Rect, buf: &mut Buffer, ctx: &ViewContext);
+    fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, InWindow>);
 
     /// Takes in what it loaded and saves what depends on `area`, where the preview is drawn.
     /// `None` when it is not shown.
-    fn settle(&mut self, _area: Option<Rect>, _ctx: &mut dyn ExecutionContext) {}
+    fn settle(&mut self, _area: Option<Rect>, _ctx: &mut CtxMut<'_, InWindow>) {}
 }
 
 /// What a picker's owner keeps in it, told each time the selection changes.
@@ -319,10 +310,10 @@ pub struct PickerConfig<T: PickerItem> {
 }
 
 pub type CancelCallback =
-    Box<dyn Fn(WidgetId, &mut dyn ExecutionContext) -> PluginResult + Send + Sync>;
+    Box<dyn Fn(WidgetId, &mut CtxMut<'_, InWindow>) -> PluginResult + Send + Sync>;
 pub type QueryChangeCallback<T> = Arc<dyn Fn(&str, &PickerInjector<T>) + Send + Sync>;
-/// Where a floating picker goes, given the rows it would fill.
-pub type PlaceCallback = Box<dyn Fn(&FloatSpace<'_>, u16) -> Rect + Send + Sync>;
+/// Where a floating picker goes in the window `ctx` reads, given the rows it would fill.
+pub type PlaceCallback = Box<dyn Fn(Ctx<'_, InWindow>, u16) -> Rect + Send + Sync>;
 
 /// Push items into the picker from any thread.
 /// Clone is cheap — all clones share the same underlying matcher injector.
@@ -424,38 +415,32 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
     }
 
     /// Shows the picker as `window`'s main widget, focused and hearing its matcher.
-    pub fn open<D: Mode<Widget = Self>>(
-        self,
-        window: &mut WindowContext<'_>,
-    ) -> Result<FocusHandle<Self>, WindowError> {
+    pub fn open<D: Mode<Widget = Self>>(self, ctx: &mut CtxMut<'_, InWindow>) -> Handle<Self> {
         let refresh = self.refresh.clone();
-        refresh.shown_in(window.id());
-        let handle = window.set_main_focus::<D>(self);
-        refresh.mounted_as(handle.id().widget_id());
-        Self::listen(window, handle)
+        refresh.shown_in(ctx.window_id());
+        let handle = ctx.set_main_focus::<D>(self);
+        refresh.mounted_as(handle.id());
+        Self::listen(ctx, handle)
     }
 
     /// [`Self::open`], floating at `z_index`.
     pub fn open_floating<D: Mode<Widget = Self>>(
         self,
-        window: &mut WindowContext<'_>,
+        ctx: &mut CtxMut<'_, InWindow>,
         z_index: u8,
-    ) -> Result<FocusHandle<Self>, WindowError> {
+    ) -> Handle<Self> {
         let refresh = self.refresh.clone();
-        refresh.shown_in(window.id());
-        let handle = window.add_floating_focus::<D>(self, z_index);
-        refresh.mounted_as(handle.id().widget_id());
-        Self::listen(window, handle)
+        refresh.shown_in(ctx.window_id());
+        let handle = ctx.add_floating_focus::<D>(self, z_index);
+        refresh.mounted_as(handle.id());
+        Self::listen(ctx, handle)
     }
 
-    fn listen(
-        window: &mut WindowContext<'_>,
-        handle: FocusHandle<Self>,
-    ) -> Result<FocusHandle<Self>, WindowError> {
-        window.on::<PickerRefresh>().target_focus(handle).call(Self::on_refresh);
-        window.on::<PickerQueryDue>().target_focus(handle).call(Self::on_query_due);
-        window.set_focus(handle);
-        Ok(handle)
+    fn listen(ctx: &mut CtxMut<'_, InWindow>, handle: Handle<Self>) -> Handle<Self> {
+        ctx.on::<PickerRefresh>().target(handle).call(Self::on_refresh);
+        ctx.on::<PickerQueryDue>().target(handle).call(Self::on_query_due);
+        ctx.set_focus(handle);
+        handle
     }
 
     /// Where the picker goes when it floats in a window, drawn in a [`PopupFrame`]; the whole
@@ -477,27 +462,19 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
         self.refresh.close();
     }
 
-    pub fn cancel(
-        &mut self,
-        widget_id: WidgetId,
-        _: &(),
-        ctx: &mut dyn ExecutionContext,
-    ) -> WidgetActionResult<Self> {
+    pub fn cancel(&mut self, _: &(), ctx: &mut CtxMut<'_, Of<Self>>) -> WidgetActionResult<Self> {
         if let Some(cb) = self.on_cancel.take() {
-            cb(widget_id, ctx)?;
+            cb(ctx.handle().id(), &mut ctx.in_window_mut())?;
         }
         self.refresh.close();
-        if let Some(mut window) = ctx.current_window() {
-            window.remove_widget(widget_id);
-        }
+        ctx.remove();
         Ok(WidgetActionOutcome::Done)
     }
 
     pub fn select_next(
         &mut self,
-        _: WidgetId,
         _: &(),
-        _: &mut dyn ExecutionContext,
+        _: &mut CtxMut<'_, Of<Self>>,
     ) -> WidgetActionResult<Self> {
         let max = self.matcher.snapshot().matched_item_count();
         if max == 0 {
@@ -510,9 +487,8 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
 
     pub fn select_prev(
         &mut self,
-        _: WidgetId,
         _: &(),
-        _: &mut dyn ExecutionContext,
+        _: &mut CtxMut<'_, Of<Self>>,
     ) -> WidgetActionResult<Self> {
         if self.selected_index > 0 {
             self.selected_index -= 1;
@@ -521,7 +497,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
         Ok(WidgetActionOutcome::Done)
     }
 
-    fn on_refresh(&mut self, _: &WindowId, _: &mut dyn ExecutionContext) -> PluginResult {
+    fn on_refresh(&mut self, _: &()) -> PluginResult {
         self.refresh_pending.store(false, Ordering::Release);
         let running = self.matcher.tick(MATCH_WAIT_MS);
         // The matcher's own word that a match has finished can be lost.
@@ -532,7 +508,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
     }
 
     /// Hands the query over once it has stood for the debounce; an edit since cancels the timer.
-    fn on_query_due(&mut self, due: &QueryDue, _ctx: &mut dyn ExecutionContext) -> PluginResult {
+    fn on_query_due(&mut self, due: &QueryDue) -> PluginResult {
         if self.refresh.widget.get() != Some(&due.widget) || self.refresh.window().is_none() {
             return Ok(());
         }
@@ -637,13 +613,9 @@ where
 }
 
 impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Renderable for PickerWidget<M, T, S> {
-    fn render(
-        &self,
-        area: Rect,
-        buf: &mut Buffer,
-        ctx: &ViewContext,
-        _current_widget_context: CurrentWidgetContext,
-    ) {
+    type Mount = Focus;
+
+    fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, Of<Self>>) {
         let snapshot = self.matcher.snapshot();
         let framed = self.place.is_some();
         if framed {
@@ -666,27 +638,15 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Renderable for Picke
         if let Some(preview_area) = preview_area
             && let Some(preview_widget) = &self.config.preview
         {
-            preview_widget.render(preview_area, buf, ctx);
+            preview_widget.render(preview_area, buf, ctx.in_window());
         }
     }
 
-    fn settle(
-        &mut self,
-        ctx: &mut dyn ExecutionContext,
-        _current_widget_context: CurrentWidgetContext,
-    ) {
-        let area = self.preview_area(ctx);
+    fn settle(&mut self, ctx: &mut CtxMut<'_, Of<Self>>) {
+        let area = self.preview_area(ctx.area());
         if let Some(preview) = &mut self.config.preview {
-            preview.settle(area, ctx);
+            preview.settle(area, &mut ctx.in_window_mut());
         }
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
     }
 }
 
@@ -708,10 +668,10 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
         (chunks[0], Some(chunks[1]))
     }
 
-    /// Where the preview is drawn as the window stands, if there is one.
-    fn preview_area(&self, ctx: &dyn ExecutionContext) -> Option<Rect> {
+    /// Where the preview is drawn when the picker is drawn in `area`, if there is one.
+    fn preview_area(&self, area: Option<Rect>) -> Option<Rect> {
         self.config.preview.as_ref()?;
-        let (_, preview) = self.beside_preview(self.within_frame(ctx.area()?));
+        let (_, preview) = self.beside_preview(self.within_frame(area?));
         preview
     }
 
@@ -733,7 +693,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
         framed: bool,
         area: Rect,
         buf: &mut Buffer,
-        ctx: &ViewContext,
+        ctx: Ctx<'_, Of<Self>>,
     ) {
         let layout = Layout::default()
             .direction(Direction::Vertical)
@@ -790,15 +750,11 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
 }
 
 impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Focusable for PickerWidget<M, T, S> {
-    fn cursor(&self, area: Rect, _ctx: &ViewContext, _: CurrentWidgetContext) -> Option<Cursor> {
+    fn cursor(&self, area: Rect, _ctx: Ctx<'_, Of<Self>>) -> Option<Cursor> {
         self.input.cursor(self.input_area(area))
     }
 
-    fn handle_input(
-        &mut self,
-        input: &TerminalInput,
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) {
+    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut CtxMut<'_, Of<Self>>) {
         if self.input.edit(input, &ctx.config().editor) {
             self.query_edited();
         }
@@ -806,18 +762,13 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Focusable for Picker
 }
 
 impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Floatable for PickerWidget<M, T, S> {
-    fn place(
-        &self,
-        space: FloatSpace<'_>,
-        _ctx: &ViewContext,
-        _: CurrentWidgetContext,
-    ) -> Option<Rect> {
-        let Some(place) = &self.place else { return Some(space.full) };
+    fn place(&self, ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
+        let Some(place) = &self.place else { return Some(ctx.window_area()) };
         let matched = self.matcher.snapshot().matched_item_count().max(1);
         // The input line above the matches, inside the frame.
         let chrome = 1 + PopupFrame::CHROME.height;
         let rows = u16::try_from(matched).unwrap_or(u16::MAX).saturating_add(chrome);
-        Some(place(&space, rows))
+        Some(place(ctx.in_window(), rows))
     }
 }
 
