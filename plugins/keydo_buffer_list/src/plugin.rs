@@ -7,7 +7,8 @@ use keydo_core::buffer::events::OpenedBuffer;
 use keydo_core::buffer::events::RetargetedBuffer;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
 use keydo_core::keymap::LayerId;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
@@ -43,17 +44,17 @@ impl BufferListPlugin {
         Self
     }
 
-    pub fn open(&mut self, _payload: &(), ctx: &mut dyn ExecutionContext) -> PluginActionResult {
+    pub fn open(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
         let mut command = std::process::Command::new("kdc");
         command.arg("--action");
         command.arg(ShowBufferList::ID);
-        command.add_server_arg(ctx);
-        command.add_origin_window_arg(ctx);
-        command.run_in_pane(ctx, LaunchMode::Float)?;
+        command.add_server_arg(ctx.read_only());
+        command.add_origin_window_arg(ctx.read_only());
+        command.run_in_pane(ctx.read_only(), LaunchMode::Float)?;
         Ok(PluginActionOutcome::Done)
     }
 
-    pub fn show(&mut self, _payload: &(), ctx: &mut dyn ExecutionContext) -> PluginActionResult {
+    pub fn show(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
         let preview = BufferPreviewWidget::new(Box::new(|item: &BufferListItem| {
             BufferTarget::new(item.buffer_id, None)
         }));
@@ -71,14 +72,13 @@ impl BufferListPlugin {
 
         let (mut widget, _injector): (BufferListPicker, _) =
             PickerWidget::new(config, None, None, ctx.dispatch().clone());
-        widget.replace_items(open_buffers(&*ctx), |item| item.buffer_id);
+        widget.replace_items(open_buffers(ctx.read_only()), |item| item.buffer_id);
 
-        let Some(mut window) = ctx.current_window() else { return Ok(PluginActionOutcome::Done) };
-        let handle = widget.open::<BufferListMode>(&mut window)?;
-        window.on::<OpenedBuffer>().target_focus(handle).call(relist);
-        window.on::<ClosedBuffer>().target_focus(handle).call(relist);
-        window.on::<ModifiedChanged>().target_focus(handle).call(relist);
-        window.on::<RetargetedBuffer>().target_focus(handle).call(relist);
+        let handle = widget.open::<BufferListMode>(ctx);
+        ctx.on::<OpenedBuffer>().target(handle).call(relist);
+        ctx.on::<ClosedBuffer>().target(handle).call(relist);
+        ctx.on::<ModifiedChanged>().target(handle).call(relist);
+        ctx.on::<RetargetedBuffer>().target(handle).call(relist);
         Ok(PluginActionOutcome::Done)
     }
 }

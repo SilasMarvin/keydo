@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::Arc;
 
 use clap::Parser;
 use clap::ValueEnum;
@@ -11,15 +12,17 @@ use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::core::BufferLifetime;
 use keydo_core::buffer::core::BufferSource;
-use keydo_core::buffer::store::BufferStore;
 use keydo_core::buffer::store::RemoveBufferError;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::CtxScope;
+use keydo_core::context::InWindow;
+use keydo_core::context::Of;
 use keydo_core::notification::Notification;
 use keydo_core::notification::UserNotification;
 use keydo_core::plugin::PluginResult;
-use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::document::save;
 use keydo_core_actions::ShowBuffer;
 use keydo_core_actions::ShowBufferArgs;
@@ -27,6 +30,7 @@ use keydo_picker::NucleoMatcher;
 use keydo_picker::PickerItem;
 use keydo_picker::PickerRow;
 use keydo_picker::PickerWidget;
+use parking_lot::RwLock;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -53,10 +57,9 @@ impl PickerItem for BufferListItem {
     }
 }
 
-/// The buffers that stay open until closed, by name.
-pub(crate) fn listed(buffers: &BufferStore, root: &Path) -> Vec<BufferListItem> {
+/// Those of `buffers` that stay open until closed, by name.
+pub(crate) fn listed(buffers: Vec<Arc<RwLock<Buffer>>>, root: &Path) -> Vec<BufferListItem> {
     let mut items: Vec<BufferListItem> = buffers
-        .values()
         .iter()
         .filter_map(|buffer| {
             let buffer = buffer.read();
@@ -71,8 +74,8 @@ pub(crate) fn listed(buffers: &BufferStore, root: &Path) -> Vec<BufferListItem> 
     items
 }
 
-pub(crate) fn open_buffers(ctx: &dyn ExecutionContext) -> Vec<BufferListItem> {
-    listed(ctx.buffers(), ctx.workspace().active_root())
+pub(crate) fn open_buffers(ctx: Ctx<'_, InWindow>) -> Vec<BufferListItem> {
+    listed(ctx.buffers().values(), ctx.active_root())
 }
 
 /// A file's path relative to `root` when it is inside it, or a memory buffer's name.
@@ -89,9 +92,9 @@ fn name(buffer: &Buffer, root: &Path) -> String {
 pub(crate) fn relist<P>(
     picker: &mut BufferListPicker,
     _: &P,
-    ctx: &mut dyn ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<BufferListPicker>>,
 ) -> PluginResult {
-    picker.replace_items(open_buffers(ctx), |item| item.buffer_id);
+    picker.replace_items(open_buffers(ctx.in_window()), |item| item.buffer_id);
     Ok(())
 }
 
@@ -116,14 +119,10 @@ pub struct CloseBufferListSelectionArgs {
 
 pub fn open_selected(
     picker: &mut BufferListPicker,
-    widget_id: WidgetId,
     payload: &ParsedActionParams<OpenBufferListSelectionArgs>,
-    ctx: &mut dyn ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<BufferListPicker>>,
 ) -> WidgetActionResult<BufferListPicker> {
-    let Some(origin_window_id) = ctx.current_window().map(|window| window.origin().window_id)
-    else {
-        return Ok(WidgetActionOutcome::Done);
-    };
+    let origin_window_id = ctx.origin().window_id;
 
     if let Some(item) = picker.selected_item() {
         match payload.params.target {
@@ -139,24 +138,21 @@ pub fn open_selected(
                 let mut command = std::process::Command::new("kdc");
                 command.arg("--action");
                 command.arg(format!("{} {}", ShowBuffer::ID, item.buffer_id));
-                command.add_server_arg(ctx);
-                command.run_in_pane(ctx, LaunchMode::NewPane)?;
+                command.add_server_arg(ctx.read_only());
+                command.run_in_pane(ctx.in_window(), LaunchMode::NewPane)?;
             }
         }
     }
 
     picker.close();
-    if let Some(mut window) = ctx.current_window() {
-        window.remove_widget(widget_id);
-    }
+    ctx.remove();
     Ok(WidgetActionOutcome::Done)
 }
 
 pub fn save_selected(
     picker: &mut BufferListPicker,
-    _widget_id: WidgetId,
     _payload: &(),
-    ctx: &mut dyn ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<BufferListPicker>>,
 ) -> WidgetActionResult<BufferListPicker> {
     let Some(item) = picker.selected_item() else { return Ok(WidgetActionOutcome::Done) };
     let Some(buffer) = ctx.buffers().get(item.buffer_id) else {
@@ -172,12 +168,11 @@ pub fn save_selected(
 
 pub fn close_selected(
     picker: &mut BufferListPicker,
-    _widget_id: WidgetId,
     payload: &ParsedActionParams<CloseBufferListSelectionArgs>,
-    ctx: &mut dyn ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<BufferListPicker>>,
 ) -> WidgetActionResult<BufferListPicker> {
     let Some(item) = picker.selected_item() else { return Ok(WidgetActionOutcome::Done) };
-    if let Err(refused) = close(ctx.buffers(), item.buffer_id, payload.params.force) {
+    if let Err(refused) = close(ctx, item.buffer_id, payload.params.force) {
         let reason = match refused {
             CloseRefused::Unsaved => "has unsaved changes",
             CloseRefused::Shown => "is still shown in a window",
@@ -194,22 +189,22 @@ pub(crate) enum CloseRefused {
 }
 
 /// Removes the buffer unless it has unsaved changes and `force` is off, or something holds it.
-pub(crate) fn close(
-    buffers: &BufferStore,
+pub(crate) fn close<S: CtxScope>(
+    ctx: &mut CtxMut<'_, S>,
     buffer_id: BufferId,
     force: bool,
 ) -> Result<(), CloseRefused> {
-    let modified = buffers.get(buffer_id).is_some_and(|buffer| buffer.read().is_modified());
+    let modified = ctx.buffers().get(buffer_id).is_some_and(|buffer| buffer.read().is_modified());
     if modified && !force {
         return Err(CloseRefused::Unsaved);
     }
-    match buffers.remove(buffer_id) {
+    match ctx.remove_buffer(buffer_id) {
         Ok(()) | Err(RemoveBufferError::NotOpen { .. }) => Ok(()),
         Err(RemoveBufferError::InUse { .. }) => Err(CloseRefused::Shown),
     }
 }
 
-fn notify_error(ctx: &dyn ExecutionContext, message: String) {
+fn notify_error<S: CtxScope>(ctx: &CtxMut<'_, S>, message: String) {
     ctx.dispatch().dispatch_event::<UserNotification>(Notification::error(message));
 }
 

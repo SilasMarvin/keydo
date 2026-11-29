@@ -1131,6 +1131,7 @@ dependencies = [
  "keydo_core",
  "keydo_core_actions",
  "keydo_picker",
+ "parking_lot",
  "ropey",
  "serde",
 ]

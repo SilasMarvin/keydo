@@ -9,7 +9,9 @@ keydo_core = { path = "../../crates/keydo_core" }
 keydo_core_actions = { path = "../keydo_core_actions" }
 keydo_picker = { path = "../keydo_picker" }
 clap = { version = "4.5.53", features = ["derive"] }
+parking_lot = "0.12.5"
 serde = { version = "1.0.228", features = ["derive"] }
 
 [dev-dependencies]
+keydo_core = { path = "../../crates/keydo_core", features = ["test-support"] }
 ropey = { version = "1.6.1", default-features = false, features = ["simd", "cr_lines"] }

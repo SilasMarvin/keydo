@@ -5,7 +5,11 @@ use keydo_core::buffer::BufferId;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::store::BufferHandle;
 use keydo_core::buffer::store::BufferStore;
+use keydo_core::config::EditorConfig;
 use keydo_core::syntax::Loader;
+use keydo_core::test::runtime;
+use keydo_core::test::runtime::NoopDispatchSink;
+use keydo_core::test::runtime::Stage;
 use keydo_core::transaction::Transaction;
 use ropey::Rope;
 
@@ -16,6 +20,12 @@ use super::listed;
 
 fn store() -> Arc<BufferStore> {
     Arc::new(BufferStore::new())
+}
+
+/// A stage whose own shown buffer is never the one a test closes.
+fn stage() -> Stage {
+    let shown = Buffer::builder().from_rope("shown", Rope::from("text")).build().expect("build");
+    Stage::new(runtime::env(EditorConfig::default()), shown, Arc::new(NoopDispatchSink))
 }
 
 fn memory(buffers: &Arc<BufferStore>, name: &str) -> BufferHandle {
@@ -42,7 +52,7 @@ fn every_buffer_kept_until_closed_is_listed_with_whether_it_is_modified() {
     modify(&buffers, scratch.id());
 
     assert_eq!(
-        listed(&buffers, root),
+        listed(buffers.values(), root),
         [
             BufferListItem { buffer_id: scratch.id(), name: "scratch".into(), modified: true },
             BufferListItem { buffer_id: file.id(), name: "src/main.rs".into(), modified: false },
@@ -52,31 +62,35 @@ fn every_buffer_kept_until_closed_is_listed_with_whether_it_is_modified() {
 
 #[test]
 fn a_modified_buffer_closes_only_when_forced() {
-    let buffers = store();
+    let mut stage = stage();
+    let buffers = Arc::clone(stage.env().buffers());
     let buffer_id = memory(&buffers, "scratch").id();
     modify(&buffers, buffer_id);
 
-    assert_eq!(close(&buffers, buffer_id, false), Err(CloseRefused::Unsaved));
+    assert_eq!(stage.handle(|ctx| close(ctx, buffer_id, false)), Err(CloseRefused::Unsaved));
     assert!(buffers.contains(buffer_id));
-    assert_eq!(close(&buffers, buffer_id, true), Ok(()));
+    assert_eq!(stage.handle(|ctx| close(ctx, buffer_id, true)), Ok(()));
     assert!(!buffers.contains(buffer_id));
 }
 
 #[test]
 fn a_buffer_something_holds_is_not_closed() {
-    let buffers = store();
+    let mut stage = stage();
+    let buffers = Arc::clone(stage.env().buffers());
     let shown = memory(&buffers, "scratch");
 
-    assert_eq!(close(&buffers, shown.id(), false), Err(CloseRefused::Shown));
+    assert_eq!(stage.handle(|ctx| close(ctx, shown.id(), false)), Err(CloseRefused::Shown));
     assert!(buffers.contains(shown.id()));
 }
 
 #[test]
 fn a_closed_buffer_leaves_the_list() {
-    let buffers = store();
+    let mut stage = stage();
+    let buffers = Arc::clone(stage.env().buffers());
     let buffer_id = memory(&buffers, "scratch").id();
 
-    close(&buffers, buffer_id, false).expect("closes");
+    stage.handle(|ctx| close(ctx, buffer_id, false)).expect("closes");
 
-    assert_eq!(listed(&buffers, Path::new("/")), []);
+    let listed = listed(buffers.values(), Path::new("/"));
+    assert!(listed.iter().all(|item| item.buffer_id != buffer_id));
 }
