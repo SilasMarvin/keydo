@@ -33,6 +33,7 @@ pub mod builder;
 mod server;
 
 use keydo_core::context::RuntimeEnv;
+use keydo_core::context::RuntimeParts;
 use keydo_core::live_config::LiveConfig;
 use keydo_core::server::LoggingInfo;
 use keydo_core::server::ServerSnapshot;
@@ -236,7 +237,7 @@ impl Keydo {
                 .context(ThemeLoadSnafu { name: self.config.theme.name.clone() })?,
         );
         let (live_config, live_config_writer) = LiveConfig::new(self.config, runtime);
-        let env = RuntimeEnv {
+        let env = RuntimeEnv::new(RuntimeParts {
             buffers: Arc::new(BufferStore::default()),
             live_config,
             actions: self.actions,
@@ -247,7 +248,9 @@ impl Keydo {
             globals: GlobalExtensions::new(),
             server_snapshot: ServerSnapshot::new(args.server, self.logging),
             watcher: FileWatcher::new().context(StartingWatcherSnafu)?,
-        };
+            cwd: std::env::current_dir()
+                .unwrap_or_else(|_| keydo_loader::config::fallback_base_dir()),
+        });
         let runner = ServerRunner::new(
             env,
             live_config_writer,

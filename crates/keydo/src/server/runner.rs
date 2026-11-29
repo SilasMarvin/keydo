@@ -22,12 +22,10 @@ use keydo_core::buffer::events::ClosedBuffer;
 use keydo_core::buffer::events::EditedBuffer;
 use keydo_core::buffer::events::ModifiedChange;
 use keydo_core::buffer::events::ModifiedChanged;
-use keydo_core::buffer::events::OpenedBuffer;
 use keydo_core::buffer::events::RetargetedBuffer;
-use keydo_core::buffer::events::SavedBuffer;
 use keydo_core::config::GlobalConfig;
-use keydo_core::context::ExecutionContextFactory;
-use keydo_core::context::ExecutionContextInner;
+use keydo_core::context::CtxFactory;
+use keydo_core::context::EventCtx;
 use keydo_core::context::RuntimeEnv;
 use keydo_core::context::WindowLookup;
 use keydo_core::dispatch::Delayed;
@@ -50,10 +48,8 @@ use keydo_core::term::TerminalEvent;
 use keydo_core::term::TerminalInputEvent;
 use keydo_core::tui::widget::Flow;
 use keydo_core::tui::widget::KeyClaim;
-use keydo_core::tui::widget::ViewEnv;
 use keydo_core::tui::widget::WidgetId;
 use keydo_core::window::ActiveWidget;
-use keydo_core::window::FocusId;
 use keydo_core::window::KeyOutcome;
 use keydo_core::window::PendingKeysSnapshot;
 use keydo_core::window::SETTLE_PASSES;
@@ -64,7 +60,6 @@ use keydo_core::window::WindowEventDispatchError;
 use keydo_core::window::WindowId;
 use keydo_core::window::WindowOp;
 use keydo_core::window::WindowOpened;
-use keydo_core::workspace::WorkspaceCache;
 use keydo_server_common::BufferCellUpdate;
 use keydo_server_common::ClientEvent;
 use keydo_server_common::InitRequest;
@@ -355,7 +350,7 @@ pub struct WindowState {
     pub client: KeydoClientClient,
     pub last_buffer: Option<ratatui::buffer::Buffer>,
     /// The widget taking the keystream, and the claim feeding it.
-    pub active_claim: Option<(FocusId, KeyClaim)>,
+    pub active_claim: Option<(WidgetId, KeyClaim)>,
 }
 
 pub struct ServerRunner {
@@ -365,7 +360,6 @@ pub struct ServerRunner {
     windows: Windows,
     dispatch_sink: Arc<RunnerDispatchSink>,
     splash_factory: Option<crate::SplashFactory>,
-    workspace_cache: WorkspaceCache,
     /// Windows a handler wrote into, to settle and repaint.
     written_to: HashSet<WindowId>,
     /// Windows settled since they were written into, still to repaint.
@@ -393,7 +387,7 @@ impl ServerRunner {
         splash_factory: Option<crate::SplashFactory>,
     ) -> io::Result<Self> {
         let buffer_watcher =
-            BufferWatcher::new(env.watcher.clone(), Arc::clone(&env.buffers), tx.clone())?;
+            BufferWatcher::new(env.watcher().clone(), Arc::clone(env.buffers()), tx.clone())?;
         let dispatch_sink = Arc::new(RunnerDispatchSink::new(tx));
         Ok(Self {
             env,
@@ -406,7 +400,6 @@ impl ServerRunner {
             buffer_watcher,
             dispatch_sink,
             splash_factory,
-            workspace_cache: WorkspaceCache::new(),
         })
     }
 
@@ -642,7 +635,7 @@ impl ServerRunner {
     }
 
     fn handle_event(&mut self, event: &Event, render_windows: &mut HashSet<WindowId>) {
-        match event.addressed_to() {
+        match event.window() {
             Some(window_id) => {
                 let span = tracing::info_span!("window_event", window_id = window_id);
                 let _guard = span.enter();
@@ -705,12 +698,13 @@ impl ServerRunner {
                 self.dispatch_sink.clone(),
                 origin_window_id,
                 origin_active_widget,
+                &self.env,
             )
         } else {
             let buffer =
                 BufferBuilder::new().scratch("scratch").build().context(BuildBufferSnafu)?;
-            let buffer_handle = self.env.buffers.insert(buffer);
-            let buffer = self.env.buffers.get_from_handle(&buffer_handle);
+            let buffer_handle = self.env.buffers().insert(buffer);
+            let buffer = self.env.buffers().get_from_handle(&buffer_handle);
 
             Window::new_with_active_buffer(
                 width,
@@ -729,9 +723,7 @@ impl ServerRunner {
             window_id,
             WindowState { window, client, last_buffer: None, active_claim: None },
         );
-        if let Err(err) = self.handle_windowless_event(&Event::new::<WindowOpened>(window_id)) {
-            tracing::error!("Window opened handlers failed for window {window_id}: {err:#}");
-        }
+        self.deliver_addressed(window_id, &Event::new_in::<WindowOpened>(window_id, ()));
 
         Ok(window_id)
     }
@@ -760,11 +752,8 @@ impl ServerRunner {
         // Out of the map so the factory's window lookup cannot alias it.
         let Some(mut window_state) = self.windows.remove(&window_id) else { return true };
         let ops = {
-            let workspace = self
-                .workspace_cache
-                .snapshot(window_state.window.active_buffer_id, &self.env.buffers);
-            let factory = ExecutionContextFactory::new(&self.env, &dispatch, &self.windows);
-            window_state.window.settle_widgets(&factory, &workspace)
+            let factory = CtxFactory::new(&self.env, &dispatch, &self.windows);
+            window_state.window.settle_widgets(&factory)
         };
         self.windows.insert(window_id, window_state);
         let quiet = ops.is_empty();
@@ -811,7 +800,7 @@ impl ServerRunner {
         window_id: WindowId,
         request: ActionRequest,
     ) -> ServerResponse<()> {
-        let invocation = match request.resolve(&self.env.actions) {
+        let invocation = match request.resolve(self.env.actions()) {
             Ok(invocation) => invocation,
             Err(err) => return self.reject_action_request(err.to_string()),
         };
@@ -873,7 +862,10 @@ impl ServerRunner {
             window_state.window.height = height;
             self.process_event(
                 window_id,
-                &Event::new::<TerminalEvent>(TerminalInputEvent { window_id, input: term_event }),
+                &Event::new_in::<TerminalEvent>(
+                    window_id,
+                    TerminalInputEvent { window_id, input: term_event },
+                ),
                 &dispatch,
             )?;
             return Ok(());
@@ -887,7 +879,10 @@ impl ServerRunner {
         let Some(chord) = chord else {
             self.process_event(
                 window_id,
-                &Event::new::<TerminalEvent>(TerminalInputEvent { window_id, input: term_event }),
+                &Event::new_in::<TerminalEvent>(
+                    window_id,
+                    TerminalInputEvent { window_id, input: term_event },
+                ),
                 &dispatch,
             )?;
             return Ok(());
@@ -912,9 +907,9 @@ impl ServerRunner {
             let window_state =
                 self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
             let active = window_state.window.focused_widget();
-            let mode = active.mode;
+            let mode = active.mode();
             let counts = mode.counts();
-            let trie = window_state.window.keymap(&self.env.keymaps);
+            let trie = window_state.window.keymap(self.env.keymaps());
             window_state.window.on_key(chord, term_event, &trie, mode, counts)
         };
 
@@ -922,7 +917,10 @@ impl ServerRunner {
             let result = match outcome {
                 KeyOutcome::Replay(event) => self.process_event(
                     window_id,
-                    &Event::new::<TerminalEvent>(TerminalInputEvent { window_id, input: event }),
+                    &Event::new_in::<TerminalEvent>(
+                        window_id,
+                        TerminalInputEvent { window_id, input: event },
+                    ),
                     &dispatch,
                 ),
                 KeyOutcome::Invoke { invocation, pending_keys } => {
@@ -968,17 +966,13 @@ impl ServerRunner {
                 self.run_action_invocation(window_id, &invocation, dispatch)
             }
             BindingInvocation::Inline(handler) => {
-                let factory = ExecutionContextFactory::new(&self.env, dispatch, &self.windows);
+                let factory = CtxFactory::new(&self.env, dispatch, &self.windows);
                 let window_state =
                     self.windows.get(&window_id).context(UnknownWindowSnafu { window_id })?;
-                let workspace_snapshot = self
-                    .workspace_cache
-                    .snapshot(window_state.window.active_buffer_id, &self.env.buffers);
                 // Inline keybinds run against the full window (nothing detached).
-                let (result, ops) =
-                    factory.with_window(&window_state.window, &workspace_snapshot, |ctx| {
-                        handler(ctx).context(InlineKeybindingSnafu)
-                    });
+                let (result, ops) = factory.in_window(&window_state.window, |ctx| {
+                    handler(ctx).context(InlineKeybindingSnafu)
+                });
                 self.apply_queued_ops(ops).ok();
                 self.settle_widgets(window_id);
                 result
@@ -1027,78 +1021,45 @@ impl ServerRunner {
         event: &Event,
         dispatch: &DispatchBus,
     ) -> Result<bool, RunnerError> {
-        self.update_workspace_cache_for_event(event);
         let window_state =
             self.windows.get(&window_id).context(UnknownWindowSnafu { window_id })?;
 
-        let plugin_workspace_snapshot =
-            self.workspace_cache.snapshot(window_state.window.active_buffer_id, &self.env.buffers);
         // Plugin event handlers run against the full window (nothing detached).
-        let factory = ExecutionContextFactory::new(&self.env, dispatch, &self.windows);
+        let factory = CtxFactory::new(&self.env, dispatch, &self.windows);
         let plugins = &mut self.plugins;
-        let (plugin_event_result, ops) =
-            factory.with_window(&window_state.window, &plugin_workspace_snapshot, |ctx| {
-                for plugin in plugins.plugins_mut().iter_mut() {
-                    if let Err(err) = plugin.handle_event(event.event_type, &*event.payload, ctx) {
-                        match err {
-                            PluginDispatchError::EventHandlerFailed { source, .. } => {
-                                return Err(RunnerError::PluginEvent {
-                                    source,
-                                    location: location!(),
-                                });
-                            }
-                            _ => {
-                                tracing::error!("Plugin event dispatch failed: {err}");
-                                return Err(RunnerError::PluginDispatch {
-                                    source: Box::new(err),
-                                    location: location!(),
-                                });
-                            }
+        let (plugin_event_result, ops) = factory.in_window(&window_state.window, |ctx| {
+            for plugin in plugins.plugins_mut().iter_mut() {
+                let ctx = EventCtx::InWindow(&mut *ctx);
+                if let Err(err) = plugin.handle_event(event.event_type, &*event.payload, ctx) {
+                    match err {
+                        PluginDispatchError::EventHandlerFailed { source, .. } => {
+                            return Err(RunnerError::PluginEvent { source, location: location!() });
+                        }
+                        _ => {
+                            tracing::error!("Plugin event dispatch failed: {err}");
+                            return Err(RunnerError::PluginDispatch {
+                                source: Box::new(err),
+                                location: location!(),
+                            });
                         }
                     }
                 }
-                Ok(())
-            });
+            }
+            Ok(())
+        });
         self.apply_queued_ops(ops).ok();
         plugin_event_result?;
         // A widget is placed and run against text its window's editor has followed.
         self.follow_edits();
 
-        let active_buffer_id = self
-            .windows
-            .get(&window_id)
-            .context(UnknownWindowSnafu { window_id })?
-            .window
-            .active_buffer_id;
-
-        let widget_workspace_snapshot =
-            self.workspace_cache.snapshot(active_buffer_id, &self.env.buffers);
         // Held aside for the call: a widget of it is detached while it runs.
         let mut window_state =
             self.windows.remove(&window_id).context(UnknownWindowSnafu { window_id })?;
-        let dispatched = window_state.window.dispatch_widget_event(
-            event,
-            &self.env,
-            dispatch,
-            &widget_workspace_snapshot,
-            &self.windows,
-        );
-        let (dispatched, ops) = dispatched;
+        let factory = CtxFactory::new(&self.env, dispatch, &self.windows);
+        let (dispatched, ops) = window_state.window.dispatch_widget_event(event, &factory);
         self.windows.insert(window_id, window_state);
         self.apply_queued_ops(ops).ok();
         dispatched.context(WidgetEventSnafu)
-    }
-
-    fn update_workspace_cache_for_event(&mut self, event: &Event) {
-        let is_workspace_event = event.event_type == TypeId::of::<OpenedBuffer>()
-            || event.event_type == TypeId::of::<SavedBuffer>();
-
-        if !is_workspace_event {
-            return;
-        }
-
-        let Some(buffer_id) = event.payload.downcast_ref::<BufferId>() else { return };
-        self.workspace_cache.update_for_buffer_id(&self.env.buffers, *buffer_id);
     }
 
     fn resolve_dispatch_target(
@@ -1146,25 +1107,14 @@ impl ServerRunner {
     ) -> Result<(), RunnerError> {
         let registered = self
             .env
-            .actions
+            .actions()
             .get(&invocation.action)
             .context(UnknownActionSnafu { action: invocation.action })?;
 
-        let factory = ExecutionContextFactory::new(&self.env, dispatch, &self.windows);
+        let factory = CtxFactory::new(&self.env, dispatch, &self.windows);
 
-        let payload = {
-            let workspace_snapshot = self
-                .workspace_cache
-                .snapshot(window_state.window.active_buffer_id, &self.env.buffers);
-            // Param evaluation reads the full window (nothing detached).
-            let (outcome, ops) =
-                factory.with_window(&window_state.window, &workspace_snapshot, |ctx| {
-                    invocation.params.evaluate(ctx)
-                });
-            // Queued during param evaluation; applied once the window is back in the map.
-            queued.extend(ops);
-            outcome
-        };
+        // Param evaluation reads the full window (nothing detached).
+        let payload = factory.read(&window_state.window, |ctx| invocation.params.evaluate(ctx));
 
         ensure!(
             payload.as_ref().type_id() == registered.params_type,
@@ -1177,9 +1127,6 @@ impl ServerRunner {
 
         match &registered.kind {
             keydo_core::action::ActionKind::Plugin { .. } => {
-                let workspace_snapshot = self
-                    .workspace_cache
-                    .snapshot(window_state.window.active_buffer_id, &self.env.buffers);
                 // Resolved before the context opens: nothing has been queued yet,
                 // so failing here has nothing to apply.
                 let plugin =
@@ -1192,27 +1139,26 @@ impl ServerRunner {
                     })?;
 
                 // Plugin action handlers run against the full window.
-                let (handle_result, ops) =
-                    factory.with_window(&window_state.window, &workspace_snapshot, |ctx| {
-                        plugin.handle_action(&invocation.action, payload.as_ref(), ctx).map_err(
-                            |err| match err {
-                                PluginDispatchError::ActionHandlerFailed { source, .. } => {
-                                    RunnerError::PluginAction {
-                                        action: invocation.action,
-                                        source,
-                                        location: location!(),
-                                    }
+                let (handle_result, ops) = factory.in_window(&window_state.window, |ctx| {
+                    plugin.handle_action(&invocation.action, payload.as_ref(), ctx).map_err(|err| {
+                        match err {
+                            PluginDispatchError::ActionHandlerFailed { source, .. } => {
+                                RunnerError::PluginAction {
+                                    action: invocation.action,
+                                    source,
+                                    location: location!(),
                                 }
-                                _ => {
-                                    tracing::error!("Plugin action dispatch failed: {err}");
-                                    RunnerError::PluginDispatch {
-                                        source: Box::new(err),
-                                        location: location!(),
-                                    }
+                            }
+                            _ => {
+                                tracing::error!("Plugin action dispatch failed: {err}");
+                                RunnerError::PluginDispatch {
+                                    source: Box::new(err),
+                                    location: location!(),
                                 }
-                            },
-                        )
-                    });
+                            }
+                        }
+                    })
+                });
                 queued.extend(ops);
                 handle_result?;
 
@@ -1230,29 +1176,24 @@ impl ServerRunner {
 
                 ensure!(
                     bindings.iter().any(|ctx| {
-                        ctx.widget_type == target.widget_type
-                            && (ctx.mode.is_none() || ctx.mode == Some(target.mode))
+                        ctx.widget_type == target.widget_type()
+                            && (ctx.mode.is_none() || ctx.mode == Some(target.mode()))
                     }),
                     WidgetActionWrongContextSnafu {
                         action: invocation.action,
-                        mode: target.mode,
-                        widget_type: target.widget_type,
+                        mode: target.mode(),
+                        widget_type: target.widget_type(),
                     }
                 );
 
-                let workspace_snapshot = self
-                    .workspace_cache
-                    .snapshot(window_state.window.active_buffer_id, &self.env.buffers);
-                let dispatched = factory.with_focus_widget(
-                    &mut window_state.window,
-                    target.id.widget_id(),
-                    &workspace_snapshot,
-                    |widget, ctx| (handler)(widget, target.id.widget_id(), payload.as_ref(), ctx),
-                );
+                let dispatched =
+                    factory.with_focus_widget(&mut window_state.window, target.id(), |widget| {
+                        (handler)(widget, payload.as_ref())
+                    });
                 let Some((result, ops)) = dispatched else {
                     return MissingWidgetForActionSnafu {
                         action: invocation.action,
-                        widget_id: target.id.widget_id(),
+                        widget_id: target.id(),
                     }
                     .fail();
                 };
@@ -1260,7 +1201,7 @@ impl ServerRunner {
                 queued.extend(ops);
                 let outcome = result.context(WidgetActionSnafu { action: invocation.action })?;
 
-                Self::apply_action_outcome(window_state, target.id, outcome);
+                Self::apply_action_outcome(window_state, target.id(), outcome);
 
                 Ok(())
             }
@@ -1278,24 +1219,18 @@ impl ServerRunner {
                         )?;
                         window_state
                             .window
-                            .newest_live_attachment(host.id, *attachment_type)
+                            .newest_live_attachment(host.id(), *attachment_type)
                             .context(MissingAttachmentForActionSnafu {
                                 action: invocation.action,
                             })?
                     }
                 };
 
-                let workspace_snapshot = self
-                    .workspace_cache
-                    .snapshot(window_state.window.active_buffer_id, &self.env.buffers);
                 let dispatched = factory.with_attachment(
                     &mut window_state.window,
                     id,
                     *attachment_type,
-                    &workspace_snapshot,
-                    |attachment, widget, ctx| {
-                        (handler.0)(attachment, widget, payload.as_ref(), ctx)
-                    },
+                    |attachment, widget| (handler.0)(attachment, widget, payload.as_ref()),
                 );
                 let Some((result, ops)) = dispatched else {
                     // A key bound to an attachment that an earlier action of the same key took off.
@@ -1313,7 +1248,7 @@ impl ServerRunner {
 
     fn apply_action_outcome(
         window_state: &mut WindowState,
-        claimant: FocusId,
+        claimant: WidgetId,
         outcome: keydo_core::action::ErasedWidgetActionOutcome,
     ) {
         match outcome {
@@ -1348,17 +1283,11 @@ impl ServerRunner {
             self.windows.insert(window_id, window_state);
             return Ok(());
         };
-        let widget_id = claimant.widget_id();
+        let widget_id = claimant;
 
-        let workspace_snapshot =
-            self.workspace_cache.snapshot(window_state.window.active_buffer_id, &self.env.buffers);
-        let factory = ExecutionContextFactory::new(&self.env, dispatch, &self.windows);
-        let dispatched = factory.with_focus_widget(
-            &mut window_state.window,
-            widget_id,
-            &workspace_snapshot,
-            |widget, ctx| claim(widget, widget_id, ctx, chord),
-        );
+        let factory = CtxFactory::new(&self.env, dispatch, &self.windows);
+        let dispatched = factory
+            .with_focus_widget(&mut window_state.window, widget_id, |widget| claim(widget, chord));
         let Some((flow, ops)) = dispatched else {
             tracing::warn!(
                 window_id,
@@ -1381,35 +1310,36 @@ impl ServerRunner {
     /// Delivers an event that named no window to every window's widgets, and once to plugins.
     fn handle_windowless_event(&mut self, event: &Event) -> Result<(), RunnerError> {
         tracing::info!("Dispatching event: {}", event.event_name);
-        self.update_workspace_cache_for_event(event);
 
         let bus = self.bus();
-        let workspace = self.workspace_cache.snapshot(None, &self.env.buffers);
-        let mut ctx =
-            ExecutionContextInner::new_windowless(&self.env, &bus, &workspace, &self.windows);
-        let mut failure = None;
-        for plugin in self.plugins.plugins_mut().iter_mut() {
-            if let Err(err) = plugin.handle_event(event.event_type, &*event.payload, &mut ctx) {
-                match err {
-                    PluginDispatchError::EventHandlerFailed { source, .. } => {
-                        failure.get_or_insert(RunnerError::PluginEvent {
-                            source,
-                            location: location!(),
-                        });
-                    }
-                    _ => {
-                        tracing::error!("Plugin event dispatch failed: {err}");
-                        failure.get_or_insert(RunnerError::PluginDispatch {
-                            source: Box::new(err),
-                            location: location!(),
-                        });
+        let factory = CtxFactory::new(&self.env, &bus, &self.windows);
+        let plugins = &mut self.plugins;
+        let (failure, queued) = factory.windowless(|ctx| {
+            let mut failure = None;
+            for plugin in plugins.plugins_mut().iter_mut() {
+                let ctx = EventCtx::Global(&mut *ctx);
+                if let Err(err) = plugin.handle_event(event.event_type, &*event.payload, ctx) {
+                    match err {
+                        PluginDispatchError::EventHandlerFailed { source, .. } => {
+                            failure.get_or_insert(RunnerError::PluginEvent {
+                                source,
+                                location: location!(),
+                            });
+                        }
+                        _ => {
+                            tracing::error!("Plugin event dispatch failed: {err}");
+                            failure.get_or_insert(RunnerError::PluginDispatch {
+                                source: Box::new(err),
+                                location: location!(),
+                            });
+                        }
                     }
                 }
             }
-        }
 
+            failure
+        });
         // Writes a handler queued against a named window, now that nothing borrows the map.
-        let queued = ctx.into_ops();
         self.apply_queued_ops(queued).ok();
         // A widget is placed and run against text its window's editor has followed.
         self.follow_edits();
@@ -1419,17 +1349,8 @@ impl ServerRunner {
             let dispatch = self.bus();
             // Held aside for the call: the widget being dispatched to is detached from it.
             let Some(mut window_state) = self.windows.remove(&window_id) else { continue };
-            let snapshot = self
-                .workspace_cache
-                .snapshot(window_state.window.active_buffer_id, &self.env.buffers);
-            let dispatched = window_state.window.dispatch_widget_event(
-                event,
-                &self.env,
-                &dispatch,
-                &snapshot,
-                &self.windows,
-            );
-            let (dispatched, ops) = dispatched;
+            let factory = CtxFactory::new(&self.env, &dispatch, &self.windows);
+            let (dispatched, ops) = window_state.window.dispatch_widget_event(event, &factory);
             self.windows.insert(window_id, window_state);
             self.apply_queued_ops(ops).ok();
             if let Err(err) = dispatched {
@@ -1470,7 +1391,7 @@ impl ServerRunner {
 
     /// Stores the config `change` makes with the runtime it needs, returning whether it changed.
     fn configure(&mut self, change: &SettingChange) -> Result<bool, RunnerError> {
-        let current = self.env.live_config.load();
+        let current = self.env.live_config().load();
         let mut config = GlobalConfig::clone(&current.config);
         if !change.apply(&mut config) {
             return Ok(false);
@@ -1498,9 +1419,9 @@ impl ServerRunner {
     /// Acts on what the file watcher found for a buffer, and follows any reload it made.
     fn settle_disk(&mut self, buffer_id: BufferId, check: DiskCheck) {
         let bus = self.bus();
-        let configured = self.env.live_config.load();
+        let configured = self.env.live_config().load();
         let loader = configured.runtime.syntax_loader();
-        self.buffer_watcher.settle(buffer_id, check, &self.env.buffers, loader, &bus);
+        self.buffer_watcher.settle(buffer_id, check, self.env.buffers(), loader, &bus);
         self.flush_buffer_events();
     }
 
@@ -1510,9 +1431,8 @@ impl ServerRunner {
         closed.window.detach_all();
         let ops = {
             let dispatch = self.bus();
-            let workspace = self.workspace_cache.snapshot(None, &self.env.buffers);
-            let factory = ExecutionContextFactory::new(&self.env, &dispatch, &self.windows);
-            closed.window.run_detached(&factory, &workspace)
+            let factory = CtxFactory::new(&self.env, &dispatch, &self.windows);
+            closed.window.run_detached(&factory)
         };
         self.apply_queued_ops(ops).ok();
         self.bus().dispatch_event::<WindowClosed>(window_id);
@@ -1521,7 +1441,7 @@ impl ServerRunner {
 
     /// Drains every buffer's new edits and moves each other editor showing it through them.
     fn follow_edits(&mut self) {
-        for buffer in self.env.buffers.values() {
+        for buffer in self.env.buffers().values() {
             let edits = buffer.write().take_pending_edits();
             for edit in &edits {
                 for (window_id, state) in self.windows.iter_mut() {
@@ -1548,7 +1468,7 @@ impl ServerRunner {
     fn flush_buffer_events(&mut self) {
         self.announce_edits();
         let bus = self.bus();
-        for buffer in self.env.buffers.values() {
+        for buffer in self.env.buffers().values() {
             let mut buffer = buffer.write();
             if let Some(modified) = buffer.take_modified_change() {
                 bus.dispatch_event::<ModifiedChanged>(ModifiedChange {
@@ -1557,13 +1477,13 @@ impl ServerRunner {
                 });
             }
         }
-        for retarget in self.env.buffers.take_retargeted() {
+        for retarget in self.env.buffers().take_retargeted() {
             bus.dispatch_event::<RetargetedBuffer>(retarget);
         }
-        for buffer_id in self.env.buffers.take_closed() {
+        for buffer_id in self.env.buffers().take_closed() {
             bus.dispatch_event::<ClosedBuffer>(buffer_id);
         }
-        self.buffer_watcher.follow(&self.env.buffers);
+        self.buffer_watcher.follow(self.env.buffers());
     }
 
     /// Every window shows notifications.
@@ -1581,13 +1501,14 @@ impl ServerRunner {
         window_id: WindowId,
     ) -> Result<(ratatui::buffer::Buffer, Option<keydo_core::window::CursorRenderInfo>), RunnerError>
     {
-        let window_state =
-            self.windows.get_mut(&window_id).context(UnknownWindowSnafu { window_id })?;
+        // Out of the map so the factory's window lookup cannot alias it.
+        let mut window_state =
+            self.windows.remove(&window_id).context(UnknownWindowSnafu { window_id })?;
         let mut buffer = ratatui::buffer::Buffer::empty(window_state.window.full());
-        let workspace =
-            self.workspace_cache.snapshot(window_state.window.active_buffer_id, &self.env.buffers);
-        let view_env = ViewEnv::new(&self.env, &workspace);
-        let cursor = window_state.window.draw(&view_env, &mut buffer).cursor().cloned();
+        let dispatch = self.bus();
+        let factory = CtxFactory::new(&self.env, &dispatch, &self.windows);
+        let cursor = factory.draw(&mut window_state.window, &mut buffer).cursor().cloned();
+        self.windows.insert(window_id, window_state);
 
         Ok((buffer, cursor))
     }
@@ -1823,6 +1744,7 @@ mod tests {
     use crossterm::event::KeyCode;
     use crossterm::event::KeyEvent;
     use crossterm::event::KeyModifiers;
+    use keydo_core::action::ActionRegistry;
     use keydo_core::action::ActionRegistryBuilder;
     use keydo_core::action::ErasedWidgetActionOutcome;
     use keydo_core::action::KeydoAction;
@@ -1848,7 +1770,12 @@ mod tests {
     use keydo_core::buffer::store::BufferHandle;
     use keydo_core::buffer::store::canonical;
     use keydo_core::config::EditorConfig;
-    use keydo_core::context::ExecutionContext;
+    use keydo_core::context::Ctx;
+    use keydo_core::context::CtxMut;
+    use keydo_core::context::InWindow;
+    use keydo_core::context::Of;
+    use keydo_core::context::RuntimeParts;
+    use keydo_core::context::Target;
     use keydo_core::dispatch::Timer;
     use keydo_core::event::KeydoEvent;
     use keydo_core::keymap::Binding;
@@ -1868,20 +1795,18 @@ mod tests {
     use keydo_core::test::runtime;
     use keydo_core::theme::NOCTIS_BORDO;
     use keydo_core::transaction::Transaction;
-    use keydo_core::tui::widget::CurrentWidgetContext;
     use keydo_core::tui::widget::DockPosition;
     use keydo_core::tui::widget::DockedEntry;
-    use keydo_core::tui::widget::FloatSpace;
     use keydo_core::tui::widget::Floatable;
+    use keydo_core::tui::widget::Focus;
     use keydo_core::tui::widget::Focusable;
+    use keydo_core::tui::widget::RenderOnly;
     use keydo_core::tui::widget::RenderOnlyEntry;
     use keydo_core::tui::widget::Renderable;
-    use keydo_core::tui::widget::ViewContext;
     use keydo_core::tui::widget::editor::Editor;
     use keydo_core::tui::widget::editor::events::SelectionChanged;
     use keydo_core::tui::widget::widget_claim;
     use keydo_core::window::WindowOp;
-    use keydo_core::window::WindowView;
     use parking_lot::RwLock;
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
@@ -1907,6 +1832,27 @@ mod tests {
         let actions = ActionRegistryBuilder::new().finish().expect("action registry");
         let plugins = PluginRegistry::new(Vec::new(), &actions).expect("no plugins");
         (ServerRunner::new(env, writer, plugins, tx, None).expect("runner"), rx)
+    }
+
+    /// `env` sharing its buffers and config, with `keymaps` bound and `actions` registered.
+    fn reassembled(
+        env: &RuntimeEnv,
+        keymaps: KeymapRegistry,
+        actions: ActionRegistry,
+    ) -> RuntimeEnv {
+        RuntimeEnv::new(RuntimeParts {
+            buffers: Arc::clone(env.buffers()),
+            live_config: env.live_config().clone(),
+            actions: Arc::new(actions),
+            keymaps: Arc::new(keymaps),
+            gutters: Arc::clone(env.gutters()),
+            decorations: Arc::clone(env.decorations()),
+            layouts: Arc::clone(env.layouts()),
+            globals: env.globals().clone(),
+            server_snapshot: env.server_snapshot().clone(),
+            watcher: env.watcher().clone(),
+            cwd: env.cwd().to_path_buf(),
+        })
     }
 
     fn remove(widget_id: u64) -> WindowOp {
@@ -1962,7 +1908,7 @@ mod tests {
     fn open_window(runner: &mut ServerRunner) -> WindowId {
         let handle = runner
             .env
-            .buffers
+            .buffers()
             .insert(BufferBuilder::new().scratch("scratch").build().expect("scratch buffer"));
         open_window_on(runner, handle)
     }
@@ -1971,7 +1917,7 @@ mod tests {
     fn open_window_on(runner: &mut ServerRunner, handle: BufferHandle) -> WindowId {
         let (transport, _server) = tarpc::transport::channel::unbounded();
         let client = KeydoClientClient::new(client::Config::default(), transport).spawn();
-        let buffer = runner.env.buffers.get_from_handle(&handle);
+        let buffer = runner.env.buffers().get_from_handle(&handle);
         let window = Window::new_with_active_buffer(
             80,
             24,
@@ -2046,35 +1992,19 @@ mod tests {
     }
 
     impl Renderable for FloatingProbe {
-        fn render(
-            &self,
-            _area: Rect,
-            _buf: &mut Buffer,
-            _ctx: &ViewContext,
-            _current: CurrentWidgetContext,
-        ) {
-        }
-        fn as_any(&self) -> &dyn Any {
-            self
-        }
-        fn as_any_mut(&mut self) -> &mut dyn Any {
-            self
-        }
+        type Mount = Focus;
+
+        fn render(&self, _area: Rect, _buf: &mut Buffer, _ctx: Ctx<'_, Of<Self>>) {}
     }
 
     impl Floatable for FloatingProbe {
-        fn place(
-            &self,
-            _space: FloatSpace<'_>,
-            _ctx: &ViewContext,
-            _: CurrentWidgetContext,
-        ) -> Option<Rect> {
+        fn place(&self, _ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
             Some(Rect::new(0, 0, 4, 1))
         }
     }
 
     impl Focusable for FloatingProbe {
-        fn handle_input(&mut self, _input: &TerminalInput, _ctx: &mut dyn ExecutionContext) {
+        fn handle_input(&mut self, _input: &TerminalInput, _ctx: &mut CtxMut<'_, Of<Self>>) {
             self.hits.raw.fetch_add(1, Ordering::SeqCst);
         }
     }
@@ -2144,7 +2074,7 @@ mod tests {
         const TITLE: &'static str = "Tally";
         type Widget = Editor;
 
-        fn detached(self, _ctx: &mut dyn ExecutionContext) {
+        fn detached(self, _ctx: &mut CtxMut<'_, InWindow>) {
             self.detached.fetch_add(1, Ordering::SeqCst);
         }
     }
@@ -2196,7 +2126,7 @@ mod tests {
         let layer = keymaps.push_layer(LayerId::new("test"), 0);
         for (keys, counter) in editor_keys {
             layer.bindings.push(Binding {
-                scope: KeyScope::Mode { widget_type: editor.widget_type, mode: editor.mode },
+                scope: KeyScope::Mode { widget_type: editor.widget_type(), mode: editor.mode() },
                 sequence: KeySequence::new(keys.chars().map(chord).collect::<Vec<_>>()),
                 invocation: counting(counter),
             });
@@ -2205,42 +2135,45 @@ mod tests {
         layer.bind::<FloatingMode>().action::<Grab>().keys("c");
         layer.bind::<Tally>().action::<Count>().keys("g");
         layer.bind::<Tally>().action::<Finish>().keys("d");
-        runner.env.keymaps = Arc::new(keymaps);
 
         let on_probe =
             || vec![WidgetActionBinding { widget_type: TypeId::of::<FloatingProbe>(), mode: None }];
         let mut actions = ActionRegistryBuilder::new();
         actions
             .register_widget_action::<Poke>(
-                WidgetActionHandler(Arc::new(|widget, _, _, _| {
-                    let probe = widget.as_any_mut().downcast_mut::<FloatingProbe>();
-                    probe
-                        .expect("the binding reaches the probe")
-                        .hits
-                        .poked
-                        .fetch_add(1, Ordering::SeqCst);
-                    Ok(ErasedWidgetActionOutcome::Done)
-                })),
+                WidgetActionHandler(Arc::new(
+                    |target: Target<'_, Focus>, _: &(dyn Any + Send + Sync)| {
+                        target
+                            .run::<FloatingProbe, _>(|probe, _| {
+                                probe.hits.poked.fetch_add(1, Ordering::SeqCst);
+                            })
+                            .expect("the binding reaches the probe");
+                        Ok(ErasedWidgetActionOutcome::Done)
+                    },
+                )),
                 on_probe(),
             )
             .expect("poke registers");
         actions
             .register_widget_action::<Grab>(
-                WidgetActionHandler(Arc::new(|_, _, _, _| {
-                    Ok(ErasedWidgetActionOutcome::ClaimKeys(widget_claim::<FloatingProbe>(
-                        |probe, _, _| {
-                            probe.hits.claimed.fetch_add(1, Ordering::SeqCst);
-                            Flow::Done
-                        },
-                    )))
-                })),
+                WidgetActionHandler(Arc::new(
+                    |_: Target<'_, Focus>, _: &(dyn Any + Send + Sync)| {
+                        Ok(ErasedWidgetActionOutcome::ClaimKeys(widget_claim::<FloatingProbe>(
+                            |probe, _, _| {
+                                probe.hits.claimed.fetch_add(1, Ordering::SeqCst);
+                                Flow::Done
+                            },
+                        )))
+                    },
+                )),
                 on_probe(),
             )
             .expect("grab registers");
         actions
             .register_attachment_action::<Count>(AttachmentActionHandler(Arc::new(
-                |tally, editor, _, _| {
-                    assert!(editor.as_any_mut().is::<Editor>(), "with the editor beside it");
+                |tally: &mut dyn Any, editor: Target<'_, Focus>, _: &(dyn Any + Send + Sync)| {
+                    let beside = editor.run::<Editor, _>(|_, _| ());
+                    assert!(beside.is_some(), "with the editor beside it");
                     let tally =
                         tally.downcast_mut::<Tally>().expect("the binding reaches the tally");
                     tally.hits.fetch_add(1, Ordering::SeqCst);
@@ -2250,10 +2183,13 @@ mod tests {
             .expect("count registers");
         actions
             .register_attachment_action::<Finish>(AttachmentActionHandler(Arc::new(
-                |_, _, _, _| Ok(AttachmentFlow::Detach),
+                |_: &mut dyn Any, _: Target<'_, Focus>, _: &(dyn Any + Send + Sync)| {
+                    Ok(AttachmentFlow::Detach)
+                },
             )))
             .expect("finish registers");
-        runner.env.actions = Arc::new(actions.finish().expect("action registry"));
+        let actions = actions.finish().expect("action registry");
+        runner.env = reassembled(&runner.env, keymaps, actions);
 
         (runner, window_id)
     }
@@ -2282,11 +2218,8 @@ mod tests {
     struct Heard;
 
     impl KeydoEvent for Heard {
-        type Payload = (WindowId, String);
-
-        fn addressed_to(heard: &(WindowId, String)) -> Option<WindowId> {
-            Some(heard.0)
-        }
+        type Scope = InWindow;
+        type Payload = String;
     }
 
     /// What a note does once it is in the log.
@@ -2317,24 +2250,28 @@ mod tests {
     }
 
     impl Notes {
-        fn note(&self, name: &str, window_id: WindowId, ctx: &mut dyn ExecutionContext) {
+        fn note(&self, name: &str, ctx: &mut CtxMut<'_, InWindow>) {
+            let window_id = ctx.window_id();
             self.log.lock().expect("log").push(name.to_string());
             for then in self.then.get(name).into_iter().flatten() {
                 match *then {
                     Then::Act(name) => ctx.dispatch().dispatch_action_to(window_id, note(name)),
                     Then::Tell(name) => {
-                        ctx.dispatch().dispatch_event::<Heard>((window_id, name.to_string()));
+                        ctx.dispatch().dispatch_in::<Heard>(window_id, name.to_string());
                     }
                     Then::After(name) => {
-                        let heard = (window_id, name.to_string());
+                        let heard = name.to_string();
                         ctx.dispatch()
-                            .dispatch_event_after::<Heard>(Duration::ZERO, heard)
+                            .dispatch_in_after::<Heard>(window_id, Duration::ZERO, heard)
                             .detach();
                     }
                     Then::Arm(name, armed) => {
-                        let heard = (window_id, name.to_string());
-                        let timer =
-                            ctx.dispatch().dispatch_event_after::<Heard>(Duration::ZERO, heard);
+                        let heard = name.to_string();
+                        let timer = ctx.dispatch().dispatch_in_after::<Heard>(
+                            window_id,
+                            Duration::ZERO,
+                            heard,
+                        );
                         armed.lock().expect("armed").push(timer);
                     }
                     Then::Edit => {
@@ -2356,21 +2293,20 @@ mod tests {
     ) -> (ServerRunner, WindowId, Log, mpsc::UnboundedReceiver<ServerMsg>) {
         let (mut runner, mut dispatched) = test_runner();
         let handle = memory_buffer(&runner, "hello");
-        let buffer = runner.env.buffers.get_from_handle(&handle);
+        let buffer = runner.env.buffers().get_from_handle(&handle);
         let window_id = open_window_on(&mut runner, handle);
         let window = &runner.windows.get(&window_id).expect("open").window;
-        let (editor, editor_id) = (window.focused_widget(), window.main_widget_id());
+        let editor = window.focused_widget();
 
         let mut keymaps = KeymapRegistry::default();
         let layer = keymaps.push_layer(LayerId::new("test"), 0);
         for (key, _) in then.iter().filter(|(name, _)| name.len() == 1) {
             layer.bindings.push(Binding {
-                scope: KeyScope::Mode { widget_type: editor.widget_type, mode: editor.mode },
+                scope: KeyScope::Mode { widget_type: editor.widget_type(), mode: editor.mode() },
                 sequence: KeySequence::new(key.chars().map(chord).collect::<Vec<_>>()),
                 invocation: BindingInvocation::Action(note(key)),
             });
         }
-        runner.env.keymaps = Arc::new(keymaps);
 
         let log = Log::default();
         let notes = Arc::new(Notes {
@@ -2382,17 +2318,17 @@ mod tests {
         let listening = Arc::clone(&notes);
         let listen = BindingInvocation::Inline(Arc::new(move |ctx| {
             let (heard, edited) = (Arc::clone(&listening), Arc::clone(&listening));
-            let mut window = ctx.current_window().expect("a window");
-            window.on::<Heard>().target_focus_raw::<Editor>(editor_id).call(
+            let editor = ctx.main_widget().typed::<Editor>().expect("an editor").handle();
+            ctx.on::<Heard>().target(editor).call(
                 move |_: &mut Editor,
-                      told: &(WindowId, String),
-                      ctx: &mut dyn ExecutionContext|
+                      told: &String,
+                      ctx: &mut CtxMut<'_, Of<Editor>>|
                       -> PluginResult {
-                    heard.note(&told.1, told.0, ctx);
+                    heard.note(told, &mut ctx.in_window_mut());
                     Ok(())
                 },
             );
-            window.on::<EditedBuffer>().target_focus_raw::<Editor>(editor_id).call(
+            ctx.on::<EditedBuffer>().target(editor).call(
                 move |_: &mut Editor, _: &BufferEdit| -> PluginResult {
                     edited.log.lock().expect("log").push("edited".to_string());
                     Ok(())
@@ -2408,16 +2344,20 @@ mod tests {
         let mut actions = ActionRegistryBuilder::new();
         actions
             .register_widget_action::<Note>(
-                WidgetActionHandler(Arc::new(move |_, _, params, ctx| {
-                    let name = params.downcast_ref::<String>().expect("a name");
-                    let window_id = ctx.current_window_id().expect("a window");
-                    notes.note(name, window_id, ctx);
-                    Ok(ErasedWidgetActionOutcome::Done)
-                })),
+                WidgetActionHandler(Arc::new(
+                    move |target: Target<'_, Focus>, params: &(dyn Any + Send + Sync)| {
+                        let name = params.downcast_ref::<String>().expect("a name");
+                        target
+                            .run::<Editor, _>(|_, ctx| notes.note(name, &mut ctx.in_window_mut()))
+                            .expect("an editor");
+                        Ok(ErasedWidgetActionOutcome::Done)
+                    },
+                )),
                 vec![WidgetActionBinding { widget_type: TypeId::of::<Editor>(), mode: None }],
             )
             .expect("note registers");
-        runner.env.actions = Arc::new(actions.finish().expect("action registry"));
+        let actions = actions.finish().expect("action registry");
+        runner.env = reassembled(&runner.env, keymaps, actions);
 
         (runner, window_id, log, dispatched)
     }
@@ -2613,14 +2553,13 @@ mod tests {
             let (hits, mounted) = (Arc::clone(&hits), Arc::clone(&mounted));
             BindingInvocation::Inline(Arc::new(move |ctx| {
                 let probe = FloatingProbe { hits: Arc::clone(&hits) };
-                let mut window = ctx.current_window().expect("a window");
-                let handle = window.attach_floating_focus::<FloatingMode, _>(
+                let handle = ctx.attach_floating_focus::<FloatingMode, _>(
                     anchor,
                     probe,
                     200,
                     Lifetime::WhileFocusedInMode,
                 );
-                *mounted.lock().unwrap() = Some(handle.handle.id().widget_id());
+                *mounted.lock().unwrap() = Some(handle.handle().id());
                 Ok(())
             }))
         };
@@ -2713,7 +2652,7 @@ mod tests {
     fn between_keys(
         runner: &mut ServerRunner,
         window_id: WindowId,
-        run: impl Fn(&mut dyn ExecutionContext) + Send + Sync + 'static,
+        run: impl Fn(&mut CtxMut<'_, InWindow>) + Send + Sync + 'static,
     ) {
         let inline = BindingInvocation::Inline(Arc::new(move |ctx| {
             run(ctx);
@@ -2738,9 +2677,7 @@ mod tests {
                 (Arc::clone(&hits), Arc::clone(&detached), Arc::clone(&handle));
             between_keys(runner, window_id, move |ctx| {
                 let tally = Tally { hits: Arc::clone(&hits), detached: Arc::clone(&detached) };
-                let attached =
-                    ctx.current_window().expect("a window").attach(editor, tally, lifetime);
-                *handle.lock().unwrap() = Some(attached);
+                *handle.lock().unwrap() = Some(ctx.attach(editor, tally, lifetime));
             });
         }
         let handle = handle.lock().unwrap().expect("attached");
@@ -2818,8 +2755,8 @@ mod tests {
     async fn an_attachment_in_a_mode_waits_out_a_pushed_mode_and_comes_off_when_its_mode_is_left() {
         let (mut runner, window_id) = attachment_runner(&[]);
         let tally = attach_tally(&mut runner, window_id, Lifetime::WhileInMode);
-        let editor = runner.windows.get(&window_id).expect("open").window.focused_widget();
-        let (focus_id, elsewhere) = (editor.id, ModeId::new(ELSEWHERE_MODE));
+        let focus_id = runner.windows.get(&window_id).expect("open").window.main_focus_id();
+        let elsewhere = ModeId::new(ELSEWHERE_MODE);
 
         apply_modes(&mut runner, window_id, vec![WindowOp::PushMode { focus_id, mode: elsewhere }]);
         press(&mut runner, window_id, 'g');
@@ -2837,8 +2774,8 @@ mod tests {
     async fn an_attachment_until_detached_outlives_its_mode() {
         let (mut runner, window_id) = attachment_runner(&[]);
         let tally = attach_tally(&mut runner, window_id, Lifetime::UntilDetached);
-        let editor = runner.windows.get(&window_id).expect("open").window.focused_widget();
-        let (focus_id, elsewhere) = (editor.id, ModeId::new(ELSEWHERE_MODE));
+        let focus_id = runner.windows.get(&window_id).expect("open").window.main_focus_id();
+        let elsewhere = ModeId::new(ELSEWHERE_MODE);
 
         apply_modes(&mut runner, window_id, vec![WindowOp::SetMode { focus_id, mode: elsewhere }]);
         press(&mut runner, window_id, 'g');
@@ -2853,15 +2790,14 @@ mod tests {
         let handle = tally.handle;
 
         between_keys(&mut runner, window_id, move |ctx| {
-            let mut window = ctx.current_window().expect("a window");
-            window.with_attachment(handle, |tally| {
+            ctx.with_attachment(handle, |tally| {
                 tally.hits.fetch_add(10, Ordering::SeqCst);
             });
         });
         assert_eq!(tally.counts(), (10, 0));
 
         between_keys(&mut runner, window_id, move |ctx| {
-            ctx.current_window().expect("a window").detach(handle);
+            ctx.detach(handle);
         });
         assert_eq!(tally.counts(), (10, 1));
         let window = &runner.windows.get(&window_id).expect("open").window;
@@ -2889,8 +2825,8 @@ mod tests {
     async fn an_attachment_action_run_by_name_passes_over_a_quieted_one() {
         let (mut runner, window_id) = attachment_runner(&[]);
         let tally = attach_tally(&mut runner, window_id, Lifetime::WhileInMode);
-        let editor = runner.windows.get(&window_id).expect("open").window.focused_widget();
-        let push = WindowOp::PushMode { focus_id: editor.id, mode: ModeId::new(ELSEWHERE_MODE) };
+        let focus_id = runner.windows.get(&window_id).expect("open").window.main_focus_id();
+        let push = WindowOp::PushMode { focus_id, mode: ModeId::new(ELSEWHERE_MODE) };
         apply_modes(&mut runner, window_id, vec![push]);
 
         let count = ActionInvocation {
@@ -2911,7 +2847,7 @@ mod tests {
         let tally = attach_tally(&mut runner, window_id, Lifetime::WhileInMode);
         let handle = tally.handle;
         between_keys(&mut runner, window_id, move |ctx| {
-            ctx.current_window().expect("a window").detach(handle);
+            ctx.detach(handle);
         });
 
         let count = ActionInvocation {
@@ -2934,10 +2870,8 @@ mod tests {
         const TITLE: &'static str = "Watcher";
         type Widget = Editor;
 
-        fn settle(&mut self, _: &mut Editor, ctx: &mut dyn ExecutionContext) -> AttachmentFlow {
-            let window = ctx.current_window().expect("a window");
-            let editor = window.focused_widget().typed::<Editor>().expect("an editor").handle;
-            self.seen.store(window.attached::<Tally>(editor).count(), Ordering::SeqCst);
+        fn settle(&mut self, _: &mut Editor, ctx: &mut CtxMut<'_, Of<Editor>>) -> AttachmentFlow {
+            self.seen.store(ctx.attached::<Tally>(ctx.handle()).count(), Ordering::SeqCst);
             AttachmentFlow::Keep
         }
     }
@@ -2953,7 +2887,7 @@ mod tests {
             between_keys(&mut runner, window_id, move |ctx| {
                 let watcher = Watcher { seen: Arc::clone(&seen) };
                 let lifetime = Lifetime::WhileInMode;
-                ctx.current_window().expect("a window").attach(editor, watcher, lifetime);
+                ctx.attach(editor, watcher, lifetime);
             });
         }
 
@@ -3000,29 +2934,16 @@ mod tests {
     }
 
     impl Renderable for Settler {
-        fn render(
-            &self,
-            _area: Rect,
-            _buf: &mut Buffer,
-            _ctx: &ViewContext,
-            _current: CurrentWidgetContext,
-        ) {
-        }
-        fn settle(&mut self, ctx: &mut dyn ExecutionContext, _current: CurrentWidgetContext) {
+        type Mount = RenderOnly;
+
+        fn render(&self, _area: Rect, _buf: &mut Buffer, _ctx: Ctx<'_, Of<Self>>) {}
+        fn settle(&mut self, ctx: &mut CtxMut<'_, Of<Self>>) {
             self.settles.fetch_add(1, Ordering::SeqCst);
             if self.writes == 0 {
                 return;
             }
-            if let Some(mut window) = ctx.current_window() {
-                window.remove_widget(self.target);
-                self.writes -= 1;
-            }
-        }
-        fn as_any(&self) -> &dyn Any {
-            self
-        }
-        fn as_any_mut(&mut self) -> &mut dyn Any {
-            self
+            ctx.remove_widget(self.target);
+            self.writes -= 1;
         }
     }
 
@@ -3037,7 +2958,7 @@ mod tests {
         let settler = Settler { settles: Arc::clone(&settles), target, writes };
         runner.windows.get_mut(&window_id).expect("open").window.add_docked_widget_with_id(
             9090,
-            DockedEntry::RenderOnly(RenderOnlyEntry::new(Box::new(settler))),
+            DockedEntry::RenderOnly(RenderOnlyEntry::new(settler)),
             DockPosition::Bottom,
             1,
             50,
@@ -3046,7 +2967,7 @@ mod tests {
     }
 
     fn memory_buffer(runner: &ServerRunner, text: &str) -> BufferHandle {
-        runner.env.buffers.insert(
+        runner.env.buffers().insert(
             BufferBuilder::new().from_rope("follow", Rope::from_str(text)).build().expect("buffer"),
         )
     }
@@ -3059,7 +2980,7 @@ mod tests {
         to: usize,
         text: &str,
     ) {
-        let buffer = runner.env.buffers.get_from_handle(handle);
+        let buffer = runner.env.buffers().get_from_handle(handle);
         let mut buffer = buffer.write();
         let epoch = buffer.history.mutation_epoch();
         let text = (!text.is_empty()).then(|| text.into());
@@ -3067,11 +2988,23 @@ mod tests {
         buffer.apply(changes.changes(), epoch, &Loader::default()).expect("applies");
     }
 
+    /// Runs `read` with what a part in `window_id` reads.
+    fn reading<R>(
+        runner: &ServerRunner,
+        window_id: WindowId,
+        read: impl FnOnce(Ctx<'_, InWindow>) -> R,
+    ) -> R {
+        let bus = runner.bus();
+        let factory = CtxFactory::new(&runner.env, &bus, &runner.windows);
+        factory.read(&runner.windows.get(&window_id).expect("open").window, read)
+    }
+
     fn cursor(runner: &ServerRunner, window_id: WindowId) -> usize {
-        let view = WindowView::new(&runner.windows.get(&window_id).expect("open").window);
-        let editor = view.main_ref::<Editor>().expect("an editor");
-        let rope = editor.document.buffer.read().rope.clone();
-        editor.document.selection().primary().cursor(rope.slice(..))
+        reading(runner, window_id, |ctx| {
+            let editor = ctx.read_main::<Editor>().expect("an editor");
+            let rope = editor.document.buffer.read().rope.clone();
+            editor.document.selection().primary().cursor(rope.slice(..))
+        })
     }
 
     fn announced_versions(dispatched: &mut mpsc::UnboundedReceiver<ServerMsg>) -> Vec<u64> {
@@ -3162,9 +3095,9 @@ mod tests {
     fn runner_with_own_runtime() -> (ServerRunner, mpsc::UnboundedReceiver<ServerMsg>) {
         let runtime = Arc::new(GlobalRuntime::built_in().expect("runtime"));
         let env = test_env();
-        let config = Arc::clone(&env.live_config.load().config);
+        let config = Arc::clone(&env.live_config().load().config);
         let (live_config, writer) = LiveConfig::new(config, runtime);
-        runner_on(RuntimeEnv { live_config, ..env }, writer)
+        runner_on(env.with_live_config(live_config), writer)
     }
 
     #[tokio::test]
@@ -3174,19 +3107,19 @@ mod tests {
         let changed = runner.configure(&SettingChange::new::<ToggleSoftWrap>(()));
 
         assert!(changed.expect("configures"));
-        assert!(runner.env.live_config.load().config.editor.soft_wrap.enable);
+        assert!(runner.env.live_config().load().config.editor.soft_wrap.enable);
     }
 
     #[tokio::test]
     async fn a_setting_set_to_what_it_is_changes_nothing() {
         let (mut runner, _dispatched) = test_runner();
-        let before = runner.env.live_config.load();
+        let before = runner.env.live_config().load();
         let scrolloff = before.config.editor.scrolloff;
 
         let changed = runner.configure(&SettingChange::new::<SetScrolloff>(scrolloff));
 
         assert!(!changed.expect("configures"));
-        assert!(Arc::ptr_eq(&runner.env.live_config.load(), &before));
+        assert!(Arc::ptr_eq(&runner.env.live_config().load(), &before));
     }
 
     #[tokio::test]
@@ -3206,12 +3139,12 @@ mod tests {
     #[tokio::test]
     async fn a_new_theme_replaces_the_runtime_on_the_same_syntax_loader() {
         let (mut runner, _dispatched) = runner_with_own_runtime();
-        let before = runner.env.live_config.load();
+        let before = runner.env.live_config().load();
 
         let theme = SettingChange::new::<SetTheme>(NOCTIS_BORDO.to_string());
         runner.configure(&theme).expect("configures");
 
-        let after = runner.env.live_config.load();
+        let after = runner.env.live_config().load();
         assert_eq!(after.runtime.theme().name(), NOCTIS_BORDO);
         assert_eq!(after.config.theme.name, NOCTIS_BORDO);
         assert_eq!(after.revision, before.revision + 1);
@@ -3221,12 +3154,12 @@ mod tests {
     #[tokio::test]
     async fn a_theme_that_does_not_load_leaves_the_config_and_runtime_as_they_were() {
         let (mut runner, _dispatched) = runner_with_own_runtime();
-        let before = runner.env.live_config.load();
+        let before = runner.env.live_config().load();
 
         let changed = runner.configure(&SettingChange::new::<SetTheme>("no_such_theme"));
 
         assert!(matches!(changed, Err(RunnerError::Reconfigure { .. })));
-        assert!(Arc::ptr_eq(&runner.env.live_config.load(), &before));
+        assert!(Arc::ptr_eq(&runner.env.live_config().load(), &before));
     }
 
     #[tokio::test]
@@ -3234,7 +3167,7 @@ mod tests {
         let (mut runner, mut dispatched) = test_runner();
         let id = memory_buffer(&runner, "hello").id();
 
-        runner.env.buffers.remove(id).expect("no handle is held");
+        runner.env.buffers().remove(id).expect("no handle is held");
         runner.flush_buffer_events();
         runner.flush_buffer_events();
 
@@ -3250,9 +3183,9 @@ mod tests {
             Rope::new(),
             None,
         );
-        let moved = runner.env.buffers.insert(file);
+        let moved = runner.env.buffers().insert(file);
 
-        runner.env.buffers.retarget(&[
+        runner.env.buffers().retarget(&[
             (handle.id(), PathBuf::from("/work/scratch.rs")),
             (moved.id(), PathBuf::from("/work/b.rs")),
         ]);
@@ -3269,7 +3202,7 @@ mod tests {
 
     fn file_buffer(runner: &ServerRunner, path: &Path) -> BufferHandle {
         let buffer = BufferBuilder::new().from_file(path.to_path_buf()).build().expect("buffer");
-        runner.env.buffers.insert(buffer)
+        runner.env.buffers().insert(buffer)
     }
 
     #[tokio::test]
@@ -3286,7 +3219,7 @@ mod tests {
 
         let id = handle.id();
         drop(handle);
-        runner.env.buffers.remove(id).expect("removed");
+        runner.env.buffers().remove(id).expect("removed");
         runner.flush_buffer_events();
         assert!(!runner.buffer_watcher.watches(&watched));
     }
@@ -3323,7 +3256,7 @@ mod tests {
         let (buffer_id, check) = next_disk_change(&mut dispatched).await;
         runner.settle_disk(buffer_id, check);
 
-        let buffer = runner.env.buffers.get_from_handle(&handle);
+        let buffer = runner.env.buffers().get_from_handle(&handle);
         assert_eq!(buffer.read().rope, "three\n");
         assert!(!buffer.read().is_modified());
         assert_eq!(announced::<RefreshedBuffer>(&mut dispatched), [handle.id()]);
@@ -3348,7 +3281,8 @@ mod tests {
 
     /// `change` as the watcher would find it in `handle`'s buffer now.
     fn found(runner: &ServerRunner, handle: &BufferHandle, change: DiskChange) -> DiskCheck {
-        let basis = Basis::of(&runner.env.buffers.get_from_handle(handle).read()).expect("a file");
+        let basis =
+            Basis::of(&runner.env.buffers().get_from_handle(handle).read()).expect("a file");
         DiskCheck { basis, change }
     }
 
@@ -3366,7 +3300,7 @@ mod tests {
 
         runner.settle_disk(buffer_id, check);
 
-        let buffer = runner.env.buffers.get_from_handle(&handle);
+        let buffer = runner.env.buffers().get_from_handle(&handle);
         assert_eq!(buffer.read().rope, "xone\n");
         assert_eq!(announced::<UserNotification>(&mut dispatched).len(), 1);
     }
@@ -3391,7 +3325,7 @@ mod tests {
 
     /// What a look at `handle`'s file finds now, taken off the runtime as the watcher takes it.
     fn looked(runner: &ServerRunner, handle: &BufferHandle) -> DiskCheck {
-        let buffer = runner.env.buffers.get_from_handle(handle);
+        let buffer = runner.env.buffers().get_from_handle(handle);
         thread::scope(|scope| scope.spawn(|| check_disk(&buffer)).join())
             .expect("looked")
             .expect("readable")
@@ -3422,7 +3356,7 @@ mod tests {
         let (buffer_id, check) = next_disk_change(&mut dispatched).await;
         runner.settle_disk(buffer_id, check);
 
-        let buffer = runner.env.buffers.get_from_handle(&handle);
+        let buffer = runner.env.buffers().get_from_handle(&handle);
         assert_eq!(buffer.read().rope, "three hundred\n");
     }
 
@@ -3436,7 +3370,7 @@ mod tests {
             runner.settle_disk(handle.id(), check);
         }
 
-        let buffer = runner.env.buffers.get_from_handle(&handle);
+        let buffer = runner.env.buffers().get_from_handle(&handle);
         assert_eq!(buffer.read().rope, "three hundred\n");
     }
 
@@ -3454,7 +3388,7 @@ mod tests {
         buffer_edit(&runner, &handle, 0, 0, "x");
         runner.settle_disk(handle.id(), again);
 
-        let buffer = runner.env.buffers.get_from_handle(&handle);
+        let buffer = runner.env.buffers().get_from_handle(&handle);
         assert_eq!(buffer.read().rope, "xtwenty\n");
         assert!(announced::<UserNotification>(&mut dispatched).is_empty());
     }
@@ -3473,7 +3407,7 @@ mod tests {
         let (buffer_id, check) = next_disk_change(&mut dispatched).await;
         runner.settle_disk(buffer_id, check);
 
-        let buffer = runner.env.buffers.get_from_handle(&handle);
+        let buffer = runner.env.buffers().get_from_handle(&handle);
         assert_eq!(buffer.read().rope, "twenty\n");
         assert!(announced::<UserNotification>(&mut dispatched).is_empty());
     }
@@ -3487,11 +3421,11 @@ mod tests {
         let handle = file_buffer(&runner, &from);
         let missing = found(&runner, &handle, DiskChange::Missing);
         fs::rename(&from, &to).expect("rename");
-        runner.env.buffers.retarget(&[(handle.id(), to)]);
+        runner.env.buffers().retarget(&[(handle.id(), to)]);
 
         runner.settle_disk(handle.id(), missing);
 
-        assert!(runner.env.buffers.get_from_handle(&handle).read().exists);
+        assert!(runner.env.buffers().get_from_handle(&handle).read().exists);
         assert!(announced::<UserNotification>(&mut dispatched).is_empty());
     }
 
@@ -3506,7 +3440,7 @@ mod tests {
         runner.flush_buffer_events();
         assert!(runner.buffer_watcher.watches(&canonical(&from)));
 
-        runner.env.buffers.retarget(&[(handle.id(), to.join("a.txt"))]);
+        runner.env.buffers().retarget(&[(handle.id(), to.join("a.txt"))]);
         runner.flush_buffer_events();
 
         assert!(runner.buffer_watcher.watches(&canonical(&to)));
@@ -3598,7 +3532,7 @@ mod tests {
         let doomed: WidgetId = 9091;
         runner.windows.get_mut(&window_id).expect("open").window.add_docked_widget_with_id(
             doomed,
-            DockedEntry::RenderOnly(RenderOnlyEntry::new(Box::new(Poked))),
+            DockedEntry::RenderOnly(RenderOnlyEntry::new(Poked)),
             DockPosition::Bottom,
             1,
             51,
@@ -3607,8 +3541,8 @@ mod tests {
 
         runner.settle_widgets(window_id);
 
-        let window = &runner.windows.get(&window_id).expect("open").window;
-        assert_eq!(WindowView::new(window).iter_render::<Poked>().count(), 0, "the op applied");
+        let poked = reading(&runner, window_id, |ctx| ctx.read_all::<Poked>().count());
+        assert_eq!(poked, 0, "the op applied");
         assert_eq!(settles.load(Ordering::SeqCst), 2, "and the window settled once more after it");
     }
 
@@ -3630,15 +3564,10 @@ mod tests {
     }
 
     impl Renderable for Typist {
-        fn render(
-            &self,
-            _area: Rect,
-            _buf: &mut Buffer,
-            _ctx: &ViewContext,
-            _current: CurrentWidgetContext,
-        ) {
-        }
-        fn settle(&mut self, _ctx: &mut dyn ExecutionContext, _current: CurrentWidgetContext) {
+        type Mount = RenderOnly;
+
+        fn render(&self, _area: Rect, _buf: &mut Buffer, _ctx: Ctx<'_, Of<Self>>) {}
+        fn settle(&mut self, _ctx: &mut CtxMut<'_, Of<Self>>) {
             if std::mem::replace(&mut self.typed, true) {
                 return;
             }
@@ -3646,12 +3575,6 @@ mod tests {
             let epoch = buffer.history.mutation_epoch();
             let changes = Transaction::change(&buffer.rope, [(0, 0, Some("x".into()))].into_iter());
             buffer.apply(changes.changes(), epoch, &Loader::default()).expect("applies");
-        }
-        fn as_any(&self) -> &dyn Any {
-            self
-        }
-        fn as_any_mut(&mut self) -> &mut dyn Any {
-            self
         }
     }
 
@@ -3661,10 +3584,10 @@ mod tests {
         let handle = memory_buffer(&runner, "hello");
         let typing = open_window_on(&mut runner, handle.clone());
         let following = open_window_on(&mut runner, handle.clone());
-        let typist = Typist { buffer: runner.env.buffers.get_from_handle(&handle), typed: false };
+        let typist = Typist { buffer: runner.env.buffers().get_from_handle(&handle), typed: false };
         runner.windows.get_mut(&typing).expect("open").window.add_docked_widget_with_id(
             9191,
-            DockedEntry::RenderOnly(RenderOnlyEntry::new(Box::new(typist))),
+            DockedEntry::RenderOnly(RenderOnlyEntry::new(typist)),
             DockPosition::Bottom,
             1,
             50,
@@ -3683,11 +3606,8 @@ mod tests {
     struct Knock;
 
     impl KeydoEvent for Knock {
-        type Payload = WindowId;
-
-        fn addressed_to(window_id: &WindowId) -> Option<WindowId> {
-            Some(*window_id)
-        }
+        type Scope = InWindow;
+        type Payload = ();
     }
 
     #[tokio::test]
@@ -3696,7 +3616,7 @@ mod tests {
         let window_id = open_window(&mut runner);
         let settles = dock_settler(&mut runner, window_id, 4242, 0);
 
-        let repaint = runner.deliver_addressed(window_id, &Event::new::<Knock>(window_id));
+        let repaint = runner.deliver_addressed(window_id, &Event::new_in::<Knock>(window_id, ()));
 
         assert!(!repaint, "nothing to repaint");
         assert_eq!(settles.load(Ordering::SeqCst), 0, "and nothing settled");
@@ -3747,20 +3667,18 @@ mod tests {
     async fn an_addressed_event_a_widget_takes_settles_and_repaints_its_window() {
         let (mut runner, _dispatched) = test_runner();
         let window_id = open_window(&mut runner);
-        let editor = runner.windows.get(&window_id).expect("open").window.main_widget_id();
         let listen = BindingInvocation::Inline(Arc::new(move |ctx| {
-            let mut window = ctx.current_window().expect("a window");
-            window
-                .on::<Knock>()
-                .target_focus_raw::<Editor>(editor)
-                .call(|_: &mut Editor, _: &WindowId| -> PluginResult { Ok(()) });
+            let editor = ctx.main_widget().typed::<Editor>().expect("an editor").handle();
+            ctx.on::<Knock>()
+                .target(editor)
+                .call(|_: &mut Editor, _: &()| -> PluginResult { Ok(()) });
             Ok(())
         }));
         let bus = runner.bus();
         runner.run_keybind(window_id, listen, &bus).expect("the listener registers");
         let settles = dock_settler(&mut runner, window_id, 4242, 0);
 
-        let repaint = runner.deliver_addressed(window_id, &Event::new::<Knock>(window_id));
+        let repaint = runner.deliver_addressed(window_id, &Event::new_in::<Knock>(window_id, ()));
 
         assert!(repaint, "repainted");
         assert_eq!(settles.load(Ordering::SeqCst), 1, "after settling");
@@ -3771,14 +3689,13 @@ mod tests {
         let (mut runner, _dispatched) = test_runner();
         let handle = memory_buffer(&runner, "hello");
         let window_id = open_window_on(&mut runner, handle.clone());
-        let editor = runner.windows.get(&window_id).expect("open").window.main_widget_id();
         let seen = Arc::new(AtomicUsize::new(usize::MAX));
         let saw = Arc::clone(&seen);
         let listen = BindingInvocation::Inline(Arc::new(move |ctx| {
             let saw = Arc::clone(&saw);
-            let mut window = ctx.current_window().expect("a window");
-            window.on::<Knock>().target_focus_raw::<Editor>(editor).call(
-                move |editor: &mut Editor, _: &WindowId| -> PluginResult {
+            let editor = ctx.main_widget().typed::<Editor>().expect("an editor").handle();
+            ctx.on::<Knock>().target(editor).call(
+                move |editor: &mut Editor, _: &()| -> PluginResult {
                     let text = editor.document.buffer.read().rope.clone();
                     let cursor = editor.document.selection().primary().cursor(text.slice(..));
                     saw.store(cursor, Ordering::SeqCst);
@@ -3793,7 +3710,7 @@ mod tests {
         // An edit no window made, as a plugin's handler for the same event makes one.
         buffer_edit(&runner, &handle, 0, 0, "ab");
 
-        runner.deliver_addressed(window_id, &Event::new::<Knock>(window_id));
+        runner.deliver_addressed(window_id, &Event::new_in::<Knock>(window_id, ()));
 
         let after = cursor(&runner, window_id);
         assert_ne!(after, before, "the edit moved the cursor");
@@ -3809,7 +3726,7 @@ mod tests {
         buffer_edit(&runner, &handle, 0, 0, "x");
         runner.follow_edits();
 
-        let repaint = runner.deliver_addressed(window_id, &Event::new::<Knock>(window_id));
+        let repaint = runner.deliver_addressed(window_id, &Event::new_in::<Knock>(window_id, ()));
 
         assert!(repaint, "repainted");
         assert_eq!(settles.load(Ordering::SeqCst), 1, "after settling");
@@ -3822,12 +3739,12 @@ mod tests {
         let window = open_window_on(&mut runner, handle.clone());
         runner.settle_widgets(window);
         while dispatched.try_recv().is_ok() {}
-        let buffer = runner.env.buffers.get_from_handle(&handle);
+        let buffer = runner.env.buffers().get_from_handle(&handle);
         {
             let mut buffer = buffer.write();
             let change = Transaction::change(&buffer.rope, [(0, 0, Some("ab".into()))].into_iter());
             let epoch = buffer.history.mutation_epoch();
-            let configured = runner.env.live_config.load();
+            let configured = runner.env.live_config().load();
             buffer
                 .apply(change.changes(), epoch, configured.runtime.syntax_loader())
                 .expect("applies");
@@ -3853,19 +3770,8 @@ mod tests {
     struct Poked;
 
     impl Renderable for Poked {
-        fn render(
-            &self,
-            _area: Rect,
-            _buf: &mut Buffer,
-            _ctx: &ViewContext,
-            _current: CurrentWidgetContext,
-        ) {
-        }
-        fn as_any(&self) -> &dyn Any {
-            self
-        }
-        fn as_any_mut(&mut self) -> &mut dyn Any {
-            self
-        }
+        type Mount = RenderOnly;
+
+        fn render(&self, _area: Rect, _buf: &mut Buffer, _ctx: Ctx<'_, Of<Self>>) {}
     }
 }
