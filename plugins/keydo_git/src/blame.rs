@@ -10,12 +10,13 @@ use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
 use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Span;
 use keydo_core::register_action;
-use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::gutter::GutterContext;
 use keydo_core::tui::widget::document::gutter::GutterItem;
 use keydo_core::tui::widget::document::gutter::GutterLineContext;
@@ -92,7 +93,7 @@ impl GutterRenderer for BlameGutter {
 
     fn on_line(
         &self,
-        render_ctx: &ViewContext,
+        render_ctx: Ctx<'_, InWindow>,
         gutter_ctx: &GutterContext<'_>,
         line_ctx: &GutterLineContext,
         items: &mut Vec<GutterItem>,
@@ -134,7 +135,7 @@ impl KeydoAction for ToggleBlame {
 
 register_action!(ToggleBlame, toggle_blame);
 
-fn toggle_blame(_payload: &(), ctx: &mut dyn ExecutionContext) -> PluginActionResult {
+fn toggle_blame(_payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
     let shared = shared();
     let now = !shared.blame_visible.load(Ordering::Relaxed);
     shared.blame_visible.store(now, Ordering::Relaxed);

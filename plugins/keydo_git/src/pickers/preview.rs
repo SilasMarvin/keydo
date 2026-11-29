@@ -14,7 +14,10 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::Sender;
 
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::CtxScope;
+use keydo_core::context::InWindow;
 use keydo_core::live_config::LiveConfig;
 use keydo_core::plugin::deps::ratatui::buffer::Buffer;
 use keydo_core::plugin::deps::ratatui::layout::Rect;
@@ -27,7 +30,6 @@ use keydo_core::plugin::deps::ratatui::widgets::Paragraph;
 use keydo_core::plugin::deps::ratatui::widgets::Widget;
 use keydo_core::runtime::GlobalRuntime;
 use keydo_core::syntax::Syntax;
-use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::highlight::highlight_lines;
 use keydo_picker::PickerItem;
 use keydo_picker::PickerRefresher;
@@ -296,7 +298,7 @@ impl<T: PickerItem> GitDiffPreview<T> {
         }
     }
 
-    pub fn new(item_to_target: ItemToTarget<T>, ctx: &dyn ExecutionContext) -> Self {
+    pub fn new<S: CtxScope>(item_to_target: ItemToTarget<T>, ctx: Ctx<'_, S>) -> Self {
         let (preview, rx) = Self::detached(item_to_target);
         let generation = Arc::clone(&preview.generation);
         let shared = Arc::clone(&preview.shared);
@@ -356,7 +358,7 @@ impl<T: PickerItem> PreviewWidget<T> for GitDiffPreview<T> {
         }
     }
 
-    fn render(&self, area: Rect, buf: &mut Buffer, ctx: &ViewContext) {
+    fn render(&self, area: Rect, buf: &mut Buffer, ctx: Ctx<'_, InWindow>) {
         let title = match &self.state {
             PreviewState::Ready(prepared) | PreviewState::Restyling { prepared, .. } => {
                 prepared.title.as_str()
@@ -385,9 +387,9 @@ impl<T: PickerItem> PreviewWidget<T> for GitDiffPreview<T> {
         }
     }
 
-    fn settle(&mut self, _area: Option<Rect>, ctx: &mut dyn ExecutionContext) {
+    fn settle(&mut self, _area: Option<Rect>, ctx: &mut CtxMut<'_, InWindow>) {
         self.take_update();
-        let revision = ctx.config_snapshot().revision;
+        let revision = ctx.config_revision();
         self.state = match mem::replace(&mut self.state, PreviewState::Idle) {
             PreviewState::Ready(prepared) if prepared.revision < revision => {
                 match self.target.clone() {
@@ -403,17 +405,23 @@ impl<T: PickerItem> PreviewWidget<T> for GitDiffPreview<T> {
 }
 
 /// A foreground color from a theme key (its fg, else bg), or a fallback.
-fn key_fg(ctx: &ViewContext, key: &str, fallback: Color) -> Color {
+fn key_fg(ctx: Ctx<'_, InWindow>, key: &str, fallback: Color) -> Color {
     ctx.runtime().theme().try_get(key).and_then(|style| style.fg.or(style.bg)).unwrap_or(fallback)
 }
 
 /// A background color from a theme key, or a fallback.
-fn key_bg(ctx: &ViewContext, key: &str, fallback: Color) -> Color {
+fn key_bg(ctx: Ctx<'_, InWindow>, key: &str, fallback: Color) -> Color {
     ctx.runtime().theme().try_get(key).and_then(|style| style.bg).unwrap_or(fallback)
 }
 
 impl<T: PickerItem> GitDiffPreview<T> {
-    fn render_diff(&self, prepared: &Prepared, inner: Rect, buf: &mut Buffer, ctx: &ViewContext) {
+    fn render_diff(
+        &self,
+        prepared: &Prepared,
+        inner: Rect,
+        buf: &mut Buffer,
+        ctx: Ctx<'_, InWindow>,
+    ) {
         let num_style = Style::new().fg(key_fg(ctx, "ui.linenr", Color::DarkGray));
         let muted = Style::new().fg(key_fg(ctx, "ui.text.muted", Color::DarkGray));
         let plus_bg = key_bg(ctx, "diff.plus", Color::Rgb(20, 48, 28));

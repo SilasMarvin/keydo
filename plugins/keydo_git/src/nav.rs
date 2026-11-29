@@ -7,12 +7,12 @@ use keydo_core::action::KeydoAction;
 use keydo_core::action::WidgetActionOutcome;
 use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Of;
 use keydo_core::extensions::Extensible;
 use keydo_core::movement::Movement;
 use keydo_core::register_widget_action_in;
 use keydo_core::transaction::Transaction;
-use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::document::ViewAlign;
 use keydo_core::tui::widget::editor::Editor;
 
@@ -65,9 +65,8 @@ register_widget_action_in!(NextHunk, *, next_hunk);
 
 fn next_hunk(
     editor: &mut Editor,
-    _widget_id: WidgetId,
     _payload: &(),
-    ctx: &mut dyn ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> WidgetActionResult<Editor> {
     let (hunks, cursor) = hunks_and_cursor(editor);
     // First hunk below the cursor, wrapping to the first hunk overall.
@@ -78,7 +77,7 @@ fn next_hunk(
         .min()
         .or_else(|| hunks.iter().map(hunk_line).min());
     if let Some(line) = target {
-        keydo_jump_list::jump(ctx, editor, |editor| jump_to(editor, line));
+        keydo_jump_list::jump(&mut ctx.in_window_mut(), editor, |editor| jump_to(editor, line));
     }
     Ok(WidgetActionOutcome::Done)
 }
@@ -98,9 +97,8 @@ register_widget_action_in!(PrevHunk, *, prev_hunk);
 
 fn prev_hunk(
     editor: &mut Editor,
-    _widget_id: WidgetId,
     _payload: &(),
-    ctx: &mut dyn ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> WidgetActionResult<Editor> {
     let (hunks, cursor) = hunks_and_cursor(editor);
     // Last hunk above the cursor, wrapping to the last hunk overall.
@@ -111,7 +109,7 @@ fn prev_hunk(
         .max()
         .or_else(|| hunks.iter().map(hunk_line).max());
     if let Some(line) = target {
-        keydo_jump_list::jump(ctx, editor, |editor| jump_to(editor, line));
+        keydo_jump_list::jump(&mut ctx.in_window_mut(), editor, |editor| jump_to(editor, line));
     }
     Ok(WidgetActionOutcome::Done)
 }
@@ -132,9 +130,8 @@ register_widget_action_in!(ResetHunk, *, reset_hunk);
 
 fn reset_hunk(
     editor: &mut Editor,
-    _widget_id: WidgetId,
     _payload: &(),
-    ctx: &mut dyn ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<Editor>>,
 ) -> WidgetActionResult<Editor> {
     // Build the reverting transaction under a read lock, then apply it after dropping the
     // lock (`apply_change` takes a write lock internally). `Transaction::change` owns its

@@ -75,7 +75,7 @@ impl Fixture {
 
     /// Stores the config as it is, as any setting change would.
     fn change_a_setting(&mut self) {
-        let snapshot = self.stage.env().live_config.load();
+        let snapshot = self.stage.env().live_config().load();
         self.writer.store(Arc::clone(&snapshot.config), Arc::clone(&snapshot.runtime));
     }
 

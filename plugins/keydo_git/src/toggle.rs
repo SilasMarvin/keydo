@@ -8,7 +8,8 @@ use keydo_core::action::KeydoAction;
 use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::action::PluginTarget;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
 use keydo_core::register_action;
 
 use crate::GitPlugin;
@@ -28,7 +29,7 @@ impl KeydoAction for ToggleInlineDiff {
 
 register_action!(ToggleInlineDiff, toggle_inline_diff);
 
-fn toggle_inline_diff(_payload: &(), _ctx: &mut dyn ExecutionContext) -> PluginActionResult {
+fn toggle_inline_diff(_payload: &(), _ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
     let shared = shared();
     let now = !shared.inline_visible.load(Ordering::Relaxed);
     shared.inline_visible.store(now, Ordering::Relaxed);

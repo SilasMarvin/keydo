@@ -1,10 +1,11 @@
 //! Gutter change bars: a thin colored sign in the margin for each added/modified/deleted
 //! line, always on. Reads the per-buffer [`GitState`] hunks through the render context.
 
+use keydo_core::context::Ctx;
+use keydo_core::context::InWindow;
 use keydo_core::plugin::deps::ratatui::style::Color;
 use keydo_core::plugin::deps::ratatui::style::Style;
 use keydo_core::plugin::deps::ratatui::text::Span;
-use keydo_core::tui::widget::ViewContext;
 use keydo_core::tui::widget::document::gutter::GutterContext;
 use keydo_core::tui::widget::document::gutter::GutterItem;
 use keydo_core::tui::widget::document::gutter::GutterLineContext;
@@ -53,7 +54,7 @@ impl GutterRenderer for GitSignsGutter {
 
     fn on_line(
         &self,
-        render_ctx: &ViewContext,
+        render_ctx: Ctx<'_, InWindow>,
         gutter_ctx: &GutterContext<'_>,
         line_ctx: &GutterLineContext,
         items: &mut Vec<GutterItem>,

@@ -23,7 +23,9 @@ use keydo_core::buffer::events::EditedBuffer;
 use keydo_core::buffer::events::FocusedBuffer;
 use keydo_core::buffer::events::RefreshedBuffer;
 use keydo_core::buffer::events::SavedBuffer;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::CtxMut;
+use keydo_core::context::CtxScope;
+use keydo_core::context::Global;
 use keydo_core::event::KeydoEvent;
 use keydo_core::extensions::Extensible;
 use keydo_core::keymap::LayerId;
@@ -92,6 +94,7 @@ struct BranchResolved;
 
 impl KeydoEvent for BranchResolved {
     type Payload = ResolvedBranch;
+    type Scope = Global;
 }
 
 /// Fired (from a worker thread) once a buffer's base-vs-buffer diff has been computed.
@@ -99,6 +102,7 @@ struct DiffResolved;
 
 impl KeydoEvent for DiffResolved {
     type Payload = ResolvedDiff;
+    type Scope = Global;
 }
 
 /// Fired (from a worker thread) once a buffer's blame has been computed.
@@ -106,6 +110,7 @@ struct BlameResolved;
 
 impl KeydoEvent for BlameResolved {
     type Payload = ResolvedBlame;
+    type Scope = Global;
 }
 
 pub struct GitPlugin;
@@ -122,7 +127,7 @@ impl GitPlugin {
     }
 
     /// Refresh the branch name and request a diff.
-    fn refresh(&mut self, buffer_id: &BufferId, ctx: &mut dyn ExecutionContext) -> PluginResult {
+    fn refresh(&mut self, buffer_id: &BufferId, ctx: &mut CtxMut<'_, Global>) -> PluginResult {
         let Some(buffer_arc) = ctx.buffers().get(*buffer_id) else {
             return Ok(());
         };
@@ -158,18 +163,14 @@ impl GitPlugin {
     fn on_buffer_edited(
         &mut self,
         edit: &BufferEdit,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, Global>,
     ) -> PluginResult {
         request_diff(edit.buffer_id, ctx);
         Ok(())
     }
 
     /// Re-derive the diff after a disk reload.
-    fn on_refreshed(
-        &mut self,
-        buffer_id: &BufferId,
-        ctx: &mut dyn ExecutionContext,
-    ) -> PluginResult {
+    fn on_refreshed(&mut self, buffer_id: &BufferId, ctx: &mut CtxMut<'_, Global>) -> PluginResult {
         request_diff(*buffer_id, ctx);
         Ok(())
     }
@@ -177,7 +178,7 @@ impl GitPlugin {
     fn on_branch_resolved(
         &mut self,
         resolved: &ResolvedBranch,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, Global>,
     ) -> PluginResult {
         if let Some(buffer_arc) = ctx.buffers().get(resolved.buffer_id) {
             // Read-modify-write: `hunks` may already be cached, so mutate only these fields.
@@ -192,7 +193,7 @@ impl GitPlugin {
     fn on_diff_resolved(
         &mut self,
         resolved: &ResolvedDiff,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, Global>,
     ) -> PluginResult {
         let Some(buffer_arc) = ctx.buffers().get(resolved.buffer_id) else {
             return Ok(());
@@ -214,7 +215,7 @@ impl GitPlugin {
     fn on_blame_resolved(
         &mut self,
         resolved: &ResolvedBlame,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, Global>,
     ) -> PluginResult {
         let Some(buffer_arc) = ctx.buffers().get(resolved.buffer_id) else {
             return Ok(());
@@ -236,7 +237,7 @@ impl GitPlugin {
 /// Spawn a diff worker for one buffer, coalescing to one in flight: a request arriving
 /// mid-flight just marks the job dirty, and `on_diff_resolved` re-requests once. Always
 /// diffs against the index (the working surface's fixed base — see below).
-pub(crate) fn request_diff(buffer_id: BufferId, ctx: &mut dyn ExecutionContext) {
+pub(crate) fn request_diff<S: CtxScope>(buffer_id: BufferId, ctx: &CtxMut<'_, S>) {
     let Some(buffer_arc) = ctx.buffers().get(buffer_id) else {
         return;
     };
@@ -276,7 +277,7 @@ pub(crate) fn request_diff(buffer_id: BufferId, ctx: &mut dyn ExecutionContext) 
 /// Spawn a blame worker for one buffer, if blame is currently shown. No-op when blame is
 /// toggled off (blame is expensive — never compute it invisibly) or already in flight
 /// (coalesced like [`request_diff`], re-run once when the worker returns).
-pub(crate) fn request_blame(buffer_id: BufferId, ctx: &mut dyn ExecutionContext) {
+pub(crate) fn request_blame<S: CtxScope>(buffer_id: BufferId, ctx: &CtxMut<'_, S>) {
     if !shared().blame_visible.load(Ordering::Relaxed) {
         return;
     }
@@ -312,7 +313,7 @@ pub(crate) fn request_blame(buffer_id: BufferId, ctx: &mut dyn ExecutionContext)
 }
 
 /// Recompute blame for every open buffer — used when blame is toggled on.
-pub(crate) fn recompute_all_blame(ctx: &mut dyn ExecutionContext) {
+pub(crate) fn recompute_all_blame<S: CtxScope>(ctx: &CtxMut<'_, S>) {
     let ids: Vec<BufferId> = ctx.buffers().values().iter().map(|buffer| buffer.read().id).collect();
     for id in ids {
         request_blame(id, ctx);
