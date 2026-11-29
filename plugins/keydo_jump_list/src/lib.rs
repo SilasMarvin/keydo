@@ -7,11 +7,12 @@ pub mod actions;
 pub mod list;
 pub mod picker;
 
-use std::sync::Arc;
-
 use keydo_core::buffer::BufferId;
-use keydo_core::buffer::store::BufferStore;
-use keydo_core::context::ExecutionContext;
+use keydo_core::buffer::store::BufferReads;
+use keydo_core::context::Ctx;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Global;
+use keydo_core::context::InWindow;
 use keydo_core::keymap::LayerId;
 use keydo_core::mark::MarkNamespace;
 use keydo_core::plugin::Plugin;
@@ -20,9 +21,7 @@ use keydo_core::plugin::PluginResult;
 use keydo_core::selection::Selection;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_core::window::WindowClosed;
-use keydo_core::window::WindowContext;
 use keydo_core::window::WindowId;
-use keydo_core::window::WindowView;
 use keydo_stdx::range::Range as MarkRange;
 
 use crate::list::Jump;
@@ -50,14 +49,14 @@ impl Location {
     }
 
     /// Where the window's main editor is, or `None` when its main widget is no editor.
-    pub fn main(window: &WindowView<'_>) -> Option<Self> {
-        window.main_ref::<Editor>().map(Self::of)
+    pub fn main(ctx: Ctx<'_, InWindow>) -> Option<Self> {
+        ctx.read_main::<Editor>().map(Self::of)
     }
 
     /// Whether both select the same text, a point being the character its block cursor covers.
     ///
     /// Reads the buffer, so the caller must not hold a write guard on it.
-    pub fn same_place(&self, other: &Self, buffers: &BufferStore) -> bool {
+    pub fn same_place(&self, other: &Self, buffers: &BufferReads) -> bool {
         if self.buffer != other.buffer
             || self.selection.primary_index() != other.selection.primary_index()
         {
@@ -85,19 +84,16 @@ impl MarkNamespace for Jumps {
     type Payload = WindowId;
 }
 
-/// Records `from` as a place the current window jumped away from, forgetting the jumps ahead.
+/// Records `from` as a place the window jumped away from, forgetting the jumps ahead.
 ///
 /// Skips `from` when the newest jump is already there. Writes marks into `from`'s buffer, so the
 /// caller must not hold a guard on it.
-pub fn push(ctx: &mut dyn ExecutionContext, from: Location) {
-    let buffers = Arc::clone(ctx.buffers());
-    let Some(window_id) = ctx.current_window_id() else { return };
-    let Some(window) = ctx.current_window() else { return };
-    record(&window, &buffers, window_id, from);
+pub fn push(ctx: &mut CtxMut<'_, InWindow>, from: Location) {
+    record(ctx, from);
 }
 
 /// Runs `go` on `editor`, recording where it was if the selection moved.
-pub fn jump(ctx: &mut dyn ExecutionContext, editor: &mut Editor, go: impl FnOnce(&mut Editor)) {
+pub fn jump(ctx: &mut CtxMut<'_, InWindow>, editor: &mut Editor, go: impl FnOnce(&mut Editor)) {
     let from = Location::of(editor);
     go(editor);
     if !Location::of(editor).same_place(&from, ctx.buffers()) {
@@ -109,41 +105,37 @@ pub fn jump(ctx: &mut dyn ExecutionContext, editor: &mut Editor, go: impl FnOnce
 ///
 /// Records `here` first when past the newest jump, so [`forward`] can return to it, and steps
 /// over a jump to where the window already is.
-pub fn backward(ctx: &mut dyn ExecutionContext, here: Location, count: usize) -> Option<Location> {
-    let buffers = Arc::clone(ctx.buffers());
-    let window_id = ctx.current_window_id()?;
-    let window = ctx.current_window()?;
-    purge(&window, &buffers);
+pub fn backward(ctx: &mut CtxMut<'_, InWindow>, here: Location, count: usize) -> Option<Location> {
+    let buffers = ctx.read_only().buffers();
+    purge(ctx);
 
     let (current, at_head) = {
-        let extensions = window.read_extensions()?;
+        let extensions = ctx.read_extensions()?;
         let list = extensions.get::<JumpList>()?;
         (list.current(), list.at_head())
     };
     let mut target = current.checked_sub(count)?;
     if at_head {
-        let evicted = record(&window, &buffers, window_id, here.clone());
+        let evicted = record(ctx, here.clone());
         target = target.saturating_sub(evicted);
     }
 
-    let mut to = jump_at(&window, target)?.resolve(&buffers)?;
-    if to.same_place(&here, &buffers) && target > 0 {
+    let mut to = jump_at(ctx.read_only(), target)?.resolve(buffers)?;
+    if to.same_place(&here, buffers) && target > 0 {
         target -= 1;
-        to = jump_at(&window, target)?.resolve(&buffers)?;
+        to = jump_at(ctx.read_only(), target)?.resolve(buffers)?;
     }
-    window.write_extensions()?.get_or_default::<JumpList>().set_current(target);
+    ctx.write_extensions()?.get_or_default::<JumpList>().set_current(target);
     Some(to)
 }
 
 /// Steps `count` jumps forward, returning where to go, or `None` with too few ahead.
-pub fn forward(ctx: &mut dyn ExecutionContext, count: usize) -> Option<Location> {
-    let buffers = Arc::clone(ctx.buffers());
-    let window = ctx.current_window()?;
-    purge(&window, &buffers);
+pub fn forward(ctx: &mut CtxMut<'_, InWindow>, count: usize) -> Option<Location> {
+    purge(ctx);
 
-    let target = window.read_extensions()?.get::<JumpList>()?.current() + count;
-    let to = jump_at(&window, target)?.resolve(&buffers)?;
-    window.write_extensions()?.get_or_default::<JumpList>().set_current(target);
+    let target = ctx.read_extensions()?.get::<JumpList>()?.current() + count;
+    let to = jump_at(ctx.read_only(), target)?.resolve(ctx.buffers())?;
+    ctx.write_extensions()?.get_or_default::<JumpList>().set_current(target);
     Some(to)
 }
 
@@ -151,22 +143,19 @@ pub fn forward(ctx: &mut dyn ExecutionContext, count: usize) -> Option<Location>
 ///
 /// Leaves the window at that jump for [`backward`] and [`forward`], recording `here` first when
 /// past the newest jump.
-pub fn go_to(ctx: &mut dyn ExecutionContext, here: Location, id: JumpId) -> Option<Location> {
-    let buffers = Arc::clone(ctx.buffers());
-    let window_id = ctx.current_window_id()?;
-    let window = ctx.current_window()?;
-    purge(&window, &buffers);
+pub fn go_to(ctx: &mut CtxMut<'_, InWindow>, here: Location, id: JumpId) -> Option<Location> {
+    purge(ctx);
 
     let (index, at_head) = {
-        let extensions = window.read_extensions()?;
+        let extensions = ctx.read_extensions()?;
         let list = extensions.get::<JumpList>()?;
         (list.position(id)?, list.at_head())
     };
-    let to = jump_at(&window, index)?.resolve(&buffers)?;
+    let to = jump_at(ctx.read_only(), index)?.resolve(ctx.buffers())?;
     if at_head {
-        record(&window, &buffers, window_id, here);
+        record(ctx, here);
     }
-    let mut extensions = window.write_extensions()?;
+    let mut extensions = ctx.write_extensions()?;
     let list = extensions.get_or_default::<JumpList>();
     // Recording `here` can push `id` itself out; the window then sits at the oldest jump.
     list.set_current(list.position(id).unwrap_or(0));
@@ -174,14 +163,10 @@ pub fn go_to(ctx: &mut dyn ExecutionContext, here: Location, id: JumpId) -> Opti
 }
 
 /// Pushes `from`, returning how many old jumps that pushed out of the front of the list.
-fn record(
-    window: &WindowContext<'_>,
-    buffers: &BufferStore,
-    window_id: WindowId,
-    from: Location,
-) -> usize {
-    purge(window, buffers);
-    let Some((ahead, newest)) = window.write_extensions().map(|mut extensions| {
+fn record(ctx: &mut CtxMut<'_, InWindow>, from: Location) -> usize {
+    let buffers = ctx.read_only().buffers();
+    purge(ctx);
+    let Some((ahead, newest)) = ctx.write_extensions().map(|mut extensions| {
         let list = extensions.get_or_default::<JumpList>();
         (list.truncate_forward(), list.newest().cloned())
     }) else {
@@ -193,8 +178,8 @@ fn record(
     if newest.is_some_and(|newest| newest.same_place(&from, buffers)) {
         return 0;
     }
-    let Some(jump) = place(buffers, window_id, &from) else { return 0 };
-    let Some(evicted) = window
+    let Some(jump) = place(buffers, ctx.window_id(), &from) else { return 0 };
+    let Some(evicted) = ctx
         .write_extensions()
         .map(|mut extensions| extensions.get_or_default::<JumpList>().push(jump.clone()))
     else {
@@ -206,20 +191,21 @@ fn record(
     count
 }
 
-fn jump_at(window: &WindowView<'_>, index: usize) -> Option<Jump> {
-    window.read_extensions()?.get::<JumpList>()?.get(index).cloned()
+fn jump_at(ctx: Ctx<'_, InWindow>, index: usize) -> Option<Jump> {
+    ctx.read_extensions()?.get::<JumpList>()?.get(index).cloned()
 }
 
 /// Forgets jumps into buffers that have closed; their marks went with them.
-fn purge(window: &WindowContext<'_>, buffers: &BufferStore) {
-    if let Some(mut extensions) = window.write_extensions()
+fn purge(ctx: &mut CtxMut<'_, InWindow>) {
+    let buffers = ctx.read_only().buffers();
+    if let Some(mut extensions) = ctx.write_extensions()
         && let Some(list) = extensions.get_mut::<JumpList>()
     {
         list.retain(|jump| buffers.contains(jump.buffer()));
     }
 }
 
-fn place(buffers: &BufferStore, window: WindowId, location: &Location) -> Option<Jump> {
+fn place(buffers: &BufferReads, window: WindowId, location: &Location) -> Option<Jump> {
     let buffer = buffers.get(location.buffer)?;
     let mut guard = buffer.write();
     let tree = guard.marks.get_mut::<Jumps>();
@@ -235,7 +221,7 @@ fn place(buffers: &BufferStore, window: WindowId, location: &Location) -> Option
     Some(Jump::new(location.buffer, ranges, location.selection.primary_index()))
 }
 
-fn release(buffers: &BufferStore, jumps: Vec<Jump>) {
+fn release(buffers: &BufferReads, jumps: Vec<Jump>) {
     for jump in jumps {
         let Some(buffer) = buffers.get(jump.buffer()) else { continue };
         let mut guard = buffer.write();
@@ -247,7 +233,7 @@ fn release(buffers: &BufferStore, jumps: Vec<Jump>) {
 }
 
 /// Removes the marks a closed window's list still held, since dropping the list leaves them.
-fn forget_window(window: &WindowId, ctx: &mut dyn ExecutionContext) -> PluginResult {
+fn forget_window(window: &WindowId, ctx: &mut CtxMut<'_, Global>) -> PluginResult {
     for buffer in ctx.buffers().values() {
         let mut guard = buffer.write();
         if guard.marks.get::<Jumps>().is_some() {

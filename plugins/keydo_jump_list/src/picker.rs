@@ -2,7 +2,6 @@
 
 use std::any::Any;
 use std::path::Path;
-use std::sync::Arc;
 
 use clap::Parser;
 use keydo_core::action::ActionRequest;
@@ -16,16 +15,17 @@ use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::buffer::core::Buffer;
 use keydo_core::buffer::core::BufferSource;
-use keydo_core::buffer::store::BufferStore;
+use keydo_core::buffer::store::BufferReads;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
-use keydo_core::context::ExecutionContext;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
+use keydo_core::context::Of;
 use keydo_core::plugin::deps::anyhow::Context as _;
 use keydo_core::plugin::deps::ratatui::layout::Constraint;
 use keydo_core::register_action;
 use keydo_core::register_mode;
 use keydo_core::register_widget_action_in;
-use keydo_core::tui::widget::WidgetId;
 use keydo_core::tui::widget::document::ViewAlign;
 use keydo_core::tui::widget::editor::Editor;
 use keydo_picker::ColumnSpec;
@@ -95,7 +95,7 @@ impl PickerItem for JumpListItem {
 pub(crate) fn items(
     jumps: &[Jump],
     current: usize,
-    buffers: &BufferStore,
+    buffers: &BufferReads,
     root: &Path,
 ) -> Vec<JumpListItem> {
     let item = |(index, jump): (usize, &Jump)| {
@@ -135,25 +135,21 @@ pub struct GoToJumpArgs {
 }
 
 impl JumpListPlugin {
-    pub fn open(&mut self, _payload: &(), ctx: &mut dyn ExecutionContext) -> PluginActionResult {
+    pub fn open(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
         let mut command = std::process::Command::new("kdc");
         command.arg("--action");
         command.arg(ShowJumpList::ID);
-        command.add_server_arg(ctx);
-        command.add_origin_window_arg(ctx);
-        command.run_in_pane(ctx, LaunchMode::Float)?;
+        command.add_server_arg(ctx.read_only());
+        command.add_origin_window_arg(ctx.read_only());
+        command.run_in_pane(ctx.read_only(), LaunchMode::Float)?;
         Ok(PluginActionOutcome::Done)
     }
 
     /// Lists the jumps of the window this one was opened from.
-    pub fn show(&mut self, _payload: &(), ctx: &mut dyn ExecutionContext) -> PluginActionResult {
-        let buffers = Arc::clone(ctx.buffers());
-        let root = ctx.workspace().active_root().clone();
-        let Some(origin) = ctx.current_window().map(|window| window.origin().window_id) else {
-            return Ok(PluginActionOutcome::Done);
-        };
+    pub fn show(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
+        let origin = ctx.origin().window_id;
         let (jumps, current) = ctx
-            .window(origin)
+            .window_by_id(origin)
             .and_then(|window| {
                 let extensions = window.read_extensions()?;
                 let list = extensions.get::<JumpList>()?;
@@ -179,19 +175,19 @@ impl JumpListPlugin {
         };
         let (mut widget, _injector): (JumpListPicker, _) =
             PickerWidget::new(config, None, None, ctx.dispatch().clone());
-        widget.replace_items(items(&jumps, current, &buffers, &root), |item| item.id);
-
-        let Some(mut window) = ctx.current_window() else { return Ok(PluginActionOutcome::Done) };
-        widget.open::<JumpListMode>(&mut window)?;
+        widget.replace_items(items(&jumps, current, ctx.buffers(), ctx.active_root()), |item| {
+            item.id
+        });
+        widget.open::<JumpListMode>(ctx);
         Ok(PluginActionOutcome::Done)
     }
 
     pub fn go_to_jump(
         &mut self,
         payload: &ParsedActionParams<GoToJumpArgs>,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginActionResult {
-        let Some(here) = ctx.current_window().and_then(|window| Location::main(&window)) else {
+        let Some(here) = Location::main(ctx.read_only()) else {
             return Ok(PluginActionOutcome::Done);
         };
         let shown = here.buffer;
@@ -204,14 +200,13 @@ impl JumpListPlugin {
             let lease = ctx.buffers().lease(to.buffer);
             Some(lease.with_context(|| format!("Buffer {} is not open", to.buffer))?)
         };
-        let mut window = ctx.current_window().context("No window to jump in")?;
         match other {
-            Some(handle) => window.set_active_buffer_with_selection(handle, to.selection),
+            Some(handle) => ctx.set_active_buffer_with_selection(handle, to.selection),
             None => {
-                let Some(editor) = window.main_widget().typed::<Editor>() else {
+                let Some(editor) = ctx.main_widget().typed::<Editor>() else {
                     return Ok(PluginActionOutcome::Done);
                 };
-                window.with_focus(editor.handle, move |editor| {
+                ctx.reach(editor.handle(), move |editor| {
                     editor.set_selection(to.selection);
                     editor.align_view(ViewAlign::Center);
                 });
@@ -224,13 +219,10 @@ impl JumpListPlugin {
 /// Sends the window the picker was opened from to the picked jump, and closes the picker.
 fn pick(
     picker: &mut JumpListPicker,
-    widget_id: WidgetId,
     _payload: &(),
-    ctx: &mut dyn ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<JumpListPicker>>,
 ) -> WidgetActionResult<JumpListPicker> {
-    let Some(origin) = ctx.current_window().map(|window| window.origin().window_id) else {
-        return Ok(WidgetActionOutcome::Done);
-    };
+    let origin = ctx.origin().window_id;
     if let Some(item) = picker.selected_item() {
         let request = ActionRequest::typed_plugin::<GoToJump, _>(GoToJumpArgs { jump: item.id })?;
         if let Some(invocation) = request.resolve(ctx.action_registry())? {
@@ -238,9 +230,7 @@ fn pick(
         }
     }
     picker.close();
-    if let Some(mut window) = ctx.current_window() {
-        window.remove_widget(widget_id);
-    }
+    ctx.remove();
     Ok(WidgetActionOutcome::Done)
 }
 
