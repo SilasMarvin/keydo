@@ -48,7 +48,8 @@ impl PickerItem for FileSearchItem {
 use keydo_core::action::ActionRequest;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
-use keydo_core::tui::widget::WidgetId;
+use keydo_core::context::CtxMut;
+use keydo_core::context::Of;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
 
@@ -66,14 +67,10 @@ pub struct OpenFileSearchSelectionArgs {
 
 pub fn open_selected(
     picker_widget: &mut FileSearchPickerWidget,
-    widget_id: WidgetId,
     payload: &ParsedActionParams<OpenFileSearchSelectionArgs>,
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<FileSearchPickerWidget>>,
 ) -> WidgetActionResult<FileSearchPickerWidget> {
-    let Some(origin_window_id) = ctx.current_window().map(|window| window.origin().window_id)
-    else {
-        return Ok(WidgetActionOutcome::Done);
-    };
+    let origin_window_id = ctx.origin().window_id;
 
     if let Some(item) = picker_widget.selected_item() {
         match payload.params.target {
@@ -89,16 +86,14 @@ pub fn open_selected(
             FileSearchOpenTarget::NewPane => {
                 let mut command = std::process::Command::new("kdc");
                 command.arg("run");
-                command.add_server_arg(ctx);
+                command.add_server_arg(ctx.read_only());
                 command.arg(item.path().as_os_str());
-                command.run_in_pane(ctx, LaunchMode::NewPane)?;
+                command.run_in_pane(ctx.in_window(), LaunchMode::NewPane)?;
             }
         }
     }
 
     picker_widget.close();
-    if let Some(mut window) = ctx.current_window() {
-        window.remove_widget(widget_id);
-    }
+    ctx.remove();
     Ok(WidgetActionOutcome::Done)
 }

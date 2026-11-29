@@ -5,6 +5,8 @@ use keydo_core::action::PluginActionOutcome;
 use keydo_core::action::PluginActionResult;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
 use keydo_core::keymap::LayerId;
 use keydo_core::plugin::Plugin;
 use keydo_core::plugin::PluginRegistrar;
@@ -38,31 +40,23 @@ impl FileSearchPlugin {
         Self
     }
 
-    pub fn open(
-        &mut self,
-        _payload: &(),
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) -> PluginActionResult {
+    pub fn open(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
         let mut command = std::process::Command::new("kdc");
         command.arg("--action");
         command.arg("keydo_file_search.show");
-        command.add_server_arg(ctx);
-        command.add_origin_window_arg(ctx);
-        command.run_in_pane(ctx, LaunchMode::Float)?;
+        command.add_server_arg(ctx.read_only());
+        command.add_origin_window_arg(ctx.read_only());
+        command.run_in_pane(ctx.read_only(), LaunchMode::Float)?;
         Ok(PluginActionOutcome::Done)
     }
 
-    pub fn show(
-        &mut self,
-        _payload: &(),
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) -> PluginActionResult {
+    pub fn show(&mut self, _payload: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
         let dispatch = ctx.dispatch().clone();
-        let root = ctx.workspace().active_root().clone();
+        let root = ctx.active_root().to_path_buf();
 
         let preview = FilePreviewWidget::new(
             Box::new(|item: &FileSearchItem| FileTarget::new(item.path().clone(), None)),
-            &*ctx,
+            ctx.read_only(),
         );
         let config = PickerConfig {
             title: "Files".into(),
@@ -83,8 +77,7 @@ impl FileSearchPlugin {
             PickerWidget::new(config, None, None, dispatch.clone());
         spawn_file_walker(root, injector);
 
-        let Some(mut window) = ctx.current_window() else { return Ok(PluginActionOutcome::Done) };
-        widget.open::<FileSearchPickerMode>(&mut window)?;
+        widget.open::<FileSearchPickerMode>(ctx);
         Ok(PluginActionOutcome::Done)
     }
 }
