@@ -1,5 +1,6 @@
 use crate::config::EditorConfig;
-use crate::config::GlobalConfig;
+use crate::context::Ctx;
+use crate::context::InWindow;
 use crate::input::TextInsertConfig;
 use crate::input::TextIntent;
 use crate::line_ending::LineEnding;
@@ -46,7 +47,8 @@ pub trait EditorMovement: Send + Sync + 'static {
         &mut self,
         input: &TerminalInput,
         view: EditorView<'_>,
-        ctx: &EditorInputContext<'_>,
+        mode: ModeId,
+        ctx: Ctx<'_, InWindow>,
     ) -> Option<MovementOutcome>;
 
     /// Cursor style to render for the current mode. Defaults to block.
@@ -106,25 +108,5 @@ impl<'a> EditorView<'a> {
             .allow_history_coalescing(intent.coalesces_with_history());
         edit.typed_in = intent.is_typed_text().then_some(self.mode);
         edit
-    }
-}
-
-pub struct EditorInputContext<'a> {
-    config: &'a GlobalConfig,
-    mode: ModeId,
-}
-
-impl<'a> EditorInputContext<'a> {
-    pub fn new(config: &'a GlobalConfig, mode: ModeId) -> Self {
-        Self { config, mode }
-    }
-
-    pub fn config(&self) -> &'a GlobalConfig {
-        self.config
-    }
-
-    /// The editor widget's active mode when this input arrived.
-    pub fn mode(&self) -> ModeId {
-        self.mode
     }
 }

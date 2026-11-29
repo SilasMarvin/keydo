@@ -1,12 +1,10 @@
-//! Typed handles addressing a widget in a window's store.
+//! Typed handles naming a widget in a window.
 //!
-//! A handle is an id plus a phantom widget type. The type is what lets
-//! `WindowContext::with_focus` and the `WindowView` reads hand back a `&W`
-//! without the caller downcasting; the id is the whole of the identity.
+//! A handle is an id plus a phantom widget type. The type is what lets a context hand back a `&W`
+//! without the caller downcasting; the id is the whole of the identity. Only core makes one.
 //!
-//! Do not replace the impls below with a derive. A derive bounds each impl on
-//! `T`, which the `PhantomData` then requires; widgets are not `Copy`, `Eq` or
-//! `Hash`, so the handles would silently stop being any of those.
+//! Do not replace the impls below with a derive. A derive bounds each impl on `W`, which widgets
+//! do not satisfy, so the handles would silently stop being `Copy`, `Eq` or `Hash`.
 
 use std::any::TypeId;
 use std::hash::Hash;
@@ -19,113 +17,129 @@ use crate::tui::widget::Renderable;
 use crate::tui::widget::WidgetId;
 use crate::window::FocusId;
 
-pub struct RenderHandle<T: Renderable> {
+/// A mounted widget of type `W`.
+pub struct Handle<W> {
     id: WidgetId,
-    _marker: PhantomData<T>,
+    _widget: PhantomData<fn() -> W>,
 }
 
-impl<T: Renderable> RenderHandle<T> {
-    pub fn new(id: WidgetId) -> Self {
-        Self { id, _marker: PhantomData }
+impl<W: Renderable> Handle<W> {
+    pub(crate) fn new(id: WidgetId) -> Self {
+        Self { id, _widget: PhantomData }
     }
 
-    pub fn id(&self) -> WidgetId {
+    pub fn id(self) -> WidgetId {
         self.id
     }
-
-    pub fn widget_type_id(&self) -> TypeId {
-        TypeId::of::<T>()
-    }
 }
 
-impl<T: Renderable> Clone for RenderHandle<T> {
+impl<W> Clone for Handle<W> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<T: Renderable> Copy for RenderHandle<T> {}
+impl<W> Copy for Handle<W> {}
 
-impl<T: Renderable> std::fmt::Debug for RenderHandle<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("RenderHandle").field(&self.id).finish()
-    }
-}
-
-impl<T: Renderable> PartialEq for RenderHandle<T> {
+impl<W> PartialEq for Handle<W> {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
     }
 }
 
-impl<T: Renderable> Eq for RenderHandle<T> {}
+impl<W> Eq for Handle<W> {}
 
-impl<T: Renderable> Hash for RenderHandle<T> {
+impl<W> Hash for Handle<W> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.id.hash(state);
     }
 }
 
-pub struct FocusHandle<T: Focusable> {
-    id: FocusId,
-    _marker: PhantomData<T>,
-}
-
-impl<T: Focusable> FocusHandle<T> {
-    pub(crate) fn new(id: FocusId) -> Self {
-        Self { id, _marker: PhantomData }
-    }
-
-    pub fn id(&self) -> FocusId {
-        self.id
-    }
-
-    pub fn widget_type_id(&self) -> TypeId {
-        TypeId::of::<T>()
-    }
-}
-
-impl<T: Focusable> Clone for FocusHandle<T> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<T: Focusable> Copy for FocusHandle<T> {}
-
-impl<T: Focusable> std::fmt::Debug for FocusHandle<T> {
+impl<W> std::fmt::Debug for Handle<W> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("FocusHandle").field(&self.id).finish()
+        f.debug_tuple("Handle").field(&self.id).finish()
     }
 }
 
-impl<T: Focusable> PartialEq for FocusHandle<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
+impl<W: Renderable> From<Handle<W>> for WidgetId {
+    fn from(handle: Handle<W>) -> WidgetId {
+        handle.id
     }
 }
 
-impl<T: Focusable> Eq for FocusHandle<T> {}
-
-impl<T: Focusable> Hash for FocusHandle<T> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.id.hash(state);
-    }
-}
-
-/// A floating widget attached to another, which a render-only widget can be attached to in turn
-/// with [`WindowContext::attach_floating_render_only_to`].
-///
-/// [`WindowContext::attach_floating_render_only_to`]: crate::window::WindowContext::attach_floating_render_only_to
-pub struct AttachedFloat<T: Focusable> {
-    pub handle: FocusHandle<T>,
+/// A focus widget's handle with a mode it was in, which attaching to it is bound to.
+pub struct ActiveHandle<W: Focusable> {
+    pub(crate) handle: Handle<W>,
     pub(crate) mode: ModeId,
 }
 
-impl<T: Focusable> Clone for AttachedFloat<T> {
+impl<W: Focusable> ActiveHandle<W> {
+    pub(crate) fn new(handle: Handle<W>, mode: ModeId) -> Self {
+        Self { handle, mode }
+    }
+
+    pub fn handle(self) -> Handle<W> {
+        self.handle
+    }
+
+    pub fn mode(self) -> ModeId {
+        self.mode
+    }
+}
+
+impl<W: Focusable> Clone for ActiveHandle<W> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<T: Focusable> Copy for AttachedFloat<T> {}
+impl<W: Focusable> Copy for ActiveHandle<W> {}
+
+impl<W: Focusable> std::fmt::Debug for ActiveHandle<W> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActiveHandle")
+            .field("handle", &self.handle)
+            .field("mode", &self.mode)
+            .finish()
+    }
+}
+
+impl<W: Focusable> PartialEq for ActiveHandle<W> {
+    fn eq(&self, other: &Self) -> bool {
+        self.handle == other.handle && self.mode == other.mode
+    }
+}
+
+impl<W: Focusable> Eq for ActiveHandle<W> {}
+
+/// A focus widget as the window holds it. Only core makes one.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ActiveWidget {
+    pub(crate) id: FocusId,
+    pub(crate) widget_type: TypeId,
+    pub(crate) mode: ModeId,
+}
+
+impl ActiveWidget {
+    pub(crate) fn new(id: FocusId, widget_type: TypeId, mode: ModeId) -> Self {
+        Self { id, widget_type, mode }
+    }
+
+    pub fn id(&self) -> WidgetId {
+        self.id.widget_id()
+    }
+
+    pub fn widget_type(&self) -> TypeId {
+        self.widget_type
+    }
+
+    pub fn mode(&self) -> ModeId {
+        self.mode
+    }
+
+    /// Its handle, when it is a `W`.
+    pub fn typed<W: Focusable>(&self) -> Option<ActiveHandle<W>> {
+        (self.widget_type == TypeId::of::<W>())
+            .then(|| ActiveHandle::new(Handle::new(self.id.widget_id()), self.mode))
+    }
+}

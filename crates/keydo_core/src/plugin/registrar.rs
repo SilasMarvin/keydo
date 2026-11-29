@@ -18,7 +18,10 @@ use crate::action::KeydoAction;
 use crate::action::PluginActionOutcome;
 use crate::action::PluginTargetOf;
 use crate::config::GlobalConfig;
-use crate::context::ExecutionContext;
+use crate::context::CtxMut;
+use crate::context::EventCtx;
+use crate::context::EventSealed;
+use crate::context::InWindow;
 use crate::event::KeydoEvent;
 use crate::keymap::KeymapRegistry;
 use crate::plugin::ActionHandlerFn;
@@ -48,8 +51,8 @@ impl<'r, 's, P: Plugin, E: KeydoEvent> EventBinder<'r, 's, P, E> {
     /// The handler can be a closure or function with one of four signatures:
     /// 1. `fn(payload: &E::Payload)`
     /// 2. `fn(plugin: &mut P, payload: &E::Payload)`
-    /// 3. `fn(payload: &E::Payload, ctx: &mut dyn ExecutionContext)`
-    /// 4. `fn(plugin: &mut P, payload: &E::Payload, ctx: &mut dyn ExecutionContext)`
+    /// 3. `fn(payload: &E::Payload, ctx: &mut CtxMut<'_, E::Scope>)`
+    /// 4. `fn(plugin: &mut P, payload: &E::Payload, ctx: &mut CtxMut<'_, E::Scope>)`
     pub fn call<H, M>(self, handler: H)
     where
         H: EventHandler<P, E, M> + 'static,
@@ -143,7 +146,8 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         self.register_typed_action::<A, H, M>(handler)
     }
 
-    /// Listens for an event; [`ExecutionContext::current_window_id`] names its window, if any.
+    /// Listens for an event, with the context of its scope: no window for a global event, its
+    /// window for one in a window.
     ///
     /// ```ignore
     /// registrar.on::<OpenedBuffer>().call(Self::on_buffer_opened);
@@ -161,11 +165,13 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
     {
         let event_type = TypeId::of::<E>();
         let trampoline: EventListenerFn<P> = Box::new(
-            move |plugin: &mut P,
-                  any_payload: &(dyn Any + Send + Sync),
-                  ctx: &mut dyn ExecutionContext| {
+            move |plugin: &mut P, any_payload: &(dyn Any + Send + Sync), ctx: EventCtx<'_, '_>| {
                 let Some(payload) = any_payload.downcast_ref::<E::Payload>() else {
                     tracing::error!("Payload type mismatch for event {:?}", event_type);
+                    return Ok(());
+                };
+                let Some(ctx) = <E::Scope as EventSealed>::narrow(ctx) else {
+                    tracing::error!("event {:?} delivered with the wrong scope", event_type);
                     return Ok(());
                 };
                 handler.call(plugin, payload, ctx).map_err(|source| {
@@ -207,7 +213,7 @@ impl<'a, P: Plugin> PluginRegistrar<'a, P> {
         let trampoline = Box::new(
             move |plugin: &mut P,
                   payload: &(dyn Any + Send + Sync),
-                  ctx: &mut dyn ExecutionContext|
+                  ctx: &mut CtxMut<'_, InWindow>|
                   -> Result<PluginActionOutcome, PluginDispatchError> {
                 let Some(payload) = payload.downcast_ref::<A::Params>() else {
                     return Err(PluginDispatchError::ActionPayloadMismatch {
@@ -251,7 +257,8 @@ mod tests {
     use crate::action::PluginActionOutcome;
     use crate::action::PluginActionResult;
     use crate::action::PluginTarget;
-    use crate::context::ExecutionContext;
+    use crate::context::CtxMut;
+    use crate::context::InWindow;
     use crate::keymap::KeymapRegistry;
     use crate::plugin::Plugin;
     use crate::plugin::PluginRegistrar;
@@ -302,7 +309,7 @@ mod tests {
             .register_typed_action::<CountingAction, _, _>(
                 |_plugin: &mut CountingPlugin,
                  _payload: &(),
-                 _ctx: &mut dyn ExecutionContext|
+                 _ctx: &mut CtxMut<'_, InWindow>|
                  -> PluginActionResult { Ok(PluginActionOutcome::Done) },
             )
             .unwrap();

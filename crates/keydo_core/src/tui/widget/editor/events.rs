@@ -1,4 +1,5 @@
 use crate::buffer::BufferId;
+use crate::context::InWindow;
 use crate::event::KeydoEvent;
 use crate::selection::Selection;
 use crate::window::WindowId;
@@ -18,8 +19,5 @@ pub struct SelectionChanged;
 
 impl KeydoEvent for SelectionChanged {
     type Payload = SelectionChange;
-
-    fn addressed_to(change: &SelectionChange) -> Option<WindowId> {
-        Some(change.window)
-    }
+    type Scope = InWindow;
 }

@@ -4,7 +4,10 @@ use parking_lot::RwLock;
 use ratatui::layout::Rect;
 
 use crate::buffer::BufferId;
-use crate::context::ExecutionContext;
+use crate::context::Ctx;
+use crate::context::CtxMut;
+use crate::context::InWindow;
+use crate::context::Of;
 use crate::history::RevisionSelections;
 use crate::mode::ModeId;
 use crate::runtime::GlobalRuntime;
@@ -12,17 +15,15 @@ use crate::selection::Selection;
 use crate::term::TerminalInput;
 use crate::transaction::ChangeSet;
 use crate::transaction::Transaction;
-use crate::tui::widget::CurrentWidgetContext;
+use crate::tui::widget::Focus;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::Renderable;
-use crate::tui::widget::ViewContext;
 use crate::tui::widget::cursor::Cursor;
 use crate::tui::widget::document::Document;
 use crate::tui::widget::document::builder::DocumentBuilder;
 use crate::tui::widget::document::layout::GlobalLayoutRegistry;
 use crate::tui::widget::editor::events::SelectionChange;
 use crate::tui::widget::editor::events::SelectionChanged;
-use crate::tui::widget::editor::movement::EditorInputContext;
 use crate::tui::widget::editor::movement::EditorMovement;
 use crate::tui::widget::editor::movement::EditorMovementFactory;
 use crate::tui::widget::editor::movement::EditorView;
@@ -49,7 +50,8 @@ impl EditorMovement for NoopEditorMovement {
         &mut self,
         _input: &TerminalInput,
         _view: EditorView<'_>,
-        _ctx: &EditorInputContext<'_>,
+        _mode: ModeId,
+        _ctx: Ctx<'_, InWindow>,
     ) -> Option<MovementOutcome> {
         None
     }
@@ -242,7 +244,7 @@ impl Editor {
     }
 
     /// Tells whoever listens where the selection went, if it moved since the last settle.
-    fn announce_selection(&mut self, ctx: &mut dyn ExecutionContext) {
+    fn announce_selection(&mut self, ctx: &mut CtxMut<'_, Of<Self>>) {
         let (buffer_id, version) = {
             let buffer = self.document.buffer.read();
             (buffer.id, buffer.history.mutation_epoch())
@@ -253,70 +255,45 @@ impl Editor {
         }
         let (buffer_id, selection) = now.clone();
         self.settled = Some(now);
-        ctx.dispatch().dispatch_event::<SelectionChanged>(SelectionChange {
-            window: self.window,
-            buffer_id,
-            selection,
-            version,
-        });
+        ctx.dispatch().dispatch_in::<SelectionChanged>(
+            self.window,
+            SelectionChange { window: self.window, buffer_id, selection, version },
+        );
     }
 }
 
 impl Renderable for Editor {
-    fn render(
-        &self,
-        area: Rect,
-        buf: &mut ratatui::buffer::Buffer,
-        ctx: &ViewContext,
-        current_widget_context: CurrentWidgetContext,
-    ) {
-        let cursor_style =
-            current_widget_context.mode().map(|mode| self.movement.cursor_style(&mode));
-        self.document.laid(area, current_widget_context.mode(), ctx).paint(buf, cursor_style);
+    type Mount = Focus;
+
+    fn render(&self, area: Rect, buf: &mut ratatui::buffer::Buffer, ctx: Ctx<'_, Of<Self>>) {
+        let mode = ctx.mode();
+        let cursor_style = self.movement.cursor_style(&mode);
+        self.document.laid(area, Some(mode), ctx.in_window()).paint(buf, Some(cursor_style));
     }
 
-    fn settle(
-        &mut self,
-        ctx: &mut dyn ExecutionContext,
-        current_widget_context: CurrentWidgetContext,
-    ) {
+    fn settle(&mut self, ctx: &mut CtxMut<'_, Of<Self>>) {
         // Clamp before widening: widening reads grapheme boundaries, so the selection
         // has to be in bounds first.
         self.document.clamp_selection();
-        if let Some(mode) = current_widget_context.mode() {
-            self.normalize_selection(&mode);
-        }
+        let mode = ctx.mode();
+        self.normalize_selection(&mode);
         // The view follows the cursor once nothing else moves it.
-        if let (Some(area), Some(view)) = (ctx.area(), ctx.view()) {
-            self.document.settle_view(area, current_widget_context.mode(), &view);
+        if let Some(area) = ctx.area() {
+            self.document.settle_view(area, Some(mode), ctx.in_window());
         }
         self.announce_selection(ctx);
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
     }
 }
 
 impl Focusable for Editor {
-    fn cursor(
-        &self,
-        area: Rect,
-        ctx: &ViewContext,
-        current: CurrentWidgetContext,
-    ) -> Option<Cursor> {
-        let mode = current.mode()?;
-        let position = self.document.laid(area, Some(mode), ctx).cursor_cell()?;
+    fn cursor(&self, area: Rect, ctx: Ctx<'_, Of<Self>>) -> Option<Cursor> {
+        let mode = ctx.mode();
+        let position = self.document.laid(area, Some(mode), ctx.in_window()).cursor_cell()?;
         Some(Cursor::new(position).style(self.movement.cursor_style(&mode)))
     }
 
-    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut dyn ExecutionContext) {
-        // An editor is only ever driven by input inside a window.
-        let Some(mode) = ctx.mode() else { return };
+    fn handle_input(&mut self, input: &TerminalInput, ctx: &mut CtxMut<'_, Of<Self>>) {
+        let mode = ctx.mode();
         let outcome = {
             let buffer_guard = self.document.buffer.read();
             let view = EditorView {
@@ -327,8 +304,7 @@ impl Focusable for Editor {
                 mode,
                 replaces_selection: self.replaces_selection(),
             };
-            let input_ctx = EditorInputContext::new(ctx.config().as_ref(), mode);
-            self.movement.handle_input(input, view, &input_ctx)
+            self.movement.handle_input(input, view, mode, ctx.in_window())
         };
         let Some(outcome) = outcome else { return };
 
@@ -478,7 +454,8 @@ mod tests {
             &mut self,
             _input: &crate::term::TerminalInput,
             _view: crate::tui::widget::editor::movement::EditorView<'_>,
-            _ctx: &crate::tui::widget::editor::movement::EditorInputContext<'_>,
+            _mode: crate::mode::ModeId,
+            _ctx: crate::context::Ctx<'_, crate::context::InWindow>,
         ) -> Option<crate::tui::widget::editor::movement::MovementOutcome> {
             None
         }

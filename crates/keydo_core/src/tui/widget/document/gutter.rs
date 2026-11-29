@@ -4,10 +4,11 @@ use ratatui::text::Span;
 use ropey::RopeSlice;
 
 use crate::buffer::BufferId;
+use crate::context::Ctx;
+use crate::context::InWindow;
 use crate::extensions::Extensions;
 use crate::mark::store::MarkStore;
 use crate::mode::ModeId;
-use crate::tui::widget::ViewContext;
 
 pub struct GutterItem {
     pub order: i32,
@@ -25,7 +26,7 @@ pub trait GutterRenderer: Send + Sync {
 
     fn on_line(
         &self,
-        render_ctx: &ViewContext,
+        render_ctx: Ctx<'_, InWindow>,
         gutter_ctx: &GutterContext<'_>,
         line_ctx: &GutterLineContext,
         items: &mut Vec<GutterItem>,

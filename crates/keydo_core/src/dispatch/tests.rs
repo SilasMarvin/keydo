@@ -4,6 +4,7 @@ use std::time::Duration;
 use parking_lot::Mutex;
 
 use super::*;
+use crate::context::Global;
 use crate::test::runtime::Recorder;
 use crate::test::runtime::Timers;
 
@@ -12,6 +13,7 @@ struct Told;
 
 impl KeydoEvent for Told {
     type Payload = &'static str;
+    type Scope = Global;
 }
 
 /// What a recorder was sent, by the name each `Told` carries, oldest first.

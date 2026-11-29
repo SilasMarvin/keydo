@@ -17,6 +17,45 @@ use super::core::BufferSource;
 use super::core::FileLoad;
 use super::events::Retarget;
 
+/// What a call reads of the open buffers. Clone is an `Arc` clone, for workers and closures;
+/// the store's writes are on [`CtxMut`](crate::context::CtxMut).
+#[derive(Clone)]
+pub struct BufferReads(pub(crate) Arc<BufferStore>);
+
+impl BufferReads {
+    pub fn get(&self, id: BufferId) -> Option<Arc<RwLock<Buffer>>> {
+        self.0.get(id)
+    }
+
+    pub fn get_from_handle(&self, buffer_handle: &BufferHandle) -> Arc<RwLock<Buffer>> {
+        self.0.get_from_handle(buffer_handle)
+    }
+
+    pub fn lease(&self, id: BufferId) -> Option<BufferHandle> {
+        self.0.lease(id)
+    }
+
+    pub fn values(&self) -> Vec<Arc<RwLock<Buffer>>> {
+        self.0.values()
+    }
+
+    pub fn under(&self, path: &Path) -> Vec<(BufferId, PathBuf)> {
+        self.0.under(path)
+    }
+
+    pub fn holding_file(&self, path: &Path) -> Vec<BufferId> {
+        self.0.holding_file(path)
+    }
+
+    pub fn contains(&self, id: BufferId) -> bool {
+        self.0.contains(id)
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.0.generation()
+    }
+}
+
 /// The open buffers. A buffer stays until [`BufferStore::remove`] removes it, or, built
 /// [`while_held`](super::core::BufferBuilder::while_held), until its last [`BufferHandle`] drops.
 pub struct BufferStore {

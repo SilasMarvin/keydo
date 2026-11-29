@@ -9,7 +9,9 @@ use ahash::HashMap;
 
 use crate::action::ActionId;
 use crate::action::PluginActionOutcome;
-use crate::context::ExecutionContext;
+use crate::context::CtxMut;
+use crate::context::EventCtx;
+use crate::context::InWindow;
 use crate::plugin::ActionHandlerFn;
 use crate::plugin::EventListenerFn;
 use crate::plugin::PluginDispatchError;
@@ -20,11 +22,13 @@ pub trait RunnablePlugin: Send + Sync + 'static {
     /// Returns `TypeId::of::<P>()` for the wrapped plugin type `P`.
     fn type_id(&self) -> TypeId;
 
+    /// `ctx` is the event's scope: windowless for a global event, its window for one in a
+    /// window.
     fn handle_event(
         &mut self,
         event_type: TypeId,
         payload: &(dyn Any + Send + Sync),
-        ctx: &mut dyn ExecutionContext,
+        ctx: EventCtx<'_, '_>,
     ) -> Result<(), PluginDispatchError>;
 
     /// The runner only ever calls this with an action id the wrapper owns.
@@ -32,7 +36,7 @@ pub trait RunnablePlugin: Send + Sync + 'static {
         &mut self,
         action_id: &ActionId,
         payload: &(dyn Any + Send + Sync),
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> Result<PluginActionOutcome, PluginDispatchError>;
 }
 
@@ -63,11 +67,11 @@ impl<P: crate::plugin::Plugin> RunnablePlugin for PluginWrapper<P> {
         &mut self,
         event_type: TypeId,
         payload: &(dyn Any + Send + Sync),
-        ctx: &mut dyn ExecutionContext,
+        mut ctx: EventCtx<'_, '_>,
     ) -> Result<(), PluginDispatchError> {
         if let Some(listeners) = self.listeners.get(&event_type) {
             for listener in listeners {
-                (listener)(&mut self.instance, payload, ctx)?;
+                (listener)(&mut self.instance, payload, ctx.reborrow())?;
             }
         }
         Ok(())
@@ -77,7 +81,7 @@ impl<P: crate::plugin::Plugin> RunnablePlugin for PluginWrapper<P> {
         &mut self,
         action_id: &ActionId,
         payload: &(dyn Any + Send + Sync),
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> Result<PluginActionOutcome, PluginDispatchError> {
         let (_payload_type, handler) = self.action_handlers.get(action_id).unwrap_or_else(|| {
             unreachable!(

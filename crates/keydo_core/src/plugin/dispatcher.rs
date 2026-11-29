@@ -104,6 +104,9 @@ pub(crate) mod tests {
     use std::any::TypeId;
     use std::sync::Arc;
 
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+
     use crate::action::ActionId;
     use crate::action::ActionRegistry;
     use crate::action::ActionRegistryBuilder;
@@ -112,12 +115,17 @@ pub(crate) mod tests {
     use crate::action::PluginTarget;
     use crate::action::WidgetActionBinding;
     use crate::action::WidgetActionHandler;
-    use crate::context::ExecutionContext;
+    use crate::context::Ctx;
+    use crate::context::CtxMut;
+    use crate::context::EventCtx;
+    use crate::context::InWindow;
+    use crate::context::Of;
     use crate::plugin::Plugin;
     use crate::plugin::PluginDispatchError;
     use crate::plugin::PluginRegistry;
     use crate::plugin::wrapper::RunnablePlugin;
     use crate::tui::widget;
+    use crate::tui::widget::Focus;
 
     /// Only `type_id()` and basic dispatch shapes are exercised by these
     /// tests; `handle_event`/`handle_action` always succeed.
@@ -134,7 +142,7 @@ pub(crate) mod tests {
             &mut self,
             _event_type: TypeId,
             _payload: &(dyn Any + Send + Sync),
-            _ctx: &mut dyn ExecutionContext,
+            _ctx: EventCtx<'_, '_>,
         ) -> Result<(), PluginDispatchError> {
             Ok(())
         }
@@ -143,7 +151,7 @@ pub(crate) mod tests {
             &mut self,
             _action_id: &ActionId,
             _payload: &(dyn Any + Send + Sync),
-            _ctx: &mut dyn ExecutionContext,
+            _ctx: &mut CtxMut<'_, InWindow>,
         ) -> Result<PluginActionOutcome, PluginDispatchError> {
             Ok(PluginActionOutcome::Done)
         }
@@ -163,7 +171,7 @@ pub(crate) mod tests {
             &mut self,
             _event_type: TypeId,
             _payload: &(dyn Any + Send + Sync),
-            _ctx: &mut dyn ExecutionContext,
+            _ctx: EventCtx<'_, '_>,
         ) -> Result<(), PluginDispatchError> {
             Ok(())
         }
@@ -172,7 +180,7 @@ pub(crate) mod tests {
             &mut self,
             _action_id: &ActionId,
             _payload: &(dyn Any + Send + Sync),
-            _ctx: &mut dyn ExecutionContext,
+            _ctx: &mut CtxMut<'_, InWindow>,
         ) -> Result<PluginActionOutcome, PluginDispatchError> {
             Ok(PluginActionOutcome::Done)
         }
@@ -256,20 +264,9 @@ pub(crate) mod tests {
     fn plugin_registry_ignores_widget_actions() {
         struct DummyWidget;
         impl widget::Renderable for DummyWidget {
-            fn render(
-                &self,
-                _area: ratatui::layout::Rect,
-                _buf: &mut ratatui::buffer::Buffer,
-                _ctx: &widget::ViewContext,
-                _current_widget_context: widget::CurrentWidgetContext,
-            ) {
-            }
-            fn as_any(&self) -> &dyn std::any::Any {
-                self
-            }
-            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-                self
-            }
+            type Mount = Focus;
+
+            fn render(&self, _area: Rect, _buf: &mut Buffer, _ctx: Ctx<'_, Of<Self>>) {}
         }
         impl widget::Focusable for DummyWidget {}
 
@@ -283,7 +280,7 @@ pub(crate) mod tests {
             type Target = crate::action::WidgetTarget<DummyWidget>;
         }
 
-        let handler = WidgetActionHandler(Arc::new(|_, _, _, _| {
+        let handler = WidgetActionHandler(Arc::new(|_, _| {
             Ok(crate::action::ErasedWidgetActionOutcome::Done)
         }));
         let mut builder = ActionRegistryBuilder::new();

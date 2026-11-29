@@ -29,7 +29,8 @@ use snafu::Snafu;
 use snafu::ensure;
 
 use crate::Tendril;
-use crate::context::ExecutionContextInner;
+use crate::context::CtxMut;
+use crate::context::Of;
 use crate::keymap::KeyChord;
 use crate::keymap::ParamsSource;
 use crate::mode::Mode;
@@ -40,8 +41,7 @@ use crate::tui::widget::Focusable;
 use crate::tui::widget::KeyClaim;
 use crate::tui::widget::widget_claim;
 
-type KeyClaimHandler<W> =
-    Box<dyn for<'a> FnMut(&mut W, &mut ExecutionContextInner<'a>, KeyChord) -> Flow + Send>;
+type KeyClaimHandler<W> = Box<dyn FnMut(&mut W, &mut CtxMut<'_, Of<W>>, KeyChord) -> Flow + Send>;
 
 /// What a successful **widget** action handler tells the runner to do next.
 pub enum WidgetActionOutcome<W: Focusable> {
@@ -58,7 +58,7 @@ impl<W: Focusable> WidgetActionOutcome<W> {
     /// Releases automatically (with [`Flow::Done`]) if focus moves to a
     /// different widget type before the next key.
     pub fn claim(
-        f: impl for<'a> FnMut(&mut W, &mut ExecutionContextInner<'a>, KeyChord) -> Flow + Send + 'static,
+        f: impl FnMut(&mut W, &mut CtxMut<'_, Of<W>>, KeyChord) -> Flow + Send + 'static,
     ) -> Self {
         Self::ClaimKeys(Box::new(f))
     }

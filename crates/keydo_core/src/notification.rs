@@ -1,3 +1,4 @@
+use crate::context::Global;
 use crate::event::KeydoEvent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,4 +36,5 @@ pub struct UserNotification;
 
 impl KeydoEvent for UserNotification {
     type Payload = Notification;
+    type Scope = Global;
 }

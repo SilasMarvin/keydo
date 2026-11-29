@@ -2,9 +2,7 @@
 //!
 //! While one widget holds an exclusive `&mut` (to settle, or to handle an action,
 //! an event or input), the runtime hands out a `&Window` so that widget can read
-//! every *other* widget: by handle ([`Window::read_focus`] / [`Window::read_render`]),
-//! by type ([`Window::iter_focus`] / [`Window::iter_render`]), or as the window's
-//! primary surface ([`Window::main_ref`]). To keep that borrow sound, the in-flight
+//! every *other* widget through its context. To keep that borrow sound, the in-flight
 //! widget is *detached* — lifted out of its store slot, leaving `None` behind — so
 //! the `&Window` scans cannot reach it.
 //!
@@ -22,28 +20,24 @@
 //! detach borrows the window for its whole duration.
 
 use std::any::Any;
-use std::any::TypeId;
 
 use ratatui::layout::Rect;
 
-use crate::mode::ModeId;
-use crate::tui::widget::CurrentWidget;
-use crate::tui::widget::CurrentWidgetContext;
+use crate::context::Effects;
+use crate::context::Own;
+use crate::context::Rt;
+use crate::context::Taken;
+use crate::context::Target;
+use crate::context::WindowAt;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::DockedEntry;
 use crate::tui::widget::DockedWidget;
 use crate::tui::widget::FloatingEntry;
 use crate::tui::widget::FloatingWidget;
 use crate::tui::widget::FocusEntry;
-use crate::tui::widget::Focusable;
-use crate::tui::widget::Renderable;
-use crate::tui::widget::ViewEnv;
 use crate::tui::widget::WidgetId;
-use crate::tui::widget::WidgetInfo;
 use crate::window::ActiveWidget;
-use crate::window::FocusHandle;
 use crate::window::FocusId;
-use crate::window::RenderHandle;
 use crate::window::Window;
 
 /// What [`Window::detached`] holds while a widget is out.
@@ -64,7 +58,7 @@ pub(super) struct DetachedWidget {
 
 /// A widget lifted out of its store slot for the duration of its own settle or
 /// handler. While it is held here the store slot is `None`, so a
-/// `&Window` handed to a context cannot reach it via any of the reads below —
+/// `&Window` handed to a context cannot reach it —
 /// which is what makes the `&Window` borrow sound against this widget's `&mut`.
 /// Always put it back with [`Window::restore_widget`].
 pub(crate) enum TakenWidget {
@@ -74,61 +68,6 @@ pub(crate) enum TakenWidget {
 }
 
 impl TakenWidget {
-    pub(crate) fn as_any_mut(&mut self) -> &mut dyn Any {
-        match self {
-            TakenWidget::Docked(_, w) => w.widget.as_any_mut(),
-            TakenWidget::Floating(_, w) => w.widget.as_any_mut(),
-            TakenWidget::Main(_, e) => e.as_any_mut(),
-        }
-    }
-
-    pub(crate) fn as_focus_mut(&mut self) -> Option<&mut dyn Focusable> {
-        match self {
-            TakenWidget::Docked(_, w) => match &mut w.widget {
-                DockedEntry::Focus(e) => Some(&mut *e.widget),
-                DockedEntry::RenderOnly(_) => None,
-            },
-            TakenWidget::Floating(_, w) => match &mut w.widget {
-                FloatingEntry::Focus(e) => Some(&mut *e.widget),
-                FloatingEntry::RenderOnly(_) => None,
-            },
-            TakenWidget::Main(_, e) => Some(&mut *e.widget),
-        }
-    }
-
-    pub(crate) fn as_renderable_mut(&mut self) -> &mut dyn Renderable {
-        match self {
-            TakenWidget::Docked(_, w) => w.widget.as_renderable_mut(),
-            TakenWidget::Floating(_, w) => w.widget.as_renderable_mut(),
-            TakenWidget::Main(_, e) => &mut *e.widget,
-        }
-    }
-
-    pub(crate) fn widget_type(&self) -> TypeId {
-        match self {
-            TakenWidget::Docked(_, w) => w.widget.widget_type_id(),
-            TakenWidget::Floating(_, w) => w.widget.widget_type_id(),
-            TakenWidget::Main(_, e) => e.widget_type,
-        }
-    }
-
-    /// The current mode of the widget if it is focusable (`None` for a
-    /// render-only widget). Doubles as the render/focus discriminant when
-    /// rebuilding a [`CurrentWidgetContext`].
-    fn current_mode(&self) -> Option<ModeId> {
-        match self {
-            TakenWidget::Docked(_, w) => match &w.widget {
-                DockedEntry::Focus(e) => Some(e.modes.current()),
-                DockedEntry::RenderOnly(_) => None,
-            },
-            TakenWidget::Floating(_, w) => match &w.widget {
-                FloatingEntry::Focus(e) => Some(e.modes.current()),
-                FloatingEntry::RenderOnly(_) => None,
-            },
-            TakenWidget::Main(_, e) => Some(e.modes.current()),
-        }
-    }
-
     /// This widget's `WidgetId`, regardless of where it sits in the store.
     fn widget_id(&self) -> WidgetId {
         match self {
@@ -141,9 +80,18 @@ impl TakenWidget {
     /// window reads that would hit the emptied slot can answer from it instead.
     fn detach_record(&self, placed: Option<Rect>) -> DetachedWidget {
         let widget_id = self.widget_id();
-        let active = self
-            .current_mode()
-            .map(|mode| ActiveWidget::new(FocusId::new(widget_id), self.widget_type(), mode));
+        let active = match self {
+            TakenWidget::Docked(_, docked) => match &docked.widget {
+                DockedEntry::Focus(e) => Some((e.widget.widget_type(), e.modes.current())),
+                DockedEntry::RenderOnly(_) => None,
+            },
+            TakenWidget::Floating(_, floating) => match &floating.widget {
+                FloatingEntry::Focus(e) => Some((e.widget.widget_type(), e.modes.current())),
+                FloatingEntry::RenderOnly(_) => None,
+            },
+            TakenWidget::Main(_, e) => Some((e.widget.widget_type(), e.modes.current())),
+        }
+        .map(|(widget_type, mode)| ActiveWidget::new(FocusId::new(widget_id), widget_type, mode));
         let docked = match self {
             TakenWidget::Docked(_, docked) => Some((docked.position, docked.size)),
             TakenWidget::Floating(..) | TakenWidget::Main(..) => None,
@@ -151,20 +99,32 @@ impl TakenWidget {
         DetachedWidget { widget_id, active, placed, docked }
     }
 
-    /// The per-widget render context for this detached widget, built from the
-    /// widget itself so it describes whichever slot is out — docked, floating or
-    /// main.
-    pub(crate) fn current_widget_context(&self, id: WidgetId) -> CurrentWidgetContext {
-        match self.current_mode() {
-            None => CurrentWidgetContext::new(CurrentWidget::RenderOnly(WidgetInfo::new(
-                id,
-                self.widget_type(),
-            ))),
-            Some(mode) => CurrentWidgetContext::new(CurrentWidget::Focus(ActiveWidget::new(
-                FocusId::new(id),
-                self.widget_type(),
-                mode,
-            ))),
+    /// The widget with what its call runs with: `window` without it, and `effects` to queue into.
+    pub(crate) fn target<'a>(
+        &'a mut self,
+        rt: Rt<'a>,
+        window: &'a Window,
+        effects: &'a mut Effects,
+    ) -> Taken<'a> {
+        let id = self.widget_id();
+        let at = WindowAt::outside_a_pass(window);
+        match self {
+            TakenWidget::Main(_, e)
+            | TakenWidget::Docked(_, DockedWidget { widget: DockedEntry::Focus(e), .. }) => {
+                let own = Own::focus(id, e.modes.current());
+                Taken::Focus(Target::focus(&mut *e.widget, rt, at, own, effects))
+            }
+            TakenWidget::Floating(_, FloatingWidget { widget: FloatingEntry::Focus(e), .. }) => {
+                let own = Own::focus(id, e.modes.current());
+                Taken::Focus(Target::focus(&mut *e.widget, rt, at, own, effects))
+            }
+            TakenWidget::Docked(_, DockedWidget { widget: DockedEntry::RenderOnly(e), .. }) => {
+                Taken::RenderOnly(Target::render_only(&mut *e.widget, rt, at, id, effects))
+            }
+            TakenWidget::Floating(
+                _,
+                FloatingWidget { widget: FloatingEntry::RenderOnly(e), .. },
+            ) => Taken::RenderOnly(Target::render_only(&mut *e.widget, rt, at, id, effects)),
         }
     }
 }
@@ -182,11 +142,11 @@ impl Window {
     /// so there is no unwind guard.)
     pub(crate) fn with_detached<R>(
         &mut self,
-        env: &ViewEnv,
+        rt: Rt<'_>,
         widget_id: WidgetId,
         f: impl FnOnce(&mut TakenWidget, &Window) -> R,
     ) -> Option<R> {
-        let placed = self.placed(env, widget_id);
+        let placed = self.area_of(rt, widget_id);
         let mut taken = self.take_widget(widget_id, placed)?;
         let result = f(&mut taken, self);
         self.restore_widget(taken);
@@ -264,148 +224,23 @@ impl Window {
         }
     }
 
-    // ----- Reads: address one widget by handle -----
-
-    /// The focusable widget `handle` names, if it is present and still of type
-    /// `W`. The read counterpart to `WindowContext::with_focus`.
-    ///
-    /// `None` means one of: the widget was removed, it is the widget currently
-    /// detached (you cannot read yourself — you already hold the `&mut`), or its
-    /// type no longer matches. The latter two are logged; a removed widget is
-    /// ordinary lifecycle and stays quiet.
-    pub(crate) fn read_focus<W: Focusable>(&self, handle: FocusHandle<W>) -> Option<&W> {
-        self.read_widget(handle.id().widget_id())
-    }
-
-    /// The renderable widget `handle` names. See [`Self::read_focus`].
-    pub(crate) fn read_render<W: Renderable>(&self, handle: RenderHandle<W>) -> Option<&W> {
-        self.read_widget(handle.id())
-    }
-
-    fn read_widget<W: 'static>(&self, widget_id: WidgetId) -> Option<&W> {
-        match self.resolve(widget_id) {
-            Resolved::Present(any) => match any.downcast_ref::<W>() {
-                Some(widget) => Some(widget),
-                None => {
-                    tracing::error!(widget_id, "read: widget is not the expected type");
-                    None
-                }
-            },
-            Resolved::Detached => {
-                tracing::debug!(widget_id, "read: widget is in flight, so it reads as absent");
-                None
-            }
-            Resolved::Missing => None,
+    /// The widget `widget_id` names, unless it is out for its own call.
+    pub(crate) fn widget_any(&self, widget_id: WidgetId) -> Option<&dyn Any> {
+        if let Some(Some(docked)) = self.docked_widgets.get(&widget_id) {
+            return Some(docked.widget.as_any());
         }
-    }
-
-    /// Where `widget_id` lands in the store. Telling detached apart from missing
-    /// is what lets [`Self::read_widget`] report the useful cases and stay quiet
-    /// about the routine one.
-    fn resolve(&self, widget_id: WidgetId) -> Resolved<'_> {
-        if let Some(slot) = self.docked_widgets.get(&widget_id) {
-            return Resolved::of(slot.as_ref().map(|w| w.widget.as_any()));
+        if let Some(Some(floating)) = self.floating_widgets.get(&widget_id) {
+            return Some(floating.widget.as_any());
         }
-        if let Some(slot) = self.floating_widgets.get(&widget_id) {
-            return Resolved::of(slot.as_ref().map(|w| w.widget.as_any()));
-        }
-        if self.main_widget.0.widget_id() == widget_id {
-            return Resolved::of(self.main_widget.1.as_ref().map(FocusEntry::as_any));
-        }
-        Resolved::Missing
+        let (main, entry) = &self.main_widget;
+        entry.as_ref().filter(|_| main.widget_id() == widget_id).map(FocusEntry::as_any)
     }
 
-    /// The main widget as `&W`, or `None` if the main widget isn't a `W` (a
-    /// splash screen, say) or is out of its slot. This is the window's primary
-    /// surface — distinct from [`Window::focused_widget`], which follows
-    /// overlays.
-    ///
-    /// Unlike [`Self::read_focus`], a type mismatch here is an ordinary answer
-    /// rather than a bug, so it is not logged.
-    pub(crate) fn main_ref<W: Focusable>(&self) -> Option<&W> {
-        self.main_widget.1.as_ref()?.as_focusable().as_any().downcast_ref::<W>()
-    }
-
-    // ----- Scans: every widget of a type -----
-
-    /// Every present focusable widget of concrete type `W`, paired with the
-    /// handle that addresses it — so a scan can feed `WindowContext::with_focus`
-    /// without a second lookup.
-    ///
-    /// Yields in a stable layout order (main, then docked by priority, then
-    /// floating by z-index), but that order carries **no semantic ranking**:
-    /// `.next()` is not "the important one". For the window's primary surface use
-    /// [`Self::main_ref`]; for the widget the user is typing into, resolve
-    /// [`Window::focused_widget`]. The widget currently in flight never appears.
-    pub(crate) fn iter_focus<W: Focusable>(
-        &self,
-    ) -> impl Iterator<Item = (FocusHandle<W>, &W)> + '_ {
-        self.iter_focusables().filter_map(|(focus_id, widget)| {
-            Some((FocusHandle::new(focus_id), widget.as_any().downcast_ref::<W>()?))
-        })
-    }
-
-    /// Every present renderable widget of concrete type `W` (including focus
-    /// widgets, which are renderable too), paired with its handle. See
-    /// [`Self::iter_focus`] for the ordering caveat.
-    pub(crate) fn iter_render<W: Renderable>(
-        &self,
-    ) -> impl Iterator<Item = (RenderHandle<W>, &W)> + '_ {
-        self.iter_renderables().filter_map(|(widget_id, widget)| {
-            Some((RenderHandle::new(widget_id), widget.as_any().downcast_ref::<W>()?))
-        })
-    }
-
-    /// Every present widget as `&dyn Renderable` with its id, in layout order.
-    /// Skips detached slots.
-    fn iter_renderables(&self) -> impl Iterator<Item = (WidgetId, &dyn Renderable)> + '_ {
-        let main = self
-            .main_widget
-            .1
-            .as_ref()
-            .map(|e| (self.main_widget.0.widget_id(), e.as_renderable()));
-        let docked = self
-            .docked_widgets
-            .iter()
-            .filter_map(|(id, slot)| Some((*id, slot.as_ref()?.widget.as_renderable())));
-        let floating = self
-            .floating_widgets
-            .iter()
-            .filter_map(|(id, slot)| Some((*id, slot.as_ref()?.widget.as_renderable())));
-        main.into_iter().chain(docked).chain(floating)
-    }
-
-    /// Every present focusable widget as `&dyn Focusable` with its focus id, in
-    /// the same order as [`Self::iter_renderables`]. Skips detached and
-    /// render-only widgets, so every id it yields is a valid [`FocusHandle`]
-    /// target.
-    fn iter_focusables(&self) -> impl Iterator<Item = (FocusId, &dyn Focusable)> + '_ {
-        let main = self.main_widget.1.as_ref().map(|e| (self.main_widget.0, e.as_focusable()));
-        let docked = self.docked_widgets.iter().filter_map(|(id, slot)| {
-            Some((FocusId::new(*id), slot.as_ref()?.widget.as_focusable()?))
-        });
-        let floating = self.floating_widgets.iter().filter_map(|(id, slot)| {
-            Some((FocusId::new(*id), slot.as_ref()?.widget.as_focusable()?))
-        });
-        main.into_iter().chain(docked).chain(floating)
-    }
-}
-
-/// Where a widget id lands in the store.
-enum Resolved<'a> {
-    /// Present in its slot.
-    Present(&'a dyn Any),
-    /// The slot exists but is empty — this is the widget currently in flight.
-    Detached,
-    /// No such widget in this window.
-    Missing,
-}
-
-impl<'a> Resolved<'a> {
-    fn of(slot: Option<&'a dyn Any>) -> Self {
-        match slot {
-            Some(any) => Resolved::Present(any),
-            None => Resolved::Detached,
-        }
+    /// Every widget in the window: the main widget, then docked, then floating.
+    pub(crate) fn widget_ids(&self) -> Vec<WidgetId> {
+        std::iter::once(self.main_widget.0.widget_id())
+            .chain(self.docked_widgets.keys().copied())
+            .chain(self.floating_widgets.keys().copied())
+            .collect()
     }
 }

@@ -1,3 +1,4 @@
+use crate::context::InWindow;
 use crate::event::KeydoEvent;
 use crate::window::WindowId;
 
@@ -12,10 +13,7 @@ pub struct TerminalInputEvent {
 
 impl KeydoEvent for TerminalEvent {
     type Payload = TerminalInputEvent;
-
-    fn addressed_to(payload: &Self::Payload) -> Option<WindowId> {
-        Some(payload.window_id)
-    }
+    type Scope = InWindow;
 }
 
 #[derive(Debug, Clone)]

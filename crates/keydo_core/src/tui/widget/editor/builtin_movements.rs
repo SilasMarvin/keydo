@@ -14,6 +14,8 @@ use smallvec::SmallVec;
 
 use crate::Tendril;
 use crate::config::EditorConfig;
+use crate::context::Ctx;
+use crate::context::InWindow;
 use crate::graphemes::nth_next_grapheme_boundary;
 use crate::line_ending;
 use crate::mode::ModeId;
@@ -34,7 +36,6 @@ use crate::selection::Range;
 use crate::selection::Selection;
 use crate::transaction::Change;
 use crate::transaction::Transaction;
-use crate::tui::widget::ViewContext;
 use crate::tui::widget::document::Laid;
 use crate::tui::widget::document::ViewAlign;
 use crate::tui::widget::document::ViewPosition;
@@ -75,7 +76,7 @@ impl Editor {
         behaviour: Movement,
         area: Rect,
         mode: Option<ModeId>,
-        ctx: &ViewContext,
+        ctx: Ctx<'_, InWindow>,
         motion: VerticalMotion,
     ) {
         let selection = {
@@ -103,7 +104,7 @@ impl Editor {
         behaviour: Movement,
         area: Rect,
         mode: Option<ModeId>,
-        ctx: &ViewContext,
+        ctx: Ctx<'_, InWindow>,
     ) {
         self.move_line(count, Direction::Backward, behaviour, area, mode, ctx, move_vertically);
     }
@@ -115,7 +116,7 @@ impl Editor {
         behaviour: Movement,
         area: Rect,
         mode: Option<ModeId>,
-        ctx: &ViewContext,
+        ctx: Ctx<'_, InWindow>,
     ) {
         self.move_line(count, Direction::Forward, behaviour, area, mode, ctx, move_vertically);
     }
@@ -127,7 +128,7 @@ impl Editor {
         behaviour: Movement,
         area: Rect,
         mode: Option<ModeId>,
-        ctx: &ViewContext,
+        ctx: Ctx<'_, InWindow>,
     ) {
         self.move_line(
             count,
@@ -147,7 +148,7 @@ impl Editor {
         behaviour: Movement,
         area: Rect,
         mode: Option<ModeId>,
-        ctx: &ViewContext,
+        ctx: Ctx<'_, InWindow>,
     ) {
         self.move_line(
             count,
@@ -299,7 +300,7 @@ impl Editor {
         behaviour: Movement,
         area: Rect,
         mode: Option<ModeId>,
-        ctx: &ViewContext,
+        ctx: Ctx<'_, InWindow>,
     ) {
         let lines = (area.height / 2).max(1);
         self.move_line(lines, Direction::Backward, behaviour, area, mode, ctx, move_vertically);
@@ -311,7 +312,7 @@ impl Editor {
         behaviour: Movement,
         area: Rect,
         mode: Option<ModeId>,
-        ctx: &ViewContext,
+        ctx: Ctx<'_, InWindow>,
     ) {
         let lines = (area.height / 2).max(1);
         self.move_line(lines, Direction::Forward, behaviour, area, mode, ctx, move_vertically);
@@ -323,7 +324,7 @@ impl Editor {
         behaviour: Movement,
         area: Rect,
         mode: Option<ModeId>,
-        ctx: &ViewContext,
+        ctx: Ctx<'_, InWindow>,
     ) {
         let lines = area.height.max(1);
         self.move_line(lines, Direction::Backward, behaviour, area, mode, ctx, move_vertically);
@@ -335,7 +336,7 @@ impl Editor {
         behaviour: Movement,
         area: Rect,
         mode: Option<ModeId>,
-        ctx: &ViewContext,
+        ctx: Ctx<'_, InWindow>,
     ) {
         let lines = area.height.max(1);
         self.move_line(lines, Direction::Forward, behaviour, area, mode, ctx, move_vertically);
@@ -349,7 +350,7 @@ impl Editor {
         behaviour: Movement,
         area: Rect,
         mode: Option<ModeId>,
-        ctx: &ViewContext,
+        ctx: Ctx<'_, InWindow>,
     ) {
         let selection =
             self.selection_in_window(&self.document.laid(area, mode, ctx), align, behaviour);
@@ -437,7 +438,7 @@ impl Editor {
 
     /// Horizontally center the viewport on the cursor. No-op when soft wrap
     /// is enabled (there is no horizontal scrolling to align).
-    pub fn align_view_middle(&mut self, area: Rect, mode: Option<ModeId>, ctx: &ViewContext) {
+    pub fn align_view_middle(&mut self, area: Rect, mode: Option<ModeId>, ctx: Ctx<'_, InWindow>) {
         let view = {
             let laid = self.document.laid(area, mode, ctx);
             let format = laid.layout().format();
@@ -468,7 +469,7 @@ impl Editor {
         behaviour: Movement,
         area: Rect,
         mode: Option<ModeId>,
-        ctx: &ViewContext,
+        ctx: Ctx<'_, InWindow>,
     ) {
         let height = area.height as usize;
         if height == 0 || lines == 0 {
@@ -977,7 +978,7 @@ mod test {
     }
 
     /// Runs `run` with a 20 by 10 area and the view of a window configured with `config`.
-    fn laid_out<R>(config: &EditorConfig, run: impl FnOnce(Rect, &ViewContext<'_>) -> R) -> R {
+    fn laid_out<R>(config: &EditorConfig, run: impl FnOnce(Rect, Ctx<'_, InWindow>) -> R) -> R {
         laid_out_in(config, 20, 10, run)
     }
 
@@ -985,7 +986,7 @@ mod test {
         config: &EditorConfig,
         width: u16,
         height: u16,
-        run: impl FnOnce(Rect, &ViewContext<'_>) -> R,
+        run: impl FnOnce(Rect, Ctx<'_, InWindow>) -> R,
     ) -> R {
         runtime::viewing(config.clone(), |view| run(Rect::new(0, 0, width, height), view))
     }

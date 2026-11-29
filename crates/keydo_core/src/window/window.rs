@@ -1,6 +1,6 @@
 use std::any::TypeId;
 use std::cell::LazyCell;
-use std::iter;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use ahash::AHashMap;
@@ -36,15 +36,19 @@ use crate::attachment::AttachmentFlow;
 use crate::attachment::AttachmentId;
 use crate::attachment::Body;
 use crate::attachment::Lifetime;
-use crate::buffer;
 use crate::buffer::BufferId;
 use crate::buffer::events::BufferEdit;
 use crate::buffer::events::FocusedBuffer;
 use crate::buffer::events::UnfocusedBuffer;
 use crate::buffer::store::BufferHandle;
-use crate::context::ExecutionContextFactory;
+use crate::context::CtxFactory;
+use crate::context::Global;
+use crate::context::InWindow;
+use crate::context::Own;
+use crate::context::Pass;
+use crate::context::Rt;
 use crate::context::RuntimeEnv;
-use crate::context::WindowLookup;
+use crate::context::WindowAt;
 use crate::dispatch::DispatchBus;
 use crate::dispatch::DispatchSink;
 use crate::event::Event;
@@ -61,34 +65,24 @@ use crate::server::ServerAction;
 use crate::term::TerminalEvent;
 use crate::term::TerminalInput;
 use crate::term::TerminalInputEvent;
-use crate::tui::widget::CurrentWidget;
-use crate::tui::widget::CurrentWidgetContext;
 use crate::tui::widget::DockPosition;
 use crate::tui::widget::DockedEntry;
 use crate::tui::widget::DockedWidget;
-use crate::tui::widget::FloatCursor;
-use crate::tui::widget::FloatHost;
-use crate::tui::widget::FloatSpace;
 use crate::tui::widget::FloatingEntry;
 use crate::tui::widget::FloatingWidget;
 use crate::tui::widget::FocusEntry;
 use crate::tui::widget::FocusEntryMut;
 use crate::tui::widget::FocusEntryRef;
-use crate::tui::widget::Focusable;
-use crate::tui::widget::Renderable;
-use crate::tui::widget::ViewContext;
-use crate::tui::widget::ViewEnv;
+use crate::tui::widget::Placed;
 use crate::tui::widget::WidgetId;
-use crate::tui::widget::WidgetInfo;
 use crate::tui::widget::editor::Editor;
+use crate::window::ActiveWidget;
 use crate::window::CursorRenderInfo;
-use crate::window::FocusHandle;
 use crate::window::PrimaryCursor;
 use crate::window::WindowOp;
 use crate::window::detach::DetachedWidget;
 use crate::window::listener::EventListenerError;
 use crate::window::listener::RunnableEventListener;
-use crate::workspace::WorkspaceSnapshot;
 
 pub type WindowId = u64;
 
@@ -202,75 +196,25 @@ pub enum WindowEventDispatchError {
     ApplyCommands { source: WindowCommandError },
 }
 
+/// A window opened; it is the window the event is delivered in.
 pub struct WindowOpened;
 impl KeydoEvent for WindowOpened {
-    type Payload = WindowId;
+    type Payload = ();
+    type Scope = InWindow;
 }
 
 pub struct WindowClosed;
 
 impl KeydoEvent for WindowClosed {
     type Payload = WindowId;
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct ActiveWidget {
-    pub id: FocusId,
-    pub widget_type: TypeId,
-    pub mode: ModeId,
+    type Scope = Global;
 }
 
 const EMPTY_SLOT_AT_INSERT: &str = "widget slot empty while inserting a widget";
 
-impl ActiveWidget {
-    pub fn new(id: FocusId, widget_type: TypeId, mode: ModeId) -> Self {
-        Self { id, widget_type, mode }
-    }
-
-    /// Returns a typed handle to this widget if it is of type `W`. This lets
-    /// widget action handlers obtain a `FocusHandle` for their own widget
-    pub fn typed<W: Focusable>(&self) -> Option<ActiveHandle<W>> {
-        (self.widget_type == TypeId::of::<W>())
-            .then(|| ActiveHandle { handle: FocusHandle::new(self.id), mode: self.mode })
-    }
-}
-
-/// Impls are hand-written for the same reason as [`FocusHandle`]'s: a derive
-/// would bound them on `T`, which widgets do not satisfy.
-pub struct ActiveHandle<T: Focusable> {
-    pub handle: FocusHandle<T>,
-    pub mode: ModeId,
-}
-
-impl<T: Focusable> Clone for ActiveHandle<T> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<T: Focusable> Copy for ActiveHandle<T> {}
-
-impl<T: Focusable> std::fmt::Debug for ActiveHandle<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ActiveHandle")
-            .field("handle", &self.handle)
-            .field("mode", &self.mode)
-            .finish()
-    }
-}
-
-impl<T: Focusable> PartialEq for ActiveHandle<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.handle == other.handle && self.mode == other.mode
-    }
-}
-
-impl<T: Focusable> Eq for ActiveHandle<T> {}
-
-/// Listeners by event type. Each entry is the registering widget's id, that
-/// widget's type, and the listener. Unregistering matches on the id alone, so it
-/// drops every listener a widget registered for the event type.
-type EventListeners = AHashMap<TypeId, Vec<(WidgetId, TypeId, Box<dyn RunnableEventListener>)>>;
+/// Listeners by event type, each with the id of the widget it runs on. Unregistering matches on
+/// the id, so it drops every listener a widget registered for the event type.
+type EventListeners = AHashMap<TypeId, Vec<(WidgetId, Box<dyn RunnableEventListener>)>>;
 
 pub struct Window {
     pub id: WindowId,
@@ -280,6 +224,10 @@ pub struct Window {
     // TODO: Remove active_buffer_id and only keep active_buffer_handle
     pub active_buffer_id: Option<BufferId>,
     active_buffer_handle: Option<BufferHandle>,
+    /// The workspace root of the file shown, or `cwd` when none is.
+    pub(crate) active_root: PathBuf,
+    /// The directory keydo started in.
+    cwd: PathBuf,
     listeners: EventListeners,
     // Widget slots are `Some` except for the one widget currently settling or
     // handling something: that one is *detached* (lifted out, leaving `None`)
@@ -311,8 +259,9 @@ pub struct Window {
 #[derive(Default, Clone)]
 pub struct WindowLayout {
     full: Rect,
+    main: Rect,
     /// Every widget that is drawn and where, in the order they are drawn.
-    widgets: IndexMap<WidgetId, Rect, RandomState>,
+    placed: Vec<Placed>,
     cursor: Option<CursorRenderInfo>,
 }
 
@@ -324,17 +273,23 @@ impl WindowLayout {
 
     /// Where `widget` is drawn, if it is.
     pub fn area_of(&self, widget: WidgetId) -> Option<Rect> {
-        self.widgets.get(&widget).copied()
+        self.placed.iter().find(|placed| placed.id == widget).map(|placed| placed.area)
+    }
+
+    /// Every widget that is drawn and where, in the order they are drawn.
+    pub fn placed(&self) -> Vec<Placed> {
+        self.placed.clone()
     }
 
     /// The topmost widget drawn in the cell at `x`, `y`.
     pub fn widget_at(&self, x: u16, y: u16) -> Option<WidgetId> {
         let at = Position { x, y };
-        self.widgets.iter().rev().find(|(_, area)| area.contains(at)).map(|(id, _)| *id)
+        self.placed.iter().rev().find(|placed| placed.area.contains(at)).map(|placed| placed.id)
     }
 }
 
 impl Window {
+    #[cfg(any(feature = "runner", feature = "test-support", test))]
     pub fn new(
         width: u16,
         height: u16,
@@ -342,6 +297,7 @@ impl Window {
         dispatch_sink: Arc<dyn DispatchSink>,
         origin_window_id: Option<WindowId>,
         origin_active_widget: Option<ActiveWidget>,
+        env: &RuntimeEnv,
     ) -> Self {
         let widget_id = rand::random();
         let focus_id = FocusId::new(widget_id);
@@ -353,6 +309,8 @@ impl Window {
             height,
             active_buffer_id: None,
             active_buffer_handle: None,
+            active_root: env.cwd.clone(),
+            cwd: env.cwd.clone(),
             listeners: AHashMap::default(),
             docked_widgets: IndexMap::default(),
             floating_widgets: IndexMap::default(),
@@ -368,11 +326,12 @@ impl Window {
         }
     }
 
+    #[cfg(any(feature = "runner", feature = "test-support", test))]
     #[allow(clippy::too_many_arguments)]
     pub fn new_with_active_buffer(
         width: u16,
         height: u16,
-        buffer: Arc<RwLock<buffer::core::Buffer>>,
+        buffer: Arc<RwLock<crate::buffer::core::Buffer>>,
         buffer_handle: BufferHandle,
         dispatch_sink: Arc<dyn DispatchSink>,
         origin_window_id: Option<WindowId>,
@@ -384,8 +343,9 @@ impl Window {
         let snapshot = env.live_config.load();
         let movement = snapshot.config.editor_movement.create();
         let editor_mode = snapshot.config.editor_movement.default_mode();
+        let active_root = crate::workspace::root_of(&buffer.read(), &env.cwd);
         let editor = Editor::new(buffer, movement, Arc::clone(&env.layouts), id);
-        let entry = FocusEntry::new(Box::new(editor), editor_mode);
+        let entry = FocusEntry::in_mode(editor, editor_mode);
 
         let widget_id = rand::random();
         let focus_id = FocusId::new(widget_id);
@@ -397,6 +357,8 @@ impl Window {
             height,
             active_buffer_id: Some(buffer_handle.id()),
             active_buffer_handle: Some(buffer_handle),
+            active_root,
+            cwd: env.cwd.clone(),
             listeners: AHashMap::default(),
             docked_widgets: IndexMap::default(),
             floating_widgets: IndexMap::default(),
@@ -452,19 +414,18 @@ impl Window {
         }
     }
 
-    pub fn register_listener(
+    pub(crate) fn register_listener(
         &mut self,
         event_type: TypeId,
         widget_id: WidgetId,
-        widget_type: TypeId,
         listener: Box<dyn RunnableEventListener>,
     ) {
-        self.listeners.entry(event_type).or_default().push((widget_id, widget_type, listener));
+        self.listeners.entry(event_type).or_default().push((widget_id, listener));
     }
 
     pub fn unregister_listener(&mut self, event_type: TypeId, widget_id: WidgetId) {
         if let Some(listeners) = self.listeners.get_mut(&event_type) {
-            listeners.retain(|(id, _, _)| *id != widget_id);
+            listeners.retain(|(id, _)| *id != widget_id);
         }
     }
 
@@ -472,18 +433,12 @@ impl Window {
     pub fn dispatch_widget_event(
         &mut self,
         event: &Event,
-        env: &RuntimeEnv,
-        dispatch: &DispatchBus,
-        workspace_snapshot: &WorkspaceSnapshot<'_>,
-        lookup: &dyn WindowLookup,
+        factory: &CtxFactory<'_>,
     ) -> (Result<bool, WindowEventDispatchError>, Vec<(WindowId, WindowOp)>) {
-        let factory = ExecutionContextFactory::new(env, dispatch, lookup);
-
         let mut all_ops: Vec<(WindowId, WindowOp)> = Vec::new();
-        let took_input = self.dispatch_input(event, &factory, workspace_snapshot, &mut all_ops);
-        let dispatched = self
-            .dispatch_listeners(event, &factory, workspace_snapshot, &mut all_ops)
-            .map(|heard| took_input || heard);
+        let took_input = self.dispatch_input(event, factory, &mut all_ops);
+        let dispatched =
+            self.dispatch_listeners(event, factory, &mut all_ops).map(|heard| took_input || heard);
 
         // Some of these are for other windows, and a failing listener's writes still stand.
         (dispatched, all_ops)
@@ -492,8 +447,7 @@ impl Window {
     fn dispatch_input(
         &mut self,
         event: &Event,
-        factory: &ExecutionContextFactory<'_>,
-        workspace: &WorkspaceSnapshot<'_>,
+        factory: &CtxFactory<'_>,
         all_ops: &mut Vec<(WindowId, WindowOp)>,
     ) -> bool {
         if event.event_type != TypeId::of::<TerminalEvent>() {
@@ -502,15 +456,13 @@ impl Window {
         let Some(input_event) = event.payload.downcast_ref::<TerminalInputEvent>() else {
             return false;
         };
-        debug_assert_eq!(input_event.window_id, self.id, "input routed to the wrong window");
+        debug_assert_eq!(event.window(), Some(self.id), "input routed to the wrong window");
         let term_event = &input_event.input;
         let Some(input) = map_terminal_input(term_event) else { return false };
         let Some(target) = self.input_target(&input) else { return false };
 
-        let dispatched =
-            factory.with_focus_widget(self, target.widget_id(), workspace, |widget, ctx| {
-                widget.handle_input(&input, ctx);
-            });
+        let dispatched = factory
+            .with_focus_widget(self, target.widget_id(), |widget| widget.handle_input(&input));
         match dispatched {
             Some(((), ops)) => {
                 all_ops.extend(ops);
@@ -533,40 +485,29 @@ impl Window {
     fn dispatch_listeners(
         &mut self,
         event: &Event,
-        factory: &ExecutionContextFactory<'_>,
-        workspace: &WorkspaceSnapshot<'_>,
+        factory: &CtxFactory<'_>,
         all_ops: &mut Vec<(WindowId, WindowOp)>,
     ) -> Result<bool, WindowEventDispatchError> {
         let Some(listeners) = self.listeners.remove(&event.event_type) else {
             return Ok(false);
         };
-        let result = self.run_listeners(&listeners, event, factory, workspace, all_ops);
+        let result = self.run_listeners(&listeners, event, factory, all_ops);
         self.listeners.insert(event.event_type, listeners);
         result
     }
 
     fn run_listeners(
         &mut self,
-        listeners: &[(WidgetId, TypeId, Box<dyn RunnableEventListener>)],
+        listeners: &[(WidgetId, Box<dyn RunnableEventListener>)],
         event: &Event,
-        factory: &ExecutionContextFactory<'_>,
-        workspace: &WorkspaceSnapshot<'_>,
+        factory: &CtxFactory<'_>,
         all_ops: &mut Vec<(WindowId, WindowOp)>,
     ) -> Result<bool, WindowEventDispatchError> {
         let mut heard = false;
-        for (widget_id, _, listener) in listeners {
-            let Some((outcome, ops)) =
-                factory.with_widget(self, *widget_id, workspace, |taken, ctx| {
-                    let widget_type = taken.widget_type();
-                    listener.handle_event(
-                        taken.as_any_mut(),
-                        widget_type,
-                        event.event_type,
-                        &*event.payload,
-                        ctx,
-                    )
-                })
-            else {
+        for (widget_id, listener) in listeners {
+            let Some((outcome, ops)) = factory.with_widget(self, *widget_id, |widget| {
+                listener.handle_event(widget, event.event_type, &*event.payload)
+            }) else {
                 continue;
             };
             heard = true;
@@ -666,8 +607,8 @@ impl Window {
                         }
                     }
                 }
-                WindowOp::RegisterListener { event_type, widget_id, widget_type, listener } => {
-                    self.register_listener(event_type, widget_id, widget_type, listener);
+                WindowOp::RegisterListener { event_type, widget_id, listener } => {
+                    self.register_listener(event_type, widget_id, listener);
                 }
                 WindowOp::UnregisterListener { event_type, widget_id } => {
                     self.unregister_listener(event_type, widget_id);
@@ -862,7 +803,8 @@ impl Window {
     }
 
     /// Whether keys reach `focus_id` now: it is focused, or a live floating attachment.
-    pub fn takes_keys(&self, focus_id: FocusId) -> bool {
+    pub fn takes_keys(&self, widget: WidgetId) -> bool {
+        let focus_id = FocusId::new(widget);
         self.focus_current() == focus_id
             || self.live_attachments().any(|attached| {
                 attached.takes_keys() && attached.floating_widget() == Some(focus_id.widget_id())
@@ -948,10 +890,10 @@ impl Window {
     /// `host`'s newest attachment of `attachment_type` whose bindings are live now.
     pub fn newest_live_attachment(
         &self,
-        host: FocusId,
+        host: WidgetId,
         attachment_type: TypeId,
     ) -> Option<AttachmentId> {
-        self.live_on(host)
+        self.live_on(FocusId::new(host))
             .filter(|attached| attached.attachment_type() == Some(attachment_type))
             .last()
             .map(|attached| attached.id)
@@ -1002,15 +944,11 @@ impl Window {
 
     /// Runs `detached` on every state taken off its widget since this last ran, returning what
     /// they queued.
-    pub fn run_detached(
-        &mut self,
-        factory: &ExecutionContextFactory<'_>,
-        workspace: &WorkspaceSnapshot<'_>,
-    ) -> Vec<(WindowId, WindowOp)> {
+    pub fn run_detached(&mut self, factory: &CtxFactory<'_>) -> Vec<(WindowId, WindowOp)> {
         let mut all_ops = Vec::new();
         while !self.detached_states.is_empty() {
             let states = std::mem::take(&mut self.detached_states);
-            let ((), ops) = factory.with_window(self, workspace, |ctx| {
+            let ((), ops) = factory.in_window(self, |ctx| {
                 for state in states {
                     state.detached(ctx);
                 }
@@ -1149,25 +1087,17 @@ impl Window {
     /// aren't. Each is detached for its own call so it can read the rest of the
     /// window without aliasing itself. Returns what the settles queued, for the caller to
     /// apply once they are all done.
-    pub fn settle_widgets(
-        &mut self,
-        factory: &ExecutionContextFactory<'_>,
-        workspace: &WorkspaceSnapshot<'_>,
-    ) -> Vec<(WindowId, WindowOp)> {
+    pub fn settle_widgets(&mut self, factory: &CtxFactory<'_>) -> Vec<(WindowId, WindowOp)> {
         // A float settles after the float it is attached to, as it is placed after it.
-        let floats: SmallVec<[WidgetId; 4]> =
-            self.floats_in_order().into_iter().map(|(id, _)| id).collect();
-        let widget_ids: SmallVec<[WidgetId; 4]> = iter::once(self.main_widget.0.widget_id())
+        let floats: SmallVec<[WidgetId; 4]> = self.floats_in_order().into_iter().collect();
+        let widget_ids: SmallVec<[WidgetId; 4]> = std::iter::once(self.main_widget.0.widget_id())
             .chain(self.docked_widgets.keys().copied())
             .chain(floats)
             .collect();
 
         let mut all_ops = Vec::new();
         for widget_id in widget_ids {
-            let settled = factory.with_widget(self, widget_id, workspace, |taken, ctx| {
-                let current = taken.current_widget_context(widget_id);
-                taken.as_renderable_mut().settle(ctx, current);
-            });
+            let settled = factory.with_widget(self, widget_id, |widget| widget.settle());
             if let Some(((), ops)) = settled {
                 all_ops.extend(ops);
             }
@@ -1181,9 +1111,7 @@ impl Window {
             for id in states {
                 let Some(mut state) = self.take_attached_state(id) else { continue };
                 let settled =
-                    factory.with_focus_widget(self, widget_id, workspace, |widget, ctx| {
-                        state.settle(widget, ctx)
-                    });
+                    factory.with_focus_widget(self, widget_id, |widget| state.settle(widget));
                 let flow = match settled {
                     Some((flow, ops)) => {
                         all_ops.extend(ops);
@@ -1194,7 +1122,7 @@ impl Window {
                 self.restore_attached_state(id, state, flow);
             }
         }
-        all_ops.extend(self.run_detached(factory, workspace));
+        all_ops.extend(self.run_detached(factory));
         all_ops
     }
 
@@ -1367,16 +1295,18 @@ impl Window {
         let movement = snapshot.config.editor_movement.create();
         let editor_mode = snapshot.config.editor_movement.default_mode();
         let layouts = Arc::clone(&env.layouts);
+        let active_root = crate::workspace::root_of(&buffer.read(), &env.cwd);
         let editor = match selection {
             Some(sel) => Editor::with_selection(buffer, movement, sel, layouts, self.id),
             None => Editor::new(buffer, movement, layouts, self.id),
         };
-        let entry = FocusEntry::new(Box::new(editor), editor_mode);
+        let entry = FocusEntry::in_mode(editor, editor_mode);
         let focus_id = FocusId::new(widget_id);
         self.set_main_widget(focus_id, entry);
         self.set_focus_existing(focus_id)?;
         self.active_buffer_id = Some(buffer_id);
         self.active_buffer_handle = Some(handle);
+        self.active_root = active_root;
 
         if same_buffer {
             return Ok(());
@@ -1394,8 +1324,18 @@ impl Window {
         let old_main_id = self.main_widget.0;
         self.active_buffer_id = None;
         self.active_buffer_handle = None;
+        self.active_root = self.cwd.clone();
         self.main_widget = (focus_id, Some(widget));
         self.focus_replace(old_main_id, focus_id);
+    }
+
+    /// Roots the window at `cwd` where it was rooted at `was` for want of a file.
+    #[cfg(any(feature = "test-support", test))]
+    pub(crate) fn reroot(&mut self, was: &std::path::Path, cwd: &std::path::Path) {
+        if self.active_root == was {
+            self.active_root = cwd.to_path_buf();
+        }
+        self.cwd = cwd.to_path_buf();
     }
 
     fn set_focus_existing(&mut self, focus_id: FocusId) -> Result<(), WindowError> {
@@ -1549,104 +1489,129 @@ impl Window {
         (areas, remaining)
     }
 
-    /// Where the docked or main widget `id` goes, as the window stands. `None` for a floating
-    /// widget: where that goes depends on what is beneath it, which [`Self::layout`] works out.
-    pub fn area_of(&self, id: WidgetId) -> Option<Rect> {
+    /// Where the main widget goes, clear of the docked widgets, as the window stands.
+    pub(crate) fn main_area(&self) -> Rect {
+        self.docked_areas().1
+    }
+
+    /// Where `id` goes, as the window stands: the area the widget out for its call was placed
+    /// in, or the window laid out. `None` when it is hidden or not here.
+    pub(crate) fn area_of(&self, rt: Rt<'_>, id: WidgetId) -> Option<Rect> {
+        if let Some(detached) = self.detached.as_ref().filter(|out| out.widget_id == id) {
+            return detached.placed;
+        }
         let (docked, main) = self.docked_areas();
         if id == self.main_widget_id() {
             return Some(main);
         }
-        docked.into_iter().find(|(docked, _)| *docked == id).map(|(_, area)| area)
-    }
-
-    /// Where the widget out for its own handler was placed. `None` if hidden or nothing is out.
-    pub(crate) fn in_flight(&self) -> Option<Rect> {
-        self.detached.as_ref()?.placed
-    }
-
-    /// The mode of the widget out for its own handler. `None` if it takes no keys or nothing is
-    /// out.
-    pub(crate) fn in_flight_mode(&self) -> Option<ModeId> {
-        Some(self.detached.as_ref()?.active?.mode)
-    }
-
-    /// Where the widget `id` goes, as the window stands. `None` when it is hidden or not here.
-    pub(crate) fn placed(&self, env: &ViewEnv, id: WidgetId) -> Option<Rect> {
-        if let Some(area) = self.area_of(id) {
-            return Some(area);
+        if let Some((_, area)) = docked.iter().find(|(docked, _)| *docked == id) {
+            return Some(*area);
         }
-        self.floating_widgets.get(&id)?.as_ref()?;
-        self.layout_through(env, Some(id)).widgets.swap_remove(&id)
+        self.floating_widgets.get(&id)?;
+        self.layout_through(rt, Some(id)).area_of(id)
     }
 
-    /// The widget `id` in its slot, and the context it is drawn with.
-    fn drawn(&self, id: WidgetId) -> Option<(&dyn Renderable, CurrentWidgetContext)> {
-        let (widget, widget_type) = if let Some(Some(docked)) = self.docked_widgets.get(&id) {
-            (docked.widget.as_renderable(), docked.widget.widget_type_id())
+    /// Draws the widget `id` in its slot into `area`.
+    fn render_one(
+        &self,
+        id: WidgetId,
+        area: Rect,
+        buffer: &mut Buffer,
+        rt: Rt<'_>,
+        at: WindowAt<'_>,
+    ) {
+        if let Some(Some(docked)) = self.docked_widgets.get(&id) {
+            match &docked.widget {
+                DockedEntry::RenderOnly(e) => {
+                    e.widget.render(area, buffer, rt, at, Own::render_only(id))
+                }
+                DockedEntry::Focus(e) => {
+                    e.widget.render(area, buffer, rt, at, Own::focus(id, e.modes.current()))
+                }
+            }
         } else if let Some(Some(floating)) = self.floating_widgets.get(&id) {
-            (floating.widget.as_renderable(), floating.widget.widget_type_id())
+            match &floating.widget {
+                FloatingEntry::RenderOnly(e) => {
+                    e.widget.render(area, buffer, rt, at, Own::render_only(id))
+                }
+                FloatingEntry::Focus(e) => {
+                    e.widget.render(area, buffer, rt, at, Own::focus(id, e.modes.current()))
+                }
+            }
+        } else if let (main, Some(e)) = &self.main_widget
+            && main.widget_id() == id
+        {
+            e.widget.render(area, buffer, rt, at, Own::focus(id, e.modes.current()));
         } else {
-            let (main, entry) = &self.main_widget;
-            let entry = entry.as_ref().filter(|_| main.widget_id() == id)?;
-            (entry.as_renderable(), entry.widget_type)
-        };
-        let current = match self.active_widget_optional(FocusId::new(id)) {
-            Some(active) => CurrentWidget::Focus(active),
-            None => CurrentWidget::RenderOnly(WidgetInfo::new(id, widget_type)),
-        };
-        Some((widget, CurrentWidgetContext::new(current)))
+            tracing::error!("Skipping render for widget {id:?}: widget not found");
+        }
+    }
+
+    /// Where the floating widget `id` in its slot goes, asked in `at`'s pass. `None` when it is
+    /// out for its call or hidden.
+    fn place_one(&self, id: WidgetId, rt: Rt<'_>, at: WindowAt<'_>) -> Option<Rect> {
+        match &self.floating_widgets.get(&id)?.as_ref()?.widget {
+            FloatingEntry::RenderOnly(e) => e.widget.place(rt, at, Own::render_only(id)),
+            FloatingEntry::Focus(e) => e.widget.place(rt, at, Own::focus(id, e.modes.current())),
+        }
     }
 
     /// Where everything in the window goes, as the window stands.
     ///
     /// Reads only, so it answers the same whoever asks: the frame, or a handler between two
     /// frames.
-    pub fn layout(&self, env: &ViewEnv) -> WindowLayout {
-        self.layout_through(env, None)
+    pub(crate) fn layout(&self, rt: Rt<'_>) -> WindowLayout {
+        self.layout_through(rt, None)
     }
 
     /// [`Self::layout`], with nothing above the floating widget `last` placed.
-    fn layout_through(&self, env: &ViewEnv, last: Option<WidgetId>) -> WindowLayout {
-        let ctx = ViewContext::new(env, self);
+    fn layout_through(&self, rt: Rt<'_>, last: Option<WidgetId>) -> WindowLayout {
         let full = self.full();
         let (docked, main) = self.docked_areas();
-        let mut layout = WindowLayout { full, ..WindowLayout::default() };
-        layout.widgets.extend(docked);
-        layout.widgets.insert(self.main_widget_id(), main);
+        let tiled = |(id, area): (WidgetId, Rect)| Placed { id, area, floating: false };
+        let mut placed: Vec<Placed> = docked.into_iter().map(tiled).collect();
+        placed.push(tiled((self.main_widget_id(), main)));
+        let tiled_count = placed.len();
 
-        // Floating widgets go in z-order, each knowing the cursor and what lies beneath it.
+        // Found only if a floating widget asks or a frame shows it: finding it lays a document out.
         let focused = self.focus_current().widget_id();
         let focus_floats = self.floating_widgets.contains_key(&focused);
-        // Found only if a floating widget asks or a frame shows it: finding it lays a document out.
-        let beneath_focus = layout.area_of(focused).filter(|_| !focus_floats);
-        let shown = LazyCell::new(|| self.cursor_in(beneath_focus?, &ctx));
-        let find = || shown.as_ref().map(|cursor| Position::from(cursor.primary.position));
-        let cursor = FloatCursor::found(&find);
-        let floating = self.floats_in_order();
-        let tiled: SmallVec<[(WidgetId, Rect); 4]> =
-            layout.widgets.iter().map(|(id, area)| (*id, *area)).collect();
-        let mut beneath: Vec<(WidgetId, Rect)> = Vec::new();
-        for (id, widget) in floating {
-            let host = self.host_of(id).and_then(|host| {
-                let widget = self.get_focus_entry(host)?.widget();
-                let mode = self.host_modes(host)?.current();
-                Some(FloatHost { id: host, widget, mode, area: layout.area_of(host.widget_id()) })
-            });
-            let space = FloatSpace { full, main, cursor, tiled: &tiled, beneath: &beneath, host };
-            let Some((_, current)) = self.drawn(id) else { continue };
-            let area = widget.widget.place(space, &ctx, current).filter(|area| !area.is_empty());
-            if let Some(area) = area {
-                beneath.push((id, area));
-                layout.widgets.insert(id, area);
+        let beneath_focus = placed
+            .iter()
+            .find(|placed| placed.id == focused)
+            .map(|placed| placed.area)
+            .filter(|_| !focus_floats);
+        let tiled_only = placed.clone();
+        let shown = LazyCell::new(|| {
+            let pass = Pass { main, placed: &tiled_only, cursor: &|| None };
+            self.cursor_in(beneath_focus?, rt, WindowAt { window: self, pass: Some(pass) })
+        });
+        let find = || shown.as_ref().map(CursorRenderInfo::position);
+
+        for id in self.floats_in_order() {
+            let area = match self.detached.as_ref().filter(|out| out.widget_id == id) {
+                Some(out) => out.placed,
+                None => {
+                    let pass = Pass { main, placed: &placed, cursor: &find };
+                    self.place_one(id, rt, WindowAt { window: self, pass: Some(pass) })
+                }
+            };
+            if let Some(area) = area.filter(|area| !area.is_empty()) {
+                placed.push(Placed { id, area, floating: true });
             }
             if last == Some(id) {
                 break;
             }
         }
+        debug_assert!(placed[..tiled_count].iter().all(|placed| !placed.floating));
+        let mut layout = WindowLayout { full, main, placed, cursor: None };
         // Only a frame shows the cursor, and a focused floating widget has one once it is placed.
         if last.is_none() {
             layout.cursor = match layout.area_of(focused).filter(|_| focus_floats) {
-                Some(area) => self.cursor_in(area, &ctx),
+                Some(area) => {
+                    let pass = Pass { main, placed: &layout.placed, cursor: &|| None };
+                    self.cursor_in(area, rt, WindowAt { window: self, pass: Some(pass) })
+                }
                 None => shown.clone(),
             };
         }
@@ -1655,10 +1620,11 @@ impl Window {
 
     /// Where the focused widget shows its cursor when drawn in `area`, if it is in its slot and
     /// shows one.
-    fn cursor_in(&self, area: Rect, ctx: &ViewContext) -> Option<CursorRenderInfo> {
+    fn cursor_in(&self, area: Rect, rt: Rt<'_>, at: WindowAt<'_>) -> Option<CursorRenderInfo> {
         let focused = self.focus_current();
-        let (_, current) = self.drawn(focused.widget_id())?;
-        let cursor = self.get_focus_entry(focused)?.widget().cursor(area, ctx, current)?;
+        let entry = self.get_focus_entry(focused)?;
+        let own = Own::focus(focused.widget_id(), entry.modes().current());
+        let cursor = entry.widget().cursor(area, rt, at, own)?;
         Some(CursorRenderInfo {
             primary: PrimaryCursor {
                 position: (cursor.primary.x, cursor.primary.y),
@@ -1669,22 +1635,20 @@ impl Window {
     }
 
     /// Draws `layout` into `buffer`. Reads only.
-    pub fn paint(&self, env: &ViewEnv, layout: &WindowLayout, buffer: &mut Buffer) {
-        let ctx = ViewContext::new(env, self);
+    pub(crate) fn paint(&self, rt: Rt<'_>, layout: &WindowLayout, buffer: &mut Buffer) {
+        let cursor = || layout.cursor().map(CursorRenderInfo::position);
+        let pass = Pass { main: layout.main, placed: &layout.placed, cursor: &cursor };
+        let at = WindowAt { window: self, pass: Some(pass) };
         // Widgets draw over the theme's background, so a theme colours the whole window.
-        let background = env.configured.runtime.theme().get("ui.background");
+        let background = rt.call.configured.runtime.theme().get("ui.background");
         buffer.set_style(layout.full, background);
-        for (id, area) in layout.widgets.iter() {
-            let Some((widget, current)) = self.drawn(*id) else {
-                tracing::error!("Skipping render for widget {id:?}: widget not found");
-                continue;
-            };
+        for placed in &layout.placed {
             // A floating widget draws over what is beneath it, on a blank of its own.
-            if self.floating_widgets.contains_key(id) {
-                Clear.render(*area, buffer);
-                buffer.set_style(*area, background);
+            if placed.floating {
+                Clear.render(placed.area, buffer);
+                buffer.set_style(placed.area, background);
             }
-            widget.render(*area, buffer, &ctx, current);
+            self.render_one(placed.id, placed.area, buffer, rt, at);
         }
     }
 
@@ -1692,16 +1656,16 @@ impl Window {
     ///
     /// The layout is kept as what is on screen, for the mouse. Nothing else changes: whatever a
     /// frame shows was settled before it.
-    pub fn draw(&mut self, env: &ViewEnv, buffer: &mut Buffer) -> &WindowLayout {
-        let layout = self.layout(env);
-        self.paint(env, &layout, buffer);
+    pub(crate) fn draw(&mut self, rt: Rt<'_>, buffer: &mut Buffer) -> &WindowLayout {
+        let layout = self.layout(rt);
+        self.paint(rt, &layout, buffer);
         self.on_screen = layout;
         &self.on_screen
     }
 
-    /// The floating widgets in their slots, in the order they are placed and drawn: by z-index,
-    /// except that one attached to another floating widget goes just above it.
-    fn floats_in_order(&self) -> Vec<(WidgetId, &FloatingWidget)> {
+    /// The floating widgets, in the order they are placed and drawn: by z-index, except that one
+    /// attached to another floating widget goes just above it.
+    fn floats_in_order(&self) -> Vec<WidgetId> {
         let floating_host = |id: WidgetId| {
             self.host_of(id).filter(|host| self.floating_widgets.contains_key(&host.widget_id()))
         };
@@ -1715,9 +1679,7 @@ impl Window {
             .rev()
             .collect();
         while let Some(id) = pending.pop() {
-            if let Some(Some(widget)) = self.floating_widgets.get(&id) {
-                order.push((id, widget));
-            }
+            order.push(id);
             let above = self.floating_widgets.keys().copied();
             let above: SmallVec<[WidgetId; 2]> =
                 above.filter(|child| floating_host(*child) == Some(FocusId::new(id))).collect();
@@ -1750,6 +1712,8 @@ fn map_terminal_input(event: &crossterm::event::Event) -> Option<TerminalInput> 
 
 #[cfg(test)]
 mod tests {
+    use std::any::Any;
+    use std::num::NonZeroUsize;
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::OnceLock;
@@ -1769,9 +1733,11 @@ mod tests {
     use crate::config::EditorConfig;
     use crate::config::GlobalConfig;
     use crate::config::ThemeConfig;
-    use crate::context::ExecutionContext;
-    use crate::context::ExecutionContextFactory;
-    use crate::context::ExecutionContextInner;
+    use crate::context::Call;
+    use crate::context::Ctx;
+    use crate::context::CtxMut;
+    use crate::context::Of;
+    use crate::context::Taken;
     use crate::context::WindowLookup;
     use crate::dispatch::DispatchBus;
     use crate::live_config::LiveConfig;
@@ -1780,16 +1746,17 @@ mod tests {
     use crate::term::TerminalEvent;
     use crate::test::runtime::NoopDispatchSink;
     use crate::theme::NOCTIS_BORDO;
-    use crate::tui::widget::CurrentWidgetContext;
     use crate::tui::widget::Floatable;
     use crate::tui::widget::FloatingFocusEntry;
     use crate::tui::widget::FloatingRenderOnlyEntry;
+    use crate::tui::widget::Focus;
+    use crate::tui::widget::Focusable;
+    use crate::tui::widget::RenderOnly;
     use crate::tui::widget::RenderOnlyEntry;
     use crate::tui::widget::Renderable;
-    use crate::tui::widget::ViewContext;
     use crate::tui::widget::cursor::Cursor;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
-    use crate::window::TakenWidget;
+    use crate::window::Handle;
     use crate::window::listener::EventListenerError;
 
     const OTHER_WIDGET_MODE_ID: &str = "test.window.other.mode";
@@ -1799,22 +1766,9 @@ mod tests {
     struct OtherWidget;
 
     impl Renderable for OtherWidget {
-        fn render(
-            &self,
-            _area: Rect,
-            _buf: &mut Buffer,
-            _ctx: &ViewContext,
-            _current_widget_context: CurrentWidgetContext,
-        ) {
-        }
+        type Mount = Focus;
 
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-
-        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-            self
-        }
+        fn render(&self, _area: Rect, _buf: &mut Buffer, _ctx: Ctx<'_, Of<Self>>) {}
     }
 
     impl Focusable for OtherWidget {}
@@ -1843,33 +1797,15 @@ mod tests {
     struct Widget2;
 
     impl Renderable for Widget2 {
-        fn render(
-            &self,
-            _area: Rect,
-            _buf: &mut Buffer,
-            _ctx: &ViewContext,
-            _current_widget_context: CurrentWidgetContext,
-        ) {
-        }
+        type Mount = Focus;
 
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-
-        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-            self
-        }
+        fn render(&self, _area: Rect, _buf: &mut Buffer, _ctx: Ctx<'_, Of<Self>>) {}
     }
 
     impl Focusable for Widget2 {}
 
     impl Floatable for Widget2 {
-        fn place(
-            &self,
-            _space: FloatSpace<'_>,
-            _ctx: &ViewContext,
-            _: CurrentWidgetContext,
-        ) -> Option<Rect> {
+        fn place(&self, _ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
             Some(Rect::new(0, 0, 4, 1))
         }
     }
@@ -1907,14 +1843,30 @@ mod tests {
         }
     }
 
+    /// Runs `run` with the contexts a handler in a lone window is made from.
+    fn with_factory<R>(run: impl FnOnce(&CtxFactory<'_>) -> R) -> R {
+        let dispatch = DispatchBus::new(Arc::new(NoopDispatchSink));
+        run(&CtxFactory::new(test_env(), &dispatch, &NoWindows))
+    }
+
+    /// What a part in `window` reads.
+    fn read<R>(window: &Window, read: impl FnOnce(Ctx<'_, InWindow>) -> R) -> R {
+        with_factory(|factory| factory.read(window, read))
+    }
+
+    fn area_of(window: &Window, id: WidgetId) -> Option<Rect> {
+        read(window, |ctx| ctx.area_of(id))
+    }
+
     fn make_window() -> Window {
         Window::new(
             100,
             40,
-            FocusEntry::new(Box::new(OtherWidget), OTHER_WIDGET_MODE_ID.into()),
+            FocusEntry::new::<OtherWidgetMode>(OtherWidget),
             Arc::new(NoopDispatchSink),
             None,
             None,
+            test_env(),
         )
     }
 
@@ -1925,26 +1877,12 @@ mod tests {
     }
 
     impl Renderable for Counter {
-        fn render(
-            &self,
-            _area: Rect,
-            _buf: &mut Buffer,
-            _ctx: &ViewContext,
-            _current_widget_context: CurrentWidgetContext,
-        ) {
-        }
-        fn settle(
-            &mut self,
-            _ctx: &mut dyn ExecutionContext,
-            _current_widget_context: CurrentWidgetContext,
-        ) {
+        type Mount = RenderOnly;
+
+        fn render(&self, _area: Rect, _buf: &mut Buffer, _ctx: Ctx<'_, Of<Self>>) {}
+
+        fn settle(&mut self, _ctx: &mut CtxMut<'_, Of<Self>>) {
             self.settles += 1;
-        }
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-            self
         }
     }
 
@@ -1954,56 +1892,31 @@ mod tests {
 
     /// Settle every widget and hand back what the settles queued.
     fn settle_collecting(window: &mut Window) -> Vec<(WindowId, WindowOp)> {
-        let roots = ahash::AHashMap::default();
-        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
-        let dispatch = DispatchBus::new(Arc::new(NoopDispatchSink));
-        let factory = ExecutionContextFactory::new(test_env(), &dispatch, &NoWindows);
-        window.settle_widgets(&factory, &workspace)
+        with_factory(|factory| window.settle_widgets(factory))
     }
 
-    /// Queues a removal of `target` the first time it settles, and not again.
+    /// Queues its own removal the first time it settles, and not again.
     struct SelfCloser {
-        target: WidgetId,
         asked: bool,
     }
 
     impl Renderable for SelfCloser {
-        fn render(
-            &self,
-            _area: Rect,
-            _buf: &mut Buffer,
-            _ctx: &ViewContext,
-            _current_widget_context: CurrentWidgetContext,
-        ) {
-        }
-        fn settle(
-            &mut self,
-            ctx: &mut dyn ExecutionContext,
-            _current_widget_context: CurrentWidgetContext,
-        ) {
-            if self.asked {
-                return;
-            }
-            if let Some(mut window) = ctx.current_window() {
-                window.remove_widget(self.target);
+        type Mount = RenderOnly;
+
+        fn render(&self, _area: Rect, _buf: &mut Buffer, _ctx: Ctx<'_, Of<Self>>) {}
+
+        fn settle(&mut self, ctx: &mut CtxMut<'_, Of<Self>>) {
+            if !self.asked {
+                ctx.remove();
                 self.asked = true;
             }
-        }
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-            self
         }
     }
 
     fn dock_self_closer(window: &mut Window, id: WidgetId, priority: u8) {
         window.add_docked_widget_with_id(
             id,
-            DockedEntry::RenderOnly(RenderOnlyEntry::new(Box::new(SelfCloser {
-                target: id,
-                asked: false,
-            }))),
+            DockedEntry::RenderOnly(RenderOnlyEntry::new(SelfCloser { asked: false })),
             DockPosition::Bottom,
             1,
             priority,
@@ -2037,7 +1950,7 @@ mod tests {
         let docked_id: WidgetId = 4243;
         window.add_docked_widget_with_id(
             docked_id,
-            DockedEntry::RenderOnly(RenderOnlyEntry::new(Box::new(Counter::default()))),
+            DockedEntry::RenderOnly(RenderOnlyEntry::new(Counter::default())),
             DockPosition::Bottom,
             1,
             50,
@@ -2070,10 +1983,11 @@ mod tests {
         Window::new(
             100,
             40,
-            FocusEntry::new(Box::new(editor), OTHER_WIDGET_MODE_ID.into()),
+            FocusEntry::in_mode(editor, OTHER_WIDGET_MODE_ID.into()),
             Arc::new(NoopDispatchSink),
             None,
             None,
+            test_env(),
         )
     }
 
@@ -2117,7 +2031,7 @@ mod tests {
         let docked_id: WidgetId = 4242;
         window.add_docked_widget_with_id(
             docked_id,
-            DockedEntry::RenderOnly(RenderOnlyEntry::new(Box::new(Counter::default()))),
+            DockedEntry::RenderOnly(RenderOnlyEntry::new(Counter::default())),
             DockPosition::Bottom,
             1,
             50,
@@ -2139,15 +2053,19 @@ mod tests {
         assert!(window.widget_any_mut(9999).is_none(), "unknown id is a no-op target");
     }
 
-    /// Runs `f` with the widget `id` out of its slot, as its own handler runs.
+    /// Runs `f` with the widget `id` out of its slot, reading the window as its own handler does.
     fn lifted<R>(
         window: &mut Window,
         id: WidgetId,
-        f: impl FnOnce(&mut TakenWidget, &Window) -> R,
+        f: impl FnOnce(Ctx<'_, InWindow>) -> R,
     ) -> Option<R> {
-        let roots = ahash::AHashMap::default();
-        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
-        window.with_detached(&ViewEnv::new(test_env(), &workspace), id, f)
+        let env = test_env();
+        let dispatch = DispatchBus::new(Arc::new(NoopDispatchSink));
+        let configured = env.live_config.load();
+        let call = Call { env, configured, dispatch: &dispatch, lookup: &NoWindows };
+        let rt = Rt { call: &call };
+        window
+            .with_detached(rt, id, |_, window| f(Ctx::at(rt, WindowAt::outside_a_pass(window), ())))
     }
 
     /// A second `OtherWidget`, docked and focusable, so scans have more than one
@@ -2155,7 +2073,7 @@ mod tests {
     fn dock_other_widget(window: &mut Window, id: WidgetId) {
         window.add_docked_widget_with_id(
             id,
-            DockedEntry::Focus(FocusEntry::new(Box::new(OtherWidget), OTHER_WIDGET_MODE_ID.into())),
+            DockedEntry::Focus(FocusEntry::new::<OtherWidgetMode>(OtherWidget)),
             DockPosition::Bottom,
             1,
             50,
@@ -2170,12 +2088,11 @@ mod tests {
         let full = window.full();
         let below = Rect { y: full.height - 1, height: 1, ..full };
         let above = Rect { height: full.height - 1, ..full };
-        assert_eq!((window.area_of(main), window.area_of(docked)), (Some(above), Some(below)));
+        assert_eq!((area_of(&window, main), area_of(&window, docked)), (Some(above), Some(below)));
 
         for out in [main, docked] {
-            let seen = lifted(&mut window, out, |_, window| {
-                let in_flight = window.in_flight();
-                (in_flight, window.area_of(main), window.area_of(docked))
+            let seen = lifted(&mut window, out, |ctx| {
+                (ctx.area_of(out), ctx.area_of(main), ctx.area_of(docked))
             });
             let expected = if out == main { above } else { below };
             assert_eq!(seen, Some((Some(expected), Some(above), Some(below))));
@@ -2187,26 +2104,26 @@ mod tests {
         let mut window = make_window(); // main widget is an `OtherWidget`
         let docked_id: WidgetId = 7777;
         dock_other_widget(&mut window, docked_id);
+        let count = |window: &Window| read(window, |ctx| ctx.read_all::<OtherWidget>().count());
 
         // Both focusable `OtherWidget`s are visible; a `Widget2` is not present.
-        assert_eq!(window.iter_focus::<OtherWidget>().count(), 2, "sees main + docked");
-        assert_eq!(window.iter_render::<OtherWidget>().count(), 2, "iter_render agrees");
-        assert_eq!(window.iter_focus::<Widget2>().count(), 0, "absent type yields none");
+        assert_eq!(count(&window), 2, "sees main + docked");
+        assert_eq!(read(&window, |ctx| ctx.read_all::<Widget2>().count()), 0, "absent type");
 
         // While a widget is detached it must be invisible to the scans.
-        lifted(&mut window, docked_id, |_, w| {
-            assert_eq!(w.iter_focus::<OtherWidget>().count(), 1, "detached one is excluded");
+        lifted(&mut window, docked_id, |ctx| {
+            assert_eq!(ctx.read_all::<OtherWidget>().count(), 1, "detached one is excluded");
         })
         .expect("docked widget detaches");
-        assert_eq!(window.iter_focus::<OtherWidget>().count(), 2, "restore re-exposes it");
+        assert_eq!(count(&window), 2, "restore re-exposes it");
 
         // Detaching the main widget excludes it too.
         let main_id = window.main_widget_id();
-        lifted(&mut window, main_id, |_, w| {
-            assert_eq!(w.iter_focus::<OtherWidget>().count(), 1, "main excluded");
+        lifted(&mut window, main_id, |ctx| {
+            assert_eq!(ctx.read_all::<OtherWidget>().count(), 1, "main excluded");
         })
         .expect("main widget detaches");
-        assert_eq!(window.iter_focus::<OtherWidget>().count(), 2, "main restored");
+        assert_eq!(count(&window), 2, "main restored");
     }
 
     #[test]
@@ -2217,50 +2134,59 @@ mod tests {
 
         // The handles a scan hands back must be distinct and each must resolve
         // back to the widget it came from — that is what lets a scan feed
-        // `with_focus` without a second lookup.
-        let handles: Vec<_> = window.iter_focus::<OtherWidget>().map(|(h, _)| h).collect();
+        // `read` without a second lookup.
+        let handles: Vec<Handle<OtherWidget>> =
+            read(&window, |ctx| ctx.read_all::<OtherWidget>().map(|(h, _)| h).collect());
         assert_eq!(handles.len(), 2);
         assert_ne!(handles[0], handles[1], "two mounts, two distinct handles");
 
-        let ids: Vec<WidgetId> = handles.iter().map(|h| h.id().widget_id()).collect();
-        assert_eq!(ids, vec![window.main_widget_id(), docked_id], "layout order: main, docked");
+        let mut ids: Vec<WidgetId> = handles.iter().map(|h| h.id()).collect();
+        ids.sort_unstable();
+        let mut expected = vec![window.main_widget_id(), docked_id];
+        expected.sort_unstable();
+        assert_eq!(ids, expected, "one handle for each widget");
 
         for handle in &handles {
-            assert!(window.read_focus(*handle).is_some(), "handle resolves back");
+            assert!(read(&window, |ctx| ctx.read(*handle).is_some()), "handle resolves back");
         }
 
         // A handle to the in-flight widget reads as absent: you already hold its
         // `&mut`.
-        let docked_handle = handles[1];
-        lifted(&mut window, docked_id, |_, w| {
-            assert!(w.read_focus(docked_handle).is_none(), "detached reads as absent");
+        let docked_handle = Handle::<OtherWidget>::new(docked_id);
+        lifted(&mut window, docked_id, |ctx| {
+            assert!(ctx.read(docked_handle).is_none(), "detached reads as absent");
         })
         .expect("detaches");
-        assert!(window.read_focus(docked_handle).is_some(), "and comes back");
+        assert!(read(&window, |ctx| ctx.read(docked_handle).is_some()), "and comes back");
 
         // A removed widget's handle stops resolving.
         window.remove_widget(docked_id);
-        assert!(window.read_focus(docked_handle).is_none(), "removed handle is dead");
+        assert!(read(&window, |ctx| ctx.read(docked_handle).is_none()), "removed handle is dead");
     }
 
     #[test]
-    fn main_ref_answers_only_for_the_main_widget() {
+    fn read_main_answers_only_for_the_main_widget() {
         let mut window = make_window(); // main is an `OtherWidget`
-        assert!(window.main_ref::<OtherWidget>().is_some(), "main is an OtherWidget");
-        assert!(window.main_ref::<Widget2>().is_none(), "wrong type is an ordinary None");
+        let main_is =
+            |window: &Window| read(window, |ctx| ctx.read_main::<OtherWidget>().is_some());
+        assert!(main_is(&window), "main is an OtherWidget");
+        assert!(
+            read(&window, |ctx| ctx.read_main::<Widget2>().is_none()),
+            "wrong type is an ordinary None"
+        );
 
         // A docked `OtherWidget` must not be mistaken for the main one.
         dock_other_widget(&mut window, 7779);
-        assert_eq!(window.iter_focus::<OtherWidget>().count(), 2, "two candidates now");
-        assert!(window.main_ref::<OtherWidget>().is_some(), "still resolves to main, not the dock");
+        assert_eq!(read(&window, |ctx| ctx.read_all::<OtherWidget>().count()), 2);
+        assert!(main_is(&window), "still resolves to main, not the dock");
 
         // Main out of its slot reads as absent, like any detached widget.
         let main = window.main_widget_id();
-        lifted(&mut window, main, |_, w| {
-            assert!(w.main_ref::<OtherWidget>().is_none(), "main in flight reads as absent");
+        lifted(&mut window, main, |ctx| {
+            assert!(ctx.read_main::<OtherWidget>().is_none(), "main in flight reads as absent");
         })
         .expect("detaches");
-        assert!(window.main_ref::<OtherWidget>().is_some());
+        assert!(main_is(&window));
     }
 
     #[test]
@@ -2271,10 +2197,10 @@ mod tests {
         let expected = window.focused_widget();
         let main_id = window.main_widget_id();
 
-        lifted(&mut window, main_id, |_, w| {
-            assert_eq!(w.focused_widget(), expected, "focus resolves via the detach record");
-            assert_eq!(w.main_widget_info(), expected, "so does main_widget_info");
-            assert_eq!(w.get_active_mode(), expected.mode, "and the active mode");
+        lifted(&mut window, main_id, |ctx| {
+            assert_eq!(ctx.focused_widget(), expected, "focus resolves via the detach record");
+            assert_eq!(ctx.main_widget(), expected, "so does the main widget");
+            assert_eq!(ctx.window().get_active_mode(), expected.mode(), "and the active mode");
         })
         .expect("main widget detaches");
 
@@ -2297,8 +2223,9 @@ mod tests {
         let expected = window.focus_stack_most_recent();
         assert_eq!(expected.id, docked_focus, "the docked widget is most recent");
 
-        lifted(&mut window, docked_id, |_, w| {
-            assert_eq!(w.focus_stack_most_recent(), expected, "detached entry still answers");
+        lifted(&mut window, docked_id, |ctx| {
+            let most_recent = ctx.window().focus_stack_most_recent();
+            assert_eq!(most_recent, expected, "detached entry still answers");
         })
         .expect("docked widget detaches");
         assert_eq!(window.focus_stack_most_recent(), expected, "unchanged once restored");
@@ -2313,14 +2240,15 @@ mod tests {
         let render_id: WidgetId = 4444;
         window.add_docked_widget_with_id(
             render_id,
-            DockedEntry::RenderOnly(RenderOnlyEntry::new(Box::new(Widget2))),
+            DockedEntry::RenderOnly(RenderOnlyEntry::new(Counter::default())),
             DockPosition::Bottom,
             1,
             50,
         );
 
         let expected_focus = window.focused_widget();
-        lifted(&mut window, render_id, |_, w| {
+        lifted(&mut window, render_id, |ctx| {
+            let w = ctx.window();
             let detached = w.detached.as_ref().expect("a render-only detach is recorded");
             assert_eq!(detached.widget_id, render_id);
             assert!(detached.active.is_none(), "render-only widgets have no focus identity");
@@ -2336,18 +2264,12 @@ mod tests {
         let expected = window.focused_widget();
 
         let docked_id: WidgetId = 4242;
-        window.add_docked_widget_with_id(
-            docked_id,
-            DockedEntry::Focus(FocusEntry::new(Box::new(OtherWidget), OTHER_WIDGET_MODE_ID.into())),
-            DockPosition::Bottom,
-            1,
-            50,
-        );
+        dock_other_widget(&mut window, docked_id);
 
         // The detach record names the docked widget, not the focused one, so the
         // focus read must fall through to the live lookup.
-        lifted(&mut window, docked_id, |_, w| {
-            assert_eq!(w.focused_widget(), expected, "still reports the focused main widget");
+        lifted(&mut window, docked_id, |ctx| {
+            assert_eq!(ctx.focused_widget(), expected, "still reports the focused main widget");
         })
         .expect("docked widget detaches");
         assert_eq!(window.focused_widget(), expected);
@@ -2363,7 +2285,7 @@ mod tests {
             Lifetime::WhileFocusedInMode,
             floating.widget_id(),
         );
-        let entry = FloatingFocusEntry::new(Box::new(Widget2), WIDGET2_MODE.into());
+        let entry = FloatingFocusEntry::new::<Widget2Mode>(Widget2);
         assert!(
             window.attach_floating(attached, entry.into(), 10),
             "the host is focused in its mode"
@@ -2371,32 +2293,61 @@ mod tests {
         floating
     }
 
-    /// A floating widget that keeps the type of the widget it was told it floats over.
-    struct HostProbe(Arc<parking_lot::Mutex<Option<TypeId>>>);
+    type Told = Arc<parking_lot::Mutex<Option<TypeId>>>;
+
+    /// Keeps the type of `host` as `ctx` reads it while the float is placed.
+    fn probe(host: Option<WidgetId>, told: &Told, ctx: Ctx<'_, InWindow>) {
+        let host = host.and_then(|id| ctx.window().widget_any(id));
+        *told.lock() = host.map(|widget| widget.type_id());
+    }
+
+    /// A floating widget that keeps the type of the widget it floats over, read as it is placed.
+    struct HostProbe {
+        host: Option<WidgetId>,
+        told: Told,
+    }
 
     impl Renderable for HostProbe {
-        fn render(&self, _: Rect, _: &mut Buffer, _: &ViewContext, _: CurrentWidgetContext) {}
+        type Mount = RenderOnly;
 
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
+        fn render(&self, _: Rect, _: &mut Buffer, _: Ctx<'_, Of<Self>>) {}
+    }
 
-        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-            self
+    impl Floatable for HostProbe {
+        fn place(&self, ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
+            probe(self.host, &self.told, ctx.in_window());
+            Some(Rect::new(0, 0, 4, 1))
         }
     }
 
-    impl Focusable for HostProbe {}
+    /// [`HostProbe`], taking keys.
+    struct FocusProbe {
+        host: Option<WidgetId>,
+        told: Told,
+    }
 
-    impl Floatable for HostProbe {
-        fn place(
-            &self,
-            space: FloatSpace<'_>,
-            _ctx: &ViewContext,
-            _: CurrentWidgetContext,
-        ) -> Option<Rect> {
-            *self.0.lock() = space.host.map(|host| host.widget.as_any().type_id());
+    impl Renderable for FocusProbe {
+        type Mount = Focus;
+
+        fn render(&self, _: Rect, _: &mut Buffer, _: Ctx<'_, Of<Self>>) {}
+    }
+
+    impl Focusable for FocusProbe {}
+
+    impl Floatable for FocusProbe {
+        fn place(&self, ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
+            probe(self.host, &self.told, ctx.in_window());
             Some(Rect::new(0, 0, 4, 1))
+        }
+    }
+
+    struct FocusProbeMode;
+    register_mode! {
+        FocusProbeMode {
+            const ID: &'static str = "test.window.focus_probe.mode";
+            const TITLE: &'static str = "Probe";
+            const DESCRIPTION: &'static str = "Filler.";
+            type Widget = FocusProbe;
         }
     }
 
@@ -2404,19 +2355,13 @@ mod tests {
     struct CursorAsked(Arc<AtomicUsize>);
 
     impl Renderable for CursorAsked {
-        fn render(&self, _: Rect, _: &mut Buffer, _: &ViewContext, _: CurrentWidgetContext) {}
+        type Mount = Focus;
 
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-
-        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-            self
-        }
+        fn render(&self, _: Rect, _: &mut Buffer, _: Ctx<'_, Of<Self>>) {}
     }
 
     impl Focusable for CursorAsked {
-        fn cursor(&self, _: Rect, _: &ViewContext, _: CurrentWidgetContext) -> Option<Cursor> {
+        fn cursor(&self, _: Rect, _: Ctx<'_, Of<Self>>) -> Option<Cursor> {
             self.0.fetch_add(1, Ordering::SeqCst);
             None
         }
@@ -2426,25 +2371,14 @@ mod tests {
     struct AtTheCursor;
 
     impl Renderable for AtTheCursor {
-        fn render(&self, _: Rect, _: &mut Buffer, _: &ViewContext, _: CurrentWidgetContext) {}
+        type Mount = RenderOnly;
 
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-
-        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-            self
-        }
+        fn render(&self, _: Rect, _: &mut Buffer, _: Ctx<'_, Of<Self>>) {}
     }
 
     impl Floatable for AtTheCursor {
-        fn place(
-            &self,
-            space: FloatSpace<'_>,
-            _ctx: &ViewContext,
-            _: CurrentWidgetContext,
-        ) -> Option<Rect> {
-            let at = space.cursor.get().unwrap_or_default();
+        fn place(&self, ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
+            let at = ctx.cursor().unwrap_or_default();
             Some(Rect::new(at.x, at.y, 4, 1))
         }
     }
@@ -2452,65 +2386,60 @@ mod tests {
     #[test]
     fn placing_a_floating_widget_finds_the_cursor_only_if_one_beneath_it_asks() {
         let asked = Arc::new(AtomicUsize::new(0));
-        let main = FocusEntry::new(Box::new(CursorAsked(Arc::clone(&asked))), "test.cursor".into());
-        let mut window = Window::new(100, 40, main, Arc::new(NoopDispatchSink), None, None);
-        let float = |widget: Box<dyn Floatable>| {
-            FloatingEntry::RenderOnly(FloatingRenderOnlyEntry::new(widget))
+        let main = FocusEntry::in_mode(CursorAsked(Arc::clone(&asked)), "test.cursor".into());
+        let mut window =
+            Window::new(100, 40, main, Arc::new(NoopDispatchSink), None, None, test_env());
+        let probe = || {
+            let probe = HostProbe { host: None, told: Arc::default() };
+            FloatingEntry::RenderOnly(FloatingRenderOnlyEntry::new(probe))
         };
+        let at_the_cursor = FloatingEntry::RenderOnly(FloatingRenderOnlyEntry::new(AtTheCursor));
         let (below, asks, above) = (5001, 5002, 5003);
-        window.add_floating_widget_with_id(below, float(Box::new(HostProbe(Arc::default()))), 1);
-        window.add_floating_widget_with_id(asks, float(Box::new(AtTheCursor)), 2);
-        window.add_floating_widget_with_id(above, float(Box::new(HostProbe(Arc::default()))), 3);
+        window.add_floating_widget_with_id(below, probe(), 1);
+        window.add_floating_widget_with_id(asks, at_the_cursor, 2);
+        window.add_floating_widget_with_id(above, probe(), 3);
 
-        let has_area = lifted(&mut window, below, |_, window| window.in_flight().is_some());
+        let has_area = lifted(&mut window, below, |ctx| ctx.area_of(below).is_some());
         assert_eq!(has_area, Some(true));
         assert_eq!(asked.load(Ordering::SeqCst), 0, "nothing placed asked for the cursor");
 
-        lifted(&mut window, above, |_, _| ()).expect("it is in the window");
+        lifted(&mut window, above, |_| ()).expect("it is in the window");
         assert_eq!(asked.load(Ordering::SeqCst), 1, "the widget beneath asked, once");
     }
 
     fn draw(window: &mut Window) {
-        let env = crate::test::runtime::env(EditorConfig::default());
-        let roots = ahash::AHashMap::default();
-        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
-        let view = ViewEnv::new(&env, &workspace);
-        window.draw(&view, &mut Buffer::empty(window.full()));
+        let mut buffer = Buffer::empty(window.full());
+        with_factory(|factory| {
+            factory.draw(window, &mut buffer);
+        });
     }
 
     #[test]
     fn the_window_and_its_floats_are_drawn_on_the_theme_background() {
         let mut window = window_with_editor_main("text\n");
-        let host = window.focused_widget();
-        let attached =
-            Attached::floating(host.id, host.mode, Lifetime::WhileFocusedInMode, rand::random());
-        let probe = HostProbe(Arc::new(parking_lot::Mutex::new(None)));
-        let entry = FloatingFocusEntry::new(Box::new(probe), WIDGET2_MODE.into());
-        assert!(window.attach_floating(attached, entry.into(), 10));
+        mount_floating(&mut window);
         let env = crate::test::runtime::env(EditorConfig::default());
-        let before = GlobalConfig::clone(&env.live_config.load().config);
+        let before = GlobalConfig::clone(&env.live_config().load().config);
         let after = GlobalConfig { theme: ThemeConfig::new(NOCTIS_BORDO), ..before };
         let runtime = GlobalRuntime::built_in().expect("runtime");
         let runtime = runtime.with_theme(&after.theme).expect("loads");
         let background = runtime.theme().get("ui.background").bg.expect("noctis_bordo sets one");
         let (live_config, _writer) = LiveConfig::new(Arc::new(after), Arc::new(runtime));
-        let env = RuntimeEnv { live_config, ..env };
-        let roots = ahash::AHashMap::default();
-        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
-        let view = ViewEnv::new(&env, &workspace);
+        let env = env.with_live_config(live_config);
+        let dispatch = DispatchBus::new(Arc::new(NoopDispatchSink));
         let area = window.full();
         let mut buffer = Buffer::empty(area);
 
-        window.draw(&view, &mut buffer);
+        CtxFactory::new(&env, &dispatch, &NoWindows).draw(&mut window, &mut buffer);
 
         assert_eq!(buffer[(area.width - 1, area.height - 1)].bg, background, "past the text");
         assert_eq!(buffer[(3, 0)].bg, background, "inside the float");
     }
 
     #[test]
-    fn a_floating_attachment_is_placed_knowing_the_widget_it_is_attached_to() {
+    fn a_floating_attachment_reads_the_widget_it_is_attached_to_as_it_is_placed() {
         let mut window = window_with_editor_main("text\n");
-        let told = Arc::new(parking_lot::Mutex::new(None));
+        let told = Told::default();
         let host = window.focused_widget();
         let floating = FocusId::new(rand::random());
         let attached = Attached::floating(
@@ -2519,8 +2448,8 @@ mod tests {
             Lifetime::WhileFocusedInMode,
             floating.widget_id(),
         );
-        let entry =
-            FloatingFocusEntry::new(Box::new(HostProbe(Arc::clone(&told))), WIDGET2_MODE.into());
+        let probe = FocusProbe { host: Some(host.id()), told: Arc::clone(&told) };
+        let entry = FloatingFocusEntry::new::<FocusProbeMode>(probe);
         assert!(window.attach_floating(attached, entry.into(), 10));
 
         draw(&mut window);
@@ -2529,22 +2458,20 @@ mod tests {
     }
 
     /// Attaches a render-only [`HostProbe`] to the focused widget, returning its id.
-    fn attach_render_only(
-        window: &mut Window,
-        told: &Arc<parking_lot::Mutex<Option<TypeId>>>,
-    ) -> WidgetId {
+    fn attach_render_only(window: &mut Window, told: &Told) -> WidgetId {
         let host = window.focused_widget();
         let widget_id = rand::random();
         let attached = Attached::floating(host.id, host.mode, Lifetime::WhileInMode, widget_id);
-        let entry = FloatingRenderOnlyEntry::new(Box::new(HostProbe(Arc::clone(told))));
+        let probe = HostProbe { host: Some(host.id()), told: Arc::clone(told) };
+        let entry = FloatingRenderOnlyEntry::new(probe);
         assert!(window.attach_floating(attached, FloatingEntry::RenderOnly(entry), 10));
         widget_id
     }
 
     #[test]
-    fn a_render_only_attachment_is_placed_knowing_its_host() {
+    fn a_render_only_attachment_reads_its_host_as_it_is_placed() {
         let mut window = window_with_editor_main("text\n");
-        let told = Arc::new(parking_lot::Mutex::new(None));
+        let told = Told::default();
         attach_render_only(&mut window, &told);
 
         draw(&mut window);
@@ -2555,7 +2482,7 @@ mod tests {
     #[test]
     fn a_render_only_attachment_comes_down_when_its_host_leaves_its_mode() {
         let mut window = make_window();
-        let widget_id = attach_render_only(&mut window, &Arc::default());
+        let widget_id = attach_render_only(&mut window, &Told::default());
 
         let focus_id = window.main_focus_id();
         apply(&mut window, WindowOp::SetMode { focus_id, mode: OTHER_WIDGET_ALT_MODE_ID.into() });
@@ -2564,29 +2491,23 @@ mod tests {
         assert!(window.attachments.is_empty());
     }
 
-    /// A render-only widget that keeps the area it was told its host is drawn in.
-    struct HostArea(Arc<parking_lot::Mutex<Option<Option<Rect>>>>);
+    type ToldArea = Arc<parking_lot::Mutex<Option<Option<Rect>>>>;
+
+    /// A render-only widget that keeps where its host is drawn, as it is placed.
+    struct HostArea {
+        host: WidgetId,
+        told: ToldArea,
+    }
 
     impl Renderable for HostArea {
-        fn render(&self, _: Rect, _: &mut Buffer, _: &ViewContext, _: CurrentWidgetContext) {}
+        type Mount = RenderOnly;
 
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-
-        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-            self
-        }
+        fn render(&self, _: Rect, _: &mut Buffer, _: Ctx<'_, Of<Self>>) {}
     }
 
     impl Floatable for HostArea {
-        fn place(
-            &self,
-            space: FloatSpace<'_>,
-            _ctx: &ViewContext,
-            _: CurrentWidgetContext,
-        ) -> Option<Rect> {
-            *self.0.lock() = Some(space.host.and_then(|host| host.area));
+        fn place(&self, ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
+            *self.told.lock() = Some(ctx.area_of(self.host));
             Some(Rect::new(0, 0, 1, 1))
         }
     }
@@ -2597,11 +2518,12 @@ mod tests {
         host: FocusId,
         z_index: u8,
         lifetime: Lifetime,
-    ) -> (WidgetId, Arc<parking_lot::Mutex<Option<Option<Rect>>>>, bool) {
-        let told = Arc::default();
+    ) -> (WidgetId, ToldArea, bool) {
+        let told = ToldArea::default();
         let widget_id = rand::random();
         let attached = Attached::floating(host, WIDGET2_MODE.into(), lifetime, widget_id);
-        let entry = FloatingRenderOnlyEntry::new(Box::new(HostArea(Arc::clone(&told))));
+        let probe = HostArea { host: host.widget_id(), told: Arc::clone(&told) };
+        let entry = FloatingRenderOnlyEntry::new(probe);
         let mounted = window.attach_floating(attached, FloatingEntry::RenderOnly(entry), z_index);
         (widget_id, told, mounted)
     }
@@ -2635,11 +2557,11 @@ mod tests {
         let mut window = window_with_editor_main("text\n");
         let host = mount_floating(&mut window);
         let between: WidgetId = rand::random();
-        let entry = FloatingFocusEntry::new(Box::new(Widget2), WIDGET2_MODE.into());
+        let entry = FloatingFocusEntry::new::<Widget2Mode>(Widget2);
         window.add_floating_widget_with_id(between, entry.into(), 11);
         let (child, _, _) = attach_to_float(&mut window, host, 12, Lifetime::UntilDetached);
 
-        let order: Vec<WidgetId> = window.floats_in_order().into_iter().map(|(id, _)| id).collect();
+        let order = window.floats_in_order();
 
         assert_eq!(order, [host.widget_id(), child, between]);
     }
@@ -2651,7 +2573,7 @@ mod tests {
         let widget_id = rand::random();
         let attached =
             Attached::floating(host, WIDGET2_MODE.into(), Lifetime::UntilDetached, widget_id);
-        let entry = FloatingFocusEntry::new(Box::new(Widget2), WIDGET2_MODE.into());
+        let entry = FloatingFocusEntry::new::<Widget2Mode>(Widget2);
 
         assert!(!window.attach_floating(attached, entry.into(), 11));
         assert!(!window.floating_widgets.contains_key(&widget_id));
@@ -2678,7 +2600,7 @@ mod tests {
 
         let (_, _, mounted) = attach_to_float(&mut window, floating, 11, Lifetime::WhileInMode);
 
-        assert!(!mounted, "only attach_floating_render_only_to nests, for as long as its host");
+        assert!(!mounted, "an attachment on a floating one lives only as long as its host");
     }
 
     #[test]
@@ -2691,19 +2613,6 @@ mod tests {
 
         assert!(!mounted, "a floating attachment is never focused");
         assert!(!window.floating_widgets.contains_key(&widget_id));
-    }
-
-    #[test]
-    fn a_floating_widget_attached_to_nothing_is_told_of_no_host() {
-        let mut window = window_with_editor_main("text\n");
-        let told = Arc::new(parking_lot::Mutex::new(Some(TypeId::of::<()>())));
-        let entry =
-            FloatingFocusEntry::new(Box::new(HostProbe(Arc::clone(&told))), WIDGET2_MODE.into());
-        window.add_floating_widget_with_id(rand::random(), entry.into(), 10);
-
-        draw(&mut window);
-
-        assert_eq!(*told.lock(), None);
     }
 
     /// A count attached to `window`'s main widget for `lifetime`.
@@ -2819,8 +2728,7 @@ mod tests {
     fn a_floating_attachment_for_a_host_that_has_moved_on_is_not_mounted() {
         let mut window = make_window();
         let host = window.focused_widget();
-        let handle = FocusHandle::<OtherWidget>::new(host.id);
-        window.push_mode_for(handle.id(), ModeId::new(OTHER_WIDGET_ALT_MODE_ID)).unwrap();
+        window.push_mode_for(host.id, ModeId::new(OTHER_WIDGET_ALT_MODE_ID)).unwrap();
 
         let floating = FocusId::new(rand::random());
         let attached = Attached::floating(
@@ -2829,7 +2737,7 @@ mod tests {
             Lifetime::WhileFocusedInMode,
             floating.widget_id(),
         );
-        let entry = FloatingFocusEntry::new(Box::new(Widget2), WIDGET2_MODE.into());
+        let entry = FloatingFocusEntry::new::<Widget2Mode>(Widget2);
         let mounted = window.attach_floating(attached, entry.into(), 10);
 
         assert!(!mounted);
@@ -2871,7 +2779,8 @@ mod tests {
         let mut window = make_window();
         let main = window.focused_widget();
         let floating = mount_floating(&mut window);
-        window.on_screen.widgets.insert(floating.widget_id(), Rect::new(0, 0, 4, 1));
+        let area = Rect::new(0, 0, 4, 1);
+        window.on_screen.placed.push(Placed { id: floating.widget_id(), area, floating: true });
 
         assert_eq!(window.input_target(&click_at(1, 0)), Some(floating));
         assert_eq!(window.focused_widget(), main);
@@ -2883,7 +2792,8 @@ mod tests {
         let docked: WidgetId = 4545;
         dock_other_widget(&mut window, docked);
         let floating = mount_floating(&mut window);
-        window.on_screen.widgets.insert(docked, Rect::new(0, 10, 10, 1));
+        let area = Rect::new(0, 10, 10, 1);
+        window.on_screen.placed.push(Placed { id: docked, area, floating: false });
 
         window.input_target(&click_at(1, 10));
 
@@ -2920,7 +2830,7 @@ mod tests {
         let floating = mount_floating(&mut window);
 
         let focus_id = FocusId::new(rand::random());
-        let widget = FocusEntry::new(Box::new(OtherWidget), OTHER_WIDGET_MODE_ID.into());
+        let widget = FocusEntry::new::<OtherWidgetMode>(OtherWidget);
         apply(&mut window, WindowOp::SetMain { focus_id, widget });
 
         assert!(!is_mounted(&window, floating), "a new buffer does not inherit the old one's list");
@@ -3048,7 +2958,9 @@ mod tests {
         let id = attach_tally(&mut window, Lifetime::WhileInMode);
         let main = window.main_widget_id();
 
-        let seen = lifted(&mut window, main, |_, window| window.attachment::<Tally>(id).is_some());
+        let seen = lifted(&mut window, main, |ctx| {
+            ctx.attachment(crate::attachment::AttachmentHandle::<Tally>::new(id)).is_some()
+        });
 
         assert_eq!(seen, Some(true));
     }
@@ -3056,13 +2968,13 @@ mod tests {
     #[test]
     fn push_and_pop_mode_updates_active_mode() {
         let mut window = make_window();
-        let handle = FocusHandle::<OtherWidget>::new(window.main_focus_id());
+        let focus_id = window.main_focus_id();
 
         assert_eq!(window.get_active_mode(), ModeId::new(OTHER_WIDGET_MODE_ID));
-        window.push_mode_for(handle.id(), ModeId::new(OTHER_WIDGET_ALT_MODE_ID)).unwrap();
+        window.push_mode_for(focus_id, ModeId::new(OTHER_WIDGET_ALT_MODE_ID)).unwrap();
         assert_eq!(window.get_active_mode(), ModeId::new(OTHER_WIDGET_ALT_MODE_ID));
 
-        let popped = window.pop_mode_for(handle.id()).unwrap();
+        let popped = window.pop_mode_for(focus_id).unwrap();
         assert_eq!(popped, Some(ModeId::new(OTHER_WIDGET_ALT_MODE_ID)));
         assert_eq!(window.get_active_mode(), ModeId::new(OTHER_WIDGET_MODE_ID));
     }
@@ -3070,9 +2982,9 @@ mod tests {
     #[test]
     fn pop_mode_at_base_returns_none() {
         let mut window = make_window();
-        let handle = FocusHandle::<OtherWidget>::new(window.main_focus_id());
+        let focus_id = window.main_focus_id();
 
-        let popped = window.pop_mode_for(handle.id()).unwrap();
+        let popped = window.pop_mode_for(focus_id).unwrap();
         assert_eq!(popped, None);
         assert_eq!(window.get_active_mode(), ModeId::new(OTHER_WIDGET_MODE_ID));
     }
@@ -3080,9 +2992,9 @@ mod tests {
     #[test]
     fn push_mode_rejects_incompatible_mode() {
         let mut window = make_window();
-        let handle = FocusHandle::<OtherWidget>::new(window.main_focus_id());
+        let focus_id = window.main_focus_id();
 
-        let err = window.push_mode_for(handle.id(), ModeId::new(WIDGET2_MODE)).unwrap_err();
+        let err = window.push_mode_for(focus_id, ModeId::new(WIDGET2_MODE)).unwrap_err();
         assert!(matches!(err, WindowError::IncompatibleModeWidget { .. }));
     }
 
@@ -3093,29 +3005,14 @@ mod tests {
     struct QueueingWidget;
 
     impl Renderable for QueueingWidget {
-        fn render(
-            &self,
-            _area: Rect,
-            _buf: &mut Buffer,
-            _ctx: &ViewContext,
-            _current_widget_context: CurrentWidgetContext,
-        ) {
-        }
+        type Mount = Focus;
 
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-
-        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-            self
-        }
+        fn render(&self, _area: Rect, _buf: &mut Buffer, _ctx: Ctx<'_, Of<Self>>) {}
     }
 
     impl Focusable for QueueingWidget {
-        fn handle_input(&mut self, _input: &TerminalInput, ctx: &mut dyn ExecutionContext) {
-            if let Some(mut window) = ctx.current_window() {
-                window.add_docked_render_only(Counter::default(), DockPosition::Bottom, 1, 50);
-            }
+        fn handle_input(&mut self, _input: &TerminalInput, ctx: &mut CtxMut<'_, Of<Self>>) {
+            ctx.add_docked_render_only(Counter::default(), DockPosition::Bottom, 1, 50);
         }
     }
 
@@ -3138,11 +3035,9 @@ mod tests {
     impl RunnableEventListener for FailingListener {
         fn handle_event(
             &self,
-            _widget: &mut dyn std::any::Any,
-            _widget_type: TypeId,
+            _widget: Taken<'_>,
             event_type: TypeId,
-            _payload: &(dyn std::any::Any + Send + Sync),
-            _ctx: &mut dyn ExecutionContext,
+            _payload: &(dyn Any + Send + Sync),
         ) -> Result<(), EventListenerError> {
             Err(EventListenerError::HandlerFailed {
                 event_type,
@@ -3162,24 +3057,32 @@ mod tests {
     /// A key event, which `input_target` routes to the focused widget without
     /// consulting the widget rects.
     fn key_event(window_id: WindowId) -> Event {
-        Event::new::<TerminalEvent>(TerminalInputEvent {
+        Event::new_in::<TerminalEvent>(
             window_id,
-            input: crossterm::event::Event::Key(KeyEvent::new(
-                KeyCode::Char('a'),
-                KeyModifiers::NONE,
-            )),
-        })
+            TerminalInputEvent {
+                window_id,
+                input: crossterm::event::Event::Key(KeyEvent::new(
+                    KeyCode::Char('a'),
+                    KeyModifiers::NONE,
+                )),
+            },
+        )
     }
 
     fn window_with_queueing_main() -> Window {
         Window::new(
             100,
             40,
-            FocusEntry::new(Box::new(QueueingWidget), QUEUEING_MODE.into()),
+            FocusEntry::new::<QueueingWidgetMode>(QueueingWidget),
             Arc::new(NoopDispatchSink),
             None,
             None,
+            test_env(),
         )
+    }
+
+    fn counters(window: &Window) -> usize {
+        read(window, |ctx| ctx.read_all::<Counter>().count())
     }
 
     #[test]
@@ -3187,19 +3090,13 @@ mod tests {
         let mut window = window_with_queueing_main();
         let env = test_env();
         let dispatch = DispatchBus::new(Arc::new(NoopDispatchSink));
-        let roots = ahash::AHashMap::default();
-        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
 
-        let (dispatched, ops) = window.dispatch_widget_event(
-            &key_event(window.id),
-            env,
-            &dispatch,
-            &workspace,
-            &NoWindows,
-        );
+        let event = key_event(window.id);
+        let (dispatched, ops) =
+            window.dispatch_widget_event(&event, &CtxFactory::new(env, &dispatch, &NoWindows));
         assert!(dispatched.expect("no handler failed"), "the main widget took the key");
         apply_own(&mut window, ops, env, &dispatch);
-        assert_eq!(window.iter_render::<Counter>().count(), 1, "the input handler's op applied");
+        assert_eq!(counters(&window), 1, "the input handler's op applied");
     }
 
     #[test]
@@ -3210,31 +3107,18 @@ mod tests {
         let mut window = window_with_queueing_main();
         let env = test_env();
         let dispatch = DispatchBus::new(Arc::new(NoopDispatchSink));
-        let roots = ahash::AHashMap::default();
-        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
 
         let main_id = window.main_widget_id();
-        window.register_listener(
-            TypeId::of::<TerminalEvent>(),
-            main_id,
-            TypeId::of::<QueueingWidget>(),
-            Box::new(FailingListener),
-        );
+        window.register_listener(TypeId::of::<TerminalEvent>(), main_id, Box::new(FailingListener));
 
-        let (dispatched, ops) = window.dispatch_widget_event(
-            &key_event(window.id),
-            env,
-            &dispatch,
-            &workspace,
-            &NoWindows,
-        );
+        let event = key_event(window.id);
+        let (dispatched, ops) =
+            window.dispatch_widget_event(&event, &CtxFactory::new(env, &dispatch, &NoWindows));
         let Err(err) = dispatched else { panic!("the listener failed") };
         assert!(matches!(err, WindowEventDispatchError::Listener { .. }), "and is reported: {err}");
         apply_own(&mut window, ops, env, &dispatch);
-        assert_eq!(window.iter_render::<Counter>().count(), 1, "but the queued op still applied");
+        assert_eq!(counters(&window), 1, "but the queued op still applied");
     }
-
-    use std::num::NonZeroUsize;
 
     /// Stands in for the runtime's window map.
     struct Lookup<'a>(Vec<&'a Window>);
@@ -3243,10 +3127,6 @@ mod tests {
         fn window(&self, window_id: WindowId) -> Option<&Window> {
             self.0.iter().copied().find(|window| window.id == window_id)
         }
-    }
-
-    fn workspace_roots() -> ahash::AHashMap<PathBuf, PathBuf> {
-        ahash::AHashMap::default()
     }
 
     #[test]
@@ -3261,16 +3141,14 @@ mod tests {
 
         let env = test_env();
         let bus = DispatchBus::new(Arc::new(NoopDispatchSink));
-        let roots = workspace_roots();
-        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
         // Held aside by the runner for the call, so it answers from its own borrow.
         let lookup = Lookup(vec![&idle]);
-        let factory = ExecutionContextFactory::new(env, &bus, &lookup);
+        let factory = CtxFactory::new(env, &bus, &lookup);
 
-        let ((own, other), _ops) = factory.with_window(&typing, &workspace, |ctx| {
+        let ((own, other), _ops) = factory.in_window(&typing, |ctx| {
             (
-                ctx.current_window().expect("its own").pending_keys().count,
-                ctx.window(idle_id).expect("open").pending_keys().count,
+                ctx.pending_keys().count,
+                ctx.window_by_id(idle_id).expect("open").pending_keys().count,
             )
         });
 
@@ -3284,15 +3162,13 @@ mod tests {
         let window_id = window.id;
         let env = test_env();
         let bus = DispatchBus::new(Arc::new(NoopDispatchSink));
-        let roots = workspace_roots();
-        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
 
-        let ops = {
+        let ((), ops) = {
             let lookup = Lookup(vec![&window]);
-            let mut ctx = ExecutionContextInner::new_windowless(env, &bus, &workspace, &lookup);
-            let mut target = ctx.window(window_id).expect("the window is open");
-            target.add_docked_render_only(Counter::default(), DockPosition::Bottom, 1, 1);
-            ctx.into_ops()
+            CtxFactory::new(env, &bus, &lookup).windowless(|ctx| {
+                let mut target = ctx.window_by_id_mut(window_id).expect("the window is open");
+                target.add_docked_render_only(Counter::default(), DockPosition::Bottom, 1, 1);
+            })
         };
 
         assert_eq!(ops.len(), 1, "one queued write");
@@ -3300,7 +3176,7 @@ mod tests {
 
         let dispatch = DispatchBus::new(Arc::new(NoopDispatchSink));
         apply_own(&mut window, ops, env, &dispatch);
-        assert_eq!(window.iter_render::<Counter>().count(), 1, "and it landed there");
+        assert_eq!(counters(&window), 1, "and it landed there");
     }
 
     #[test]
@@ -3308,15 +3184,14 @@ mod tests {
         let window = make_window();
         let env = test_env();
         let bus = DispatchBus::new(Arc::new(NoopDispatchSink));
-        let roots = workspace_roots();
-        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
 
         // The lookup is what the runtime still holds; this window is not in it.
         let lookup = Lookup(Vec::new());
-        let mut ctx = ExecutionContextInner::new_windowless(env, &bus, &workspace, &lookup);
+        let (found, ops) = CtxFactory::new(env, &bus, &lookup)
+            .windowless(|ctx| ctx.window_by_id_mut(window.id).is_some());
 
-        assert!(ctx.window(window.id).is_none(), "nothing to write into");
-        assert!(ctx.into_ops().is_empty(), "and nothing queued");
+        assert!(!found, "nothing to write into");
+        assert!(ops.is_empty(), "and nothing queued");
     }
 
     #[test]
@@ -3326,32 +3201,23 @@ mod tests {
         assert_ne!(first.id, second.id, "two windows");
         let env = test_env();
         let bus = DispatchBus::new(Arc::new(NoopDispatchSink));
-        let roots = workspace_roots();
-        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
 
         let lookup = Lookup(vec![&first, &second]);
 
-        let mut ctx = ExecutionContextInner::new_windowless(env, &bus, &workspace, &lookup);
-        ctx.window(first.id).expect("open").add_docked_render_only(
-            Counter::default(),
-            DockPosition::Bottom,
-            1,
-            1,
-        );
-        ctx.window(second.id).expect("open").add_docked_render_only(
-            Counter::default(),
-            DockPosition::Bottom,
-            1,
-            1,
-        );
-        ctx.window(second.id).expect("open").add_docked_render_only(
-            Counter::default(),
-            DockPosition::Bottom,
-            1,
-            2,
-        );
+        let ((), ops) = CtxFactory::new(env, &bus, &lookup).windowless(|ctx| {
+            let mut dock = |id: WindowId, priority: u8| {
+                ctx.window_by_id_mut(id).expect("open").add_docked_render_only(
+                    Counter::default(),
+                    DockPosition::Bottom,
+                    1,
+                    priority,
+                );
+            };
+            dock(first.id, 1);
+            dock(second.id, 1);
+            dock(second.id, 2);
+        });
 
-        let ops = ctx.into_ops();
         assert_eq!(ops.iter().filter(|(id, _)| *id == first.id).count(), 1);
         assert_eq!(ops.iter().filter(|(id, _)| *id == second.id).count(), 2);
     }
@@ -3363,19 +3229,17 @@ mod tests {
         let window_id = window.id;
         let env = test_env();
         let dispatch = DispatchBus::new(Arc::new(NoopDispatchSink));
-        let roots = workspace_roots();
-        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
 
         let lookup = Lookup(Vec::new());
 
-        let factory = ExecutionContextFactory::new(env, &dispatch, &lookup);
-        let (answered, _ops) = factory.with_window(&window, &workspace, |ctx| {
-            ctx.window(window_id).map(|window| window.focused_widget().id.widget_id())
+        let factory = CtxFactory::new(env, &dispatch, &lookup);
+        let (answered, _ops) = factory.in_window(&window, |ctx| {
+            ctx.window_by_id(window_id).map(|window| window.focused_widget().id())
         });
 
         assert_eq!(
             answered,
-            Some(window.focused_widget().id.widget_id()),
+            Some(window.focused_widget().id()),
             "its own window, even though the lookup does not hold it"
         );
     }
@@ -3401,12 +3265,10 @@ mod tests {
     ) -> BufferHandle {
         let env = test_env();
         let dispatch = DispatchBus::new(Arc::clone(sink) as Arc<dyn crate::dispatch::DispatchSink>);
-        let roots = workspace_roots();
-        let workspace = WorkspaceSnapshot::new(PathBuf::new(), &roots);
         let lookup = Lookup(Vec::new());
-        let factory = ExecutionContextFactory::new(env, &dispatch, &lookup);
+        let factory = CtxFactory::new(env, &dispatch, &lookup);
         let url = url::Url::from_file_path(path).expect("absolute");
-        let (opened, ops) = factory.with_window(window, &workspace, |ctx| {
+        let (opened, ops) = factory.in_window(window, |ctx| {
             crate::context::open_buffer_from_url_at(ctx, url, Some(line), None)
         });
         let ops = ops.into_iter().filter(|(id, _)| *id == window.id).map(|(_, op)| op).collect();
@@ -3486,7 +3348,7 @@ mod tests {
     }
 
     fn env_buffer(handle: &BufferHandle) -> Arc<RwLock<crate::buffer::core::Buffer>> {
-        test_env().buffers.get_from_handle(handle)
+        test_env().buffers().get_from_handle(handle)
     }
 
     /// Two windows showing one buffer, each with its own editor.
@@ -3496,8 +3358,8 @@ mod tests {
             .from_rope("follow-test", ropey::Rope::from_str(text))
             .build()
             .expect("memory buffer");
-        let handle = env.buffers.insert(buffer);
-        let buffer = env.buffers.get_from_handle(&handle);
+        let handle = env.buffers().insert(buffer);
+        let buffer = env.buffers().get_from_handle(&handle);
         let open = |handle: BufferHandle| {
             Window::new_with_active_buffer(
                 80,
@@ -3527,7 +3389,7 @@ mod tests {
                 [(from, to, text.map(Into::into))].into_iter(),
             )
         };
-        assert!(editor.apply_change(txn, &test_env().live_config.load().runtime));
+        assert!(editor.apply_change(txn, &test_env().live_config().load().runtime));
         editor.document.buffer.write().take_pending_edits()
     }
 
@@ -3560,12 +3422,11 @@ mod tests {
 
     #[test]
     fn a_sibling_view_anchor_follows_an_edit_above_it() {
+        use crate::tui::widget::document::ViewPosition;
+
         let (mut a, mut b) = two_windows_on("one\ntwo\nthree\n");
-        {
-            use crate::tui::widget::document::ViewPosition;
-            let view = ViewPosition { anchor: 8, ..ViewPosition::default() };
-            editor_mut(&mut b).document.set_view(view);
-        }
+        let view = ViewPosition { anchor: 8, ..ViewPosition::default() };
+        editor_mut(&mut b).document.set_view(view);
 
         for edit in edit(editor_mut(&mut a), 0, 0, Some("zero\n")) {
             assert!(b.follow_edit(&edit));

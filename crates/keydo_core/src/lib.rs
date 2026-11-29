@@ -38,6 +38,6 @@ pub mod tui;
 pub mod watch;
 pub mod whitespace;
 pub mod window;
-pub mod workspace;
+mod workspace;
 
 pub type Tendril = smartstring::SmartString<smartstring::LazyCompact>;

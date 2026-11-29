@@ -54,6 +54,8 @@ tree-house = { version = "0.3.0", default-features = false }
 [features]
 # Exposes `test::runtime`, a runtime and window for plugins to drive in their tests.
 test-support = []
+# Lets the runner make runtimes, windows and contexts. Only crate `keydo` enables it.
+runner = []
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

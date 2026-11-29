@@ -17,3 +17,11 @@ pub struct PrimaryCursor {
     pub style: CursorStyle,
     pub blink: bool,
 }
+
+impl CursorRenderInfo {
+    /// The cell the primary cursor is in.
+    pub fn position(&self) -> ratatui::layout::Position {
+        let (x, y) = self.primary.position;
+        ratatui::layout::Position { x, y }
+    }
+}

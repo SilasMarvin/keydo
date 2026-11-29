@@ -85,7 +85,6 @@ pub enum WindowOp {
     RegisterListener {
         event_type: std::any::TypeId,
         widget_id: WidgetId,
-        widget_type: std::any::TypeId,
         listener: Box<dyn RunnableEventListener>,
     },
     UnregisterListener {
@@ -101,7 +100,7 @@ pub enum WindowOp {
     },
     /// Imperative reach: run a closure against a widget addressed by id. The
     /// closure receives the widget's `&mut dyn Any` (downcast happens in the
-    /// typed `with_focus`/`with_render` wrappers). Deferred and write-only —
+    /// typed `reach` wrapper). Deferred and write-only —
     /// it cannot return a value. No-op if the target id no longer resolves.
     WithWidget {
         widget_id: WidgetId,

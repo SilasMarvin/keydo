@@ -29,15 +29,13 @@ use snafu::Snafu;
 use crate::action::ActionId;
 use crate::action::ActionRegistryError;
 use crate::action::PluginActionOutcome;
-use crate::context::ExecutionContext;
+use crate::context::CtxMut;
+use crate::context::EventCtx;
+use crate::context::InWindow;
 
 // Type aliases for complex callback types used in plugin event/action handlers
 pub type EventListenerFn<P> = Box<
-    dyn Fn(
-            &mut P,
-            &(dyn Any + Send + Sync),
-            &mut dyn ExecutionContext,
-        ) -> Result<(), PluginDispatchError>
+    dyn Fn(&mut P, &(dyn Any + Send + Sync), EventCtx<'_, '_>) -> Result<(), PluginDispatchError>
         + Send
         + Sync,
 >;
@@ -46,7 +44,7 @@ pub type ActionHandlerFn<P> = Box<
     dyn Fn(
             &mut P,
             &(dyn Any + Send + Sync),
-            &mut dyn ExecutionContext,
+            &mut CtxMut<'_, InWindow>,
         ) -> Result<PluginActionOutcome, PluginDispatchError>
         + Send
         + Sync,

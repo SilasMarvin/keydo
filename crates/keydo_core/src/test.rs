@@ -212,10 +212,15 @@ pub mod runtime {
     use crate::config::EditorConfig;
     use crate::config::GlobalConfig;
     use crate::config::ThemeConfig;
-    use crate::context::ExecutionContext;
-    use crate::context::ExecutionContextFactory;
-    use crate::context::ExecutionContextInner;
+    use crate::context::Ctx;
+    use crate::context::CtxFactory;
+    use crate::context::CtxMut;
+    use crate::context::EventCtx;
+    use crate::context::Global;
+    use crate::context::InWindow;
+    use crate::context::Of;
     use crate::context::RuntimeEnv;
+    use crate::context::RuntimeParts;
     use crate::context::WindowLookup;
     use crate::dispatch::Delayed;
     use crate::dispatch::DispatchBus;
@@ -241,20 +246,17 @@ pub mod runtime {
     use crate::settings::SettingChange;
     use crate::theme::BASE16_DEFAULT;
     use crate::tui::widget::Focusable;
-    use crate::tui::widget::ViewContext;
-    use crate::tui::widget::ViewEnv;
-    use crate::tui::widget::WidgetId;
+    use crate::tui::widget::Renderable;
     use crate::tui::widget::editor::Editor;
     use crate::tui::widget::editor::NoopEditorMovementFactory;
     use crate::tui::widget::editor::movement::EditorView;
     use crate::watch::FileWatcher;
     use crate::window::CursorRenderInfo;
-    use crate::window::FocusId;
+    use crate::window::Handle;
     use crate::window::SETTLE_PASSES;
     use crate::window::Window;
     use crate::window::WindowId;
     use crate::window::WindowOp;
-    use crate::workspace::WorkspaceCache;
 
     /// A runtime with no plugins, on keydo's own languages and theme, built once per process.
     pub fn env(editor: EditorConfig) -> RuntimeEnv {
@@ -276,15 +278,15 @@ pub mod runtime {
         })
     }
 
-    /// Runs `read` with the view of an empty window configured with `editor`, for a document
-    /// laid out on its own.
-    pub fn viewing<R>(editor: EditorConfig, read: impl FnOnce(&ViewContext<'_>) -> R) -> R {
+    /// Runs `read` with what a part reads in an empty window configured with `editor`, for a
+    /// document laid out on its own.
+    pub fn viewing<R>(editor: EditorConfig, read: impl FnOnce(Ctx<'_, InWindow>) -> R) -> R {
         let buffer = Buffer::from_rope_with_source(
             BufferSource::Memory { name: "viewing".into() },
             Rope::new(),
             None,
         );
-        Stage::new(env(editor), buffer, Arc::new(NoopDispatchSink)).view(read)
+        Stage::new(env(editor), buffer, Arc::new(NoopDispatchSink)).read_only(read)
     }
 
     /// [`env`], and the writer that changes its config, as the runner holds it.
@@ -293,7 +295,7 @@ pub mod runtime {
         let config = config(editor);
         let runtime = RUNTIME.get_or_init(|| Arc::new(GlobalRuntime::built_in().expect("runtime")));
         let (live_config, writer) = LiveConfig::new(config, Arc::clone(runtime));
-        let env = RuntimeEnv {
+        let env = RuntimeEnv::new(RuntimeParts {
             buffers: Arc::default(),
             live_config,
             actions: Arc::new(widget_actions()),
@@ -307,7 +309,8 @@ pub mod runtime {
                 LoggingInfo::new(PathBuf::new(), String::new()),
             ),
             watcher: FileWatcher::new().expect("file watcher"),
-        };
+            cwd: std::env::temp_dir(),
+        });
         (env, writer)
     }
 
@@ -462,19 +465,20 @@ pub mod runtime {
         buffer: BufferHandle,
         dispatch: DispatchBus,
         timers: Arc<Timers>,
-        workspace: WorkspaceCache,
         /// Edits followed but not yet announced or taken by [`Stage::edits`].
         unannounced: Vec<BufferEdit>,
     }
 
     impl Stage {
         /// An 80 by 24 window showing `buffer`, its dispatches handed to `sink` but for its
-        /// timers, which [`Self::fire_timers`] fires.
+        /// timers, which [`Self::fire_timers`] fires. A window with no file is rooted at a temp
+        /// dir.
         pub fn new(env: RuntimeEnv, buffer: Buffer, sink: Arc<dyn DispatchSink>) -> Self {
             let timers = Arc::new(Timers::new(sink));
             let sink: Arc<dyn DispatchSink> = timers.clone();
-            let buffer = env.buffers.insert(buffer);
-            let shown = env.buffers.get_from_handle(&buffer);
+            let env = env.with_cwd(std::env::temp_dir());
+            let buffer = env.buffers().insert(buffer);
+            let shown = env.buffers().get_from_handle(&buffer);
             let window = Window::new_with_active_buffer(
                 80,
                 24,
@@ -491,19 +495,28 @@ pub mod runtime {
                 buffer,
                 dispatch: DispatchBus::new(sink),
                 timers,
-                workspace: WorkspaceCache::rooted_at(std::env::temp_dir()),
                 unannounced: Vec::new(),
             }
         }
 
-        /// The stage with `cwd` as where a handler with no file is rooted; a temp dir otherwise.
+        /// The stage with `cwd` as where a window with no file is rooted.
         pub fn rooted_at(mut self, cwd: impl Into<PathBuf>) -> Self {
-            self.workspace = WorkspaceCache::rooted_at(cwd.into());
+            let cwd = cwd.into();
+            self.window.reroot(&self.env.cwd, &cwd);
+            self.env.cwd = cwd;
             self
         }
 
         pub fn env(&self) -> &RuntimeEnv {
             &self.env
+        }
+
+        /// Registers actions into the stage's runtime, beside the widget actions.
+        pub fn register_actions(&mut self, register: impl FnOnce(&mut ActionRegistryBuilder)) {
+            let mut actions = ActionRegistryBuilder::new();
+            actions.register_inventory_widget_actions().expect("the widget actions register");
+            register(&mut actions);
+            self.env.actions = Arc::new(actions.finish().expect("an action registry"));
         }
 
         pub fn window(&self) -> &Window {
@@ -526,129 +539,99 @@ pub mod runtime {
             &self.buffer
         }
 
-        /// Runs `handler` for the window, then applies, settles and flushes as the runner does.
-        pub fn handle<R>(&mut self, handler: impl FnOnce(&mut dyn ExecutionContext) -> R) -> R {
+        /// The main widget; panics if it is not a `W`.
+        pub fn main<W: Focusable>(&self) -> Handle<W> {
+            self.window.main_widget_info().typed::<W>().expect("the main widget is a `W`").handle()
+        }
+
+        /// Runs `handler` as a plugin action runs in the window, then applies, settles and flushes
+        /// as the runner does.
+        pub fn handle<R>(&mut self, handler: impl FnOnce(&mut CtxMut<'_, InWindow>) -> R) -> R {
             let (result, ops) = {
-                let factory =
-                    ExecutionContextFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
-                let workspace =
-                    self.workspace.snapshot(self.window.active_buffer_id, &self.env.buffers);
-                factory.with_window(&self.window, &workspace, |ctx| handler(ctx))
+                let factory = CtxFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
+                factory.in_window(&self.window, handler)
             };
-            self.apply(ops);
-            self.settle();
-            self.flush();
+            self.finish(ops);
             result
         }
 
-        /// Runs `run` on widget `widget_id` as a widget action runs; `None` if it is gone.
-        pub fn act_on<R>(
+        /// Runs `handler` with no window, as a handler for a global event runs.
+        pub fn handle_windowless<R>(
             &mut self,
-            widget_id: WidgetId,
-            run: impl FnOnce(&mut dyn Focusable, &mut dyn ExecutionContext) -> R,
-        ) -> Option<R> {
+            handler: impl FnOnce(&mut CtxMut<'_, Global>) -> R,
+        ) -> R {
             let (result, ops) = {
-                let factory =
-                    ExecutionContextFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
-                let workspace =
-                    self.workspace.snapshot(self.window.active_buffer_id, &self.env.buffers);
-                factory.with_focus_widget(
-                    &mut self.window,
-                    widget_id,
-                    &workspace,
-                    |widget, ctx| run(widget, ctx),
-                )?
+                let lookup = Only(&self.window);
+                let factory = CtxFactory::new(&self.env, &self.dispatch, &lookup);
+                factory.windowless(handler)
             };
-            self.apply(ops);
-            self.settle();
-            self.flush();
-            Some(result)
+            self.finish(ops);
+            result
         }
 
-        /// Runs `run` on widget `widget_id`'s newest `A` and the widget, as an attachment action
-        /// runs; `false` if either is gone.
+        /// What a part in the window reads, outside any layout pass.
+        pub fn read_only<R>(&self, read: impl FnOnce(Ctx<'_, InWindow>) -> R) -> R {
+            let factory = CtxFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
+            factory.read(&self.window, read)
+        }
+
+        /// Runs `handler` on the focused widget as a widget action runs; panics if it is not a
+        /// `W`.
+        pub fn act<W: Focusable, R>(
+            &mut self,
+            handler: impl FnOnce(&mut W, &mut CtxMut<'_, Of<W>>) -> R,
+        ) -> R {
+            let focused = self.window.focused_widget().typed::<W>().expect("a focused `W`");
+            self.act_on(focused.handle(), handler)
+        }
+
+        /// Runs `handler` on the widget `handle` names as a widget action runs; panics if it is
+        /// gone.
+        pub fn act_on<W: Renderable, R>(
+            &mut self,
+            handle: Handle<W>,
+            handler: impl FnOnce(&mut W, &mut CtxMut<'_, Of<W>>) -> R,
+        ) -> R {
+            let (result, ops) = {
+                let factory = CtxFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
+                factory
+                    .with_widget(&mut self.window, handle.id(), |widget| widget.run(handler))
+                    .and_then(|(result, ops)| Some((result?, ops)))
+                    .expect("the widget is in the window")
+            };
+            self.finish(ops);
+            result
+        }
+
+        /// Runs `run` on `host`'s newest `A` and on `host`, as an attachment action runs;
+        /// `false` if there is none.
         pub fn act_attached<A: Attachment>(
             &mut self,
-            widget_id: WidgetId,
-            run: impl FnOnce(&mut A, &mut A::Widget, &mut dyn ExecutionContext) -> AttachmentFlow,
+            host: Handle<A::Widget>,
+            run: impl FnOnce(&mut A, &mut A::Widget, &mut CtxMut<'_, Of<A::Widget>>) -> AttachmentFlow,
         ) -> bool {
             let attachment_type = TypeId::of::<A>();
-            let Some(id) =
-                self.window.newest_live_attachment(FocusId::new(widget_id), attachment_type)
-            else {
+            let Some(id) = self.window.newest_live_attachment(host.id(), attachment_type) else {
                 return false;
             };
             let (result, ops) = {
-                let factory =
-                    ExecutionContextFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
-                let workspace =
-                    self.workspace.snapshot(self.window.active_buffer_id, &self.env.buffers);
+                let factory = CtxFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
                 let dispatched = factory.with_attachment(
                     &mut self.window,
                     id,
                     attachment_type,
-                    &workspace,
-                    |attachment, widget, ctx| {
-                        let attachment = attachment.downcast_mut::<A>().expect("an `A`");
-                        let widget = widget.as_any_mut().downcast_mut().expect("its widget");
-                        Ok(run(attachment, widget, ctx))
+                    |state, widget| {
+                        let attachment = state.downcast_mut::<A>().expect("an `A`");
+                        let ran =
+                            widget.run::<A::Widget, _>(|widget, ctx| run(attachment, widget, ctx));
+                        Ok(ran.expect("its widget"))
                     },
                 );
                 let Some(dispatched) = dispatched else { return false };
                 dispatched
             };
-            self.apply(ops);
-            self.settle();
-            self.flush();
+            self.finish(ops);
             result.is_ok()
-        }
-
-        /// Runs `handler` with no current window, as an event addressed to no window runs.
-        pub fn handle_windowless<R>(
-            &mut self,
-            handler: impl FnOnce(&mut dyn ExecutionContext) -> R,
-        ) -> R {
-            let (result, ops) = {
-                let workspace = self.workspace.snapshot(None, &self.env.buffers);
-                let lookup = Only(&self.window);
-                let mut ctx = ExecutionContextInner::new_windowless(
-                    &self.env,
-                    &self.dispatch,
-                    &workspace,
-                    &lookup,
-                );
-                let result = handler(&mut ctx);
-                (result, ctx.into_ops())
-            };
-            self.apply(ops);
-            self.settle();
-            self.flush();
-            result
-        }
-
-        /// Runs `handler` on the focused widget as a widget action runs, then applies, settles and
-        /// flushes as the runner does.
-        pub fn act<W: Focusable, R>(
-            &mut self,
-            handler: impl FnOnce(&mut W, WidgetId, &mut dyn ExecutionContext) -> R,
-        ) -> R {
-            let widget_id = self.window.focused_widget().id.widget_id();
-            let (result, ops) = {
-                let factory =
-                    ExecutionContextFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
-                let workspace =
-                    self.workspace.snapshot(self.window.active_buffer_id, &self.env.buffers);
-                factory
-                    .with_focus_widget(&mut self.window, widget_id, &workspace, |widget, ctx| {
-                        let widget = widget.as_any_mut().downcast_mut::<W>().expect("a focused W");
-                        handler(widget, widget_id, ctx)
-                    })
-                    .expect("a focusable widget in focus")
-            };
-            self.apply(ops);
-            self.settle();
-            self.flush();
-            result
         }
 
         /// The bus a handler on the stage is given, for what the test builds outside one.
@@ -672,24 +655,22 @@ pub mod runtime {
 
         /// Hands the window's widgets an `E` as the runner does; `true` when one of them took it.
         pub fn tell<E: KeydoEvent>(&mut self, payload: E::Payload) -> bool {
-            self.tell_event(&Event::new::<E>(payload))
+            let event = self.event::<E>(payload);
+            self.tell_event(&event)
+        }
+
+        /// An `E` as it is dispatched: in this window when it is scoped to one.
+        fn event<E: KeydoEvent>(&self, payload: E::Payload) -> Event {
+            let in_window = TypeId::of::<E::Scope>() == TypeId::of::<InWindow>();
+            Event::erased::<E>(in_window.then_some(self.window.id), payload)
         }
 
         fn tell_event(&mut self, event: &Event) -> bool {
             let (heard, ops) = {
-                let workspace =
-                    self.workspace.snapshot(self.window.active_buffer_id, &self.env.buffers);
-                self.window.dispatch_widget_event(
-                    event,
-                    &self.env,
-                    &self.dispatch,
-                    &workspace,
-                    &NoOtherWindows,
-                )
+                let factory = CtxFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
+                self.window.dispatch_widget_event(event, &factory)
             };
-            self.apply(ops);
-            self.settle();
-            self.flush();
+            self.finish(ops);
             heard.expect("the widgets handle the event")
         }
 
@@ -699,20 +680,23 @@ pub mod runtime {
             plugged: &mut Plugged<P>,
             payload: E::Payload,
         ) {
-            self.deliver_event(plugged, Event::new::<E>(payload));
+            let event = self.event::<E>(payload);
+            self.deliver_event(plugged, event);
         }
 
-        /// Hands `event` to `plugged`'s handlers for it, in the window it is addressed to or none.
+        /// Hands `event` to `plugged`'s handlers for it, in the window it is for or none.
         pub fn deliver_event<P: Plugin>(&mut self, plugged: &mut Plugged<P>, event: Event) {
-            let run = |ctx: &mut dyn ExecutionContext| {
-                plugged
-                    .wrapper
-                    .handle_event(event.event_type, &*event.payload, ctx)
-                    .expect("the plugin handles the event");
-            };
-            match event.addressed_to() {
-                Some(_) => self.handle(run),
-                None => self.handle_windowless(run),
+            let wrapper = &mut plugged.wrapper;
+            let expect = "the plugin handles the event";
+            match event.window() {
+                Some(_) => self.handle(|ctx| {
+                    let ctx = EventCtx::InWindow(ctx);
+                    wrapper.handle_event(event.event_type, &*event.payload, ctx).expect(expect);
+                }),
+                None => self.handle_windowless(|ctx| {
+                    let ctx = EventCtx::Global(ctx);
+                    wrapper.handle_event(event.event_type, &*event.payload, ctx).expect(expect);
+                }),
             }
         }
 
@@ -723,8 +707,8 @@ pub mod runtime {
 
         /// Hands the editor `intent` as a movement would, then settles.
         pub fn input(&mut self, intent: TextIntent) {
-            let mode = self.window.focused_widget().mode;
-            let id = self.window.main_widget_info().id.widget_id();
+            let mode = self.window.focused_widget().mode();
+            let id = self.window.main_widget_info().id();
             let configured = self.env.live_config.load();
             let editor = self
                 .window
@@ -760,11 +744,8 @@ pub mod runtime {
             for _ in 0..SETTLE_PASSES {
                 self.announce_edits();
                 let ops = {
-                    let factory =
-                        ExecutionContextFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
-                    let workspace =
-                        self.workspace.snapshot(self.window.active_buffer_id, &self.env.buffers);
-                    self.window.settle_widgets(&factory, &workspace)
+                    let factory = CtxFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
+                    self.window.settle_widgets(&factory)
                 };
                 if ops.is_empty() {
                     return;
@@ -780,21 +761,11 @@ pub mod runtime {
             mem::take(&mut self.unannounced)
         }
 
-        /// Runs `read` with what a frame of the window is laid out and drawn with.
-        pub fn view<R>(&mut self, read: impl FnOnce(&ViewContext<'_>) -> R) -> R {
-            let workspace =
-                self.workspace.snapshot(self.window.active_buffer_id, &self.env.buffers);
-            let view = ViewEnv::new(&self.env, &workspace);
-            read(&ViewContext::new(&view, &self.window))
-        }
-
         /// Draws the window as the runner does, returning its cells and where its cursor is.
         pub fn draw_cells(&mut self) -> (Cells, Option<CursorRenderInfo>) {
-            let workspace =
-                self.workspace.snapshot(self.window.active_buffer_id, &self.env.buffers);
-            let view = ViewEnv::new(&self.env, &workspace);
+            let factory = CtxFactory::new(&self.env, &self.dispatch, &NoOtherWindows);
             let mut cells = Cells::empty(self.window.full());
-            let cursor = self.window.draw(&view, &mut cells).cursor().cloned();
+            let cursor = factory.draw(&mut self.window, &mut cells).cursor().cloned();
             (cells, cursor)
         }
 
@@ -810,6 +781,13 @@ pub mod runtime {
                 .collect()
         }
 
+        /// Applies, settles and flushes after a handler, as the runner does.
+        fn finish(&mut self, ops: Vec<(WindowId, WindowOp)>) {
+            self.apply(ops);
+            self.settle();
+            self.flush();
+        }
+
         /// Announces what the buffers have done, as the runner does after each unit of work.
         fn flush(&mut self) {
             self.announce_edits();
@@ -820,10 +798,10 @@ pub mod runtime {
                     self.dispatch.dispatch_event::<ModifiedChanged>(change);
                 }
             }
-            for retarget in self.env.buffers.take_retargeted() {
+            for retarget in self.env.buffers().take_retargeted() {
                 self.dispatch.dispatch_event::<RetargetedBuffer>(retarget);
             }
-            for buffer_id in self.env.buffers.take_closed() {
+            for buffer_id in self.env.buffers().take_closed() {
                 self.dispatch.dispatch_event::<ClosedBuffer>(buffer_id);
             }
         }
@@ -874,7 +852,7 @@ pub mod runtime {
             );
             let recorder = Arc::new(Recorder::default());
             let mut stage = Stage::new(env(EditorConfig::default()), buffer, recorder.clone());
-            let text = stage.env().buffers.get_from_handle(stage.buffer());
+            let text = stage.env().buffers().get_from_handle(stage.buffer());
             {
                 let mut text = text.write();
                 let change =
@@ -888,8 +866,7 @@ pub mod runtime {
             stage.settle();
 
             let selection = stage.handle(|ctx| {
-                let window = ctx.current_window().expect("a window");
-                window.main_ref::<Editor>().map(|editor| editor.document.selection().clone())
+                ctx.read_main::<Editor>().map(|editor| editor.document.selection().clone())
             });
             assert_eq!(selection, Some(Selection::point(2)), "moved past the text put before it");
             let announced =

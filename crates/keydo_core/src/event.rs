@@ -1,16 +1,18 @@
 use std::any::Any;
 use std::any::TypeId;
 
+use crate::context::EventScope;
+use crate::context::Global;
+use crate::context::InWindow;
 use crate::window::WindowId;
 
 /// Something that happened, which plugins can listen for.
 pub trait KeydoEvent: Send + Sync + 'static {
     type Payload: Send + Sync + 'static;
 
-    /// The window this is delivered to, or `None` for every window.
-    fn addressed_to(_payload: &Self::Payload) -> Option<WindowId> {
-        None
-    }
+    /// [`Global`], delivered to every window and once with no window; or [`InWindow`], delivered
+    /// to the one window named when it is dispatched.
+    type Scope: EventScope;
 }
 
 /// Represents a single, type-erased event instance.
@@ -19,26 +21,34 @@ pub struct Event {
     pub event_type: TypeId,
     pub event_name: &'static str,
     pub payload: Box<dyn Any + Send + Sync>,
-    /// Read off the event type at construction.
-    addressed_to: Option<WindowId>,
+    /// The window an [`InWindow`] event is for; `None` for a global one.
+    window: Option<WindowId>,
 }
 
 impl Event {
-    pub fn new<E: KeydoEvent>(payload: E::Payload) -> Self
-    where
-        E::Payload: Send + Sync + 'static,
-    {
+    /// An event for every window.
+    pub fn new<E: KeydoEvent<Scope = Global>>(payload: E::Payload) -> Self {
+        Self::erased::<E>(None, payload)
+    }
+
+    /// An event for `window` only.
+    pub fn new_in<E: KeydoEvent<Scope = InWindow>>(window: WindowId, payload: E::Payload) -> Self {
+        Self::erased::<E>(Some(window), payload)
+    }
+
+    /// An event for `window`, or every window; the caller has checked that agrees with `E`.
+    pub(crate) fn erased<E: KeydoEvent>(window: Option<WindowId>, payload: E::Payload) -> Self {
         Self {
             event_type: TypeId::of::<E>(),
             event_name: std::any::type_name::<E>(),
-            addressed_to: E::addressed_to(&payload),
             payload: Box::new(payload),
+            window,
         }
     }
 
     /// The window this goes to, or `None` for every window.
-    pub fn addressed_to(&self) -> Option<WindowId> {
-        self.addressed_to
+    pub fn window(&self) -> Option<WindowId> {
+        self.window
     }
 }
 
@@ -53,25 +63,24 @@ mod tests {
 
     impl KeydoEvent for AboutNothing {
         type Payload = ();
+        type Scope = Global;
     }
 
     #[test]
-    fn an_event_about_no_window_is_addressed_to_none() {
-        assert_eq!(Event::new::<AboutNothing>(()).addressed_to(), None);
+    fn a_global_event_is_for_no_one_window() {
+        assert_eq!(Event::new::<AboutNothing>(()).window(), None);
     }
 
     #[test]
-    fn a_closed_window_carries_its_id_and_is_still_addressed_to_none() {
-        assert_eq!(Event::new::<WindowClosed>(7).addressed_to(), None);
+    fn a_closed_window_carries_its_id_and_is_for_no_one_window() {
+        assert_eq!(Event::new::<WindowClosed>(7).window(), None);
     }
 
     #[test]
-    fn input_is_addressed_to_the_window_it_happened_in() {
-        let event = Event::new::<TerminalEvent>(TerminalInputEvent {
-            window_id: 3,
-            input: crossterm::event::Event::FocusGained,
-        });
+    fn input_is_for_the_window_it_happened_in() {
+        let input =
+            TerminalInputEvent { window_id: 3, input: crossterm::event::Event::FocusGained };
 
-        assert_eq!(event.addressed_to(), Some(3));
+        assert_eq!(Event::new_in::<TerminalEvent>(3, input).window(), Some(3));
     }
 }

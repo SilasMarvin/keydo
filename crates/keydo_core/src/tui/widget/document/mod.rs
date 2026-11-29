@@ -9,6 +9,8 @@ use ropey::RopeSlice;
 
 use crate::buffer::core::Buffer;
 use crate::config::EditorConfig;
+use crate::context::Ctx;
+use crate::context::InWindow;
 use crate::dispatch::DispatchBus;
 use crate::extensions::Extensible;
 use crate::extensions::Extensions;
@@ -27,7 +29,6 @@ use crate::theme::Theme;
 use crate::theme::ThemedStyle;
 use crate::transaction::Assoc;
 use crate::transaction::ChangeSet;
-use crate::tui::widget::ViewContext;
 use crate::tui::widget::cursor::CursorStyle;
 use crate::tui::widget::document::decoration::DecorationContext;
 use crate::tui::widget::document::decoration::LoweredDecorations;
@@ -121,7 +122,7 @@ pub struct Laid<'d> {
     buffer: RwLockReadGuard<'d, Buffer>,
     area: Rect,
     mode: Option<ModeId>,
-    ctx: &'d ViewContext<'d>,
+    ctx: Ctx<'d, InWindow>,
     layout: ViewLayout,
     active_gutters: ActiveGutters,
     gutter_area: Rect,
@@ -245,7 +246,7 @@ impl Laid<'_> {
         );
     }
 
-    fn decorations(&self, render_ctx: &ViewContext) -> LoweredDecorations {
+    fn decorations(&self, render_ctx: Ctx<'_, InWindow>) -> LoweredDecorations {
         let doc = self.text();
         let language = self.buffer.language.as_ref();
         let cx = DecorationContext {
@@ -313,7 +314,7 @@ impl Document {
         &'d self,
         area: Rect,
         mode: Option<ModeId>,
-        ctx: &'d ViewContext<'d>,
+        ctx: Ctx<'d, InWindow>,
     ) -> Laid<'d> {
         // Recursive, so a gutter or decoration that lays this buffer out again does not wait on
         // a queued writer.
@@ -344,7 +345,7 @@ impl Document {
 
     /// Saves where the view sits now, spending an alignment asked for. The view follows the
     /// cursor from where it was last saved, so this has to follow every handler.
-    pub fn settle_view(&mut self, area: Rect, mode: Option<ModeId>, ctx: &ViewContext) {
+    pub fn settle_view(&mut self, area: Rect, mode: Option<ModeId>, ctx: Ctx<'_, InWindow>) {
         let laid = self.laid(area, mode, ctx);
         // An area with no room leaves the view, and an alignment asked for, waiting for one.
         if laid.text_area.is_empty() {
@@ -474,7 +475,7 @@ impl Document {
         decorations: &LoweredDecorations,
         theme: &Theme,
         syntax_highlighter: Option<Highlighter<'_>>,
-        render_ctx: &ViewContext,
+        render_ctx: Ctx<'_, InWindow>,
         gutter: &GutterPaint<'_>,
         view: ViewPosition,
         cursor_style: Option<CursorStyle>,
@@ -699,7 +700,7 @@ impl Document {
 #[allow(clippy::too_many_arguments)]
 fn render_gutter_line(
     text_renderer: &mut TextRenderer<'_>,
-    render_ctx: &ViewContext,
+    render_ctx: Ctx<'_, InWindow>,
     gutter: &GutterPaint<'_>,
     selection_cursor: &mut SelectionCursor,
     has_cursor: bool,
@@ -762,7 +763,7 @@ fn render_gutter_line(
 #[allow(clippy::too_many_arguments)]
 fn render_virtual_gutter_rows(
     text_renderer: &mut TextRenderer<'_>,
-    render_ctx: &ViewContext,
+    render_ctx: Ctx<'_, InWindow>,
     gutter: &GutterPaint<'_>,
     selection_cursor: &mut SelectionCursor,
     doc_line: usize,
@@ -1089,7 +1090,7 @@ mod test {
     const AREA: Rect = Rect::new(0, 0, 20, 10);
 
     /// Runs `read` with the view of a window on the default config.
-    fn viewing<R>(read: impl FnOnce(&ViewContext<'_>) -> R) -> R {
+    fn viewing<R>(read: impl FnOnce(Ctx<'_, InWindow>) -> R) -> R {
         crate::test::runtime::viewing(EditorConfig::default(), read)
     }
 

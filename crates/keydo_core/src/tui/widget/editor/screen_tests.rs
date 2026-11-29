@@ -16,10 +16,14 @@ use crate::buffer::core::BufferSource;
 use crate::config::EditorConfig;
 use crate::config::GlobalConfig;
 use crate::config::SoftWrapConfig;
-use crate::context::ExecutionContext;
+use crate::context::Ctx;
+use crate::context::CtxMut;
+use crate::context::InWindow;
+use crate::context::Of;
 use crate::context::RuntimeEnv;
 use crate::graphemes::next_grapheme_boundary;
 use crate::mode::ModeId;
+use crate::mode::register_mode;
 use crate::movement::Direction;
 use crate::movement::Movement;
 use crate::selection::Selection;
@@ -27,15 +31,14 @@ use crate::test::runtime;
 use crate::test::runtime::NoopDispatchSink;
 use crate::test::runtime::Stage;
 use crate::theme::ThemedStyle;
-use crate::tui::widget::CurrentWidgetContext;
-use crate::tui::widget::FloatSpace;
 use crate::tui::widget::Floatable;
 use crate::tui::widget::FloatingEntry;
 use crate::tui::widget::FloatingFocusEntry;
 use crate::tui::widget::FloatingRenderOnlyEntry;
+use crate::tui::widget::Focus;
 use crate::tui::widget::Focusable;
+use crate::tui::widget::RenderOnly;
 use crate::tui::widget::Renderable;
-use crate::tui::widget::ViewContext;
 use crate::tui::widget::WidgetId;
 use crate::tui::widget::document::ViewAlign;
 use crate::tui::widget::document::ViewPosition;
@@ -52,8 +55,7 @@ use crate::tui::widget::document::layout::LayoutSink;
 use crate::tui::widget::document::layout::VirtualLine;
 use crate::tui::widget::document::visible::Shown;
 use crate::tui::widget::editor::Editor;
-use crate::window::FocusHandle;
-use crate::window::FocusId;
+use crate::window::Handle;
 use crate::window::Window;
 
 const VIRTUAL: ThemedStyle = ThemedStyle::new("ui.virtual");
@@ -114,7 +116,7 @@ impl GutterRenderer for LineCountWide {
 
     fn on_line(
         &self,
-        _: &ViewContext,
+        _: Ctx<'_, InWindow>,
         _: &GutterContext<'_>,
         _: &GutterLineContext,
         _: &mut Vec<GutterItem>,
@@ -132,7 +134,7 @@ impl GutterRenderer for MarkVirtualRows {
 
     fn on_line(
         &self,
-        _render_ctx: &ViewContext,
+        _render_ctx: Ctx<'_, InWindow>,
         _gutter_ctx: &GutterContext<'_>,
         line_ctx: &GutterLineContext,
         items: &mut Vec<GutterItem>,
@@ -192,7 +194,7 @@ impl Screen {
     }
 
     fn laid_out(self, provider: impl LayoutProvider + 'static) -> Self {
-        self.stage.env().layouts.register(Box::new(provider));
+        self.stage.env().layouts().register(Box::new(provider));
         self
     }
 
@@ -200,19 +202,14 @@ impl Screen {
     /// after.
     fn act<R>(
         &mut self,
-        f: impl FnOnce(&mut Editor, Rect, Option<ModeId>, &ViewContext) -> R,
+        f: impl FnOnce(&mut Editor, Rect, Option<ModeId>, Ctx<'_, InWindow>) -> R,
     ) -> R {
-        let editor = self.stage.window().main_widget_id();
-        self.stage
-            .act_on(editor, |widget, ctx| {
-                let area = ctx.area().expect("the main widget is shown");
-                let mode = ctx.mode();
-                let view = ctx.view().expect("it runs for the window");
-                let editor =
-                    widget.as_any_mut().downcast_mut().expect("the main widget is the editor");
-                f(editor, area, mode, &view)
-            })
-            .expect("the main widget is there")
+        let editor = self.stage.main::<Editor>();
+        self.stage.act_on(editor, |editor, ctx| {
+            let area = ctx.area().expect("the main widget is shown");
+            let mode = Some(ctx.mode());
+            f(editor, area, mode, ctx.read_only().in_window())
+        })
     }
 
     fn draw(&mut self) -> Frame {
@@ -248,7 +245,7 @@ impl Screen {
     }
 
     fn config(&self) -> Arc<GlobalConfig> {
-        Arc::clone(&self.stage.env().live_config.load().config)
+        Arc::clone(&self.stage.env().live_config().load().config)
     }
 
     fn cursor_char(&mut self) -> usize {
@@ -278,35 +275,28 @@ struct Placed {
 }
 
 impl Renderable for Placed {
-    fn render(
-        &self,
-        _area: Rect,
-        _buf: &mut TuiBuffer,
-        _ctx: &ViewContext,
-        _current: CurrentWidgetContext,
-    ) {
-    }
+    type Mount = Focus;
 
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
+    fn render(&self, _area: Rect, _buf: &mut TuiBuffer, _ctx: Ctx<'_, Of<Self>>) {}
 }
 
 impl Focusable for Placed {}
 
+struct PlacedMode;
+register_mode! {
+    PlacedMode {
+        const ID: &'static str = "test.placed";
+        const TITLE: &'static str = "Placed";
+        const DESCRIPTION: &'static str = "Filler.";
+        type Widget = Placed;
+    }
+}
+
 impl Floatable for Placed {
-    fn place(
-        &self,
-        space: FloatSpace<'_>,
-        _ctx: &ViewContext,
-        _: CurrentWidgetContext,
-    ) -> Option<Rect> {
-        let cursor = space.cursor.get().map(|cursor| (cursor.x, cursor.y));
-        let beneath = space.beneath.iter().map(|(_, area)| *area).collect();
+    fn place(&self, ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
+        let cursor = ctx.cursor().map(|cursor| (cursor.x, cursor.y));
+        let beneath =
+            ctx.placed().filter(|placed| placed.floating).map(|placed| placed.area).collect();
         *self.told.lock() = Some((cursor, beneath));
         Some(self.rect)
     }
@@ -454,7 +444,7 @@ fn aligning_near_the_end_counts_the_virtual_rows_below() {
 #[test]
 fn a_jump_paints_the_lines_it_lands_on_in_the_same_frame() {
     let mut screen = Screen::new(&numbered_lines(100), EditorConfig::default(), (20, 10));
-    screen.env().decorations.register(Box::new(PaintVisible));
+    screen.env().decorations().register(Box::new(PaintVisible));
     screen.draw();
 
     screen.act(|editor, _, _, _| editor.goto_line(81, Movement::Move));
@@ -469,7 +459,7 @@ fn a_jump_paints_the_lines_it_lands_on_in_the_same_frame() {
 fn lines_below_a_view_that_starts_inside_virtual_rows_are_painted() {
     let mut screen = Screen::new(&numbered_lines(30), EditorConfig::default(), (20, 10))
         .laid_out(rows_after(0, 4));
-    screen.env().decorations.register(Box::new(PaintVisible));
+    screen.env().decorations().register(Box::new(PaintVisible));
     screen.draw();
 
     // The last of the four rows after line 0 at the top.
@@ -667,7 +657,7 @@ fn virtual_lines_scroll_sideways_with_the_text() {
 fn the_gutter_marks_virtual_rows_down_to_the_bottom_of_the_view() {
     let mut screen = Screen::new(&numbered_lines(3), EditorConfig::default(), (20, 6))
         .laid_out(rows_after(0, 20));
-    screen.env().gutters.register(Box::new(MarkVirtualRows));
+    screen.env().gutters().register(Box::new(MarkVirtualRows));
 
     let frame = screen.draw();
 
@@ -678,7 +668,7 @@ fn the_gutter_marks_virtual_rows_down_to_the_bottom_of_the_view() {
 #[test]
 fn the_gutter_marks_virtual_rows_after_the_last_line() {
     let mut screen = Screen::new("a", EditorConfig::default(), (20, 6)).laid_out(rows_after(0, 3));
-    screen.env().gutters.register(Box::new(MarkVirtualRows));
+    screen.env().gutters().register(Box::new(MarkVirtualRows));
 
     let frame = screen.draw();
 
@@ -852,7 +842,7 @@ fn float(screen: &mut Screen, rect: Rect, z_index: u8) -> Told {
 fn float_with_id(screen: &mut Screen, rect: Rect, z_index: u8) -> (WidgetId, Told) {
     let told = Arc::new(Mutex::new(None));
     let placed = Placed { rect, told: Arc::clone(&told) };
-    let float = FloatingFocusEntry::new(Box::new(placed), ModeId::new("test.placed"));
+    let float = FloatingFocusEntry::new::<PlacedMode>(placed);
     let id = rand::random();
     screen.window().add_floating_widget_with_id(id, FloatingEntry::Focus(float), z_index);
     (id, told)
@@ -938,34 +928,27 @@ fn a_floating_widgets_area_is_blanked_before_it_draws() {
 struct Nowhere;
 
 impl Renderable for Nowhere {
-    fn render(
-        &self,
-        _area: Rect,
-        buf: &mut TuiBuffer,
-        _ctx: &ViewContext,
-        _current: CurrentWidgetContext,
-    ) {
+    type Mount = Focus;
+
+    fn render(&self, _area: Rect, buf: &mut TuiBuffer, _ctx: Ctx<'_, Of<Self>>) {
         buf[(0, 0)].set_symbol("#");
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
     }
 }
 
 impl Focusable for Nowhere {}
 
+struct NowhereMode;
+register_mode! {
+    NowhereMode {
+        const ID: &'static str = "test.nowhere";
+        const TITLE: &'static str = "Nowhere";
+        const DESCRIPTION: &'static str = "Filler.";
+        type Widget = Nowhere;
+    }
+}
+
 impl Floatable for Nowhere {
-    fn place(
-        &self,
-        _space: FloatSpace<'_>,
-        _ctx: &ViewContext,
-        _: CurrentWidgetContext,
-    ) -> Option<Rect> {
+    fn place(&self, _ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
         None
     }
 }
@@ -974,14 +957,14 @@ impl Floatable for Nowhere {
 fn a_floating_widget_placed_nowhere_is_not_blanked_rendered_hit_or_kept_clear_of() {
     let mut screen = Screen::new("let a = run();\n", EditorConfig::default(), (40, 10));
     let id = rand::random();
-    let nowhere = FloatingFocusEntry::new(Box::new(Nowhere), ModeId::new("test.nowhere"));
+    let nowhere = FloatingFocusEntry::new::<NowhereMode>(Nowhere);
     screen.window().add_floating_widget_with_id(id, FloatingEntry::Focus(nowhere), 1);
     let above = float(&mut screen, Rect::new(0, 5, 10, 1), 2);
 
     let frame = screen.draw();
 
     assert!(frame.rows[0].starts_with("let a"), "neither blanked nor drawn over");
-    assert_ne!(screen.window().widget_at(1, 0).map(|widget| widget.id.widget_id()), Some(id));
+    assert_ne!(screen.window().widget_at(1, 0).map(|widget| widget.id()), Some(id));
     let beneath = above.lock().as_ref().map(|(_, beneath)| beneath.clone());
     assert_eq!(beneath, Some(Vec::new()), "nothing beneath the float above it");
 }
@@ -1173,7 +1156,7 @@ fn an_alignment_asked_for_is_told_before_any_frame_shows_it() {
 #[test]
 fn the_text_beside_a_gutter_is_told_where_the_gutter_leaves_it() {
     let mut screen = Screen::new(&numbered_lines(30), EditorConfig::default(), (20, 6));
-    screen.env().gutters.register(Box::new(MarkVirtualRows));
+    screen.env().gutters().register(Box::new(MarkVirtualRows));
     screen.draw();
 
     screen.act(|editor, _, _, _| editor.goto_line(21, Movement::Move));
@@ -1222,7 +1205,7 @@ fn an_overlay_is_drawn_in_place_of_a_grapheme_and_moves_nothing() {
     let mut screen = Screen::new("let value = 1;\n", EditorConfig::default(), (20, 3));
     screen.act(|editor, _, _, _| editor.goto_line_end(Movement::Move));
     let plain = screen.draw();
-    screen.env().decorations.register(Box::new(Overlaid(vec![(4, "a"), (5, "b")])));
+    screen.env().decorations().register(Box::new(Overlaid(vec![(4, "a"), (5, "b")])));
 
     let frame = screen.draw();
 
@@ -1240,7 +1223,7 @@ fn an_overlay_narrower_than_its_grapheme_blanks_the_columns_left_over() {
     let config = EditorConfig { indent_width: 4, ..EditorConfig::default() };
     // The tab takes columns 1 to 3 and `中` columns 6 and 7.
     let mut screen = Screen::new("x\ty 中z\n", config, (20, 3));
-    screen.env().decorations.register(Box::new(Overlaid(vec![(1, "a"), (4, "b")])));
+    screen.env().decorations().register(Box::new(Overlaid(vec![(1, "a"), (4, "b")])));
 
     let frame = screen.draw();
 
@@ -1254,7 +1237,7 @@ fn an_overlay_on_a_row_above_the_view_draws_nothing() {
     let text = format!("\tline 0\n{}", numbered_lines(30));
     let mut screen =
         Screen::new(&text, EditorConfig::default(), (20, 10)).laid_out(rows_after(0, 4));
-    screen.env().decorations.register(Box::new(Overlaid(vec![(0, "a")])));
+    screen.env().decorations().register(Box::new(Overlaid(vec![(0, "a")])));
     screen.draw();
 
     // The view starts inside the rows after line 0, which the walk still passes through.
@@ -1270,7 +1253,7 @@ fn an_overlay_on_a_row_above_the_view_draws_nothing() {
 #[test]
 fn an_overlay_wider_than_its_grapheme_is_not_drawn() {
     let mut screen = Screen::new("abc\n", EditorConfig::default(), (20, 3));
-    screen.env().decorations.register(Box::new(Overlaid(vec![(1, "中")])));
+    screen.env().decorations().register(Box::new(Overlaid(vec![(1, "中")])));
 
     let frame = screen.draw();
 
@@ -1295,7 +1278,7 @@ fn a_page_is_as_tall_as_the_window_is_now_whatever_the_last_frame_drew() {
 fn text_a_wider_gutter_pushes_over_is_told_before_any_frame_draws_it_there() {
     // Nine lines, and the tenth takes a second column of gutter.
     let mut screen = Screen::new(&numbered_lines(8), EditorConfig::default(), (20, 12));
-    screen.env().gutters.register(Box::new(LineCountWide));
+    screen.env().gutters().register(Box::new(LineCountWide));
     assert_eq!(screen.draw().cursor, Some((1, 0)));
 
     screen.stage.type_text("\n");
@@ -1342,7 +1325,7 @@ fn the_mouse_points_at_what_was_last_drawn() {
     screen.draw();
 
     let (id, _) = float_with_id(&mut screen, Rect::new(0, 0, 10, 3), 1);
-    let at = |screen: &mut Screen| screen.window().widget_at(1, 0).map(|hit| hit.id.widget_id());
+    let at = |screen: &mut Screen| screen.window().widget_at(1, 0).map(|hit| hit.id());
 
     assert_ne!(at(&mut screen), Some(id), "it is not on screen yet");
     screen.draw();
@@ -1358,29 +1341,18 @@ struct UnderTheCursor {
 }
 
 impl Renderable for UnderTheCursor {
-    fn render(&self, _: Rect, _: &mut TuiBuffer, _: &ViewContext, _: CurrentWidgetContext) {}
+    type Mount = RenderOnly;
 
-    fn settle(&mut self, ctx: &mut dyn ExecutionContext, _: CurrentWidgetContext) {
+    fn render(&self, _: Rect, _: &mut TuiBuffer, _: Ctx<'_, Of<Self>>) {}
+
+    fn settle(&mut self, ctx: &mut CtxMut<'_, Of<Self>>) {
         *self.settled.lock() = ctx.area();
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
     }
 }
 
 impl Floatable for UnderTheCursor {
-    fn place(
-        &self,
-        space: FloatSpace<'_>,
-        _ctx: &ViewContext,
-        _: CurrentWidgetContext,
-    ) -> Option<Rect> {
-        let cursor = space.cursor.get()?;
+    fn place(&self, ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
+        let cursor = ctx.cursor()?;
         Some(Rect::new(cursor.x, cursor.y + 1, 3, 1))
     }
 }
@@ -1390,7 +1362,7 @@ fn a_floating_widget_settles_in_the_area_the_frame_puts_it() {
     let mut screen = Screen::new(&numbered_lines(100), EditorConfig::default(), (40, 10));
     let settled = Arc::new(Mutex::new(None));
     let under = UnderTheCursor { settled: Arc::clone(&settled) };
-    let under = FloatingEntry::RenderOnly(FloatingRenderOnlyEntry::new(Box::new(under)));
+    let under = FloatingEntry::RenderOnly(FloatingRenderOnlyEntry::new(under));
     screen.window().add_floating_widget_with_id(rand::random(), under, 1);
 
     // The jump scrolls the view, and no frame has shown it when the widget settles.
@@ -1408,25 +1380,14 @@ struct Asks {
 }
 
 impl Renderable for Asks {
-    fn render(&self, _: Rect, _: &mut TuiBuffer, _: &ViewContext, _: CurrentWidgetContext) {}
+    type Mount = RenderOnly;
 
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
+    fn render(&self, _: Rect, _: &mut TuiBuffer, _: Ctx<'_, Of<Self>>) {}
 }
 
 impl Floatable for Asks {
-    fn place(
-        &self,
-        space: FloatSpace<'_>,
-        _ctx: &ViewContext,
-        _: CurrentWidgetContext,
-    ) -> Option<Rect> {
-        *self.told.lock() = Some(space.area_of(self.of));
+    fn place(&self, ctx: Ctx<'_, Of<Self>>) -> Option<Rect> {
+        *self.told.lock() = Some(ctx.area_of(self.of));
         None
     }
 }
@@ -1442,7 +1403,7 @@ fn a_floating_widget_is_told_where_the_widgets_placed_before_it_went() {
         .into_iter()
         .map(|of| {
             let told = Arc::new(Mutex::new(None));
-            let asks = Box::new(Asks { of, told: Arc::clone(&told) });
+            let asks = Asks { of, told: Arc::clone(&told) };
             let asks = FloatingEntry::RenderOnly(FloatingRenderOnlyEntry::new(asks));
             screen.window().add_floating_widget_with_id(rand::random(), asks, 2);
             told
@@ -1452,7 +1413,7 @@ fn a_floating_widget_is_told_where_the_widgets_placed_before_it_went() {
     screen.draw();
 
     let told: Vec<_> = asked.iter().map(|told| told.lock().expect("it was placed")).collect();
-    let main = screen.window().area_of(main_id);
+    let main = screen.stage.read_only(|ctx| ctx.area_of(main_id));
     assert_eq!(told, [Some(below), main, None], "the one beneath, the editor, not the one above");
 }
 
@@ -1462,10 +1423,10 @@ fn a_floating_widget_has_its_area_in_its_own_handler() {
     let shown = Rect::new(5, 2, 10, 3);
     let (shown_id, _) = float_with_id(&mut screen, shown, 1);
     let (hidden_id, _) = float_with_id(&mut screen, Rect::default(), 2);
-    let mut area = |id| screen.stage.act_on(id, |_, ctx| ctx.area());
+    let mut area = |id| screen.stage.act_on(Handle::<Placed>::new(id), |_, ctx| ctx.area());
 
-    assert_eq!(area(shown_id), Some(Some(shown)), "no frame has been drawn");
-    assert_eq!(area(hidden_id), Some(None), "one that is hidden has no area");
+    assert_eq!(area(shown_id), Some(shown), "no frame has been drawn");
+    assert_eq!(area(hidden_id), None, "one that is hidden has no area");
 }
 
 /// Keeps the mode each layout's gutters were laid out for.
@@ -1479,7 +1440,7 @@ impl GutterRenderer for ModeSeen {
 
     fn on_line(
         &self,
-        _: &ViewContext,
+        _: Ctx<'_, InWindow>,
         _: &GutterContext<'_>,
         _: &GutterLineContext,
         _: &mut Vec<GutterItem>,
@@ -1491,13 +1452,11 @@ impl GutterRenderer for ModeSeen {
 fn the_editor_is_laid_out_for_its_own_mode_while_another_widget_has_focus() {
     let mut screen = Screen::new("text\n", EditorConfig::default(), (40, 10));
     let seen = Arc::new(Mutex::new(Vec::new()));
-    screen.env().gutters.register(Box::new(ModeSeen(Arc::clone(&seen))));
-    let editor_mode = screen.window().main_widget_info().mode;
+    screen.env().gutters().register(Box::new(ModeSeen(Arc::clone(&seen))));
+    let editor_mode = screen.window().main_widget_info().mode();
     let (float, _) = float_with_id(&mut screen, Rect::new(0, 0, 4, 1), 1);
-    let float = FocusHandle::<Placed>::new(FocusId::new(float));
-    screen.stage.handle(|ctx| {
-        ctx.current_window().expect("a window").set_focus(float);
-    });
+    let float = Handle::<Placed>::new(float);
+    screen.stage.handle(|ctx| ctx.set_focus(float));
     seen.lock().clear();
 
     screen.draw();
@@ -1510,12 +1469,10 @@ fn the_editor_is_laid_out_for_its_own_mode_while_another_widget_has_focus() {
 #[test]
 fn an_action_is_handed_the_mode_of_the_widget_it_runs_for() {
     let mut screen = Screen::new("text\n", EditorConfig::default(), (40, 10));
-    let editor_mode = screen.window().main_widget_info().mode;
+    let editor_mode = screen.window().main_widget_info().mode();
     let (float, _) = float_with_id(&mut screen, Rect::new(0, 0, 4, 1), 1);
-    let float = FocusHandle::<Placed>::new(FocusId::new(float));
-    screen.stage.handle(|ctx| {
-        ctx.current_window().expect("a window").set_focus(float);
-    });
+    let float = Handle::<Placed>::new(float);
+    screen.stage.handle(|ctx| ctx.set_focus(float));
 
     let mode = screen.act(|_, _, mode, _| mode);
 

@@ -31,11 +31,9 @@ use crate::attachment::AttachmentId;
 use crate::attachment::AttachmentTargetOf;
 
 type WidgetActionFn = Arc<
-    dyn Fn(
-            &mut dyn crate::tui::widget::Focusable,
-            crate::tui::widget::WidgetId,
+    dyn for<'t> Fn(
+            crate::context::Target<'t, crate::tui::widget::Focus>,
             &(dyn std::any::Any + Send + Sync),
-            &mut dyn crate::context::ExecutionContext,
         ) -> anyhow::Result<crate::action::ErasedWidgetActionOutcome>
         + Send
         + Sync,
@@ -156,16 +154,7 @@ impl std::fmt::Debug for WidgetActionHandler {
 }
 
 impl std::ops::Deref for WidgetActionHandler {
-    type Target = Arc<
-        dyn Fn(
-                &mut dyn crate::tui::widget::Focusable,
-                crate::tui::widget::WidgetId,
-                &(dyn std::any::Any + Send + Sync),
-                &mut dyn crate::context::ExecutionContext,
-            ) -> anyhow::Result<crate::action::ErasedWidgetActionOutcome>
-            + Send
-            + Sync,
-    >;
+    type Target = WidgetActionFn;
 
     fn deref(&self) -> &Self::Target {
         &self.0
@@ -590,6 +579,9 @@ mod tests {
     use std::any::TypeId;
     use std::sync::Arc;
 
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+
     use crate::action::ActionId;
     use crate::action::ActionKind;
     use crate::action::ActionRegistryBuilder;
@@ -598,35 +590,23 @@ mod tests {
     use crate::action::WidgetActionBinding;
     use crate::action::WidgetActionHandler;
     use crate::action::WidgetTarget;
+    use crate::context::Ctx;
+    use crate::context::Of;
     use crate::keymap::KeymapRegistry;
     use crate::keymap::LayerId;
     use crate::mode::register_mode;
     use crate::plugin::Plugin;
-    use crate::tui::widget::CurrentWidgetContext;
+    use crate::tui::widget::Focus;
     use crate::tui::widget::Focusable;
     use crate::tui::widget::Renderable;
-    use crate::tui::widget::ViewContext;
 
     #[derive(Default)]
     struct TestWidget;
 
     impl Renderable for TestWidget {
-        fn render(
-            &self,
-            _area: ratatui::layout::Rect,
-            _buf: &mut ratatui::buffer::Buffer,
-            _ctx: &ViewContext,
-            _current_widget_context: CurrentWidgetContext,
-        ) {
-        }
+        type Mount = Focus;
 
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-
-        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-            self
-        }
+        fn render(&self, _area: Rect, _buf: &mut Buffer, _ctx: Ctx<'_, Of<Self>>) {}
     }
 
     impl Focusable for TestWidget {}
@@ -657,7 +637,7 @@ mod tests {
 
     #[test]
     fn any_mode_binding_allows_keymap_validation() {
-        let handler = WidgetActionHandler(Arc::new(|_, _, _, _| {
+        let handler = WidgetActionHandler(Arc::new(|_, _| {
             Ok(crate::action::ErasedWidgetActionOutcome::Done)
         }));
         let mut builder = ActionRegistryBuilder::new();

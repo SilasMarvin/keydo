@@ -7,11 +7,15 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
-use crate::context::ExecutionContext;
+use crate::context::CtxMut;
+use crate::context::InWindow;
+use crate::context::Of;
+use crate::context::Target;
 use crate::keymap::BindingScope;
 use crate::keymap::KeyScope;
 use crate::mode::ModeId;
 use crate::mode::ModeStack;
+use crate::tui::widget::Focus;
 use crate::tui::widget::Focusable;
 use crate::tui::widget::WidgetId;
 use crate::window::FocusId;
@@ -25,17 +29,18 @@ pub trait Attachment: Send + Sync + 'static {
     const TITLE: &'static str;
     type Widget: Focusable;
 
-    /// Runs after its widget settles.
+    /// Runs after its widget settles, with its widget's scope.
     fn settle(
         &mut self,
         _widget: &mut Self::Widget,
-        _ctx: &mut dyn ExecutionContext,
+        _ctx: &mut CtxMut<'_, Of<Self::Widget>>,
     ) -> AttachmentFlow {
         AttachmentFlow::Keep
     }
 
     /// Runs once it is off its widget, however it came off, or once refused if it never went on.
-    fn detached(self, _ctx: &mut dyn ExecutionContext)
+    /// Its widget may already be gone, so this runs for the window.
+    fn detached(self, _ctx: &mut CtxMut<'_, InWindow>)
     where
         Self: Sized,
     {
@@ -66,11 +71,10 @@ pub enum Lifetime {
 pub type AttachmentActionResult = anyhow::Result<AttachmentFlow>;
 
 type AttachmentActionFn = Arc<
-    dyn Fn(
+    dyn for<'t> Fn(
             &mut dyn Any,
-            &mut dyn Focusable,
+            Target<'t, Focus>,
             &(dyn Any + Send + Sync),
-            &mut dyn ExecutionContext,
         ) -> AttachmentActionResult
         + Send
         + Sync,
@@ -149,12 +153,8 @@ impl<A: Attachment> AttachmentTargetOf for AttachmentTarget<A> {
 pub(crate) trait AnyAttachment: Send + Sync {
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
-    fn settle(
-        &mut self,
-        widget: &mut dyn Focusable,
-        ctx: &mut dyn ExecutionContext,
-    ) -> AttachmentFlow;
-    fn detached(self: Box<Self>, ctx: &mut dyn ExecutionContext);
+    fn settle(&mut self, widget: Target<'_, Focus>) -> AttachmentFlow;
+    fn detached(self: Box<Self>, ctx: &mut CtxMut<'_, InWindow>);
 }
 
 impl<A: Attachment> AnyAttachment for A {
@@ -166,24 +166,19 @@ impl<A: Attachment> AnyAttachment for A {
         self
     }
 
-    fn settle(
-        &mut self,
-        widget: &mut dyn Focusable,
-        ctx: &mut dyn ExecutionContext,
-    ) -> AttachmentFlow {
-        match widget.as_any_mut().downcast_mut::<A::Widget>() {
-            Some(widget) => Attachment::settle(self, widget, ctx),
-            None => {
-                tracing::error!(
-                    attachment = std::any::type_name::<A>(),
-                    "attached to a widget of another type"
-                );
-                AttachmentFlow::Detach
-            }
-        }
+    fn settle(&mut self, widget: Target<'_, Focus>) -> AttachmentFlow {
+        let settled =
+            widget.run::<A::Widget, _>(|widget, ctx| Attachment::settle(self, widget, ctx));
+        settled.unwrap_or_else(|| {
+            tracing::error!(
+                attachment = std::any::type_name::<A>(),
+                "attached to a widget of another type"
+            );
+            AttachmentFlow::Detach
+        })
     }
 
-    fn detached(self: Box<Self>, ctx: &mut dyn ExecutionContext) {
+    fn detached(self: Box<Self>, ctx: &mut CtxMut<'_, InWindow>) {
         Attachment::detached(*self, ctx);
     }
 }
@@ -298,9 +293,8 @@ macro_rules! register_attachment_action {
                     register: |builder: &mut $crate::action::ActionRegistryBuilder| {
                         let handler = $crate::attachment::AttachmentActionHandler(::std::sync::Arc::new(
                             |attachment: &mut dyn ::std::any::Any,
-                             widget: &mut dyn $crate::tui::widget::Focusable,
-                             payload: &(dyn ::std::any::Any + Send + Sync),
-                             ctx: &mut dyn $crate::context::ExecutionContext| {
+                             widget: $crate::context::Target<'_, $crate::tui::widget::Focus>,
+                             payload: &(dyn ::std::any::Any + Send + Sync)| {
                                 let Some(payload) = payload.downcast_ref::<<$action as $crate::action::KeydoAction>::Params>() else {
                                     return Err($crate::action::__anyhow::anyhow!(
                                         "Action payload type mismatch for {}",
@@ -313,13 +307,13 @@ macro_rules! register_attachment_action {
                                         <$action as $crate::action::KeydoAction>::ID
                                     ));
                                 };
-                                let Some(widget) = widget.as_any_mut().downcast_mut::<__Widget>() else {
-                                    return Err($crate::action::__anyhow::anyhow!(
-                                        "Widget type mismatch for {}",
-                                        <$action as $crate::action::KeydoAction>::ID
-                                    ));
-                                };
-                                $handler(attachment, widget, payload, ctx)
+                                let ran = widget.run::<__Widget, _>(|widget, ctx| {
+                                    $handler(attachment, widget, payload, ctx)
+                                });
+                                ran.unwrap_or_else(|| Err($crate::action::__anyhow::anyhow!(
+                                    "Widget type mismatch for {}",
+                                    <$action as $crate::action::KeydoAction>::ID
+                                )))
                             },
                         ));
                         builder.register_attachment_action::<$action>(handler)

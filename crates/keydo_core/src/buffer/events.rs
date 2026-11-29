@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use super::BufferId;
+use crate::context::Global;
 use crate::event::KeydoEvent;
 use crate::mode::ModeId;
 use crate::transaction::ChangeSet;
@@ -10,6 +11,7 @@ pub struct OpenedBuffer;
 
 impl KeydoEvent for OpenedBuffer {
     type Payload = BufferId;
+    type Scope = Global;
 }
 
 /// A buffer left the store: removed, or a while-held buffer's last handle dropped.
@@ -17,6 +19,7 @@ pub struct ClosedBuffer;
 
 impl KeydoEvent for ClosedBuffer {
     type Payload = BufferId;
+    type Scope = Global;
 }
 
 /// A buffer pointed at a new path, carried by [`RetargetedBuffer`].
@@ -34,30 +37,35 @@ pub struct RetargetedBuffer;
 
 impl KeydoEvent for RetargetedBuffer {
     type Payload = Retarget;
+    type Scope = Global;
 }
 
 pub struct FocusedBuffer;
 
 impl KeydoEvent for FocusedBuffer {
     type Payload = BufferId;
+    type Scope = Global;
 }
 
 pub struct UnfocusedBuffer;
 
 impl KeydoEvent for UnfocusedBuffer {
     type Payload = BufferId;
+    type Scope = Global;
 }
 
 pub struct SavedBuffer;
 
 impl KeydoEvent for SavedBuffer {
     type Payload = BufferId;
+    type Scope = Global;
 }
 
 pub struct RefreshedBuffer;
 
 impl KeydoEvent for RefreshedBuffer {
     type Payload = BufferId;
+    type Scope = Global;
 }
 
 /// A buffer gained or lost unsaved changes, carried by [`ModifiedChanged`].
@@ -72,6 +80,7 @@ pub struct ModifiedChanged;
 
 impl KeydoEvent for ModifiedChanged {
     type Payload = ModifiedChange;
+    type Scope = Global;
 }
 
 /// One applied transaction, carried by [`EditedBuffer`].
@@ -95,4 +104,5 @@ pub struct EditedBuffer;
 
 impl KeydoEvent for EditedBuffer {
     type Payload = BufferEdit;
+    type Scope = Global;
 }

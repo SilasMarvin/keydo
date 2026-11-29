@@ -18,18 +18,18 @@ use crate::action::WidgetActionIn;
 use crate::action::WidgetDispatch;
 use crate::attachment::Attachment;
 use crate::attachment::AttachmentTarget;
-use crate::context::ExecutionContextInner;
+use crate::context::Ctx;
+use crate::context::CtxMut;
+use crate::context::InWindow;
 use crate::mode::Mode;
 use crate::mode::ModeId;
 use crate::tui::widget::Renderable;
 
-type DynamicActionHandler = Arc<
-    dyn for<'a> Fn(&mut ExecutionContextInner<'a>) -> Arc<dyn std::any::Any + Send + Sync>
-        + Send
-        + Sync,
->;
+/// Works out an action's params from the window it runs in. Reads only.
+type DynamicActionHandler =
+    Arc<dyn for<'a> Fn(Ctx<'a, InWindow>) -> Arc<dyn std::any::Any + Send + Sync> + Send + Sync>;
 type InlineActionHandler =
-    Arc<dyn for<'a> Fn(&mut ExecutionContextInner<'a>) -> anyhow::Result<()> + Send + Sync>;
+    Arc<dyn for<'c> Fn(&mut CtxMut<'c, InWindow>) -> anyhow::Result<()> + Send + Sync>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LayerId(Tendril);
@@ -480,10 +480,7 @@ impl std::fmt::Debug for ParamsSource {
 }
 
 impl ParamsSource {
-    pub fn evaluate<'a>(
-        &self,
-        ctx: &mut ExecutionContextInner<'a>,
-    ) -> Arc<dyn std::any::Any + Send + Sync> {
+    pub fn evaluate(&self, ctx: Ctx<'_, InWindow>) -> Arc<dyn std::any::Any + Send + Sync> {
         match self {
             Self::Unit => Arc::new(()),
             Self::Static(payload) => Arc::clone(payload),
@@ -620,7 +617,7 @@ impl<'a, M: BindingScope> KeyBindingBuilder<'a, M> {
         A: crate::action::KeydoAction,
         A::Params: Send + Sync + 'static,
         A::Target: PushBindingWithPayload<M, A>,
-        F: for<'ctx> Fn(&mut ExecutionContextInner<'ctx>) -> P + Send + Sync + 'static,
+        F: for<'ctx> Fn(Ctx<'ctx, InWindow>) -> P + Send + Sync + 'static,
         P: Into<A::Params>,
     {
         let payload = ParamsSource::Dynamic(Arc::new(move |ctx| {
@@ -636,10 +633,7 @@ impl<'a, M: BindingScope> KeyBindingBuilder<'a, M> {
 
     pub fn func<F>(self, f: F) -> KeyBindingFnBuilder<'a, M>
     where
-        F: for<'ctx> Fn(&mut ExecutionContextInner<'ctx>) -> anyhow::Result<()>
-            + Send
-            + Sync
-            + 'static,
+        F: for<'c> Fn(&mut CtxMut<'c, InWindow>) -> anyhow::Result<()> + Send + Sync + 'static,
     {
         KeyBindingFnBuilder {
             layer: self.layer,

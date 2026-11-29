@@ -4,7 +4,8 @@
 
 use crate::action::KeydoAction;
 use crate::action::PluginActionResult;
-use crate::context::ExecutionContext;
+use crate::context::CtxMut;
+use crate::context::InWindow;
 use crate::event::KeydoEvent;
 use crate::plugin::PluginResult;
 
@@ -22,7 +23,7 @@ pub trait EventHandler<P, E: KeydoEvent, M>: Send + Sync {
         &self,
         plugin: &mut P,
         payload: &E::Payload,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, E::Scope>,
     ) -> PluginResult;
 }
 
@@ -35,7 +36,7 @@ where
         &self,
         _plugin: &mut P,
         payload: &E::Payload,
-        _ctx: &mut dyn ExecutionContext,
+        _ctx: &mut CtxMut<'_, E::Scope>,
     ) -> PluginResult {
         (self)(payload)
     }
@@ -50,7 +51,7 @@ where
         &self,
         plugin: &mut P,
         payload: &E::Payload,
-        _ctx: &mut dyn ExecutionContext,
+        _ctx: &mut CtxMut<'_, E::Scope>,
     ) -> PluginResult {
         (self)(plugin, payload)
     }
@@ -59,13 +60,13 @@ where
 impl<P, E, F> EventHandler<P, E, StatelessWithContext> for F
 where
     E: KeydoEvent,
-    F: Fn(&E::Payload, &mut dyn ExecutionContext) -> PluginResult + Send + Sync,
+    F: Fn(&E::Payload, &mut CtxMut<'_, E::Scope>) -> PluginResult + Send + Sync,
 {
     fn call(
         &self,
         _plugin: &mut P,
         payload: &E::Payload,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, E::Scope>,
     ) -> PluginResult {
         (self)(payload, ctx)
     }
@@ -74,13 +75,13 @@ where
 impl<P, E, F> EventHandler<P, E, StatefulWithContext> for F
 where
     E: KeydoEvent,
-    F: Fn(&mut P, &E::Payload, &mut dyn ExecutionContext) -> PluginResult + Send + Sync,
+    F: Fn(&mut P, &E::Payload, &mut CtxMut<'_, E::Scope>) -> PluginResult + Send + Sync,
 {
     fn call(
         &self,
         plugin: &mut P,
         payload: &E::Payload,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, E::Scope>,
     ) -> PluginResult {
         (self)(plugin, payload, ctx)
     }
@@ -95,7 +96,7 @@ pub trait ActionHandler<P, A: KeydoAction, M>: Send + Sync {
         &self,
         plugin: &mut P,
         payload: &A::Params,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginActionResult;
 }
 
@@ -113,7 +114,7 @@ where
         &self,
         _plugin: &mut P,
         payload: &A::Params,
-        _ctx: &mut dyn ExecutionContext,
+        _ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginActionResult {
         (self)(payload)
     }
@@ -128,7 +129,7 @@ where
         &self,
         plugin: &mut P,
         payload: &A::Params,
-        _ctx: &mut dyn ExecutionContext,
+        _ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginActionResult {
         (self)(plugin, payload)
     }
@@ -137,13 +138,13 @@ where
 impl<P, A, F> ActionHandler<P, A, StatelessActionWithContext> for F
 where
     A: KeydoAction,
-    F: Fn(&A::Params, &mut dyn ExecutionContext) -> PluginActionResult + Send + Sync,
+    F: Fn(&A::Params, &mut CtxMut<'_, InWindow>) -> PluginActionResult + Send + Sync,
 {
     fn call(
         &self,
         _plugin: &mut P,
         payload: &A::Params,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginActionResult {
         (self)(payload, ctx)
     }
@@ -152,13 +153,13 @@ where
 impl<P, A, F> ActionHandler<P, A, StatefulActionWithContext> for F
 where
     A: KeydoAction,
-    F: Fn(&mut P, &A::Params, &mut dyn ExecutionContext) -> PluginActionResult + Send + Sync,
+    F: Fn(&mut P, &A::Params, &mut CtxMut<'_, InWindow>) -> PluginActionResult + Send + Sync,
 {
     fn call(
         &self,
         plugin: &mut P,
         payload: &A::Params,
-        ctx: &mut dyn ExecutionContext,
+        ctx: &mut CtxMut<'_, InWindow>,
     ) -> PluginActionResult {
         (self)(plugin, payload, ctx)
     }
