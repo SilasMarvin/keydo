@@ -2800,6 +2800,7 @@ dependencies = [
  "keydo_lsp",
  "keydo_stdx",
  "ropey",
+ "serde",
  "serde_json",
  "tracing",
 ]

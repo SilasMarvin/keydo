@@ -2,6 +2,7 @@
 //! them with [`AskServer`], hears the answer as [`ServerAnswered`], and hears the notifications
 //! this plugin does not act on itself as [`ServerNotified`].
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use keydo_core::action::ActionId;
@@ -29,6 +30,7 @@ use serde_json::json;
 use snafu::Snafu;
 
 use crate::LspPlugin;
+use crate::servers::Notice;
 use crate::servers::RequestFailed;
 use crate::servers::status::ServerKey;
 use crate::wire::position;
@@ -143,6 +145,48 @@ impl Notified {
     }
 }
 
+/// Buffers whose files one server forgets and is told of afresh, as Lean's "Restart File" does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reopen {
+    /// The server's name in `languages.toml`; buffers it is not attached to are left alone.
+    pub server: String,
+    pub buffer_ids: Vec<BufferId>,
+}
+
+impl ActionParams for Reopen {
+    fn parse(_argv: &[String]) -> anyhow::Result<Self> {
+        Err(anyhow::anyhow!("asked by plugins with `keydo_lsp::extension::reopen`, not typed"))
+    }
+
+    fn help() -> ActionParamsHelp {
+        ActionParamsHelp { usage: "(asked by plugins)".into(), full: None }
+    }
+}
+
+pub struct ReopenDocuments;
+
+impl KeydoAction for ReopenDocuments {
+    const ID: &'static str = "keydo_lsp.reopen_documents";
+    const TITLE: &'static str = "Reopen Documents";
+    const DESCRIPTION: &'static str = "Close and reopen buffers' files on a language server.";
+    const CATEGORY: &'static str = "LSP";
+    const SEARCHABLE: bool = false;
+    type Params = Reopen;
+    type Target = PluginTarget<LspPlugin>;
+}
+
+register_action!(ReopenDocuments, crate::LspPlugin::reopen_documents);
+
+/// Asks for `reopen` from `window_id`.
+pub fn reopen(dispatch: &DispatchBus, window_id: WindowId, reopen: Reopen) {
+    let invocation = ActionInvocation {
+        action: ActionId::new(ReopenDocuments::ID),
+        params: ParamsSource::static_value(reopen),
+        dispatch: None,
+    };
+    dispatch.dispatch_action_to(window_id, invocation);
+}
+
 /// A server's answer to an [`AskServer`], on its way back to check it is still wanted.
 pub(crate) struct AskResolved;
 
@@ -231,6 +275,42 @@ impl LspPlugin {
         Ok(())
     }
 
+    pub(crate) fn reopen_documents(
+        &mut self,
+        reopen: &Reopen,
+        ctx: &mut dyn ExecutionContext,
+    ) -> PluginActionResult {
+        let mut reopened = HashSet::new();
+        for buffer_id in &reopen.buffer_ids {
+            let Some(tracked) = self.tracked.get(buffer_id) else { continue };
+            let Some(server) =
+                tracked.servers.iter().find(|attached| attached.name == reopen.server)
+            else {
+                continue;
+            };
+            let Some(held) = self.sent.get(&tracked.path) else { continue };
+            if !reopened.insert(tracked.path.clone()) {
+                continue;
+            }
+            tracing::debug!(server = %server.name, path = %tracked.path.display(), "reopening");
+            self.servers.notify(server, Notice::DidClose { uri: tracked.uri.clone() });
+            let opened = Notice::DidOpen {
+                uri: tracked.uri.clone(),
+                language_id: tracked.language_id.clone(),
+                version: held.version,
+                text: held.text.clone(),
+            };
+            self.servers.notify(server, opened);
+        }
+        let buffer_ids: Vec<BufferId> =
+            reopened.iter().flat_map(|path| self.buffers_for_path(path)).collect();
+        for buffer_id in buffer_ids {
+            self.forget_tokens(buffer_id);
+            self.ask_when_settled(buffer_id, ctx);
+        }
+        Ok(PluginActionOutcome::Done)
+    }
+
     /// Withdraws every question a closing window asked.
     pub(crate) fn withdraw_asks(&mut self, window_id: WindowId) {
         let asked: Vec<_> =
@@ -278,6 +358,7 @@ mod tests {
     use super::*;
     use crate::servers::Outbound;
     use crate::sync_tests::Serving;
+    use crate::tests::notices;
     use crate::tests::sent;
 
     /// A plugin with `fake` attached to an open buffer holding `text`.
@@ -391,5 +472,26 @@ mod tests {
         assert_eq!(notified.path, Some(PathBuf::from("/w/a.lean")));
         assert_eq!(notified.server, "lean");
         assert_eq!(Notified::new(&server, "$/x", json!({})).path, None);
+    }
+
+    #[tokio::test]
+    async fn a_reopened_buffer_is_closed_and_opened_again_at_what_the_server_holds() {
+        let mut serving = serving("theorem t : True := by\n  trivial\n");
+        let reopen =
+            |server: &str| Reopen { server: server.into(), buffer_ids: vec![serving.buffer_id()] };
+        let (theirs, ours) = (reopen("lean"), reopen("fake"));
+        let plugin = serving.plugged.plugin();
+
+        serving.stage.handle(|ctx| plugin.reopen_documents(&theirs, ctx)).expect("reopened");
+        assert!(sent(&mut serving.received).is_empty(), "lean is not attached");
+
+        serving.stage.handle(|ctx| plugin.reopen_documents(&ours, ctx)).expect("reopened");
+        let [Notice::DidClose { uri: closed }, Notice::DidOpen { uri: opened, text, .. }] =
+            &notices(&mut serving.received)[..]
+        else {
+            panic!("a close and an open");
+        };
+        assert_eq!(closed, opened);
+        assert_eq!(text.to_string(), "theorem t : True := by\n  trivial\n");
     }
 }

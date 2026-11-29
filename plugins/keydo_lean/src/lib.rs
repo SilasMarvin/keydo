@@ -1,10 +1,11 @@
-//! Lean beyond what any language server gives: the goals at the cursor, and which lines the
-//! server is still checking.
+//! Lean beyond what any language server gives: the goals at the cursor, which lines the server
+//! is still checking, and restarting a file whose imports changed.
 //!
 //! Both come from the server named `lean` in `languages.toml`, through `keydo_lsp`.
 
 pub mod goal;
 pub mod progress;
+pub mod restart;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -112,10 +113,12 @@ mod tests {
     use keydo_core::tui::widget::editor::events::SelectionChange;
     use keydo_lsp::extension::Answered;
     use keydo_lsp::extension::Ask;
+    use keydo_lsp::extension::Reopen;
     use serde_json::json;
     use tempfile::TempDir;
 
     use super::*;
+    use crate::restart::Restart;
 
     /// The plugin over one window showing a Lean file holding `text`.
     struct Fixture {
@@ -173,6 +176,11 @@ mod tests {
                 .collect()
         }
 
+        fn restart(&mut self, restart: Restart) {
+            let plugin = self.plugged.plugin();
+            self.stage.handle(|ctx| plugin.restart_file(&restart, ctx)).expect("restarted");
+        }
+
         fn answer(&mut self, channel: &str, at: usize, result: serde_json::Value) {
             let answered = Answered {
                 window_id: self.window_id(),
@@ -227,5 +235,32 @@ mod tests {
         fixture.move_to(25);
 
         assert!(fixture.asked().is_empty());
+    }
+
+    #[test]
+    fn a_restart_reopens_the_file_and_asks_for_its_goals_again() {
+        let mut fixture = fixture("theorem t : True := by\n  trivial\n");
+        fixture.move_to(25);
+        let _first = fixture.asked();
+
+        fixture.restart(Restart::Current);
+
+        let actions = fixture.recorder.take_actions();
+        let reopened: Vec<&Reopen> = actions
+            .iter()
+            .filter_map(|invocation| match &invocation.params {
+                ParamsSource::Static(params) => params.downcast_ref::<Reopen>(),
+                _ => None,
+            })
+            .collect();
+        let asked = actions
+            .iter()
+            .filter(|invocation| matches!(&invocation.params, ParamsSource::Static(params) if params.downcast_ref::<Ask>().is_some()))
+            .count();
+        assert_eq!(
+            reopened,
+            [&Reopen { server: "lean".into(), buffer_ids: vec![fixture.buffer_id()] }]
+        );
+        assert_eq!(asked, 2, "goals and expected type, asked after the reopen");
     }
 }

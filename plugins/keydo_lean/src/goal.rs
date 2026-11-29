@@ -170,7 +170,7 @@ impl LeanPlugin {
 
     /// Docks the window's panel if it has none, and asks about `at`: a buffer, its version and
     /// the cursor.
-    fn ask_goals(
+    pub(crate) fn ask_goals(
         &mut self,
         window_id: WindowId,
         at: (BufferId, u64, usize),
@@ -244,7 +244,7 @@ impl LeanPlugin {
 }
 
 /// The buffer the window shows, its version, and the primary cursor.
-fn cursor_of(
+pub(crate) fn cursor_of(
     window_id: WindowId,
     ctx: &mut dyn ExecutionContext,
 ) -> Option<(BufferId, u64, usize)> {
