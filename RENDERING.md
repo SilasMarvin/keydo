@@ -8,18 +8,19 @@ The main render path is in `crates/keydo_core/src/tui/widget/document/mod.rs` an
 ## 0) Widget rendering overview (TUI)
 
 Rendering in keydo is widget-driven, and a frame only reads. Every widget implements `Renderable`,
-whose `render(&self, ..)` receives:
-- `area: Rect` (where it is drawn),
-- `buf: ratatui::buffer::Buffer` (the draw target),
-- `ctx: ViewContext` (config/theme/runtime access, plus live reads of the window's widgets),
-- `current_widget_context: CurrentWidgetContext` (this widget's own id, type and mode).
+whose `render(&self, area, buf, ctx)` receives:
+- `area: Rect`, where it is drawn;
+- `buf: ratatui::buffer::Buffer`, the draw target;
+- `ctx: Ctx<'_, Of<Self>>`, what it reads: the config, theme and registries, every widget in its
+  window, and its own handle and, for a widget that takes keys, its mode.
 
 Three things happen to a widget, and only the first two can change it:
 
-1. **A handler runs**: an action, an event or input, with `&mut self` and an `ExecutionContext`.
-2. **It settles**: `Renderable::settle`, with `&mut self`, after every handler. This is where
-   state that depends on where the widget is drawn is saved.
-3. **A frame is laid out and drawn**, with `&self`.
+1. **A handler runs**: an action, an event, input or a key claim, with `&mut self` and a
+   `&mut CtxMut<'_, Of<Self>>`.
+2. **It settles**: `Renderable::settle`, with `&mut self` and a `&mut CtxMut<'_, Of<Self>>`, after
+   every handler. This is where state that depends on where the widget is drawn is saved.
+3. **A frame is laid out and drawn**, with `&self` and a `Ctx<'_, Of<Self>>`.
 
 The rule the rest of this section follows from: **nothing worked out from where a widget is drawn
 is stored on the widget.** Its area, its text area, where a character is on screen, where a popup
@@ -38,196 +39,189 @@ follows the cursor from where it last was. That state is saved by `settle` and c
 Asking takes no size, so anything can ask, including a closure queued for another widget. Reading
 never saves: `Laid::view` and `Scroll::top` answer with what was asked for applied.
 
-### 0.1) Where a widget is: its area
+### 0.1) The contexts
+
+`crates/keydo_core/src/context/`
+
+Every call is handed one of two contexts, typed by who the call is for:
+
+- `Ctx<'a, S>` is what a call reads. It is `Copy`, and every read takes `self` and returns a borrow
+  of `'a`, so a read can be kept while the call queues writes. Draw calls get only this.
+- `CtxMut<'a, S>` is what a call reads and queues. It derefs to `Ctx<'a, S>`.
+
+The scope `S` is `Global` (no window: a global event's plugin handlers), `InWindow` (one window:
+plugin actions, inline key bindings, window events, parts) or `Of<W>` (one widget of type `W`).
+Each scope has only its own methods, so asking for what a call does not have fails to compile: a
+draw cannot queue or dispatch, a render-only widget has no mode, a windowless handler has no
+window, a part cannot name the widget that draws it. `ctx.in_window()` and `ctx.in_window_mut()`
+narrow a widget's context to its window, for a part or a helper; the widget then reads itself as
+absent.
+
+| Call | Context |
+| --- | --- |
+| `render`, `Focusable::cursor`, `Floatable::place` | `Ctx<'_, Of<Self>>` |
+| `settle`, `handle_input`, widget action, key claim, widget listener, attachment action and settle | `&mut CtxMut<'_, Of<W>>` |
+| Plugin action, inline key binding, `Attachment::detached` | `&mut CtxMut<'_, InWindow>` |
+| Plugin event handler | `&mut CtxMut<'_, E::Scope>`: `Global` or `InWindow` |
+| Part draw (`Document::laid`, a picker preview), gutter, status-line segment, action params | `Ctx<'_, InWindow>` |
+
+Effects come in three classes:
+
+- Window ops (mounting, removing, focus, modes, `reach`, listeners, showing a buffer) are queued
+  and applied in order after the call. A target gone by then is logged and skipped, so a widget
+  mounted in a call can be focused in the same call.
+- Buffer-store writes (`insert_buffer`, `remove_buffer`, `retarget_buffers`) and both extension
+  bags land at once.
+- Config, the active root, areas and mode are as the call began. A `Ctx` kept across a queued write
+  still reads the window as it stood.
+
+An event declares its scope: `type Scope = Global` is dispatched with `dispatch_event` to every
+window's widgets and once to plugins with no window; `type Scope = InWindow` is dispatched with
+`dispatch_in(window, payload)` to that window only, and dropped if it has closed.
+
+Only core makes a context. The runner makes them through `CtxFactory` (feature `runner`), and
+tests through `test::runtime::Stage` (feature `test-support`).
+
+### 0.2) Where a widget is: its area
 
 A widget's area is the rectangle it is drawn in, a `Rect`.
 
 - `render` and `Focusable::cursor` are handed it as `area`.
-- A handler gets its own widget's from `ExecutionContext::area()`, whether the widget is docked,
-  main or floating. The window places the widget just before it lifts it out for the handler
-  (0.4), so the area is as the window stood when the handler began. A handler that changes where
-  its own widget goes is given the new area when the widget next settles.
-- Anything holding a `WindowView` gets a docked or main widget's area from
-  `WindowView::area_of(widget)`, worked out from the window as it stands: its size, set when the
-  terminal is resized, and what is docked. `area_of` is `None` for a floating widget: where one
-  goes can depend on the widget that is asking, its cursor above all, and that widget is out of
-  its slot. Inside `place`, `FloatSpace::area_of` answers for the floats placed beneath (0.3).
+- A handler or settle gets its own widget's from `ctx.area()`, whether the widget is docked, main
+  or floating, as the window stood when the call began. `None` means it is drawn nowhere.
+- Any windowed context answers `ctx.area_of(id)` for any widget in its window, `ctx.main_area()`
+  for the main widget, and `ctx.placed()` for every widget placed and where. Each answers with
+  what has been placed by the time it is asked: in a handler or a draw, the whole window; while a
+  float is placed, the docked and main widgets and the floats placed before it (0.4).
 - Only the window holds widgets. What a widget draws inside itself is a part of it, with no area
   of its own. The widget works out where the part goes and passes that in when it draws or
   settles the part. A document is a part (`Document::laid`, `Document::settle_view`), and so are
   an input line (`InputLine::render`, `cursor`) and a picker's preview (`PreviewWidget::render`
-  and `settle`), which draws its document inside its border. No part implements `Renderable`.
-
-`ExecutionContext::area()` is `None` when the widget is hidden, and wherever the handler runs for
-no widget: a plugin's own action or event handler, an inline key binding. Those name the widget
-they mean with `WindowView::area_of`.
+  and `settle`). No part implements `Renderable`.
 
 A document is also laid out for a mode, which picks its gutters and decorations: the mode of the
 widget it is drawn in, or `None` for one that takes no keys, such as a picker's preview. A widget
-gets its own from `CurrentWidgetContext::mode()` in `render`, `settle`, `place` and `cursor`, all
-of which are handed one, a handler from
-`ExecutionContext::mode()`, and a float laying out its host from `FloatHost::mode`. Everything
-else comes from the `ViewContext`: the config and the gutters. `Document::laid(area, mode, ctx)`
-takes all three, so no layout depends on which widget has focus. A draw is handed a `ViewContext`; a
-handler asks for its window's with `ExecutionContext::view()`, which is `None` when the handler
-runs for no window. The view borrows the context, so a handler reads through it
-(`view.window()`) and takes `ctx.current_window()` to write once it is done with the view.
+that takes keys reads its own with `ctx.mode()`. `Document::laid(area, mode, ctx)` takes the area,
+the mode and a `Ctx<'_, InWindow>`, so no layout depends on which widget has focus.
 
-### 0.2) Laying a window out and drawing it
+### 0.3) Laying a window out and drawing it
 
 `crates/keydo_core/src/window/window.rs`
 
-- `Window::layout(&self, env) -> WindowLayout` works out where everything goes: docked widgets by
-  priority, the main widget in what is left, the focused widget's cursor, then floating widgets by
-  z-index, each told the cursor, its host and where the ones beneath it went (0.3).
-- `Window::paint(&self, env, &layout, buf)` draws that layout, in that order.
-- `Window::draw(&mut self, env, buf)` does both and keeps the layout as what is on screen. That is
-  the only thing a frame writes, and only the mouse reads it: a click is aimed at what was on
-  screen, whatever the window has become since (`Window::widget_at`).
+- `Window::layout` works out where everything goes: docked widgets by priority, the main widget in
+  what is left, then floating widgets by z-index (0.4), and the focused widget's cursor.
+- `Window::paint` draws that layout, in that order.
+- `Window::draw` does both and keeps the layout as what is on screen. That is the only thing a
+  frame writes, and only the mouse reads it: a click is aimed at what was on screen, whatever the
+  window has become since (`Window::widget_at`).
 
 The runner settles a window after every handler that ran for it (`settle_widgets` in
 `crates/keydo/src/server/runner.rs`), then draws. `DispatchBus::redraw` only draws. A frame
 therefore shows exactly what the last settle left, and drawing it twice, or not at all, changes
-nothing.
+nothing. Because a draw holds no widget out of its slot, a widget's `render` can read every widget
+in the window, itself included.
 
-Because a draw holds no widget out of its slot, a widget's `render` can read every widget in the
-window through `ctx.window()`, itself included.
+### 0.4) Floating widgets
 
-### 0.3) Floating widgets
-
-`Floatable::place(&self, space, ctx, current) -> Option<Rect>` says where a floating widget goes: one
-rectangle, or `None` to hide it. `space` is a `FloatSpace`: the window, the main area, the cursor
-beneath it, where the docked and main widgets are drawn (`tiled`), each float placed beneath it
-with where it went (`beneath`), and its host with its id, its mode and the area it is drawn in.
-`FloatSpace::area_of` answers for any of those widgets by id. A hidden widget is not blanked,
-drawn, hit by the mouse, or reported to the floats above it.
+`Floatable::place(&self, ctx) -> Option<Rect>` says where a floating widget goes: one rectangle, or
+`None` to hide it. Floats are placed in z order, each with a `Ctx` made inside the layout pass:
+`ctx.placed()` lists the docked and main widgets and the floats placed before it, `ctx.area_of`
+answers from the same list, `ctx.main_area()` is the main widget's area, and `ctx.cursor()` is the
+cursor of the focused widget beneath the floats, found the first time a float asks. A hidden
+widget is not blanked, drawn, hit by the mouse, or reported to the floats above it.
 
 Floats are placed and drawn by z-index, except that one attached to another float goes just above
-its host. So a float always knows where its host went, whatever their z-indexes. Floats settle in
-the same order, so a float settles after the one it is attached to.
+its host, so a float always knows where its host went. Floats settle in the same order.
 
 That rectangle is all `place` hands on. `render` is given it as `area`, a handler reads it from
-`ctx.area()` (`HoverPanel::settle`, `CompletionDocs::settle`), and whatever else a draw needs it
-works out from the widget's state and that area, as `place` did. The toasts work out how tall
-each one is in both (`ToastWidget::heights`).
+`ctx.area()`, and whatever else a draw needs it works out from the widget's state and that area, as
+`place` did. The toasts work out how tall each one is in both (`ToastWidget::heights`).
 
-A widget that draws in two places is two widgets. The completion list and the documentation
-beside it are `CompletionPanel` and `CompletionDocs` (`panel::mount`). The list is attached to the
-editor with `WindowContext::attach_floating_focus`, so it comes down when the editor leaves its
-mode. The documentation is attached to the list with `attach_floating_render_only_to`, which takes
-the `AttachedFloat` the list's attach returned and no lifetime, so it comes down with the
-list. A render-only float takes no keys, so it may be attached to a float that is
-itself attached; one that takes keys may not, since its bindings would have nothing to lie over.
-The documentation is placed beside its host's area, and reads what the list has chosen through
-the list's handle; the list holds the documentation's handle to forward its scroll.
+A widget that draws in two places is two widgets. The completion list and the documentation beside
+it are `CompletionPanel` and `CompletionDocs`. The list is attached to the editor with
+`attach_floating_focus`, so it comes down when the editor leaves its mode, and the attach returns
+its `ActiveHandle`. The documentation is attached to the list with `attach_floating_render_only(list,
+docs, z, Lifetime::UntilDetached)`, so it comes down with the list. A render-only float takes no
+keys, so it may be attached to a float that is itself attached; one that takes keys may not, since
+its bindings would have nothing to lie over.
 
-For popups beside the text, `keydo_core::tui::popup` places a float against a cell
-(`FloatSpace::beside`, within `FloatSpace::main`, clear of the docked widgets), frames it
-(`PopupFrame`), scrolls it (`Scroll`), and draws a framed panel of markdown (`MarkdownPanel`), laid
-out by `keydo_core::tui::markdown::Prose` with code highlighted by `FenceHighlighter`.
+For popups beside the text, `keydo_core::tui::popup` places a rectangle against a cell within
+bounds, clear of the rectangles it is told to avoid (`popup::beside`, `top_right`, `bottom_left`),
+frames it (`PopupFrame`), scrolls it (`Scroll`), and draws a framed panel of markdown
+(`MarkdownPanel`). A float passes `ctx.main_area()` as the bounds and the floats beneath it,
+`ctx.placed().filter(|p| p.floating).map(|p| p.area)`, as what to avoid, which keeps completion
+off the signature popup.
 
-### 0.4) Reading other widgets from a handler: the detach invariant
+### 0.5) Reading other widgets from a handler: the detach invariant
 
-A handler and a settle run through `&mut self`, while their context hands out a `WindowView` backed
-by a live `&Window`. Those two borrows would alias, so for the duration the widget is **detached**:
-lifted out of its store slot, leaving `None` behind. The `&Window` therefore cannot reach it, and
-the two borrows are disjoint. A draw detaches nothing.
+A handler and a settle run through `&mut self`, while their context reads a live `&Window`. Those
+two borrows would alias, so for the duration the widget is **detached**: lifted out of its store
+slot, leaving `None` behind. The `&Window` therefore cannot reach it, and the two borrows are
+disjoint. A draw detaches nothing.
 
 `crates/keydo_core/src/window/detach.rs`
 
 What a widget author can rely on, in a handler:
 
-- Every *other* widget in the window is readable: `read_focus` / `read_render` by handle,
-  `iter_focus` / `iter_render` by type, `main_ref` for the window's primary surface.
-- Reading **yourself** returns `None` — you already hold your own `&mut`. This is not an error and
-  is logged only at debug level.
-- Identity reads (`focused_widget`, `main_widget`) and layout (`area`, `area_of`) stay correct
-  even when they name the widget that is currently detached: the detach record keeps who it is,
-  where it was placed and how it is docked. Nothing downstream carries a "who is detached" token.
+- Every *other* widget in the window is readable: `ctx.read(handle)`, `ctx.read_all::<W>()` by type,
+  `ctx.read_main::<W>()` for the window's primary surface.
+- Reading **yourself** returns `None`: you already hold your own `&mut`.
+- Identity reads (`focused_widget`, `main_widget`) and areas (`ctx.area()`, `area_of`) stay
+  correct when they name the detached widget: the detach record keeps who it is, where it was
+  placed and how it is docked.
 
 Guarantees, and where they are enforced:
 
-- **A widget's handler has its area.** `Window::with_detached` places the widget while it is still
-  in its slot, and the context is built from that.
-- **A part is given where it is.** What a part draws or saves against where it is takes that as
-  an argument, so a widget cannot call it without deciding where the part goes.
 - **Exactly one widget is detached at a time.** `Window::with_detached` is the only way to detach;
-  `take_widget` / `restore_widget` are private to `detach.rs` so the pair cannot be split across
-  call sites. This is enforced by the borrow checker: `with_detached` hands its closure a `&Window`,
-  so no `&mut Window` exists inside a detach to start a second one with. `take_widget` asserts it
-  anyway, since a second detach would leave a slot no read can resolve.
+  it hands its closure a `&Window`, so no `&mut Window` exists inside a detach to start a second
+  one with. `take_widget` asserts it anyway.
 - **Identity reads resolve through `Window::active_widget_optional`**, which consults the detach
-  record before the store. A read that goes straight to the store misses the detached widget and
-  answers with the wrong one. Store-direct reads are safe when they take `&mut Window`, which a
-  detach excludes.
-- The `Option` on the store slots (`docked_widgets`, `floating_widgets`, `main_widget`) exists only
-  to make the hole representable. It is `pub(super)`; everything outside `window/` goes through
-  `WindowView`.
+  record before the store.
+- The `Option` on the store slots exists only to make the hole representable. It is
+  `pub(super)`; everything outside `window/` reads through a context.
 
-Failure behavior: a handle to a removed widget reads as `None` (quiet, ordinary lifecycle); a handle
-whose widget changed type logs an error and reads as `None`; a restore that does not match the
+Failure behavior: a handle to a removed widget reads as `None`; a restore that does not match the
 detach record logs an error and leaves the record in place.
 
-### 0.5) What is guaranteed, and what is not
+### 0.6) What is guaranteed, and what is not
 
 Guaranteed, and by what:
 
-- **A frame changes no widget.** `Renderable::render`, `Floatable::place`, `Focusable::cursor`,
-  `GutterRenderer::on_line`, `Window::layout` and `Window::paint` all take `&self`, and the
-  `WindowView` a draw is given has no writes; a handler's `WindowContext` does.
+- **A frame changes no widget, and a draw call has no writes.** `render`, `place`, `cursor`,
+  `GutterRenderer::on_line`, `Window::layout` and `Window::paint` take `&self`, and `Ctx` has no
+  queue, dispatch or extension write.
 - **A read agrees with the frame after it.** The frame and every reader call the same functions:
   `Document::laid` for text, `Window::layout` for the window.
+- **A mode set on a widget belongs to its type.** `set_mode::<M>` and `push_mode::<M>` take a
+  `Handle<M::Widget>`.
 - **Where a view ends up does not depend on which frames were drawn**, only on the handlers that
   ran, since only `settle` saves it and `settle` runs after each of them.
-- **A timer's event is handled once it is due, or never.** `DispatchBus::dispatch_event_after`
-  returns a `Timer`. Once due, the runner queues the event behind everything already sent, as if
-  another thread sent it then, and it is handled from there like any event. The runner checks the
-  timer as it comes to handle the event (`ServerMsg::TimerDue`), so a timer cancelled or dropped
-  before then never delivers, even when its event was already queued. `Timer::detach` lets it fire
-  with nothing holding it. Tests fire timers without waiting with `Stage::fire_timers` or
-  `test::runtime::Timers`.
+- **A timer's event is handled once it is due, or never.** `dispatch_event_after` and
+  `dispatch_in_after` return a `Timer`; one cancelled or dropped before the runner comes to handle
+  its event never delivers. Tests fire timers with `Stage::fire_timers`.
 
 Not enforced by a type, so held by convention:
 
 - A `Laid` holds its buffer's read lock until it is dropped. Borrowck stops `&mut Document` while
-  one lives, not a write through another handle to the same buffer, which would wait forever.
-
-- A widget can still keep state behind a lock or an atomic and write it from `render`. Don't: it
-  brings back a frame that the next read disagrees with.
+  one lives, not a write through another handle to the same buffer.
+- `BufferReads::get` returns the buffer behind its lock, so a draw call could still write a
+  buffer's text, and a widget that keeps a `DispatchBus` clone can dispatch from one. Don't.
 - `place` and `render` should not read a clock or poll a worker for anything that changes the
-  layout. Deliver it as an event instead and change state in the handler (a picker's matches), and
-  for time a timer's event (the toasts' expiry, a picker's debounce), so the layout is a function
-  of state. One widget still reads state another
-  thread writes: the LSP loading widget, its servers' progress and the clock for its animation.
-  It reads the progress in `place` and again in `render`, so a frame can draw a server more or
-  fewer than it was placed for. It draws only inside its area either way.
-- A handler that changes what every window shows without writing to those windows (a plugin-wide
-  flag) settles only its own window. A redraw paints the others correctly, since a frame works
-  the view out from what was last saved; they save it on their next handler.
-- A part that takes an `ExecutionContext` can call `ctx.area()` and get its widget's area, which
-  is not its own. A part reads the area it is passed.
+  layout. Deliver it as an event and change state in the handler. The LSP loading widget is the
+  exception: it reads its servers' progress in `place` and again in `render`.
+- A narrowed context (`in_window`) reads the widget it came from as absent.
 
 Failure behavior: a document nobody settles is still laid out and drawn correctly, every frame,
-from the view it last saved. It only loses the history: the view follows the cursor from where it
-was last saved, not from what the last frame showed.
+from the view it last saved.
 
 What it costs: laying a document out walks every layout provider. The editor does that once per
-settle, so after every handler, and a frame once for the paint, once for the cursor and once for
-each popup placed against a character.
-
-A floating widget is placed before each handler and each settle run for it, along with the floats
-beneath it. The cursor beneath them is found only if one of them asks for it
-(`FloatSpace::cursor`), since finding it lays the editor's document out. So a hidden popup costs
-its own `place` and no layout, and a popup placed against the cursor costs a layout for each
-floating widget at or above it, each time the window settles. A `place` that returns hidden
-should do so before it asks for the cursor.
+settle, and a frame once for the paint, once for the cursor and once for each popup placed against
+a character. A float's area during a call is found by placing the floats up to it, so a call for a
+float, or a `ctx.area_of` on one, lays those out; the cursor is found only if a float asks for it.
 
 How this evolves: split windows replace the dock arithmetic in `Window::docked_areas` with a layout
-tree, and nothing above `Window::area_of` changes. Editors side by side are widgets the window
-holds and places; a widget does not hold another widget. If laying out several times a frame
-shows up, the window can hand one `Laid` to the paint, the cursor and the popups. A wake
-addressed to one widget, dropped once that widget is gone, would replace events addressed to a
-window that carry the id of the widget they are for, such as `PickerRefresh`.
+tree, and nothing above `Window::layout` changes. A new scope is one sealed impl in
+`context/mod.rs`.
 
 ## 1) High-level render pipeline (editor)
 
@@ -450,7 +444,7 @@ synchronously every frame — the same pull-registry shape as gutters (section 6
 - Trait: `DecorationProvider`, with `enabled` as a cheap early-out and `decorate` doing
   the work.
 - Registry: `GlobalDecorationRegistry`, threaded as an `Arc` and reached from a render
-  context via `ViewContext::decorations()`. Plugins register with
+  context via `Ctx::decorations()`. Plugins register with
   `PluginRegistrar::register_decoration`.
 
 A provider reads `DecorationContext` — rope and its mutation epoch, selection, the mode it is drawn in, resolved
@@ -504,7 +498,7 @@ Key points:
 - For each visual line (including virtual lines inserted by annotations), the paint calls each
   active renderer’s `on_line`.
 - `enabled` and `width` receive a `GutterContext` (rope slice, marks, extension bags, the
-  document's area, line count, the mode it is drawn in). `on_line` receives it too, with `ViewContext` and
+  document's area, line count, the mode it is drawn in). `on_line` receives it too, with a `Ctx<'_, InWindow>` and
   `GutterLineContext` (doc/visual line, virtual/soft-wrap flags, selection/cursor info).
 - Renderers push `GutterItem` values (ordered `Span<'static>`), which are sorted and
   rendered left-to-right into the gutter area.
