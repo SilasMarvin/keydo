@@ -454,7 +454,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> PickerWidget<M, T, S
     ) -> Result<FocusHandle<Self>, WindowError> {
         window.on::<PickerRefresh>().target_focus(handle).call(Self::on_refresh);
         window.on::<PickerQueryDue>().target_focus(handle).call(Self::on_query_due);
-        window.set_focus(handle)?;
+        window.set_focus(handle);
         Ok(handle)
     }
 
@@ -799,7 +799,7 @@ impl<T: PickerItem, M: PickerMatcher<T>, S: PickerState<T>> Focusable for Picker
         input: &TerminalInput,
         ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) {
-        if self.input.edit(input, ctx) {
+        if self.input.edit(input, &ctx.config().editor) {
             self.query_edited();
         }
     }

@@ -4,7 +4,6 @@ use std::marker::PhantomData;
 use parking_lot::RwLockReadGuard;
 use parking_lot::RwLockWriteGuard;
 use ratatui::layout::Rect;
-use snafu::location;
 
 use super::pending_keys::PendingKeysSnapshot;
 use crate::attachment::Attached;
@@ -35,7 +34,6 @@ use crate::window::FocusId;
 use crate::window::OriginContext;
 use crate::window::RenderHandle;
 use crate::window::Window;
-use crate::window::WindowError;
 use crate::window::WindowId;
 use crate::window::commands::ReachFn;
 use crate::window::commands::WindowOp;
@@ -421,63 +419,25 @@ impl<'a> WindowContext<'a> {
         self.queue(WindowOp::WithWidget { widget_id: handle.id(), f: boxed_reach(f) });
     }
 
-    pub fn set_focus<W: Focusable>(&mut self, handle: FocusHandle<W>) -> Result<(), WindowError> {
+    /// Queued; a widget gone by then is logged and skipped.
+    pub fn set_focus<W: Focusable>(&mut self, handle: FocusHandle<W>) {
         self.queue(WindowOp::SetFocus { focus_id: handle.id() });
-        Ok(())
     }
 
-    pub fn push_mode<W: Focusable>(
-        &mut self,
-        handle: FocusHandle<W>,
-        mode: ModeId,
-    ) -> Result<(), WindowError> {
-        let focus_id = handle.id();
-        let expected = handle.widget_type_id();
-        let Some(metadata) = crate::mode::mode_registry().get(mode) else {
-            return Err(WindowError::UnknownModeId { location: location!(), mode });
-        };
-        if metadata.widget_type != expected {
-            return Err(WindowError::IncompatibleModeWidget {
-                location: location!(),
-                mode,
-                expected_widget: expected,
-                actual_widget: metadata.widget_type,
-            });
-        }
-        self.queue(WindowOp::PushMode { focus_id, mode });
-        Ok(())
+    /// Queued; a widget gone by then is logged and skipped.
+    pub fn push_mode<M: crate::mode::Mode>(&mut self, handle: FocusHandle<M::Widget>) {
+        self.queue(WindowOp::PushMode { focus_id: handle.id(), mode: ModeId::new(M::ID) });
     }
 
-    pub fn set_mode<W: Focusable>(
-        &mut self,
-        handle: FocusHandle<W>,
-        mode: ModeId,
-    ) -> Result<(), WindowError> {
-        let focus_id = handle.id();
-        let expected = handle.widget_type_id();
-        let Some(metadata) = crate::mode::mode_registry().get(mode) else {
-            return Err(WindowError::UnknownModeId { location: location!(), mode });
-        };
-        if metadata.widget_type != expected {
-            return Err(WindowError::IncompatibleModeWidget {
-                location: location!(),
-                mode,
-                expected_widget: expected,
-                actual_widget: metadata.widget_type,
-            });
-        }
-        self.queue(WindowOp::SetMode { focus_id, mode });
-        Ok(())
+    /// Replaces the top of the widget's mode stack with `M`. Queued; a widget gone by then is
+    /// logged and skipped.
+    pub fn set_mode<M: crate::mode::Mode>(&mut self, handle: FocusHandle<M::Widget>) {
+        self.queue(WindowOp::SetMode { focus_id: handle.id(), mode: ModeId::new(M::ID) });
     }
 
-    pub fn pop_mode<W: Focusable>(
-        &mut self,
-        handle: FocusHandle<W>,
-    ) -> Result<Option<ModeId>, WindowError> {
+    /// Queued; popping the last mode, or a widget gone by then, is logged and skipped.
+    pub fn pop_mode<W: Focusable>(&mut self, handle: FocusHandle<W>) {
         self.queue(WindowOp::PopMode { focus_id: handle.id() });
-        // The pop happens when the queue drains, after this handler returns, so
-        // the popped mode is not knowable here. Always `None`.
-        Ok(None)
     }
 
     pub fn set_active_buffer(&mut self, handle: BufferHandle) {

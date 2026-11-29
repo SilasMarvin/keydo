@@ -168,12 +168,10 @@ fn paste_from(
 }
 
 fn paste_register(editor: &mut Editor, ctx: &mut dyn ExecutionContext, placement: PastePlacement) {
-    let Some((values, linewise)) = ctx
-        .globals()
-        .read()
-        .get::<YankRegister>()
-        .map(|register| (register.values().to_vec(), register.is_linewise()))
-    else {
+    let Some((values, linewise)) = ctx.read_global_extensions().and_then(|globals| {
+        let register = globals.get::<YankRegister>()?;
+        Some((register.values().to_vec(), register.is_linewise()))
+    }) else {
         return;
     };
 
@@ -194,7 +192,9 @@ fn paste_system(
     let text = match provider().read(target) {
         Ok(text) => {
             // Keeps the fallback current for the next read that cannot reach the system.
-            ctx.globals().write().get_or_default::<ClipboardCache>().set(target, text.clone());
+            if let Some(mut globals) = ctx.write_global_extensions() {
+                globals.get_or_default::<ClipboardCache>().set(target, text.clone());
+            }
             text
         }
         Err(ClipboardError::ReadingNotSupported { provider }) => {
@@ -221,10 +221,8 @@ fn paste_system(
 
 /// What keydo last put on `target`, for the providers that cannot read it back.
 fn cached(ctx: &dyn ExecutionContext, target: ClipboardTarget) -> String {
-    ctx.globals()
-        .read()
-        .get::<ClipboardCache>()
-        .map(|cache| cache.get(target).to_string())
+    ctx.read_global_extensions()
+        .and_then(|globals| Some(globals.get::<ClipboardCache>()?.get(target).to_string()))
         .unwrap_or_default()
 }
 

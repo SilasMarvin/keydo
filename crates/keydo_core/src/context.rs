@@ -2,6 +2,8 @@ use std::any::Any;
 use std::any::TypeId;
 use std::sync::Arc;
 
+use parking_lot::RwLockReadGuard;
+use parking_lot::RwLockWriteGuard;
 use ratatui::layout::Rect;
 use url::Url;
 
@@ -16,6 +18,7 @@ use crate::buffer::store::BufferHandle;
 use crate::buffer::store::BufferStore;
 use crate::config::GlobalConfig;
 use crate::dispatch::DispatchBus;
+use crate::extensions::Extensions;
 use crate::extensions::GlobalExtensions;
 use crate::keymap::KeymapRegistry;
 use crate::live_config::ConfigSnapshot;
@@ -68,7 +71,12 @@ pub trait ExecutionContext {
     fn keymaps(&self) -> &Arc<KeymapRegistry>;
     fn server(&self) -> &ServerSnapshot;
     fn workspace(&self) -> &WorkspaceSnapshot<'_>;
-    fn globals(&self) -> &GlobalExtensions;
+    /// The process-wide plugin state to read; `None`, logged, while a writer holds it.
+    fn read_global_extensions(&self) -> Option<RwLockReadGuard<'_, Extensions>>;
+
+    /// The process-wide plugin state to write; lands at once. `None`, logged, while anyone else
+    /// holds it.
+    fn write_global_extensions(&mut self) -> Option<RwLockWriteGuard<'_, Extensions>>;
     fn layouts(&self) -> &Arc<GlobalLayoutRegistry>;
 
     /// Where this handler's widget is drawn, as the handler began. `None` if hidden or run for
@@ -302,8 +310,12 @@ impl ExecutionContext for ExecutionContextInner<'_> {
         self.view.workspace
     }
 
-    fn globals(&self) -> &GlobalExtensions {
-        &self.view.env.globals
+    fn read_global_extensions(&self) -> Option<RwLockReadGuard<'_, Extensions>> {
+        self.view.env.globals.try_read()
+    }
+
+    fn write_global_extensions(&mut self) -> Option<RwLockWriteGuard<'_, Extensions>> {
+        self.view.env.globals.try_write()
     }
 
     fn area(&self) -> Option<Rect> {

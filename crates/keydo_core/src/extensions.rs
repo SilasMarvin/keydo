@@ -89,18 +89,31 @@ impl GlobalExtensions {
         Self::default()
     }
 
-    pub fn read(&self) -> RwLockReadGuard<'_, Extensions> {
-        self.inner.read()
+    /// The bag to read, or `None`, logged, while a writer holds it.
+    pub fn try_read(&self) -> Option<RwLockReadGuard<'_, Extensions>> {
+        let guard = self.inner.try_read();
+        if guard.is_none() {
+            tracing::error!("global extensions are already locked for writing");
+        }
+        guard
     }
 
-    pub fn write(&self) -> RwLockWriteGuard<'_, Extensions> {
-        self.inner.write()
+    /// The bag to write, or `None`, logged, while anyone else holds it.
+    pub fn try_write(&self) -> Option<RwLockWriteGuard<'_, Extensions>> {
+        let guard = self.inner.try_write();
+        if guard.is_none() {
+            tracing::error!("global extensions are already locked");
+        }
+        guard
     }
 }
 
 impl std::fmt::Debug for GlobalExtensions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("GlobalExtensions").field(&*self.inner.read()).finish()
+        match self.inner.try_read() {
+            Some(extensions) => f.debug_tuple("GlobalExtensions").field(&*extensions).finish(),
+            None => f.write_str("GlobalExtensions(<locked>)"),
+        }
     }
 }
 

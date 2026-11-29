@@ -357,7 +357,7 @@ impl Focusable for SearchPrompt {
         input: &TerminalInput,
         ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) {
-        if self.input.edit(input, ctx) {
+        if self.input.edit(input, &ctx.config().editor) {
             self.run(ctx);
         }
     }
@@ -393,7 +393,7 @@ fn open(
         1,
         SEARCH_DOCK_PRIORITY,
     );
-    window.set_focus(handle)?;
+    window.set_focus(handle);
     Ok(WidgetActionOutcome::Done)
 }
 

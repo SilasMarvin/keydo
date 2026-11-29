@@ -7,7 +7,7 @@ use ratatui::widgets::Widget;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::context::ExecutionContext;
+use crate::config::EditorConfig;
 use crate::input::TextInputMapper;
 use crate::input::TextState;
 use crate::term::TerminalInput;
@@ -47,10 +47,8 @@ impl InputLine {
     }
 
     /// Applies `input` to the line; true if the text or cursor changed.
-    pub fn edit(&mut self, input: &TerminalInput, ctx: &mut dyn ExecutionContext) -> bool {
-        self.mapper
-            .map(input)
-            .is_some_and(|intent| self.text.apply_intent(&intent, (&ctx.config().editor).into()))
+    pub fn edit(&mut self, input: &TerminalInput, editor: &EditorConfig) -> bool {
+        self.mapper.map(input).is_some_and(|intent| self.text.apply_intent(&intent, editor.into()))
     }
 
     pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {

@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use keydo_core::config::EditorConfig;
 use keydo_core::input::TextIntent;
-use keydo_core::mode::Mode;
 use keydo_core::mode::register_mode;
 use keydo_core::test::runtime;
 use keydo_core::test::runtime::NoopDispatchSink;
@@ -231,7 +230,7 @@ fn leaving_the_mode_it_went_in_in_ends_the_session() {
     stage.handle(|ctx| {
         let mut window = ctx.current_window().expect("a window");
         let editor = window.main_widget().typed::<Editor>().expect("the editor").handle;
-        window.set_mode(editor, Elsewhere::ID.into()).expect("a mode of editors");
+        window.set_mode::<Elsewhere>(editor);
     });
 
     assert!(!in_session(&mut stage));

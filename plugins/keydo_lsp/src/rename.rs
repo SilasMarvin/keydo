@@ -166,7 +166,7 @@ impl Focusable for RenamePrompt {
     }
 
     fn handle_input(&mut self, input: &TerminalInput, ctx: &mut dyn ExecutionContext) {
-        self.input.edit(input, ctx);
+        self.input.edit(input, &ctx.config().editor);
     }
 }
 
@@ -254,7 +254,7 @@ pub(crate) fn open(
     let prompt = RenamePrompt::new(buffer_id, uri, position, current);
     let Some(mut window) = ctx.current_window() else { return Ok(()) };
     let handle = window.add_floating_focus::<RenameMode>(prompt, PROMPT_Z);
-    window.set_focus(handle)?;
+    window.set_focus(handle);
     Ok(())
 }
 
@@ -403,37 +403,24 @@ mod tests {
     use std::sync::Mutex;
 
     use keydo_core::action::ActionId;
-    use keydo_core::action::ActionRegistry;
     use keydo_core::action::ActionRegistryBuilder;
     use keydo_core::buffer::core::Buffer as TextBuffer;
-    use keydo_core::buffer::store::BufferStore;
     use keydo_core::config::EditorConfig;
     use keydo_core::dispatch::DispatchBus;
     use keydo_core::dispatch::DispatchMessage;
     use keydo_core::dispatch::DispatchSink;
-    use keydo_core::extensions::GlobalExtensions;
-    use keydo_core::keymap::KeymapRegistry;
     use keydo_core::keymap::ParamsSource;
-    use keydo_core::live_config::ConfigSnapshot;
-    use keydo_core::live_config::LiveConfig;
-    use keydo_core::mode::ModeId;
-    use keydo_core::server::ServerSnapshot;
     use keydo_core::test::runtime;
     use keydo_core::test::runtime::NoopDispatchSink;
     use keydo_core::test::runtime::Stage;
-    use keydo_core::tui::widget::ViewContext;
-    use keydo_core::tui::widget::document::layout::GlobalLayoutRegistry;
-    use keydo_core::watch::FileWatcher;
-    use keydo_core::window::WindowContext;
     use keydo_core::window::WindowId;
-    use keydo_core::workspace::WorkspaceSnapshot;
     use ropey::Rope;
     use serde_json::json;
 
     use super::*;
 
-    const WIDGET: WidgetId = 1;
-    const WINDOW: WindowId = 1;
+    // Not mounted: the stage window has no widget with this id to remove.
+    const WIDGET: WidgetId = 9_999;
 
     /// Keeps every message a handler put on the bus.
     #[derive(Default)]
@@ -447,111 +434,38 @@ mod tests {
         }
     }
 
-    /// A context with a bus and the rename action: everything else the prompt does not reach
-    /// panics.
-    struct Bus {
-        dispatch: DispatchBus,
-        recorder: Arc<Recorder>,
-        actions: ActionRegistry,
+    /// A stage whose dispatches `recorder` keeps, with the rename action registered.
+    fn stage(recorder: &Arc<Recorder>) -> Stage {
+        let mut env = runtime::env(EditorConfig::default());
+        let mut actions = ActionRegistryBuilder::new();
+        actions.register_plugin_action::<RequestRename>().expect("the rename registers");
+        env.actions = Arc::new(actions.finish().expect("an action registry"));
+        let text = TextBuffer::builder()
+            .from_rope("rename", Rope::from_str("let compute = 1;\n"))
+            .build()
+            .expect("buffer");
+        Stage::new(env, text, Arc::clone(recorder) as Arc<dyn DispatchSink>)
     }
 
-    impl Bus {
-        fn new() -> Self {
-            let recorder = Arc::new(Recorder::default());
-            let mut actions = ActionRegistryBuilder::new();
-            actions.register_plugin_action::<RequestRename>().expect("the rename registers");
-            Self {
-                dispatch: DispatchBus::new(Arc::clone(&recorder) as Arc<dyn DispatchSink>),
-                recorder,
-                actions: actions.finish().expect("an action registry"),
-            }
-        }
-
-        /// Every rename asked of the window, in order.
-        fn renames(&self) -> Vec<RenameArgs> {
-            self.recorder
-                .messages
-                .lock()
-                .expect("an unpoisoned recorder")
-                .iter()
-                .filter_map(|message| match message {
-                    DispatchMessage::Action { window_id: WINDOW, invocation }
-                        if invocation.action == ActionId::new(RequestRename::ID) =>
-                    {
-                        let ParamsSource::Static(params) = &invocation.params else { return None };
-                        params.downcast_ref::<ParsedActionParams<RenameArgs>>()
-                    }
-                    _ => None,
-                })
-                .map(|asked| asked.params.clone())
-                .collect()
-        }
-    }
-
-    impl ExecutionContext for Bus {
-        fn buffers(&self) -> &Arc<BufferStore> {
-            unimplemented!("the prompt reads no buffers")
-        }
-
-        fn config_snapshot(&self) -> &ConfigSnapshot {
-            unimplemented!("the prompt reads no config")
-        }
-
-        fn live_config(&self) -> &LiveConfig {
-            unimplemented!("the prompt reads no config")
-        }
-
-        fn keymaps(&self) -> &Arc<KeymapRegistry> {
-            unimplemented!("the prompt reads no keymaps")
-        }
-
-        fn server(&self) -> &ServerSnapshot {
-            unimplemented!("the prompt reads no server")
-        }
-
-        fn workspace(&self) -> &WorkspaceSnapshot<'_> {
-            unimplemented!("the prompt reads no workspace")
-        }
-
-        fn globals(&self) -> &GlobalExtensions {
-            unimplemented!("the prompt reads no globals")
-        }
-
-        fn layouts(&self) -> &Arc<GlobalLayoutRegistry> {
-            unimplemented!("the prompt reads no layouts")
-        }
-
-        fn area(&self) -> Option<Rect> {
-            unimplemented!("the prompt asks where nothing is")
-        }
-
-        fn mode(&self) -> Option<ModeId> {
-            unimplemented!("the prompt asks for no mode")
-        }
-
-        fn view(&self) -> Option<ViewContext<'_>> {
-            unimplemented!("the prompt lays nothing out")
-        }
-
-        fn watcher(&self) -> &FileWatcher {
-            unimplemented!("the prompt watches no files")
-        }
-
-        fn current_window_id(&self) -> Option<WindowId> {
-            Some(WINDOW)
-        }
-
-        fn window(&mut self, _window_id: WindowId) -> Option<WindowContext<'_>> {
-            None
-        }
-
-        fn dispatch(&self) -> &DispatchBus {
-            &self.dispatch
-        }
-
-        fn action_registry(&self) -> &ActionRegistry {
-            &self.actions
-        }
+    /// Every rename asked of `window`, in order.
+    fn renames(recorder: &Recorder, window: WindowId) -> Vec<RenameArgs> {
+        recorder
+            .messages
+            .lock()
+            .expect("an unpoisoned recorder")
+            .iter()
+            .filter_map(|message| match message {
+                DispatchMessage::Action { window_id, invocation }
+                    if *window_id == window
+                        && invocation.action == ActionId::new(RequestRename::ID) =>
+                {
+                    let ParamsSource::Static(params) = &invocation.params else { return None };
+                    params.downcast_ref::<ParsedActionParams<RenameArgs>>()
+                }
+                _ => None,
+            })
+            .map(|asked| asked.params.clone())
+            .collect()
     }
 
     fn prompt(current: &str) -> RenamePrompt {
@@ -565,7 +479,8 @@ mod tests {
 
     #[test]
     fn a_rename_with_one_unreadable_edit_applies_none_and_says_why() {
-        let bus = Bus::new();
+        let recorder = Arc::new(Recorder::default());
+        let dispatch = DispatchBus::new(Arc::clone(&recorder) as Arc<dyn DispatchSink>);
         let good = json!({
             "range": {
                 "start": { "line": 0, "character": 0 },
@@ -577,9 +492,9 @@ mod tests {
             "changes": { "file:///w/a.rs": [good.clone(), { "range": 7, "newText": "x" }, good] }
         });
 
-        deliver(&bus.dispatch, Origin { buffer_id: 1, epoch: 0 }, result);
+        deliver(&dispatch, Origin { buffer_id: 1, epoch: 0 }, result);
 
-        let messages = bus.recorder.messages.lock().expect("an unpoisoned recorder");
+        let messages = recorder.messages.lock().expect("an unpoisoned recorder");
         let [DispatchMessage::Event(event)] = messages.as_slice() else {
             panic!("expected one message, got {messages:?}");
         };
@@ -594,11 +509,12 @@ mod tests {
     fn a_typed_name_is_sent_to_the_server() {
         let mut prompt = prompt("compute");
         prompt.input.set_text("calculate");
-        let mut ctx = Bus::new();
+        let recorder = Arc::new(Recorder::default());
+        let mut stage = stage(&recorder);
 
-        prompt.commit(WIDGET, &(), &mut ctx).expect("the prompt closed");
+        stage.handle(|ctx| prompt.commit(WIDGET, &(), ctx)).expect("the prompt closed");
 
-        let [asked] = ctx.renames().try_into().expect("one rename");
+        let [asked] = renames(&recorder, stage.window().id).try_into().expect("one rename");
         assert_eq!(asked.new_name, "calculate");
         assert_eq!((asked.buffer_id, asked.uri.as_str()), (7, "file:///w/a.rs"));
         assert_eq!((asked.line, asked.character), (3, 5), "where the prompt was opened");
@@ -607,22 +523,30 @@ mod tests {
     #[test]
     fn the_name_the_symbol_already_has_is_not_a_rename() {
         let mut prompt = prompt("compute");
-        let mut ctx = Bus::new();
+        let recorder = Arc::new(Recorder::default());
+        let mut stage = stage(&recorder);
 
-        prompt.commit(WIDGET, &(), &mut ctx).expect("the prompt closed");
+        stage.handle(|ctx| prompt.commit(WIDGET, &(), ctx)).expect("the prompt closed");
 
-        assert!(ctx.renames().is_empty(), "the prompt opens on the current name");
+        assert!(
+            renames(&recorder, stage.window().id).is_empty(),
+            "the prompt opens on the current name"
+        );
     }
 
     #[test]
     fn an_empty_name_is_not_a_rename() {
         let mut prompt = prompt("compute");
         prompt.input.set_text("");
-        let mut ctx = Bus::new();
+        let recorder = Arc::new(Recorder::default());
+        let mut stage = stage(&recorder);
 
-        prompt.commit(WIDGET, &(), &mut ctx).expect("the prompt closed");
+        stage.handle(|ctx| prompt.commit(WIDGET, &(), ctx)).expect("the prompt closed");
 
-        assert!(ctx.renames().is_empty(), "nothing typed is nothing to rename to");
+        assert!(
+            renames(&recorder, stage.window().id).is_empty(),
+            "nothing typed is nothing to rename to"
+        );
     }
 
     #[test]

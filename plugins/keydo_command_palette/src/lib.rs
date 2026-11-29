@@ -690,7 +690,7 @@ impl Focusable for CommandPaletteWidget {
         input: &TerminalInput,
         ctx: &mut dyn keydo_core::context::ExecutionContext,
     ) {
-        if self.input.edit(input, ctx) {
+        if self.input.edit(input, &ctx.config().editor) {
             self.update_matches(ctx.action_registry());
             self.selected = 0;
         }
@@ -744,7 +744,7 @@ impl CommandPalettePlugin {
         );
         let Some(mut window) = ctx.current_window() else { return Ok(PluginActionOutcome::Done) };
         let widget_handle = window.set_main_focus::<CommandPaletteMode>(widget);
-        window.set_focus(widget_handle)?;
+        window.set_focus(widget_handle);
         Ok(PluginActionOutcome::Done)
     }
 }

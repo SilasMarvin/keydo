@@ -1496,7 +1496,7 @@ fn the_editor_is_laid_out_for_its_own_mode_while_another_widget_has_focus() {
     let (float, _) = float_with_id(&mut screen, Rect::new(0, 0, 4, 1), 1);
     let float = FocusHandle::<Placed>::new(FocusId::new(float));
     screen.stage.handle(|ctx| {
-        ctx.current_window().expect("a window").set_focus(float).expect("the float takes focus");
+        ctx.current_window().expect("a window").set_focus(float);
     });
     seen.lock().clear();
 
@@ -1514,7 +1514,7 @@ fn an_action_is_handed_the_mode_of_the_widget_it_runs_for() {
     let (float, _) = float_with_id(&mut screen, Rect::new(0, 0, 4, 1), 1);
     let float = FocusHandle::<Placed>::new(FocusId::new(float));
     screen.stage.handle(|ctx| {
-        ctx.current_window().expect("a window").set_focus(float).expect("the float takes focus");
+        ctx.current_window().expect("a window").set_focus(float);
     });
 
     let mode = screen.act(|_, _, mode, _| mode);

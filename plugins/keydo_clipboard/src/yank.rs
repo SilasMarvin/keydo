@@ -94,7 +94,9 @@ pub fn yank_into_register(editor: &Editor, ctx: &mut dyn ExecutionContext) {
         return;
     }
 
-    ctx.globals().write().get_or_default::<YankRegister>().set(values);
+    if let Some(mut globals) = ctx.write_global_extensions() {
+        globals.get_or_default::<YankRegister>().set(values);
+    }
 }
 
 /// Cache the selection, then push it to the system clipboard off-thread.
@@ -122,7 +124,9 @@ pub fn write_to_system_clipboard<T: ToString>(
 
     // Cached before the write is attempted so a paste inside keydo returns what the user yanked
     // even when the system clipboard is unreachable or write-only.
-    ctx.globals().write().get_or_default::<ClipboardCache>().set(target, content.clone());
+    if let Some(mut globals) = ctx.write_global_extensions() {
+        globals.get_or_default::<ClipboardCache>().set(target, content.clone());
+    }
 
     let Some(window_id) = ctx.current_window_id() else { return };
     let dispatch = ctx.dispatch().clone();
