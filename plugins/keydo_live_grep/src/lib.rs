@@ -20,6 +20,9 @@ use keydo_core::action::WidgetActionResult;
 use keydo_core::action::WidgetTarget;
 use keydo_core::command::CommandExt;
 use keydo_core::command::LaunchMode;
+use keydo_core::context::CtxMut;
+use keydo_core::context::InWindow;
+use keydo_core::context::Of;
 use keydo_core::dispatch::DispatchBus;
 use keydo_core::mode::register_mode;
 use keydo_core::notification::Notification;
@@ -29,7 +32,6 @@ use keydo_core::plugin::PluginRegistrar;
 use keydo_core::plugin::PluginResult;
 use keydo_core::register_action;
 use keydo_core::register_widget_action_in;
-use keydo_core::tui::widget::WidgetId;
 use keydo_core_actions::FilePosition;
 use keydo_core_actions::OpenFile;
 use keydo_core_actions::OpenFileArgs;
@@ -327,32 +329,24 @@ impl LiveGrepPlugin {
         Self
     }
 
-    fn open(
-        &mut self,
-        _: &(),
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) -> PluginActionResult {
+    fn open(&mut self, _: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
         let mut command = std::process::Command::new("kdc");
         command.arg("--action").arg("keydo_live_grep.show");
-        command.add_server_arg(ctx);
-        command.add_origin_window_arg(ctx);
-        command.run_in_pane(ctx, LaunchMode::Float)?;
+        command.add_server_arg(ctx.read_only());
+        command.add_origin_window_arg(ctx.read_only());
+        command.run_in_pane(ctx.read_only(), LaunchMode::Float)?;
         Ok(PluginActionOutcome::Done)
     }
 
-    fn show(
-        &mut self,
-        _: &(),
-        ctx: &mut dyn keydo_core::context::ExecutionContext,
-    ) -> PluginActionResult {
-        let root = ctx.workspace().active_root().clone();
+    fn show(&mut self, _: &(), ctx: &mut CtxMut<'_, InWindow>) -> PluginActionResult {
+        let root = ctx.active_root().to_path_buf();
         let dispatch = ctx.dispatch().clone();
 
         let preview = FilePreviewWidget::new(
             Box::new(|item: &GrepItem| {
                 FileTarget::new(item.path.clone(), Some((item.line_num as usize).saturating_sub(1)))
             }),
-            &*ctx,
+            ctx.read_only(),
         );
         let config = PickerConfig {
             title: "Live Grep".into(),
@@ -399,8 +393,7 @@ impl LiveGrepPlugin {
         let (widget, _injector): (PickerWidget<NoOpMatcher<GrepItem>, GrepItem>, _) =
             PickerWidget::new(config, None, Some(on_query_change), dispatch.clone());
 
-        let Some(mut window) = ctx.current_window() else { return Ok(PluginActionOutcome::Done) };
-        widget.open::<GrepPickerMode>(&mut window)?;
+        widget.open::<GrepPickerMode>(ctx);
         Ok(PluginActionOutcome::Done)
     }
 }
@@ -421,9 +414,8 @@ impl Plugin for LiveGrepPlugin {
 
 pub fn open_in_current(
     picker_widget: &mut PickerWidget<NoOpMatcher<GrepItem>, GrepItem>,
-    widget_id: WidgetId,
     _: &(),
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>>,
 ) -> WidgetActionResult<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>> {
     if let Some(item) = picker_widget.selected_item() {
         let absolute =
@@ -435,38 +427,31 @@ pub fn open_in_current(
                 column: Some(item.col_num as usize),
             }),
         })?;
-        if let Some(invocation) = request.resolve(ctx.action_registry())?
-            && let Some(window_id) = ctx.current_window().map(|window| window.origin().window_id)
-        {
-            ctx.dispatch().dispatch_action_to(window_id, invocation);
+        if let Some(invocation) = request.resolve(ctx.action_registry())? {
+            ctx.dispatch().dispatch_action_to(ctx.origin().window_id, invocation);
         }
     }
 
     picker_widget.close();
-    if let Some(mut window) = ctx.current_window() {
-        window.remove_widget(widget_id);
-    }
+    ctx.remove();
     Ok(WidgetActionOutcome::Done)
 }
 
 pub fn open_in_new_pane(
     picker_widget: &mut PickerWidget<NoOpMatcher<GrepItem>, GrepItem>,
-    widget_id: WidgetId,
     _: &(),
-    ctx: &mut dyn keydo_core::context::ExecutionContext,
+    ctx: &mut CtxMut<'_, Of<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>>>,
 ) -> WidgetActionResult<PickerWidget<NoOpMatcher<GrepItem>, GrepItem>> {
     if let Some(item) = picker_widget.selected_item() {
         let mut command = std::process::Command::new("kdc");
-        command.add_server_arg(ctx);
+        command.add_server_arg(ctx.read_only());
         let mut file_arg = item.path.as_os_str().to_os_string();
         file_arg.push(format!(":{}:{}", item.line_num, item.col_num));
         command.arg(file_arg);
-        command.run_in_pane(ctx, LaunchMode::NewPane)?;
+        command.run_in_pane(ctx.in_window(), LaunchMode::NewPane)?;
     }
 
     picker_widget.close();
-    if let Some(mut window) = ctx.current_window() {
-        window.remove_widget(widget_id);
-    }
+    ctx.remove();
     Ok(WidgetActionOutcome::Done)
 }
